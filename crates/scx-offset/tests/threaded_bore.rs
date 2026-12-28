@@ -13,15 +13,14 @@
 use core::f64::consts::{FRAC_PI_6, PI, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Class, Scope, Undecided, check};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope, check};
 use scx_local::GapCause;
 use scx_make::{Screw, ScrewAxis, Turn, revolve, screw};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, shell};
 use scx_planar::Region;
-use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, cylinder, frame, mm, polygon, solid_shells, vol, with_cx};
 
@@ -217,9 +216,9 @@ fn an_outward_shell_whose_start_passes_the_seams_end_is_refused() {
 }
 
 /// Under Prove the thread's blunt start keeps its own turn too (row `PF10145`), wherever the groove
-/// starts: the shell by hand, clean in Sample. The full check under Prove finds nothing wrong and
-/// may leave open whether the old floor's cylinder and a grown flank, 0.1 apart, meet (row
-/// `PF9743`); no other pair.
+/// starts: the shell by hand, clean in both modes. The full check there needs the old floor's
+/// cylinder and a grown flank, 0.1 apart, shown not to meet (row `PF9743`): the flank's extent on
+/// the floor is wider than a turn, and has the net's cut inside.
 #[test]
 fn under_prove_a_thread_is_shelled_as_by_hand() {
     for deg in [0.0, 37.0] {
@@ -234,37 +233,10 @@ fn under_prove_a_thread_is_shelled_as_by_hand() {
             (got - want).abs() < 1e-4 && shells == 2,
             "start {deg}: {shells} shells, volume {got} for {want}"
         );
-        let of = |proofs| with(proofs, |cx| check(&made, cx, Scope::Full).unwrap());
-        assert!(of(Proofs::Sample).is_clean(), "start {deg}");
-        let report = of(Proofs::Prove);
-        assert!(report.list.is_empty(), "start {deg}: {:?}", report.list);
-        // how far out the face's corners go: the old flanks end on the old floor, the grown ones on
-        // the grown floor
-        let out = |f: FaceId| {
-            let edges = made.edges().filter(|e| e.fins().any(|x| x.face == f));
-            edges
-                .flat_map(scx_brep::Edge::ends)
-                .map(|v| made.vertex(v).unwrap().point())
-                .map(|p| fmath::hypot(p.x, p.y))
-                .fold(0.0, f64::max)
-        };
-        let floor = |f| {
-            matches!(made.face(f).unwrap().surface(),
-                Surface::Cylinder(c) if (c.radius().mm() - FLOOR).abs() < 1e-9)
-        };
-        let flank = |f| {
-            matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_))
-                && (out(f) - FLOOR - 0.1).abs() < 1e-4
-        };
-        assert!(
-            report.undecided.iter().all(|u| matches!(
-                *u,
-                Undecided::SsiRefused { a, b, .. }
-                    if (floor(a) && flank(b)) || (floor(b) && flank(a))
-            )),
-            "start {deg}: {:?}",
-            report.undecided
-        );
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let report = with(proofs, |cx| check(&made, cx, Scope::Full).unwrap());
+            assert!(report.is_clean(), "start {deg}, {proofs:?}: {report:?}");
+        }
     }
 }
 

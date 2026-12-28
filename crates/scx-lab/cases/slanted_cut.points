@@ -9,7 +9,6 @@ point round_across_base
   param blend round
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -24,7 +23,6 @@ point round_across_base_nurbs
   param blend round
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
@@ -39,7 +37,6 @@ point clear_of_base
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -54,42 +51,11 @@ point clear_of_base_nurbs
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
   param t 0.3
   pin {"area":3451.439323342417,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804198}
-  expect match
-
-point cylinder_clear_of_base
-  note A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
-  mode sample
-  param angle 20.0
-  param blend round
-  param edges both
-  param h 12.0
-  param kind cylinder
-  param nurbs off
-  param r 0.5
-  param seam 0.0
-  param t 0.3
-  pin {"area":1380.8440714304015,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.162946281207}
-  expect match
-
-point cylinder_clear_of_base_nurbs
-  note NURBS twin of cylinder_clear_of_base: A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
-  mode sample
-  param angle 20.0
-  param blend round
-  param edges both
-  param h 12.0
-  param kind cylinder
-  param nurbs on
-  param r 0.5
-  param seam 0.0
-  param t 0.3
-  pin {"area":1380.843968851387,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
   expect match
 
 point body_across_base
@@ -99,7 +65,6 @@ point body_across_base
   param blend none
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -114,7 +79,6 @@ point body_across_base_nurbs
   param blend none
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
@@ -131,7 +95,6 @@ point round_1_across_base
   param blend round
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 1.0
   param seam 0.0
@@ -146,7 +109,6 @@ point round_1_across_base_nurbs
   param blend round
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 1.0
   param seam 0.0
@@ -161,7 +123,6 @@ point wall_round_alone
   param blend round
   param edges wall
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -176,7 +137,6 @@ point wall_round_alone_nurbs
   param blend round
   param edges wall
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
@@ -191,7 +151,6 @@ point straight_chamfer_alone
   param blend chamfer
   param edges base
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -206,7 +165,6 @@ point straight_chamfer_alone_nurbs
   param blend chamfer
   param edges base
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
@@ -221,7 +179,6 @@ point chamfer_4
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 4.0
   param seam 0.0
@@ -236,7 +193,6 @@ point chamfer_4_nurbs
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 4.0
   param seam 0.0
@@ -251,7 +207,6 @@ point chamfer_pair
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 0.0
@@ -266,7 +221,6 @@ point chamfer_pair_nurbs
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 0.0
@@ -281,7 +235,6 @@ point chamfer_pair_seam_y
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs off
   param r 0.5
   param seam 90.0
@@ -296,7 +249,6 @@ point chamfer_pair_seam_y_nurbs
   param blend chamfer
   param edges both
   param h 3.0
-  param kind cone
   param nurbs on
   param r 0.5
   param seam 90.0
@@ -313,7 +265,6 @@ point flat_left_chamfer_1_6
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 1.6
   param seam 0.0
@@ -329,7 +280,6 @@ point flat_left_chamfer_1_6_nurbs
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 1.6
   param seam 0.0
@@ -347,7 +297,6 @@ point flat_left_chamfer_2
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 2.0
   param seam 0.0
@@ -363,7 +312,6 @@ point flat_left_chamfer_2_nurbs
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 2.0
   param seam 0.0
@@ -381,7 +329,6 @@ point flat_left_chamfer_4_5
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 4.5
   param seam 0.0
@@ -397,7 +344,6 @@ point flat_left_chamfer_4_5_nurbs
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 4.5
   param seam 0.0
@@ -415,7 +361,6 @@ point flat_left_chamfer_4_5_seam_181
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 4.5
   param seam 181.0
@@ -431,7 +376,6 @@ point flat_left_chamfer_4_5_seam_181_nurbs
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 4.5
   param seam 181.0
@@ -449,7 +393,6 @@ point flat_left_round_3_5
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 3.5
   param seam 0.0
@@ -465,7 +408,6 @@ point flat_left_round_3_5_nurbs
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 3.5
   param seam 0.0
@@ -483,7 +425,6 @@ point flat_left_round_8
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 8.0
   param seam 0.0
@@ -499,7 +440,6 @@ point flat_left_round_8_nurbs
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 8.0
   param seam 0.0
@@ -517,7 +457,6 @@ point flat_left_low_round_2
   param blend round
   param edges both
   param h 22.0
-  param kind cone
   param nurbs off
   param r 2.0
   param seam 0.0
@@ -533,7 +472,6 @@ point flat_left_low_round_2_nurbs
   param blend round
   param edges both
   param h 22.0
-  param kind cone
   param nurbs on
   param r 2.0
   param seam 0.0
@@ -551,7 +489,6 @@ point flat_left_rim_round_4_5
   param blend round
   param edges rim
   param h 25.0
-  param kind cone
   param nurbs off
   param r 4.5
   param seam 0.0
@@ -567,7 +504,6 @@ point flat_left_rim_round_4_5_nurbs
   param blend round
   param edges rim
   param h 25.0
-  param kind cone
   param nurbs on
   param r 4.5
   param seam 0.0
@@ -585,7 +521,6 @@ point flat_left_low_round_1
   param blend round
   param edges both
   param h 22.0
-  param kind cone
   param nurbs off
   param r 1.0
   param seam 0.0
@@ -601,7 +536,6 @@ point flat_left_low_round_1_nurbs
   param blend round
   param edges both
   param h 22.0
-  param kind cone
   param nurbs on
   param r 1.0
   param seam 0.0
@@ -619,7 +553,6 @@ point flat_left_round_12
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 12.0
   param seam 0.0
@@ -635,7 +568,6 @@ point flat_left_round_12_nurbs
   param blend round
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 12.0
   param seam 0.0
@@ -653,7 +585,6 @@ point flat_left_chamfer_6
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs off
   param r 6.0
   param seam 0.0
@@ -669,7 +600,6 @@ point flat_left_chamfer_6_nurbs
   param blend chamfer
   param edges both
   param h 25.0
-  param kind cone
   param nurbs on
   param r 6.0
   param seam 0.0
@@ -677,40 +607,6 @@ point flat_left_chamfer_6_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_corner","node":6,"outcome":"blend_corner","rank":0,"volume":null}
-  twin scx PF7257 verdict right=analytic
-  equivalence required the two hold the same faces, so the blend is one solid
-
-point flat_left_cylinder_round_2_27
-  note A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
-  mode sample
-  param angle 20.0
-  param blend round
-  param edges both
-  param h 40.0
-  param kind cylinder
-  param nurbs off
-  param r 2.27
-  param seam 0.0
-  param t 0.3
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-
-point flat_left_cylinder_round_2_27_nurbs
-  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
-  row PF7257
-  mode sample
-  param angle 20.0
-  param blend round
-  param edges both
-  param h 40.0
-  param kind cylinder
-  param nurbs on
-  param r 2.27
-  param seam 0.0
-  param t 0.3
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
   twin scx PF7257 verdict right=analytic
   equivalence required the two hold the same faces, so the blend is one solid
 
@@ -722,7 +618,6 @@ point past_base_rim_round_2
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs off
   param r 2.0
   param seam 0.0
@@ -738,7 +633,6 @@ point past_base_rim_round_2_nurbs
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs on
   param r 2.0
   param seam 0.0
@@ -757,7 +651,6 @@ point past_base_rim_round_1
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs off
   param r 1.0
   param seam 0.0
@@ -773,7 +666,6 @@ point past_base_rim_round_1_nurbs
   param blend round
   param edges both
   param h 12.0
-  param kind cone
   param nurbs on
   param r 1.0
   param seam 0.0
@@ -791,7 +683,6 @@ point past_base_rim_chamfer_2
   param blend chamfer
   param edges both
   param h 12.0
-  param kind cone
   param nurbs off
   param r 2.0
   param seam 0.0
@@ -806,7 +697,6 @@ point past_base_rim_chamfer_2_nurbs
   param blend chamfer
   param edges both
   param h 12.0
-  param kind cone
   param nurbs on
   param r 2.0
   param seam 0.0

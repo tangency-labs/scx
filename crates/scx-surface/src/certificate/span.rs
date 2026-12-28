@@ -14,7 +14,11 @@
 //! the two is a correspondence like any other, so its bound holds for it whatever the seam's
 //! gap; the closure test only steers.
 
+use std::sync::Arc;
+
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_curve::{Curve, CurveError};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::consts::ZONE_DEFAULT;
@@ -104,6 +108,40 @@ pub fn span_bound(
     SpanCertificate::new(surface, rail).bound(a, b, tol, budget, stop)
 }
 
+/// The proved bound of the distance between the surface's line at one `u` and the rail between
+/// the nodes `a` and `b`, both at that `u`: [`span_bound`] with every new node found on the line,
+/// not anywhere on the surface.
+///
+/// A rail along an edge between two walls lies on both. Measured against the surface it may be
+/// found inside one of them, a flat wall reaching past the rail, while the edge and the wall on
+/// its other side are far off (PF10626). Measured against the line it is held by the edge.
+///
+/// # Errors
+///
+/// [`span_bound`]'s, and [`SurfaceError::Defect`] for nodes at two `u`.
+pub fn line_bound(
+    surface: &NurbsSurface<3>,
+    rail: &NurbsCurve<3>,
+    a: Node,
+    b: Node,
+    tol: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SpanBound, SurfaceError> {
+    if a.uv.x != b.uv.x {
+        return Err(SurfaceError::Defect {
+            reason: "a line's nodes at two parameters across it",
+        });
+    }
+    let line = surface
+        .iso(ParamAxis::U, a.uv.x)
+        .map_err(|_| SurfaceError::Defect {
+            reason: "a surface's line inside its domain could not be read",
+        })?;
+    let line = Curve::Nurbs(Arc::new(line));
+    SpanCertificate::new(surface, rail).bound_along(a, b, tol, Some(&line), budget, stop)
+}
+
 /// [`span_bound`] for many spans of one surface and one rail: the surface's Bezier patches,
 /// the rail's spans and the knot lines are built once, at the first span, and each patch's
 /// forms when a segment first lands in it, then shared by every later span. The bounds are
@@ -131,7 +169,6 @@ struct Prepared {
     /// Per direction (`u`, then `v`) the ends of the domain where the surface closes across
     /// them ([`seams`]).
     seams: [Option<[f64; 2]>; 2],
-    binomials: Vec<Vec<f64>>,
 }
 
 /// The frame's axes.
@@ -172,11 +209,6 @@ impl Prepared {
             .map(|p| p.degrees.0 + p.degrees.1)
             .max()
             .unwrap_or(0);
-        let binomials = if most > MAX_DIAGONAL {
-            Vec::new()
-        } else {
-            pascal(most)
-        };
         let seams = seams(surface);
         Ok(Self {
             centre,
@@ -186,7 +218,6 @@ impl Prepared {
             rails,
             knots,
             most,
-            binomials,
         })
     }
 }
@@ -213,6 +244,20 @@ impl<'a> SpanCertificate<'a> {
         a: Node,
         b: Node,
         tol: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, SurfaceError> {
+        self.bound_along(a, b, tol, None, budget, stop)
+    }
+
+    /// [`SpanCertificate::bound`] with every new node on `line`, the surface's own at the `u`
+    /// both nodes are at, where one is given ([`line_bound`]).
+    fn bound_along(
+        &mut self,
+        a: Node,
+        b: Node,
+        tol: Accuracy,
+        line: Option<&Curve>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SpanBound, SurfaceError> {
@@ -254,7 +299,6 @@ impl<'a> SpanCertificate<'a> {
             forms_of,
             rails,
             knots,
-            binomials,
             seams,
             ..
         } = prepared;
@@ -306,7 +350,7 @@ impl<'a> SpanCertificate<'a> {
                     });
                 }
             };
-            let bound = segment_bound(piece, span, seg, binomials)?;
+            let bound = segment_bound(piece, span, seg)?;
             let wide = bound.is_none_or(|b| b > tol);
             if wide && seg.depth < MAX_HALVINGS && segments < MAX_SEGMENTS {
                 // An end farther than `tol` from its rail point (a cut's node placed by the
@@ -336,12 +380,21 @@ impl<'a> SpanCertificate<'a> {
                 // prove the rail's point farther than `tol` from the whole surface, so no
                 // correspondence brings this piece within it; only where it cannot does the
                 // global search decide.
-                let foot = match local_foot(surface, q, uv_mid, budget, stop)? {
-                    Some((at, distance)) if distance <= tol => Some(at),
-                    _ if farther_than(patches, q, tol, budget, stop)? == Some(true) => None,
-                    _ => {
-                        let f = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
-                        (f.distance <= tol).then_some(f.at)
+                let foot = if let Some(line) = line {
+                    let f = line
+                        .invert_within(q, None, budget, stop)
+                        .map_err(on_line)?
+                        .into_foot();
+                    (f.distance <= tol).then_some(Point2::new(uv_mid.x, f.at))
+                } else {
+                    match local_foot(surface, q, uv_mid, budget, stop)? {
+                        Some((at, distance)) if distance <= tol => Some(at),
+                        _ if farther_than(patches, q, tol, budget, stop)? == Some(true) => None,
+                        _ => {
+                            let f =
+                                invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
+                            (f.distance <= tol).then_some(f.at)
+                        }
                     }
                 };
                 let Some(foot) = foot else {
@@ -383,6 +436,17 @@ impl<'a> SpanCertificate<'a> {
             }
         }
         Ok(SpanBound::Bounded(Length::from_mm(worst)))
+    }
+}
+
+/// A failed search for a rail's point on a surface's line.
+fn on_line(e: CurveError) -> SurfaceError {
+    match e {
+        CurveError::Exhausted(e) => SurfaceError::Exhausted(e),
+        CurveError::Stopped => SurfaceError::Stopped,
+        _ => SurfaceError::Defect {
+            reason: "a rail's point could not be found on the surface's line",
+        },
     }
 }
 
@@ -550,30 +614,6 @@ fn cut(seg: Segment, knots: &[Vec<f64>; 3]) -> Option<Vec<Segment>> {
     Some(out)
 }
 
-/// Pascal's triangle to row `n`, exact in `f64` for `n <= 52`.
-fn pascal(n: usize) -> Vec<Vec<f64>> {
-    let mut rows: Vec<Vec<f64>> = vec![vec![1.0]];
-    for i in 1..=n {
-        let prev = rows.last().cloned().unwrap_or_default();
-        let row = (0..=i)
-            .map(|k| {
-                let l = if k == 0 {
-                    0.0
-                } else {
-                    prev.get(k - 1).copied().unwrap_or(0.0)
-                };
-                l + prev.get(k).copied().unwrap_or(0.0)
-            })
-            .collect();
-        rows.push(row);
-    }
-    rows
-}
-
-fn binomial(b: &[Vec<f64>], n: usize, k: usize) -> f64 {
-    b.get(n).and_then(|r| r.get(k)).copied().unwrap_or(f64::NAN)
-}
-
 /// `f` with its first parameter reversed (`ru`) and its second (`rv`).
 fn reversed(f: &Bounded, ru: bool, rv: bool) -> Result<Bounded, SurfaceError> {
     if !(ru || rv) {
@@ -598,7 +638,7 @@ fn reversed(f: &Bounded, ru: bool, rv: bool) -> Result<Bounded, SurfaceError> {
 /// coefficient `c_k = sum_(i + j = k) b_ij C(du, i) C(dv, j) / C(du + dv, k)` (a convex
 /// combination, so the carried error passes; the weights round twice each and the sum once
 /// per term).
-fn diagonal(f: &Bounded, b: &[Vec<f64>]) -> Result<Bounded, SurfaceError> {
+fn diagonal(f: &Bounded) -> Result<Bounded, SurfaceError> {
     let (du, dv) = f.f.degrees();
     let n = du + dv;
     let c = f.f.coefficients();
@@ -606,7 +646,7 @@ fn diagonal(f: &Bounded, b: &[Vec<f64>]) -> Result<Bounded, SurfaceError> {
     for i in 0..=du {
         for j in 0..=dv {
             if let (Some(slot), Some(&x)) = (out.get_mut(i + j), c.get(i * (dv + 1) + j)) {
-                *slot += x * (binomial(b, du, i) * binomial(b, dv, j) / binomial(b, n, i + j));
+                *slot += x * (binomial(du, i) * binomial(dv, j) / binomial(n, i + j));
             }
         }
     }
@@ -624,7 +664,6 @@ fn segment_bound(
     piece: &(Point2, Point2, [Bounded; 4]),
     span: &(f64, f64, [Bounded; 4]),
     seg: Segment,
-    b: &[Vec<f64>],
 ) -> Result<Option<f64>, SurfaceError> {
     let (lo, hi, h) = piece;
     let local = |x: f64, lo: f64, hi: f64| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -637,7 +676,7 @@ fn segment_bound(
             (su0.min(su1), su0.max(su1)),
             (sv0.min(sv1), sv0.max(sv1)),
         );
-        s.push(diagonal(&reversed(&f, su0 > su1, sv0 > sv1)?, b)?);
+        s.push(diagonal(&reversed(&f, su0 > su1, sv0 > sv1)?)?);
     }
     let (s0, s1, rh) = span;
     let (r0, r1) = (local(seg.t0, *s0, *s1), local(seg.t1, *s0, *s1));

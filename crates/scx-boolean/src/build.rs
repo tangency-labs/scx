@@ -2985,12 +2985,14 @@ fn net_over(
     // merge onto a net allows (`made_merge::net_cover`), and never more than a thousandth of the
     // zone: far from the origin that rounding passes the zone, and such a shift is a real one.
     let rounding = (192.0 * f64::EPSILON * ops.size()).min(1e-3 * tol);
+    let mut group: Option<BTreeSet<FaceId>> = None;
     for &(f, by) in &moved {
         let sizes = [rounding, tol];
+        let group = group.get_or_insert_with(|| faces.iter().copied().collect());
         // beside a shallow wall, or at a shallow line of two, even a rounding goes far
         if by > 0.0
-            && !(net_edges_stay(m, faces, f, &on, by, sizes, budget, stop)?
-                && net_corners_stay(m, faces, f, &on, by, sizes, budget)?)
+            && !(net_edges_stay(m, group, f, &on, by, sizes, budget, stop)?
+                && net_corners_stay(m, (faces, group), f, &on, by, sizes, budget)?)
         {
             return Ok(None);
         }
@@ -3009,12 +3011,12 @@ fn net_over(
 }
 
 /// Whether no edge of the face `f` moves past `tol` where `f` goes onto the flat net `on`, at most
-/// `by` away: [`edge_stays`] at every face beside `f` but those of the group `faces`, which go onto
+/// `by` away: [`edge_stays`] at every face beside `f` but those of the `group`, which go onto
 /// `on` too.
 #[allow(clippy::too_many_arguments)]
 fn net_edges_stay(
     m: &Imprint,
-    faces: &[FaceId],
+    group: &BTreeSet<FaceId>,
     f: FaceId,
     on: &Surface,
     by: f64,
@@ -3026,7 +3028,7 @@ fn net_edges_stay(
     for u in face.uses() {
         let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
         for (x, fin) in edge.uses().zip(edge.fins()) {
-            if faces.contains(&fin.face) {
+            if group.contains(&fin.face) {
                 continue;
             }
             let x = x.ok_or_else(defect)?;
@@ -3051,7 +3053,7 @@ fn net_edges_stay(
 // perf: one scan of the draft's edges, then one box for each use at a vertex.
 fn net_corners_stay(
     m: &Imprint,
-    faces: &[FaceId],
+    (faces, group): (&[FaceId], &BTreeSet<FaceId>),
     f: FaceId,
     on: &Surface,
     by: f64,
@@ -3096,7 +3098,7 @@ fn net_corners_stay(
                 continue;
             };
             for (x, fin) in edge.uses().zip(edge.fins()) {
-                if faces.contains(&fin.face) {
+                if group.contains(&fin.face) {
                     continue;
                 }
                 let x = x.ok_or_else(defect)?;
@@ -3118,7 +3120,7 @@ fn net_corners_stay(
                     face: fin.face,
                     edge: edge.id(),
                     along,
-                    of_group: edge.fins().any(|x| faces.contains(&x.face)),
+                    of_group: edge.fins().any(|x| group.contains(&x.face)),
                 });
             }
         }
@@ -4588,11 +4590,13 @@ fn spliced(
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    // A straight edge either writer finds off a plane survivor, one run along it within the
-    // coincidence as the contact stage matched it, is recorded with its gap and the loops
-    // are written again, as imprint's writer records it ([`crate::imprint::record_plane_run`],
-    // PF605/PF1179: a joined top whose edges lie a tie off the joined plane). Each edge is
-    // recorded once; past that the writer's refusal stands.
+    // An edge either writer finds off the survivor within the coincidence of the two is recorded
+    // with its proved distance and the loops are written again, as imprint's writer records it
+    // ([`crate::imprint::record_off`]): a joined top whose edges lie a tie off the joined plane
+    // (PF605/PF1179), or the far rim of a wall joined to one `1e-5` narrower, whose distance reads
+    // the last digit past the resolution unless its seam lies along the axes (PF10284). Each edge
+    // is recorded once; past that the writer's refusal stands.
+    // perf: one proved distance, only for an edge the writer refused.
     let operand = kept.get(&survivor).map_or(Side::A, |k| k.side).operand();
     let of = kept.get(&survivor).map_or(survivor, |k| k.of);
     // An edge with no exact pcurve on the survivor's surface (a section of two curved
@@ -4695,9 +4699,18 @@ fn spliced(
             break (got, fitted);
         };
         let (edge, miss) = (*edge, *miss);
-        let within = crate::imprint::met(ops, &m.draft, edge, operand, of);
+        let zone = doc.resolution().zone().mm();
         if recorded.contains(&edge)
-            || !crate::imprint::record_plane_run(&mut m.draft, edge, miss, &surface, within)?
+            || !crate::imprint::record_off(
+                ops,
+                &mut m.draft,
+                (edge, miss),
+                &surface,
+                (operand, of),
+                zone,
+                budget,
+                stop,
+            )?
         {
             break (got, fitted);
         }

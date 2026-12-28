@@ -2322,3 +2322,295 @@ fn a_mirrored_frustum_s_flat_goes_as_the_plain_one_s() {
         }
     });
 }
+
+#[test]
+fn the_square_and_sloping_ends_keep_their_short_pieces_of_a_side_chord() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (s, c) = scx_num::fmath::sin_cos(0.04);
+    let axis = Vec3::new(-s, 0., c);
+    let across = Vec3::new(c, 0., s);
+    let o = Point3::new(-1., 1., 0.4);
+    let f = Frame::new(o - axis * 8.5, axis, across).unwrap();
+    let bar = scx_make::cylinder(&f, mm(11.), mm(17.), cx).unwrap().body;
+    let slab = scx_make::block(&frame(-10., -11.5, -9.25), [20., 23., 18.5].map(mm), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&slab, &bar, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let id = b.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(axis) > 1. - 1e-12)
+    }).unwrap().id();
+    let volume = valid(&b, cx);
+    // In the radial coordinate u the chord at y = 11.5 runs from
+    // -tip to tip. On the moved end z = 0.4 + (8.5 + d)c + us.
+    let tip = (121_f64 - 10.5 * 10.5).sqrt();
+    for (sign, delta) in [
+        (1., -4e-7),
+        (1., -1e-7),
+        (1., 0.),
+        (1., 6e-7),
+        (1., 1e-5),
+        (1., 5e-6),
+        (-1., 1e-5),
+    ] {
+        let d = (8.85 - sign * tip * s) / c - 8.5 + sign * delta;
+        let target = b
+            .face(id)
+            .unwrap()
+            .surface()
+            .transformed(&Affine::translation(axis * d))
+            .unwrap()
+            .0;
+        for explicit in [false, true] {
+            let edit = if explicit {
+                direct::replace_faces(&b, &[(id, target.clone())], cx)
+            } else {
+                direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+            }
+            .unwrap();
+            let made = &edit.body;
+            assert!(valid(made, cx) > volume);
+            no_tool(&edit.changes);
+            let kept = edit.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            if explicit {
+                assert_eq!(made.face(kept[0]).unwrap().surface(), &target);
+            }
+            if delta < -1e-7 {
+                // Just before contact the arc is still longer than
+                // a zone, even when its projection is shorter.
+                let u = (8.85 - (8.5 + d) * c) / s;
+                let end = o + axis * (8.5 + d);
+                let a = end + across * tip + Vec3::Y * 10.5;
+                let z = end + across * u + Vec3::Y * (121. - u * u).sqrt();
+                assert!(made.edges().any(|e| {
+                    let p = e.start().point();
+                    let q = e.end().point();
+                    (a.distance(p) < 1e-7 && z.distance(q) < 1e-7)
+                        || (a.distance(q) < 1e-7 && z.distance(p) < 1e-7)
+                }));
+            }
+            if delta > 0. {
+                // All three vertices have to be distinct even though the
+                // two planes are less than one zone apart at the near tip.
+                let common = (8.85 - (8.5 + d) * c) / s;
+                for u in [-tip, common, tip] {
+                    let t = (8.5 + d).min((8.85 - u * s) / c);
+                    let want = o + Vec3::Y * 10.5 + axis * t + across * u;
+                    assert!(made.vertices().any(|v| v.point().distance(want) < 1e-7));
+                }
+            }
+            let back = direct::move_faces(made, &kept, Motion::Offset(mm(-d)), cx).unwrap();
+            assert!((valid(&back.body, cx) - volume).abs() < 1e-7);
+        }
+    }
+}
+
+/// A bar of radius 10 between z = -10 and 10, cut by an end that leans `lean` degrees towards
+/// `turn`, through z = 10 at 3 from the axis, and by upright sides (their direction, their
+/// distance). The planes that bound it, the square end first and the leaning one third.
+fn leaning_end(
+    [lean, turn]: [f64; 2],
+    sides: &[[f64; 2]],
+    cx: &mut Cx<'_>,
+) -> (Brep, Vec<(Vec3, f64)>) {
+    let turned = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.)
+    };
+    let (s, c) = scx_num::fmath::sin_cos(lean.to_radians());
+    let n = turned(turn) * s + Vec3::Z * c;
+    let mut planes = vec![(Vec3::Z, 10.), (-Vec3::Z, 10.), (n, 3. * s + 10. * c)];
+    planes.extend(sides.iter().map(|&[deg, off]| (turned(deg), off)));
+    let mut b = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(30.), cx)
+        .unwrap()
+        .body;
+    for &(n, off) in planes.iter().filter(|(n, _)| *n != -Vec3::Z) {
+        let x = n.cross(if n.x.abs() < 0.6 { Vec3::X } else { Vec3::Y });
+        let x = x.normalized().unwrap().as_vec();
+        let y = n.cross(x);
+        let at = Point3::ORIGIN + n * off - (x + y) * 60.;
+        let tool = scx_make::block(
+            &Frame::new(at, n, x).unwrap(),
+            [120., 120., 60.].map(mm),
+            cx,
+        )
+        .unwrap()
+        .body;
+        b = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    (b, planes)
+}
+
+/// Every corner of the bar behind `planes`: where two of them meet the wall, or three meet
+/// within it.
+fn corners(planes: &[(Vec3, f64)]) -> Vec<Point3> {
+    let mut out = Vec::new();
+    let mut add = |p: Point3| {
+        if planes.iter().all(|(n, c)| n.dot(p.to_vec()) <= c + 1e-11) {
+            out.push(p);
+        }
+    };
+    for (i, &(n, c)) in planes.iter().enumerate() {
+        for (j, &(m, e)) in planes.iter().enumerate().skip(i + 1) {
+            let run = n.cross(m);
+            if run.length() < 1e-9 {
+                continue;
+            }
+            let at = Point3::ORIGIN + (m.cross(run) * c + run.cross(n) * e) / run.dot(run);
+            for &(w, f) in planes.iter().skip(j + 1) {
+                let rate = w.dot(run);
+                if rate.abs() > 1e-9 {
+                    let p = at + run * ((f - w.dot(at.to_vec())) / rate);
+                    if p.x * p.x + p.y * p.y < 100. {
+                        add(p);
+                    }
+                }
+            }
+            let a = run.x * run.x + run.y * run.y;
+            let b = at.x * run.x + at.y * run.y;
+            let disc = b * b - a * (at.x * at.x + at.y * at.y - 100.);
+            if a > 1e-15 && disc > 0. {
+                for root in [disc.sqrt(), -disc.sqrt()] {
+                    add(at + run * ((root - b) / a));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The end `pick` of [`leaning_end`] and how far it goes to stand `past` the tip of the side
+/// `side`, on the end of its chord that `sign` names.
+fn to_tip(planes: &[(Vec3, f64)], pick: usize, side: usize, sign: f64) -> f64 {
+    let [(n, c), (m, e), (w, off)] = [pick, 2 - pick, side].map(|i| *planes.get(i).unwrap());
+    let across = Vec3::new(-w.y, w.x, 0.) * sign;
+    let at = w * off + across * (100. - off * off).sqrt();
+    let tip = at + Vec3::Z * ((e - m.dot(at)) / m.z);
+    n.dot(tip) - c
+}
+
+fn end_of(b: &Brep, (n, c): (Vec3, f64)) -> FaceId {
+    let mut all = b.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(p, m)| (m - n).length() < 1e-9 && (n.dot(p.to_vec()) - c).abs() < 1e-7)
+    });
+    let id = all.next().unwrap().id();
+    assert!(all.next().is_none());
+    id
+}
+
+/// Lean and turn, sides, the end picked, the side and which end of its chord, how far past
+/// the tip, corners, how far off, whether the way back is built.
+type Case<'a> = (
+    [f64; 2],
+    &'a [[f64; 2]],
+    usize,
+    (usize, f64),
+    f64,
+    usize,
+    f64,
+    bool,
+);
+
+/// Beside the tip of a side's chord every corner stands where the planes and the wall meet, the
+/// two ends of an edge of one to two resolutions apart too. Only corners within the resolution
+/// of each other are one.
+#[test]
+fn an_end_beside_a_tip_keeps_every_corner() {
+    let two: &[[f64; 2]] = &[[90., 9.5], [-90., 7.]];
+    let slight = 0.04_f64.to_degrees();
+    let cases: [Case<'_>; 7] = [
+        // A chord of 1.8e-5 on the leaning end, which the cut puts there.
+        ([slight, 35.], two, 0, (4, 1.), 6e-7, 10, 1e-6, true),
+        // One of 2e-5 on the square end.
+        ([10., 80.], two, 2, (3, 1.), 6e-7, 10, 1e-6, false),
+        // An arc of 9e-6: its two ends are one.
+        ([20., 35.], &[[90., 8.]], 0, (3, 1.), 3e-6, 5, 1e-5, true),
+        // The wall is cut away on the side where an arc would be short.
+        (
+            [1., 80.],
+            &[[90., 9.999]],
+            2,
+            (3, -1.),
+            -1e-7,
+            6,
+            1e-9,
+            true,
+        ),
+        // The free tip is the end of a short arc on the way back.
+        ([slight, 35.], two, 0, (3, 1.), 6e-7, 10, 1e-9, true),
+        ([slight, 35.], two, 0, (3, 1.), 9e-6, 10, 1e-9, true),
+        ([slight, 0.], &[[90., 8.]], 0, (3, 1.), 6e-7, 6, 1e-9, true),
+    ];
+    for (k, (lean, sides, pick, (side, sign), past, count, off, returns)) in
+        cases.into_iter().enumerate()
+    {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, planes) = leaning_end(lean, sides, cx);
+        let volume = valid(&b, cx);
+        let d = to_tip(&planes, pick, side, sign) + past;
+        let id = end_of(&b, planes[pick]);
+        let edit = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+            .unwrap_or_else(|e| panic!("case {k}: {e:?}"));
+        valid(&edit.body, cx);
+        let mut moved = planes.clone();
+        moved[pick].1 += d;
+        let kept = edit.changes.faces.kept(id);
+        assert_eq!(kept, [end_of(&edit.body, moved[pick])], "case {k}");
+        assert_eq!(edit.body.vertices().count(), count, "case {k}");
+        for p in corners(&moved) {
+            assert!(
+                edit.body.vertices().any(|v| v.point().distance(p) <= off),
+                "case {k}: no corner at {p:?}"
+            );
+        }
+        if returns {
+            let back = direct::move_faces(&edit.body, &kept, Motion::Offset(mm(-d)), cx)
+                .unwrap_or_else(|e| panic!("case {k}, back: {e:?}"));
+            assert!((valid(&back.body, cx) - volume).abs() < 1e-7, "case {k}");
+            assert_eq!(back.body.vertices().count(), b.vertices().count());
+        }
+    }
+}
+
+/// Whatever unit of work the limit falls on, an end cut on the way to its place is exhausted.
+/// A stop ends it as one.
+#[test]
+fn a_limit_or_a_stop_beside_a_tip_ends_the_edit() {
+    let doc = Document::default();
+    let (b, planes) = leaning_end(
+        [0.04_f64.to_degrees(), 35.],
+        &[[90., 9.5], [-90., 7.]],
+        &mut PlainCx::new().cx(&doc),
+    );
+    let id = end_of(&b, planes[0]);
+    let d = to_tip(&planes, 0, 3, 1.) + 9e-6;
+    let run = |cx: &mut Cx<'_>| direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx);
+    let mut full = PlainCx::new();
+    let out = run(&mut full.cx(&doc)).unwrap();
+    let total = full.charged();
+    assert_eq!(total, out.report.work);
+    for limit in 0..total {
+        let out = run(&mut PlainCx::with_budget(limit).cx(&doc));
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&mut PlainCx::new().cx_stopping(&doc, &stop)),
+        Err(scx_offset::OffsetError::Stopped)
+    ));
+}

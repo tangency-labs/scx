@@ -228,6 +228,8 @@ enum Skip {
 /// The edges at each vertex, an edge twice at a vertex it starts and ends at.
 struct Stars {
     at: Vec<Vec<EdgeId>>,
+    /// The vertices read, sorted, where not all are: `at` has a star for each.
+    only: Option<Vec<VertexId>>,
 }
 
 impl Stars {
@@ -243,17 +245,50 @@ impl Stars {
                 }
             }
         }
-        Self { at }
+        Self { at, only: None }
+    }
+
+    /// The stars of `only` alone, for one join or merge: any other vertex has none here.
+    fn at(t: &Tables, mut only: Vec<VertexId>) -> Self {
+        only.sort_unstable();
+        only.dedup();
+        let mut at: Vec<Vec<EdgeId>> = vec![Vec::new(); only.len()];
+        for (id, geom) in t.edges.iter() {
+            for v in geom.ends {
+                if let Ok(i) = only.binary_search(&v)
+                    && let Some(star) = at.get_mut(i)
+                {
+                    star.push(id);
+                }
+            }
+        }
+        Self {
+            at,
+            only: Some(only),
+        }
+    }
+
+    /// Where `v`'s star is in `at`.
+    fn slot(&self, v: VertexId) -> Option<usize> {
+        match &self.only {
+            Some(only) => only.binary_search(&v).ok(),
+            None => Some(v.index()),
+        }
     }
 
     fn star(&self, v: VertexId) -> &[EdgeId] {
-        self.at.get(v.index()).map_or(&[], Vec::as_slice)
+        let star = self.slot(v).and_then(|i| self.at.get(i));
+        star.map_or(&[], Vec::as_slice)
+    }
+
+    fn star_mut(&mut self, v: VertexId) -> Option<&mut Vec<EdgeId>> {
+        self.slot(v).and_then(|i| self.at.get_mut(i))
     }
 
     /// `edge`, which ran between `ends`, is gone.
     fn drop_edge(&mut self, edge: EdgeId, ends: [VertexId; 2]) {
         for v in ends {
-            if let Some(star) = self.at.get_mut(v.index())
+            if let Some(star) = self.star_mut(v)
                 && let Some(i) = star.iter().position(|&e| e == edge)
             {
                 star.remove(i);
@@ -264,7 +299,7 @@ impl Stars {
     /// `gone` is `keep` at the vertices `ends`.
     fn rename(&mut self, gone: EdgeId, keep: EdgeId, ends: [VertexId; 2]) {
         for v in ends {
-            if let Some(star) = self.at.get_mut(v.index()) {
+            if let Some(star) = self.star_mut(v) {
                 for e in star.iter_mut().filter(|e| **e == gone) {
                     *e = keep;
                 }
@@ -841,7 +876,8 @@ impl Draft {
             .into());
         }
         let plan = self.plan_faces(edge, protected, *doc, true)?;
-        let mut stars = Stars::of(&self.t);
+        let ends = plan.twins.iter().filter_map(|&e| self.t.edges.get(e));
+        let mut stars = Stars::at(&self.t, ends.flat_map(|g| g.ends).collect());
         Ok(self.apply_faces(plan, &mut stars))
     }
 
@@ -1119,7 +1155,7 @@ impl Draft {
                     continue;
                 };
                 let fins = adj.fins.iter().map(|x| {
-                    if absorbed.contains(&x.face) {
+                    if x.face != survivor && recs.contains_key(&x.face) {
                         Fin::new(survivor, x.sense)
                     } else {
                         *x
@@ -1146,21 +1182,17 @@ impl Draft {
             fixes,
         } = plan;
         // The twins each absorbed face's merge reports: those it bounds.
-        let bounded: Vec<Vec<EdgeId>> = absorbed
-            .iter()
-            .map(|&f| {
-                twins
-                    .iter()
-                    .copied()
-                    .filter(|e| {
-                        self.t
-                            .adjacency
-                            .get(*e)
-                            .is_some_and(|a| a.fins.iter().any(|x| x.face == f))
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut bounded: BTreeMap<FaceId, Vec<EdgeId>> =
+            absorbed.iter().map(|&f| (f, Vec::new())).collect();
+        for &e in &twins {
+            for x in self.t.adjacency.get(e).iter().flat_map(|a| &a.fins) {
+                if let Some(of_face) = bounded.get_mut(&x.face)
+                    && of_face.last() != Some(&e)
+                {
+                    of_face.push(e);
+                }
+            }
+        }
         for &f in &absorbed {
             self.merge_face(f, survivor);
         }
@@ -1184,11 +1216,10 @@ impl Draft {
         }
         absorbed
             .into_iter()
-            .zip(bounded)
-            .map(|(absorbed, removed)| FaceMerge {
+            .map(|absorbed| FaceMerge {
                 absorbed,
                 survivor,
-                removed,
+                removed: bounded.remove(&absorbed).unwrap_or_default(),
             })
             .collect()
     }
@@ -1213,31 +1244,32 @@ impl Draft {
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         let plan = self.plan_join(vertex, protected, &stars, false, *doc)?;
         Ok(self.apply_join(plan, &mut stars))
     }
 
     /// [`Draft::join_edges_at`] with no edge protected for a caller that writes the faces'
     /// pcurves again: where two uses' pcurves are not one curve running on, the first's
-    /// stands in for the joined use. Returns the join and the faces whose pcurves the
-    /// caller must write (each face of the two edges); on the writer's refusal the caller
-    /// puts the draft back.
+    /// stands in for the joined use. Returns the join, the faces whose pcurves the
+    /// caller must write (each face of the two edges) and the draft as it was; on the writer's
+    /// refusal the caller puts that back.
     fn join_edges_at_rewriting(
         &mut self,
         vertex: VertexId,
         doc: Document,
-    ) -> Result<(EdgeJoin, Vec<FaceId>), Refusal> {
+    ) -> Result<(EdgeJoin, Vec<FaceId>, Self), Refusal> {
         if self.t.vertices.get(vertex).is_none() {
             return Err(Absent {
                 entity: vertex.into(),
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         let plan = self.plan_join(vertex, &BTreeSet::new(), &stars, true, doc)?;
         let faces = plan.faces.iter().map(|(f, _)| *f).collect();
-        Ok((self.apply_join(plan, &mut stars), faces))
+        let before = self.clone();
+        Ok((self.apply_join(plan, &mut stars), faces, before))
     }
 
     /// [`Draft::join_edges_at`] with no edge protected, where two uses' pcurves need not be
@@ -1254,8 +1286,7 @@ impl Draft {
         vertex: VertexId,
         doc: &Document,
     ) -> Result<EdgeJoin, Refusal> {
-        let backup = self.clone();
-        let (join, faces) = self.join_edges_at_rewriting(vertex, *doc)?;
+        let (join, faces, backup) = self.join_edges_at_rewriting(vertex, *doc)?;
         if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
             return Ok(join);
         }
@@ -1281,8 +1312,7 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<EdgeJoin, Refusal> {
-        let backup = self.clone();
-        let (join, faces) = self.join_edges_at_rewriting(vertex, *doc)?;
+        let (join, faces, backup) = self.join_edges_at_rewriting(vertex, *doc)?;
         for f in faces {
             let ok = match self.write_pcurves(f, doc) {
                 Ok(()) => true,
@@ -1365,7 +1395,7 @@ impl Draft {
             }
             .into());
         }
-        let mut stars = Stars::of(&self.t);
+        let mut stars = Stars::at(&self.t, vec![vertex]);
         // the draft before a turn, put back if the join is refused after it
         let facing = self.facing_at(vertex, &stars);
         let before = facing.map(|_| self.clone());
@@ -1430,19 +1460,24 @@ impl Draft {
             }
             .into());
         }
-        let backup = self.clone();
-        let mut stars = Stars::of(&self.t);
-        if let Some(e) = self.facing_at(vertex, &stars) {
+        let mut stars = Stars::at(&self.t, vec![vertex]);
+        // the draft before a turn, put back if the join is refused after it
+        let facing = self.facing_at(vertex, &stars);
+        let before = facing.map(|_| self.clone());
+        if let Some(e) = facing {
             self.turn_edge(e);
         }
         let plan = match self.splice(vertex, &stars, *doc, proofs) {
             Ok(plan) => plan,
             Err(skip) => {
-                *self = backup;
+                if let Some(b) = before {
+                    *self = b;
+                }
                 return Err(skip.into());
             }
         };
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
+        let backup = before.unwrap_or_else(|| self.clone());
         let join = self.apply_join(plan, &mut stars);
         for f in faces {
             let refused = match self.write_pcurves_under(f, doc, proofs) {
@@ -2653,7 +2688,7 @@ impl Draft {
         self.remove_vertex(vertex);
         stars.rename(gone, keep, gone_ends);
         stars.rename(gone, keep, ends);
-        if let Some(star) = stars.at.get_mut(vertex.index()) {
+        if let Some(star) = stars.star_mut(vertex) {
             star.clear();
         }
         EdgeJoin {

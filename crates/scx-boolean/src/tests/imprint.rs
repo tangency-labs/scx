@@ -592,7 +592,13 @@ fn a_wall_ending_inside_a_face_imprints_a_slit() {
         let mut scratch = Scratch::new();
         let mut cx =
             scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-        let done = crate::imprint_op::imprint_with_slits(&square, &wall, &mut cx).unwrap();
+        let done = crate::imprint_op::imprint_with_slits(
+            &square,
+            &wall,
+            &mut Budget::unlimited(),
+            &mut cx,
+        )
+        .unwrap();
         let b = &done.body;
         assert!(!done.changes.is_empty());
         assert_eq!(

@@ -20,6 +20,7 @@ use super::{FaceEdge, FaceRead, Layout, about_axis};
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::loop_chain::{Fork, closed_chains};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use scx_num::frame::Frame;
 
@@ -223,26 +224,11 @@ pub(super) fn rebuilt_loops(
             [e[1], e[0]]
         })
     };
-    let mut left: Vec<(&EdgeUse, [VertexId; 2])> = other
-        .into_iter()
-        .map(|u| span(u).map(|s| (u, s)))
-        .collect::<Option<_>>()?;
-    let mut new_loops = Vec::new();
-    while !left.is_empty() {
-        let (u, [from, mut to]) = left.remove(0);
-        let mut lp = vec![u.clone()];
-        while to != from {
-            let mut next = left.iter().enumerate().filter(|(_, (_, s))| s[0] == to);
-            let (j, _) = next.next()?;
-            if next.next().is_some() {
-                return None;
-            }
-            let (u, s) = left.remove(j);
-            lp.push(u.clone());
-            to = s[1];
-        }
-        new_loops.push(LoopRecord::new(lp));
-    }
+    let spans: Vec<[VertexId; 2]> = other.iter().map(|u| span(u)).collect::<Option<_>>()?;
+    let new_loops = closed_chains(&spans, Fork::Refused)?.into_iter().map(|c| {
+        let uses = c.into_iter().filter_map(|i| other.get(i));
+        LoopRecord::new(uses.map(|&u| u.clone()).collect())
+    });
     let mut loops: Vec<LoopRecord> = rec.loops.clone();
     *loops.get_mut(at)? = LoopRecord::new(seam_loop);
     loops.extend(new_loops);

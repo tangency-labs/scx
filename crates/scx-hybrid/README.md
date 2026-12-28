@@ -149,6 +149,23 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
+## Previewing Boolean creases
+
+For a display mesh with indexed Boolean creases, call
+`Solid::preview_creases_with_budget` with a registry, padded domain, mesh
+settings, budget and cancellation token. It lowers the expression into
+scalar supports and clips those supports together. The method can refuse
+coincident patches, oversized decompositions and singular samples. It
+returns the same unresolved cell diagnostics as a preview. It does not
+authorize conversion to a body. The regular `preview_with_budget` remains
+available for general fields.
+
+This call always fits the mesh to the zero surfaces. Even the mesh before
+the fit can cross itself at the scale of its coordinates' rounding, and the
+fit can add a crossing where walls are much thinner than a cell. If you need
+clearance, check the unresolved cells and require `Mesh::self_contact` to
+answer clear. Its answer can itself be unresolved, which is no clearance.
+
 ## Bounds over a cell
 
 Use `BrepSolid::cell_report(cell, &mut budget, &stop)` to spend additional

@@ -376,6 +376,12 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
+/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
+/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
+    if m < hi { m } else { lo }
+}
+
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
 /// span (no knot strictly inside it), in the span's power form about the box's middle, as
 /// [`nurbs`]: `None` for a point, a box across a knot, or one not finite. A rational curve is
@@ -406,7 +412,7 @@ fn centred_in<const D: usize, const L: usize>(
     if knot_inside(knots, lo, hi) {
         return None;
     }
-    let m = 0.5 * lo + 0.5 * hi;
+    let m = short_of(0.5 * lo + 0.5 * hi, lo, hi);
     let p = kv.degree();
     let span = kv.span(m, Approach::Above).ok()?;
     let nb = basis(knots, p, span, m).ok()?;

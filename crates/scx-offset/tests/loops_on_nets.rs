@@ -18,12 +18,14 @@ use scx_make::{Span, extrude_joined};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, cylinder, face_at, mm, union, vol};
 
@@ -206,4 +208,62 @@ fn a_sharp_joint_across_a_rim_is_a_crossing_and_a_seam_is_not() {
             assert!(two.into_iter().any(on), "{name}: {two:?}");
         }
     }
+}
+
+/// Two windows in a round wall, the upper one's lower edge `by` over the lower one's upper edge: two arcs of one
+/// length in two planes. Nearer than an edge's own accuracy they lie along each other, though the
+/// planes part them (#913); clear of it they do not.
+#[test]
+fn arcs_a_hair_apart_in_two_planes_lie_along_each_other() {
+    let pin = cylinder([0., 0., -5.], [0., 0., 1.], 1., 10.);
+    // off the seam, which runs up the wall at +x
+    let low = cut(&pin, &block([0.5, 0.5, -1.], [1., 1., 1.]));
+    let both = cut(&low, &block([0.5, 0.5, 0.5], [1., 1., 1.]));
+    let wall = both
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    assert_eq!(wall.loops().count(), 3);
+    let upper = |z: f64| z > 0.4 && z < 1.6;
+    // the upper window, moved down whole
+    let near = |by: f64| {
+        let mut d = both.clone().into_draft();
+        let down = Vec3::new(0., 0., by - 0.5);
+        let shift = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN + down);
+        for v in both.vertices().filter(|v| upper(v.point().z)) {
+            d.vertex_mut(v.id()).unwrap().point = v.point() + down;
+        }
+        for e in both.edges() {
+            if [e.start(), e.end()].iter().all(|v| upper(v.point().z))
+                && let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(e.id()).unwrap().shape
+            {
+                *curve = curve.transformed(&shift).unwrap().0;
+            }
+        }
+        for f in both.faces() {
+            if f.uses().all(|u| upper(u.edge().start().point().z)) {
+                d.face_mut(f.id()).unwrap().surface = f.surface().transformed(&shift).unwrap().0;
+            }
+        }
+        let runs: Vec<Vec<_>> = wall
+            .loops()
+            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+            .collect();
+        let doc = Document::default();
+        let images = d.exact_loops(wall.surface(), &runs, &doc).unwrap();
+        let loops = &mut d.face_mut(wall.id()).unwrap().loops;
+        for (l, image) in loops.iter_mut().zip(images) {
+            *l = image;
+        }
+        d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let told = |by: f64| {
+        let b = near(by);
+        let f = b.face(wall.id()).unwrap();
+        scx_check::loops_crossed(&b, f, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    assert!(told(5e-6).is_some());
+    assert!(told(-5e-6).is_some());
+    assert_eq!(told(1e-3), None);
+    assert_eq!(told(0.5), None);
 }

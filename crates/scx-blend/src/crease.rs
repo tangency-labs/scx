@@ -221,6 +221,7 @@ mod own_seam;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
 mod rings;
+mod sides;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
@@ -858,6 +859,8 @@ struct Ready {
     walls_of: Vec<Vec<FillWall>>,
     /// What the rounds run past a crease by that is left on the end before it (row PF7049).
     tips: Vec<Tip>,
+    /// Each end of a round with the one it shares its section with ([`sides::pairs`]).
+    pairs: BTreeMap<sides::End, sides::End>,
 }
 
 /// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
@@ -1256,6 +1259,7 @@ fn walled_off(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Overflow>, InsertError> {
+    let joins = sides::plain_joins(plan, budget, cx.stop)?;
     let mut flats = Flats::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(ask) = asks.get(planned.ask()) else {
@@ -1287,7 +1291,7 @@ fn walled_off(
             if r.turned.is_none_or(|t| t.whole) {
                 continue;
             }
-            let face = match fill_walls(body, plan, &r, tol) {
+            let face = match fill_walls(body, plan, &r, &joins, tol) {
                 // the face the rail runs off: the plane whose rims the walls stand on
                 Fill::Walls(walls) => r.faces.iter().copied().find(|f| {
                     walls.iter().any(|w| {
@@ -2441,6 +2445,8 @@ struct Cuts {
     fill: bool,
     /// A chain whose round is off a face another chain rounds: the regions are proved apart.
     near: Option<usize>,
+    /// Where a concave round runs on smoothly into the next ([`sides::plain_joins`]).
+    joins: BTreeSet<VertexId>,
 }
 
 /// Whether `planned` is a chamfer of one open straight edge and `face`, which its section
@@ -2677,6 +2683,11 @@ fn cut_rounds(
             .iter()
             .all(|planned| planned.bend() == Bend::Concave);
     let bend = if fill { Bend::Concave } else { Bend::Convex };
+    let joins = if fill {
+        sides::plain_joins(plan, budget, cx.stop)?
+    } else {
+        BTreeSet::new()
+    };
     let mut walls_of: Vec<Vec<FillWall>> = Vec::new();
     let zone = cx.doc.resolution().zone().mm();
     // the edges of the rounds a floor's one wall trims at both ends too ([`floor_wall`])
@@ -2770,7 +2781,7 @@ fn cut_rounds(
             // pin's #28050); otherwise not: its region's checks (`strayed`) read what a
             // Boolean took away
             let walls = if fill && r.turned.is_some() {
-                match fill_walls(body, plan, &r, tol) {
+                match fill_walls(body, plan, &r, &joins, tol) {
                     Fill::Walls(w) => w,
                     Fill::Unread | Fill::Crossed(_) => return Err(refuse(RollWhy::Concave)),
                 }
@@ -3005,6 +3016,7 @@ fn cut_rounds(
         flats,
         fill,
         near,
+        joins,
     })
 }
 
@@ -3031,6 +3043,7 @@ fn prepare(
         flats,
         fill,
         near,
+        joins,
     } = cut_rounds(
         body,
         plan,
@@ -3048,6 +3061,10 @@ fn prepare(
     {
         return Err(refuse(RollWhy::Interacts { chain }));
     }
+    // where one round runs on into the next, the section the two share
+    let ends = rounds.iter().map(|r| (r.chain, r.ends));
+    let pairs = sides::pairs(&joins, ends, budget, cx.stop)?;
+    let mut sections = Vec::with_capacity(rounds.len());
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
     // the end faces each region runs on through, by round
@@ -3089,7 +3106,7 @@ fn prepare(
         }
     }
     let ends_cuts = ends_of.clone();
-    for ((r, cuts), walls) in rounds.iter().zip(ends_of).zip(&walls_of) {
+    for (i, ((r, cuts), walls)) in rounds.iter().zip(ends_of).zip(&walls_of).enumerate() {
         budget.charge(1)?;
         let foot = feet
             .iter()
@@ -3115,6 +3132,9 @@ fn prepare(
                 }));
             }
         };
+        let shared = [0, 1].map(|k| pairs.contains_key(&(i, k)));
+        let own = sides::sections(&made.0, r, (&cuts, shared), tol, budget, cx.stop)?;
+        sections.push(own);
         regions.push(made);
         let mut pasts = [None; 2];
         for ((slot, v), c) in pasts.iter_mut().zip(r.ends).zip(cuts) {
@@ -3223,7 +3243,7 @@ fn prepare(
             pieces.push((i, j, piece));
         }
     }
-    let tools = tools_of(&rounds, regions, pieces, tol, cx)?;
+    let tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
         .filter_map(|c| c.end_wall)
@@ -3243,11 +3263,12 @@ fn prepare(
         fill,
         walls_of,
         tips,
+        pairs,
     })
 }
 
 /// A part of a [`Tool`] and the round each of its faces belongs to ([`Tool::faces`]).
-type Part = (Brep, BTreeMap<FaceId, (usize, bool)>);
+type Part = (Brep, BTreeMap<FaceId, (usize, bool)>, sides::Sides);
 
 /// A corner piece and the two rounds (indices) whose turn it fills ([`corner_piece`]).
 type Piece = (usize, usize, Brep);
@@ -3267,6 +3288,8 @@ struct Tool {
     /// Each face of `body`: the round it belongs to (an index), and whether it is that round's
     /// round face.
     faces: BTreeMap<FaceId, (usize, bool)>,
+    /// The sections of its regions that another round's shares.
+    sides: sides::Sides,
 }
 
 impl Tool {
@@ -3306,9 +3329,10 @@ impl Tool {
 /// rounds' edges, so the union does not follow the order the edges were picked in.
 fn tools_of(
     rounds: &[Round],
-    regions: Vec<(Brep, FaceId)>,
+    (regions, sections): (Vec<(Brep, FaceId)>, Vec<sides::Marked>),
     pieces: Vec<Piece>,
     tol: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Tool>, InsertError> {
     // each round's set: the least index of the rounds the pieces join it to
@@ -3369,7 +3393,7 @@ fn tools_of(
                     (f.id(), owner)
                 })
                 .collect();
-            (p, faces)
+            (p, faces, sides::Sides::default())
         };
         // each region in the body's order of the edges, after the pieces that join it to the
         // regions before it: a region meets the rest through its pieces, so each union is of
@@ -3389,7 +3413,11 @@ fn tools_of(
                 continue;
             };
             let faces = w.faces().map(|f| (f.id(), (m, f.id() == round))).collect();
-            parts.push((w, faces));
+            let mut own = sides::Sides::default();
+            for (f, k) in sections.get(m).into_iter().flatten() {
+                own.insert(*f, (m, *k));
+            }
+            parts.push((w, faces, own));
             taken.push(m);
         }
         let mut parts = parts.into_iter();
@@ -3397,12 +3425,14 @@ fn tools_of(
             continue;
         };
         let chain = rounds.get(k).map_or(0, |r| r.chain);
-        let (body, faces) = parts.try_fold(first, |a, b| united(a, b, rounds, chain, cx))?;
+        let (body, faces, sides) =
+            parts.try_fold(first, |a, b| united(a, b, rounds, chain, budget, cx))?;
         members.sort_unstable();
         tools.push(Tool {
             members,
             body,
             faces,
+            sides,
         });
     }
     Ok(tools)
@@ -3412,10 +3442,11 @@ fn tools_of(
 /// from (a round face where any of them is one; between two rounds, the one of the lower body
 /// edge, so the owner does not follow the plan's order).
 fn united(
-    (a, of_a): Part,
-    (b, of_b): Part,
+    (a, of_a, mut sides): Part,
+    (b, of_b, sides_b): Part,
     rounds: &[Round],
     chain: usize,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Part, InsertError> {
     let done = boolean(&a, &b, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
@@ -3446,7 +3477,9 @@ fn united(
         }
     }
     faces.retain(|f, _| done.body.face(*f).is_some());
-    Ok((done.body, faces))
+    // a section run together with another face is no section any more
+    sides.follow(&done.changes, &done.body, &sides_b, budget, cx.stop)?;
+    Ok((done.body, faces, sides))
 }
 
 /// The tangent contacts of region `w` (its round face `round`, a blend net) with `at`, the
@@ -3634,6 +3667,7 @@ fn taken(
         fill,
         walls_of,
         tips,
+        pairs,
     } = ready;
     let op = if fill {
         BooleanOp::Union
@@ -3670,6 +3704,12 @@ fn taken(
         at = done.body;
         changes = Some(done.changes);
     }
+    let mut waiting = sides::Waiting::new(&pairs);
+    let beside = if fill {
+        Some(sides::Beside::of(body, &net_ends, budget, cx.stop)?)
+    } else {
+        None
+    };
     let mut table = Vec::with_capacity(tools.len());
     // what the Booleans left out under the resolution, by a picked edge of each tool ([`pick_of`])
     let mut left_out = BTreeSet::new();
@@ -3808,32 +3848,16 @@ fn taken(
         }
         // a concave round's region adds only its round: a face left of the region alone, not
         // its round (its side on a support past the face's edge, over a pocket or past a rim),
-        // is a lip standing where the body is not, which the pin refuses ("adds material")
-        // a band's solid's top over the band lies on the body's band, on its very surface
-        // ([`band_cap`]): the body's own top, no lip
-        let bands: Vec<Surface> = body
-            .faces()
-            .filter_map(|f| match f.surface() {
-                Surface::Nurbs(_) | Surface::Procedural(_) => Some(f.surface().clone()),
-                _ => None,
-            })
-            .collect();
-        let round_faces: Vec<FaceId> = tool.rounds().map(|(f, _)| f).collect();
-        let net_ends: Vec<&NetEnd> = net_ends
-            .iter()
-            .filter(|end| tool.rounds().any(|(_, k)| k == end.round))
-            .collect();
-        if fill
-            && lip(
-                &done.changes,
-                &done.body,
-                &round_faces,
-                &bands,
-                &net_ends,
-                tol,
-            )
-        {
-            return Err(refuse(RollWhy::Concave));
+        // is a lip standing where the body is not, which the pin refuses ("adds material").
+        // Where the round runs on into the next, the section they share may stand until that
+        // round's region lies against it, and is read as soon as it does ([`sides`])
+        if let Some(beside) = &beside {
+            let step = (&done.changes, &done.body);
+            let free = sides::lips(step, tool, beside, tol, budget, cx.stop)?;
+            let new = (&tool.members[..], &tool.sides);
+            if !waiting.added(step, new, &free, budget, cx.stop)? {
+                return Err(refuse(RollWhy::Concave));
+            }
         }
         // what stood only on the part taken away is not left loose (row PF819); where the
         // body came apart across a strip thinner than the resolution, the strip is named with
@@ -3868,7 +3892,11 @@ fn taken(
         table.push(tool.owned(&rounds));
         at = done.body;
     }
-    let (mut changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
+    if !waiting.is_done() {
+        return Err(refuse(RollWhy::Concave));
+    }
+    let changes = changes.unwrap_or_default();
+    let (mut changes, round_faces) = own_tools(changes, &table);
     // a face of a round along several arcs of one circle is made along those it runs beside
     // (row PF6404)
     let zone = cx.doc.resolution().zone();
@@ -4553,33 +4581,6 @@ fn clear_of(e: scx_brep::Edge<'_>, (at, n): (Point3, Vec3), tol: f64) -> bool {
         left.extend([(a, m), (m, b)]);
     }
     false
-}
-
-/// Whether the union that added a concave round's region (operand 1, its round faces
-/// `rounds`) made a face of the region's alone other than a round: a side of the region the
-/// body does not cover. A side on one of the `bands`, or on the cylinder a net end face stands
-/// for where that cylinder ended the round (`net_ends`, row PF6974), runs on from the body's own
-/// face: on an end face that is no net the two are one face.
-fn lip(
-    changes: &Changes,
-    made: &Brep,
-    rounds: &[FaceId],
-    bands: &[Surface],
-    net_ends: &[&NetEnd],
-    tol: f64,
-) -> bool {
-    changes.faces.created.iter().any(|(id, origins)| {
-        if made.face(*id).is_some_and(|f| {
-            bands.contains(f.surface()) || net_ends.iter().any(|end| end.made(f, tol))
-        }) {
-            return false;
-        }
-        let mut theirs = origins.iter().map(|o| match o {
-            Origin::Operand(k, Entity::Face(f)) if k.raw() == 1 => Some(*f),
-            _ => None,
-        });
-        origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| !rounds.contains(&f)))
-    })
 }
 
 /// The edge of `at` whose strip of the body a region took away (row `PF1290`, the pin's
@@ -11921,7 +11922,7 @@ enum RimWall {
 /// from the strip ends nothing (row PF6346). Past an arc's end that part runs on to the end's
 /// own rim where that leans out ([`ends_run_out`]).
 ///
-/// Each such wall is a plane square to the face or a cylinder about a line along the axis (row
+/// Each such wall is a plane, square to the face or leaning (row PF10754: a plate with drafted sides), or a cylinder about a line along the axis (row
 /// PF3042, the pin's #31695: a boss's foot running out over a round disc's rim) or a cone about
 /// one (row PF4580, the pin's #32764: the disc's wall leaning), the edge's circle lies wholly
 /// behind it (so the rim is convex and the round stands on the face where it starts), and what
@@ -11937,17 +11938,21 @@ enum RimWall {
 /// outline, and the round is the ring kept within the outline continued up ([`Outline`]): the
 /// same solid wherever both readings hold. The rims are those of one loop: what lies past an opening's
 /// rim is not outside the outline, so its wall must say it alone, and cuts by itself
-/// ([`kept_behind`]). Only for a round that runs all the way round: an
-/// arc's end is another face's to cut. A rim reached that is neither is [`Fill::Crossed`]: no
+/// ([`kept_behind`]). Only for a round that runs all the way round, or an
+/// arc that runs on at both ends into the next of its chain (row PF10754), whose part of the ring lies
+/// between two planes through the axis: another arc's end is another face's to cut. A rim reached that is neither is [`Fill::Crossed`]: no
 /// route builds the round as if it stayed on the face.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
 /// round first, then (on any failure) the untrimmed one; here the walls are read from the
 /// face's own edges up front and the trimmed round is the only one taken (no retry).
-fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
+fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, tol: f64) -> Fill {
     let Some(t) = r.turned else {
         return Fill::Unread;
     };
+    // a turn the outline alone may end: the whole of it, or an arc that runs on at both ends into
+    // the next of its chain, which ends it on a plane through the axis (row PF10754)
+    let runs_on = t.whole || r.ends.iter().all(|v| joins.contains(v));
     let mut walls: Vec<FillWall> = Vec::new();
     let mut unread = false;
     let mut walled = None;
@@ -11978,11 +11983,11 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
             if e == r.edge || !t.whole && at_ends(body, r, e) {
                 continue;
             }
-            match rim_wall(body, *f, e, r, &t, &swath, tol) {
+            match rim_wall(body, *f, e, r, (&t, runs_on), &swath, tol) {
                 // an end not read: a rim anywhere in the ring may be reached past it
                 RimWall::Clear if !ends_read => {
                     unread |= !matches!(
-                        rim_wall(body, *f, e, r, &t, &swath.ring(), tol),
+                        rim_wall(body, *f, e, r, (&t, runs_on), &swath.ring(), tol),
                         RimWall::Clear
                     );
                 }
@@ -12231,13 +12236,14 @@ fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
     trace.is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
 }
 
-/// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]).
+/// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]);
+/// `runs_on` whether the turn ends nowhere but where another round of its chain goes on.
 fn rim_wall(
     body: &Brep,
     f: FaceId,
     e: EdgeId,
     r: &Round,
-    t: &Turned,
+    (t, runs_on): (&Turned, bool),
     swath: &Swath,
     tol: f64,
 ) -> RimWall {
@@ -12282,8 +12288,8 @@ fn rim_wall(
         });
         let square = wall.square(t.axis);
         let ends = EndsRound {
-            alone: square && behind && ended,
-            side: square && t.whole && wall.ruled() && wall.faces_out(c, edge, &trace, tol),
+            alone: (square || matches!(wall, Continued::Plane { .. })) && behind && ended,
+            side: square && runs_on && wall.ruled() && wall.faces_out(c, edge, &trace, tol),
         };
         if !ends.alone && !ends.side {
             return RimWall::Crossed;
@@ -14617,11 +14623,12 @@ mod tests {
             let owner = (0, true);
             let top = flat(&a, 2, 0.0, x(3.0));
             assert_ne!(top, flat(&a, 2, 0.0, x(17.0)));
-            let (body, faces) = united(
-                (a, BTreeMap::from([(top, owner)])),
-                (tool, BTreeMap::new()),
+            let (body, faces, _) = united(
+                (a, BTreeMap::from([(top, owner)]), sides::Sides::default()),
+                (tool, BTreeMap::new(), sides::Sides::default()),
                 &[],
                 0,
+                &mut Budget::unlimited(),
                 &mut scx_brep::op::PlainCx::new().cx(&doc),
             )
             .unwrap();

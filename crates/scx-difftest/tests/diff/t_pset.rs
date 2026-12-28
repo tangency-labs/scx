@@ -138,7 +138,7 @@ diff!(
 
 /// The queries for a loop: each point, each segment's midpoint, the centroid and the
 /// midpoints between it and each point.
-fn queries(pts: &Pts) -> Vec<V> {
+pub(crate) fn queries(pts: &Pts) -> Vec<V> {
     let p = &pts.0;
     let n = p.len();
     if n == 0 {
@@ -189,6 +189,7 @@ fn scont(c: ss::PointContainment) -> &'static str {
 diff!(
     ps_loop,
     recorded,
+    pin_defect = crate::pin_defects::ps_loop,
     |pts: Pts, tol: f64| {
         let lp = xs::PointLoop::new(xset(&pts, tol)?);
         let cont: Vec<&str> = queries(&pts)

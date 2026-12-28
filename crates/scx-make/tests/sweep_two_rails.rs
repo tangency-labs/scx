@@ -237,6 +237,7 @@ fn a_rail_not_held_by_the_wire_cap_is_refused() {
             asked,
             reached,
             wires,
+            ..
         })) => {
             assert_eq!(asked, tol);
             assert!(reached > tol, "{reached}");

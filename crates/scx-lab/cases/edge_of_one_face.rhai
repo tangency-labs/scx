@@ -3,7 +3,8 @@
 // Bezier curve back to its start, pulled up 10. Its ends meet at a corner, so one spline wall lies on
 // both sides of the upright edge there, and the edge is sharp. Two outlines:
 //   lobe      controls (0, 0), (0, -10), (30, 30), (-10, 0), (0, 0): its ends leave along -y and
-//             -x, a corner of 90 degrees whose material is the lobe (area 400 / 7);
+//             -x, a notch of 90 degrees: the corner is concave, 270 degrees of it material, and the
+//             far end, where the teardrop has none, is a smooth bend (area 400 / 7);
 //   teardrop  controls (0, 0), (20, -10 sqrt 3), (20, 10 sqrt 3), (0, 0): 15 long, 10 wide, the
 //             corner 81.787 degrees (area 60 sqrt 3).
 // `edges` picks what is rounded, in one blend: `tip` that upright edge, `top` or `rims` the edge of
@@ -16,7 +17,12 @@
 // 0.786, and past that no ball can roll along its rim.
 //
 // Volumes of the teardrop at r 0.5 by integrals outside the kernels: the flat outline with its
-// corner rounded, and the outline moved in by r - sqrt(r^2 - (r - z)^2) at each depth z.
+// corner rounded, and the outline moved in by r - sqrt(r^2 - (r - z)^2) at each depth z. The lobe's at
+// r 0.1, 0.25 and 0.5 likewise: `solid` holds the area and the length of the outline with its notch filled
+// by the arc of `r` that touches both sides. With the notch left sharp, the rounds of the two sides meet
+// past the ends of the wall, so the volume hangs on how they are run on: straight, as reckoned here, or
+// by the wall's own curve, about 0.0085 r^4 less for both rims (the factor varies with r). The tolerance takes in both, so it does not
+// tell which was taken.
 
 describe("edge_of_one_face", "A teardrop or a lobe pulled up from one closed spline: the sharp upright edge has the same wall on both sides; that edge and the rims rounded, alone or together");
 
@@ -53,6 +59,16 @@ if edges != "none" {
         let volumes = #{ tip: 1038.452367659, top: 1037.198013619, rims: 1035.165542697,
                          tip_top: 1036.432797125, all: 1034.413226590 };
         expect(out, #{ check: "clean", volume: [volumes[edges], 0.00001] });
+    } else if outline == "lobe" && (edges == "top" || edges == "rims") {
+        let rims = if edges == "top" { 1.0 } else { 2.0 };
+        let quarter = 1.0 - pi() / 4.0;
+        let off = 31.699842826507 * r * r * quarter - (pi() - quarter) * r * r * r * (5.0 / 3.0 - pi() / 2.0);
+        expect(out, #{ check: "clean", volume: [area * h - rims * off, 0.00001 + 0.01 * r * r * r * r] });
+    } else if outline == "lobe" && (r == 0.1 || r == 0.25 || r == 0.5) {
+        let solid = if r == 0.1 { [57.144856706980, 31.659125244805] } else if r == 0.25 { [57.154068452278, 31.605846822303] } else { [57.180112813211, 31.535234480027] };
+        let rims = if edges == "tip" { 0.0 } else if edges == "tip_top" { 1.0 } else { 2.0 };
+        let off = solid[1] * r * r * (1.0 - pi() / 4.0) - pi() * r * r * r * (5.0 / 3.0 - pi() / 2.0);
+        expect(out, #{ check: "clean", volume: [h * solid[0] - rims * off, 0.00001] });
     } else {
         expect(out, #{ check: "clean" });
     }

@@ -6,16 +6,17 @@
 //! Such a triangle is not taken along to make a deletion work, it is gone once the chamfer's two
 //! supports meet again: nothing of it is left between its section and the vertex the supports
 //! run through. That is proved for each, before anything is built ([`closed_by`]). A face with a
-//! hole or a further edge, or one that reaches past the supports, is not deleted: the pick stays
-//! as it was, and its refusal names the face ([`EndPanels::named`]). The caller is told of each triangle
-//! that closed ([`EndPanels::say`], PF9761).
+//! hole or a further edge, or one that reaches past the supports, is not deleted, and neither is the
+//! chamfer where that face is a bare triangle: the refusal names the face ([`stays`]), or is another
+//! gap's own ([`EndPanels::named`]). One with more to it may stay on the closed body, but not go
+//! ([`lost`]). The caller is told of each triangle that closed ([`EndPanels::say`], PF9761).
 
-use super::{Brep, DeleteRefusal, DeleteUnsupported, Deleted, FaceId, Point3, Surface};
+use super::{Brep, DeleteRefusal, DeleteUnsupported, Deleted, FaceId, Point3, Surface, metered};
 use crate::beyond::{convex_behind, covers_hull, outward_normal};
 use crate::error::{LocalCause, LocalError, LocalRefusal};
 use scx_brep::need::reach;
 use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
-use scx_brep::{Edge, EdgeShape, Face, Use, UseGeom, Vertex, VertexId};
+use scx_brep::{Edge, EdgeShape, EntityChanges, Face, Origin, Use, UseGeom, Vertex, VertexId};
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -379,8 +380,10 @@ pub fn name_ends_left(
     refused: LocalError,
     cx: &mut Cx<'_>,
 ) -> LocalError {
-    let closing = BTreeMap::new();
-    let ends = EndPanels { closing, staying };
+    let ends = EndPanels {
+        staying,
+        ..EndPanels::default()
+    };
     let mut budget = cx.budget();
     super::counted(&mut budget, cx, |b, stop| {
         ends.named(body, gone, refused, b, stop)
@@ -439,6 +442,8 @@ pub(super) struct EndPanels {
     /// Those that stay, as nothing is shown of them, each with its chamfer: with a hole or an
     /// edge more of their own, or reaching past the supports.
     staying: BTreeMap<FaceId, FaceId>,
+    /// The bare triangles of those that stay: the supports leave them no place once they meet.
+    bare: BTreeSet<FaceId>,
 }
 
 impl EndPanels {
@@ -512,6 +517,9 @@ impl EndPanels {
                     ends.closing.insert(id, tip);
                     needs.push((id, need));
                 } else {
+                    if tip.is_some() {
+                        ends.bare.insert(id);
+                    }
                     ends.staying.insert(id, by);
                 }
             }
@@ -526,6 +534,12 @@ impl EndPanels {
         let closing = &ends.closing;
         ends.staying.retain(|f, _| !closing.contains_key(f));
         Ok(ends)
+    }
+
+    /// The first bare triangle that stays, with its chamfer.
+    pub(super) fn left(&self) -> Option<(FaceId, FaceId)> {
+        let mut staying = self.staying.iter().map(|(&face, &by)| (face, by));
+        staying.find(|(face, _)| self.bare.contains(face))
     }
 
     /// `faces` and the triangles that go with them.
@@ -589,6 +603,117 @@ impl EndPanels {
     }
 }
 
+/// The refusal that names the end `face` that stays and its chamfer `by`.
+pub(super) fn stays((face, by): (FaceId, FaceId)) -> LocalError {
+    DeleteUnsupported::BevelEndStays { face, by }.into()
+}
+
+/// A face beside a chord chamfer of `gone`, not in `gone` itself, that `done` has no more, with the
+/// chamfer. An end that [`EndPanels::of`] does not judge (a face it needs goes too, or the chamfer runs
+/// beside a traced edge) is not shown to close either, so it may not go unasked.
+pub(super) fn lost(
+    body: &Brep,
+    gone: &[FaceId],
+    done: &Done<Deleted>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, FaceId)>, LocalError> {
+    let (mut picks, mut chords) = (BTreeSet::new(), Vec::new());
+    for &f in gone {
+        metered(budget, stop, 1)?;
+        if picks.insert(f) && body.face(f).is_some_and(is_chord) {
+            chords.push(f);
+        }
+    }
+    lost_beside(body, &chords, &picks, &done.changes.faces, budget, stop)
+}
+
+/// A face beside one of `strips`, not in `picks`, of which `changes` leaves nothing, with the strip.
+fn lost_beside(
+    body: &Brep,
+    strips: &[FaceId],
+    picks: &BTreeSet<FaceId>,
+    changes: &EntityChanges<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, FaceId)>, LocalError> {
+    if strips.is_empty() {
+        return Ok(None);
+    }
+    let nowhere = nowhere(changes, budget, stop)?;
+    for &by in strips {
+        let Some(face) = body.face(by) else {
+            continue;
+        };
+        let mut lost = None;
+        beside(face, budget, stop, |f| {
+            if lost.is_none() && !picks.contains(&f) && nowhere.contains(&f) {
+                lost = Some((f, by));
+            }
+        })?;
+        if lost.is_some() {
+            return Ok(lost);
+        }
+    }
+    Ok(None)
+}
+
+/// The faces `changes` leaves nothing of: those [`EntityChanges::kept`] is empty for. Read once for
+/// all, a unit for each entry.
+fn nowhere(
+    changes: &EntityChanges<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, LocalError> {
+    let mut out = BTreeSet::new();
+    for &f in &changes.removed {
+        metered(budget, stop, 1)?;
+        out.insert(f);
+    }
+    let from = |out: &mut BTreeSet<FaceId>, o: &Origin| {
+        if let Origin::Face(f) = o {
+            out.remove(f);
+        }
+    };
+    for m in &changes.merged {
+        metered(budget, stop, 1)?;
+        for f in &m.absorbed {
+            metered(budget, stop, 1)?;
+            out.remove(f);
+        }
+        for o in &m.taken {
+            metered(budget, stop, 1)?;
+            from(&mut out, o);
+        }
+    }
+    for s in &changes.split {
+        metered(budget, stop, 1)?;
+        if !s.pieces.is_empty() {
+            out.remove(&s.from);
+        }
+    }
+    for (_, origins) in &changes.created {
+        for o in origins {
+            metered(budget, stop, 1)?;
+            from(&mut out, o);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `gone` is one piece, that of the chamfer `by` whose end stays: then no other gap can have a
+/// cause of its own.
+pub(super) fn alone(
+    body: &Brep,
+    (_, by): (FaceId, FaceId),
+    gone: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let gone: BTreeSet<FaceId> = gone.iter().copied().collect();
+    Ok(joined(body, BTreeSet::from([by]), &gone, budget, stop)? == gone)
+}
+
 /// Whether `refused` is about the gap of the chamfer `by`, whose end `face` stays: at a corner of
 /// either, met by `face`, or in the piece of `gone` the chamfer is in and no other.
 fn stopped_by(
@@ -635,8 +760,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use scx_brep::Document;
     use scx_brep::op::{Cx, PlainCx};
+    use scx_brep::{Document, Merge, Origins, Split};
     use scx_curve::Circle;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
@@ -742,6 +867,84 @@ mod tests {
         let e = star(at, &mut none, &set, |_| panic!("read past the stop")).unwrap_err();
         assert!(matches!(e, LocalError::Stopped));
         assert_eq!(none.used(), 0);
+    }
+
+    /// `n` separate strips of a prism picked, their neighbours kept: read once each, so the work grows
+    /// with the strips, and it ends within a unit of its budget and at the stop. A neighbour is lost
+    /// only where no record says what became of it, as [`EntityChanges::kept`] has it.
+    #[test]
+    fn what_became_of_the_faces_beside_many_strips_is_read_once() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (free, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut used = Vec::new();
+        for n in [50, 200] {
+            let b = on_ring(2 * n, 0., 5., false, cx);
+            let sides: Vec<FaceId> = b
+                .faces()
+                .filter(|f| f.uses().count() == 4)
+                .map(Face::id)
+                .collect();
+            assert_eq!(sides.len(), 2 * n);
+            let strips: Vec<FaceId> = sides.iter().copied().step_by(2).collect();
+            let picks: BTreeSet<FaceId> = strips.iter().copied().collect();
+            let mut changes = EntityChanges::<FaceId>::default();
+            changes.removed.clone_from(&strips);
+            let ask = |changes: &EntityChanges<FaceId>, budget: &mut Budget, stop: &Stop| {
+                lost_beside(&b, &strips, &picks, changes, budget, stop)
+            };
+            let mut full = Budget::unlimited();
+            assert_eq!(ask(&changes, &mut full, &free).unwrap(), None);
+            used.push(full.used());
+            // in the records, and in the fins
+            for limit in [n as u64 / 2, full.used() / 2, full.used() - 1] {
+                let mut short = Budget::new(limit);
+                assert!(ask(&changes, &mut short, &free).unwrap_err().spent());
+                assert_eq!(short.used(), limit + 1);
+            }
+            let mut none = Budget::unlimited();
+            let e = ask(&changes, &mut none, &set).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped));
+            assert_eq!(none.used(), 0);
+
+            // the last strip's neighbour goes: lost, unless a record says where to
+            let (kept, last) = (sides[2 * n - 3], sides[2 * n - 1]);
+            changes.removed.push(last);
+            changes.removed.sort_unstable();
+            let has = |c: &EntityChanges<FaceId>| {
+                let lost = ask(c, &mut Budget::unlimited(), &free).unwrap();
+                assert_eq!(lost.is_none(), !c.kept(last).is_empty());
+                lost.map(|(f, _)| f)
+            };
+            assert_eq!(has(&changes), Some(last));
+            let mut split = changes.clone();
+            split.split.push(Split {
+                from: last,
+                pieces: vec![kept, strips[0]],
+            });
+            assert_eq!(has(&split), None);
+            for (absorbed, taken) in [(vec![last], vec![]), (vec![], vec![Origin::Face(last)])] {
+                let mut merged = changes.clone();
+                merged.merged.push(Merge {
+                    survivor: kept,
+                    absorbed,
+                    taken,
+                });
+                assert_eq!(has(&merged), None);
+            }
+            for (origin, want) in [
+                (Origin::Face(last), None),
+                (Origin::Face(kept), Some(last)),
+                (Origin::Offset(last.into()), Some(last)),
+            ] {
+                let mut made = changes.clone();
+                made.created.push((strips[0], Origins::new(vec![origin])));
+                assert_eq!(has(&made), want, "{origin:?}");
+            }
+        }
+        assert!(used[1] <= 4 * used[0], "{used:?}");
     }
 
     /// A flat whose edge on a hole's wall runs the long way round holds the hole, though all

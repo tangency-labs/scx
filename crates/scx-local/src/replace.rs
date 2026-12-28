@@ -159,6 +159,7 @@ mod alike_tests;
 mod circle_cut_tests;
 #[cfg(test)]
 mod closure_tests;
+pub(crate) mod cone_pair;
 mod continued;
 mod ends_short;
 mod flip;
@@ -482,6 +483,27 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    replaced(body, with, Stage::Final, cx)
+}
+
+/// [`replace_faces`] for a body on the way to another, as a space a moved face sweeps
+/// ([`crate::swept`]): one that needs an edge beside a round exchanged with the arc past it is
+/// refused ([`Stage::Step`]), and the caller makes its move without such a body.
+pub(crate) fn replace_step(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    replaced(body, with, Stage::Step, cx)
+}
+
+/// [`replace_faces`] or [`replace_step`], as `stage` says.
+fn replaced(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    stage: Stage,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
     // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
     // surfaces it is refused
     let once = once_each(with)?;
@@ -496,7 +518,7 @@ pub fn replace_faces(
             Vec::new(),
             Moves::default(),
         ),
-        Finish::Oriented,
+        (Finish::Oriented, stage),
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )?;
@@ -587,7 +609,7 @@ pub fn replace_faces_crossing(
             Vec::new(),
             Moves::default(),
         ),
-        Finish::Crossing,
+        (Finish::Crossing, Stage::Final),
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )
@@ -720,7 +742,7 @@ pub fn replace_faces_opened(
         with,
         (given, images),
         (records, fits, definitions, Moves::new(alongs)),
-        Finish::Crossing,
+        (Finish::Crossing, Stage::Final),
         opening,
         cx,
     )?;
@@ -754,7 +776,7 @@ fn replace_judged(
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     (records, fits, definitions, moves): Carried,
-    finish: Finish,
+    (finish, stage): (Finish, Stage),
     (open, inverts, pinches, reaches): Opening,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
@@ -781,6 +803,7 @@ fn replace_judged(
         open,
         inverts,
         passing: true,
+        stage,
         reaches,
         pinches,
         definitions,
@@ -947,6 +970,7 @@ pub fn replace_faces_given(
         open: BTreeSet::new(),
         inverts: false,
         passing: true,
+        stage: Stage::Final,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -983,6 +1007,8 @@ pub(crate) struct Known {
     /// Whether an edge the change leaves on its line may close or flip as well
     /// ([`Work::passing`]).
     pub(crate) passing: bool,
+    /// Whether the body is the result or one on the way to it.
+    pub(crate) stage: Stage,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -1015,6 +1041,19 @@ pub(crate) enum Finish {
     /// The offset's ([`replace_faces_crossing`]): where a plane face's loops cross, the
     /// body is the pin's offset temporary, finished without the orientation check.
     Crossing,
+}
+
+/// What a replacement's body is for.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Stage {
+    /// The result.
+    #[default]
+    Final,
+    /// A body on the way to another ([`replace_step`]). An edge that meets a round where its
+    /// tangent line ends is not exchanged with the arc past it: the space a face sweeps would
+    /// else be made where the faces beside it have yet to move, and leave a sliver on the round
+    /// that they take away.
+    Step,
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -1051,6 +1090,7 @@ pub(crate) fn replace_carrying(
         open: BTreeSet::new(),
         inverts: false,
         passing: true,
+        stage: Stage::Final,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -1542,6 +1582,7 @@ fn replace_once(
         open: known.open.clone(),
         inverts: known.inverts,
         passing: known.passing,
+        stage: known.stage,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
@@ -1560,6 +1601,7 @@ fn replace_once(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
@@ -2704,6 +2746,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
+    /// The cone bands told to turn with the one beside them, or not, in this plan.
+    pub(crate) cone_pairs: cone_pair::ConePairs,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
@@ -2722,6 +2766,8 @@ pub(crate) struct Work<'a, 'b> {
     /// passes the other ([`flip`]). Not for a draft: it takes rounds off first and lays them
     /// on the drafted edges again, and those are then not the edges they were on.
     pub(crate) passing: bool,
+    /// Whether the body is the result or one on the way to it ([`Work::reshape`]).
+    pub(crate) stage: Stage,
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
@@ -3183,7 +3229,7 @@ type NewSurfaces = (
     BTreeMap<FaceId, f64>,
 );
 
-/// A vertex and the three faces that cross at it.
+/// A vertex and the three faces that cross at it; a face named twice stands for itself and its seam.
 type Corner = (VertexId, [FaceId; 3]);
 
 type Carried = (
@@ -3669,6 +3715,7 @@ impl Work<'_, '_> {
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
+        self.cone_pairs = cone_pair::ConePairs::default();
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
         let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
@@ -3970,7 +4017,6 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
-        self.came_back(&vertices)?;
         let found = (&curves, corners.as_ref());
         let reshape = self.reshape(&touched, &changed, &mut vertices, &decided, found)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
@@ -5406,7 +5452,7 @@ impl Work<'_, '_> {
 
     /// The parameters of face `f`'s new surface that its seams through the old point `p` take:
     /// the periods' starts, or `p`'s own on the old surface where `p` is not at a start of it
-    /// and the new surface has the old one's axis and zero angle. A blend's torus keeps the
+    /// and the frame stays or a pair of cones turns together. A blend's torus keeps the
     /// frame it was made in, and its seam stands where its rail's does: moved to the start, it
     /// would leave the seam of the face beyond the rim behind.
     fn seam_start(&mut self, f: FaceId, p: Point3) -> Result<Point2, LocalError> {
@@ -5428,7 +5474,17 @@ impl Work<'_, '_> {
                 (Ok(a), Ok(b)) => a.x() == b.x() && a.z() == b.z(),
                 _ => false,
             };
-        if !same {
+        // Two cone bands that turn together keep the vertex their seams share ([`cone_pair`]).
+        let pair = !same
+            && matches!(new, Surface::Cone(_))
+            && self.cone_pairs.turned(
+                self.body,
+                &self.new,
+                f,
+                self.tol,
+                (&mut *self.budget, self.stop),
+            )?;
+        if !same && !pair {
             return Ok(at);
         }
         let (uv, _) = self.foot(&old, p)?;
@@ -5915,7 +5971,7 @@ impl Work<'_, '_> {
                 };
                 let into = if across { &[] } else { ways.as_slice() };
                 let corner = match fins.as_slice() {
-                    &[a, b] if a != b => Some((v, [a, b, t])),
+                    &[a, b] => Some((v, [a, b, t])),
                     _ => None,
                 };
                 let from = (old, run, corner);
@@ -8897,10 +8953,12 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
             inverts: false,
             passing: false,
+            stage: Stage::Final,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
@@ -9645,10 +9703,12 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
             inverts: false,
             passing: false,
+            stage: Stage::Final,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         };

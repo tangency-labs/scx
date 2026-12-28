@@ -1188,6 +1188,55 @@ fn a_join_refused_after_a_turn_leaves_the_draft_as_it_was() {
     checked(&d);
 }
 
+/// A join asked by name at every vertex of a cut box and of the plate, one side of it run either
+/// way, by each of the five that join at one vertex: refused, the draft is as it was, its
+/// records to the last one; done, the vertex and one edge are gone.
+#[test]
+fn every_refused_join_leaves_the_draft_as_it_was() {
+    let mut drafts = vec![lattice([4.0, 2.0, 1.0], [2, 2, 1]).draft];
+    let mut merged = lattice([4.0, 2.0, 1.0], [2, 2, 1]).draft;
+    merged.merge_faces(&none(), &doc()).unwrap();
+    drafts.push(merged);
+    for backward in [None, Some(0), Some(1), Some(2), Some(3)] {
+        drafts.push(plate_with_one_backward(true, backward).0);
+        drafts.push(plate_with_one_backward(false, backward).0);
+    }
+    let whole = |d: &Draft| {
+        let points: Vec<_> = d.vertices().map(|v| v.record().clone()).collect();
+        format!("{}{points:?}", dump(d))
+    };
+    let (mut refused, mut done) = ([0; 5], [0; 5]);
+    for d in &drafts {
+        let before = whole(d);
+        for v in vertex_ids(d) {
+            for way in 0..5 {
+                let mut d = d.clone();
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                let got = match way {
+                    0 => d.join_edges_at(v, &none(), &doc()),
+                    1 => d.join_edges_at_anew(v, &doc()),
+                    2 => d.join_edges_at_fitting(v, &doc(), budget, stop),
+                    3 => d.join_curves_at(v, &doc()),
+                    _ => d.join_curves_at_fitting(v, &doc(), Proofs::Prove, budget, stop),
+                };
+                match got {
+                    Ok(j) => {
+                        done[way] += 1;
+                        assert_eq!(j.vertex, v);
+                        assert!(d.vertex(v).is_none() && d.edge(j.absorbed).is_none());
+                    }
+                    Err(e) => {
+                        refused[way] += 1;
+                        assert_eq!(whole(&d), before, "{way} {v:?} {e:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused.iter().all(|&n| n >= 20), "{refused:?}");
+    assert!(done.iter().all(|&n| n >= 4), "{done:?}");
+}
+
 /// The pin's `a_corner_where_the_edges_turn_is_not_joined` and `a_point_on_the_face_is_no_join`
 /// (#31294) on a sheet: the plate's corner at (0, 0), where its two edges turn, is the
 /// vertex of exactly two edges but no join; a lone vertex inside the plate (a point marked on

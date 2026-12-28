@@ -23,23 +23,24 @@
 //!   has the ray within 20 degrees of the tangent plane, the ray's other meeting with the
 //!   surface's osculating circle there is one more guess (`classify_curve_surface_xsect_point`,
 //!   row PF4025: a ray crossing a rounded edge twice, once near a patch's end);
-//! - then the pin's search with "Certify geometry" off (`LsiGlobalSolver::add_sampled_roots`):
-//!   the same local solve from the middles of a 3 x 3 grid of cells over the patch, the line
-//!   parameter the foot of the cell's surface point on the interval, keeping each root no
-//!   other root of the patch's grid stands for (within `tol` along the ray) where the ray
-//!   crosses the surface (the sine of their angle at least [`SAMPLED_MIN_SINE`]);
+//! - then the ray's crossings of the patch are looked for by halving the patch as the ray sees it,
+//!   until every part of it is decided or the ray is undecided ([`across`], row PF10772);
 //! - two hits within `tol` of each other along the ray are one.
 //!
+//! In place of the pin's search with "Certify geometry" off (`LsiGlobalSolver::add_sampled_roots`:
+//! the local solve from a 3 x 3 grid over the patch, and from its border where the normal faces the
+//! ray the other way there than at every crossing found). A wall that bends back can be crossed three
+//! times by a ray in one patch. The grid then finds the two far ones, one of each side, so the
+//! border is not looked at, and the first crossing, the one that tells the side, is missed.
+//!
 //! Not ported (row PF3769, research 88): the pseudo-box narrowing of the line interval, the
-//! patch normal map's "no other crossing" decision that spares a patch the grid (here every
-//! patch kept runs it: more work, no fewer roots), the boundary solves at the patch's
+//! patch normal map's "no other crossing" decision, the boundary solves at the patch's
 //! discontinuities, and the trimmed cache's splitting of patches along the face's trim (the
 //! caller classifies hits against the face).
 //!
 //! A hit is a [`Contact::Crossing`] where the surface has a normal there, else
-//! [`Contact::Tangent`]; the caller reads how steeply the ray meets it. Every start is
-//! decided up front: none depends on another's result. A crossing no start's Newton
-//! converges to is not seen: the answer is sampled, never a bound.
+//! [`Contact::Tangent`]; the caller reads how steeply the ray meets it. The arithmetic is plain
+//! `f64` and nothing is proved: the answer is sampled, never a bound.
 
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -60,16 +61,9 @@ use crate::intersect::{Contact, CurveSurfaceHit};
 use crate::nurbs_hits::Halt;
 use crate::nurbs_hits::seeded::{Cell, Local};
 
+mod across;
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
-
-/// The pin's cells a side of a patch's grid with "Certify geometry" off (`SAMPLED_SEEDS`,
-/// `surface::surface::p10`).
-const SAMPLED_SEEDS: usize = 3;
-
-/// The pin's least sine of the angle between the ray and the tangent plane at a root the grid
-/// adds (`SAMPLED_MIN_SINE`, `surface::surface::p10`): a near-tangent contact is left to the
-/// guesses.
-const SAMPLED_MIN_SINE: f64 = 1.0e-3;
 
 /// The pin's angle, in degrees, within which a ray runs near the tangent plane at a root and
 /// its other crossing nearby is guessed (`classify_curve_surface_xsect_point`: "not within 20
@@ -98,14 +92,16 @@ struct Ray<'a> {
 /// by `t`. Each is a [`CurveSurfaceHit::Point`] whose `t` is the distance along the ray. Only a
 /// decision site's sampled arm calls it: it takes that arm's `licence`.
 ///
-/// One unit of `budget` for each tree node and patch tested, each grid point evaluated and
-/// each Newton step and each step tried; `stop` polled at each node.
+/// One unit of `budget` for each tree node and patch tested and for each Newton step and each step
+/// tried of the local solve; of the halving ([`across`]) one, more at a high degree, for each part
+/// read and each Newton step. `stop` is polled at each node and at each charge of the halving.
 ///
 /// # Errors
 ///
 /// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop` is
-/// set, and [`SurfaceError::Undecided`] for a meeting whose parameter in `se` is not at its point;
-/// none returns a partial answer.
+/// set, and [`SurfaceError::Undecided`] for a meeting whose parameter in `se` is not at its point
+/// and where the halving leaves a part of a patch undecided (a ray in the surface, touching it, or
+/// through a pole); none returns a partial answer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ray_hits_sampled(
     _licence: &Licence<'_>,
@@ -119,7 +115,7 @@ pub(crate) fn ray_hits_sampled(
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     let Ok(line) = Line::new(o, d) else {
-        return Ok(Vec::new());
+        return Err(SurfaceError::Undecided { t: 0.0 });
     };
     // A face across a closed net's seam has a box from below the domain's start to above it:
     // its points past an end are the net's near the other (PF3595, as the certified search
@@ -148,9 +144,7 @@ pub(crate) fn ray_hits_sampled(
             stop,
         };
         let from = hits.len();
-        if !tree.nodes().is_empty() {
-            ray.walk(tree, &mut hits, budget)?;
-        }
+        ray.walk(tree, &mut hits, budget)?;
         if parts.is_some() {
             for h in hits.iter_mut().skip(from) {
                 h.1 = crate::nurbs_hits::seam_home(n, se, h.1);
@@ -196,10 +190,11 @@ impl Ray<'_> {
         let (mut lo, mut hi) = (0.0_f64, self.len);
         for (((&blo, &bhi), &ok), &dk) in b.lo.iter().zip(&b.hi).zip(&o).zip(&d) {
             let (a, z) = (blo - self.tol, bhi + self.tol);
-            // a box with a coordinate not a number, or empty, holds nothing
-            if a.partial_cmp(&z)
-                .is_none_or(|c| c == core::cmp::Ordering::Greater)
-            {
+            // a box with a coordinate not a number bounds nothing: the patch is looked at
+            let Some(order) = a.partial_cmp(&z) else {
+                continue;
+            };
+            if order == core::cmp::Ordering::Greater {
                 return None;
             }
             if dk == 0.0 {
@@ -230,8 +225,9 @@ impl Ray<'_> {
         while let Some(i) = todo.pop() {
             self.stop.check().map_err(|_| Halt::Stopped)?;
             tick(budget)?;
+            // (a surface with no patches among them: a node not there is not a miss)
             let Some(node) = tree.nodes().get(i) else {
-                continue;
+                return Err(Halt::Undecided(0.0));
             };
             if self.enters(&node.bounds.bbox).is_none() {
                 continue;
@@ -244,7 +240,7 @@ impl Ray<'_> {
                         let (Some(&[su, sv]), Some(pb)) =
                             (tree.patches().get(k), tree.patch_boxes().get(k))
                         else {
-                            continue;
+                            return Err(Halt::Undecided(0.0));
                         };
                         tick(budget)?;
                         if let Some(stretch) = self.enters(&pb.bbox) {
@@ -258,7 +254,7 @@ impl Ray<'_> {
     }
 
     /// The patch `(su, sv)`, which the ray meets over `stretch` of its box: the pin's leaf
-    /// solve and its grid with "Certify geometry" off (module doc).
+    /// solve, and every crossing of the patch (module doc).
     fn patch(
         &self,
         su: usize,
@@ -272,7 +268,7 @@ impl Ray<'_> {
         let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
             (ku.get(su), ku.get(su + 1), kv.get(sv), kv.get(sv + 1))
         else {
-            return Ok(());
+            return Err(Halt::Undecided(stretch.lo));
         };
         let (lo, hi) = (self.within.min(), self.within.max());
         let (u0, u1, v0, v1) = (u0.max(lo.x), u1.min(hi.x), v0.max(lo.y), v1.min(hi.y));
@@ -330,7 +326,7 @@ impl Ray<'_> {
             let Some(r) = local.local_solve(&cell, uv, t, &mut charge)? else {
                 continue;
             };
-            let Some(hit) = self.hit(r.t, r.uv) else {
+            let Some(hit) = self.hit(r.t, r.uv)? else {
                 continue;
             };
             hits.push(hit);
@@ -344,43 +340,26 @@ impl Ray<'_> {
                 guesses.push(next);
             }
         }
-        // The pin's grid with "Certify geometry" off (`add_sampled_roots`): the local solve from
-        // the middle of each of 3 x 3 cells, the line parameter the foot of the cell's point;
-        // a root another of the patch's stands for, or that meets the surface near its tangent
-        // plane, is not added.
-        // perf: up to 9 local solves on every patch the ray's box test keeps (the pin spares a
-        // patch whose normal map allows one crossing only; not ported, PF3769)
-        let mut found: Vec<f64> = Vec::new();
-        let speed2 = self.d.dot(self.d);
-        let cells = SAMPLED_SEEDS as f64 * 2.0;
-        for i in 0..SAMPLED_SEEDS {
-            for j in 0..SAMPLED_SEEDS {
-                let f = |k: usize| (2 * k + 1) as f64 / cells;
-                let uv = Point2::new(u0 + f(i) * (u1 - u0), v0 + f(j) * (v1 - v0));
-                charge()?;
-                let Some(p) = local.surface_point(uv) else {
-                    continue;
-                };
-                let foot = (p - self.o).dot(self.d) / speed2;
-                let Some(r) = local.local_solve(&cell, uv, foot.clamp(t.lo, t.hi), &mut charge)?
-                else {
-                    continue;
-                };
-                if !r.t.is_finite() || found.iter().any(|&f| (f - r.t).abs() <= self.tol) {
-                    continue;
-                }
-                found.push(r.t);
-                let Some((_, su, sv)) = local.surface_jet(r.uv) else {
-                    continue;
-                };
-                let Some(normal) = su.cross(sv).normalized() else {
-                    continue;
-                };
-                if normal.dot(self.d).abs() < SAMPLED_MIN_SINE {
-                    continue;
-                }
-                hits.extend(self.hit(r.t, r.uv));
-            }
+        // the patch's crossings, however many and however near its border (row PF10772), in place of the pin's starts on a grid and on the patch's border (`add_sampled_roots`)
+        let line = across::Ahead {
+            o: self.o,
+            dir: self.d,
+            behind,
+            tol: self.tol,
+        };
+        let foot = |uv: Point2| {
+            let p = local.surface_point(uv)?;
+            let t = (p - self.o).dot(self.d);
+            Some((t, (p - (self.o + self.d * t)).length()))
+        };
+        let mut charge = |units: u64| {
+            self.stop.check().map_err(|_| Halt::Stopped)?;
+            budget.charge(units).map_err(Halt::Exhausted)
+        };
+        let span = ([u0, u1], [v0, v1]);
+        for uv in across::crossings(n, (su, sv), span, &line, &foot, &mut charge)? {
+            let (t, _) = foot(uv).ok_or(Halt::Undecided(0.0))?;
+            hits.extend(self.hit(t, uv)?);
         }
         Ok(())
     }
@@ -459,19 +438,27 @@ impl Ray<'_> {
     }
 
     /// The hit at the ray's `t` and the surface's `uv`, where `t` lies on `[0, len]`.
-    fn hit(&self, t: f64, uv: Point2) -> Option<Hit> {
+    ///
+    /// # Errors
+    ///
+    /// [`Halt::Undecided`] where the surface has no derivatives there: a meeting not read is not
+    /// a miss.
+    fn hit(&self, t: f64, uv: Point2) -> Result<Option<Hit>, Halt> {
         if !(0.0..=self.len).contains(&t) {
-            return None;
+            return Ok(None);
         }
-        let j = self.surface.jet::<1>(uv.to_array(), ABOVE).ok()?;
-        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let first = self.surface.jet::<1>(uv.to_array(), ABOVE).ok();
+        let first = first.and_then(|j| Some((j.get(1, 0)?, j.get(0, 1)?)));
+        let Some((su, sv)) = first else {
+            return Err(Halt::Undecided(t));
+        };
         let normal = Vec3::new(su[0], su[1], su[2]).cross(Vec3::new(sv[0], sv[1], sv[2]));
         let contact = if normal.length_squared() > 0.0 {
             Contact::Crossing
         } else {
             Contact::Tangent
         };
-        Some((t, uv, self.o + self.d * t, contact))
+        Ok(Some((t, uv, self.o + self.d * t, contact)))
     }
 }
 
@@ -481,6 +468,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::{Curve, Line};
+    use scx_num::budget::Exhausted;
     use scx_num::cert::{DecisionSite, Proofs};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
@@ -521,6 +509,16 @@ mod tests {
         se: &Extent2d,
         budget: &mut Budget,
     ) -> Vec<CurveSurfaceHit> {
+        tried(line, ce, s, se, budget).unwrap()
+    }
+
+    fn tried(
+        line: &Curve,
+        ce: &Extent1d,
+        s: &Surface,
+        se: &Extent2d,
+        budget: &mut Budget,
+    ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
         let stop = Stop::new();
         let res = Resolution::DEFAULT;
         let d = Proofs::Sample.fork_decision(
@@ -535,7 +533,7 @@ mod tests {
         );
         let d = d.unwrap_or_else(|e| match e {});
         assert!(d.is_sampled());
-        d.settle_with(|_| {}).unwrap()
+        d.settle_with(|_| {})
     }
 
     /// The crossings `intersect_line_sampled` finds on `n` against the certified search's,
@@ -805,5 +803,305 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(uv.x < 0.0 && uv.x > -0.74, "{uv:?}");
+    }
+
+    /// The wall over the plane Bezier curve with poles `c`, `tall` high.
+    fn wall(c: &[[f64; 2]], tall: f64) -> NurbsSurface<3> {
+        let ends = |p: usize| [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        let p = c.len() - 1;
+        let points = c
+            .iter()
+            .flat_map(|q| [[q[0], q[1], 0.0], [q[0], q[1], tall]])
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(p, ends(p)).unwrap(),
+            KnotVector::new(1, ends(1)).unwrap(),
+            Net::new(p + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Where the ray `o + t d` crosses [`wall`], without the kernel: the changes of side of the
+    /// curve's point against the ray seen from above, at 4000 equal steps, each bisected.
+    fn by_side(c: &[[f64; 2]], tall: f64, o: Point3, d: Vec3) -> Vec<f64> {
+        let at = |u: f64| {
+            let mut q = c.to_vec();
+            while q.len() > 1 {
+                q = q
+                    .windows(2)
+                    .map(|w| [0, 1].map(|k| w[0][k] + u * (w[1][k] - w[0][k])))
+                    .collect();
+            }
+            q[0]
+        };
+        let side = |u: f64| (at(u)[0] - o.x) * d.y - (at(u)[1] - o.y) * d.x;
+        let mut out: Vec<f64> = (0..4000)
+            .map(|i| [i, i + 1].map(|i| f64::from(i) / 4000.0))
+            .filter(|[a, b]| side(*a) * side(*b) < 0.0)
+            .map(|[mut a, mut b]| {
+                for _ in 0..50 {
+                    let m = 0.5 * (a + b);
+                    if side(a) * side(m) <= 0.0 {
+                        b = m;
+                    } else {
+                        a = m;
+                    }
+                }
+                ((at(a)[0] - o.x) * d.x + (at(a)[1] - o.y) * d.y) / (d.x * d.x + d.y * d.y)
+            })
+            .filter(|t| *t > 0.0 && (0.0..=tall).contains(&(o.z + t * d.z)))
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
+    fn met(c: &[[f64; 2]], tall: f64, o: Point3, d: Vec3) -> Vec<f64> {
+        let n = wall(c, tall);
+        let se = n.domain();
+        let line = Curve::Line(Line::new(o, d).unwrap());
+        let ce = Extent1d::new(0.0, 200.0).unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        sampled(&line, &ce, &s, &se, &mut Budget::unlimited())
+            .iter()
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => Some(*t),
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The user's lobe: one closed quartic whose ends meet in a notch.
+    const LOBE: [[f64; 2]; 5] = [
+        [0.0, 0.0],
+        [0.0, -10.0],
+        [30.0, 30.0],
+        [-10.0, 0.0],
+        [0.0, 0.0],
+    ];
+
+    /// Row PF10772: the first ray of the point classification from the middle of a round's section
+    /// (r 0.25, on the lobe's rim) crosses the one wall three times: at 0.3 %, 99.9 % and 87 % of its
+    /// length. The first was missed, the point was read outside the part, and the round
+    /// was refused as too large.
+    #[test]
+    fn a_ray_crosses_a_lobe_three_times() {
+        let o = Point3::new(
+            0.516_818_025_517_522,
+            -1.306_801_058_034_455,
+            0.073_223_304_703_363_19,
+        );
+        let d = Vec3::new(
+            -0.196_509_246_426_42,
+            0.447_889_599_890_425_3,
+            0.872_226_474_247_895_9,
+        );
+        let (want, got) = (by_side(&LOBE, 10.0, o, d), met(&LOBE, 10.0, o, d));
+        assert_eq!(want.len(), 3, "{want:?}");
+        assert_eq!(got.len(), 3, "{got:?} for {want:?}");
+        for (a, b) in want.iter().zip(&got) {
+            assert!((a - b).abs() < 1e-9, "{got:?} for {want:?}");
+        }
+    }
+
+    /// Row PF10772: 1000 rays, from anywhere about a wall and from right beside its ends, each hit
+    /// as often as the curve changes sides of it: none to five times.
+    #[test]
+    fn rays_are_hit_at_every_crossing_of_a_wall() {
+        let wavy = [
+            [0.0, 0.0],
+            [4.0, 30.0],
+            [6.0, -45.0],
+            [10.0, 45.0],
+            [14.0, -30.0],
+            [18.0, 0.0],
+        ];
+        let mut rng = Rng::new(0x10772);
+        let mut counts = [0_usize; 6];
+        for i in 0..1000 {
+            let c: &[[f64; 2]] = if i % 2 == 0 { &LOBE } else { &wavy };
+            let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
+            let near = if i % 4 < 2 { 1.0 } else { 12.0 };
+            let o = Point3::new(r(-near, near), r(-near, near), r(0.0, 10.0));
+            let aim = Point3::new(r(-3.0, 18.0), r(-9.0, 9.0), r(0.0, 10.0));
+            let Some(d) = (aim - o).normalized() else {
+                continue;
+            };
+            let (want, got) = (by_side(c, 10.0, o, d.as_vec()), met(c, 10.0, o, d.as_vec()));
+            // a ray within the tolerance of a contact, or of the wall's rim, may be read either way
+            let clear = want.windows(2).all(|w| w[1] - w[0] > 1e-2)
+                && [&want, &got].iter().all(|w| {
+                    w.iter()
+                        .all(|t| (1e-3..=9.999).contains(&(o.z + t * d.as_vec().z)))
+                });
+            if !clear {
+                continue;
+            }
+            assert_eq!(
+                want.len(),
+                got.len(),
+                "ray {i} {o:?} {d:?}: {got:?} for {want:?}"
+            );
+            for (a, b) in want.iter().zip(&got) {
+                assert!((a - b).abs() < 1e-9, "ray {i}: {got:?} for {want:?}");
+            }
+            counts[want.len()] += 1;
+        }
+        assert!(
+            counts[1] > 125 && counts[2] > 25 && counts[3] > 5,
+            "{counts:?}"
+        );
+    }
+
+    /// What `intersect_line_sampled` makes of the line from `o` along `d` for 20, on `n`, with
+    /// `limit` units of work, and the units used.
+    fn asked(
+        n: NurbsSurface<3>,
+        o: Point3,
+        d: Vec3,
+        limit: u64,
+    ) -> (Result<Vec<CurveSurfaceHit>, SurfaceError>, u64) {
+        let se = n.domain();
+        let line = Curve::Line(Line::new(o, d).unwrap());
+        let ce = Extent1d::new(0.0, 20.0).unwrap();
+        let mut budget = Budget::new(limit);
+        let s = Surface::Nurbs(Arc::new(n));
+        let got = tried(&line, &ce, &s, &se, &mut budget);
+        (got, budget.used())
+    }
+
+    /// One Bezier patch of degrees `(p, q)` on the unit square, its control point `(i, j)`
+    /// `at(i, j)`.
+    fn bezier_patch(p: usize, q: usize, at: impl Fn(usize, usize) -> [f64; 3]) -> NurbsSurface<3> {
+        let ends = |p: usize| [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        let points = (0..=p)
+            .flat_map(|i| (0..=q).map(move |j| (i, j)))
+            .map(|(i, j)| at(i, j))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(p, ends(p)).unwrap(),
+            KnotVector::new(q, ends(q)).unwrap(),
+            Net::new(p + 1, q + 1, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// `(u, v - u, (u - 1/8) (u - 3/4)^4 + lift + u (v - u))`: along `x` a ray sees `v = u`, where
+    /// the height rises once through 0 and then all but touches it, without a contact.
+    fn near_touch(lift: f64, turned: bool) -> NurbsSurface<3> {
+        // the quintic's Bernstein coefficient: the linear factor taken by each argument in turn
+        let coefficient = |i: usize| {
+            let arg = |k: usize| if k < i { 1.0 } else { 0.0 };
+            let one = |k: usize| {
+                (0..5).fold(1.0, |a, m| a * (arg(m) - if m == k { 0.125 } else { 0.75 }))
+            };
+            (0..5).map(one).sum::<f64>() / 5.0
+        };
+        bezier_patch(5, 1, move |i, j| {
+            let (i, j) = if turned { (5 - i, 1 - j) } else { (i, j) };
+            let (k, y) = (i as f64, j as f64);
+            let x = k / 5.0;
+            [
+                x,
+                y - x,
+                coefficient(i) + lift + x * y - k * (k - 1.0) / 20.0,
+            ]
+        })
+    }
+
+    /// Row PF10772: a ray's one plain crossing of a patch, which it nearly touches a second time
+    /// far from there. The halving ran out of cells at the near touch and the crossing was left
+    /// out, so the ray was read as a miss.
+    #[test]
+    fn a_crossing_beside_a_near_touch_is_hit() {
+        for (lift, want) in [
+            (1.0e-3, 1.118_703_956_359_666),
+            (1.0e-4, 1.124_347_370_196_843_4),
+        ] {
+            for turned in [false, true] {
+                let n = near_touch(lift, turned);
+                let o = Point3::new(-1.0, 0.0, 0.0);
+                let (got, units) = asked(n, o, Vec3::X, u64::MAX);
+                let got = got.unwrap();
+                let [CurveSurfaceHit::Point { t, contact, .. }] = got.as_slice() else {
+                    panic!("lift {lift} turned {turned}: {got:?}");
+                };
+                assert_eq!(*contact, Contact::Crossing);
+                assert!((t - want).abs() < 1e-12, "{t} for {want}");
+                assert!(units < 1000, "{units}");
+            }
+        }
+    }
+
+    /// Row PF10772: the nearer that second place comes to the ray, down to a touch and past it, the
+    /// more parts the halving reads. It may give up, and never answers without the crossing.
+    #[test]
+    fn a_crossing_beside_a_touch_is_hit_or_the_ray_is_undecided() {
+        let (mut hit, mut undecided) = (0, 0);
+        for k in 0..60 {
+            let size = fmath::powf(10.0, -2.0 - 0.25 * f64::from(k / 2));
+            let lift = if k % 2 == 0 {
+                size
+            } else {
+                0.0 - 1.0e-3 * size
+            };
+            for turned in [false, true] {
+                let o = Point3::new(-1.0, 0.0, 0.0);
+                let (got, units) = asked(near_touch(lift, turned), o, Vec3::X, u64::MAX);
+                assert!(units < 10_000, "lift {lift} turned {turned}: {units}");
+                match got {
+                    Ok(hits) => {
+                        let first = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { t, .. } if (1.05..1.15).contains(t));
+                        assert!(hits.iter().any(first), "lift {lift}: {hits:?}");
+                        hit += 1;
+                    }
+                    Err(SurfaceError::Undecided { .. }) => undecided += 1,
+                    Err(e) => panic!("lift {lift} turned {turned}: {e:?}"),
+                }
+            }
+        }
+        assert!(hit > 20, "{hit} hit, {undecided} undecided");
+    }
+
+    /// Row PF10772: a ray that goes by a large flat patch 7e-5 and 7e-4 off its side, a hair in its
+    /// parameters, does not meet it.
+    #[test]
+    fn a_ray_beside_a_large_patch_misses_it() {
+        for size in [1.0e5, 1.0e6] {
+            let n = bezier_patch(1, 1, |i, j| {
+                let (u, v) = (i as f64, j as f64);
+                [size * (u + v), size * (u - v), 0.0]
+            });
+            let (u, v) = (-5.0e-10, 0.25);
+            let o = Point3::new(size * (u + v), size * (u - v), -1.0);
+            let (got, _) = asked(n, o, Vec3::Z, u64::MAX);
+            assert_eq!(got, Ok(vec![]), "{size}");
+        }
+    }
+
+    /// Work that runs out inside the halving is the caller's, never an answer.
+    #[test]
+    fn a_short_grant_ends_the_halving() {
+        let o = Point3::new(-1.0, 0.0, 0.0);
+        let (_, all) = asked(near_touch(1.0e-3, false), o, Vec3::X, u64::MAX);
+        for limit in 1..all {
+            let (got, _) = asked(near_touch(1.0e-3, false), o, Vec3::X, limit);
+            assert_eq!(got, Err(SurfaceError::Exhausted(Exhausted { limit })));
+        }
+        assert!(asked(near_touch(1.0e-3, false), o, Vec3::X, all).0.is_ok());
+    }
+
+    /// A line that runs in the surface keeps the halving going: it ends, undecided.
+    #[test]
+    fn a_ray_in_the_wall_is_undecided() {
+        let flat = [[0.0, 0.0], [3.0, 0.0], [7.0, 0.0], [10.0, 0.0]];
+        let o = Point3::new(1.0, 0.0, 1.0);
+        let (got, units) = asked(wall(&flat, 10.0), o, Vec3::new(0.6, 0.0, 0.8), u64::MAX);
+        assert!(
+            matches!(got, Err(SurfaceError::Undecided { .. })),
+            "{got:?}"
+        );
+        assert!(units < 5000, "{units}");
     }
 }

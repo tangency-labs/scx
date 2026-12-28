@@ -23,7 +23,8 @@ use scx_num::fmath::{cos, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 
-const CASE: &str = include_str!("../cases/slanted_cut.rhai");
+const CONE: &str = include_str!("../cases/slanted_cut.rhai");
+const CYLINDER: &str = include_str!("../cases/slanted_cylinder.rhai");
 
 /// The post from `z = 0` to the plane `z = h - t y`: its base's disc of radius `r`, the cut's
 /// ellipse and the wall. The wall's area is that of its shadow on `z = 0` over the sine of
@@ -100,12 +101,11 @@ fn up_to_the_stored_cut(body: &Brep, h: f64, t: f64) -> f64 {
 #[test]
 fn a_slanted_cuts_area_holds_its_closed_form() {
     for mode in [Mode::Sample, Mode::Prove] {
-        for kind in ["cylinder", "cone"] {
+        for (kind, case) in [("cylinder", CYLINDER), ("cone", CONE)] {
             for nurbs in ["off", "on"] {
                 for (h, t) in [(12.0, 0.3), (15.0, 0.5)] {
                     let text = |v: &str| Value::Text(v.to_string());
                     let at: Point = [
-                        ("kind", text(kind)),
                         ("nurbs", text(nurbs)),
                         ("blend", text("none")),
                         ("h", Value::Num(h)),
@@ -114,7 +114,7 @@ fn a_slanted_cuts_area_holds_its_closed_form() {
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
                     .collect();
-                    let (_, body) = run_mode_body(&load(CASE, &at).unwrap(), mode);
+                    let (_, body) = run_mode_body(&load(case, &at).unwrap(), mode);
                     let body = body.unwrap();
                     let a = area(
                         &body,

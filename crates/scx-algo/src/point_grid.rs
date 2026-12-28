@@ -1,17 +1,23 @@
 // Written for solidcorex. Apache-2.0.
 //! Points binned in cubes, to find those within a reach of a place without looking at each.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
+use scx_num::hash::FixedState;
 use scx_num::vector3d::Point3;
+
+// perf: a tuple is hashed as its three words, an array with its length and byte count too.
+/// A cube, by its place along each axis.
+type Cube = (i64, i64, i64);
 
 /// Points binned in cubes of side twice a reach, by index.
 #[derive(Debug, Clone)]
 pub struct PointGrid {
     side: f64,
     /// `None`: one cube holds every point.
-    cells: Option<BTreeMap<[i64; 3], Vec<usize>>>,
-    all: Vec<usize>,
+    cells: Option<HashMap<Cube, Vec<usize>, FixedState>>,
+    /// How many points there are.
+    len: usize,
 }
 
 /// Past this many sides a coordinate's quotient is no longer an exact integer's neighbour.
@@ -23,47 +29,31 @@ impl PointGrid {
     #[must_use]
     pub fn new(points: impl Iterator<Item = Point3>, reach: f64) -> Self {
         let side = 2.0 * reach;
-        let points: Vec<Point3> = points.collect();
-        let all: Vec<usize> = (0..points.len()).collect();
-        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-        for (i, &p) in points.iter().enumerate() {
-            let Some(key) = cell(p, side) else {
-                return Self {
-                    side,
-                    cells: None,
-                    all,
-                };
-            };
-            cells.entry(key).or_default().push(i);
+        let mut cells = Some(HashMap::<_, Vec<usize>, _>::with_hasher(FixedState));
+        let mut len = 0;
+        for (i, p) in points.enumerate() {
+            len = i + 1;
+            match (cells.as_mut(), cell(p, side)) {
+                (Some(cells), Some(key)) => cells.entry(key).or_default().push(i),
+                _ => cells = None,
+            }
         }
-        Self {
-            side,
-            cells: Some(cells),
-            all,
-        }
+        Self { side, cells, len }
     }
 
     /// The indices in the cube of `p` and its 26 neighbours: every point within the
     /// reach, and others near it. Cube by cube, each in the points' order.
     pub fn near(&self, p: Point3) -> impl Iterator<Item = usize> + '_ {
-        let (keys, all): (Vec<[i64; 3]>, &[usize]) = match (&self.cells, cell(p, self.side)) {
-            (Some(_), Some([x, y, z])) => {
-                let mut keys = Vec::with_capacity(27);
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            keys.push([x + dx, y + dy, z + dz]);
-                        }
-                    }
-                }
-                (keys, &[])
-            }
-            _ => (Vec::new(), &self.all),
-        };
-        let cells = self.cells.as_ref();
-        all.iter().copied().chain(
-            keys.into_iter()
-                .filter_map(move |k| cells.and_then(|c| c.get(&k)))
+        let cubes = self.cells.as_ref().zip(cell(p, self.side));
+        let all = if cubes.is_some() { 0 } else { self.len };
+        (0..all).chain(
+            cubes
+                .into_iter()
+                .flat_map(|(cells, (x, y, z))| {
+                    (0..27).filter_map(move |k| {
+                        cells.get(&(x + k / 9 - 1, y + k / 3 % 3 - 1, z + k % 3 - 1))
+                    })
+                })
                 .flatten()
                 .copied(),
         )
@@ -71,7 +61,7 @@ impl PointGrid {
 }
 
 /// The cube of `p`; `None` past [`EXACT`] sides or for a zero side.
-fn cell(p: Point3, side: f64) -> Option<[i64; 3]> {
+fn cell(p: Point3, side: f64) -> Option<Cube> {
     if side <= 0.0 || !side.is_finite() {
         return None;
     }
@@ -83,7 +73,7 @@ fn cell(p: Point3, side: f64) -> Option<[i64; 3]> {
         )]
         (q.is_finite() && q.abs() < EXACT).then_some(q as i64)
     };
-    Some([k(p.x)?, k(p.y)?, k(p.z)?])
+    Some((k(p.x)?, k(p.y)?, k(p.z)?))
 }
 
 #[cfg(test)]
@@ -118,5 +108,29 @@ mod tests {
         assert_eq!(near([a, a], 0.0), [0, 1]);
         assert_eq!(near([a, far], 1.0), [0, 1]);
         assert!(near([a, a], 1.0).is_empty());
+    }
+
+    /// Points exactly the reach apart, and a rounding less, on every side of a cube's corner, at
+    /// the origin and as far off as the cubes go: each is named, once, and cube by cube in the
+    /// points' order.
+    #[test]
+    fn a_point_exactly_at_the_reach_is_named_far_off_too() {
+        for (reach, off) in [(0.5, 0.0), (1e-5, 1e3), (1e-5, 1e9), (0.3, -1e14)] {
+            for i in 0..27_i32 {
+                let way = [i / 9 - 1, i / 3 % 3 - 1, i % 3 - 1].map(f64::from);
+                for from in [0.0, reach, 0.999 * reach] {
+                    let p = Point3::new(off + from, off - from, from);
+                    let q = p + reach * scx_num::vector3d::Vec3::new(way[0], way[1], way[2]);
+                    let far = p + scx_num::vector3d::Vec3::new(1e3 * reach, 0.0, 0.0);
+                    let points = [q, far, p, q];
+                    let grid = PointGrid::new(points.into_iter(), reach);
+                    let near: Vec<usize> = grid.near(p).collect();
+                    let once = |i| near.iter().filter(|&&n| n == i).count() == 1;
+                    assert!([0, 2, 3].into_iter().all(once), "{p:?} {q:?} {near:?}");
+                    let keys = |i: &usize| (points.get(*i).map(|&p| cell(p, 2.0 * reach)), *i);
+                    assert!(near.is_sorted_by_key(keys), "{near:?}");
+                }
+            }
+        }
     }
 }

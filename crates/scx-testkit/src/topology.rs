@@ -13,7 +13,7 @@
 //! fixed sampling.
 //!
 //! [`euler`] gives a shell's Euler-Poincaré characteristic, and [`genus`] its genus where
-//! the shell is closed.
+//! the shell forms a closed surface.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -437,11 +437,15 @@ pub fn euler(body: &Body, shell: usize) -> i64 {
 }
 
 /// The genus of a closed shell: every non-collapsed edge of its faces has exactly two fins.
-/// `None` for an open shell or an odd characteristic.
+/// `None` if the shell is missing, has no incident face, is open or has an odd characteristic.
 #[must_use]
 pub fn genus(body: &Body, shell: usize) -> Option<i64> {
-    let closed = live(&body.faces)
+    get(&body.shells, shell)?;
+    let mut faces = live(&body.faces)
         .filter(|(_, f)| f.sides.contains(&shell))
+        .peekable();
+    faces.peek()?;
+    let closed = faces
         .flat_map(|(_, f)| f.loops.iter().flatten())
         .filter_map(|u| get(&body.edges, u.edge))
         .all(|e| e.collapsed || e.fins.len() == 2);
@@ -580,6 +584,81 @@ mod tests {
             assert_eq!(genus(&body, 1), Some(0));
             assert_eq!(genus(&body, 0), Some(0));
         }
+    }
+
+    #[test]
+    fn a_wire_and_a_lone_vertex_have_no_surface_genus() {
+        let wire = Body {
+            regions: vec![Some(false)],
+            shells: vec![Some(Shell {
+                wires: vec![0],
+                ..Shell::default()
+            })],
+            edges: vec![Some(Edge {
+                ends: [0, 1],
+                collapsed: false,
+                fins: vec![],
+            })],
+            vertices: vec![true, true],
+            ..Body::default()
+        };
+        let point = Body {
+            regions: vec![Some(false)],
+            shells: vec![Some(Shell {
+                lone: vec![0],
+                ..Shell::default()
+            })],
+            vertices: vec![true],
+            ..Body::default()
+        };
+        for body in [wire, point] {
+            assert!(resolves(&body));
+            assert_eq!(violations(&body), vec![]);
+            assert_eq!(euler(&body, 0), 0);
+            assert_eq!(genus(&body, 0), None);
+        }
+    }
+
+    #[test]
+    fn genus_needs_a_live_shell_with_its_own_face() {
+        let mut body = sphere();
+        assert_eq!(genus(&body, 2), None);
+        body.vertices.push(true);
+        body.shells.push(Some(Shell {
+            lone: vec![2],
+            ..Shell::default()
+        }));
+        assert_eq!(violations(&body), vec![]);
+        assert_eq!(genus(&body, 2), None);
+        assert_eq!(genus(&body, 1), Some(0));
+
+        // A face still naming a removed shell does not make the shell live.
+        if let Some(slot) = body.shells.get_mut(1) {
+            *slot = None;
+        }
+        assert_eq!(genus(&body, 1), None);
+    }
+
+    #[test]
+    fn a_torus_has_characteristic_zero_and_genus_one() {
+        // One vertex, two seams, one face with opposite sides identified.
+        let seam = Edge {
+            ends: [0, 0],
+            collapsed: false,
+            fins: vec![(0, true), (0, false)],
+        };
+        let body = Body {
+            faces: vec![Some(Face {
+                sides: [0, 1],
+                loops: vec![vec![u(0, true), u(1, true), u(0, false), u(1, false)]],
+            })],
+            edges: vec![Some(seam.clone()), Some(seam)],
+            vertices: vec![true],
+            ..sphere()
+        };
+        assert_eq!(violations(&body), vec![]);
+        assert_eq!(euler(&body, 1), 0);
+        assert_eq!(genus(&body, 1), Some(1));
     }
 
     #[test]

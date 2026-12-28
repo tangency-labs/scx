@@ -194,6 +194,7 @@ mod past_part;
 mod past_voids;
 mod patched_corners;
 mod pieces;
+mod pinched_end;
 mod pinched_wall;
 mod plan;
 mod planar_bands;
@@ -288,7 +289,8 @@ pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scal
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
 pub use flat_end::{
-    FlatEnd, flat_ends, name_ends_left, say_ends_gone, with_flat_ends, with_flat_ends_covered,
+    FlatEnd, ends_stay, flat_ends, name_ends_left, say_ends_gone, with_flat_ends,
+    with_flat_ends_covered,
 };
 pub use foot::Unread;
 pub use full::{BlendedFull, FullAsk, FullError, MadeFull, blend_full};

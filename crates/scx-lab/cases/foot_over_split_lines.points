@@ -1,35 +1,141 @@
 points 1
-pin 0b976da3bc
+pin 58b1877ee3
 
 point over_inner
   note The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
   mode sample
+  param boss round
   param lines both
   param nurbs off
   param outer 16.0
   param r 1.5
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
 
 point over_inner_nurbs
-  note NURBS twin of over_inner: The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
-  row PF9587
+  note NURBS twin of over_inner, a measured failure: scx refuses it, its circle a spline. The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
+  row PF10769
   mode sample
+  param boss round
   param lines both
   param nurbs on
   param outer 16.0
   param r 1.5
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect match
-  twin scx PF9587 verdict right=analytic
+  twin scx PF10769 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point over_outer
   note The design's size: the round crosses the outer square's lines too (from 2.183). The solid is that of the unsplit cube, in closed form; solidcore refuses (docs/12 foot-round-over-lines-drawn-on-its-floor-refused).
   mode sample
+  param boss round
   param lines both
   param nurbs off
   param outer 16.0
   param r 3.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
+
+point over_edge
+  note The round runs past the cube's four edges (from r 4.365) and is cut off by its sides; no lines drawn. True volume 9252.774295, one integral over the round's height outside the kernels; scx builds it since PF10754, with a warning that names the cut edges.
+  row PF10754
+  mode sample
+  param boss round
+  param lines none
+  param nurbs off
+  param outer 16.0
+  param r 6.0
+  pin {"area":2659.7760278137034,"edges":41,"faces":15,"outcome":"valid","rank":4,"vertices":28,"volume":9252.774294741956}
+  expect match
+
+point ellipse_over_inner
+  note Measured failure: the round crosses the inner rectangle beside the four points where that touches the ellipse. True volume 8451.634031, the integral of the moved outline's area; without the lines scx builds it.
+  row PF10769
+  mode sample
+  param boss ellipse
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_no_crossing","node":7,"outcome":"trace_no_crossing","rank":0,"volume":null}
+
+point ellipse_over_outer
+  note Measured failure: the design's size, over both rectangles. True volume 8497.487158, that of the unsplit cube.
+  row PF10769
+  mode sample
+  param boss ellipse
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point triangle_over_inner
+  note Measured failure: the inner square touches the triangle's one corner, so lines end at that corner too. True volume 8350.307177; without the lines scx builds it.
+  row PF10770
+  mode sample
+  param boss triangle
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":7,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point triangle_past_the_top
+  note Measured failure: with no lines drawn, the two walls' rounds meet 5.498 out from the triangle's corner, where the cube's top has 4. No true volume derived.
+  row PF10771
+  mode sample
+  param boss triangle
+  param lines none
+  param nurbs off
+  param outer 16.0
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point square_inside_the_lines
+  note Measured failure: the round ends at 6.916, inside the outer square at 8, and is refused all the same. True volume 9248.869784; without the lines scx builds it.
+  row PF10768
+  mode sample
+  param boss square
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 1.0
+  pin {"area":2791.5197261036537,"edges":36,"faces":16,"outcome":"valid","rank":4,"vertices":24,"volume":9248.869784214288}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
+
+point square_inside_the_lines_nurbs
+  note NURBS twin of square_inside_the_lines: Measured failure: the round ends at 6.916, inside the outer square at 8, and is refused all the same. True volume 9248.869784; without the lines scx builds it.
+  row PF10768
+  mode sample
+  param boss square
+  param lines both
+  param nurbs on
+  param outer 16.0
+  param r 1.0
+  pin {"area":2791.5197261036533,"edges":36,"faces":16,"outcome":"valid","rank":4,"vertices":24,"volume":9248.869784214288}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
+
+point square_over_outer
+  note Measured failure: the design's size, over the outer square; solidcore refuses it too. True volume 9322.603648; without the lines both build it.
+  row PF10768
+  mode sample
+  param boss square
+  param lines both
+  param nurbs off
+  param outer 16.0
+  param r 3.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}

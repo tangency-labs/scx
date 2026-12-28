@@ -40,12 +40,12 @@ const SUNK: Bend = Bend {
 };
 
 /// A wall's `y` and height over the edge at its control points across it, after the first (0, 0).
-type Wall = &'static [[f64; 2]];
+pub(crate) type Wall = &'static [[f64; 2]];
 
 /// Off the sheet at 45 degrees and on up.
 const CLEAR: Wall = &[[-0.5, 0.5], [-1.0, 2.0]];
 /// Starts down under the sheet and comes up through it about half a millimetre in.
-const THROUGH: Wall = &[[-0.5, -0.5], [-1.0, 1.0]];
+pub(crate) const THROUGH: Wall = &[[-0.5, -0.5], [-1.0, 1.0]];
 /// `y = -0.2 t`, `g = -0.04 t + 10 t^2`: comes up through the sheet `8e-4` from the edge, 80 times
 /// the resolution.
 const HAIR: Wall = &[[-0.1, -0.02], [-0.2, 9.96]];
@@ -92,7 +92,7 @@ fn arc(bend: Bend, a: [f64; 2], b: [f64; 2]) -> [[f64; 3]; 3] {
 
 /// The sheet trimmed to the loop `round` of its chart, from (0, 0) to (1, 0) along the shared edge
 /// and on by segments along its axes; and the wall.
-fn body(round: &[[f64; 2]], wall: Wall, m: &Affine, turned_round: bool) -> Brep {
+pub(crate) fn body(round: &[[f64; 2]], wall: Wall, m: &Affine, turned_round: bool) -> Brep {
     bent(BEND, round, wall, m, turned_round)
 }
 
@@ -149,7 +149,7 @@ fn bent(bend: Bend, round: &[[f64; 2]], wall: Wall, m: &Affine, turned_round: bo
 }
 
 /// The sheet's whole chart.
-const WHOLE: &[[f64; 2]] = &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+pub(crate) const WHOLE: &[[f64; 2]] = &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
 #[test]
 fn a_curved_wall_off_a_curved_sheet_is_clear_in_few_units() {

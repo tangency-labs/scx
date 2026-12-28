@@ -11,13 +11,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Contact, CurveSurfaceHit, Surface};
+use scx_surface::{Cone, Contact, CurveSurfaceHit, Cylinder, Surface};
 
 use super::super::compact::compacted;
 use super::super::loops::Side;
@@ -776,6 +776,47 @@ fn a_side_on_a_seam_takes_the_end_of_its_own_side() {
                 panic!("{s:?}");
             };
             assert_eq!(l.point(2.0), Point2::new(at, 2.0));
+        }
+    }
+}
+
+/// A cone's rim lies along a cylinder about the same axis for two thirds of a turn, and less
+/// than a hundredth of it is past the cylinder's seam: that part is a stretch as the rest is, not a point,
+/// whichever end of the rim it is at (row `PF9743`).
+#[test]
+fn a_part_the_seam_cuts_from_a_contact_is_a_stretch_however_short() {
+    let net = |s: Surface, e: Extent2d| (Surface::Nurbs(Arc::new(s.to_nurbs(&e).unwrap())), e);
+    for f in frames() {
+        let forward = Sense::Forward;
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(3.0), forward).unwrap());
+        let cone = Surface::Cone(Cone::new(f, mm(3.0), 0.5, forward).unwrap());
+        let turn = |s: &Surface| s.domain().u.period().unwrap();
+        let (round, about) = (turn(&wall), turn(&cone));
+        let wall = net(wall, Extent2d::from_bounds(0.0, -5.0, round, 5.0).unwrap());
+        for (from, to) in [(-0.0025, 0.6625), (0.3375, 1.0025)] {
+            let over = Extent2d::from_bounds(from * about, 0.0, to * about, 2.0).unwrap();
+            let ring = net(cone.clone(), over);
+            for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                let r = ask_by(&ring, &wall, rule);
+                assert!(r.undecided.is_empty() && r.points.is_empty(), "{r:?}");
+                let mut parts: Vec<f64> = r
+                    .stretches
+                    .iter()
+                    .inspect(|s| {
+                        assert_eq!((s.on, s.kind), ((0, Side::VLow), Kind::Crossing));
+                        holds([&ring, &wall], s);
+                    })
+                    .map(|s| s.over.length() / about)
+                    .collect();
+                parts.sort_by(f64::total_cmp);
+                let [short, long] = parts[..] else {
+                    panic!("{parts:?}");
+                };
+                assert!(
+                    (short - 0.0025).abs() < 1e-6 && (long - 0.6625).abs() < 1e-6,
+                    "{parts:?}"
+                );
+            }
         }
     }
 }

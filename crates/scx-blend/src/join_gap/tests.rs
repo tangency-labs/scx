@@ -508,3 +508,87 @@ fn a_hole_rims_span_over_a_round_stops_once_too_wide_to_join() {
     assert!(hi >= std::f64::consts::FRAC_PI_2, "hi {hi}");
     assert!(budget.used() < 1000, "spent {}", budget.used());
 }
+
+/// An ellipse's bound is at least `a / b^2`, its curvature at the ends of its long axis, for the
+/// exact quotient: the rounding of the square below the line takes nothing off it.
+#[test]
+fn an_ellipse_s_bend_is_never_below_its_curvature() {
+    use scx_num::eft::two_prod;
+    for i in 1..120_u32 {
+        for j in i..120 {
+            let (a, b) = (f64::from(j) / 7.0, f64::from(i) / 7.0);
+            let ellipse = scx_curve::Ellipse::new(
+                scx_num::frame::Frame::WORLD,
+                scx_num::units::Length::from_mm(a),
+                scx_num::units::Length::from_mm(b),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap();
+            let curve = Curve::Ellipse(ellipse);
+            let bend = edge_bend(&curve, [0.0, 1.0], 0.0, true, Vec3::Y).unwrap();
+            // the bound times b^2 against a, exactly: b^2 = h + l, and the bound times each
+            let (h, l) = two_prod(b, b);
+            let ((p, q), (r, s)) = (two_prod(bend.curvature, h), two_prod(bend.curvature, l));
+            assert!(
+                (p - a) + (q + r + s) >= 0.0,
+                "{a} by {b}: {}",
+                bend.curvature
+            );
+        }
+    }
+}
+
+/// The bound over a square is at least the exact quotient and next to it, and none is stated
+/// where the square is lost below the doubles (the pin's
+/// `a_curvature_over_a_square_is_bounded_from_above`).
+#[test]
+fn a_curvature_over_a_square_is_bounded_from_above() {
+    use scx_num::eft::two_prod;
+    for den in (1..=200_u32).map(f64::from) {
+        for num in [1.0, 2.0, 3.0, 7.0, 10.0, 0.1, 1e-3, 123.456, 1e9] {
+            let bound = over_square(num, den);
+            // `den^2` is an integer, so the sign of `bound den^2 - num` is exact
+            let (h, l) = two_prod(bound, den * den);
+            assert!((h - num) + l >= 0.0, "{num} / {den}^2 <= {bound}");
+            assert!(
+                bound <= num / (den * den) * (1.0 + 1e-14),
+                "{num} / {den}^2"
+            );
+        }
+    }
+    assert_eq!(over_square(1e-320, 1e-160), f64::INFINITY);
+    // a square past the doubles, and a quotient below them, are not 0
+    let two = |e: i32| fmath::powi(2.0, e);
+    assert_eq!(over_square(two(521), two(520)), f64::INFINITY);
+    assert_eq!(over_square(two(-1000), two(100)), f64::INFINITY);
+    assert_eq!(over_square(1.0, 1e-200), f64::INFINITY);
+    assert_eq!(over_square(f64::NAN, 1.0), f64::INFINITY);
+    assert_eq!(over_square(0.0, two(520)), 0.0);
+}
+
+/// A parabola leaving its vertex square to its axis: `(x, y) = (b t, a t^2)` has the curvature
+/// `2 a / b^2` there, its largest, and the spline's bound is that number: never below it, for
+/// the exact quotient.
+#[test]
+fn a_spline_s_bend_is_never_below_its_curvature() {
+    use scx_num::eft::two_prod;
+    let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    for i in 1..200_u32 {
+        for a in [0.5, 1.5, 3.0, 40.0] {
+            // the first leg is along x and `b / 2`, the second hodograph point is `2 a` long
+            let b = f64::from(2 * i);
+            let points = vec![[0.0; 3], [0.5 * b, 0.0, 0.0], [b, a, 0.0]];
+            let c = NurbsCurve::new(knots(), points, None).unwrap();
+            let (bound, far) = spline_curvature(&c, 0.0, true, Vec3::X).unwrap();
+            assert_eq!(far, 1.0);
+            let (h, l) = two_prod(bound, b * b);
+            assert!((h - 2.0 * a) + l >= 0.0, "2 {a} / {b}^2: {bound}");
+            // each hodograph point is let off by at most 11 roundings of its length: twice over
+            // the lead `b`, and with the difference's own over `2 a`
+            let q = fmath::hypot(b, 2.0 * a);
+            let margin = 50.0 * unit_error() * (q / b + q / (2.0 * a));
+            let loose = bound * (b * b) / (2.0 * a) - 1.0;
+            assert!(loose < margin, "2 {a} / {b}^2: {bound}, {loose:e} above");
+        }
+    }
+}

@@ -1284,6 +1284,8 @@ fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it()
 /// refused `OffSection` at `g` 0.3 from `k` 1.6 and at `g` 0.9 at every `k`, and the flat keel
 /// with the sheer 0.99 tol aft `RailCrossing`. Every case builds main's sheet, both orders
 /// the same, with the rails within the reach of it and the bow on it.
+/// (At `g` 0.3 and `k` 1 the area is 0.0106 smaller than main's was: the sheet's sides are measured
+/// against the rails themselves since PF10626, which asks for other stations.)
 #[test]
 fn a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow() {
     let stern = CurveSection {
@@ -1329,13 +1331,13 @@ fn a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow()
     };
     // (f, g, keel k (0 flat), the area recorded at this tolerance)
     let cases = [
-        (0.0, 0.3, 1.0, 3_249.460_831),
+        (0.0, 0.3, 1.0, 3_249.450_228),
         (0.0, 0.3, 1.6, 3_358.488_394),
         (0.0, 0.3, 2.0, 3_449.034_722),
         (0.0, 0.9, 1.0, 3_249.446_824),
         (0.0, 0.9, 1.6, 3_358.484_296),
         (0.0, 0.9, 2.0, 3_449.037_723),
-        (0.5, 0.3, 1.0, 3_249.412_591),
+        (0.5, 0.3, 1.0, 3_249.401_986),
         (0.5, 0.3, 1.6, 3_358.444_330),
         (0.5, 0.3, 2.0, 3_448.994_638),
         (0.5, 0.9, 1.0, 3_249.398_684),
@@ -1547,8 +1549,9 @@ fn assert_full(b: &Brep, what: &str) {
 /// rails, started with no speed (as `v^3`), and Full said so.
 /// With a rail up each corner every station is a level square with its corners on the rails, so
 /// the solid is three frustums stacked, `dz (A + B + (A B)^(1/2)) / 3` each; one rail up a corner
-/// sizes the same squares about the same middle. The skin rounds the rims between them within the
-/// loft's tolerance; the volume is held to a five-hundredth.
+/// sizes the same squares about the same middle. The rails turn at the two rims between them, and
+/// so do the walls, each cut into three faces there (PF10626; one smooth wall a side before, the
+/// rims rounded within the loft's tolerance and the volume held to a five-hundredth).
 ///
 /// PF7735: either order of the sections gives the solid, one curve per section too, whose walls
 /// face as the curves run: given top first they were refused `InsideOut`. Solidcore builds the
@@ -1597,12 +1600,52 @@ fn rails_carry_a_dish_whose_middle_starts_level() {
                 let tag = format!("rise {rise} {way}, {drawn}");
                 let b = b.unwrap_or_else(|e| panic!("{tag}: {e:?}"));
                 assert_full(&b, &tag);
-                assert_eq!(b.faces().count(), 6, "{tag}");
+                assert_eq!(b.faces().count(), 14, "{tag}");
                 let v = volume(&b);
-                assert!(close(v, truth, 2e-3), "{tag}: volume {v} for {truth}");
+                assert!(close(v, truth, 1e-9), "{tag}: volume {v} for {truth}");
                 let w = worst(&b, rails.iter().flatten());
                 assert!(w <= tol, "{tag}: a rail is {w} off");
             }
+        }
+    }
+}
+
+/// The same dish at the rises where a rim is too slight for the tolerance to show: its walls run
+/// smooth through a rim whose rails turn by an angle `a`, ten either side of it, with `10 a / 8`
+/// within the tolerance, and are cut at the other. The rails are held within the tolerance, and the
+/// volume is the three frustums' but for the tolerance over the walls.
+#[test]
+fn a_dish_too_shallow_to_crease_at_a_rim_runs_smooth_there() {
+    for (rise, faces) in [(0.05, 6), (0.1, 6), (0.2, 10), (0.4, 14)] {
+        let d = dish(rise);
+        let truth: f64 = d
+            .windows(2)
+            .map(|w| {
+                let ((z0, a), (z1, b)) = (w[0], w[1]);
+                (z1 - z0) / 3.0 * 4.0 * (a * a + a * b + b * b)
+            })
+            .sum();
+        let lean = |k: usize| fmath::asin((d[k + 1].0 - d[k].0) / 10.0);
+        for n in [4, 1] {
+            let (sides, _, rails) = dish_operands(&d, 0.0, n);
+            let tol = tol(section_points(&sides).iter().chain(rails.iter().flatten()));
+            let tol = tol.length().mm();
+            let cut = (0..2)
+                .filter(|&k| 10.0 * (lean(k + 1) - lean(k)) / 8.0 > tol)
+                .count();
+            let tag = format!("rise {rise}, {n} rails");
+            assert_eq!(6 + 4 * cut, faces, "{tag}");
+            let b =
+                railed(&sides, &rails, RailFit::Scale).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            assert_full(&b, &tag);
+            assert_eq!(b.faces().count(), faces, "{tag}");
+            let w = worst(&b, rails.iter().flatten());
+            assert!(w <= tol, "{tag}: a rail is {w} off");
+            let v = volume(&b);
+            // the tolerance over the walls, which run all but level; exact where both rims are cut
+            let over = 4.0 * (d[3].1 * d[3].1 - d[0].1 * d[0].1);
+            let near = if cut == 2 { 1e-9 * truth } else { tol * over };
+            assert!((v - truth).abs() <= near, "{tag}: volume {v} for {truth}");
         }
     }
 }

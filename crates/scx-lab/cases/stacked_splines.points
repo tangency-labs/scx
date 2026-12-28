@@ -8,6 +8,8 @@ point one_level
   param inner 2.0
   param levels one
   param nurbs off
+  param rims 0.0
+  param which all
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
@@ -18,6 +20,8 @@ point one_level_nurbs
   param inner 2.0
   param levels one
   param nurbs on
+  param rims 0.0
+  param which all
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
@@ -28,6 +32,8 @@ point one_level_5
   param inner 5.0
   param levels one
   param nurbs off
+  param rims 0.0
+  param which all
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
@@ -38,6 +44,8 @@ point three_levels
   param inner 0.5
   param levels three
   param nurbs off
+  param rims 0.0
+  param which all
   pin {"area":11232.949236486145,"edges":48,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":69723.41661265637}
   expect match
 
@@ -48,5 +56,33 @@ point design
   param inner 5.0
   param levels three
   param nurbs off
+  param rims 0.0
+  param which all
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point rims
+  note The shelves' rims rounded 2 on inner rounds of 4.9, just short of touching: 41144.218547 by an integral outside the kernels, which scx's body meets. solidcore stops at the inner rounds before.
+  mode sample
+  param cut on
+  param inner 4.9
+  param levels three
+  param nurbs off
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rims_touching
+  note A failure: the design's second round. The inner rounds of 5 touch along a line and the shelf's wall narrows to a point there; scx refuses. The body exists: 41171.458820 by an integral outside the kernels, the limit of the sizes below 5. solidcore stops at the inner rounds before.
+  row PF10807
+  mode sample
+  param cut on
+  param inner 5.0
+  param levels three
+  param nurbs off
+  param rims 2.0
+  param which all
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_face_closes_to_point","node":14,"outcome":"blend_face_closes_to_point","rank":0,"volume":null}

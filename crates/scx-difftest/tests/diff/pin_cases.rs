@@ -49,3 +49,12 @@ pub fn step_fixtures() -> PathBuf {
 pub fn ops_data() -> PathBuf {
     dir().join("ops-data")
 }
+
+/// The capture crate names the pin in every case it writes, by hand: a repin moves it too.
+#[cfg(not(scx_pin_recorder))]
+#[test]
+fn captured_cases_name_the_current_pin() {
+    let crate_text = include_str!("../../../scx-pin-record/capture/src/lib.rs");
+    let source = format!("\"solidcore pin {} tests\"", &crate::pin_cache::PIN[..10]);
+    assert!(crate_text.contains(&source), "SOURCE is not {source}");
+}

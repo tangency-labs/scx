@@ -296,6 +296,43 @@ fn swapped_sides_give_the_same_body() {
     }
 }
 
+/// Two asks for one gap may each name the sides in their own order: a round's faces and its
+/// definition's supports are in the order of the ask it was made for.
+#[test]
+fn each_ask_may_name_the_sides_in_its_own_order() {
+    let (r, d, [front, back], added) = KNOWN[0];
+    let b = bosses(r, d, [30.0, 30.0]);
+    let sides = [walls(&b, [0.0, 0.0], r[0]), walls(&b, [d, 0.0], r[1])];
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    for front_swapped in [false, true] {
+        let what = format!("front swapped: {front_swapped}");
+        let named = if front_swapped {
+            [&swapped, &sides]
+        } else {
+            [&sides, &swapped]
+        };
+        let mut asks = both(&sides, front, back);
+        for (ask, sides) in asks.iter_mut().zip(named) {
+            ask.sides = sides.clone();
+        }
+        let out = run(&b, &asks).unwrap();
+        full_clean(out.body(), &what);
+        assert!((vol(out.body()) - vol(&b) - added).abs() < 1e-6, "{what}");
+        assert_eq!(out.made.len(), 2, "{what}");
+        for m in &out.made {
+            let ask = &asks[m.ask()];
+            let MadeBlend::Rolled(rolled) = m.blend() else {
+                panic!("{what}: {:?}", m.blend());
+            };
+            for (i, support) in rolled.supports().iter().enumerate() {
+                assert!(ask.sides[i].contains(&m.between()[i]), "{what}: {m:?}");
+                let own = b.face(m.between()[i]).unwrap().surface();
+                assert_eq!(support.surface(), own, "{what}: {m:?}");
+            }
+        }
+    }
+}
+
 /// Turned to a skew position and moved far off, the same rounds are built.
 #[test]
 fn a_turned_and_far_moved_body_rounds_the_same() {

@@ -607,6 +607,7 @@ fn the_bound_is_above_the_rails_distance_on_every_span() {
         asked,
         reached,
         wires,
+        ..
     }))) = e
     else {
         panic!("not refused at the cap: {e:?}");

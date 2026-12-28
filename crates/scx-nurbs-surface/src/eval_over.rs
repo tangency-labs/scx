@@ -78,7 +78,8 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The pieces of `axis` that `t` meets ([`pieces`]), `t` first taken into the domain by
     /// whole periods where the surface repeats along `axis` (a range across the domain's end
-    /// in two parts).
+    /// in two parts). `None` for a range too many periods out for its copy to be told
+    /// ([`NurbsSurface::copies_met`]).
     fn parts<T: Ranged>(&self, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>> {
         let kv = self.knot_vector(axis);
         if self.period(axis).is_none() {
@@ -93,6 +94,9 @@ impl<const D: usize> NurbsSurface<D> {
         if self.read_in_place(axis, lo, hi) {
             return pieces(kv, t, side);
         }
+        // So far out that its copy is not told, a range moved by a count of turns can miss the
+        // place it stands for: undefined, as `NurbsSurface::own_parts` has it.
+        self.copies_met(axis, lo, lo)?;
         let domain = self.param_domain(axis);
         let Some(wrapped) = domain.wrapped(lo, hi) else {
             return pieces(kv, t, side);
@@ -466,6 +470,36 @@ mod tests {
                 let t = t.rem_euclid(3.0);
                 within(&got, &at(&open, t, t), "across");
             }
+        }
+    }
+
+    /// A range across the cut on the furthest copy that is told holds the surface on both
+    /// sides of it; a range further out is the whole line, not a box that can miss the surface.
+    #[test]
+    fn a_range_too_many_periods_out_is_undefined() {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = [[5.0, 0.0], [-1.0, 4.0], [-5.0, -3.0], [5.0, 0.0]];
+        let points = (ring.iter())
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let s = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(crate::ParamAxis::U)
+            .unwrap();
+        let over = |lo: f64, hi: f64| s.point_over([Ivl::new(lo, hi), Ivl::from(0.5)], SIDES[0]);
+        let furthest = 3.0 * (1_u64 << 50) as f64;
+        for start in [furthest, -furthest] {
+            let got = over(start + 2.5, start + 3.5);
+            for t in [2.5, 3.0, 0.0, 0.5] {
+                let p = s.point([t, 0.5], SIDES[0]).unwrap();
+                let held = got.iter().zip(p).all(|(g, x)| g.lo <= x && x <= g.hi);
+                assert!(held, "{start} {t}: {got:?} {p:?}");
+            }
+        }
+        for start in [2.0 * furthest, -2.0 * furthest, 1e6 * furthest] {
+            let got = over(start, start + start.abs() * 1e-15);
+            assert!(got.iter().all(|g| g.lo == f64::NEG_INFINITY), "{got:?}");
         }
     }
 }

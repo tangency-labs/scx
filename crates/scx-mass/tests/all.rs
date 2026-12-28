@@ -19,6 +19,7 @@ mod moved;
 mod pin_railed_shell;
 mod placed;
 mod rounding;
+mod short_spans;
 mod spans;
 mod thin;
 mod tp_kernel_d;

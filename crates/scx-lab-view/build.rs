@@ -3,7 +3,7 @@
 //! `crates/scx-lab/cases/published.txt` (the list the lab server publishes and compares), in
 //! its order. A case file not named there is never built in. Each named file must be a
 //! regular file (never a link) of at most 1 MiB, its name plain and at most 64 long, at most
-//! 64 cases. With `SCX_LAB_PREVIEWS` naming a folder, each case's preview picture there
+//! 256 cases (as `server.rs`, `CASES_MOST`). With `SCX_LAB_PREVIEWS` naming a folder, each case's preview picture there
 //! and its test points' (PF6131: `NAME.KEY.qoi`, drawn by `lab-preview` at publish) is built in.
 //! So is the headline of each docs/12 entry a bundled point's `pin_wrong` line names (PF7275).
 
@@ -36,8 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo::rerun-if-changed={}", path.display());
         cases.push((name.to_string(), fs::canonicalize(&path)?));
     }
-    if cases.is_empty() || cases.len() > 64 {
-        return Err("published.txt: from 1 to 64 cases".into());
+    if cases.is_empty() || cases.len() > 256 {
+        return Err("published.txt: from 1 to 256 cases".into());
     }
     // each case's test points (PF5896), where it has a file: NAME.points beside the script
     let mut points: Vec<(String, PathBuf)> = Vec::new();

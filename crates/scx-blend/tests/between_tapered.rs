@@ -24,7 +24,7 @@ use scx_blend::{
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, Located};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -43,10 +43,10 @@ use crate::sc::b3::{
 /// The two walls as they stand on the plate's top at `z = 0`: radius there, and how much it
 /// falls per height. Side A's axis is at the origin, side B's at `(apart, 0)`.
 #[derive(Debug, Clone, Copy)]
-struct Pair {
-    radius: [f64; 2],
-    fall: [f64; 2],
-    apart: f64,
+pub(crate) struct Pair {
+    pub(crate) radius: [f64; 2],
+    pub(crate) fall: [f64; 2],
+    pub(crate) apart: f64,
 }
 
 /// The nodes and weights of Gauss and Legendre's rule on `[0, 1]`, by Newton's steps.
@@ -71,7 +71,7 @@ fn gauss(n: usize) -> Vec<[f64; 2]> {
 
 impl Pair {
     /// Two alike bosses.
-    fn alike(radius: f64, fall: f64, apart: f64) -> Self {
+    pub(crate) fn alike(radius: f64, fall: f64, apart: f64) -> Self {
         Self {
             radius: [radius; 2],
             fall: [fall; 2],
@@ -79,7 +79,7 @@ impl Pair {
         }
     }
 
-    fn at(&self, i: usize, z: f64) -> f64 {
+    pub(crate) fn at(&self, i: usize, z: f64) -> f64 {
         self.radius[i] - self.fall[i] * z
     }
 
@@ -89,25 +89,25 @@ impl Pair {
     }
 
     /// The centre of the ball in front at the height `h`: `x` and the square of `y`.
-    fn centre(&self, r: f64, h: f64) -> [f64; 2] {
+    pub(crate) fn centre(&self, r: f64, h: f64) -> [f64; 2] {
         let [a, b] = [0, 1].map(|i| self.reach(i, r, h));
         let x = (self.apart * self.apart + a * a - b * b) / (2.0 * self.apart);
         [x, a * a - x * x]
     }
 
     /// The height at which the centre crosses the plane through both axes.
-    fn saddle(&self, r: f64) -> f64 {
+    pub(crate) fn saddle(&self, r: f64) -> f64 {
         let over = self.reach(0, r, 0.0) + self.reach(1, r, 0.0) - self.apart;
         over / (self.fall[0] + self.fall[1])
     }
 
     /// The height of the contact with wall `i` below the ball's centre.
-    fn below(&self, i: usize, r: f64) -> f64 {
+    pub(crate) fn below(&self, i: usize, r: f64) -> f64 {
         r * self.fall[i] / (1.0 + self.fall[i] * self.fall[i]).sqrt()
     }
 
     /// The least `y` that a ball of the chain in front covers at `x` and the height `z`.
-    fn edge(&self, r: f64, x: f64, z: f64) -> f64 {
+    pub(crate) fn edge(&self, r: f64, x: f64, z: f64) -> f64 {
         let top = if self.fall[0] + self.fall[1] > 0.0 {
             self.saddle(r).min(z + r)
         } else {
@@ -143,9 +143,58 @@ impl Pair {
         y(0.5 * (a + b))
     }
 
+    /// Where between the walls the ball in front comes nearest to the plane through both axes at
+    /// the height `z`, or farthest past it, and how far it stays off.
+    fn waist(&self, r: f64, z: f64) -> (f64, f64) {
+        let (from, to) = (self.at(0, z), self.apart - self.at(1, z));
+        let (n, y) = (24, |x: f64| self.edge(r, x, z));
+        let step = (to - from) / f64::from(n);
+        let least = (0..=n)
+            .map(|k| from + step * f64::from(k))
+            .min_by(|a, b| y(*a).total_cmp(&y(*b)))
+            .unwrap();
+        let (mut a, mut b) = ((least - step).max(from), (least + step).min(to));
+        for _ in 0..40 {
+            let third = (b - a) / 3.0;
+            if y(a + third) <= y(b - third) {
+                b -= third;
+            } else {
+                a += third;
+            }
+        }
+        let x = 0.5 * (a + b);
+        (x, y(x))
+    }
+
+    /// The least height at which the rounds in front and behind meet: the lowest point over the
+    /// saddle, or of the ridge where they cross below it.
+    pub(crate) fn lowest(&self, r: f64) -> f64 {
+        if self.fall[0] + self.fall[1] <= 0.0 {
+            return f64::INFINITY;
+        }
+        let top = self.saddle(r) - r;
+        let (mut lo, mut hi) = (top - 2.0 * r, top);
+        if self.waist(r, hi - 1e-7 * r).1 >= 0.0 {
+            return top;
+        }
+        // a long ridge between walls that draw apart slowly begins far below the saddle
+        while self.waist(r, lo).1 < 0.0 {
+            (lo, hi) = (lo - 2.0 * r, lo);
+        }
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if self.waist(r, mid).1 < 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    }
+
     /// The area at the height `z` between the walls, the plane through both axes and the ball
-    /// in front.
-    fn area(&self, r: f64, z: f64, rule: &[[f64; 2]]) -> f64 {
+    /// in front, `opens` the height the middle opens at.
+    fn area(&self, r: f64, z: f64, opens: f64, rule: &[[f64; 2]]) -> f64 {
         // how far the filling reaches in front of the walls and of the plane
         let deep = |x: f64| {
             let wall = [x, self.apart - x].into_iter().enumerate();
@@ -160,10 +209,10 @@ impl Pair {
             axis + (x - axis) * self.at(i, z) / self.reach(i, r, h)
         });
         let [a, b] = [self.at(0, z), self.apart - self.at(1, z)];
-        let open = self.fall[0] + self.fall[1] > 0.0 && z > self.saddle(r) - r;
+        let (middle, waist) = self.waist(r, z);
+        let open = waist < 0.0 && opens < z;
         let parts = if open {
             // the middle is open: a corner is left at each wall, up to where it runs out
-            let middle = self.centre(r, self.saddle(r))[0];
             let out = |from: f64| {
                 let (mut lo, mut hi) = (from, middle);
                 for _ in 0..60 {
@@ -206,14 +255,14 @@ impl Pair {
     }
 
     /// The volume the ball of `r` leaves in front between the heights `from` and `to`, or up to
-    /// where it leaves nothing.
-    fn half(&self, r: f64, [from, to]: [f64; 2]) -> f64 {
+    /// where it leaves nothing. The middle opens at the height `opens`.
+    fn half(&self, r: f64, opens: f64, [from, to]: [f64; 2]) -> f64 {
         let rule = gauss(24);
         let mut cuts = vec![from];
         if self.fall[0] + self.fall[1] > 0.0 {
             // where the middle opens, and where each wall is left
             let s = self.saddle(r);
-            cuts.extend([s - r, s - self.below(0, r), s - self.below(1, r)]);
+            cuts.extend([opens, s - self.below(0, r), s - self.below(1, r)]);
         }
         cuts.push(to);
         cuts.retain(|z| *z >= from && *z <= to);
@@ -228,7 +277,7 @@ impl Pair {
                     .iter()
                     .map(|[t, q]| {
                         let (s, ds) = (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t));
-                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, &rule)
+                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, opens, &rule)
                     })
                     .sum();
                 part * (w[1] - w[0])
@@ -237,13 +286,20 @@ impl Pair {
     }
 
     /// The volume between the balls of `front` and `behind`, over `levels`.
-    fn volume(&self, [front, behind]: [f64; 2], levels: [f64; 2]) -> f64 {
-        self.half(front, levels) + self.half(behind, levels)
+    pub(crate) fn volume(&self, [front, behind]: [f64; 2], levels: [f64; 2]) -> f64 {
+        // Two sizes are filled only where they stay apart, so the middle is closed all the way up,
+        // also where one of them reaches past the plane.
+        let opens = if front.to_bits() == behind.to_bits() {
+            self.lowest(front)
+        } else {
+            f64::INFINITY
+        };
+        self.half(front, opens, levels) + self.half(behind, opens, levels)
     }
 
     /// The bosses from the plate up to `tops`, on a plate or, `None`, joined by a thin bar far
     /// below: without one they are two solids.
-    fn body(&self, tops: [f64; 2], plate: bool) -> Brep {
+    pub(crate) fn body(&self, tops: [f64; 2], plate: bool) -> Brep {
         let foot = if plate { 0.0 } else { -40.0 };
         let mut out = if plate {
             block([-60.0, -60.0, -10.0], [self.apart + 60.0, 60.0, 0.0])
@@ -264,7 +320,7 @@ impl Pair {
     }
 
     /// The faces of the two walls.
-    fn sides(&self, b: &Brep) -> [Vec<FaceId>; 2] {
+    pub(crate) fn sides(&self, b: &Brep) -> [Vec<FaceId>; 2] {
         [0, 1].map(|i| {
             let axis = [0.0, self.apart][i];
             let on = |p: Point3| {
@@ -284,7 +340,7 @@ impl Pair {
 }
 
 /// The frustum (or cylinder) from `base` up, its seam `seam` turns about the axis.
-fn frustum(base: [f64; 3], radii: [f64; 2], height: f64, seam: f64) -> Brep {
+pub(crate) fn frustum(base: [f64; 3], radii: [f64; 2], height: f64, seam: f64) -> Brep {
     let turn = 2.0 * PI * seam;
     let frame = Frame::new(
         p3(base[0], base[1], base[2]),
@@ -297,7 +353,7 @@ fn frustum(base: [f64; 3], radii: [f64; 2], height: f64, seam: f64) -> Brep {
         .body
 }
 
-fn ask(sides: &[Vec<FaceId>; 2], r: f64) -> BetweenAsk {
+pub(crate) fn ask(sides: &[Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     BetweenAsk {
         sides: sides.clone(),
         size: Size::Radius(mm(r)),
@@ -306,18 +362,18 @@ fn ask(sides: &[Vec<FaceId>; 2], r: f64) -> BetweenAsk {
     }
 }
 
-fn ask_near(sides: &[Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
+pub(crate) fn ask_near(sides: &[Vec<FaceId>; 2], r: f64, near: Point3) -> BetweenAsk {
     BetweenAsk {
         near: Some(near),
         ..ask(sides, r)
     }
 }
 
-fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
+pub(crate) fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
 }
 
-fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
+pub(crate) fn refused(b: &Brep, asks: &[BetweenAsk]) -> BetweenError {
     let before = scx_record::write_text(b).unwrap();
     let e = run(b, asks).unwrap_err();
     assert_eq!(before, scx_record::write_text(b).unwrap());
@@ -348,7 +404,7 @@ fn tangent_to_walls(b: &Brep, m: &MadeBetween, r: f64, edges: usize, what: &str)
 
 /// The angle, in radians, the round and a wall may differ by along their edge: the round is a net
 /// within a third of the resolution of the ball's.
-const TURN: f64 = 1e-4;
+pub(crate) const TURN: f64 = 1e-4;
 
 /// The filling adds what [`Pair::volume`] says, checks clean and is tangent to both walls along
 /// `edges` edges each round. `added` faces are new.
@@ -379,7 +435,11 @@ fn built(
 }
 
 /// One ask for the ball in front and one for the one behind.
-fn both(pair: &Pair, sides: &[Vec<FaceId>; 2], [front, behind]: [f64; 2]) -> Vec<BetweenAsk> {
+pub(crate) fn both(
+    pair: &Pair,
+    sides: &[Vec<FaceId>; 2],
+    [front, behind]: [f64; 2],
+) -> Vec<BetweenAsk> {
     let x = 0.5 * pair.apart;
     vec![
         ask_near(sides, front, p3(x, 5.0, 3.0)),
@@ -767,15 +827,16 @@ fn reversed_cones_are_the_same_walls() {
             );
             let out = done(&b, asks(&sides), turned, &what);
             same_feet(&feet(&out, |p| p3(pair.apart - p.x, p.y, p.z)), &at, &what);
-            // one wall alone, the first for one order of the sides and the second for the other
-            let i = usize::from(turned);
-            let what = format!("wall {i} alone, {balls:?}, turned {turned}");
-            let b = one_reversed(&pair, i);
-            let sides = pair.sides(&b);
-            assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
-            assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
-            let out = done(&b, asks(&sides), turned, &what);
-            same_feet(&feet(&out, stay), &at, &what);
+            // one wall alone, either one, named first and second
+            for i in 0..2 {
+                let what = format!("wall {i} alone, {balls:?}, turned {turned}");
+                let b = one_reversed(&pair, i);
+                let sides = pair.sides(&b);
+                assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
+                assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
+                let out = done(&b, asks(&sides), turned, &what);
+                same_feet(&feet(&out, stay), &at, &what);
+            }
         }
     }
 }
@@ -944,7 +1005,7 @@ fn without_a_plate_it_ends_flat() {
     assert_eq!((floor(&b), floor(out.body())), (2, 1));
 }
 
-fn moved(b: &Brep, map: &Affine) -> Brep {
+pub(crate) fn moved(b: &Brep, map: &Affine) -> Brep {
     let (doc, mut draft) = (Document::default(), b.clone().into_draft());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
@@ -1123,7 +1184,7 @@ fn a_flat_wall_beside_a_tapered_boss_is_named() {
 
 /// The names of a round follow its own ask: the faces of side A and side B in the asked body, and
 /// the definition's supports in that order.
-fn named_as_asked(m: &MadeBetween, asks: &[BetweenAsk], axes: [f64; 2]) {
+pub(crate) fn named_as_asked(m: &MadeBetween, asks: &[BetweenAsk], axes: [f64; 2]) {
     let ask = &asks[m.ask()];
     let MadeBlend::Rolled(blend) = m.blend() else {
         panic!("{:?}", m.blend());
@@ -1426,27 +1487,10 @@ fn a_later_round_runs_along_the_new_edges() {
 
 #[test]
 fn what_is_not_built_is_named() {
-    // the ridge of the issue: walls of 16 with a fall of 0.2, 40 apart, a ball of 8
-    let pair = Pair::alike(16.0, 0.2, 40.0);
-    let b = pair.body([30.0; 2], true);
-    let sides = pair.sides(&b);
-    let two = |r: f64| run(&b, &[ask(&sides, r)]);
     let ridge = |e: &BetweenError| match e {
         BetweenError::Ridge { ask: 0, at, fits } => (*at, fits.map(scx_num::units::Length::mm)),
         e => panic!("{e:?}"),
     };
-    let e = refused(&b, &[ask(&sides, 8.0)]);
-    let (at, fits) = ridge(&e);
-    // the lowest point, worked out by hand: over the middle, where 1.04 y^2 = 48
-    assert!((at - p3(20.0, 0.0, 10.956)).length() < 5e-4, "{at:?}");
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-    assert!(!e.loci().is_empty());
-    // a ball below 4 would run smoothly over here, but leaves nothing on the plate: the radius
-    // named is a larger one, whose rounds stay apart
-    let fits = fits.unwrap();
-    assert!(fits > 8.0);
-    assert_eq!(two(fits).unwrap().made.len(), 2);
-
     let pair = issue();
     let b = pair.body([30.0; 2], true);
     let sides = pair.sides(&b);

@@ -356,9 +356,9 @@ fn loft_centerline_within(
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
+            sources: faces.sources(&s.plan.sources),
             walls: faces.walls,
             collapsed: faces.collapsed,
-            sources: faces.cuts.sources(&s.plan.sources),
             certificate: s.certificate,
             warnings: s.plan.warnings,
         },
@@ -412,7 +412,7 @@ fn skin_along(
         .iter()
         .map(|u| (u - first) / (last - first))
         .collect();
-    let plain = plan.skin(&plan.curves, &along)?;
+    let plain = plan.skin(&plan.curves, &along, &[])?;
     // the stations' fractions, span by span: as many as the sweep's convention puts there
     let dense = spaced(centerline.tangent_turn(), 0, centerline.joints());
     if centerline.is_sampled() {
@@ -462,7 +462,7 @@ fn skin_along(
         None,
         true,
         zone,
-        |v| plan.skin(&compatible, v),
+        |v| plan.skin(&compatible, v, &[]),
         None,
         stop,
     )?;

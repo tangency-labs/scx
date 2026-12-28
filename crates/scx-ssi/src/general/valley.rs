@@ -44,7 +44,8 @@
 //!   `|m''| = |g_uu - g_ud^2 / g_dd| <= |g_uu| + g_ud^2 / lambda` between, so
 //!   `m >= -coincident W^k`: no pair of crossings deeper than the coincidence hides under
 //!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency:
-//!   outside the field side's face the square is split (PF815), inside it the square is a
+//!   outside the field side's face, or in a square too large for a trace of its own
+//!   (`Margins::traceable`), the square is split (PF815), inside it the square is a
 //!   *crossing square* (below). So is a column outside the span whose least value, on the edge
 //!   the floor leaves by, is past it; one not proved within it splits the square (row PF7767).
 //!
@@ -125,18 +126,20 @@
 //! with `G` the largest `g_dd`. The joining chord runs along the edge inside it.
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Half, binomial};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
-use super::field::{bounds, signed_past};
+use super::feet::{Feet, Meter, Stretch};
+use super::field::{along, bounds, signed_past};
 use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::boxes_apart;
@@ -151,6 +154,9 @@ const MAX_DEPTH: u32 = 14;
 
 /// The most chords a valley square's floor is cut into before the square is split.
 const MAX_CHORDS: usize = 256;
+
+/// The most chords a square's floor takes for the field side ([`divided`]).
+const MAX_STATIONS: usize = 1 << 14;
 
 /// The bisection steps of a column's least point in [`likely`]: its value there is off by the
 /// square of the step.
@@ -189,6 +195,9 @@ pub(super) struct Floor {
     /// The half-widths in `u` and `v` of the band about the floor holding every exact zero
     /// of its square (module docs), where known: infinite where not.
     band: [f64; 2],
+    /// Whether its square is too large to be left to a trace ([`Margins::traceable`]): only its
+    /// own direction's bend kept its chords few enough to prove it there.
+    long: bool,
 }
 
 /// The field bounds a valley piece is proved against: the piece's, and each square's own
@@ -208,6 +217,13 @@ pub(super) struct Margins<'a> {
     pub(super) bar: f64,
     /// The net side's largest second partial over the piece.
     pub(super) d2: f64,
+    /// Bounds of `|S_uu|`, `|S_uv|` (`d2` itself) and `|S_vv|` of the net side over the piece, each
+    /// at most `d2`: a chord's sag is by its own direction's ([`Margins::sag`]).
+    pub(super) bends: [f64; 3],
+    /// The field side's bend along the same chords, a bound where one is proved: a curve and its two
+    /// pcurves share one parameter, so a chord is to be short enough for both sides
+    /// ([`Margins::stretches`]).
+    pub(super) feet: Feet<'a>,
     /// The net side over the piece, for its bend along one parameter alone: made on first
     /// use, by [`rim_rise`] only, so pieces that never reach it pay nothing.
     pub(super) net: OnceCell<Option<NurbsSurface<3>>>,
@@ -222,6 +238,217 @@ pub(super) struct Margins<'a> {
     /// [`CONTACT_RES`] of the pair's size; 0 where the pair has no box (no contact curve is
     /// then taken).
     pub(super) res: f64,
+}
+
+impl Margins<'_> {
+    /// A bound of the net side's sag from its uv chord of the steps `on` along the floor and
+    /// `off` across it (`across_t`: the floor runs along `u`). A surface bent across a floor alone
+    /// leaves the floor's chords straight.
+    fn sag(&self, across_t: bool, on: f64, off: f64) -> f64 {
+        sag_by(self.bends, across_t, on, off)
+    }
+
+    /// How many chords of equal steps over `len` of uv along a floor keep each one's sag from the
+    /// net side within half of `bar`: the sag goes as the square of the step.
+    fn chords(&self, across_t: bool, len: f64) -> usize {
+        self.chords_by(self.bends, across_t, len)
+    }
+
+    /// [`Margins::chords`], with the net side's second partials bounded by `net`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count past the range saturates, and is refused as too many"
+    )]
+    fn chords_by(&self, net: [f64; 3], across_t: bool, len: f64) -> usize {
+        let k = (sag_by(net, across_t, len, 0.0) / (0.5 * self.bar)).sqrt();
+        (k.ceil() as usize).max(1)
+    }
+
+    /// The parts of `span` along a floor, in the units `along` is `[0, 1]` in, each with the
+    /// chords the field side asks for ([`Feet::stretches`]); `across` holds the floor.
+    fn stretches(
+        &self,
+        across_t: bool,
+        (along, across): ([f64; 2], [f64; 2]),
+        span: [f64; 2],
+        work: &mut Meter<'_>,
+    ) -> Result<Vec<Stretch>, SsiError> {
+        let line = (along, across);
+        self.feet
+            .stretches(across_t, line, span, self.bar, self.d2, work)
+    }
+
+    /// The chords' ends along the net side's rim edge over `along`, and a bound of their sag from
+    /// that side, its second partials there bounded by `net`.
+    fn on_rim(
+        &self,
+        across_t: bool,
+        (along, across): ([f64; 2], [f64; 2]),
+        net: [f64; 3],
+        work: &mut Meter<'_>,
+    ) -> Result<Option<(Vec<f64>, f64)>, SsiError> {
+        let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
+        let n = self.chords_by(net, across_t, len);
+        if n > MAX_CHORDS {
+            return Ok(None);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let sag = sag_by(net, across_t, len / n as f64, 0.0);
+        if sag > 0.5 * self.bar {
+            return Ok(None);
+        }
+        let parts = self.stretches(across_t, (along, across), [0.0, 1.0], work)?;
+        let Some(at) = stations([0.0, 1.0], n, &parts, 1, work)? else {
+            return Ok(None);
+        };
+        let last = at.len() - 1;
+        let x = |(i, u): (usize, f64)| {
+            if i == last {
+                along[1]
+            } else {
+                lerp(along[0], along[1], u)
+            }
+        };
+        Ok(Some((at.into_iter().enumerate().map(x).collect(), sag)))
+    }
+
+    /// Whether a crossing over `len` of uv may be left to a trace of its square: it may leave in
+    /// any direction, so [`MAX_CHORDS`] chords are to keep the sag of the largest bend, not the
+    /// floor's own, within half of `bar`. A larger square is split first.
+    fn traceable(&self, len: f64) -> bool {
+        #[allow(clippy::cast_precision_loss)]
+        let step = Ivl::from(len) / Ivl::from(MAX_CHORDS as f64);
+        (Ivl::from(0.125) * step * step * Ivl::from(self.d2)).hi <= 0.5 * self.bar
+    }
+}
+
+/// A bound of a side's sag from its uv chord of the steps `on` along a floor and `off` across it,
+/// `bends` the bounds of its second partials ([`along`]).
+fn sag_by(bends: [f64; 3], across_t: bool, on: f64, off: f64) -> f64 {
+    let d = if across_t {
+        Vec2::new(on, off)
+    } else {
+        Vec2::new(off, on)
+    };
+    (Ivl::from(0.125) * Ivl::from(along(d, bends))).hi
+}
+
+/// The ends of `n` chords of equal steps over `span`.
+#[allow(clippy::cast_precision_loss)]
+fn even(span: [f64; 2], n: usize) -> Vec<f64> {
+    let at = |i: usize| {
+        if i == n {
+            span[1]
+        } else {
+            lerp(span[0], span[1], i as f64 / n as f64)
+        }
+    };
+    (0..=n).map(at).collect()
+}
+
+/// The ends of `n` chords of equal steps over `span`, [`divided`] for the field side where `times` is
+/// not zero; each is paid for before it is made, and so is its reading.
+fn stations(
+    span: [f64; 2],
+    n: usize,
+    parts: &[Stretch],
+    times: usize,
+    work: &mut Meter<'_>,
+) -> Result<Option<Vec<f64>>, SsiError> {
+    work.pay(n.saturating_add(1))?;
+    let at = even(span, n);
+    if times == 0 {
+        return Ok(Some(at));
+    }
+    divided(&at, parts, times, work)
+}
+
+/// The chords between the ends `at`, each divided for the field side: cut where a stretch ends in
+/// it, and each part into at least `times` as many as its stretch asks for over its length.
+/// `None` past [`MAX_STATIONS`].
+///
+/// The proof of a floor is on its own chords, and whether a square is split is told by them alone.
+/// Chords made shorter for the field side before it proved squares whole that are else split, and
+/// a floor read across the other parameter beside its neighbours, which the chain then joined by a
+/// step sideways.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a count past the range saturates, and is refused as too many"
+)]
+fn divided(
+    at: &[f64],
+    mut parts: &[Stretch],
+    times: usize,
+    work: &mut Meter<'_>,
+) -> Result<Option<Vec<f64>>, SsiError> {
+    work.pay(parts.len())?;
+    let mut out: Vec<f64> = at.first().copied().into_iter().collect();
+    for w in at.windows(2) {
+        let [a, b] = w else {
+            continue;
+        };
+        let mut from = *a;
+        for p in asked(&mut parts, [*a, *b]) {
+            let to = if b - p.to > 1e-9 * (b - a) { p.to } else { *b };
+            let own = (to - from) / (p.to - p.from) * p.chords as f64;
+            let k = ((own - 1e-9).ceil() as usize).max(1).saturating_mul(times);
+            if k > MAX_STATIONS - out.len().min(MAX_STATIONS) {
+                return Ok(None);
+            }
+            work.pay(k)?;
+            out.extend((1..k).map(|i| lerp(from, to, i as f64 / k as f64)));
+            out.push(to);
+            from = to;
+            if from >= *b {
+                break;
+            }
+        }
+        if from < *b {
+            out.push(*b);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The stretches the chord from `u0` to `u1` lies on, by more than the rounding of their ends,
+/// which a stretch's bends hold past them. Chords are asked for in order along the floor, as the
+/// stretches lie: those that end before `u0` are taken off `parts`, so a whole floor reads each
+/// stretch and each chord a few times.
+fn asked<'a>(
+    parts: &mut &'a [Stretch],
+    [u0, u1]: [f64; 2],
+) -> impl Iterator<Item = &'a Stretch> + use<'a> {
+    let past = parts.iter().take_while(|p| p.to <= u0).count();
+    *parts = parts.get(past..).unwrap_or_default();
+    let near = parts.iter().take_while(move |p| p.from < u1);
+    near.filter(move |p| {
+        let over = u1.min(p.to) - u0.max(p.from);
+        over > 1e-9 * (u1 - u0).min(p.to - p.from)
+    })
+}
+
+/// The field side's largest sag over the chords between `verts` (`u` along a floor, `d` across
+/// it), in a square of `la` by `lc` in uv.
+fn foot_sag(
+    mut parts: &[Stretch],
+    across_t: bool,
+    [la, lc]: [f64; 2],
+    verts: impl Iterator<Item = (f64, f64)> + Clone,
+    work: &mut Meter<'_>,
+) -> Result<f64, SsiError> {
+    work.pay(parts.len().saturating_add(verts.clone().count()))?;
+    let mut most = 0.0_f64;
+    for ((u0, d0), (u1, d1)) in verts.clone().zip(verts.skip(1)) {
+        let on = (Ivl::from(la) * (Ivl::from(u1) - Ivl::from(u0))).mag();
+        let off = (Ivl::from(lc) * (Ivl::from(d1) - Ivl::from(d0))).mag();
+        for p in asked(&mut parts, [u0, u1]) {
+            most = most.max(sag_by(p.bends, across_t, on, off));
+        }
+    }
+    Ok(most)
 }
 
 /// The pin's resolution per unit of a pair's size (its `Options::resolution`,
@@ -295,9 +522,9 @@ pub(super) fn piece(
     let mut floors = Vec::new();
     let mut crossings = Vec::new();
     let mut shoulders = Vec::new();
+    let work = &mut Meter { budget, stop };
     while let Some(q) = todo.pop() {
-        budget.charge(1)?;
-        stop.check()?;
+        work.pay(1)?;
         let qbox = q_uv(uv, &q).and_then(|r| Some((m.ns.box_over(r)?, r)));
         if let Some((b, _)) = &qbox
             && m.partners.iter().all(|p| boxes_apart(b, p, m.tol))
@@ -312,7 +539,7 @@ pub(super) fn piece(
             let mut settled = false;
             let mut neither = true;
             for across_t in [true, false] {
-                match test(uv, &q, across_t, coincident, m, budget)? {
+                match test(uv, &q, across_t, coincident, m, work)? {
                     Test::No => {}
                     Test::Split => neither = false,
                     // A crossing outside the field side's face (row PF815: the net piece
@@ -363,7 +590,7 @@ pub(super) fn piece(
             }
             // No orientation's floor proved: a contact curve of order 3 or 4 across the square
             // (row SM12; the pin tries it on each orientation whose `g_dd` is not of one sign).
-            match contact_either(uv, &q, coincident, m, (g, wk), budget)? {
+            match contact_either(uv, &q, coincident, m, (g, wk), work)? {
                 Some(Test::Floor(f)) => {
                     floors.push(f);
                     continue;
@@ -379,7 +606,7 @@ pub(super) fn piece(
             }
             // Neither orientation a valley square (no second partial strictly signed): a
             // contact of higher order along the net side's rim (row PF1753).
-            if neither && let Some(f) = rim_rise(uv, &q, coincident, exact, m) {
+            if neither && let Some(f) = rim_rise(uv, &q, coincident, exact, m, work)? {
                 floors.push(f);
                 continue;
             }
@@ -396,7 +623,7 @@ pub(super) fn piece(
         if q.depth >= MAX_DEPTH {
             // A square on the rim whose exact common points all lie in a strip along it;
             // tried only where the square would otherwise refuse, so other pieces pay nothing.
-            let Some(f) = rim_strip(uv, &q, coincident, m) else {
+            let Some(f) = rim_strip(uv, &q, coincident, m, work)? else {
                 return Ok(None);
             };
             floors.push(f);
@@ -603,7 +830,69 @@ fn glued(uv: &Extent2d, q: &Sq, across_t: bool, m: &Margins<'_>) -> bool {
 /// piece's bound across it) holds its points within `tol / 8` of the edge; the rest of
 /// `q`, its box apart from every box of the field side's face the piece meets, holds no
 /// common point of the faces.
-fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<Floor> {
+fn rim_strip(
+    uv: &Extent2d,
+    q: &Sq,
+    coincident: f64,
+    m: &Margins<'_>,
+    work: &mut Meter<'_>,
+) -> Result<Option<Floor>, SsiError> {
+    let Some(Strip {
+        across_t,
+        along,
+        across,
+        fixed,
+    }) = strip_at(uv, q, coincident, m)
+    else {
+        return Ok(None);
+    };
+    let to_uv = |x: f64| {
+        if across_t {
+            Point2::new(x, fixed)
+        } else {
+            Point2::new(fixed, x)
+        }
+    };
+    // Chords along the edge with their sag within half of `bar`.
+    let Some((at, sag)) = m.on_rim(across_t, (along, across), m.bends, work)? else {
+        return Ok(None);
+    };
+    let verts: Vec<(Point2, f64)> = at.into_iter().map(|x| (to_uv(x), m.tol)).collect();
+    // Each end on `q`'s side across the rim; the whole side is within the coincidence.
+    let end = |at: f64| -> FloorEnd {
+        let p = to_uv(at);
+        FloorEnd {
+            axis: usize::from(!across_t),
+            fixed: if across_t { p.x } else { p.y },
+            along: fixed,
+            span: across,
+            slack: (Ivl::from(across[1]) - Ivl::from(across[0])).lo.max(0.0),
+            reach: f64::INFINITY,
+        }
+    };
+    Ok(Some(Floor {
+        verts,
+        ends: [end(along[0]), end(along[1])],
+        sag,
+        d2: m.d2,
+        square: None,
+        band: [f64::INFINITY; 2],
+        long: !m.traceable((Ivl::from(along[1]) - Ivl::from(along[0])).hi),
+    }))
+}
+
+/// Where [`rim_strip`]'s floor runs: along the net side's uv `along` at `fixed`, a side of
+/// `across`.
+struct Strip {
+    across_t: bool,
+    along: [f64; 2],
+    across: [f64; 2],
+    fixed: f64,
+}
+
+/// The edge of `q` on the rim whose strip holds all of the faces' common points in `q`
+/// ([`rim_strip`]).
+fn strip_at(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<Strip> {
     let cw = (Ivl::from(coincident) * Ivl::from(range(&q.wk).lo)).lo;
     if !(cw > 0.0 && range(&q.g).mag() < cw) {
         return None;
@@ -646,70 +935,11 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
             return None;
         }
     }
-    let to_uv = |x: f64| {
-        if across_t {
-            Point2::new(x, fixed)
-        } else {
-            Point2::new(fixed, x)
-        }
-    };
-    // Chords along the edge with their sag `h^2 d2 / 8` within half of `bar`.
-    let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
-    let n = if m.d2 > 0.0 {
-        let step = (4.0 * m.bar / m.d2).sqrt();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let k = if step > 0.0 {
-            (len / step).ceil() as usize
-        } else {
-            MAX_CHORDS + 1
-        };
-        k.max(1)
-    } else {
-        1
-    };
-    if n > MAX_CHORDS {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let h = len / n as f64;
-    let sag = (Ivl::from(0.125) * Ivl::from(h) * Ivl::from(h) * Ivl::from(m.d2)).hi;
-    if sag > 0.5 * m.bar {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let verts: Vec<(Point2, f64)> = (0..=n)
-        .map(|i| {
-            let x = if i == n {
-                along[1]
-            } else {
-                lerp(along[0], along[1], i as f64 / n as f64)
-            };
-            (to_uv(x), m.tol)
-        })
-        .collect();
-    // Each end on `q`'s side across the rim; the whole side is within the coincidence.
-    let end = |at: f64| -> FloorEnd {
-        let p = to_uv(at);
-        FloorEnd {
-            axis: usize::from(!across_t),
-            fixed: if across_t { p.x } else { p.y },
-            along: fixed,
-            span: across,
-            slack: (Ivl::from(across[1]) - Ivl::from(across[0])).lo.max(0.0),
-            reach: f64::INFINITY,
-        }
-    };
-    Some(Floor {
-        verts,
-        ends: [end(along[0]), end(along[1])],
-        sag,
-        d2: m.d2,
-        square: None,
-        band: [f64::INFINITY; 2],
+    Some(Strip {
+        across_t,
+        along,
+        across,
+        fixed,
     })
 }
 
@@ -728,16 +958,25 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
 /// be less than the square's width: the band of the tangency, as a valley's about its floor. The floor is the rim edge, on the net side
 /// exactly and within the tolerance of the field side. A square whose rows are all within
 /// the coincidence (a patch lying on the field side) has no such band and is not answered.
-fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>) -> Option<Floor> {
+fn rim_rise(
+    uv: &Extent2d,
+    q: &Sq,
+    coincident: f64,
+    exact: f64,
+    m: &Margins<'_>,
+    work: &mut Meter<'_>,
+) -> Result<Option<Floor>, SsiError> {
     let wr = range(&q.wk);
     let w_lo = wr.lo;
     let cw = (Ivl::from(coincident) * Ivl::from(w_lo)).lo;
     // `|g| <= ex` at every exact zero of the square
     let ex = (Ivl::from(exact) * Ivl::from(wr.hi)).hi;
     if cw.is_nan() || cw <= 0.0 {
-        return None;
+        return Ok(None);
     }
-    let r = q_uv(uv, q)?;
+    let Some(r) = q_uv(uv, q) else {
+        return Ok(None);
+    };
     // (across_t, rim on the upper side) for each edge of `q` on the rim, unglued.
     let on = [
         (true, false, q.t[0] == 0.0 && uv.y_min() <= m.rim.y_min()),
@@ -799,45 +1038,19 @@ fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>)
                 [Ivl::from(0.0), Ivl::from(1.0)],
             )
         };
-        let net = m.net.get_or_init(|| m.ns.to_nurbs(uv).ok()).as_ref()?;
-        let d2 = path_bend(net, box_, dir, [Ivl::from(0.0); 2])?;
-        let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
-        let n = if d2 > 0.0 {
-            let step = (4.0 * m.bar / d2).sqrt();
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                clippy::cast_precision_loss
-            )]
-            let k = if step > 0.0 {
-                (len / step).ceil() as usize
-            } else {
-                MAX_CHORDS + 1
-            };
-            k.max(1)
-        } else {
-            1
+        let net = m.net.get_or_init(|| m.ns.to_nurbs(uv).ok()).as_ref();
+        let Some(d2) = net.and_then(|n| path_bend(n, box_, dir, [Ivl::from(0.0); 2])) else {
+            return Ok(None);
         };
-        if n > MAX_CHORDS {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let step = len / n as f64;
-        let sag = (Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(d2)).hi;
-        if sag > 0.5 * m.bar {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let verts: Vec<(Point2, f64)> = (0..=n)
-            .map(|i| {
-                let x = if i == n {
-                    along[1]
-                } else {
-                    lerp(along[0], along[1], i as f64 / n as f64)
-                };
-                (to_uv(x), m.tol)
-            })
-            .collect();
+        let bends = if across_t {
+            [d2, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, d2]
+        };
+        let Some((at, sag)) = m.on_rim(across_t, (along, across), bends, work)? else {
+            return Ok(None);
+        };
+        let verts: Vec<(Point2, f64)> = at.into_iter().map(|x| (to_uv(x), m.tol)).collect();
         // Each end's slack across the rim: `sigma g` rises from the rim by at most `hi`
         // per unit of the square, so it stays within the coincidence for
         // `(cw - |g_e| - eg) / hi` of it.
@@ -860,16 +1073,17 @@ fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>)
                 reach: f64::INFINITY,
             }
         };
-        return Some(Floor {
+        return Ok(Some(Floor {
             verts,
             ends: [end(along[0]), end(along[1])],
             sag,
             d2: m.d2,
             square: None,
             band: [f64::INFINITY; 2],
-        });
+            long: false,
+        }));
     }
-    None
+    Ok(None)
 }
 
 /// The order of a rim contact from `rows`, a square's Bernstein rows across the rim from the
@@ -919,7 +1133,7 @@ fn test(
     across_t: bool,
     coincident: f64,
     m: &Margins<'_>,
-    budget: &mut Budget,
+    work: &mut Meter<'_>,
 ) -> Result<Test, SsiError> {
     // Oriented: `u` along the floor, `d` across it (the second parameter).
     let (g, wk) = oriented(q, across_t);
@@ -1089,33 +1303,40 @@ fn test(
         0.5 * (lo + hi)
     };
     let span = ub - ua;
-    let mut n = first_chords(la * span, m);
+    let mut n = m.chords(across_t, la * span).max(2);
+    let (mut parts, mut times) = (None::<Vec<Stretch>>, 0);
     let lam = Ivl::from(lambda);
     let m2 = (Ivl::from(a2) + Ivl::from(b2) * Ivl::from(b2) / lam).hi;
     while n <= MAX_CHORDS {
-        budget.charge(u64::try_from(n + 1).unwrap_or(u64::MAX))?;
+        // The proof's own chords first, then those divided for the field side.
+        let own = parts.as_deref().unwrap_or_default();
+        let Some(at) = stations([ua, ub], n, own, times, work)? else {
+            break;
+        };
+        let last = at.len() - 1;
         // (u, d, g, |h| bound)
-        #[allow(clippy::cast_precision_loss)]
-        let verts: Vec<(f64, f64, f64, f64)> = (0..=n)
-            .map(|i| {
-                let u = if i == n {
-                    ub
-                } else {
-                    lerp(ua, ub, i as f64 / n as f64)
-                };
-                let d = root(u, i, n);
+        let verts: Vec<(f64, f64, f64, f64)> = at
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| {
+                work.stop.check()?;
+                let d = root(u, i, last);
                 let gv = g.f.eval(u, d);
                 let hv = up(h.f.eval(u, d).abs() + eh);
-                (u, d, gv, hv)
+                Ok((u, d, gv, hv))
             })
-            .collect();
+            .collect::<Result<_, SsiError>>()?;
         let deep: Vec<Point2> = verts
             .iter()
             .filter(|v| (Ivl::from(v.2) + Ivl::from(eg)).hi < -cw)
             .map(|v| to_uv(v.0, v.1))
             .collect();
         if !deep.is_empty() {
-            return Ok(Test::Deep(deep));
+            return Ok(if m.traceable(la * span) {
+                Test::Deep(deep)
+            } else {
+                Test::Split
+            });
         }
         let mut ok = true;
         let mut sag = 0.0_f64;
@@ -1150,11 +1371,19 @@ fn test(
                 break;
             }
             least = least.min(floor);
-            let step = (Ivl::from(la) * Ivl::from(dx) + Ivl::from(lc) * Ivl::from(dd)).hi;
-            sag = sag
-                .max((Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(m.d2)).hi);
+            let (on, off) = (Ivl::from(la) * Ivl::from(dx), Ivl::from(lc) * Ivl::from(dd));
+            sag = sag.max(m.sag(across_t, on.hi, off.hi));
         }
         if ok && sag <= 0.5 * m.bar {
+            let own = match &mut parts {
+                Some(own) => own,
+                none => none.insert(m.stretches(across_t, (along, across), [ua, ub], work)?),
+            };
+            let line = verts.iter().map(|v| (v.0, v.1));
+            if foot_sag(own, across_t, [la, lc], line, work)? > 0.5 * m.bar {
+                times = (2 * times).max(1);
+                continue;
+            }
             // An end's slack along its edge: `|g| + |g'| delta + G delta^2 / 2 <= cw`, with
             // `G` the second partial's bound along that edge.
             let end = |v: &(f64, f64, f64, f64)| -> FloorEnd {
@@ -1241,9 +1470,11 @@ fn test(
                 d2: m.d2,
                 square: square_box(along, across, across_t),
                 band,
+                long: !m.traceable(la * span),
             }));
         }
         n *= 2;
+        times = 0;
     }
     Ok(Test::Split)
 }
@@ -1310,27 +1541,6 @@ fn lower_is_rim(uv: &Extent2d, q: &Sq, across_t: bool, m: &Margins<'_>) -> bool 
     d0 == 0.0 && lo <= ext[0] && !glued(uv, q, across_t, m)
 }
 
-/// The first count of a floor's chords over `len` of uv along it: two, or more to keep their
-/// sag in space within half of `bar` (`h^2 d2 / 8 <= bar / 2` for a uv step `h`).
-fn first_chords(len: f64, m: &Margins<'_>) -> usize {
-    let mut n = 2_usize;
-    if m.d2 > 0.0 {
-        let step = (4.0 * m.bar / m.d2).sqrt();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let k = if step > 0.0 {
-            (len / step).ceil() as usize
-        } else {
-            MAX_CHORDS
-        };
-        n = n.max(k);
-    }
-    n
-}
-
 /// An end's slack along its edge, in uv: the reach `delta` of the edge (in the square's units,
 /// `len` of uv) where `|g| + eg + slope delta + second delta^2 / 2 <= cw`, `slope` and
 /// `second` bounds of `g`'s first and second derivatives along the edge.
@@ -1374,10 +1584,10 @@ fn contact_either(
     coincident: f64,
     m: &Margins<'_>,
     root: (&Bounded, &Bounded),
-    budget: &mut Budget,
+    work: &mut Meter<'_>,
 ) -> Result<Option<Test>, SsiError> {
     for across_t in [true, false] {
-        if let Some(t) = contact(uv, q, across_t, coincident, m, Reach::Square(root), budget)? {
+        if let Some(t) = contact(uv, q, across_t, coincident, m, Reach::Square(root), work)? {
             return Ok(Some(t));
         }
     }
@@ -1423,7 +1633,7 @@ fn corner(
     c: &Bounded,
     root: (&Bounded, &Bounded),
     m: &Margins<'_>,
-    budget: &mut Budget,
+    work: &mut Meter<'_>,
 ) -> Result<Option<Test>, SsiError> {
     let (e0, e1) = (edge_d(c, false), edge_d(c, true));
     let (s0, s1) = (edge_span(&e0, c.err, -1.0), edge_span(&e1, c.err, 1.0));
@@ -1491,7 +1701,7 @@ fn corner(
         su,
         sv,
     });
-    contact(uv, &wide, across_t, coincident, m, reach, budget)
+    contact(uv, &wide, across_t, coincident, m, reach, work)
 }
 
 /// The 1D Bernstein form of `f` along the chord from `(u0, d0)` to `(u1, d1)` (inside the
@@ -1543,7 +1753,7 @@ fn contact(
     coincident: f64,
     m: &Margins<'_>,
     reach: Reach<'_>,
-    budget: &mut Budget,
+    work: &mut Meter<'_>,
 ) -> Result<Option<Test>, SsiError> {
     let (g, wk) = oriented(q, across_t);
     let (du, dv) = g.f.degrees();
@@ -1615,7 +1825,7 @@ fn contact(
             // costs 1.0% more, the corner squares each running the widened proof.
             (false, false) => {
                 if let Reach::Square(root) = reach
-                    && let Some(t) = corner(uv, q, across_t, &c, root, m, budget)?
+                    && let Some(t) = corner(uv, q, across_t, &c, root, m, work)?
                 {
                     return Ok(Some(t));
                 }
@@ -1693,16 +1903,20 @@ fn contact(
                 });
             (sum + kmax * ipow(delta, k - j) / Ivl::from(factorial(k - j))).hi
         };
-        let mut n = first_chords(la, m);
+        let mut n = m.chords(across_t, la).max(2);
+        let (mut parts, mut times) = (None::<Vec<Stretch>>, 0);
         while n <= MAX_CHORDS {
-            budget.charge(u64::try_from(n + 1).unwrap_or(u64::MAX))?;
-            #[allow(clippy::cast_precision_loss)]
-            let mut verts: Vec<(f64, f64)> = (0..=n)
-                .map(|i| {
-                    let u = if i == n { 1.0 } else { i as f64 / n as f64 };
-                    (u, root(u))
+            let own = parts.as_deref().unwrap_or_default();
+            let Some(at) = stations([0.0, 1.0], n, own, times, work)? else {
+                break;
+            };
+            let mut verts: Vec<(f64, f64)> = at
+                .into_iter()
+                .map(|u| {
+                    work.stop.check()?;
+                    Ok((u, root(u)))
                 })
-                .collect();
+                .collect::<Result<_, SsiError>>()?;
             // A corner square's end on its edge is a vertex, on the edge exactly.
             if let Some(Corner {
                 span: Some((_, Some(cut))),
@@ -1722,6 +1936,7 @@ fn contact(
                 let [(u0, d0), (u1, d1)] = w else {
                     continue;
                 };
+                work.stop.check()?;
                 // `A_i`: `|d_i|` along the chord, and the computed coefficients' largest.
                 let (a, af): (Vec<f64>, Vec<f64>) = ds
                     .iter()
@@ -1741,14 +1956,23 @@ fn contact(
                 }
                 let dx = (Ivl::from(*u1) - Ivl::from(*u0)).mag();
                 let dd = (Ivl::from(*d1) - Ivl::from(*d0)).mag();
-                let step = (Ivl::from(la) * Ivl::from(dx) + Ivl::from(lc) * Ivl::from(dd)).hi;
-                sag = sag.max(
-                    (Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(m.d2)).hi,
-                );
+                let (on, off) = (Ivl::from(la) * Ivl::from(dx), Ivl::from(lc) * Ivl::from(dd));
+                sag = sag.max(m.sag(across_t, on.hi, off.hi));
             }
             if ok && sag <= 0.5 * m.bar {
                 if shoulder {
                     return Ok(Some(Test::Shoulder(None)));
+                }
+                let own = match &mut parts {
+                    Some(own) => own,
+                    none => {
+                        none.insert(m.stretches(across_t, (along, across), [0.0, 1.0], work)?)
+                    }
+                };
+                let line = verts.iter().copied();
+                if foot_sag(own, across_t, [la, lc], line, work)? > 0.5 * m.bar {
+                    times = (2 * times).max(1);
+                    continue;
                 }
                 if let Some(k) = clip {
                     let boxed = (along, across);
@@ -1793,9 +2017,11 @@ fn contact(
                     d2: m.d2,
                     square: square_box(along, across, across_t),
                     band: [f64::INFINITY; 2],
+                    long: !m.traceable(la),
                 })));
             }
             n *= 2;
+            times = 0;
         }
     }
     Ok(None)
@@ -1873,6 +2099,7 @@ fn corner_floor(
         d2: m.d2,
         square: square_box(along, across, across_t),
         band: [f64::INFINITY; 2],
+        long: !m.traceable(la),
     }))
 }
 
@@ -1902,6 +2129,14 @@ fn end_on_rim(ne: &Extent2d, e: &FloorEnd) -> bool {
     }
 }
 
+/// What [`chains`] joins the floors into.
+#[derive(Default)]
+pub(super) struct Joined {
+    pub(super) chains: Vec<Chain>,
+    /// The nodes that end an open chain with a long floor in it ([`Floor::long`]).
+    pub(super) long_nodes: BTreeSet<usize>,
+}
+
 /// The floors joined into chains through their ends (module docs): an end on the net
 /// side's rim is [`Open::Rim`]; any other end must meet exactly one other floor's end, or
 /// be one `node` names (row PF2415: given the certified enclosure of where the exact floor
@@ -1915,12 +2150,27 @@ fn end_on_rim(ne: &Extent2d, e: &FloorEnd) -> bool {
 /// rounding wide (a square cut between a net side's bound and a knot a rounding from it,
 /// 23492 #6 and #10): it holds no length and is dropped, and an end on a grid line one with
 /// the rim's is on the rim. With nothing left the floors are refused.
+///
+/// Each floor's end is paid for as its partner is looked for, and each floor as it is joined; the
+/// caller's budget and stop are the error.
 pub(super) fn chains(
     ne: &Extent2d,
     floors: &[Floor],
     mut node: impl FnMut(&Extent2d) -> Option<usize>,
     mut past: impl FnMut(&Extent2d) -> bool,
-) -> Option<Vec<Chain>> {
+    work: &mut Meter<'_>,
+) -> Result<Option<Joined>, SsiError> {
+    joined(ne, floors, &mut node, &mut past, work).transpose()
+}
+
+/// [`chains`], a refusal outermost.
+fn joined(
+    ne: &Extent2d,
+    floors: &[Floor],
+    node: &mut impl FnMut(&Extent2d) -> Option<usize>,
+    past: &mut impl FnMut(&Extent2d) -> bool,
+    work: &mut Meter<'_>,
+) -> Option<Result<Joined, SsiError>> {
     let floors: Vec<&Floor> = floors.iter().filter(|f| !f.sliver()).collect();
     if floors.is_empty() {
         return None;
@@ -1960,6 +2210,9 @@ pub(super) fn chains(
     // The partner of each end, by its index in `ends`.
     let mut partner: Vec<Option<usize>> = vec![None; ends.len()];
     for (i, (fi, _, a)) in ends.iter().enumerate() {
+        if let Err(e) = work.pay(1) {
+            return Some(Err(e));
+        }
         if on_rim(a) {
             continue;
         }
@@ -2019,7 +2272,7 @@ pub(super) fn chains(
     }
     let index = |f: usize, e: usize| 2 * f + e;
     let mut used = vec![false; floors.len()];
-    let mut out = Vec::new();
+    let mut out = Joined::default();
     // How an end with no partner is open: at the rim, or at a node.
     let open_at = |i: usize| -> Option<Open> {
         if rim.get(i).copied()? {
@@ -2047,12 +2300,17 @@ pub(super) fn chains(
         let (mut f, mut from) = (f0, e0);
         let mut verts: Vec<(Point2, f64)> = Vec::new();
         let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
+        let mut long = false;
         let closed;
         loop {
+            if let Err(e) = work.pay(1) {
+                return Some(Err(e));
+            }
             let fl = floors.get(f)?;
             *used.get_mut(f)? = true;
             sag = sag.max(fl.sag);
             d2 = d2.max(fl.d2);
+            long |= fl.long;
             let mut vs = fl.verts.clone();
             if from == 1 {
                 vs.reverse();
@@ -2080,7 +2338,7 @@ pub(super) fn chains(
             if first.is_some() {
                 return None;
             }
-            out.push(Chain {
+            out.chains.push(Chain {
                 verts,
                 ends: None,
                 sag,
@@ -2088,16 +2346,23 @@ pub(super) fn chains(
                 d2,
             });
         } else {
-            out.push(Chain {
+            let ends = [first?, last?];
+            if long {
+                out.long_nodes.extend(ends.iter().filter_map(|e| match e {
+                    Open::Node(n) => Some(*n),
+                    _ => None,
+                }));
+            }
+            out.chains.push(Chain {
                 verts,
-                ends: Some([first?, last?]),
+                ends: Some(ends),
                 sag,
                 net: f64::INFINITY,
                 d2,
             });
         }
     }
-    Some(out)
+    Some(Ok(out))
 }
 
 /// A floor that leaves a knot line beside the crossings it forks into (row PF2444, ruled
@@ -2321,10 +2586,34 @@ impl Floor {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Floor, FloorEnd, chains};
-    use crate::general::zeros::Open;
+    use super::{Floor, FloorEnd, Joined, MAX_STATIONS, Margins, asked};
+    use crate::error::SsiError;
+    use crate::general::feet::{Feet, Meter, Stretch};
+    use crate::general::field::long_node;
+    use crate::general::implicit::Implicit;
+    use crate::general::zeros::{Chain, Open};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, Surface};
+    use std::cell::OnceCell;
+
+    /// [`super::chains`] with no limit of work.
+    fn chains(
+        ne: &Extent2d,
+        floors: &[Floor],
+        node: impl FnMut(&Extent2d) -> Option<usize>,
+        past: impl FnMut(&Extent2d) -> bool,
+    ) -> Option<Joined> {
+        let mut work = Meter {
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        super::chains(ne, floors, node, past, &mut work).unwrap()
+    }
 
     fn floor(u: [f64; 2]) -> Floor {
         let end = |fixed| FloorEnd {
@@ -2342,6 +2631,7 @@ mod tests {
             d2: 0.0,
             square: None,
             band: [f64::INFINITY; 2],
+            long: false,
         }
     }
 
@@ -2352,7 +2642,7 @@ mod tests {
     fn floors_ending_along_the_rim_chain_as_open_at_the_rim() {
         let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let floors = [floor([0.248_046_875, 0.25]), floor([0.25, 0.251_953_125])];
-        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap().chains;
         assert_eq!(out.len(), 1);
         let c = out.first().unwrap();
         assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
@@ -2371,7 +2661,7 @@ mod tests {
             floor([0.499_999_999_999_998_7, 0.5]),
             floor([0.5, 0.501_953_125]),
         ];
-        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap().chains;
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
@@ -2395,7 +2685,7 @@ mod tests {
                 floor([a, if k + 1 < n { b * (1.0 + 2e-16) } else { b }])
             })
             .collect();
-        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap().chains;
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
@@ -2418,7 +2708,8 @@ mod tests {
             |e| (e.x_min() <= 0.25 && e.x_max() >= 0.25).then_some(7),
             |_| false,
         )
-        .unwrap();
+        .unwrap()
+        .chains;
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
@@ -2456,7 +2747,7 @@ mod tests {
             e.span = [0.984_375, 1.0];
         }
         let floors = [fan(1.0), fan(1.0), down.clone()];
-        let out = chains(&ne, &floors, |_| None, |_| false).unwrap();
+        let out = chains(&ne, &floors, |_| None, |_| false).unwrap().chains;
         assert_eq!(out.len(), 3);
         assert!(
             out.iter()
@@ -2485,13 +2776,17 @@ mod tests {
         let [_, end] = &mut f.ends;
         end.reach = 1e-9;
         let past = |e: &Extent2d| e.x_min() >= 0.25 - 1e-6 && e.x_max() <= 0.25 + 1e-6;
-        let out = chains(&ne, std::slice::from_ref(&f), |_| None, past).unwrap();
+        let out = chains(&ne, std::slice::from_ref(&f), |_| None, past)
+            .unwrap()
+            .chains;
         let [c] = &out[..] else {
             panic!("{}", out.len())
         };
         assert!(matches!(c.ends, Some([Open::Rim, Open::Loose])));
         // A node proved there is the end's, before the face's side.
-        let out = chains(&ne, std::slice::from_ref(&f), |_| Some(3), past).unwrap();
+        let out = chains(&ne, std::slice::from_ref(&f), |_| Some(3), past)
+            .unwrap()
+            .chains;
         assert!(matches!(
             out.first().map(|c| c.ends),
             Some(Some([Open::Rim, Open::Node(3)]))
@@ -2503,5 +2798,232 @@ mod tests {
         let edge = |e: &Extent2d| e.y_min() <= 0.0 && e.y_max() >= 0.003_906_25;
         assert!(chains(&ne, std::slice::from_ref(&f), |_| None, edge).is_some());
         assert!(chains(&ne, &[f], |_| None, |_| false).is_none());
+    }
+
+    /// A crossing's chain, from the node `n` to the rim.
+    fn from_node(n: usize) -> Chain {
+        let at = |x: f64| (Point2::new(x, 0.5), 1e-9);
+        Chain {
+            verts: vec![at(0.25), at(0.5)],
+            ends: Some([Open::Node(n), Open::Rim]),
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        }
+    }
+
+    /// Row PF10239: a touch line keeps whether one of its floors is long as they are joined, wherever
+    /// in it that floor lies and whichever way it is read, and a crossing run that leaves its node
+    /// is found by it. With short floors alone the same line and the same run are let through.
+    #[test]
+    fn a_run_from_the_node_of_a_long_floor_is_found_and_of_a_short_one_not() {
+        let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let line = |long: Option<usize>, back: bool| {
+            let mut floors = [[0.0, 0.125], [0.125, 0.25], [0.25, 0.375]].map(floor);
+            floors[2].ends[1].reach = 1e-9;
+            for (k, f) in floors.iter_mut().enumerate() {
+                f.long = long == Some(k);
+                if back {
+                    f.verts.reverse();
+                    f.ends.reverse();
+                }
+            }
+            let joined = chains(&ne, &floors, |_| Some(7), |_| false).unwrap();
+            assert_eq!(joined.chains.len(), 1);
+            joined.long_nodes
+        };
+        let runs = [from_node(3), from_node(7)];
+        let found = |nodes: &_| {
+            let mut budget = Budget::unlimited();
+            let mut work = Meter {
+                budget: &mut budget,
+                stop: &Stop::new(),
+            };
+            long_node(&runs, nodes, &mut work).unwrap()
+        };
+        for back in [false, true] {
+            for long in 0..3 {
+                let nodes = line(Some(long), back);
+                assert_eq!(nodes.iter().copied().collect::<Vec<_>>(), [7]);
+                assert_eq!(found(&nodes), Some(Point2::new(0.25, 0.5)));
+            }
+            let nodes = line(None, back);
+            assert!(nodes.is_empty());
+            assert_eq!(found(&nodes), None);
+        }
+    }
+
+    /// Row PF10239: thousands of touch lines, each a long floor between two nodes, and as many
+    /// crossing runs of which the last alone leaves one of those nodes. Each run is paid for once, as
+    /// it is come to: a hit on the first takes one unit. The lines' joining is paid for too, three
+    /// units a line, and leaves at a short grant and at a stop.
+    #[test]
+    fn a_late_run_among_thousands_is_found_in_one_pass() {
+        let ne = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+        let n = 4096_usize;
+        let floors: Vec<Floor> = (0..n)
+            .map(|k| {
+                #[allow(clippy::cast_precision_loss)]
+                let at = |x: f64| (k as f64 + x) / n as f64;
+                let mut f = floor([at(0.25), at(0.75)]);
+                for e in &mut f.ends {
+                    e.reach = 1e-9;
+                }
+                f.long = true;
+                f
+            })
+            .collect();
+        let join = |grant: u64, stop: &Stop| {
+            let mut next = 0;
+            let node = |_: &Extent2d| {
+                next += 1;
+                Some(next - 1)
+            };
+            let mut budget = Budget::new(grant);
+            let mut work = Meter {
+                budget: &mut budget,
+                stop,
+            };
+            let got = super::chains(&ne, &floors, node, |_| false, &mut work);
+            // The nodes asked for are the ends come to.
+            (got, next, budget.used())
+        };
+        let all = u64::try_from(3 * n).unwrap();
+        let (joined, _, used) = join(all, &Stop::new());
+        let joined = joined.unwrap().unwrap();
+        assert_eq!(used, all);
+        for grant in [0, 1, 100, all / 2, all - 1] {
+            let (got, asked, used) = join(grant, &Stop::new());
+            assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}");
+            assert_eq!(used, grant + 1);
+            assert!(u64::try_from(asked).unwrap() <= grant, "{grant}: {asked}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (got, asked, _) = join(all, &stop);
+        assert!(matches!(got, Err(SsiError::Stopped)));
+        assert_eq!(asked, 0);
+        assert_eq!((joined.chains.len(), joined.long_nodes.len()), (n, 2 * n));
+        let look = |runs: &[Chain], grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let mut work = Meter {
+                budget: &mut budget,
+                stop,
+            };
+            let got = long_node(runs, &joined.long_nodes, &mut work);
+            (got, budget.used())
+        };
+        let go = Stop::new();
+        let paid = u64::try_from(n).unwrap();
+        // No run at any of those nodes, then the last one at the last node.
+        let mut runs: Vec<Chain> = (0..n).map(|k| from_node(2 * n + k)).collect();
+        assert_eq!(look(&runs, paid, &go), (Ok(None), paid));
+        *runs.last_mut().unwrap() = from_node(2 * n - 1);
+        let hit = Some(Point2::new(0.25, 0.5));
+        assert_eq!(look(&runs, paid, &go), (Ok(hit), paid));
+        assert!(matches!(
+            look(&runs, paid - 1, &go).0,
+            Err(SsiError::Budget(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(look(&runs, paid, &stop), (Err(SsiError::Stopped), 1));
+        // The first run a hit: one unit buys it, and the rest are not come to.
+        *runs.first_mut().unwrap() = from_node(0);
+        assert_eq!(look(&runs, 1, &go), (Ok(hit), 1));
+        assert!(matches!(look(&runs, 0, &go).0, Err(SsiError::Budget(_))));
+    }
+
+    /// The stretches a chord lies on, read in one pass over the chords, are those of the whole list.
+    #[test]
+    fn chords_in_order_read_the_same_stretches_as_the_whole_list() {
+        let n = 1000_u32;
+        let at = |k: u32| {
+            let x = f64::from(k) / f64::from(n);
+            x * x
+        };
+        let parts: Vec<Stretch> = (0..n)
+            .map(|k| Stretch {
+                from: at(k),
+                to: at(k + 1),
+                chords: 1,
+                bends: [0.0; 3],
+            })
+            .collect();
+        for chords in [1, 7, 1000, 4096] {
+            let mut left = &parts[..];
+            let mut read = 0;
+            for i in 0..chords {
+                let u = [i, i + 1].map(|i| f64::from(i) / f64::from(chords));
+                let got: Vec<f64> = asked(&mut left, u).map(|p| p.from).collect();
+                let want: Vec<f64> = parts
+                    .iter()
+                    .filter(|p| {
+                        let over = u[1].min(p.to) - u[0].max(p.from);
+                        over > 1e-9 * (u[1] - u[0]).min(p.to - p.from)
+                    })
+                    .map(|p| p.from)
+                    .collect();
+                assert_eq!(got, want, "{chords}: {i}");
+                read += got.len();
+            }
+            assert!(read <= parts.len() + chords as usize, "{chords}: {read}");
+        }
+    }
+
+    /// Row PF10239: the stations of a floor on the net side's rim are paid for as they are made: a
+    /// line that asks for thousands of them ends as out of budget at a short grant and as stopped at a
+    /// stop, and only past the most a square takes is there none.
+    #[test]
+    fn a_dense_line_on_the_rim_is_paid_for_and_stops() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let radius = Length::from_mm(2.0);
+        let tube = Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).unwrap());
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let form = Implicit::of(&tube).unwrap();
+        // No bound is proved with no field side's net: `d2` is taken for its bend.
+        let line = |d2: f64, budget: &mut Budget, stop: &Stop| {
+            let m = Margins {
+                form: &form,
+                ns: &tube,
+                coincident: 0.0,
+                exact: 0.0,
+                tol: 1e-6,
+                bar: 1e-6,
+                d2,
+                bends: [0.0; 3],
+                feet: Feet::new((&tube, uv), None, uv, 1e-6),
+                net: OnceCell::new(),
+                rim: uv,
+                j: [1.0; 2],
+                partners: Vec::new(),
+                res: 0.0,
+            };
+            let mut work = Meter { budget, stop };
+            m.on_rim(false, ([0.0, 1.0], [0.0, 0.0]), [0.0; 3], &mut work)
+                .map(|x| x.map(|x| x.0.len()))
+        };
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        // `sqrt(d2 / (4 bar))` chords.
+        let made = line(400.0, &mut all, &go).unwrap().unwrap();
+        assert!((10_000..=MAX_STATIONS).contains(&made), "{made}");
+        let used = all.used();
+        assert!(used >= u64::try_from(made).unwrap(), "{used}");
+        for k in 0..16 {
+            let mut budget = Budget::new(used * k / 16);
+            let got = line(400.0, &mut budget, &go);
+            assert!(matches!(got, Err(SsiError::Budget(_))), "{k}: {got:?}");
+        }
+        assert_eq!(line(400.0, &mut Budget::new(used), &go), Ok(Some(made)));
+        let stop = Stop::new();
+        stop.set();
+        let got = line(400.0, &mut Budget::unlimited(), &stop);
+        assert_eq!(got, Err(SsiError::Stopped));
+        // More than a square takes: none is made.
+        let mut none = Budget::unlimited();
+        assert_eq!(line(4000.0, &mut none, &go), Ok(None));
+        assert!(none.used() < 100, "{}", none.used());
     }
 }

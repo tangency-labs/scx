@@ -85,6 +85,7 @@ mod subdivide;
 mod swept;
 mod turns;
 mod untrim;
+mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
@@ -147,3 +148,4 @@ pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
+pub use web_tip::without_web_tips;

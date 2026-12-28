@@ -232,6 +232,7 @@ impl<'a> Writer<'a> {
             vertices: Vec::new(),
             curves: Vec::new(),
             surfaces: Vec::new(),
+            sources: Vec::new(),
         };
         Self {
             b,

@@ -397,8 +397,8 @@ fn a_tight_budget_never_changes_how_two_blends_end() {
     assert!(built > 0 && built < 32, "{work}: {built}");
 }
 
-/// Row `PF10409` with row `PF9234`: the wall past the end of a round that stopped square is moved on budgets from
-/// one unit up. The round is read before it is set aside; a reading the work ran out in is `Exhausted`, never
+/// Row `PF10409` with row `PF9234`: the wall past the end of a round that stopped square is moved on every budget
+/// from one unit up. The round is read before it is set aside; a reading the work ran out in is `Exhausted`, never
 /// a round left behind, and so is all else until the part is made.
 #[test]
 fn a_round_beside_a_moved_wall_is_not_left_behind_on_a_short_budget() {
@@ -423,7 +423,7 @@ fn a_round_beside_a_moved_wall_is_not_left_behind_on_a_short_budget() {
             Err(e) if e.kind() == ErrorKind::Exhausted => {}
             Err(e) => other.push((limit, e)),
         }
-        limit += limit / 16 + 1;
+        limit += 1;
     };
     assert!(other.is_empty(), "{other:?}");
     assert!(limit > 9, "{limit}");

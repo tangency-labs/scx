@@ -1353,7 +1353,221 @@ pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result
 /// One operation's record in `t_hash::ht_voxels`: kind, integers, numbers, error text.
 type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 
-/// The voxel model, where scx and the pin disagree for one of two reasons (each checked
+/// A state record of `t_hash::ht_voxels`: 14 counts, the buckets' heads, 6 integers for each
+/// bucket item, 2 for each point item; the numbers are 4 for each placed item, then the box.
+struct VoxelState<'a> {
+    dims: [usize; 3],
+    heads: &'a [usize],
+    /// Next used bucket, next in the bucket, bucket, item, id, removed.
+    links: &'a [[usize; 6]],
+    /// Each point item's item and, while it is placed, its point and tolerance.
+    items: Vec<(usize, Option<[f64; 4]>)>,
+    /// The box's two corners.
+    bbox: Option<[f64; 6]>,
+}
+
+impl<'a> VoxelState<'a> {
+    fn of((_, ints, nums, _): &'a VoxelRec) -> Self {
+        let links = 14 + ints[9];
+        let items = links + 6 * ints[11];
+        let mut placed = nums.as_chunks::<4>().0.iter().copied();
+        let items: Vec<_> = (ints[items..].as_chunks::<2>().0.iter())
+            .map(|&[item, at]| (item, if at == 1 { placed.next() } else { None }))
+            .collect();
+        let used = 4 * items.iter().filter(|i| i.1.is_some()).count();
+        Self {
+            dims: [ints[4], ints[5], ints[6]],
+            heads: &ints[14..links],
+            links: ints[links..links + 6 * ints[11]].as_chunks().0,
+            items,
+            bbox: nums[used..].try_into().ok(),
+        }
+    }
+
+    /// Every item not removed is in its bucket's chain once, and in no other.
+    fn chains(&self) -> Result<(), String> {
+        let mut found = vec![false; self.links.len()];
+        for (bucket, &head) in self.heads.iter().enumerate() {
+            let mut at = head;
+            while at != usize::MAX {
+                let l = self.links[at];
+                if l[2] != bucket || std::mem::replace(&mut found[at], true) {
+                    return Err(format!(
+                        "item {at} is in the chain of bucket {bucket}: {l:?}"
+                    ));
+                }
+                at = l[1];
+            }
+        }
+        match (0..found.len()).find(|&i| found[i] == (self.links[i][5] == 1)) {
+            Some(i) => Err(format!("item {i} is in no chain, or removed and in one")),
+            None => Ok(()),
+        }
+    }
+
+    /// The voxels that the tolerance of the point item `i` reaches on each axis: those it must
+    /// be in, and those it may be in, a side of which it only touches to rounding.
+    fn reached(&self, i: usize) -> Option<[[std::ops::RangeInclusive<usize>; 2]; 3]> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let axis = |a: usize| {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let step = ((far - near) / n as f64).abs();
+            let slack = 1e-12 * (near.abs() + far.abs() + at[a].abs() + at[3]);
+            // The first voxel runs on before the box and the last past it.
+            let voxel = |c: f64| (((c - near) / step).floor().max(0.0) as usize).min(n - 1);
+            let (lo, hi) = (at[a] - at[3], at[a] + at[3]);
+            let must = voxel(lo + slack)..=voxel(hi - slack);
+            // a step further, for a box of no width at a coordinate of 0
+            [
+                must,
+                voxel((lo - slack).next_down())..=voxel((hi + slack).next_up()),
+            ]
+        };
+        Some([axis(0), axis(1), axis(2)])
+    }
+
+    /// The voxels in which the pin enters the point item `i`, whose own voxel is `home`: that
+    /// one, and on each axis the one past the side within its tolerance. Where both sides are,
+    /// the pin takes the near one, also where that is the box's and nothing lies past it.
+    fn pins(&self, i: usize, home: [usize; 3]) -> Option<Vec<[usize; 3]>> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let mut voxels = vec![home];
+        for a in 0..3 {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let side = |k: usize| near + k as f64 * ((far - near) / n as f64);
+            let mut next = home;
+            if (at[a] - side(home[a])).abs() <= at[3] {
+                next[a] = home[a].saturating_sub(1);
+            } else if (at[a] - side(home[a] + 1)).abs() <= at[3] {
+                next[a] = (home[a] + 1).min(n - 1);
+            }
+            if next != home {
+                voxels.push(next);
+            }
+        }
+        Some(voxels)
+    }
+
+    /// Whether the point item `i` is 2^64 voxels or more past the box on an axis: there the
+    /// pin's cast to an integer wraps.
+    fn past_the_cast(&self, i: usize) -> bool {
+        let Some((at, bbox)) = self.items[i].1.zip(self.bbox) else {
+            return false;
+        };
+        (0..3).any(|a| {
+            let step = (bbox[a + 3] - bbox[a]).abs() / self.dims[a] as f64;
+            (at[a] - bbox[a]) / step >= 18_446_744_073_709_551_616.0
+        })
+    }
+}
+
+/// One `add` of `t_hash::ht_voxels` between two states: the item is entered once in every voxel
+/// that its tolerance reaches and in no other, the list the caller gets is of those voxels, and
+/// nothing before it moved. Answers whether the pin leaves one of those voxels out, or puts the
+/// item in another one because its cast wraps.
+fn placed_where_it_reaches(
+    before: &VoxelState<'_>,
+    (_, ints, _, _): &VoxelRec,
+    after: &VoxelState<'_>,
+) -> Result<bool, String> {
+    let from = before.items.len();
+    let same = before.items == after.items[..from]
+        && (before.links.iter().zip(after.links)).all(|(b, a)| b[2..] == a[2..]);
+    if !same {
+        return Err("an add changed the items before it".to_owned());
+    }
+    if from == after.items.len() {
+        return Ok(false);
+    }
+    let Some(reached) = after.reached(from) else {
+        return Err("an add placed an item in a model with no box".to_owned());
+    };
+    let new: Vec<usize> = after.links[from..].iter().map(|l| l[2]).collect();
+    let [nx, ny, _] = after.dims;
+    let at = |v: usize| [v % nx, v / nx % ny, v / (nx * ny)];
+    let within = |v: usize, k: usize| (0..3).all(|a| reached[a][k].contains(&at(v)[a]));
+    let wrong = |what: &str| Err(format!("{:?} is in {new:?}: {what}", after.items[from]));
+    let mut once = new.clone();
+    once.sort_unstable();
+    once.dedup();
+    if once.len() != new.len() || after.items[from..].iter().any(|i| *i != after.items[from]) {
+        return wrong("one voxel twice, or two items");
+    }
+    if new.iter().any(|&v| !within(v, 1)) {
+        return wrong("a voxel it does not reach");
+    }
+    if (0..after.heads.len()).any(|v| within(v, 0) && !new.contains(&v)) {
+        return wrong("not every voxel it reaches");
+    }
+    if ints[0] != new[0] || (ints.len() > 1 && ints[1..] != new) {
+        return wrong("another voxel or list is answered");
+    }
+    let pins = after.pins(from, at(new[0])).unwrap_or_default();
+    Ok(after.past_the_cast(from) || new.iter().any(|&v| !pins.contains(&at(v))))
+}
+
+/// One search of `t_hash::ht_voxels` in `state`: its record is the limit, whether the gaps are
+/// counted, the number of buckets asked for and those (`usize::MAX`: all), then the answer. The
+/// pairs are exactly those of two items with entries in one of these buckets, not both under the
+/// limit, nearer than the sum of their tolerances, each once; every comparison is counted; and
+/// only a bucket that the model does not have is refused.
+fn pairs_are_all_the_near_ones(
+    state: &VoxelState<'_>,
+    (_, ints, _, err): &VoxelRec,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let (limit, counted) = (ints[0], ints[1] == 1);
+    let every: Vec<usize> = (0..state.heads.len()).collect();
+    let (asked, answer) = match ints[2] {
+        usize::MAX => (&every[..], &ints[3..]),
+        n => ints[3..].split_at(n),
+    };
+    let known = asked.iter().all(|b| *b < state.heads.len());
+    if err.is_some() || !known {
+        return if err.is_some() && !known {
+            Ok(())
+        } else {
+            Err(format!("a search of the buckets {asked:?} answers {err:?}"))
+        };
+    }
+    let (mut near, mut compared) = (BTreeSet::new(), 0);
+    for &bucket in asked {
+        let live = |l: &&[usize; 6]| l[2] == bucket && l[5] == 0;
+        let entries: Vec<_> = state.links.iter().filter(live).collect();
+        for (n, l) in entries.iter().enumerate() {
+            for k in &entries[..n] {
+                if limit != usize::MAX && l[4] < limit && k[4] < limit {
+                    continue;
+                }
+                compared += 1;
+                let ((a, p), (b, q)) = (state.items[l[3]], state.items[k[3]]);
+                let Some((p, q)) = p.zip(q) else {
+                    return Err(format!("bucket {bucket} holds an item with no place"));
+                };
+                let gap_sq: f64 = (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum();
+                if gap_sq < (p[3] + q[3]) * (p[3] + q[3]) {
+                    near.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+    }
+    let (pairs, gaps) = answer.split_at(answer.len() - 11);
+    let (first, second) = pairs.split_at(pairs.len() / 2);
+    let item = |i: usize| state.items[i].0;
+    let given: Vec<_> = (first.iter().zip(second))
+        .map(|(&i, &j)| (item(i).min(item(j)), item(i).max(item(j))))
+        .collect();
+    let set: BTreeSet<_> = given.iter().copied().collect();
+    if set != near || set.len() != given.len() {
+        return Err(format!("the pairs {given:?} are given, {near:?} are near"));
+    }
+    if gaps.iter().sum::<usize>() != if counted { compared } else { 0 } {
+        return Err(format!("{gaps:?} counts {compared} comparisons"));
+    }
+    Ok(())
+}
+
+/// The voxel model, where scx and the pin disagree for one of four reasons (each checked
 /// against its truth, whichever applies).
 ///
 /// A box that reaches the end of the `f64` range: the voxel grid's ends `min + i * step`
@@ -1369,11 +1583,44 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// holds scx to index 0 on every axis where the point is below the box. The pin puts such a
 /// point in the first voxel from 0c0da31e54 (#33810), so only older pins disagree here.
 /// `bug:point-before-voxel-grid-goes-to-last-cell`.
+///
+/// A point 2^64 voxels or more past the box: the pin's cast wraps and puts it in the first voxel;
+/// it is in the last. The same entry.
+///
+/// An item whose tolerance reaches a voxel across an edge or a corner, or both sides of its
+/// own: the pin does not enter it there, and so loses pairs; scx enters it in every voxel that
+/// the tolerance reaches. The check holds every add to exactly those voxels, worked out from the
+/// recorded box, every state to whole chains and every search to all the pairs that its buckets
+/// and limit have in the state before it. What a removal, a resize and a voxel query answer is
+/// not worked out here: the exact inputs hold those to the pin. An input that disagrees has an item of these two kinds or a box near the end of the `f64` range, else the difference is
+/// another one. `bug:voxel-corner-pair-lost`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
-        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
+        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, it maps a point before the box to the last voxel and one 2^64 voxels past it to the first, and it enters no item across a voxel's edge or corner",
         applies: Applies::Disagreeing,
         check: |(_, _, scale), r| {
+            // The voxel queries go up to 70 steps past the box.
+            let mut explained = !(scale * 71.0).is_finite();
+            for w in r.windows(3).filter(|w| w[0].0 == 255) {
+                let (before, after) = (VoxelState::of(&w[0]), VoxelState::of(&w[2]));
+                after.chains()?;
+                match w[1].0 {
+                    1 if w[1].3.is_none() => {
+                        explained |= placed_where_it_reaches(&before, &w[1], &after)?;
+                    }
+                    1 => {
+                        let voxels: usize = before.dims.iter().product();
+                        if voxels != 0 || before.items != after.items {
+                            return Err("an add is refused in a model with voxels".to_owned());
+                        }
+                    }
+                    3 => pairs_are_all_the_near_ones(&before, &w[1])?,
+                    _ => {}
+                }
+            }
+            if !explained {
+                return Err("no item reaches a voxel that the pin leaves out".to_owned());
+            }
             // The box runs between 0 and `scale` on every axis.
             let near = scale.min(0.0);
             for rec in r {
@@ -2932,12 +3179,313 @@ pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, X
     }
 }
 
+/// How far a fitted direction may be from an eigenvector, over the trace of the points' matrix:
+/// the solve stops at 1e-12 off the diagonal of a matrix whose trace is at least 1.
+const FIT_REL: f64 = 2e-12;
+
+/// The points' scatter matrix about their mean over its trace, that trace in mm², and the room
+/// the rounding of the fit's centre `c` needs. The points are taken from the first and scaled
+/// by their spread, so nothing here is as small as the set.
+fn unit_scatter(pts: &Pts, c: V) -> Result<([V; 3], f64, f64), String> {
+    let first = *pts.0.first().ok_or("no points")?;
+    let size = pts
+        .0
+        .iter()
+        .fold(0.0_f64, |m, &p| m.max(biggest(&sub3(p, first))));
+    if !(size > 0.0 && size.is_finite()) {
+        return Err("the points have no spread to fit".into());
+    }
+    let q: Vec<V> = pts
+        .0
+        .iter()
+        .map(|&p| sub3(p, first).map(|x| x / size))
+        .collect();
+    let n = q.len() as f64;
+    let mean = q.iter().fold([0.0; 3], |s, &a| add3(s, a)).map(|x| x / n);
+    let mut m = [[0.0; 3]; 3];
+    for &a in &q {
+        let a = sub3(a, mean);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += a[i] * a[j];
+            }
+        }
+    }
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    // the matrix about `c` is this one and `n d d^T`, `d` from the mean to `c`
+    let d = sub3(sub3(c, first).map(|x| x / size), mean);
+    let room = n * dot3(d, d) / trace;
+    Ok((m.map(|r| r.map(|x| x / trace)), trace * size * size, room))
+}
+
+/// Whether the unit `d` is the direction of least (`least`) or largest squared sum of the points
+/// of `m` ([`unit_scatter`]), by what defines it and no eigen solve: `m d = r d`, and square to
+/// `d` the matrix `m - r` (`r - m`) has no negative eigenvalue, by the lesser one of its 2 by 2
+/// block there. (Not by the product of the two: next to a tolerance that is a product of gaps,
+/// and a middle direction passes.)
+fn extreme(m: &[V; 3], d: V, least: bool, room: f64) -> Result<(), String> {
+    if !finite(&d) || (len3(d) - 1.0).abs() > 8.0 * GU_U {
+        return Err(format!("{d:?} is not a unit vector"));
+    }
+    let tol = FIT_REL + 4.0 * room;
+    let on = |v: V| m.map(|r| dot3(r, v));
+    let r = dot3(on(d), d);
+    let off = len3(sub3(on(d), scale3(d, r)));
+    if off > tol {
+        return Err(format!("{d:?} is no eigenvector, by {off:e} of the trace"));
+    }
+    let k = (0..3).fold(0, |k, i| if d[i].abs() < d[k].abs() { i } else { k });
+    let e = cross3(d, std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }));
+    let e = scale3(e, 1.0 / len3(e));
+    let f = cross3(d, e);
+    let sign = if least { 1.0 } else { -1.0 };
+    let (a, b) = (sign * (dot3(on(e), e) - r), sign * (dot3(on(f), f) - r));
+    let lesser = 0.5 * (a + b) - scx_num::fmath::hypot(0.5 * (a - b), dot3(on(e), f));
+    if lesser < -tol {
+        return Err(format!(
+            "{d:?} is an eigenvector, not the outermost, by {lesser:e} of the trace"
+        ));
+    }
+    Ok(())
+}
+
+/// The centre and the direction of a fit of `pts`, once every number of it is finite, the
+/// centre is the points' mean and the last gap their largest distance from it, each to the
+/// rounding of the points' coordinates. Before anything else: [`extreme`]'s room is taken from
+/// the centre, so a wrong one would excuse a wrong direction.
+fn fit_centre(pts: &Pts, &(_, c, d, gap, far): &FitOut) -> Result<(V, V), String> {
+    let (c, d) = (c.to_array(), d.ok_or("the fit has no direction")?);
+    if !(finite(&c) && finite(&d) && gap.is_finite() && far.is_finite()) {
+        return Err(format!("a number is not finite: {c:?} {d:?} {gap} {far}"));
+    }
+    let first = *pts.0.first().ok_or("no points")?;
+    let n = pts.0.len() as f64;
+    let mean = pts.0.iter().fold([0.0; 3], |s, &p| add3(s, sub3(p, first)));
+    let mean = add3(first, mean.map(|x| x / n));
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if len3(sub3(c, mean)) > 4.0 * n * GU_U * size {
+        return Err(format!("the centre {c:?} is not the mean {mean:?}"));
+    }
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(sub3(p, c)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, far, want)?;
+    Ok((c, d))
+}
+
+/// The check of a line fit of a set whose matrix has a trace below 1, where the pin's solve
+/// can stop too early: the centre and the distance from it ([`fit_centre`]), the direction is
+/// the points' own ([`extreme`]), the gap the largest distance from that line, and the type is
+/// by the gap.
+/// `bug:small-point-set-fit-direction`.
+fn small_line(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    let (c, d) = fit_centre(pts, r)?;
+    let (kind, gap) = (r.0, r.3);
+    let (m, trace, room) = unit_scatter(pts, c)?;
+    if trace >= 1.0 {
+        return Err(format!(
+            "the trace is {trace:e}: outside this small-set exception"
+        ));
+    }
+    extreme(&m, d, false, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(cross3(sub3(p, c), d)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Linear" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// A gap of `pts` against the true one, to the rounding of the points' own coordinates.
+fn small_gap(pts: &Pts, gap: f64, want: f64) -> Result<(), String> {
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if (gap - want).abs() <= 16.0 * GU_U * size {
+        Ok(())
+    } else {
+        Err(format!(
+            "the gap {gap:e} is not the largest distance {want:e}"
+        ))
+    }
+}
+
+/// The check of a plane fit of a set whose matrix has a trace below 1: a linear set's is its
+/// line's ([`small_line`]); any other is no line, has that line's centre and distance from it,
+/// and its normal, gap and type are the points'.
+/// `bug:small-point-set-fit-direction`.
+fn small_plane(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    use crate::t_gutil::{xdir, xpt, xtype};
+    let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+    let l = scx_algo::geom::fit::best_fit_line(&p, tol).map_err(|e| format!("{e:?}"))?;
+    let line: FitOut = (
+        xtype(l.set_type),
+        l.point,
+        xdir(l.direction),
+        l.max_line_gap,
+        l.max_centroid_gap,
+    );
+    small_line(pts, tol, &line)?;
+    let (c, n) = fit_centre(pts, r)?;
+    if (r.1, r.4) != (line.1, line.4) {
+        return Err(format!("the centre is not the line fit's: {r:?}, {line:?}"));
+    }
+    let (kind, gap) = (r.0, r.3);
+    if line.0 == "Linear" {
+        return if *r == line {
+            Ok(())
+        } else {
+            Err(format!("a linear set is its line {line:?}, not {r:?}"))
+        };
+    }
+    let (m, _, room) = unit_scatter(pts, c)?;
+    extreme(&m, n, true, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| dot3(sub3(p, c), n).abs())
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Planar" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// What `gu_best_fit_point_line` answers: the point fit, and the line fit.
+pub type PointLineOut = (
+    (&'static str, scx_num::vector3d::Point3, f64),
+    Option<FitOut>,
+);
+
+/// The line of a small set: the pin gives the points' matrix to an eigen solve that stops at
+/// an absolute limit, so the direction can be wrong. The point fit, which the row answers too, is
+/// held to the mean and the largest distance from it.
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_line() -> PinDefect<(Pts, f64), PointLineOut> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), (point, line)| {
+            let line = line.as_ref().ok_or("scx fits these points")?;
+            small_line(pts, *tol, line)?;
+            // the point fit is what the line's centre and distance were just held to
+            if point.0 != "Scattered" || point.2 <= *tol || (line.1, line.4) != (point.1, point.2) {
+                return Err(format!("{point:?} at {tol:e}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The plane of a small set, as [`gu_small_set_line`].
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| small_plane(pts, *tol, r.as_ref().ok_or("scx fits these points")?),
+    }
+}
+
+/// What the checks of a small set's fit must refuse, each beside the right answer they take.
+#[test]
+fn small_set_checks_refuse_a_wrong_fit() {
+    use scx_num::vector3d::Point3;
+    let fit = |pts: &Pts, tol: f64| -> FitOut {
+        let p: Vec<_> = pts.0.iter().map(|&q| crate::t_gutil::xpt(q)).collect();
+        let f = scx_algo::geom::fit::best_fit_plane(&p, tol).unwrap();
+        (
+            crate::t_gutil::xtype(f.set_type),
+            f.point,
+            crate::t_gutil::xdir(f.direction),
+            f.max_plane_gap,
+            f.max_centroid_gap,
+        )
+    };
+    let refused = |r: Result<(), String>, why: &str| {
+        let e = r.expect_err(why);
+        assert!(e.contains(why), "{e}");
+    };
+    // four points of the plane x = z
+    let b = 5e-7;
+    let a = b / 2.0_f64.sqrt();
+    let square = Pts(vec![[a, b, a], [a, -b, a], [-a, -b, -a], [-a, b, -a]]);
+    let right = fit(&square, 1e-8);
+    small_plane(&square, 1e-8, &right).unwrap();
+    // the pin's answer; then with a centre so far off that its room would excuse the normal
+    let pins = ("Scattered", right.1, Some([1.0, 0.0, 0.0]), a, right.4);
+    refused(small_plane(&square, 1e-8, &pins), "no eigenvector");
+    let off = Point3::new(0.0, b, 0.0);
+    for far in [right.4, 2.0 * b] {
+        let r = ("Scattered", off, pins.2, a, far);
+        refused(small_plane(&square, 1e-8, &r), "not the mean");
+    }
+    let n = right.2.unwrap();
+    let turned = Some([n[0], 1e-11, n[2]]);
+    let r = (right.0, right.1, turned, right.3, right.4);
+    refused(small_plane(&square, 1e-8, &r), "no eigenvector");
+    let r = (right.0, right.1, right.2, right.3, 1.1 * right.4);
+    refused(small_plane(&square, 1e-8, &r), "largest distance");
+    for r in [
+        (right.0, right.1, right.2, right.3, f64::NAN),
+        (right.0, right.1, right.2, f64::NAN, right.4),
+        (right.0, right.1, Some([f64::NAN; 3]), right.3, right.4),
+        (
+            right.0,
+            Point3::new(f64::NAN, 0.0, 0.0),
+            right.2,
+            right.3,
+            right.4,
+        ),
+    ] {
+        refused(small_plane(&square, 1e-8, &r), "not finite");
+    }
+    // three directions whose squared sums are a millionth apart: the middle one is neither end
+    let l = [1.0 / 3.0 - 1e-6, 1.0 / 3.0, 1.0 / 3.0 + 1e-6].map(|l: f64| (l / 4.0).sqrt());
+    let six = Pts((0..6)
+        .map(|k| {
+            let mut p = [0.0; 3];
+            p[k / 2] = if k % 2 == 0 { l[k / 2] } else { -l[k / 2] };
+            p
+        })
+        .collect());
+    let right = fit(&six, 1e-8);
+    small_plane(&six, 1e-8, &right).unwrap();
+    let middle = Some([0.0, 1.0, 0.0]);
+    let r = ("Scattered", right.1, middle, l[1], right.4);
+    refused(small_plane(&six, 1e-8, &r), "not the outermost");
+    let r = ("Scattered", right.1, middle, l[2], right.4);
+    refused(small_line(&six, 1e-8, &r), "not the outermost");
+    // a loop
+    let n = [0.0, 0.0, 1.0];
+    let ring = Pts(vec![[0.0; 3], [b, 0.0, 0.0], [b, b, 0.0], [0.0, b, 0.0]]);
+    let at = vec!["Inside"; crate::t_pset::queries(&ring).len()];
+    loop_truth(&ring, f64::NAN, n, b * b, &at).unwrap();
+    refused(loop_truth(&ring, f64::NAN, n, f64::NAN, &at), "the area");
+    refused(
+        loop_truth(&ring, f64::NAN, n, b * b, &at[1..]),
+        "answers to",
+    );
+}
+
 /// `best_fit_plane`'s truth check, which the point-set defects below use.
 ///
 /// `smgu_BestFitPlaneToPoints` kept the largest signed distance `n · (p - c)` up to pin
 /// 3c52d2d4a3, so a set bent to one side of its plane passed for planar however far it
 /// bent below; scx keeps the largest absolute one, and the pin does too since #33700
-/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin on every input.
+/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin but for small sets
+/// ([`gu_small_set_plane`]).
 /// The check: scx's gap is the largest `|n · (p - c)|` over the points for scx's own point
 /// and normal, the set is "Planar" exactly when that gap is within the tolerance, and the
 /// largest signed distance differs from it.
@@ -3057,6 +3605,122 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
         ));
     }
     Ok(out.0)
+}
+
+/// What `ps_loop` answers: the loop's area, and where each query is against it.
+pub type LoopOut = Option<(f64, Vec<&'static str>)>;
+
+/// A loop through a small set: the pin's normal is the wrong one of [`gu_small_set_plane`], and
+/// the area and the containment are seen along it. The check: the set's fit is right
+/// ([`small_plane`]); the area is the polygon's along the set's own normal, which is the fit's
+/// (square to a linear set's line); a query within the tolerance of a point is on the boundary,
+/// one clear of the loop by the tolerance is not, and is inside by the turns the loop makes
+/// about it as seen along the normal. A query between, or nearer the seen loop than rounding,
+/// has no one answer, nor has any at a tolerance that is NaN.
+/// `bug:small-point-set-fit-direction`.
+pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
+    PinDefect {
+        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| {
+            use crate::t_gutil::{xdir, xpt, xtype};
+            let (area, at) = r.as_ref().ok_or("scx builds this loop")?;
+            let tol = tol.abs();
+            let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+            let f = scx_algo::geom::fit::best_fit_plane(&p, tol).map_err(|e| format!("{e:?}"))?;
+            let fit: FitOut = (
+                xtype(f.set_type),
+                f.point,
+                xdir(f.direction),
+                f.max_plane_gap,
+                f.max_centroid_gap,
+            );
+            small_plane(pts, tol, &fit)?;
+            let set = scx_algo::point_set::PointSet::new(p, tol).map_err(|e| format!("{e:?}"))?;
+            let (n, d) = (
+                set.normal().to_array(),
+                fit.2.ok_or("the fit has a direction")?,
+            );
+            let off = if fit.0 == "Linear" {
+                dot3(n, d).abs()
+            } else {
+                len3(cross3(n, d))
+            };
+            if off > 16.0 * GU_U {
+                return Err(format!("the normal {n:?} is not the fit's {d:?}"));
+            }
+            loop_truth(pts, tol, n, *area, at)
+        },
+    }
+}
+
+fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), String> {
+    let p = &pts.0;
+    let next = |i: usize| p[(i + 1) % p.len()];
+    let size = p
+        .iter()
+        .fold(0.0_f64, |m, &a| m.max(biggest(&sub3(a, p[0]))));
+    let want = (0..p.len())
+        .map(|i| dot3(cross3(sub3(p[i], p[0]), sub3(next(i), p[0])), n))
+        .sum::<f64>()
+        / 2.0;
+    if !area.is_finite() || (area - want).abs() > 16.0 * p.len() as f64 * GU_U * size * size {
+        return Err(format!("the area {area:e} is not {want:e}"));
+    }
+    let qs = crate::t_pset::queries(pts);
+    if qs.len() != at.len() {
+        return Err(format!("{} answers to {} queries", at.len(), qs.len()));
+    }
+    if tol.is_nan() {
+        // no query is within or clear of a tolerance that is no number
+        return Ok(());
+    }
+    let far = p.iter().fold(size, |m, a| m.max(biggest(a)));
+    let room = 64.0 * GU_U * far;
+    // the distance from the origin to the segment `a b`
+    let near = |a: V, b: V| {
+        let ab = sub3(b, a);
+        let l = dot3(ab, ab);
+        let t = if l > 0.0 {
+            (-dot3(a, ab) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        len3(add3(a, scale3(ab, t)))
+    };
+    let flat = |a: V| sub3(a, scale3(n, dot3(a, n)));
+    for (&q, &got) in qs.iter().zip(at) {
+        let about = |i: usize| (sub3(p[i], q), sub3(next(i), q));
+        let point = p.iter().map(|&a| len3(sub3(a, q))).fold(f64::MAX, f64::min);
+        let edge = (0..p.len())
+            .map(|i| near(about(i).0, about(i).1))
+            .fold(f64::MAX, f64::min);
+        let seen = (0..p.len())
+            .map(|i| near(flat(about(i).0), flat(about(i).1)))
+            .fold(f64::MAX, f64::min);
+        let want = if point + room <= tol {
+            "OnBoundary"
+        } else if edge <= tol + room || seen <= room {
+            continue;
+        } else {
+            let turn: f64 = (0..p.len())
+                .map(|i| {
+                    let (a, b) = (flat(about(i).0), flat(about(i).1));
+                    scx_num::fmath::atan2(dot3(cross3(a, b), n), dot3(a, b))
+                })
+                .sum::<f64>()
+                / std::f64::consts::TAU;
+            match turn.abs().round() {
+                0.0 => "Outside",
+                1.0 => "Inside",
+                _ => "Unknown",
+            }
+        };
+        if got != want {
+            return Err(format!("{q:?} is {want}, not {got}"));
+        }
+    }
+    Ok(())
 }
 
 /// `bug:best-fit-plane-ignores-points-below`.

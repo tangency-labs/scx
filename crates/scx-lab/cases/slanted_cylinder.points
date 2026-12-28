@@ -1,0 +1,58 @@
+points 1
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
+point cylinder_clear_of_base
+  note A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
+  mode sample
+  param blend round
+  param edges both
+  param h 12.0
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":1380.8440714304015,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.162946281207}
+  expect match
+
+point cylinder_clear_of_base_nurbs
+  note NURBS twin of cylinder_clear_of_base: A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
+  mode sample
+  param blend round
+  param edges both
+  param h 12.0
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":1380.843968851387,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
+  expect match
+
+point flat_left_cylinder_round_2_27
+  note A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
+  mode sample
+  param blend round
+  param edges both
+  param h 40.0
+  param nurbs off
+  param r 2.27
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point flat_left_cylinder_round_2_27_nurbs
+  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
+  row PF7257
+  mode sample
+  param blend round
+  param edges both
+  param h 40.0
+  param nurbs on
+  param r 2.27
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid

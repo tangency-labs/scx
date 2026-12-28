@@ -47,6 +47,7 @@ mod coincide;
 mod compact;
 mod cover;
 mod difference;
+mod feet;
 mod field;
 mod flat;
 mod form_runs;

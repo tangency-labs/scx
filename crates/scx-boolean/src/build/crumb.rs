@@ -32,19 +32,22 @@
 //! ([`Imprint::record_reached`](crate::imprint::Imprint::record_reached)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Raise, Removal, Warning, WarningKind};
 use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use super::defect;
 use crate::enclosed;
 use crate::error::BooleanError;
-use crate::imprint::{ball_removed, measured};
+use crate::imprint::ball_removed;
 
 /// The fewest edges a loop beside a crumb keeps.
 const LEAST: usize = 3;
@@ -472,7 +475,11 @@ impl Patch {
         rec.point = self.at;
         scx_brep::op::rewrite(
             &mut rec.accuracy,
-            Some(measured(self.gap).ok_or_else(defect)?),
+            Some(
+                Recorded::measured(Length::from_mm(self.gap))
+                    .map(Arc::new)
+                    .ok_or_else(defect)?,
+            ),
         );
         for &v in self.corners.iter().skip(1) {
             draft.merge_vertex(v, kept).ok_or_else(defect)?;

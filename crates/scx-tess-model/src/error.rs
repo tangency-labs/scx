@@ -202,6 +202,12 @@ pub enum TessUnsupported {
         /// Why.
         fault: ChartFault,
     },
+    /// A face on a closed surface with an inner loop so many periods from its outer one that its
+    /// place in the period is lost to rounding, or that could lie in too many turns of it.
+    PeriodCopy {
+        /// The face.
+        face: FaceIndex,
+    },
     /// Display guides on a face that cross where their crossing is not placed exactly: two
     /// pieces too near parallel, a piece of no length, a crossing rounded onto another
     /// point, or more crossings than the pin's bound.
@@ -418,6 +424,7 @@ impl TessError {
             Self::Unsupported(TessUnsupported::FaceKind { .. }) => "face_kind",
             Self::Unsupported(TessUnsupported::NoBound { .. }) => "no_bound",
             Self::Unsupported(TessUnsupported::GuidedChart { .. }) => "guided_chart",
+            Self::Unsupported(TessUnsupported::PeriodCopy { .. }) => "period_copy",
             Self::Unsupported(TessUnsupported::GuideArrangement { .. }) => "guide_arrangement",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -529,6 +536,13 @@ impl fmt::Display for TessError {
             }
             Self::Unsupported(TessUnsupported::GuidedChart { face, fault }) => {
                 write!(f, "f{}: not a guided chart: {fault}", face.raw())
+            }
+            Self::Unsupported(TessUnsupported::PeriodCopy { face }) => {
+                write!(
+                    f,
+                    "f{}: a loop's place in the surface's period is not told",
+                    face.raw()
+                )
             }
             Self::Unsupported(TessUnsupported::GuideArrangement { face }) => {
                 write!(

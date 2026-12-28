@@ -7188,13 +7188,8 @@ fn lone_lens(
                         e.at = hold;
                     }
                 }
-                let mut kept: Vec<([FaceId; 2], Option<usize>)> = Vec::new();
-                out.edge_touches.retain(|e| {
-                    let key = (e.faces, e.point);
-                    let new = !kept.contains(&key);
-                    kept.push(key);
-                    new
-                });
+                let mut kept: BTreeSet<([FaceId; 2], Option<usize>)> = BTreeSet::new();
+                out.edge_touches.retain(|e| kept.insert((e.faces, e.point)));
             }
             if let Some(faces) = gone {
                 dips.push(DipLens {
@@ -8434,11 +8429,18 @@ impl Asked {
 /// `rod_into_thread`'s rod 3e-6 off the thread's rim). The other's moves where its `v` is a height
 /// too and the touch at an end of it ([`rim_ends`]).
 ///
+/// Unless the other's rim there is a straight edge ([`on_a_ruling`]) and its section with the wall
+/// runs nearly along this rim ([`runs_along_rim`], row PF10280): the two rims cross there, tangent
+/// point or not, and with the wall's left where it is stored the section ends short of the ruling (a hole's wall over the round
+/// of an upright edge, at `(1e5, -2e5, 5e4)`: 1.3e-11 of height is 1.4e-6 along the round and 5e-5
+/// along the hole's rim, past the reach of the point where the rims cross).
+///
 /// `side` is the operand of the face `window` is of, `wall` its surface; `other` and `beside` are
 /// the other face's. A cone's window stops at its apex. A net ends at its knots and a sphere's or
 /// a torus's `v` is an angle: their windows are left as they are, as is every window of bodies so
 /// far out (2.8e9 mm at the usual resolution) that the rounding reaches the zone.
-/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims.
+/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims; one
+/// normal per point of a pair of two such walls.
 fn rim_window(
     ops: Operands<'_>,
     ix: &Index,
@@ -8452,21 +8454,31 @@ fn rim_window(
         return window;
     }
     let round = scx_num::tol::rounding_of_copies(ops.size()).mm();
-    if round >= ops.a.resolution().zone().mm() {
+    let zone = ops.a.resolution().zone().mm();
+    if round >= zone {
         return window;
     }
     let (mut lo, mut hi) = (window.y_min(), window.y_max());
     for i in ix.through(faces[0], faces[1]) {
-        let Some(q) = points.get(i).filter(|q| q.tangent) else {
+        let Some(q) = points.get(i) else {
             continue;
         };
         let ([_, face], [_, on]) = match side {
             Side::A => (faces, [&q.on[0], &q.on[1]]),
             Side::B => ([faces[1], faces[0]], [&q.on[1], &q.on[0]]),
         };
+        let grazing = on_a_ruling(ops, side.other(), face, on)
+            && runs_along_rim(wall, other, q.at, round / zone, zone);
+        if !(q.tangent || grazing) {
+            continue;
+        }
         if ends_there(ops, side.other(), face, on)
             && rim_ends(other, beside, q.at, round) == [false; 2]
         {
+            if !grazing {
+                continue;
+            }
+        } else if !q.tangent {
             continue;
         }
         let [low, high] = rim_ends(wall, window, q.at, round);
@@ -8484,6 +8496,60 @@ fn rim_window(
         _ => {}
     }
     Extent2d::from_bounds(window.x_min(), lo, window.x_max(), hi).unwrap_or(window)
+}
+
+/// Whether the section of the cylinder or cone `wall` with the cylinder or cone `other` runs at `p`
+/// so nearly along `wall`'s rim, a circle about its axis, that `slope` of its way may be all it
+/// climbs. A choice of where to search a little farther, read at the point, and no proof that the
+/// section stays near the rim or leaves it: a window that is wider than it need be finds the same
+/// section, cut by the same trims.
+///
+/// The section's direction is square to both normals, its climb the part of it along `wall`'s axis;
+/// over a chord of `zone` the two walls turn it by about `zone (1 / rho + 1 / rho') / (2 |n x m|)`,
+/// allowed past `slope`. No where a wall has no normal at `p`, or the two normals are so near
+/// parallel that the walls' turn over the zone may hold any direction.
+fn runs_along_rim(wall: &Surface, other: &Surface, p: Point3, slope: f64, zone: f64) -> bool {
+    // the unit normal at `p`, the axis and one over the radius
+    let read = |s: &Surface| {
+        let (frame, grows) = match s {
+            Surface::Cylinder(c) => (c.frame(), 0.0),
+            Surface::Cone(c) => (c.frame(), c.slope_along_z()),
+            _ => return None,
+        };
+        let (out, axis) = (p - frame.origin(), frame.z().as_vec());
+        let radial = out - axis * out.dot(axis);
+        let rho = radial.length();
+        let normal = radial - axis * (grows * rho);
+        Some((normal * normal.length().recip(), axis, rho.recip()))
+    };
+    let (Some((n, axis, bend)), Some((m, _, other_bend))) = (read(wall), read(other)) else {
+        return false;
+    };
+    let along = n.cross(m);
+    let (sine, turn) = (along.length(), zone * (bend + other_bend));
+    // false for a NaN or an infinite curvature too
+    sine > turn && along.dot(axis).abs() <= sine * slope + 0.5 * turn
+}
+
+/// Whether a point `on` entities of `side` is on a straight rim of its cylinder or cone `face`, a
+/// ruling: a line edge the face uses once, or a vertex of one.
+fn on_a_ruling(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
+    let body = ops.of(side);
+    let ruling = |e: Edge<'_>| {
+        let straight = matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        straight && e.fins().filter(|f| f.face == face).count() == 1
+    };
+    on.iter().any(|o| match *o {
+        On::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(ruling)),
+        On::Edge { edge, .. } => body.edge(edge).is_some_and(ruling),
+        On::Face { .. } => false,
+    })
 }
 
 /// Which ends of a cylinder's or a cone's `window`, low and high, stand within `round` of the
@@ -19895,5 +19961,112 @@ mod end_tests {
             }
             assert!(read > 0);
         }
+    }
+}
+
+/// Row `PF10280`: where a wall's window goes out at a crossing of its rim with the other wall's.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rim_run_tests {
+    use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cone, Cylinder, Surface};
+    use scx_testkit::bodies::made;
+    use scx_testkit::relations::{mirrored, turned};
+
+    use super::{on_a_ruling, runs_along_rim};
+    use crate::BooleanOp;
+    use crate::contact::On;
+    use crate::geom::{Operands, Side};
+
+    fn rod(o: Vec3, z: Vec3, x: Vec3) -> Surface {
+        let frame = Frame::new(Point3::ORIGIN + o, z, x).unwrap();
+        let rod = Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward);
+        Surface::Cylinder(rod.unwrap())
+    }
+
+    fn asked(wall: &Surface, other: &Surface, by: &Affine) -> bool {
+        let [a, b] = [wall, other].map(|s| s.transformed(by).unwrap().0);
+        runs_along_rim(&a, &b, by.apply(Point3::ORIGIN), 1e-5, 1e-5)
+    }
+
+    #[test]
+    fn a_section_runs_along_a_rim_by_the_walls_and_not_their_charts() {
+        let wall = rod(Vec3::X * -1.0, Vec3::Z, Vec3::X);
+        let s = FRAC_1_SQRT_2;
+        let (a, u) = (Vec3::new(0.5, 0.5, -s), Vec3::new(0.5, 0.5, s));
+        // one cone in both charts, its normal the wall's axis: the section runs along the rim
+        let flat = |half: f64, sense: Sense| {
+            let frame = Frame::new(Point3::ORIGIN - u, a, u).unwrap();
+            Surface::Cone(Cone::new(frame, Length::from_mm(1.0), half, sense).unwrap())
+        };
+        // a rod as flat to it, one that crosses the rim steeply, and two whose normals are the
+        // wall's own, to a hair or in full
+        let level = rod(Vec3::Z * -1.0, Vec3::X, Vec3::Z);
+        let steep = rod(Vec3::new(-0.6, -0.8, 0.0), Vec3::Z, Vec3::X);
+        let beside = rod(Vec3::X, Vec3::Z, Vec3::X);
+        let hair = Vec3::new(-1.0, 0.0, 1e-6);
+        let nearly = rod(hair * hair.length().recip(), Vec3::Y, Vec3::X);
+        for by in [Affine::IDENTITY, turned().affine, mirrored().affine] {
+            for (half, sense) in [(FRAC_PI_4, Sense::Forward), (-FRAC_PI_4, Sense::Reversed)] {
+                assert!(asked(&wall, &flat(half, sense), &by), "{sense:?}");
+                // the other cone through the point, its normal square to the wall's axis
+                assert!(!asked(&wall, &flat(-half, sense), &by), "{sense:?}");
+            }
+            assert!(asked(&wall, &level, &by));
+            for other in [&steep, &beside, &nearly] {
+                assert!(!asked(&wall, other, &by), "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_rods_flat_side_is_a_ruling_and_its_arc_is_not() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let rod = made::cylinder(&Frame::WORLD, mm(1.0), mm(2.0), &doc).unwrap();
+        let at = Frame::new(Point3::new(-2.0, 0.25, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let block = made::block(&at, [mm(4.0); 3], &doc).unwrap();
+        let mut plain = PlainCx::new();
+        let half = crate::boolean(
+            &rod.body,
+            &block.body,
+            BooleanOp::Intersect,
+            &mut plain.cx(&doc),
+        );
+        let half = half.unwrap().body;
+        let ops = Operands {
+            a: &half,
+            b: &block.body,
+        };
+        let wall = half
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let wall = wall.unwrap();
+        let mut told = [0, 0];
+        for u in wall.uses() {
+            let e = u.edge();
+            let level = (e.start().point().z - e.end().point().z).abs() < 1e-9;
+            let on = [On::Edge {
+                edge: e.id(),
+                t: 0.5,
+            }];
+            let seam = e.fins().filter(|f| f.face == wall.id()).count() == 2;
+            assert_eq!(
+                on_a_ruling(ops, Side::A, wall.id(), &on),
+                !level && !seam,
+                "{e:?}"
+            );
+            if let Some(n) = told.get_mut(usize::from(level)) {
+                *n += usize::from(!seam);
+            }
+        }
+        assert!(told.iter().all(|&n| n >= 2), "{told:?}");
     }
 }

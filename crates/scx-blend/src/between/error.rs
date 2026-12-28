@@ -113,8 +113,10 @@ pub enum BetweenError {
         /// The ask.
         ask: usize,
     },
-    /// The rounds in front and behind cross over the filling and leave a sharp ridge there,
-    /// which is not built.
+    /// The rounds in front and behind cross over the filling, and the ridge they leave there is
+    /// not built: its crest does not fall in one line from each side to its lowest point, there is
+    /// no room beside a side for the pieces it is made of, it has only just come up and is nearly
+    /// flat, or its rounds are not proved.
     Ridge {
         /// The ask of the round in front.
         ask: usize,
@@ -398,8 +400,8 @@ impl fmt::Display for BetweenError {
             Self::Ridge { fits, .. } => {
                 write!(
                     f,
-                    "the rounds in front and behind cross and leave a sharp ridge, which is not \
-                     built"
+                    "the rounds in front and behind cross over the gap, and the ridge they leave \
+                     there is not built"
                 )?;
                 fits.map_or(Ok(()), |r| {
                     write!(f, "; a radius of {} mm fills this gap", r.mm())

@@ -1598,8 +1598,9 @@ pub enum WarningKind {
     /// result is made of it (row `PF7500`, Brett's D128). The part still ends where it was
     /// asked to; an end that was itself asked for and not reached is
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
-    /// that go at one distance and touch each other, naming the first by id; the changes
-    /// list every one as removed.
+    /// that go at one distance and touch each other, naming the first by id (the wall, where a
+    /// round one closes on its axis and takes its ends along); the changes list every one as
+    /// removed.
     ///
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
     /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
@@ -1752,6 +1753,18 @@ pub enum WarningKind {
     EndWentWithBlend {
         /// The picked blend it was the end of.
         blend: FaceId,
+    },
+    /// Whether the tip of a web, at the entity, stands over `face` was not told (row `PF9669`). A
+    /// local edit cuts such a tip off. Here the corner is within the resolution of the plane of
+    /// `face`, and how high an edge that ends there, or at a corner of the tip, rises over that plane
+    /// was not told from the resolution, after the edit or before it, or was not read as the
+    /// units set aside for that ended first. So nothing was cut or filled there: the body is the plain
+    /// edit, and a tip may stand over the face, or a groove go down through it, by more than the
+    /// resolution; how far is not known. Not known, never known to be there. The entity is the corner, a vertex of
+    /// the body given. One for each corner and face.
+    WebTipUnread {
+        /// The face, of the body given.
+        face: FaceId,
     },
 }
 
@@ -2595,7 +2608,9 @@ pub struct UsedUp {
     /// The faces that met there: two along an edge, more at a vertex, none where not known.
     pub met: Vec<FaceId>,
     /// How far the face was itself asked to go, away from the material (into it where
-    /// negative). `None` for a face nothing was asked of.
+    /// negative). `None` for a face nothing was asked of, and for one that goes along with the
+    /// face that closed, whatever was asked of it: a blind hole's floor when its round wall comes to
+    /// its axis.
     pub asked: Option<Mm>,
 }
 
@@ -2604,7 +2619,7 @@ pub struct UsedUp {
 /// it, once ([`Done::say_used_up`], row `PF7500`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closure {
-    /// The faces, in id order.
+    /// The faces, in id order; a round wall that closes on its axis before the ends that go with it.
     pub faces: Vec<UsedUp>,
     /// How far the operation had gone. `None` where no closed form gives it.
     pub after: Option<Mm>,

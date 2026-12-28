@@ -1,4 +1,7 @@
 // Written for solidcorex. Apache-2.0.
+//! A closed bore or a boss that loses its radius under a face offset ([`closed_wall`])
+//! loses its complete wall and the loops at its ends. The other drops below are rounds.
+//!
 //! The faces an inward shell or solid offset drops: the pin's executive collapsed-face drop
 //! (WR-346, WR-464, WR-567: `offset_collapses` of a cylinder, sphere, torus, round or surface of revolution,
 //! the face put in `collapsed_faces` and its neighbours mated across it), decided up front
@@ -49,8 +52,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
+use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, stored_supports};
 use scx_num::budget::{Budget, Stop};
@@ -67,7 +70,7 @@ use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
 use crate::capped::RunOn;
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
-use crate::join::{Join, Offset, offset_body_by};
+use crate::join::{Join, Offset, counted, offset_body_by, settled};
 use crate::landing::Choose;
 use crate::round_left::Left;
 use crate::shell::{Outer, Shelled, by_boolean, decided, wall};
@@ -403,6 +406,212 @@ fn everywhere(
     }
 }
 
+/// A complete cylindrical hole closes when its wall moves out into
+/// the void by at least the radius, or leaves a radius under the resolution. The same radial
+/// limit removes a boss moved in by its wall alone (#650). The plate keeps its outer
+/// loops. A blind floor or a boss top belongs to the wall and goes too.
+///
+/// Past the axis too, and for the wall asked alone (Brett, D128, row `PF9847`): a round wall goes
+/// as the flat walls of a square hole or boss do, with a warning that names it. The pin refuses it.
+///
+/// `budget` is the whole offset's: the look at the shape, the deletion, the planes' own offset and
+/// its check run on it one after the other, and a wall declined leaves it to the route taken instead.
+pub(crate) fn closed_wall(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let single = asks.len() == 1;
+    if (!single && asks.len() != body.faces().len()) || body.resolution() != cx.doc.resolution() {
+        return Ok(None);
+    }
+    // Every walk here ends where the caller stops it, on what it passes over too, and the check
+    // after it says so.
+    let stop = cx.stop;
+    let stopped = |_| OffsetError::Stopped;
+    let zone = body.resolution().zone().mm();
+    let found = asks.iter().find(|&&(id, by)| {
+        if stop.is_set() {
+            return true;
+        }
+        let Some(face) = body.face(id) else {
+            return false;
+        };
+        let Surface::Cylinder(c) = face.surface() else {
+            return false;
+        };
+        let radial = crate::margin::outward_sign(face) * c.sense().sign() * by.mm();
+        by.mm().is_finite() && c.radius().mm() + radial < zone
+    });
+    stop.check().map_err(stopped)?;
+    let Some(&(id, by)) = found else {
+        return Ok(None);
+    };
+    if !single {
+        // as many as the faces, so every one of them where none is named twice
+        let mut named = BTreeSet::new();
+        let one = by.mm() > 0.
+            && (asks.iter()).all(|&(f, d)| {
+                !stop.is_set() && d == by && body.face(f).is_some() && named.insert(f)
+            });
+        stop.check().map_err(stopped)?;
+        if !one {
+            return Ok(None);
+        }
+    }
+    let wall = isolated_wall(body, id, by, single, stop);
+    stop.check().map_err(stopped)?;
+    let Some((faces, event)) = wall else {
+        return Ok(None);
+    };
+    // No pocket, internal shell, wire or other feature can enter the
+    // volume that closes. Leave interrupted walls to the normal offset.
+    let before = budget.used();
+    let checked = crate::features::convex_without(body, &faces, budget, stop);
+    cx.scratch.note_charged(budget.used() - before);
+    if !checked? {
+        return Ok(None);
+    }
+    let faces: Vec<FaceId> = faces.into_iter().collect();
+    let source = counted(
+        budget,
+        cx,
+        |cx| scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )??;
+    let done = if single {
+        source.kind()
+    } else {
+        let mut asks = Vec::new();
+        for f in source.body.faces() {
+            stop.check().map_err(stopped)?;
+            asks.push((f.id(), by));
+        }
+        // planes alone are left, so no apex to round
+        let other = counted(
+            budget,
+            cx,
+            |cx| offset_body_by(&source.body, &asks, Join::Extend, cx),
+            |d| Some(&d.report),
+        )??;
+        let (deleted, other) = after(source, other);
+        let changes = deleted.then(other.changes, &other.body, |o| o);
+        Done::new(other.body, changes, other.report)
+    };
+    let mut done = settled(done, budget)?;
+    done.report.closed.insert(0, event);
+    Ok(Some(done))
+}
+
+/// One full wall between two planes square to the axis. Count only
+/// inner loops as mouths. A cap must be a disc bounded by its rim alone.
+/// `None` too where `stop` is set on the way, which the caller reads.
+fn isolated_wall(
+    body: &Brep,
+    id: FaceId,
+    by: Length,
+    single: bool,
+    stop: &Stop,
+) -> Option<(BTreeSet<FaceId>, Closure)> {
+    let wall = body.face(id)?;
+    let Surface::Cylinder(cylinder) = wall.surface() else {
+        return None;
+    };
+    if wall.loops().len() != 1
+        || !body.faces().all(|f| {
+            let solid = |side| f.shell(side).region().is_solid();
+            !stop.is_set()
+                && solid(FaceSide::Front) != solid(FaceSide::Back)
+                && (f.id() == id || matches!(f.surface(), Surface::Plane(_)))
+        })
+    {
+        return None;
+    }
+    let mut gone = BTreeSet::from([id]);
+    let mut ends = BTreeSet::new();
+    let mut mouths = 0;
+    // At closure the wall is the axis segment between the two rim
+    // centres. The end planes moved one radius (or all the way, where what is left of it is under
+    // the resolution), or stayed put when only the wall was picked.
+    let after = cylinder.radius().mm().min(by.mm().abs());
+    let mut middle = Vec3::ZERO;
+    let used = |face: FaceId, at: Vec3, asked: Option<Mm>| UsedUp {
+        face,
+        at: [at.x, at.y, at.z].map(Mm::new),
+        met: Vec::new(),
+        asked,
+    };
+    let mut caps = Vec::new();
+    for u in wall.uses() {
+        stop.check().ok()?;
+        let edge = u.edge();
+        let [a, b] = body.edge_face_pair(edge.id())?;
+        if a == b {
+            continue;
+        }
+        let other = if a == id { b } else { a };
+        let flat = body.face(other)?;
+        let Surface::Plane(p) = flat.surface() else {
+            return None;
+        };
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(circle),
+            interval,
+        } = edge.shape()
+        else {
+            return None;
+        };
+        let sweep = (interval.max() - interval.min()) / circle.domain().period()?;
+        let gap = (sweep - 1.).abs() * core::f64::consts::TAU * circle.radius().mm();
+        if edge.start().id() != edge.end().id()
+            || gap > body.resolution().xsect().mm()
+            || p.frame().z().as_vec().cross(*cylinder.frame().z()).length() != 0.
+            || !ends.insert(other)
+        {
+            return None;
+        }
+        let mut centre = circle.frame().origin().to_vec();
+        if !single {
+            centre += flat.outward_flat()?.1 * after;
+        }
+        middle += centre * 0.5;
+        let rim = flat.loops().find(|lp| {
+            let mut uses = lp.uses();
+            stop.is_set()
+                || uses.len() == 1 && uses.next().is_some_and(|x| x.edge().id() == edge.id())
+        })?;
+        match rim.record().is_outer(flat.surface())? {
+            false
+                if flat.loops().len() == 2
+                    && flat
+                        .loops()
+                        .any(|lp| lp.record().is_outer(flat.surface()) == Some(true)) =>
+            {
+                mouths += 1;
+            }
+            // The cap goes with the wall and not for a distance of its own: `asked` is `None` for
+            // it with every face asked too, where it was itself asked to move by `by`.
+            true if flat.loops().len() == 1 => {
+                gone.insert(other);
+                caps.push(used(other, centre, None));
+            }
+            _ => return None,
+        }
+    }
+    if ends.len() != 2 || !(mouths == 1 || (by.mm() > 0. && mouths == 2)) {
+        return None;
+    }
+    // The wall first, which the warning names.
+    let mut faces = vec![used(id, middle, Some(Mm::new(by.mm())))];
+    faces.append(&mut caps);
+    let event = Closure {
+        after: Some(Mm::new(after)),
+        faces,
+    };
+    Some((gone, event))
+}
+
 /// The faces an inward [`Join::Extend`] offset drops ([`dropped`]), and those of them deleted
 /// in a step of their own before the rest.
 #[derive(Clone, Debug, Default)]
@@ -524,7 +733,7 @@ fn riding(
     }
 }
 
-/// The inward [`Join::Extend`] offset of `body` by `distance`, every face asked but `opened`,
+/// The [`Join::Extend`] offset of `body` by `distance`, every face asked,
 /// with `dropped` deleted first (module docs): the offset of `delete(body, dropped)`, its
 /// cone apexes balled as on the direct route. The changes run from `body` through the
 /// deletion. A refusal of the deletion or of that offset is the offset's; there is no other

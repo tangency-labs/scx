@@ -175,9 +175,11 @@ pub(crate) fn similar(vs: &[Vec3]) -> bool {
 
 /// How much `a` stretches the unit vector `v`: `|A v| / |v|`, so a stored axis a rounding
 /// off unit length still gives an exact stretch under an exact map (a power-of-two scale, a
-/// mirror, a quarter turn about a world axis: the lengths are summed in any order).
+/// mirror, a quarter turn about a world axis: the lengths are summed in any order), at any size
+/// ([`square_range`]).
 fn stretch(image: Vec3, v: Vec3) -> f64 {
-    image.length_any_order() / v.length_any_order()
+    let by = square_range(&[image]);
+    (image * by).length_any_order() / v.length_any_order() / by
 }
 
 /// The scale of the similarity `a` from the stretches of its axes: their mean, or 1 for a map
@@ -1155,6 +1157,32 @@ mod tests {
             Point3::new(0.0, 0.0, 0.0),
         );
         assert!(kinds.iter().all(|s| s.transformed(&eps).is_ok()));
+    }
+
+    /// A plane's map holds the length of the image of x, the root of a sum of squares: where
+    /// the squares leave the normal numbers it would take every parameter to 0, or to infinity.
+    #[test]
+    fn a_plane_keeps_its_parameters_at_every_scale() {
+        let f = Frame::new(
+            Point3::new(1.0, 2.0, 3.0),
+            Vec3::new(0.3, -0.4, 1.2),
+            Vec3::X,
+        )
+        .unwrap();
+        let s = Plane::new(f);
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, -0.5), 0.9).unwrap();
+        for by in [turn, shear()] {
+            for k in [
+                1e-200, 1e-170, 1e-160, 1e-150, 1e-7, 1.0, 1e150, 1e160, 1e200,
+            ] {
+                let axes = [by.x_axis(), by.y_axis(), by.z_axis()].map(|v| v * k);
+                let a = Affine::from_axes(axes[0], axes[1], axes[2], Point3::ORIGIN);
+                let (t, m) = s.transformed(&a).unwrap();
+                let uv = Point2::new(0.4, 0.3);
+                let gap = (t.point(m.apply(uv)) - a.apply(s.point(uv))) / k;
+                assert!(gap.length() <= 1e-14, "{k:e}: {gap:?}");
+            }
+        }
     }
 
     #[test]

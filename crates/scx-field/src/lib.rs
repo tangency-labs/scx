@@ -10,6 +10,7 @@ use scx_num::{
     budget::{Budget, Stop},
     vector3d::Point3,
 };
+pub mod branch;
 mod work;
 pub use work::{BatchError, SampleWork, charge};
 mod builder;

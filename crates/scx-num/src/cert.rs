@@ -683,6 +683,16 @@ pub struct Recorded {
 }
 
 impl Recorded {
+    /// A [`Basis::Measured`] record of `length`, or `None` when `length` is no valid
+    /// [`Accuracy`] (negative, NaN, or infinite).
+    #[must_use]
+    pub fn measured(length: Length) -> Option<Self> {
+        Accuracy::new(length).map(|acc| Self {
+            acc,
+            basis: Basis::Measured,
+        })
+    }
+
     /// The accuracy the record states, `None` where it states none and the entity lies within
     /// the body's resolution, as one with no record does: zero on a basis that owes (see the
     /// type).
@@ -962,5 +972,19 @@ mod tests {
             Owed::from_record_word("tangent_trace"),
             Some(Owed::TangentTrace)
         );
+    }
+
+    #[test]
+    fn recorded_measured_validates_length_and_sets_measured_basis() {
+        for mm in [0.0, 1.0e-6, 0.5, 12.25] {
+            let length = Length::from_mm(mm);
+            let rec = Recorded::measured(length).expect("non-negative finite length");
+            assert_eq!(rec.basis, Basis::Measured);
+            assert_eq!(rec.acc.length(), length);
+            assert_eq!(rec.stated(), Some(rec.acc));
+        }
+        for bad in [-1.0e-9, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Recorded::measured(Length::from_mm(bad)), None, "{bad}");
+        }
     }
 }

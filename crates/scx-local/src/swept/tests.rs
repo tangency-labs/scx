@@ -171,7 +171,7 @@ fn a_rail_between_swept_walls_is_read_at_stations_and_owed() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let doc = scx_brep::Document::default();
         let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let line = scx_make::Piece::Line {
             from: Point3::ORIGIN,
@@ -271,4 +271,147 @@ fn an_edge_far_from_a_planes_origin_is_not_said_to_miss_it() {
         a.y == 0.0 && b.y == 0.0 && a.z == 0.0 && b.z == 0.0
     });
     assert!(crosses(&body, short.unwrap().id(), &to, cx).unwrap());
+}
+
+/// Two blocks face each other across a gap. The first is told clear of the other's wall only where
+/// the gap is more than the one asked for and the wall's stated accuracy together: at the gap
+/// itself it is not. Every edge read is charged, and the stop is asked for.
+#[test]
+fn a_wall_at_the_gap_itself_is_not_told_clear() {
+    const GAP: f64 = 1.0 / 131_072.0;
+    const HAIR: f64 = GAP / 1024.0;
+    let doc = scx_brep::Document::default();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let side = [Length::from_mm(1.0); 3];
+    let space = scx_make::block(&Frame::WORLD, side, &mut cx).unwrap().body;
+    let target = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(1.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    let mut asked = |away: f64, acc: f64, limit: u64, stop: &Stop| {
+        let at = Frame::new(Point3::new(1.0 + away, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let mut other = scx_make::block(&at, side, &mut cx).unwrap().body;
+        let id = other
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().x < 1.5 + away))
+            .unwrap()
+            .id();
+        if acc > 0.0 {
+            let corner = other.face(id).unwrap().uses().next().unwrap().start().id();
+            let mut d = other.edit();
+            d.vertex_mut(corner).unwrap().accuracy =
+                Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+                    basis: scx_num::cert::Basis::Stated,
+                }));
+            other = d.finish(&doc).unwrap().0;
+        }
+        let mut budget = Budget::new(limit);
+        let wall = other.face(id).unwrap();
+        let clear = clear_of_flat(&space, &target, wall, GAP, &mut budget, stop);
+        (clear, budget.used())
+    };
+    let go = Stop::new();
+    let mut clear = |away, acc| asked(away, acc, u64::MAX, &go).0.unwrap();
+    assert!(!clear(0.0, 0.0));
+    assert!(!clear(GAP, 0.0));
+    assert!(clear(GAP + HAIR, 0.0));
+    assert!(!clear(GAP + HAIR, HAIR));
+    assert!(clear(GAP + 3.0 * HAIR, HAIR));
+    // The wall's four edges and those of the six faces, on the first axis.
+    let (told, work) = asked(1.0, 0.0, u64::MAX, &go);
+    assert!(told.unwrap() && work == 28);
+    assert!(asked(1.0, 0.0, 28, &go).0.unwrap());
+    let short = asked(1.0, 0.0, 27, &go).0.unwrap_err();
+    assert_eq!(short.kind(), ErrorKind::Exhausted);
+    let halt = Stop::new();
+    halt.set();
+    assert!(matches!(
+        asked(1.0, 0.0, 28, &halt).0,
+        Err(LocalError::Stopped)
+    ));
+}
+
+/// A space under a slope and many small blocks before the slope, in the space's box and clear of it.
+/// Their reads share one grant: enough for any one of them, it runs out over them all, and what was
+/// spent is noted. A stop ends them.
+#[test]
+fn the_walls_near_a_space_are_read_on_one_grant() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let n = 6;
+    let far = 10.0 * f64::from(n);
+    let section = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
+    let points: Vec<Point3> = [0.0, far]
+        .iter()
+        .flat_map(|&y| section.map(|[x, z]| Point3::new(x, y, z)))
+        .collect();
+    let mut loops = vec![vec![0, 1, 2], vec![5, 4, 3]];
+    loops.extend((0..3).map(|i| vec![i, i + 3, (i + 1) % 3 + 3, (i + 1) % 3]));
+    let space = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let mut body: Option<Brep> = None;
+    for i in 0..n {
+        let low = Point3::new(7.0, 10.0 * f64::from(i) + 4.0, 7.0);
+        let at = Frame::new(low, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let one = scx_make::block(&at, [1.0; 3].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        body = Some(match body {
+            Some(b) => {
+                scx_boolean::boolean(&b, &one, BooleanOp::Union, cx)
+                    .unwrap()
+                    .body
+            }
+            None => one,
+        });
+    }
+    let body = body.unwrap();
+    let slope = Frame::new(
+        Point3::new(10.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::Y,
+    )
+    .unwrap();
+    let to = Surface::Plane(Plane::new(slope));
+    let f = body.faces().next().unwrap().id();
+    let room = space.bounding_box().unwrap();
+    let read = |budget: &mut Budget, cx: &mut Cx<'_>, only: Option<FaceId>| {
+        let near = |g| only.is_none_or(|x| x == g);
+        walls_met(
+            &body,
+            &space,
+            (f, &to, room, far),
+            near,
+            Apart::Left,
+            budget,
+            cx,
+        )
+    };
+    let each: Vec<u64> = body
+        .faces()
+        .map(|g| {
+            let mut budget = Budget::unlimited();
+            assert!(read(&mut budget, cx, Some(g.id())).unwrap().is_empty());
+            budget.used()
+        })
+        .collect();
+    let (most, sum) = (
+        each.iter().copied().max().unwrap(),
+        each.iter().sum::<u64>(),
+    );
+    assert!(most > 0 && 2 * most < sum);
+    for limit in [most, 2 * most, sum - 1] {
+        let (mut budget, since) = (Budget::new(limit), cx.scratch.unreported());
+        let got = read(&mut budget, cx, None).map_err(|e| e.kind());
+        assert_eq!(got, Err(ErrorKind::Exhausted), "{limit} of {sum}");
+        assert_eq!(cx.scratch.take_unreported(since), budget.used());
+        assert_eq!(budget.used(), limit + 1);
+    }
+    assert_eq!(read(&mut Budget::new(sum), cx, None).unwrap(), []);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    stop.set();
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = read(&mut Budget::unlimited(), cx, None).map_err(|e| e.kind());
+    assert_eq!(got, Err(ErrorKind::Cancelled));
 }

@@ -422,3 +422,60 @@ fn the_walls_own_vertices_outlive_the_rounds() {
         }
     }
 }
+
+/// Row `PF10289` (#786): a ring of the top as wide as the reach two edges are one within, twice the
+/// resolution, goes into the other rim beside a round, as a narrower one and as a strip does; one
+/// proved wider stays a face. Beside a chamfer each stays (row `PF7192`). The same a million millimetres out.
+///
+/// A round of `s` takes off `2 pi a (10 - c)`, `a = (1 - pi / 4) s^2` and `c = s (10 - 3 pi) / (12 -
+/// 3 pi)` its centroid's distance from the wall; a chamfer `a = s^2 / 2` and `c = s / 3`.
+#[test]
+fn a_ring_as_wide_as_the_reach_goes_beside_a_round() {
+    use scx_testkit::relations::{Outcome, equivariant, far};
+    let body = tube();
+    for (gap, faces) in [(1.9e-5, 4), (2e-5, 4), (2.1e-5, 5)] {
+        let s = 1.0 - gap;
+        let round = (Size::Radius(mm(s)), Section::Circle);
+        let flat = (Size::Chamfer(Chamfer::Equal(mm(s))), Section::Chord);
+        let (corner, at) = (1.0 - PI / 4.0, (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI));
+        for ((size, section), a, c, faces) in
+            [(round, corner, at, faces), (flat, 0.5, 1.0 / 3.0, 5)]
+        {
+            let asks = [BlendAsk {
+                edges: rim(&body, 10.0, 20.0),
+                size,
+                section,
+            }];
+            let made = run(&body, &asks).done.body;
+            sound(&made);
+            let doc = Document::default();
+            let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Full);
+            let found = found.unwrap();
+            assert!(found.is_clean(), "{gap} {section:?}: {found:?}");
+            assert_eq!(made.faces().len(), faces, "{gap} {section:?}");
+            // only the vertex left of the two of a ring that went records anything: the ring's
+            // width, where that is not proved within the 2e-5 any vertex is allowed
+            let kept: Vec<f64> = made
+                .vertices()
+                .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
+                .collect();
+            if faces == 4 && gap > 1.95e-5 {
+                assert!(
+                    matches!(kept[..], [w] if w > gap && w < gap + 1e-13),
+                    "{gap} {section:?}: {kept:?}"
+                );
+            } else {
+                assert!(kept.is_empty(), "{gap} {section:?}: {kept:?}");
+            }
+            close(
+                vol(&made),
+                380.0 * PI - 2.0 * PI * a * s * s * (10.0 - c * s),
+            );
+            let there = equivariant(&body, &far(), |x, _| Ok(run(x, &asks).done.body));
+            assert!(
+                matches!(there, Outcome::Holds),
+                "{gap} {section:?}: {there:?}"
+            );
+        }
+    }
+}

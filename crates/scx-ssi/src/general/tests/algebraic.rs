@@ -12,8 +12,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Sphere, Surface, Torus};
 
 use super::super::algebraic::{Fitted, Fitter, Formed, monomials, null_vector, trace};
-use super::super::field::periods;
-use super::super::{OnSurface, Traced, intersect, intersect_sampled};
+use super::super::feet::{Feet, Meter, as_net};
+use super::super::field::{periods, trace_by};
+use super::super::implicit::Implicit;
+use super::super::march::Rule;
+use super::super::{OnSurface, Survey, Traced, intersect, intersect_sampled};
+use crate::error::SsiError;
 
 fn frame() -> Frame {
     Frame::new(
@@ -272,6 +276,360 @@ fn two_loops_of_the_tubes(t: &Traced, tubes: [&(Surface, Extent2d); 2], most: f6
     }
 }
 
+/// The NURBS image of the part of a cylinder of radius `r` about the line along z through
+/// `(x, 0)`, over the arc `turn` (its length over `r`) from the direction at the angle `from`, `z`
+/// within `h` of 0.
+fn tube_part(x: f64, r: f64, from: f64, turn: [f64; 2], h: f64) -> (Surface, Extent2d) {
+    let (sn, cs) = fmath::sin_cos(from);
+    let f = Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(cs, sn, 0.0),
+    )
+    .unwrap();
+    let c = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(turn[0] * r, -h, turn[1] * r, h).unwrap())
+        .unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(std::sync::Arc::new(n)), e)
+}
+
+/// Two long tubes held as nets that touch along a straight line, inside both and along the side of
+/// one, are answered by a branch of a few points there (once one every few micrometres: the
+/// chords were spaced for the bend across the line).
+#[test]
+fn a_straight_touch_of_two_long_tubes_takes_a_few_points() {
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let wall = tube_part(0.0, 2.0, -1.0, [0.1, 1.9], 30.0);
+    // The other's place on the line: inside its part, then on its side.
+    for at in [0.6, 0.0] {
+        let round = tube_part(2.7, 0.7, core::f64::consts::PI - at, [0.0, 1.2], 30.0);
+        for [a, b] in [[&wall, &round], [&round, &wall]] {
+            let got = trace(
+                [&a.0, &b.0],
+                [&a.1, &b.1],
+                [scx_num::units::Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                true,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            );
+            let Ok(Some(Formed::Whole(t))) = got else {
+                panic!("{at}: no fitted answer");
+            };
+            let [br] = &t.branches[..] else {
+                panic!("{at}: {} branches", t.branches.len());
+            };
+            assert!(
+                br.curve.points().len() < 32,
+                "{at}: {}",
+                br.curve.points().len()
+            );
+            let (lo, hi) = br.curve.knot_vector().ends();
+            let point = |s: f64| br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            for i in 0..=64 {
+                let [x, y, _] = point(lo + (hi - lo) * f64::from(i) / 64.0);
+                assert!(fmath::hypot(x - 2.0, y) < 1e-6, "{at} {i}: {x} {y}");
+            }
+            assert!(((point(hi)[2] - point(lo)[2]).abs() - 60.0).abs() < 1e-6);
+        }
+    }
+}
+
+/// The NURBS image of the arc `turn` about the line along z through `(x, 0)`, from z = -3 to 3 by the
+/// controls `along`.
+fn uneven_tube(x: f64, r: f64, turn: [f64; 2], along: &[f64]) -> (Surface, Extent2d) {
+    let half = 0.5 * (turn[1] - turn[0]);
+    let w = fmath::cos(half);
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (at, r, w) in [
+        (turn[0], r, 1.0),
+        (turn[0] + half, r / w, w),
+        (turn[1], r, 1.0),
+    ] {
+        for t in along {
+            let z = 6.0 * t - 3.0;
+            points.push([x + r * fmath::cos(at), r * fmath::sin(at), z]);
+            weights.push(w);
+        }
+    }
+    let knots = |d: usize| {
+        let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+        scx_nurbs::KnotVector::new(d, k).unwrap()
+    };
+    let n = along.len();
+    let points = scx_nurbs_surface::Net::new(3, n, points).unwrap();
+    let weights = scx_nurbs_surface::Net::new(3, n, weights).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(n - 1), points, Some(weights))
+        .unwrap();
+    let e = s.domain();
+    (Surface::Nurbs(std::sync::Arc::new(s)), e)
+}
+
+/// The straight touch of two tubes, one of them held as a net whose parameter runs unevenly along
+/// its axis (a cubic from one end to the other, its controls at 0, 0.05, 0.4 and 1 of the way): the
+/// curve and its pcurve on each net are one point at each parameter, within 2e-5.
+#[test]
+fn a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets() {
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let pi = core::f64::consts::PI;
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    for [a, b] in [[&wall, &round], [&round, &wall]] {
+        let (t, _) = intersect_sampled(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        let [br] = &t.branches[..] else {
+            panic!("{} branches", t.branches.len());
+        };
+        let (lo, hi) = br.curve.knot_vector().ends();
+        let mut off = 0.0_f64;
+        for i in 0..=64 {
+            let s = lo + (hi - lo) * f64::from(i) / 64.0;
+            let p = Point3::from(br.curve.point(s, scx_nurbs::Approach::Above).unwrap());
+            for (side, q) in [a, b].into_iter().zip(&br.pcurves) {
+                off = off.max((side.0.point(q.point(s)) - p).length());
+            }
+        }
+        let stated = br.certificate.curve.to_surfaces().mm();
+        assert!(off <= 2e-5 && stated <= 2e-5, "off {off}, stated {stated}");
+    }
+}
+
+/// The search for the chords of [`a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets`] is
+/// the caller's: a grant below what it takes ends it as out of budget, a stop as stopped. Neither is
+/// taken for a bend that is not known, which would give the line another count and go on.
+#[test]
+fn a_short_grant_or_a_stop_ends_the_search_for_a_touch_line_s_chords() {
+    use scx_num::budget::{Budget, Stop};
+
+    let pi = core::f64::consts::PI;
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    let field = as_net(&wall.0, &wall.1);
+    let feet = Feet::new((&round.0, round.1), field.as_ref(), wall.1, 1e-6);
+    let search = |grant: Budget, stop: &Stop| {
+        let mut budget = grant;
+        let mut work = Meter {
+            budget: &mut budget,
+            stop,
+        };
+        // Along the round tube's axis, about the middle of its arc.
+        let line = ([0.0, 1.0], [0.45, 0.55]);
+        let got = feet.stretches(false, line, [0.0, 1.0], 1e-6, 100.0, &mut work);
+        (
+            got.map(|s| s.iter().map(|s| s.chords).collect::<Vec<_>>()),
+            budget.used(),
+        )
+    };
+    let go = Stop::new();
+    let (whole, used) = search(Budget::unlimited(), &go);
+    let whole = whole.unwrap();
+    // The uneven side asks for more than one stretch, and for many boxes.
+    assert!(whole.len() > 4 && used > 1000, "{whole:?}, {used}");
+    assert_eq!(search(Budget::new(used), &go), (Ok(whole), used));
+    for k in 0..32 {
+        let grant = used * k / 32;
+        let (got, spent) = search(Budget::new(grant), &go);
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
+        // Asked for before each box is read, these of one part each.
+        assert_eq!(spent, grant + 1);
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (got, spent) = search(Budget::unlimited(), &stop);
+    assert_eq!((got, spent), (Err(SsiError::Stopped), 1));
+}
+
+/// A field side of many knot spans in the box of one piece: each read is paid for by the spans it
+/// takes, and past the most one read may take none is made. The line is then spaced as where no
+/// bend is proved, from the net side's own, for next to nothing.
+#[test]
+fn a_crowded_field_side_is_paid_for_by_its_spans_or_not_read() {
+    use scx_num::budget::{Budget, Stop};
+
+    // The unit square, in `n` spans of `u`.
+    let sheet = |n: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let at = |i: usize| i as f64 / n as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(at));
+        knots.push(1.0);
+        let points = (0..=n)
+            .flat_map(|i| [0.0, 1.0].map(|v| [at(i), v, 0.0]))
+            .collect();
+        let s = scx_nurbs_surface::NurbsSurface::<3>::new(
+            scx_nurbs::KnotVector::new(1, knots).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(n + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(s))
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let net = sheet(1);
+    let search = |n: usize, blind: f64, grant: u64, stop: &Stop| {
+        let field = as_net(&sheet(n), &whole);
+        let feet = Feet::new((&net, whole), field.as_ref(), whole, 1e-6);
+        let mut budget = Budget::new(grant);
+        let mut work = Meter {
+            budget: &mut budget,
+            stop,
+        };
+        let line = ([0.0, 1.0], [0.0, 1.0]);
+        let got = feet.stretches(true, line, [0.0, 1.0], 1e-6, blind, &mut work);
+        (
+            got.map(|s| s.iter().map(|s| s.chords).collect::<Vec<_>>()),
+            budget.used(),
+        )
+    };
+    let go = Stop::new();
+    let read = [1, 16, 256].map(|n| {
+        let (got, used) = search(n, 1.0, u64::MAX, &go);
+        // Proved flat: one chord.
+        assert_eq!(got, Ok(vec![1]), "{n}");
+        used
+    });
+    assert!(read[1] >= 8 * read[0] && read[2] >= 8 * read[1], "{read:?}");
+    for n in [257, 1024, 4096] {
+        // `sqrt(1 / (4 * 1e-6))` chords, and one unit for each of the parts asked about.
+        let (got, used) = search(n, 1.0, u64::MAX, &go);
+        let chords: usize = got.unwrap().iter().sum();
+        assert!((500..=505).contains(&chords), "{n}: {chords}");
+        assert!(used <= 5, "{n}: {used}");
+        assert_eq!(search(n, 1e-6, 1, &go), (Ok(vec![1]), 1), "{n}");
+        assert!(matches!(search(n, 1.0, 0, &go).0, Err(SsiError::Budget(_))));
+    }
+    // A short grant ends before the read it does not buy.
+    for grant in (0..read[2]).step_by(7) {
+        let (got, used) = search(256, 1.0, grant, &go);
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
+        assert!(used <= grant + 256, "{grant}: {used}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    for n in [256, 4096] {
+        assert_eq!(search(n, 1.0, u64::MAX, &stop), (Err(SsiError::Stopped), 1));
+    }
+}
+
+/// The same pair whole: a grant short of what it takes is out of budget wherever it runs out, its
+/// vertices' feet included, and is no refusal another method answers.
+#[test]
+fn a_touch_of_uneven_speed_at_a_short_grant_is_out_of_budget() {
+    use scx_num::budget::{Budget, Stop};
+
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let pi = core::f64::consts::PI;
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    let fitted = |budget: &mut Budget| {
+        trace(
+            [&wall.0, &round.0],
+            [&wall.1, &round.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            budget,
+            &Stop::new(),
+        )
+    };
+    let mut all = Budget::unlimited();
+    assert!(matches!(fitted(&mut all), Ok(Some(Formed::Whole(_)))));
+    let used = all.used();
+    assert!(matches!(
+        fitted(&mut Budget::new(used)),
+        Ok(Some(Formed::Whole(_)))
+    ));
+    for k in 0..64 {
+        let grant = used * k / 64;
+        let got = fitted(&mut Budget::new(grant));
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant} of {used}");
+    }
+}
+
+/// A sheet that touches a tube along a line and crosses it along another, both from one point on its
+/// side and 1 in 200 apart, is not answered by the fitted trace. The surfaces are first more than the
+/// tolerance apart at `y = 0.0175`, that far from both crossings (`y = 0` and nearly `y = (z + 10) / 200`), and
+/// runs from there would lie up to 6.1e-6 off a surface. A Boolean takes 5e-6 (half its zone) and solves
+/// anything looser for the crossing, which does not reach that point. The march answers the
+/// pair (`scx-make`'s `parting_touch_line` cuts one with the other). It is refused at the node the runs
+/// would leave, where the touch line of a floor in a large square ends, and for nothing before that.
+#[test]
+fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
+    let res = scx_num::units::Resolution::new(mm(1e-5)).unwrap();
+    let tube = tube_part(0.0, 10.0, -core::f64::consts::PI, [2.5, 3.8], 12.0);
+    // `x = 10 - 0.03 y^2 - 1e-4 y (z + 10)`, `y` from -1 to 3 as a cubic, `z` from -10 to 10: on the
+    // tube at `y = 0` and, to second order in `y`, at `y = (z + 10) / 200` (at `z = 10`: 0.0999937508592).
+    let depth = |y: f64, yy: f64, z: f64| 10.0 - 0.03 * yy - 1e-4 * y * (z + 10.0);
+    let points = [
+        (-1.0, 1.0),
+        (1.0 / 3.0, -5.0 / 3.0),
+        (5.0 / 3.0, 1.0),
+        (3.0, 9.0),
+    ]
+    .into_iter()
+    .flat_map(|(y, yy)| [-10.0, 10.0].map(|z| [depth(y, yy, z), y, z]))
+    .collect();
+    let sheet = bezier(3, 1, points);
+    for (f, [a, b]) in [(1, [&tube, &sheet]), (0, [&sheet, &tube])] {
+        let got = trace(
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        );
+        assert!(matches!(got, Ok(None)));
+
+        // The same trace against the sheet's form, with its refusal.
+        let mut fitter = Fitter::new(&sheet.0, &sheet.1).unwrap();
+        let form = (0..8).find_map(|_| fitter.next()).unwrap();
+        let form = Implicit::fitted(form, &sheet.0, &sheet.1).unwrap();
+        let acc = [scx_num::units::Accuracy::ZERO; 2];
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let survey = Survey::new(&a.0, &a.1, &b.0, &b.1, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let got = trace_by(
+            found,
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            Some((f, form)),
+            (found.floor(), res.approx().mm()),
+            &[],
+            Rule::CERTIFIED,
+            &mut budget,
+            &stop,
+        );
+        let Err(SsiError::Unresolved { at, size }) = got else {
+            panic!("{f}: not refused");
+        };
+        assert!((size.mm() - 1e-5).abs() < 1e-9, "{f}: {size:?}");
+        assert!(
+            (at.y - 0.0175).abs() < 1e-4 && at.z.abs() < 9.0,
+            "{f}: {at:?}"
+        );
+    }
+}
+
 fn bezier(du: usize, dv: usize, points: Vec<[f64; 3]>) -> (Surface, Extent2d) {
     let knots = |d: usize| {
         let mut k = vec![0.0; d + 1];
@@ -426,5 +784,52 @@ fn a_fitted_form_s_touches_are_kept_past_the_sides_reading() {
                 assert_eq!(here.count(), 1, "{x}: {:?}", t.touches);
             }
         }
+    }
+}
+
+/// Two bowls that touch at one point, traced against a fitted form at every grant below what they
+/// take. The first charge a grant does not buy ends the trace, one unit past it: a touch whose foot
+/// is not paid for is not taken for one that is no isolated contact, which the valleys are asked about.
+#[test]
+fn a_touch_at_a_short_grant_leaves_at_the_first_charge_not_bought() {
+    use scx_num::budget::{Budget, Stop};
+
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    // `(t - c)^2` over `[-1, 1]` as a quadratic.
+    let square = |c: f64| [(1.0 + c) * (1.0 + c), c * c - 1.0, (1.0 - c) * (1.0 - c)];
+    let bowl = |up: f64| {
+        let points = (0..3_u8)
+            .flat_map(|i| (0..3_u8).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let z = square(0.1)[usize::from(i)] + square(-0.2)[usize::from(j)];
+                [f64::from(i) - 1.0, f64::from(j) - 1.0, up * z]
+            })
+            .collect();
+        bezier(2, 2, points)
+    };
+    let (a, b) = (bowl(1.0), bowl(-1.0));
+    let run = |mut budget: Budget| {
+        let got = trace(
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            &mut budget,
+            &Stop::new(),
+        );
+        (got, budget.used())
+    };
+    let (got, used) = run(Budget::unlimited());
+    let Ok(Some(Formed::Whole(t))) = got else {
+        panic!("not answered");
+    };
+    assert_eq!((t.touches.len(), t.branches.len()), (1, 0));
+    assert!(used > 50, "{used}");
+    for grant in 0..used {
+        let (got, spent) = run(Budget::new(grant));
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}");
+        assert_eq!(spent, grant + 1);
     }
 }

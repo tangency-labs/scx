@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Circle, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -2272,7 +2272,7 @@ fn two<'a>(
         }
         return Ok(());
     }
-    if matches!(lies, Lies::Off) && nested(a.curve, b.curve) {
+    if matches!(lies, Lies::Off) && (nested(a.curve, b.curve) || planes_part(a.curve, b.curve)) {
         return Ok(());
     }
     if budget.charge(2).is_err() {
@@ -2405,6 +2405,8 @@ pub fn loops_crossed(
             let mut share = Budget::new(CROSSED.min(budget.remaining()));
             let told = match pair.overlap(&mut share, stop) {
                 Ok(Lies::Along(run)) => !run.joints,
+                // only now: two edges may lie along each other in planes a hair apart
+                Ok(Lies::Off) if planes_part(a.curve, b.curve) => false,
                 Ok(_) => {
                     let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
                     !crossings.is_empty()
@@ -2430,12 +2432,41 @@ fn nested(a: &Curve, b: &Curve) -> bool {
     let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
         return false;
     };
-    let (p, q) = (a.frame().origin(), b.frame().origin());
-    let (r1, r2) = (a.radius().mm(), b.radius().mm());
-    // a point of either is written within some ulps of its centre's coordinates and radius
-    let far = [p, q].map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
-    let slack = 16.0 * f64::EPSILON * (far[0].max(far[1]) + r1.max(r2));
-    (r1 - r2).abs() > p.distance(q) + slack
+    let apart = (a.radius().mm() - b.radius().mm()).abs();
+    apart > a.frame().origin().distance(b.frame().origin()) + written(a, b)
+}
+
+/// How far a point of either circle may be from where its centre's coordinates and radius put it:
+/// some ulps of them.
+fn written(a: &Circle, b: &Circle) -> f64 {
+    let far = [a, b]
+        .map(|c| c.frame().origin())
+        .map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+    16.0 * f64::EPSILON * (far[0].max(far[1]) + a.radius().mm().max(b.radius().mm()))
+}
+
+/// Whether a plane across the axis of either of two circles has the whole of one on each side, clear by more
+/// than they are [`written`] to: they do not cross. Close parallels seen obliquely overlap in every
+/// coordinate box (#825). They may still lie along each other, which [`Pair::overlap`] tells and is asked first.
+fn planes_part(a: &Curve, b: &Curve) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
+        return false;
+    };
+    let slack = written(a, b);
+    let centres = b.frame().origin().map(Ivl::from) - a.frame().origin().map(Ivl::from);
+    let wave = Ivl::new(-1.0, 1.0);
+    let apart = |n: Vec3| {
+        // both radial terms, even of the circle whose axis it is: a stored frame need not be exactly square
+        let span = |c: &Circle| {
+            let f = c.frame();
+            let x = along(n, f.x().as_vec().map(Ivl::from));
+            let y = along(n, f.y().as_vec().map(Ivl::from));
+            (wave * x + wave * y).times_point(c.radius().mm())
+        };
+        let gap = along(n, centres) + span(b) - span(a);
+        gap.is_finite() && (gap.lo > slack || gap.hi < -slack)
+    };
+    apart(*a.frame().z()) || apart(*b.frame().z())
 }
 
 fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undecided {

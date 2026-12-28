@@ -54,7 +54,8 @@ use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::{Curve, CurveError};
 use scx_local::{
-    DeleteRefusal, Deleted, LocalDefect, LocalError, delete_faces, delete_picks_alone,
+    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError, delete_faces,
+    delete_picks_alone,
 };
 use scx_num::budget::Exhausted;
 use scx_num::cert::Owed;
@@ -68,7 +69,7 @@ use scx_surface::{Surface, SurfaceError};
 use crate::{
     BlendAsk, BlendEnd, BlendOptions, EdgeExtension, EdgeOverflow, EndAt, EndStyle, EndsNow,
     InsertError, Size, SurfaceExtension, TurnChoice, blend_ends, blend_step, ends_by_choice,
-    ends_shown, ends_that_follow, flat_ends, name_ends_left, say_ends_gone, square_ends,
+    ends_shown, ends_stay, ends_that_follow, flat_ends, name_ends_left, say_ends_gone, square_ends,
     with_flat_ends_covered,
 };
 
@@ -93,9 +94,14 @@ pub fn delete_faces_past_later_round(
 ) -> Result<Done<Deleted>, LocalError> {
     // a round's flat end goes with it (row PF9454)
     let picked = faces;
-    let faces = &with_flat_ends_covered(body, faces, cx)?;
+    let (faces, left) = &with_flat_ends_covered(body, faces, cx)?;
     let refused = match delete_faces(body, faces, cx) {
-        Ok(done) => return Ok(say_ends_gone(done, body, picked, faces)),
+        Ok(done) => {
+            return match ends_stay(left) {
+                Some(stays) => Err(stays),
+                None => Ok(say_ends_gone(done, body, picked, faces)),
+            };
+        }
         // a stop or a spent budget has refused nothing that a later round could stand behind
         Err(e) if e.spent() => return Err(e),
         Err(e) => e,
@@ -105,6 +111,15 @@ pub fn delete_faces_past_later_round(
     let Some((patch, by)) = corner_patch(body, &del, tol) else {
         return Err(name_ends_left(body, picked, faces, refused, cx));
     };
+    // an end that is not shown to close stays, and no other route may take it
+    if !left.is_empty()
+        || matches!(
+            &refused,
+            LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::BevelEndStays { .. }))
+        )
+    {
+        return Err(name_ends_left(body, picked, faces, refused, cx));
+    }
     let mark = cx.scratch.owed_mark();
     match through_later_round(body, &del, patch, tol, cx)? {
         Some(mut done) => {

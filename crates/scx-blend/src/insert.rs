@@ -89,7 +89,7 @@ use scx_curve::{
     PropertyError, ShapeCheck, ShapeTest,
 };
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd as Which, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
@@ -97,6 +97,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::math::EFF_ZERO_RAD;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -252,7 +253,8 @@ pub enum MadeBlend {
     Filled {
         /// The face's surface.
         round: scx_surface::blend::ExactRound,
-        /// The ball's size: the limit's own.
+        /// The ball's size: the limit's own, the largest that fits. A size asked past the limit by no
+        /// more than the resolution counts as the limit, and this is the size it was built at.
         size: scx_surface::blend::Size,
     },
 }
@@ -9247,6 +9249,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod chained;
 pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
@@ -9576,6 +9579,23 @@ fn radius_fit(cause: &GeomError) -> Option<(EdgeId, f64)> {
         | GeomError::OverflowsSideEdge { edge, fits, .. }
         | GeomError::PassesOverEndFace { edge, fits, .. } => Some((edge, fits)),
         _ => None,
+    }
+}
+
+/// The refusal of chain `chain`'s faces. A ball that folds on a piece traced with them (row
+/// `PF10674`) is refused as one the plan traced is, so its size is named the same way.
+pub(crate) fn faces_refused(plan: &Plan, chain: usize, cause: GeomError) -> InsertError {
+    match (cause, plan.chains().get(chain)) {
+        (
+            GeomError::RollOn {
+                cause: cause @ crate::TraceError::BallFolds { .. },
+            },
+            Some(planned),
+        ) => InsertError::Plan(PlanError::Trace {
+            ask: planned.ask(),
+            cause,
+        }),
+        (cause, _) => InsertError::Geom { chain, cause },
     }
 }
 
@@ -19891,7 +19911,7 @@ fn once_routed(
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
             )
-            .map_err(|cause| InsertError::Geom { chain, cause })?,
+            .map_err(|cause| faces_refused(plan, chain, cause))?,
         };
         // a net built under `Proofs::Defer` (row PF2482) is noted, so a memo filled meanwhile
         // is kept as deferred (research 99 §6)
@@ -20298,6 +20318,7 @@ fn once_routed(
             Err(_) => Err(bands_cross(body, &all, x, reach)),
         };
     }
+    crate::pinched_end::none_pinched(&all, &caps, reach, budget, cx.stop)?;
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let on_cap = untold_steps(body, &caps, cx)?;
@@ -25983,6 +26004,15 @@ impl Insert<'_> {
                 .fold(0.0_f64, |m, c| m.max(c.abs()));
             scx_num::tol::within_coincidence_tol(res, gap, Accuracy::ZERO, Accuracy::ZERO, size)
         };
+        // the largest coordinates two boxes have
+        let farthest = |a: &[(f64, f64); 3], b: &[(f64, f64); 3]| {
+            let most = |(lo, hi): (f64, f64)| lo.abs().max(hi.abs());
+            Point3::new(
+                most(a[0]).max(most(b[0])),
+                most(a[1]).max(most(b[1])),
+                most(a[2]).max(most(b[2])),
+            )
+        };
         // (rail, its parameter, edge, its parameter, gap, proved, support)
         let mut found: Vec<(EdgeId, f64, EdgeId, f64, f64, bool, FaceId)> = Vec::new();
         for &r in rails {
@@ -26041,6 +26071,18 @@ impl Insert<'_> {
                         .zip(&eb)
                         .any(|(a, b)| a.0 - b.1 > reach || b.0 - a.1 > reach);
                     if apart {
+                        continue;
+                    }
+                    // the rims of a ring that stays, proved nowhere so close that they coincide:
+                    // no touch, though all of either may be within the reach of the other. Two
+                    // circles off one axis may touch and be that close, and are asked
+                    // ([`circles_clear`], row PF10289)
+                    if self
+                        .ring_pair(face)
+                        .is_some_and(|p| p.contains(&r) && p.contains(&e))
+                        && scx_surface::circles_clear(&rc, &ec)
+                            .is_some_and(|gap| !coincide(gap, &farthest(&rb, &eb)))
+                    {
                         continue;
                     }
                     let met = match rc.meetings(ri, &ec, ei, reach, budget, self.stop) {
@@ -26766,7 +26808,7 @@ impl Insert<'_> {
                 .into_iter()
                 .map(|(_, news, ends, _)| (news, ends))
                 .collect();
-            self.reloop(b.off, b.edge, pieces)?;
+            self.reloop(b.off, b.edge, pieces, budget)?;
         }
         Ok(free)
     }
@@ -26863,7 +26905,7 @@ impl Insert<'_> {
                 self.splice_piece(face, news, *ends, v)?;
                 continue;
             }
-            self.reloop(face, edge, pieces)?;
+            self.reloop(face, edge, pieces, budget)?;
         }
         Ok(others)
     }
@@ -26901,7 +26943,7 @@ impl Insert<'_> {
                 .map(|p| p.3)
                 .ok_or(InsertError::Loop { face: n.onto })?;
             self.notch_at(n.far, &ends, v, budget)?;
-            self.reloop(n.off, n.edge, Vec::new())?;
+            self.reloop(n.off, n.edge, Vec::new(), budget)?;
         }
         Ok(())
     }
@@ -27046,13 +27088,19 @@ impl Insert<'_> {
 
     /// The face the round's rails cross off and back onto ([`Self::creased_ring`]): `edge`'s
     /// use leaves it (its loop with it), and its uses left and the rails' `pieces` are
-    /// chained end to end into loops. Every loop outer: the first stays `face`, each other a
-    /// new face on its surface, a piece of it.
+    /// chained end to end into loops ([`chained::chained`]). Every loop outer: the first stays
+    /// `face`, each other a new face on its surface, a piece of it.
+    ///
+    /// Two pieces of a closed face that meet at its old seam are one face: the round went
+    /// across the whole side, so what is left goes round no more and has no seam. They are
+    /// merged across it ([`Draft::merge_faces_across`]), and where that is refused they stay
+    /// two faces that meet there.
     fn reloop(
         &mut self,
         face: FaceId,
         edge: EdgeId,
         pieces: Vec<FacePiece>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self
@@ -27061,53 +27109,39 @@ impl Insert<'_> {
             .ok_or_else(|| bad.clone())?
             .record()
             .clone();
-        let ends_of = |u: &EdgeUse| {
-            let [a, b] = self.draft.edge(u.edge).map(scx_brep::Edge::ends)?;
-            Some(if u.sense == Sense::Forward {
-                [a, b]
-            } else {
-                [b, a]
-            })
-        };
-        let mut pool: Vec<(EdgeUse, [VertexId; 2])> = Vec::new();
-        for u in rec.loops.iter().flat_map(|l| &l.uses) {
-            if u.edge == edge {
-                continue;
-            }
-            pool.push((u.clone(), ends_of(u).ok_or_else(|| bad.clone())?));
-        }
-        let mut free = pieces;
-        let mut loops: Vec<LoopRecord> = Vec::new();
-        while !pool.is_empty() {
-            let (first, [start, mut at]) = pool.remove(0);
-            let mut lp = vec![first];
-            while at != start {
-                if let Some(k) = pool.iter().position(|(_, e)| e[0] == at) {
-                    let (u, e) = pool.remove(k);
-                    lp.push(u);
-                    at = e[1];
+        let mut met: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut seams: Vec<EdgeId> = Vec::new();
+        let mut stored: Vec<Vec<chained::Held>> = Vec::with_capacity(rec.loops.len());
+        for l in &rec.loops {
+            let mut uses: Vec<chained::Held> = Vec::with_capacity(l.uses.len());
+            for u in &l.uses {
+                if u.edge == edge {
+                    uses.push(None);
                     continue;
                 }
-                let k = free
-                    .iter()
-                    .position(|(_, e)| e.contains(&at))
+                if !met.insert(u.edge) {
+                    seams.push(u.edge);
+                }
+                let [a, b] = self
+                    .draft
+                    .edge(u.edge)
+                    .map(scx_brep::Edge::ends)
                     .ok_or_else(|| bad.clone())?;
-                let (mut uses, e) = free.remove(k);
-                at = if e[0] == at {
-                    e[1]
+                let ends = if u.sense == Sense::Forward {
+                    [a, b]
                 } else {
-                    turned_uses(&mut uses);
-                    e[0]
+                    [b, a]
                 };
-                lp.extend(uses);
+                uses.push(Some((u.clone(), ends)));
             }
-            loops.push(LoopRecord::new(
-                in_one_window(lp, &rec.surface).ok_or_else(|| bad.clone())?,
-            ));
+            stored.push(uses);
         }
-        if !free.is_empty() {
-            return Err(bad);
-        }
+        let loops = chained::chained(stored, pieces, budget, self.stop)?
+            .ok_or_else(|| bad.clone())?
+            .into_iter()
+            .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad.clone())?;
         if loops.iter().any(|l| l.is_outer(&rec.surface) != Some(true)) {
             return Err(bad);
         }
@@ -27121,6 +27155,30 @@ impl Insert<'_> {
             r.loops = vec![lp];
             let id = self.draft.add_face(r)?;
             self.draft.derive(id, Origin::Face(face))?;
+        }
+        let doc = scx_brep::Document::with_resolution(self.res);
+        for seam in seams {
+            spend(budget, self.stop)?;
+            // gone with one before it, or still on both sides of one face
+            let Some(ends) = self.draft.edge(seam).and_then(|e| {
+                let mut on = e.fins().map(|f| f.face);
+                (on.next() != on.next()).then(|| e.ends())
+            }) else {
+                continue;
+            };
+            if self
+                .draft
+                .merge_faces_across(seam, &BTreeSet::new(), &doc)
+                .is_err()
+            {
+                continue;
+            }
+            for v in ends {
+                if self.draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                    // refused, the vertex stays between the two
+                    let _kept = self.draft.join_curves_at(v, &doc);
+                }
+            }
         }
         Ok(())
     }
@@ -36610,16 +36668,28 @@ impl Insert<'_> {
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(ring);
             };
+            let mut moved = None;
             if a != b {
                 let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
                 let (Some(pa), Some(pb)) = (at(a), at(b)) else {
                     return Err(ring);
                 };
-                if !((pa - pb).length() <= self.reach) {
+                // as far as the two rims were taken for one ([`along_within`])
+                let rims = pair.map(|e| self.draft.edge(e).and_then(scx_brep::Edge::shape));
+                let more = match rims {
+                    [
+                        Some(EdgeShape::Curve { curve: ca, .. }),
+                        Some(EdgeShape::Curve { curve: cb, .. }),
+                    ] => not_told(ca, cb, self.reach),
+                    _ => 0.0,
+                };
+                if !((pa - pb).length() <= self.reach + more) {
                     return Err(ring);
                 }
                 let [keep, gone] = self.survivor([a, b], corners);
+                let ends = self.ends_at(gone, budget)?;
                 self.merge_vertex(gone, keep)?;
+                moved = Some((keep, ends));
             }
             let [keep, gone] = outlives(pair, new_edges);
             self.draft
@@ -36629,8 +36699,54 @@ impl Insert<'_> {
             let beside = self.join_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.push(keep);
+            if let Some((at, ends)) = moved {
+                self.cover_moved(at, &ends).ok_or(ring)?;
+            }
         }
         Ok(())
+    }
+
+    /// The ends of edges at vertex `v`, each edge of the draft walked at a unit of `budget`.
+    fn ends_at(
+        &self,
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<Vec<(EdgeId, Which)>, InsertError> {
+        let mut ends = Vec::new();
+        for e in self.draft.edges() {
+            budget.charge(1)?;
+            self.stop.check().map_err(|_| InsertError::Stopped)?;
+            let at = e.ends().into_iter().zip([Which::Start, Which::End]);
+            ends.extend(at.filter(|(w, _)| *w == v).map(|(_, end)| (e.id(), end)));
+        }
+        Ok(ends)
+    }
+
+    /// Records at vertex `v` how far it stands from each of `ends`, moved to it from a vertex made
+    /// one with it (a seam that ended on a ring's other rim: the ring's width off), where that is
+    /// not proved within what any vertex is allowed. An edge no longer in the draft has no end.
+    /// `None` where an end's distance is not bounded, or no accuracy holds it: the record is what
+    /// lets the two vertices be one.
+    fn cover_moved(&mut self, v: VertexId, ends: &[(EdgeId, Which)]) -> Option<()> {
+        let p = self.draft.vertex(v)?.point();
+        let mut worst: Option<(f64, Which)> = None;
+        for &(e, end) in ends {
+            let Some(e) = self.draft.edge(e) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+                continue;
+            };
+            let t = match end {
+                Which::Start => interval.min(),
+                Which::End => interval.max(),
+            };
+            let gap = vertex_curve_gap(p, curve, t).ok()?.upper();
+            if gap > self.res.xsect().mm() && worst.is_none_or(|(w, _)| gap > w) {
+                worst = Some((gap, end));
+            }
+        }
+        worst.map_or(Some(()), |w| record_end(self.draft, v, w))
     }
 
     /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
@@ -38819,8 +38935,60 @@ fn seam_of(draft: &Draft, face: FaceId) -> Option<EdgeId> {
     })
 }
 
+/// The largest part of the reach [`not_told`] may be.
+const NOT_TOLD: f64 = 1e-3;
+
+/// How much farther apart than `within` two lines, or two circles in parallel planes, may be read by the
+/// rounding of their stored coordinates alone (row PF10289): [`rounding_of_copies`] of each
+/// coordinate, by its component along the way from the one to the other. The circles' centres may be
+/// off one axis: the way then goes by that offset too. A coordinate along the two lines, or square to
+/// the plane of two circles in one plane, moves no gap and counts nothing.
+///
+/// Nothing for any other pair, and nothing where it is over [`NOT_TOLD`] of `within`: the
+/// coordinates are then too coarse to say, and `within` is asked as it is.
+fn not_told(ca: &Curve, cb: &Curve, within: f64) -> f64 {
+    let split = |v: Vec3, along: Vec3| {
+        let part = v.dot(along);
+        (part, v - along * part)
+    };
+    // the way's components, and the largest coordinates either curve has beside it
+    let (way, [p, q], beyond) = match (ca, cb) {
+        (Curve::Line(a), Curve::Line(b)) => {
+            let (p, q) = (a.origin(), b.origin());
+            let (_, off) = split(p - q, b.direction());
+            let far = off.length();
+            ([off.x, off.y, off.z].map(|x| x.abs() / far), [p, q], 0.0)
+        }
+        (Curve::Circle(a), Curve::Circle(b)) => {
+            let (p, q) = (a.frame().origin(), b.frame().origin());
+            let z = b.frame().z().as_vec();
+            if a.frame().z().as_vec().cross(z).length() > EFF_ZERO_RAD {
+                return 0.0;
+            }
+            let (up, off) = split(p - q, z);
+            let (ra, rb) = (a.radius().mm(), b.radius().mm());
+            let out = (ra - rb).abs() + off.length();
+            let far = scx_num::fmath::hypot(out, up);
+            // a way square to the axis has at most this of each coordinate
+            let way = [z.x, z.y, z.z]
+                .map(|x| ((1.0 - x * x).max(0.0).sqrt() * out + x.abs() * up.abs()) / far);
+            (way, [p, q], ra.max(rb))
+        }
+        _ => return 0.0,
+    };
+    let more: f64 = way
+        .iter()
+        .zip([(p.x, q.x), (p.y, q.y), (p.z, q.z)])
+        .map(|(w, (p, q))| w * rounding_of_copies(p.abs().max(q.abs()) + beyond).mm())
+        .sum();
+    // no way between two on one place: a NaN, and nothing to add
+    if more <= NOT_TOLD * within { more } else { 0.0 }
+}
+
 /// Whether every point of curve `b` is within `within` of curve `a`, each over its interval;
-/// `None` where that is not decided.
+/// `None` where that is not decided. Two that are not told apart from `within` by the rounding of
+/// their coordinates ([`not_told`]) are within it: the two are one edge, and only a gap proved
+/// wider keeps what is between them (row PF10289).
 fn along_within(
     (ca, ia): (&Curve, &Extent1d),
     (cb, ib): (&Curve, &Extent1d),
@@ -38828,8 +38996,10 @@ fn along_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, InsertError> {
+    let widest = within + not_told(ca, cb, within);
     // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
     match curve_curve_gap(cb, ib, ca, ia, Aim::near(within), budget, stop) {
+        Ok(g) if g.upper() <= widest => Ok(Some(true)),
         Ok(g) => Ok(g.exceeds(within).map(|over| !over)),
         Err(GapError::Undecided {
             why: Short::Exhausted(e),
@@ -39304,20 +39474,19 @@ fn homed(pc: &Curve2, piece: Extent1d, strip: (Point2, Point2)) -> Option<Curve2
 /// of an edge there ([`vertex_curve_gap`]), where that is past `zone` and past what it
 /// records.
 pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
-    use scx_num::cert::EdgeEnd;
     let Some(vx) = draft.vertex(v) else {
         return;
     };
     let p = vx.point();
-    let mut worst: Option<(f64, EdgeEnd)> = None;
+    let mut worst: Option<(f64, Which)> = None;
     for e in vx.edges() {
         let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
             continue;
         };
         let [a, z] = e.ends();
         for (at, end, t) in [
-            (a, EdgeEnd::Start, interval.min()),
-            (z, EdgeEnd::End, interval.max()),
+            (a, Which::Start, interval.min()),
+            (z, Which::End, interval.max()),
         ] {
             if at != v {
                 continue;
@@ -39330,27 +39499,30 @@ pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
             }
         }
     }
-    let Some((upper, end)) = worst else {
-        return;
-    };
+    if let Some(w) = worst {
+        // an accuracy that cannot be held is left as it was
+        let _kept = record_end(draft, v, w);
+    }
+}
+
+/// Raises vertex `v`'s recorded accuracy to `upper`, a certified bound on how far it stands from
+/// the `end` of an edge there, unless it records as much; `None` where no accuracy holds that.
+fn record_end(draft: &mut Draft, v: VertexId, (upper, end): (f64, Which)) -> Option<()> {
     let bound = Length::from_mm(upper);
-    let Some(acc) = Accuracy::new(bound) else {
-        return;
-    };
+    let acc = Accuracy::new(bound)?;
     let cert = Basis::Certified(Cert {
         claim: Claim::EndsAtVertex(end),
         bound,
         method: Method::Interval,
         reads: Reads::NONE,
     });
-    let had = vx.accuracy().copied();
+    let had = draft.vertex(v)?.accuracy().copied();
     if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
-        return;
+        return Some(());
     }
     let basis = had.map_or(cert, |r| r.basis.join(cert));
-    if let Some(rec) = draft.vertex_mut(v) {
-        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-    }
+    draft.vertex_mut(v)?.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    Some(())
 }
 
 /// The order of one loop's `n` uses once a split closed rail's pieces run as one cycle
@@ -45804,6 +45976,284 @@ mod turning_tests {
             let bare = blend_uncut(&body, &asks, &opts, Earlier::default(), cx).unwrap();
             let (whole, bare) = (whole.done.report.work, bare.done.report.work);
             assert_eq!(whole, bare + spent);
+        });
+    }
+}
+
+/// Row `PF10289`: what two edges at the reach are not told apart by.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod not_told_tests {
+    use core::f64::consts::TAU;
+
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::{along_within, not_told};
+
+    const REACH: f64 = 2e-5;
+
+    fn line(at: Vec3) -> Curve {
+        Curve::Line(Line::new(Point3::ORIGIN + at, Vec3::Z).unwrap())
+    }
+
+    fn circle(at: Vec3, r: f64) -> Curve {
+        let frame = Frame::new(Point3::ORIGIN + at, Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    #[test]
+    fn only_a_coordinate_along_the_gap_counts_and_never_past_its_share() {
+        let lines = |at: Vec3| not_told(&line(at), &line(at + Vec3::X * REACH), REACH);
+        let rims = |at: Vec3| not_told(&circle(at, 3.0), &circle(at, 3.0 - REACH), REACH);
+        for k in [1e5, -1e5, 1e8, -1e8] {
+            assert!(
+                lines(Vec3::Z * k) < 1e-12 && lines(Vec3::Y * k) < 1e-12,
+                "{k}"
+            );
+            assert!(rims(Vec3::Z * k) < 1e-12, "{k}");
+        }
+        for k in [2e5, -2e5] {
+            for more in [lines(Vec3::X * k), rims(Vec3::X * k), rims(Vec3::Y * k)] {
+                assert!(more > 7e-10 && more < 7.2e-10, "{k}: {more}");
+            }
+        }
+        // 1e8 across is 3.6e-7, over a thousandth of the reach: nothing
+        assert_eq!([lines(Vec3::X * 1e8), rims(Vec3::Y * 1e8)], [0.0; 2]);
+        let other = not_told(&line(Vec3::X), &circle(Vec3::X, 1.0), REACH);
+        assert_eq!(other, 0.0);
+    }
+
+    #[test]
+    fn two_at_the_reach_are_one_and_a_gap_proved_wider_is_not() {
+        let over = Extent1d::new(0.0, TAU).unwrap();
+        for at in [Vec3::ZERO, Vec3::Z * 1e8, Vec3::Y * 1e5] {
+            for (share, one) in [
+                (1.0 - 1e-3, true),
+                (1.0 - 1e-9, true),
+                (1.0, true),
+                (1.0 + 1e-3, false),
+            ] {
+                // the axis is on the origin's side, so the radii hold the gap
+                let (a, b) = (circle(at, 3.0), circle(at, 3.0 - REACH * share));
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let got = along_within((&a, &over), (&b, &over), REACH, &mut budget, &stop);
+                assert_eq!(got.unwrap(), Some(one), "{at:?} {share}");
+            }
+        }
+    }
+}
+
+/// Row `PF10289`, review 1357P: a ring's two rims, as the insert leaves them.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod ring_rim_tests {
+    use core::f64::consts::{PI, TAU};
+
+    use scx_brep::{
+        Document, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord, UseGeom, VertexRecord,
+    };
+    use scx_curve::{Circle, Curve2, Line, Line2};
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::{Cylinder, Plane};
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    fn at(x: f64) -> Frame {
+        Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap()
+    }
+
+    /// Runs `ask` on an insert over `draft`, its body and plan a block's that it does not touch.
+    fn over<T>(draft: &mut Draft, stop: &Stop, ask: impl FnOnce(&mut Insert<'_>) -> T) -> T {
+        let doc = Document::default();
+        let body = made::block(&Frame::WORLD, [mm(1.0); 3], &doc).unwrap().body;
+        let asks = [BlendAsk {
+            edges: vec![body.edges().next().unwrap().id()],
+            size: crate::Size::Radius(mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let tol = body.resolution().approx();
+        let plan = crate::plan::plan(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new());
+        let (plan, rolls) = (plan.unwrap(), OverflowPlan::default());
+        let reach = vertex_reach(tol.mm(), 0.0);
+        ask(&mut Insert::over(
+            draft,
+            &body,
+            &plan,
+            &asks,
+            &rolls,
+            &[],
+            reach,
+            stop,
+        ))
+    }
+
+    /// A whole circle about `(x, 0)` from the angle `from`, with its vertex there.
+    fn rim(draft: &mut Draft, x: f64, r: f64, from: f64) -> (EdgeId, VertexId) {
+        let circle = Circle::new(at(x), mm(r), Sense::Forward).unwrap();
+        let v = draft.add_vertex(VertexRecord::new(circle.point(from)));
+        let v = v.unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Circle(circle),
+            interval: Extent1d::new(from, from + TAU).unwrap(),
+        };
+        (draft.add_edge(EdgeGeom::new(shape, [v, v])).unwrap(), v)
+    }
+
+    /// A face on `surface`, a loop of one use each.
+    fn face(draft: &mut Draft, surface: Surface, loops: &[(EdgeId, Sense)]) {
+        let region = draft.add_region(true).unwrap();
+        let shell = draft.add_shell(ShellRecord::new(region)).unwrap();
+        let line = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let one = |&(e, way)| LoopRecord::new(vec![EdgeUse::new(e, way, geom.clone())]);
+        let loops = loops.iter().map(one).collect();
+        let face = FaceRecord::new(surface, [shell; 2], loops);
+        draft.add_face(face).unwrap();
+    }
+
+    /// Whether the rail of a ring in `z = 0` finds something at the other rim: a split, or a proof
+    /// owed at a vertex. The rims are of 10 about the origin and of `r` about `(x, 0)`, their seams
+    /// away from `+x`; `inner` makes the smaller one the rail.
+    fn noticed(x: f64, r: f64, inner: bool) -> bool {
+        let mut draft = Draft::new();
+        let rims = [(0.0, 10.0), (x, r)].map(|(x, r)| (rim(&mut draft, x, r, PI).0, x, r));
+        let top = Surface::Plane(Plane::new(at(0.0)));
+        let ways = [Sense::Forward, Sense::Reversed];
+        face(
+            &mut draft,
+            top,
+            &[(rims[0].0, ways[0]), (rims[1].0, ways[1])],
+        );
+        for ((e, x, r), way) in rims.into_iter().zip([ways[1], ways[0]]) {
+            let wall = Cylinder::new(at(x), mm(r), Sense::Forward).unwrap();
+            face(&mut draft, Surface::Cylinder(wall), &[(e, way)]);
+        }
+        let rail = rims[usize::from(inner)].0;
+        let (mut touched, mut made) = (Vec::new(), Vec::new());
+        over(&mut draft, &Stop::new(), |ins| {
+            ins.touch_edges_across(&[rail], &mut touched, &mut made, &mut Budget::unlimited())
+        })
+        .unwrap();
+        let owed = |v: scx_brep::Vertex<'_, _>| v.accuracy().and_then(|r| r.basis.owed()).is_some();
+        !made.is_empty() || draft.vertices().any(owed)
+    }
+
+    /// The rims of a ring that stays are let off only where they are proved farther apart than two
+    /// places that coincide. Two off one axis that touch at `+x` are not, whatever their distance
+    /// elsewhere: the touch is found where it stands alone. Where the two are within the reach all
+    /// round besides, `2 d` at most, they are read as one run from end to end, which has no corner
+    /// to split at and owes nothing.
+    #[test]
+    fn eccentric_rims_that_touch_are_not_let_off() {
+        let near = f64::from(1_u32 << 17).recip();
+        for inner in [false, true] {
+            for d in [1e-4, 1e-2, 1.0] {
+                assert!(noticed(d, 10.0 - d, inner), "{d}, rail inside: {inner}");
+            }
+            assert!(!noticed(0.0, 10.0 - 1.5e-5, inner), "rail inside: {inner}");
+        }
+        let round = [(0.0, 10.0), (near, 10.0 - near)]
+            .map(|(x, r)| Curve::Circle(Circle::new(at(x), mm(r), Sense::Forward).unwrap()));
+        let over = Extent1d::new(PI, PI + TAU).unwrap();
+        for [a, b] in [[&round[0], &round[1]], [&round[1], &round[0]]] {
+            assert_eq!(scx_surface::circles_clear(a, b), Some(0.0));
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let met = a.meetings(over, b, over, 2e-5, &mut budget, &stop).unwrap();
+            let all = touch_stretches(&met.meets, a, (b, over), 2e-5, &mut budget, &stop).unwrap();
+            let whole = matches!(all[..], [([[from, to], _], _)] if to - from > TAU - 1e-6);
+            assert!(whole, "{all:?} {met:?}");
+        }
+    }
+
+    /// A line down from `from`, at `p`, to a vertex of its own.
+    fn seam(draft: &mut Draft, from: VertexId, p: Point3) -> EdgeId {
+        let end = draft.add_vertex(VertexRecord::new(p - Vec3::Z)).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(p, Vec3::Z * -1.0).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        draft.add_edge(EdgeGeom::new(shape, [from, end])).unwrap()
+    }
+
+    /// The vertex left of a ring's two records the ring's width where that is past what any vertex
+    /// is allowed, whichever of the two is left, and nothing where it is not. An end whose distance
+    /// is not bounded is no ground for the two to be one.
+    #[test]
+    fn the_vertex_left_records_the_width_of_the_ring() {
+        for (width, records) in [(2.0005e-5, true), (1.9e-5, false)] {
+            for inner_left in [false, true] {
+                let mut draft = Draft::new();
+                let rims = [10.0, 10.0 - width].map(|r| {
+                    let v = rim(&mut draft, 0.0, r, 0.0).1;
+                    seam(&mut draft, v, Point3::new(r, 0.0, 0.0));
+                    v
+                });
+                let (keep, gone) = if inner_left {
+                    (rims[1], rims[0])
+                } else {
+                    (rims[0], rims[1])
+                };
+                over(&mut draft, &Stop::new(), |ins| {
+                    let ends = ins.ends_at(gone, &mut Budget::unlimited()).unwrap();
+                    assert_eq!(ends.len(), 3, "both ends of its rim, and its seam's start");
+                    ins.merge_vertex(gone, keep).unwrap();
+                    ins.cover_moved(keep, &ends).unwrap();
+                });
+                let what = format!("{width} inner left {inner_left}");
+                assert!(draft.vertex(gone).is_none(), "{what}");
+                let got = draft.vertex(keep).unwrap().accuracy().copied();
+                assert_eq!(got.is_some(), records, "{what}");
+                if let Some(r) = got {
+                    let acc = r.acc.length().mm();
+                    assert!(acc >= width - 1e-14 && acc < width + 1e-13, "{what}: {acc}");
+                    assert!(matches!(r.basis, Basis::Certified(_)), "{what}: {r:?}");
+                }
+            }
+        }
+        let mut draft = Draft::new();
+        let v = rim(&mut draft, 0.0, 10.0, 0.0).1;
+        let far = seam(&mut draft, v, Point3::new(1e200, 0.0, 0.0));
+        let got = over(&mut draft, &Stop::new(), |ins| {
+            ins.cover_moved(v, &[(far, Which::Start)])
+        });
+        assert_eq!(got, None);
+        assert!(draft.vertex(v).unwrap().accuracy().is_none());
+    }
+
+    /// The walk for the ends at a vertex pays for every edge of the draft, those elsewhere too, and
+    /// ends at a spent budget and at a stop.
+    #[test]
+    fn the_walk_for_a_vertex_s_ends_pays_for_every_edge() {
+        let mut draft = Draft::new();
+        let v = rim(&mut draft, 0.0, 10.0, 0.0).1;
+        for k in 0..500 {
+            let p = Point3::new(100.0 + f64::from(k), 0.0, 0.0);
+            let from = draft.add_vertex(VertexRecord::new(p)).unwrap();
+            seam(&mut draft, from, p);
+        }
+        let stop = Stop::new();
+        over(&mut draft, &stop, |ins| {
+            let mut budget = Budget::new(501);
+            assert_eq!(ins.ends_at(v, &mut budget).unwrap().len(), 2);
+            assert_eq!(budget.used(), 501);
+            let short = ins.ends_at(v, &mut Budget::new(500));
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            stop.set();
+            let stopped = ins.ends_at(v, &mut Budget::unlimited());
+            assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
         });
     }
 }

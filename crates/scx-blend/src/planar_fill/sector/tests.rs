@@ -102,3 +102,69 @@ fn the_scan_finds_every_violated_row() {
         }
     }
 }
+
+/// A slack past the doubles says nothing of its row: the scan gives each such row, the one held
+/// beside the patches' too, and none for met.
+#[test]
+fn a_slack_that_overflows_is_not_taken_for_met() {
+    let mut patch = bump();
+    let z = patch.shares[0].1.clone();
+    patch.shares.push((1, z));
+    let patches = [patch];
+    let curv = curvatures(&patches, Vec3::new(0.0, 0.0, 1.0), 6)
+        .unwrap()
+        .unwrap();
+    let ways = [vec![1.0, 0.0], vec![0.0, 1.0]];
+    let mut rows = SectorRows::new(&patches, &curv, &[None], &[0.0; 2], &ways, 1.0).unwrap();
+    rows.hold(vec![1.0, 1.0], 0.0);
+    let taken = vec![false; rows.slot_count()];
+    for t in [1.5e308, -1.5e308] {
+        let found = rows.violated(&[t, t], 0.0, &taken).unwrap();
+        let mut row = Vec::new();
+        let mut past = 0;
+        for slot in 0..rows.slot_count() {
+            let Some(b) = rows.row(slot, &mut row) else {
+                continue;
+            };
+            let size = b.abs() + row.iter().map(|c| (c * t).abs()).sum::<f64>();
+            if !size.is_finite() {
+                past += 1;
+                assert!(found.iter().any(|&(_, s)| s == slot), "{t}: slot {slot}");
+            }
+        }
+        assert!(past > 1, "{t}: {past}");
+        assert!(found.iter().any(|&(_, s)| s + 1 == rows.slot_count()));
+    }
+}
+
+/// The held row's terms of opposite signs cancel while the sum of their sizes overflows: it is given
+/// too, where it holds (`y0 + y1 >= 0`) and where it misses by 1 (`y0 + y1 + y2 >= 0`). With `y`
+/// small it is judged by its slack.
+#[test]
+fn a_held_row_whose_terms_cancel_past_the_doubles_is_not_taken_for_met() {
+    let last = |y: &[f64]| {
+        let mut patch = bump();
+        let z = patch.shares[0].1.clone();
+        patch.shares = (0..y.len()).map(|f| (f, z.clone())).collect();
+        let patches = [patch];
+        let curv = curvatures(&patches, Vec3::new(0.0, 0.0, 1.0), 6)
+            .unwrap()
+            .unwrap();
+        let ways: Vec<Vec<f64>> = (0..y.len())
+            .map(|f| (0..y.len()).map(|g| f64::from(u8::from(f == g))).collect())
+            .collect();
+        let at = vec![0.0; y.len()];
+        let mut rows = SectorRows::new(&patches, &curv, &[None], &at, &ways, 1.0).unwrap();
+        rows.hold(vec![1.0; y.len()], 0.0);
+        let taken = vec![false; rows.slot_count()];
+        let found = rows.violated(y, 0.0, &taken).unwrap();
+        found
+            .into_iter()
+            .find(|&(_, s)| s + 1 == rows.slot_count())
+            .map(|(slack, _)| slack)
+    };
+    assert_eq!(last(&[1.5e308, -1.5e308]), Some(f64::INFINITY));
+    assert_eq!(last(&[1.5e308, -1.0, -1.5e308]), Some(f64::INFINITY));
+    assert_eq!(last(&[1.5, -1.5]), None);
+    assert!(last(&[1.5, -1.0, -1.5]).is_some_and(|slack| (slack + 1.0).abs() < 1e-14));
+}

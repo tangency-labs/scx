@@ -96,24 +96,8 @@ fn plane_out(body: &Brep, f: FaceId) -> Result<Option<(Point3, Vec3)>, LocalErro
     Ok(Some((p.frame().origin(), p.frame().z().as_vec() * sign)))
 }
 
-fn ivl(v: Vec3) -> [Ivl; 3] {
-    [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)]
-}
-
-fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn norm(a: [Ivl; 3]) -> Ivl {
-    dot(a, a).sqrt()
+fn ivl(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
 }
 
 /// The route for drafting the faces `with` (module docs), or `None` where it is not taken.
@@ -169,19 +153,19 @@ pub(super) fn choose(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Option<R
         return Ok(None);
     };
     let scale = Ivl::from(bounds.size().length());
-    let parallel = |a: Vec3, b: Vec3| (norm(cross(ivl(a), ivl(b))) * scale).hi <= tol;
-    if !parallel(first.2, second.2) || dot(ivl(first.2), ivl(second.2)).hi >= 0.0 {
+    let parallel = |a: Vec3, b: Vec3| (ivl(a).cross(ivl(b)).norm() * scale).hi <= tol;
+    if !parallel(first.2, second.2) || ivl(first.2).dot(ivl(second.2)).hi >= 0.0 {
         return Ok(None);
     }
     // One cylinder: every wall on the first's axis line and radius.
     for &(o, a, r) in &walls {
-        let off = cross(ivl(o - origin), ivl(axis));
-        if !parallel(a, axis) || norm(off).hi > tol || (r - radius).abs() > tol {
+        let off = ivl(o - origin).cross(ivl(axis));
+        if !parallel(a, axis) || off.norm().hi > tol || (r - radius).abs() > tol {
             return Ok(None);
         }
     }
     // The axis in the flat's old plane.
-    let lean = dot(ivl(old_out), ivl(axis)) * scale;
+    let lean = ivl(old_out).dot(ivl(axis)) * scale;
     if !(lean.lo >= -tol && lean.hi <= tol) {
         return Ok(None);
     }
@@ -190,19 +174,15 @@ pub(super) fn choose(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Option<R
     // onto the cap, which counts the cap's own small tilt).
     let extent = |&(_, cap_point, cap_normal): &(FaceId, Point3, Vec3)| -> Option<(Ivl, Ivl)> {
         let (n, a) = (ivl(cap_normal), ivl(axis));
-        let axial = dot(n, a);
+        let axial = n.dot(a);
         if !parallel(cap_normal, axis) || (axial.lo <= 0.0 && axial.hi >= 0.0) {
             return None;
         }
         let p = ivl(normal);
-        let ratio = dot(p, a) / axial;
-        let middle = dot(ivl(origin - point), p) + dot(ivl(cap_point - origin), n) * ratio;
-        let radial = [
-            p[0] - n[0] * ratio,
-            p[1] - n[1] * ratio,
-            p[2] - n[2] * ratio,
-        ];
-        let reach = Ivl::from(radius) * norm(radial);
+        let ratio = p.dot(a) / axial;
+        let middle = ivl(origin - point).dot(p) + ivl(cap_point - origin).dot(n) * ratio;
+        let radial = p - n.map(|x| x * ratio);
+        let reach = Ivl::from(radius) * radial.norm();
         let (lo, hi) = (middle - reach, middle + reach);
         (lo.lo.is_finite() && hi.hi.is_finite()).then_some((lo, hi))
     };

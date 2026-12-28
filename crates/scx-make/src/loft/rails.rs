@@ -75,10 +75,12 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 #[cfg(doc)]
 use super::build::LoftCertificate;
-use super::build::{Loft, LoftFaces, Plan, RailHeld};
+use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
-use super::guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided};
+use super::guide::{
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, turned_sections,
+};
 use super::section::{Holds, Piece, Placed, Section};
 use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
@@ -156,10 +158,7 @@ pub(super) fn loft_rails_within(
     };
     let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     plan.owe(cx);
-    if rails.len() >= 3 {
-        plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
-        plan.plain = plan.skin(&plan.curves, &plan.v)?;
-    }
+    ready(&mut plan, rails, tolerance, budget, stop)?;
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
@@ -220,7 +219,7 @@ fn loft_rails_to_point_within(
     let crossed = crossed(rails);
     let mut plan = Plan::build(
         sections,
-        [super::build::LoftEnd::Free; 2],
+        [LoftEnd::Free; 2],
         Holds {
             apex: Some(apex),
             rails: &crossed,
@@ -232,13 +231,7 @@ fn loft_rails_to_point_within(
         stop,
     )?;
     plan.owe(cx);
-    // Three or more rails warp each station, which moves its control points: the sections
-    // (and the apex's collapsed row) takes the spans the warp needs first (SolidCraft's
-    // `refined_for_rails` in `railed_ending`, as `loft_rails_within`).
-    if rails.len() >= 3 {
-        plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
-        plan.plain = plan.skin(&plan.curves, &plan.v)?;
-    }
+    ready(&mut plan, rails, tolerance, budget, stop)?;
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
@@ -260,6 +253,31 @@ pub(super) fn owe_choices(choices: &[Owed], body: &mut Brep, cx: &mut Cx<'_>) {
         // kept at body level (PF5491): the warnings read it off the body
         let _ = note_owed(body, cx.scratch, mark);
     }
+}
+
+/// Makes `plan` ready for `rails`: three or more warp each station, which moves its control points,
+/// so the sections (and the apex's collapsed row) take the spans the warp needs first
+/// (SolidCraft's `refined_for_rails`); and where a rail turns a corner at a section, so does the
+/// plain loft, whose rows the stations are ([`guide`](super::guide), "A rail that turns a corner").
+fn ready(
+    plan: &mut Plan,
+    rails: &[NurbsCurve<3>],
+    tolerance: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
+    if plan.ends.iter().all(LoftEnd::is_free) {
+        let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
+        let tol = tolerance.length().mm();
+        plan.corners = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+    }
+    if rails.len() >= 3 {
+        plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
+    }
+    if rails.len() >= 3 || !plan.corners.is_empty() {
+        plan.plain = plan.skin(&plan.curves, &plan.v, &plan.corners)?;
+    }
+    Ok(())
 }
 
 /// The rails as their crossings are found.

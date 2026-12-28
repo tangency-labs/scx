@@ -38,7 +38,7 @@ pub use read::{BodyRead, Gaps, Joined, Loaded, Read, ReadBody, Refusal, RegionRe
 pub use scx_cadir_model::{
     Body, BodyKind, Boundary, Coedge, Curve, CurveCarrier, Edge, EdgeCarrier, Face, FaceLoops,
     Frame, Kind, LengthUnit, Loop, Model, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement,
-    Region, Sense, Shell, Surface, SurfaceCarrier, Vertex, geometry, json, key, model,
+    Region, Sense, Shell, Surface, SurfaceCarrier, Vertex, definition, geometry, json, key, model,
 };
 /// The finishing step this crate's reader shares with the STEP build.
 pub use scx_step::assemble;

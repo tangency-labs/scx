@@ -1804,19 +1804,21 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     // each other solid region's shells taken out with the outside's shells facing them
     let mut faces = Vec::new();
     let mut shells = Vec::new();
+    let mut facing = BTreeSet::new();
     for &r in others {
         let Some(region) = within.region(r) else {
             return Ok(None);
         };
         for shell in region.shells() {
             shells.push(shell.id());
+            facing.insert(shell.id());
             for (face, side) in shell.faces() {
                 let other = face.shell(side.other());
                 if other.region().is_solid() {
                     // solids that touch: not parted here
                     return Ok(None);
                 }
-                if !shells.contains(&other.id()) {
+                if facing.insert(other.id()) {
                     shells.push(other.id());
                 }
                 faces.push(face.id());
@@ -1825,6 +1827,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     }
     let mut draft = within.edit();
     let mut edges = Vec::new();
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     for &f in &faces {
         if let Some(face) = within.face(f) {
             edges.extend(face.uses().map(|u| u.edge().id()));
@@ -1836,7 +1839,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     let mut vertices = Vec::new();
     for &e in &edges {
         if let Some(edge) = within.edge(e)
-            && edge.fins().all(|fin| faces.contains(&fin.face))
+            && edge.fins().all(|fin| gone.contains(&fin.face))
         {
             vertices.extend([edge.start().id(), edge.end().id()]);
             draft.remove_edge(e);
@@ -1847,7 +1850,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     for v in vertices {
         if within
             .vertex(v)
-            .is_some_and(|x| x.edges().all(|e| edges.contains(&e.id())))
+            .is_some_and(|x| x.edges().all(|e| edges.binary_search(&e.id()).is_ok()))
         {
             draft.remove_vertex(v);
         }
@@ -1856,7 +1859,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     let rest = |s: &scx_brep::ShellId| {
         within
             .shell(*s)
-            .is_some_and(|s| s.faces().any(|(f, _)| !faces.contains(&f.id())))
+            .is_some_and(|s| s.faces().any(|(f, _)| !gone.contains(&f.id())))
     };
     for s in shells.iter().filter(|s| !rest(s)) {
         draft.remove_shell(*s);

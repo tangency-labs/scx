@@ -80,12 +80,19 @@ fn pin_self_pairs(index: &SpatialIndex, boxes: &[SE]) -> Vec<(usize, usize)> {
 }
 
 /// The box tree's cases.
+///
+/// # Panics
+/// Panics if conversion drops a seeded box.
 pub fn cases(out: &mut Vec<Case>) {
     for (k, n) in (0u64..).zip(SIZES) {
         let raw = boxes(81 + k, n);
         let xs: Vec<XE> = raw.iter().filter_map(xbox).collect();
         let ss: Vec<SE> = raw.iter().map(sbox).collect();
-        debug_assert_eq!(xs.len(), n);
+        assert_eq!(
+            xs.len(),
+            n,
+            "algo/btree_build_{n}: expected one scx box per input"
+        );
         out.push(Case::fold(
             &format!("algo/btree_build_{n}"),
             (xs.clone(), ss.clone()),

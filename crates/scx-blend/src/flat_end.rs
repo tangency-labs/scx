@@ -103,6 +103,9 @@ pub fn with_flat_ends(
 /// `PF9234`). One that is not stays, and the deletion that then fails names it. A chord chamfer that
 /// is a plain net has no such proof, so its ends stay too ([`cut_straight`]).
 ///
+/// With them the ends that stay, each with its blend. Where there is one no body may be made of the
+/// pick, whatever closure is found: [`name_ends_left`] names it, or [`ends_stay`].
+///
 /// # Errors
 ///
 /// [`LocalError::Stopped`]; for a pick with a chord chamfer in it a spent budget too.
@@ -110,11 +113,27 @@ pub fn with_flat_ends_covered(
     body: &Brep,
     faces: &[FaceId],
     cx: &mut Cx<'_>,
-) -> Result<Vec<FaceId>, LocalError> {
+) -> Result<(Vec<FaceId>, BTreeMap<FaceId, FaceId>), LocalError> {
     let chords = chords_of(body, faces, cx)?;
     let tol = cx.doc.resolution().zone().mm();
-    let goes = |end: &crate::SquareEnd| proved(body, end, (faces, &chords), tol);
-    with_ends_that(body, faces, goes, cx)
+    let mut left = BTreeMap::new();
+    let goes = |end: &crate::SquareEnd| {
+        let goes = proved(body, end, (faces, &chords), tol);
+        if !goes {
+            left.insert(end.face, end.blend);
+        }
+        goes
+    };
+    let gone = with_ends_that(body, faces, goes, cx)?;
+    Ok((gone, left))
+}
+
+/// The refusal of a pick with the ends `left` ([`with_flat_ends_covered`]) whose gaps all close: the
+/// first of those ends and its blend, by name. `None` without one.
+#[must_use]
+pub fn ends_stay(left: &BTreeMap<FaceId, FaceId>) -> Option<LocalError> {
+    let (&face, &by) = left.iter().next()?;
+    Some(scx_local::DeleteUnsupported::BevelEndStays { face, by }.into())
 }
 
 /// Whether the square end `end` may go with the pick `faces`: any but a chord chamfer's, and of that
@@ -211,7 +230,7 @@ fn cut_straight(body: &Brep, end: &crate::SquareEnd, tol: f64) -> bool {
 fn with_ends_that(
     body: &Brep,
     faces: &[FaceId],
-    goes: impl Fn(&crate::SquareEnd) -> bool,
+    mut goes: impl FnMut(&crate::SquareEnd) -> bool,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();

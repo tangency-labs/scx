@@ -52,6 +52,7 @@
 use std::borrow::Cow;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::eft::two_sum_error;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -65,9 +66,7 @@ use scx_surface::patch::Jet;
 use scx_surface::trace_refit::image_speed;
 use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
-use crate::face::{
-    EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, Terms, abs3, derivative_error_at, two_sum_error,
-};
+use crate::face::{EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, Terms, abs3, derivative_error_at};
 use crate::integrand::{FIRST_MONOMIAL, MONOMIALS, Set};
 use crate::kronrod::{Fail, MAX_COMPONENTS};
 use crate::rounding::gamma;

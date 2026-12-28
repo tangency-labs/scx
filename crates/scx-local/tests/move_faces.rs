@@ -1865,3 +1865,50 @@ fn both_carried_sections_of_a_wall_across_a_ring_grow() {
         assert_eq!(class(&back), Class::Solid);
     }
 }
+
+/// The notch of #1014, its bevel in the inside corner x + y = 20.25: a wall and an end, both walls,
+/// or all three, moved to where the bevel closes or past it. This entry has no step in between. It
+/// refuses some of these moves by the gap that does not close, and for a wall and an end that turns
+/// on the order they are given in. `scx_offset::direct::move_faces` builds them all (scx-offset
+/// `closes_on_the_way`).
+#[test]
+fn an_inside_bevel_closing_between_moved_faces_is_refused_here() {
+    let section = [
+        (0., 0.),
+        (20., 0.),
+        (20., 10.),
+        (10.25, 10.),
+        (10., 10.25),
+        (10., 20.),
+        (0., 20.),
+    ];
+    let points: Vec<Point3> = [0., 20.]
+        .iter()
+        .flat_map(|&z| section.map(|(x, y)| Point3::new(x, y, z)))
+        .collect();
+    let mut loops = vec![(0..7).rev().collect(), (7..14).collect()];
+    loops.extend((0..7).map(|i| vec![i, (i + 1) % 7, (i + 1) % 7 + 7, i + 7]));
+    let b = with_cx(|cx| scx_make::polyhedron(&points, &loops, cx).unwrap().body);
+    let at = |i| b.faces().nth(i).unwrap().id();
+    let (wall, other, end) = (at(6), at(4), at(0));
+    for (picks, d) in [
+        (vec![wall, end], 0.5),
+        (vec![wall, other], 0.125),
+        (vec![wall, other, end], 0.5),
+    ] {
+        let got = mv(&b, &picks, Motion::Offset(mm(d)));
+        assert!(
+            matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::GapDoesNotClose { .. }
+                )))
+            ),
+            "{picks:?}: {:?}",
+            got.err()
+        );
+    }
+    let by = Motion::Offset(mm(0.5));
+    moved(&b, &[end, wall], by, (400. - 9.5 * 10.) * 20.5);
+    moved(&b, &[wall, other], by, (400. - 9.5 * 9.5) * 20.);
+}

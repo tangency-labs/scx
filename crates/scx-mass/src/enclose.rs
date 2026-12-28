@@ -42,7 +42,8 @@
 //!   cell evaluation; running out is [`MassError::Exhausted`], never a sign.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{
@@ -63,7 +64,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
-    Dir, Extent, Lines, base_v, bracket, crossings, curve_joins, net_lines, surface_breaks,
+    Corners, Dir, Extent, Lines, base_v, bracket, crossings, edge_joins, edge_knots, in_order,
+    knots_of, net_lines, sure_joins, surface_breaks,
 };
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
@@ -100,7 +102,9 @@ pub enum Settle {
     Reached,
     /// It holds [`CELL_BUDGET`] cells.
     CellCap,
-    /// No cell can be split further: the arithmetic's floor.
+    /// No cell can be split further, or, for a width, most of what is left seems to be in
+    /// cells that cannot: the arithmetic's floor. It tells of the width alone: the range
+    /// holds the volume as any other does, and no sign is decided by it.
     Floor,
 }
 
@@ -439,8 +443,7 @@ impl<'a> Memo<'a> {
     }
 }
 
-/// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]), kept
-/// only when the start's columns were laid across some of them (else empty).
+/// A trim's knots, each with how smooth the trim is across it (see [`sure_joins`]).
 type Joins = Vec<(f64, usize)>;
 
 /// The joins of `joins` strictly inside `(t0, t1)`.
@@ -450,6 +453,11 @@ fn within(joins: &[(f64, usize)], t0: f64, t1: f64) -> &[(f64, usize)] {
     joins.get(a..b).unwrap_or(&[])
 }
 
+/// The place in `[t0, t1]` that a run's Taylor form is taken about ([`patch::short_of`]).
+fn middle(t0: f64, t1: f64) -> f64 {
+    patch::short_of(t0 + (t1 - t0) / 2.0, t0, t1)
+}
+
 /// A face as the enclosure reads it.
 struct FaceData<'a> {
     face: Face<'a>,
@@ -457,9 +465,12 @@ struct FaceData<'a> {
     base: f64,
     pieces: Vec<Piece<'a>>,
     strips: Vec<Strip<'a>>,
-    /// Each piece's joins, and each strip's.
+    /// Each piece's joins, and each strip's ([`strip_joins`]).
     piece_joins: Vec<Joins>,
     strip_joins: Vec<Joins>,
+    /// Each piece's joins at no float, and each strip's.
+    piece_corners: Vec<Arc<Corners>>,
+    strip_corners: Vec<Arc<Corners>>,
     /// Each piece's proved brackets about its crossings of the break lines.
     piece_brackets: Vec<Vec<Bracket>>,
 }
@@ -1473,11 +1484,18 @@ struct Engine<'a, 'm> {
     /// in or out times the epsilon, summed; a cell once huge and then refined away can
     /// leave the sums far from the cells', and they are summed afresh when it shows.
     drift: f64,
+    /// The width of the cells that refine no further and may hold a corner at no float
+    /// ([`Corners`]), summed in floats: about what refining cannot take away. It proves
+    /// nothing of the enclosures to come, and only ends a search for a width.
+    stuck: f64,
     /// The curves' recent coefficient sets.
     memo: Memo<'a>,
     /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
     /// span: a bracketed cell's parts read them at every split.
     spans: BTreeMap<(usize, usize, usize), Option<Ivl>>,
+    /// The strips' runs evaluated.
+    #[cfg(test)]
+    runs_read: usize,
 }
 
 impl<'a> Engine<'a, '_> {
@@ -1494,7 +1512,8 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// The trim's joins strictly inside a cell: where a coarse column (laid across some of
-    /// a traced trim's knots at the start) has not yet been split down to its knots.
+    /// a traced trim's knots at the start) has not yet been split down to its knots, and
+    /// where a knot lies too near another column end to be one ([`merge_close`]).
     fn joins(&self, c: &Cell) -> &[(f64, usize)] {
         let (face, list, i) = match c.kind {
             Kind::Span { face, piece, .. } | Kind::Column { face, piece } => (face, false, piece),
@@ -1927,6 +1946,10 @@ impl<'a> Engine<'a, '_> {
         let (mut wt, mut ws) = (0.0, 0.0);
         let mut from = t0;
         for to in cuts.iter().copied().chain([t1]) {
+            // Where a join may lie inside the run, at no float, the integrand's range.
+            let ranged =
+                matches!(trace, Trace::Trim) && self.piece_loose(piece, face, (from, to), n);
+            let n = if ranged { 0 } else { n };
             self.charge(face, n)?;
             let part = Self::series_part(
                 &mut self.memo,
@@ -2068,7 +2091,7 @@ impl<'a> Engine<'a, '_> {
         n: usize,
         (near, flux): (Point2, Flux),
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         // The Taylor part at the middle, degree n - 1.
         // Over the box only the remainder's degree `n` is read (`top`).
         let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
@@ -2080,7 +2103,12 @@ impl<'a> Engine<'a, '_> {
             let phi = eval(fc, &ut, &Self::span_v(ends, &vt, &sv), near)?;
             Ok(Self::integrand(&phi, flux, top))
         };
-        let mid = series(Ivl::from(tm), Ivl::from(sm), n, false)?;
+        // perf: at degree 0 the remainder is all, and nothing is read at the middle.
+        let mid = if n == 0 {
+            Ser::lift(0.0)
+        } else {
+            series(Ivl::from(tm), Ivl::from(sm), n, false)?
+        };
         let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1, true)?;
         let (it, at) = moments(
             Ivl::from(t0) - Ivl::from(tm),
@@ -2128,9 +2156,72 @@ impl<'a> Engine<'a, '_> {
     /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`; where `D` is smooth over the
     /// cell, also the ruled strip's flux integrated ([`Engine::ruled_part`]).
     fn strip(&mut self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
-        self.charge(face, STRIP_ORDER)?;
-        let coarse = !self.joins(cell).is_empty();
-        Self::strip_value(&self.set, &mut self.memo, cell, (face, strip), coarse)
+        let ends = self.charge_runs(cell, (face, strip))?;
+        self.strip_runs(cell, (face, strip), &ends)
+    }
+
+    /// The runs of a strip's cell ([`Engine::runs`]), each charged: a series, or a range
+    /// where a join may lie inside at no float. (A span's such run reads nothing at its
+    /// middle. A strip's does: `D` is continuous across the join, so its bound is taken
+    /// from `|D|` there.)
+    fn charge_runs(&mut self, c: &Cell, at: (usize, usize)) -> Result<Vec<f64>, MassError> {
+        let ends = self.runs(c, at);
+        let mut run = *c;
+        for &to in &ends {
+            run.t1 = to;
+            let ranged = ends.len() > 1 && self.loose(&run, at);
+            self.charge(at.0, if ranged { 0 } else { STRIP_ORDER })?;
+            run.t0 = to;
+        }
+        Ok(ends)
+    }
+
+    /// Where the runs of a strip's cell end, the last at its own end. Between two joins the
+    /// strip is smooth: a split cell across joins is the sum of its runs, each bounded as a
+    /// cell of its own, as in [`Engine::span`]. A start cell is one run, whose coarse bound
+    /// most strips never need to better, but for the few joins that stand about one knot of
+    /// a moved pcurve: every column of such a pcurve has them.
+    fn runs(&self, c: &Cell, at: (usize, usize)) -> Vec<f64> {
+        let joins = self.joins(c);
+        let split = c.depth > 0 || (joins.len() <= 4 && self.loose(c, at));
+        let joins = if split { joins } else { &[] };
+        joins.iter().map(|j| j.0).chain([c.t1]).collect()
+    }
+
+    /// Whether a strip's pcurve may have a join inside a cell, at no float ([`Corners`]).
+    fn loose(&self, c: &Cell, (face, strip): (usize, usize)) -> bool {
+        let x = self.face(face).and_then(|f| f.strip_corners.get(strip));
+        x.is_some_and(|x| x.within(c.t0, c.t1, STRIP_ORDER))
+    }
+
+    /// Whether a piece may have a join rougher than `C^n` inside `(t0, t1)`, at no float.
+    fn piece_loose(&self, piece: usize, face: usize, (t0, t1): (f64, f64), n: usize) -> bool {
+        let x = self.face(face).and_then(|f| f.piece_corners.get(piece));
+        x.is_some_and(|x| x.within(t0, t1, n))
+    }
+
+    /// The value of a strip's cell whose runs end at `ends` ([`Engine::runs`]), not charged.
+    fn strip_runs(
+        &mut self,
+        cell: &mut Cell,
+        at: (usize, usize),
+        ends: &[f64],
+    ) -> Result<(), MassError> {
+        let (whole, mut sum) = (*cell, None);
+        for &to in ends {
+            cell.t1 = to;
+            let coarse = !self.joins(cell).is_empty() || self.loose(cell, at);
+            #[cfg(test)]
+            {
+                self.runs_read += 1;
+            }
+            Self::strip_value(&self.set, &mut self.memo, cell, at, coarse)?;
+            sum = Some(sum.map_or(cell.value, |x: Ivl| x + cell.value));
+            cell.t0 = to;
+        }
+        (cell.t0, cell.t1) = (whole.t0, whole.t1);
+        cell.value = sum.unwrap_or(Ivl::whole());
+        Ok(())
     }
 
     /// [`Engine::strip`] without the charge; `coarse` when the pcurve or the edge has a join
@@ -2162,7 +2253,7 @@ impl<'a> Engine<'a, '_> {
                     .iter()
                     .flatten()
                     .all(|x| x.is_finite()));
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         let n = STRIP_ORDER;
         cell.rem = 0.0;
         cell.split_t = true;
@@ -2307,7 +2398,7 @@ impl<'a> Engine<'a, '_> {
         n: usize,
         (near, flux): (Point2, Flux),
     ) -> Result<Ivl, MassError> {
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
             let c = memo.coeffs(path, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
@@ -2358,8 +2449,8 @@ impl<'a> Engine<'a, '_> {
         Ok(sum)
     }
 
-    /// A strip's cell over `[t0, t1]` at the start, evaluated as [`Engine::add`] would but
-    /// not charged.
+    /// A strip's cell over `[t0, t1]` at the start, charged and evaluated as [`Engine::add`]
+    /// would but not added.
     fn strip_cell(
         &mut self,
         face: usize,
@@ -2376,8 +2467,7 @@ impl<'a> Engine<'a, '_> {
             rem: 0.0,
             split_t: true,
         };
-        let coarse = !self.joins(&cell).is_empty();
-        Self::strip_value(&self.set, &mut self.memo, &mut cell, (face, strip), coarse)?;
+        self.strip(&mut cell, face, strip)?;
         Ok(cell)
     }
 
@@ -2519,16 +2609,16 @@ impl<'a> Engine<'a, '_> {
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
-        self.run_unless(done, |_, _| false)
+        self.run_unless(done, |_, _, _| false)
     }
 
-    /// [`Engine::run`], ended as at the floor once `spent(inner, corners)` says, of the
-    /// enclosure without the caps' bound and of that bound, that no refinement can bring
-    /// about `done`.
+    /// [`Engine::run`], ended as at the floor once `spent(inner, corners, stuck)` says, of the
+    /// enclosure without the caps' bound, of that bound and of [`Engine::stuck`], that no
+    /// refinement can bring about `done`.
     fn run_unless(
         &mut self,
         done: impl Fn(Ivl) -> bool,
-        spent: impl Fn(Ivl, f64) -> bool,
+        spent: impl Fn(Ivl, f64, f64) -> bool,
     ) -> Result<(Ivl, Settle), MassError> {
         let mut best = self.total();
         let (mut next_check, mut next_resum) = (0, 0);
@@ -2549,8 +2639,11 @@ impl<'a> Engine<'a, '_> {
                 next_check = self.cells.len() + self.cells.len() / 8 + 1;
             }
             let quick = Ivl::new(self.lo + self.set.whole.lo, self.hi + self.set.whole.hi);
-            if self.open == 0 && spent(quick, self.set.corners) && self.cells.len() >= next_spent {
-                if spent(self.inner(), self.set.corners) {
+            if self.open == 0
+                && spent(quick, self.set.corners, self.stuck)
+                && self.cells.len() >= next_spent
+            {
+                if spent(self.inner(), self.set.corners, self.stuck) {
                     return Ok((intersect(best, self.total()), Settle::Floor));
                 }
                 next_spent = self.cells.len() + self.cells.len() / 8 + 1;
@@ -2575,8 +2668,20 @@ impl<'a> Engine<'a, '_> {
             if !current {
                 continue;
             }
-            self.refine(e.cell)?;
+            if !self.refine(e.cell)? && self.holds_corner(e.cell) {
+                self.stuck += e.width;
+            }
         }
+    }
+
+    /// Whether cell `i` may hold a corner of a moved pcurve, at no float ([`Corners`]).
+    fn holds_corner(&self, i: usize) -> bool {
+        self.cells.get(i).is_some_and(|c| match c.kind {
+            Kind::Strip { face, strip } => self.loose(c, (face, strip)),
+            Kind::Span { face, piece, .. } | Kind::Column { face, piece } => {
+                self.piece_loose(piece, face, (c.t0, c.t1), ORDER)
+            }
+        })
     }
 }
 
@@ -2819,6 +2924,8 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
             strips,
             piece_joins: Vec::new(),
             strip_joins: Vec::new(),
+            piece_corners: Vec::new(),
+            strip_corners: Vec::new(),
             piece_brackets: Vec::new(),
         });
     }
@@ -2857,7 +2964,8 @@ enum Start {
 /// What an enclosure is refined for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Goal {
-    /// A width: refining is worth its cost to the end.
+    /// A width: refining is worth its cost to the end, unless corners at no float seem to
+    /// leave it wider than asked and most of what is left is theirs.
     Width,
     /// A sign, and what is asked only of a decided one: over once [`signless`].
     Sign,
@@ -2895,7 +3003,15 @@ fn settle(
         0.0
     };
     let done = |x: Ivl| done(padded(x, pad));
-    let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
+    let spent = |inner: Ivl, corners: f64, stuck: f64| match goal {
+        Goal::Sign => signless(inner, corners, pad),
+        // By these sums the rest refined to the end would about halve the width at most: a
+        // reason to stop, not a bound of what could come. perf: such a body went
+        // on to the cell cap, some seconds.
+        Goal::Width => {
+            stuck > 0.0 && inner.hi - inner.lo <= 2.0 * stuck && !done(Ivl::new(0.0, stuck))
+        }
+    };
     let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done, spent)?;
     Ok((padded(v, pad), settle, cells))
 }
@@ -2907,7 +3023,7 @@ fn settle_nets(
     stop: &Stop,
     (nets, start): (Nets, Start),
     done: impl Fn(Ivl) -> bool,
-    spent: impl Fn(Ivl, f64) -> bool,
+    spent: impl Fn(Ivl, f64, f64) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
         let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
@@ -2930,7 +3046,14 @@ fn build<'a, 'm>(
     meter: Meter<'m>,
     start: Start,
 ) -> Result<Engine<'a, 'm>, MassError> {
-    let mut e = Engine {
+    let mut e = unlaid(set, meter);
+    lay(&mut e, start)?;
+    Ok(e)
+}
+
+/// The engine over a prepared set, with no cells yet.
+fn unlaid<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Engine<'a, 'm> {
+    Engine {
         set,
         meter,
         cells: Vec::new(),
@@ -2940,38 +3063,32 @@ fn build<'a, 'm>(
         hi: 0.0,
         open: 0,
         drift: 0.0,
+        stuck: 0.0,
         memo: Memo::new(),
         spans: BTreeMap::new(),
-    };
+        #[cfg(test)]
+        runs_read: 0,
+    }
+}
+
+/// Lays the start's cells ([`build`]).
+fn lay(e: &mut Engine<'_, '_>, start: Start) -> Result<(), MassError> {
     // Every piece's and strip's column ends and joins, and how many of the joins the
     // start's columns end at: all, unless the set's columns would pass `SETUP_COLUMNS`
     // (a traced trim has a knot per step), then every `every`-th.
-    let mut ends: Vec<(Vec<ColumnEnds>, Vec<ColumnEnds>)> = Vec::new();
+    let mut ends: Vec<Prepared> = Vec::new();
     let mut count = 0_usize;
     for f in &e.set.faces {
-        let s = f.face.surface();
-        let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p, true)).collect();
-        let strips: Vec<ColumnEnds> = f
-            .strips
-            .iter()
-            .map(|st| {
-                let p = Piece {
-                    path: Path::Curve(st.pcurve),
-                    lo: st.lo,
-                    hi: st.hi,
-                    sign: 1.0,
-                };
-                piece_ends(s, &p, false)
-            })
-            .collect();
-        for (x, j, _) in pieces.iter().chain(&strips) {
+        let x = prepared(f, &mut e.meter)?;
+        for (x, j, _) in x.pieces.iter().chain(&x.strips) {
             count += (x.len() + j.len()).saturating_sub(1);
         }
-        ends.push((pieces, strips));
+        ends.push(x);
     }
     let every = count.div_ceil(SETUP_COLUMNS).max(1);
-    for (fi, (piece_ends, strip_ends)) in ends.into_iter().enumerate() {
-        let (columns, strips, pairs) = {
+    for (fi, x) in ends.into_iter().enumerate() {
+        let (piece_ends, strip_ends, pairs) = (x.pieces, x.strips, x.pairs);
+        let (columns, strips) = {
             let Some(f) = e.set.faces.get_mut(fi) else {
                 continue;
             };
@@ -2988,17 +3105,20 @@ fn build<'a, 'm>(
                 }
             }
             f.piece_brackets = piece_ends.iter().map(|(_, _, b)| b.clone()).collect();
-            if every > 1 {
-                f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
-                f.strip_joins = strip_ends.into_iter().map(|(_, j, _)| j).collect();
-            }
-            (columns, strips, strip_of_piece(&f.pieces, &f.strips))
+            // Also where every join is asked for: `merge_close` may have dropped one.
+            f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
+            f.strip_joins = strip_ends
+                .into_iter()
+                .zip(x.edges)
+                .map(|((_, j, _), edge)| strip_joins(j, edge))
+                .collect();
+            (f.piece_corners, f.strip_corners) = (x.piece_corners, x.strip_corners);
+            (columns, strips)
         };
         // Each use's strip has its piece's pcurve and columns: its cell over a column is
-        // evaluated beside the piece's spans over it (sharing their curve coefficients),
-        // and charged and added after every column, in the order the strips came. A strip
-        // cell at the start is its value alone (its remainder is zero and it splits along
-        // `t`); a failed evaluation is kept apart, to be returned at its turn.
+        // charged and evaluated beside the piece's spans over it (sharing their curve
+        // coefficients), and added after every column, in the order the strips came. A strip
+        // cell at the start is its value alone (its remainder is zero and it splits along `t`).
         let mut first = vec![usize::MAX; pairs.len()];
         for (j, &(si, _, _)) in strips.iter().enumerate().rev() {
             if let Some(x) = first.get_mut(si) {
@@ -3006,7 +3126,6 @@ fn build<'a, 'm>(
             }
         }
         let mut early: Vec<Option<Ivl>> = vec![None; strips.len()];
-        let mut failed: BTreeMap<usize, MassError> = BTreeMap::new();
         for (pi, a, b) in columns {
             match start {
                 Start::Spans => e.column(fi, pi, a, b, 0)?,
@@ -3018,48 +3137,31 @@ fn build<'a, 'm>(
                 && (sj, sa, sb) == (si, a, b)
                 && let Some(slot) = early.get_mut(*j)
             {
-                match e.strip_cell(fi, si, a, b) {
-                    Ok(c) => *slot = Some(c.value),
-                    Err(err) => {
-                        failed.insert(*j, err);
-                    }
-                }
+                *slot = Some(e.strip_cell(fi, si, a, b)?.value);
                 *j += 1;
             }
         }
-        for (j, ((si, a, b), done)) in strips.into_iter().zip(early).enumerate() {
-            if let Some(err) = failed.remove(&j) {
-                e.charge(fi, STRIP_ORDER)?;
-                return Err(err);
-            }
-            if let Some(value) = done {
-                e.charge(fi, STRIP_ORDER)?;
-                e.insert(Cell {
-                    kind: Kind::Strip {
-                        face: fi,
-                        strip: si,
-                    },
-                    t0: a,
-                    t1: b,
-                    depth: 0,
-                    value,
-                    rem: 0.0,
-                    split_t: true,
-                });
+        for ((si, a, b), done) in strips.into_iter().zip(early) {
+            let cell = Cell {
+                kind: Kind::Strip {
+                    face: fi,
+                    strip: si,
+                },
+                t0: a,
+                t1: b,
+                depth: 0,
+                value: done.unwrap_or(Ivl::whole()),
+                rem: 0.0,
+                split_t: true,
+            };
+            if done.is_some() {
+                e.insert(cell);
             } else {
-                e.add(
-                    Kind::Strip {
-                        face: fi,
-                        strip: si,
-                    },
-                    a,
-                    b,
-                    0,
-                )?;
+                e.add(cell.kind, a, b, 0)?;
             }
         }
     }
-    Ok(e)
+    Ok(())
 }
 
 /// A face's loops in the change set: those of one body's face left unmatched by the other's,
@@ -3108,7 +3210,7 @@ fn change_parts<'a>(
             && sign_memo::surface_bits(fb).is_some_and(|sb| sb == sa)
         {
             // Each after loop takes the first unmatched before loop with its bits.
-            let mut by_bits: BTreeMap<Vec<u8>, std::collections::VecDeque<usize>> = BTreeMap::new();
+            let mut by_bits: BTreeMap<Vec<u8>, VecDeque<usize>> = BTreeMap::new();
             let before_loops: Vec<Loop<'a>> = fb.loops().collect();
             for (i, lp) in before_loops.iter().enumerate() {
                 if let Some(k) = sign_memo::loop_bits(*lp) {
@@ -3118,11 +3220,8 @@ fn change_parts<'a>(
             let mut matched = vec![false; before_loops.len()];
             let mut ua = Vec::new();
             for lp in fa.loops() {
-                let hit = sign_memo::loop_bits(lp).and_then(|k| {
-                    by_bits
-                        .get_mut(&k)
-                        .and_then(std::collections::VecDeque::pop_front)
-                });
+                let hit = sign_memo::loop_bits(lp)
+                    .and_then(|k| by_bits.get_mut(&k).and_then(VecDeque::pop_front));
                 match hit.and_then(|i| matched.get_mut(i)) {
                     Some(m) => *m = true,
                     None => ua.push(lp),
@@ -3292,6 +3391,8 @@ fn change_set<'a>(
             strips,
             piece_joins: Vec::new(),
             strip_joins: Vec::new(),
+            piece_corners: Vec::new(),
+            strip_corners: Vec::new(),
             piece_brackets: Vec::new(),
         });
     }
@@ -3306,25 +3407,125 @@ fn change_set<'a>(
     }))
 }
 
-/// For each piece, the strip of the same use: the first not yet taken with its pcurve and
-/// range (a piece's columns depend on no more, so the two have the same columns).
-fn strip_of_piece(pieces: &[Piece<'_>], strips: &[Strip<'_>]) -> Vec<Option<usize>> {
-    let mut taken = vec![false; strips.len()];
-    pieces
-        .iter()
-        .map(|p| {
-            let Path::Curve(c) = p.path else {
-                return None;
+/// What a face's columns are laid from: each piece's and strip's ends and joins, the pieces'
+/// strips ([`strip_of_piece`]) and the strips' edges' corners ([`edge_corners`]).
+struct Prepared {
+    pieces: Vec<ColumnEnds>,
+    strips: Vec<ColumnEnds>,
+    pairs: Vec<Option<usize>>,
+    edges: Vec<Joins>,
+    piece_corners: Vec<Arc<Corners>>,
+    strip_corners: Vec<Arc<Corners>>,
+}
+
+/// The work of finding a trim's column ends, charged before it: its samples, and the `knots`
+/// its joins are read from.
+fn setup_work(knots: usize) -> u64 {
+    1 + knots as u64 / 16
+}
+
+/// [`Prepared`] of a face, each part charged before it is read. A strip's edge has its corners
+/// where its trim crosses the surface's lines (a wall over a spline): both the strip and its
+/// piece end their columns at the corner, so a paired strip has its piece's ends.
+/// perf: they were found again for it.
+fn prepared(f: &FaceData<'_>, meter: &mut Meter<'_>) -> Result<Prepared, MassError> {
+    let s = f.face.surface();
+    let id = Entity::from(f.face.id());
+    let mut charge = |work| meter.charge(work).map_err(|x| fail(id, x));
+    let mut looked = 0_usize;
+    let pairs = strip_of_piece(&f.pieces, &f.strips, || {
+        looked += 1;
+        if looked.is_multiple_of(PAIRS_A_UNIT) {
+            charge(1)?;
+        }
+        Ok(())
+    })?;
+    let mut edges = Vec::with_capacity(f.strips.len());
+    for st in &f.strips {
+        if let Target::Curve(c) = st.edge {
+            charge(edge_knots(c, st.lo, st.hi) as u64 / 16)?;
+        }
+        edges.push(edge_corners(st));
+    }
+    let mut find = |p: &Piece<'_>, edge: Option<&Joins>, prove: bool| {
+        let (knots, corners) = match p.path {
+            Path::Curve(c) => (knots_of(c, p.lo, p.hi), Some(c)),
+            Path::Segment { .. } => (0, None),
+        };
+        charge(setup_work(knots))?;
+        let corners = corners.map_or_else(Corners::default, |c| Corners::of(c, p.lo, p.hi, ORDER));
+        Ok::<_, MassError>((piece_ends(s, p, edge, prove), Arc::new(corners)))
+    };
+    let (mut pieces, mut piece_corners) = (Vec::new(), Vec::new());
+    let mut own: Vec<Option<(ColumnEnds, Arc<Corners>)>> = vec![None; f.strips.len()];
+    for (p, si) in f.pieces.iter().zip(&pairs) {
+        let edge = si.and_then(|i| edges.get(i));
+        let (x, corners) = find(p, edge, true)?;
+        if let Some(slot) = si.and_then(|i| own.get_mut(i)) {
+            *slot = Some(((x.0.clone(), x.1.clone(), Vec::new()), Arc::clone(&corners)));
+        }
+        pieces.push(x);
+        piece_corners.push(corners);
+    }
+    let (mut strips, mut strip_corners) = (Vec::new(), Vec::new());
+    for ((st, edge), own) in f.strips.iter().zip(&edges).zip(own) {
+        let (x, corners) = if let Some(x) = own {
+            x
+        } else {
+            let p = Piece {
+                path: Path::Curve(st.pcurve),
+                lo: st.lo,
+                hi: st.hi,
+                sign: 1.0,
             };
-            let si = strips.iter().zip(&taken).position(|(st, &t)| {
-                !t && std::ptr::eq(st.pcurve, c) && st.lo == p.lo && st.hi == p.hi
-            })?;
-            if let Some(t) = taken.get_mut(si) {
-                *t = true;
-            }
-            Some(si)
-        })
-        .collect()
+            find(&p, Some(edge), false)?
+        };
+        strips.push(x);
+        strip_corners.push(corners);
+    }
+    Ok(Prepared {
+        pieces,
+        strips,
+        pairs,
+        edges,
+        piece_corners,
+        strip_corners,
+    })
+}
+
+/// How many pieces and strips are looked at for one unit of work.
+const PAIRS_A_UNIT: usize = 64;
+
+/// For each piece, the strip of the same use: the first not yet taken with its pcurve and
+/// range (a piece's columns depend on no more, so the two have the same columns). Each piece
+/// and strip is looked at once, `look` called before it.
+fn strip_of_piece(
+    pieces: &[Piece<'_>],
+    strips: &[Strip<'_>],
+    mut look: impl FnMut() -> Result<(), MassError>,
+) -> Result<Vec<Option<usize>>, MassError> {
+    // The curve itself, not its shape. `-0.0 + 0.0` is `0.0`: the two are one end.
+    let key = |c: &Curve2, lo: f64, hi: f64| {
+        let at = std::ptr::from_ref(c).addr();
+        (at, (lo + 0.0).to_bits(), (hi + 0.0).to_bits())
+    };
+    let mut free: BTreeMap<_, VecDeque<usize>> = BTreeMap::new();
+    for (i, st) in strips.iter().enumerate() {
+        look()?;
+        let k = key(st.pcurve, st.lo, st.hi);
+        free.entry(k).or_default().push_back(i);
+    }
+    let mut out = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        look()?;
+        out.push(match p.path {
+            Path::Curve(c) => free
+                .get_mut(&key(c, p.lo, p.hi))
+                .and_then(VecDeque::pop_front),
+            Path::Segment { .. } => None,
+        });
+    }
+    Ok(out)
 }
 
 /// The samples lying exactly on one of `lines` that a neighbour leaves (a sign change
@@ -3340,14 +3541,47 @@ fn on_lines(samples: &[(f64, f64)], lines: &[f64]) -> Vec<f64> {
     out
 }
 
-/// A piece's column ends, and apart its own joins (its trim's knots, see [`curve_joins`])
+/// A piece's column ends, and apart its own joins (its trim's knots, see [`sure_joins`])
 /// and the proved brackets about its crossings of the break lines (sorted by `at`).
 type ColumnEnds = (Vec<f64>, Joins, Vec<Bracket>);
+
+/// A strip's joins: its pcurve's (`joins`), and its edge's ([`edge_corners`]).
+/// No column ends at a join of the edge alone, so a strip's cell can have it inside.
+fn strip_joins(mut joins: Joins, edge: Joins) -> Joins {
+    joins.extend(edge);
+    in_order(&mut joins);
+    joins
+}
+
+/// The joins of a strip's edge where the strip's Taylor form fails.
+fn edge_corners(st: &Strip<'_>) -> Joins {
+    let Target::Curve(c) = st.edge else {
+        return Vec::new();
+    };
+    let mut joins = edge_joins(c, st.lo, st.hi);
+    joins.retain(|j| j.1 < STRIP_ORDER);
+    joins
+}
+
+/// The join of `joins` that a crossing found at `t` is, to its last bits; else `t`.
+/// perf: a column that ends beside its edge's corner, and not on it, has the corner inside:
+/// its strip is then bounded across it, and split there.
+fn at_corner(joins: &[(f64, usize)], t: f64) -> f64 {
+    let i = joins.partition_point(|j| j.0 < t);
+    let off = |x: f64| (x - t).abs();
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| joins.get(i).map(|j| j.0))
+        .filter(|&x| few_ulps(x, t))
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .unwrap_or(t)
+}
 
 /// A piece's columns: split at its own breaks and where it crosses a break line.
 #[cfg(test)]
 fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
-    let (ends, joins, _) = piece_ends(s, p, false);
+    let (ends, joins, _) = piece_ends(s, p, None, false);
     columns_of(&ends, &joins, 1)
 }
 
@@ -3372,20 +3606,26 @@ fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f
         .collect()
 }
 
+/// Whether two column ends are too near for a column between them.
+fn few_ulps(a: f64, b: f64) -> bool {
+    (b - a).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)
+}
+
 /// Sorted column ends with each interior end a few ulps from the one before it dropped
 /// (the last end moves onto the last kept place instead, so the first and last stay put).
 /// A column that thin is no column: its `t` cannot be halved, so a cell over it never
 /// narrows, while the column it joins covers the same `t` and splits where a break line
 /// it may now straddle by an ulp says to (a cell over a line hulls every patch it meets).
+/// A dropped end can be a corner of the trim, however short the span is that it ends: the cell
+/// over it finds it in its piece's joins ([`Engine::joins`]).
 fn merge_close(ends: &[f64]) -> Vec<f64> {
-    let close = |a: f64, b: f64| b - a <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
     let mut out: Vec<f64> = Vec::with_capacity(ends.len());
     for (i, &e) in ends.iter().enumerate() {
         let last_end = i + 1 == ends.len();
         match out.last().copied() {
             // The first end stays; a close end after it goes unless it is the last.
-            Some(prev) if close(prev, e) && out.len() == 1 && !last_end => {}
-            Some(prev) if close(prev, e) && out.len() > 1 => {
+            Some(prev) if few_ulps(prev, e) && out.len() == 1 && !last_end => {}
+            Some(prev) if few_ulps(prev, e) && out.len() > 1 => {
                 if last_end {
                     out.pop();
                     out.push(e);
@@ -3398,9 +3638,10 @@ fn merge_close(ends: &[f64]) -> Vec<f64> {
 }
 
 /// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins;
+/// a crossing at a corner of its edge (`edge`, [`edge_corners`]) is put on it ([`at_corner`]);
 /// with `prove` on a net, a proved bracket about each crossing whose sides its point
 /// enclosures decide.
-fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
+fn piece_ends(s: &Surface, p: &Piece<'_>, edge: Option<&Joins>, prove: bool) -> ColumnEnds {
     // Only a net's cells take a bracket apart ([`Engine::slivers`]).
     let prove = prove && s.net().is_some();
     let pts: Vec<(f64, Point2)> = (0..=SAMPLES)
@@ -3424,7 +3665,7 @@ fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
     let mut ends = vec![p.lo, p.hi];
     let mut brackets = Vec::new();
     let joins = match p.path {
-        Path::Curve(c) => curve_joins(c, p.lo, p.hi),
+        Path::Curve(c) => sure_joins(c, p.lo, p.hi),
         Path::Segment { .. } => Vec::new(),
     };
     if ulo <= uhi && vlo <= vhi {
@@ -3438,7 +3679,8 @@ fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
                 let q = p.point(t);
                 if k == 0 { q.x } else { q.y }
             };
-            for c in crossings(samples, lines, coord) {
+            for mut c in crossings(samples, lines, coord) {
+                c.at = edge.map_or(c.at, |e| at_corner(e, c.at));
                 ends.push(c.at);
                 let side = |t: f64| {
                     let x = p
@@ -3769,7 +4011,7 @@ fn thick_sign_of(
         let mut thin: Option<f64> = None;
         let v = loop {
             let t = thin.unwrap_or(gate);
-            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c| spent(x, c, t))?;
+            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c, _| spent(x, c, t))?;
             if decided(v) || !inside(v, t) {
                 break v;
             }
@@ -3800,7 +4042,7 @@ fn thick_sign_of(
         let t = thin.unwrap_or(0.0);
         let (w, _) = e.run_unless(
             |x| decided(x) || (thin.is_some() && inside(x, t)),
-            |x, c| {
+            |x, c, _| {
                 if thin.is_some() {
                     spent(x, c, t)
                 } else {
@@ -4130,7 +4372,7 @@ mod tests {
             .unwrap()
             .with_period(ParamAxis::U)
             .unwrap();
-        let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+        let s = Surface::Nurbs(Arc::new(net.clone()));
         let whole = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
         let ivls = |b: [Ivl; 2]| [b[0].lo, b[0].hi, b[1].lo, b[1].hi];
         assert_eq!(ivls(region_box(&s, &net, None)), ivls(whole));
@@ -4197,7 +4439,6 @@ mod tests {
     /// [`bumped_block`] with `spans` knot spans each way on its top.
     fn bumped_block_of(spans: u32) -> Brep {
         use scx_nurbs_surface::Net;
-        use std::sync::Arc;
         let doc = scx_brep::Document::default();
         let generated = || {
             scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Block, 0, 1)
@@ -4632,13 +4873,50 @@ mod tests {
         ];
         let strips = [strip(c, 0.0, 1.0), strip(d, 0.0, 1.0), strip(c, 0.0, 1.0)];
         assert_eq!(
-            strip_of_piece(&pieces, &strips),
+            strip_of_piece(&pieces, &strips, || Ok(())).unwrap(),
             vec![Some(1), None, Some(0), Some(2), None]
         );
+        // the two zeros are one end
+        let (pieces, strips) = ([piece(c, -0.0, 1.0)], [strip(c, 0.0, 1.0)]);
+        let pairs = strip_of_piece(&pieces, &strips, || Ok(())).unwrap();
+        assert_eq!(pairs, vec![Some(0)]);
     }
 
-    /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
-    /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
+    /// Both middles a run is read about lie in it and before its end, for a range of any size
+    /// and place: one float wide, subnormal, or so wide that its length overflows.
+    #[test]
+    fn a_run_s_middle_is_before_its_end() {
+        let tiny = f64::from_bits(1);
+        let mut from = vec![
+            0.0,
+            1.0,
+            0.4,
+            1e6,
+            1e-300,
+            1e308,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        ];
+        from.extend((1..9_u64).map(f64::from_bits));
+        from.extend(from.clone().iter().map(|x| -x));
+        let mut ranges = vec![(-f64::MAX, f64::MAX), (-tiny, tiny), (-1.0, tiny)];
+        for lo in from {
+            let mut hi = lo;
+            for _ in 0..9 {
+                hi = hi.next_up();
+                ranges.push((lo, hi));
+            }
+            ranges.extend([(lo, lo + 1.0), (lo, lo + 1e300), (lo, f64::MAX)]);
+        }
+        ranges.retain(|&(lo, hi)| lo < hi && hi.is_finite());
+        assert!(ranges.len() > 300);
+        for (lo, hi) in ranges {
+            for m in [middle(lo, hi), patch::short_of(0.5 * lo + 0.5 * hi, lo, hi)] {
+                assert!(lo <= m && m < hi, "{lo:e} {hi:e}: {m:e}");
+            }
+        }
+    }
+
     /// A start grouping a trim's knots keeps every `every`-th of them and every other end.
     #[test]
     fn grouped_columns_keep_every_other_end() {
@@ -4652,13 +4930,252 @@ mod tests {
         assert!(within(&joins, 0.3, 0.4).is_empty());
     }
 
+    /// A plane face of a block, and a polyline on it through `points` with the inner knots
+    /// `inner` of `[0, 1]`, moved by `shift`: its edge, its pcurve through the plane's chart,
+    /// and their range.
+    fn moved_trim<'b>(
+        b: &'b Brep,
+        inner: &[f64],
+        points: &[(f64, f64)],
+        shift: scx_curve::ParamShift,
+    ) -> (Face<'b>, Curve, Curve2, (f64, f64)) {
+        use scx_curve::{Chart, ChartKind, OnChart, shifted_nurbs};
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::NurbsCurve;
+        let (face, _) = body_weights(b).into_iter().next().unwrap();
+        let Surface::Plane(p) = face.surface() else {
+            panic!("a block's face is a plane");
+        };
+        let chart = Chart::new(*p.frame(), Sense::Forward, ChartKind::Plane).unwrap();
+        let at = |&(u, v): &(f64, f64)| {
+            let q = p.point(Point2::new(u, v));
+            [q.x, q.y, q.z]
+        };
+        let mut knots = vec![0.0, 0.0];
+        knots.extend(inner);
+        knots.extend([1.0, 1.0]);
+        let knots = KnotVector::new(1, knots).unwrap();
+        let c = NurbsCurve::new(knots, points.iter().map(at).collect(), None).unwrap();
+        let edge = Curve::Nurbs(Arc::new(shifted_nurbs(&c, shift).unwrap()));
+        let end = |q: Option<&(f64, f64)>| q.map(|&(u, v)| Point2::new(u, v)).unwrap();
+        let line = [end(points.first()), end(points.last())];
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let on = OnChart::new(Curve::Nurbs(Arc::new(c)), chart, over, line).unwrap();
+        let pcurve = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+        (face, edge, pcurve, (shift.apply(0.0), shift.apply(1.0)))
+    }
+
+    fn piece_of(c: &Curve2, (lo, hi): (f64, f64)) -> Piece<'_> {
+        Piece {
+            path: Path::Curve(c),
+            lo,
+            hi,
+            sign: 1.0,
+        }
+    }
+
+    fn strip_on<'x>(c: &'x Curve2, edge: &'x Curve, (lo, hi): (f64, f64)) -> Strip<'x> {
+        Strip {
+            pcurve: c,
+            edge: Target::Curve(edge),
+            lo,
+            hi,
+            reach: 1.0,
+            sign: 1.0,
+        }
+    }
+
+    fn one_face<'x>(face: Face<'x>, pieces: Vec<Piece<'x>>, strips: Vec<Strip<'x>>) -> Set<'x> {
+        Set {
+            faces: vec![FaceData {
+                face,
+                weight: 1.0,
+                base: 0.0,
+                pieces,
+                strips,
+                piece_joins: Vec::new(),
+                strip_joins: Vec::new(),
+                piece_corners: Vec::new(),
+                strip_corners: Vec::new(),
+                piece_brackets: Vec::new(),
+            }],
+            flux: Flux::z(-3.0),
+            caps: Ivl::from(0.0),
+            whole: Ivl::from(0.0),
+            corners: 0.0,
+            recharted: false,
+        }
+    }
+
+    /// A strip beside its own piece, whose cells the start evaluates early, is charged what it
+    /// is charged alone but for its column ends, which are its piece's: a series for each run
+    /// about a moved pcurve's knots. Whatever the budget, no run is evaluated before it is paid.
+    #[test]
+    fn a_strip_beside_its_piece_is_charged_for_its_runs() {
+        let b = block();
+        let shift = scx_curve::ParamShift::try_affine(0.37, 0.3).unwrap();
+        let points = [(0.1, 0.1), (0.3, 0.2), (0.9, 0.8)];
+        let (face, edge, pcurve, over) = moved_trim(&b, &[0.4], &points, shift);
+        let run = |piece: bool, strip: bool, limit: u64| {
+            let pieces = piece.then(|| piece_of(&pcurve, over));
+            let strips = strip.then(|| strip_on(&pcurve, &edge, over));
+            let set = one_face(
+                face,
+                pieces.into_iter().collect(),
+                strips.into_iter().collect(),
+            );
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut e = unlaid(set, Meter::new(&mut budget, &stop));
+            let done = lay(&mut e, Start::Spans);
+            let runs = e.runs_read;
+            (done, budget.used(), runs)
+        };
+        let used = |piece, strip| run(piece, strip, u64::MAX).1;
+        let alone = used(false, true);
+        // more than one series for a column
+        assert!(alone > 2 * work(STRIP_ORDER), "{alone}");
+        let both = used(true, true);
+        assert_eq!(both, used(true, false) + alone - setup_work(1));
+        for limit in 0..both {
+            let (done, _, runs) = run(true, true, limit);
+            assert!(matches!(done, Err(MassError::Exhausted { .. })), "{done:?}");
+            assert!(runs as u64 * work(0) <= limit, "{runs} runs for {limit}");
+        }
+        // the last charge is a strip's, and its cell is not evaluated without it
+        assert!(run(true, true, both - 1).2 < run(true, true, both).2);
+    }
+
+    /// A face of 4,096 pieces, their strips the other way round and half of them another
+    /// curve's: each is looked at once, and the walk is paid for and can be stopped.
+    #[test]
+    fn a_large_split_face_is_paired_in_one_walk() {
+        const N: usize = 4096;
+        let b = block();
+        let shift = scx_curve::ParamShift::NONE;
+        let (face, edge, c, _) = moved_trim(&b, &[], &[(0.1, 0.1), (0.9, 0.8)], shift);
+        let d = c.clone();
+        let over = |i: usize| (i as f64 / N as f64, (i + 1) as f64 / N as f64);
+        let pieces: Vec<Piece<'_>> = (0..N).map(|i| piece_of(&c, over(i))).collect();
+        let strips: Vec<Strip<'_>> = (0..N)
+            .rev()
+            .map(|i| strip_on(if i % 2 == 0 { &c } else { &d }, &edge, over(i)))
+            .collect();
+        let mut looked = 0;
+        let pairs = strip_of_piece(&pieces, &strips, || {
+            looked += 1;
+            Ok(())
+        });
+        let right = (0..N).map(|i| (i % 2 == 0).then(|| N - 1 - i));
+        assert_eq!(pairs.unwrap(), right.collect::<Vec<_>>());
+        assert_eq!(looked, 2 * N);
+        // a stop seen on the way ends it there, among the strips or the pieces
+        for last in [100, N + 100] {
+            let mut looked = 0;
+            let stopped = strip_of_piece(&pieces, &strips, || {
+                looked += 1;
+                if looked == last {
+                    return Err(MassError::Cancelled);
+                }
+                Ok(())
+            });
+            assert!(matches!(stopped, Err(MassError::Cancelled)) && looked == last);
+        }
+        let set = one_face(face, pieces, strips);
+        let prepare = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let x = prepared(&set.faces[0], &mut Meter::new(&mut budget, stop));
+            (x.map(|x| x.pairs.len()), budget.used())
+        };
+        // a unit for 64 looks, one for each piece, and for each strip that has no piece
+        let (all, used) = prepare(u64::MAX, &Stop::new());
+        assert_eq!(
+            (all.unwrap(), used),
+            (N, (2 * N / PAIRS_A_UNIT + N + N / 2) as u64)
+        );
+        for limit in [0, 3, 200, used - 1] {
+            let (short, used) = prepare(limit, &Stop::new());
+            assert!(matches!(short, Err(MassError::Exhausted { .. })), "{limit}");
+            assert_eq!(used, limit + 1);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, used) = prepare(u64::MAX, &stop);
+        assert!(matches!(stopped, Err(MassError::Cancelled)) && used == 0);
+    }
+
+    /// A moved trim of 4,096 spans cut into 256 pieces: each knot is read a few times in all,
+    /// not once for each piece, and its strips read none again. A small budget, or a stop, ends
+    /// the preparation.
+    #[test]
+    fn a_dense_moved_trim_is_read_once() {
+        const N: usize = 4096;
+        const CUTS: usize = 256;
+        let b = block();
+        let shift = scx_curve::ParamShift::try_affine(0.37, 0.3).unwrap();
+        let at = |i: usize| i as f64 / N as f64;
+        let inner: Vec<f64> = (1..N).map(at).collect();
+        let points: Vec<(f64, f64)> = (0..=N)
+            .map(|i| (0.1 + 0.8 * at(i), 0.2 + 0.1 * (i % 2) as f64))
+            .collect();
+        let (face, edge, pcurve, _) = moved_trim(&b, &inner, &points, shift);
+        // cut between the knots
+        let cut = |i: usize| match i {
+            0 | CUTS => shift.apply((i / CUTS) as f64),
+            _ => shift.apply((i as f64 + 0.03) / CUTS as f64),
+        };
+        let over = |i| (cut(i), cut(i + 1));
+        let set = one_face(
+            face,
+            (0..CUTS).map(|i| piece_of(&pcurve, over(i))).collect(),
+            (0..CUTS)
+                .map(|i| strip_on(&pcurve, &edge, over(i)))
+                .collect(),
+        );
+        // what the joins and the corners are read from: a few knots more than all, once
+        let knots: usize = (0..CUTS)
+            .map(|i| knots_of(&pcurve, cut(i), cut(i + 1)))
+            .sum();
+        assert!((N - 1..N + CUTS).contains(&knots), "{knots}");
+        let on_edge: usize = (0..CUTS)
+            .map(|i| edge_knots(&edge, cut(i), cut(i + 1)))
+            .sum();
+        assert_eq!(on_edge, N - 1);
+        let prepare = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let x = prepared(&set.faces[0], &mut Meter::new(&mut budget, stop));
+            (x, budget.used())
+        };
+        let (x, used) = prepare(u64::MAX, &Stop::new());
+        let x = x.unwrap();
+        // each piece's knots and its edge's, the strips' none again
+        let pays = (CUTS + 2 * CUTS / PAIRS_A_UNIT) as u64;
+        let most = pays + 2 * (N / 16) as u64;
+        assert!((most - 2 * CUTS as u64..=most).contains(&used), "{used}");
+        for (i, corners) in x.piece_corners.iter().enumerate() {
+            let (lo, hi) = (cut(i), cut(i + 1));
+            assert!(corners.within(lo, hi, 1) && corners.within(lo, hi, ORDER));
+            // two a knot; the trim's own end is none
+            let knots = N / CUTS - usize::from(i + 1 == CUTS);
+            assert_eq!(x.pieces[i].1.len(), 2 * knots);
+            assert!(Arc::ptr_eq(corners, &x.strip_corners[i]));
+        }
+        for limit in [0, 1, 50, 300, used - 1] {
+            let (short, _) = prepare(limit, &Stop::new());
+            assert!(matches!(short, Err(MassError::Exhausted { .. })), "{limit}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, used) = prepare(u64::MAX, &stop);
+        assert!(matches!(stopped, Err(MassError::Cancelled)) && used == 0);
+    }
+
     /// A span across a trim's `C^1` joins (a quadratic's simple knots, its second
     /// derivative jumping) holds the cells between them, each enclosed to its full order
     /// (at the full order across the joins it would not); it is split at its middle join.
     #[test]
     fn a_cell_across_joins_holds_the_cells_between_them() {
+        use crate::breaks::curve_joins;
         use scx_nurbs::{KnotVector, NurbsCurve};
-        use std::sync::Arc;
         let b = block();
         // A face of constant `z`, clear of `z0`.
         let flux = Flux::z(-3.0);
@@ -4708,6 +5225,8 @@ mod tests {
                     strips: Vec::new(),
                     piece_joins: vec![joins.clone()],
                     strip_joins: Vec::new(),
+                    piece_corners: Vec::new(),
+                    strip_corners: Vec::new(),
                     piece_brackets: Vec::new(),
                 }],
                 flux,
@@ -4724,8 +5243,11 @@ mod tests {
             hi: 0.0,
             open: 0,
             drift: 0.0,
+            stuck: 0.0,
             memo: Memo::new(),
             spans: BTreeMap::new(),
+            #[cfg(test)]
+            runs_read: 0,
         };
         let span = |t0: f64, t1: f64, order: usize| Cell {
             kind: Kind::Span {
@@ -4809,6 +5331,8 @@ mod tests {
         assert!((a + Ivl::new(0.0, 0.5) * (b - a)).lo < 0.1);
     }
 
+    /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
+    /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
     #[test]
     fn moments_hold_their_closed_forms() {
         let (p, a) = moments(Ivl::from(-1.0), Ivl::from(2.0), 5);
@@ -4839,7 +5363,7 @@ mod tests {
             .iter()
             .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
             .collect();
-        let s = Surface::Nurbs(std::sync::Arc::new(
+        let s = Surface::Nurbs(Arc::new(
             NurbsSurface::new(ku, kv, Net::new(5, 2, pts).unwrap(), None).unwrap(),
         ));
         let (u, v) = (Ivl::new(0.0, 0.5), Ivl::new(0.25, 0.75));
@@ -4883,7 +5407,7 @@ mod tests {
                 .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
                 .collect();
             let wts: Vec<f64> = ws.iter().flat_map(|&w| [w, w]).collect();
-            let s = Surface::Nurbs(std::sync::Arc::new(
+            let s = Surface::Nurbs(Arc::new(
                 NurbsSurface::new(
                     ku,
                     kv,

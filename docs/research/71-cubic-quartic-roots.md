@@ -277,6 +277,11 @@ below check every case against exact Sturm counts and sign changes):
   `PLAIN_STEPS = 8192`; the polish limit stays 100. No measured cost (the same counts
   with 100). Unit test `roots_in_groups_far_apart` (one cubic, three quartics, each
   verified exactly).
+- **Polish beside an almost multiple root (later).** There the plain slope can be only
+  rounding, and the compensated steps went from side to side until the limit of 100. Now a
+  step that does not halve the least value so far is followed by a bisection, and both
+  loops have the one limit `SEARCH_STEPS = 8192`. Unit tests
+  `quartic_almost_quadruple_root` and `quartic_almost_triple_root_in_a_wide_bracket`.
 - **Quartic critical points near zero.** The quartic's derivative roots near zero lost
   their digits when the inner model start was measured from the far end (fixed by the
   nearer-end start above).

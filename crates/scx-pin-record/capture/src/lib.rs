@@ -10,7 +10,9 @@
 //! `bodies/<hash>.bodies.json.gz` (shared by every case on the same body) and the case as
 //! `pt-<hash>.json`, the hash of its op, params and record, so a call two tests make is one
 //! case naming both tests in `from_pin_test`. Then it makes the pin's call unchanged. Nothing
-//! is written unless `SCX_CAPTURE_DIR` names the output directory.
+//! is written unless `SCX_CAPTURE_DIR` names the output directory. With capture enabled,
+//! a storage or decode error fails the test with the path and cause. A case is published
+//! only after its complete body is available.
 //!
 //! A call the case format cannot state exactly (open corners, a contract or chamfer corner
 //! other than the default, a repeated edge, a body the record cannot carry) is not written as
@@ -23,16 +25,19 @@
 //! to the pin's `solidcore-ops/tests` and `../solidcore` (beside this directory) to the pin's
 //! `solidcore` crate, as the pin's own layout has them. Calls made on threads a test spawns
 //! carry no test name and are left out of the corpus.
+//!
+//! Give each output directory one writer process at a time. The lock on the files holds within
+//! one process only, so run the tests with `cargo test`, not with `cargo nextest`, which starts
+//! a process for each test. This holds for `skipped.tsv` too.
 
 #![allow(missing_docs, clippy::too_many_arguments)]
 
 pub use real_ops::*;
 
+use output::Case;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 /// `solidcore_ops::blend`, with the wrapped entries in place of the pin's.
 pub mod blend {
@@ -47,23 +52,9 @@ pub mod boolean {
 }
 
 mod booleans;
+mod output;
 
-/// Serialises the case files' read-merge-write: tests run on many threads of one process.
-static WRITE: Mutex<()> = Mutex::new(());
-
-pub(crate) fn out_dir() -> Option<PathBuf> {
-    std::env::var_os("SCX_CAPTURE_DIR").map(PathBuf::from)
-}
-
-/// FNV-1a, 64 bits: a hash stable across runs and builds, for the case and body file names.
-fn fnv(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
+const SOURCE: &str = "solidcore pin 1551075095 tests";
 
 /// The running test, as libtest names its thread (`<file>::<test>` in the one-binary layout).
 fn test_name() -> String {
@@ -86,19 +77,9 @@ fn pin_test() -> String {
     }
 }
 
-pub(crate) fn skip(op: &str, why: &str) {
-    let Some(dir) = out_dir() else { return };
-    let _g = WRITE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("skipped.tsv"))
-    {
-        let _ = writeln!(f, "{}\t{op}\t{why}", pin_test());
-    }
+fn capture_call(op: &str, prepare: impl FnOnce() -> std::result::Result<Case, String>) {
+    let dir = std::env::var_os("SCX_CAPTURE_DIR").map(PathBuf::from);
+    output::capture(dir.as_deref(), pin_test, op, prepare);
 }
 
 /// The input body as the record, and the record index of each of the body's native edges and
@@ -148,69 +129,6 @@ fn picks(map: &[Option<usize>], native: &[usize]) -> std::result::Result<Value, 
     Ok(json!({ "kind": "edge", "picked": out }))
 }
 
-/// Writes the case for one call of area `area` (`fillets`, `booleans`) on the bodies
-/// `records`, named `b0`, `b1`, ... in the case.
-pub(crate) fn write_case(area: &str, op: &str, params: Value, records: &[&Value]) {
-    let Some(dir) = out_dir() else { return };
-    let dir = dir.join(area);
-    let names: Vec<String> = (0..records.len()).map(|i| format!("b{i}")).collect();
-    let bodies: serde_json::Map<String, Value> = names
-        .iter()
-        .zip(records)
-        .map(|(n, r)| (n.clone(), (*r).clone()))
-        .collect();
-    let rec_text = Value::Object(bodies.clone()).to_string();
-    let rh = fnv(&rec_text);
-    let out = format!("b{}", records.len());
-    let call = json!({ "inputs": names, "op": op, "outputs": [out], "params": params });
-    let ch = fnv(&format!("{call} {rh:016x}"));
-    let name = format!("pt-{ch:016x}");
-    let body_file = format!("bodies/{rh:016x}.bodies.json.gz");
-    let test = pin_test();
-    let _g = WRITE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _ = std::fs::create_dir_all(dir.join("bodies"));
-    let bp = dir.join(&body_file);
-    if !bp.exists() {
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-        if gz.write_all(rec_text.as_bytes()).is_err() {
-            return;
-        }
-        let Ok(bytes) = gz.finish() else { return };
-        if std::fs::write(&bp, bytes).is_err() {
-            return;
-        }
-    }
-    let cp = dir.join(format!("{name}.json"));
-    let mut tests: BTreeSet<String> = std::fs::read_to_string(&cp)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["from_pin_test"].as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-    tests.insert(test);
-    let case = json!({
-        "area": "pin_tests",
-        "case": name,
-        "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)",
-        "from_pin_test": tests,
-        "sources": ["solidcore pin 1551075095 tests"],
-        "bodies": names
-            .iter()
-            .map(|n| (n.clone(), json!({ "keeping_splines": false, "trusted": true })))
-            .collect::<serde_json::Map<String, Value>>(),
-        "calls": [call],
-        "records": body_file,
-        "expected": {},
-    });
-    if let Ok(text) = serde_json::to_string_pretty(&case) {
-        let _ = std::fs::write(cp, text + "\n");
-    }
-}
-
 fn kind_word(k: Blend) -> &'static str {
     match k {
         Blend::Round => "round",
@@ -239,10 +157,7 @@ fn blend_case(
     setbacks: &[SetBack],
     corners: Corners,
     options: BlendOptions,
-) -> std::result::Result<(), String> {
-    if out_dir().is_none() {
-        return Ok(());
-    }
+) -> std::result::Result<Case, String> {
     if corners != Corners::Filled {
         return Err("corners open".into());
     }
@@ -287,14 +202,14 @@ fn blend_case(
         }
     };
     let sel = picks(&s.edges, &edges)?;
-    if setbacks.is_empty() {
+    let (op, params) = if setbacks.is_empty() {
         let params = json!({
             "edges": sel,
             "kind": kind_word(kind),
             "sizes": sizes,
             "turn": turn_word(options.turn),
         });
-        write_case("fillets", "blend_dropping", params, &[&s.record]);
+        ("blend_dropping", params)
     } else {
         if options.turn != Turn::Mitre {
             return Err(format!("setbacks with turn {:?}", options.turn));
@@ -316,9 +231,15 @@ fn blend_case(
             "setbacks": setbacks.iter().map(|b| b.distance).collect::<Vec<_>>(),
             "corners": { "kind": "vertex", "picked": cs },
         });
-        write_case("fillets", "blend_setback", params, &[&s.record]);
-    }
-    Ok(())
+        ("blend_setback", params)
+    };
+    Ok(Case {
+        area: "fillets",
+        source: SOURCE,
+        op,
+        params,
+        records: vec![s.record],
+    })
 }
 
 fn capture_blend(
@@ -331,9 +252,9 @@ fn capture_blend(
     corners: Corners,
     options: BlendOptions,
 ) {
-    if let Err(why) = blend_case(body, order, kind, edges, sizes, setbacks, corners, options) {
-        skip("blend", &why);
-    }
+    capture_call("blend", || {
+        blend_case(body, order, kind, edges, sizes, setbacks, corners, options)
+    });
 }
 
 /// The pin's `blend`, captured.

@@ -1,17 +1,21 @@
 // Written for solidcorex. Apache-2.0.
 //! The Full check's work is charged to its caller (rows `PF3426`, `PF3380`): it notes what it
 //! spent on the context's scratch as any operation does, so a caller metering its own budget
-//! across the check is charged it; a budget short of the check leaves it out of budget
-//! (exhausted, or undecided where a share ran out), never clean; and a stop set while it runs
-//! ends it cancelled. On a real record: the loft to a tangent tip, whose pole corners are
+//! across the check is charged it; on a budget short of the check it is clean only where every pair
+//! was proved, else exhausted or undecided; and a stop set while it runs ends it cancelled. On a real record: the loft to a tangent tip, whose pole corners are
 //! proved by the corner reads that polled nothing before.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::trivially_copy_pass_by_ref)]
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{CheckError, Findings, Scope, check};
+use scx_check::{CheckError, Finding, Findings, Scope, check};
 use scx_num::budget::{Budget, Stop};
+use scx_num::math::Affine;
+
+use crate::faces_cross_curved_joint::{THROUGH, WHOLE, body as joint};
 
 fn record(doc: &Document) -> Brep {
     scx_record::read_text(
@@ -56,32 +60,89 @@ fn the_check_notes_its_work_and_a_metered_caller_is_charged_it() {
     assert_eq!(own.used(), found.spent.work);
 }
 
+/// The check of `body` on `limit` units: whether it is clean, which it may be only with the findings
+/// of the check on no limit, `full`. Else it ran out, or what is open is open by name, and no
+/// finding is another than the full check's.
+fn clean_on(body: &Brep, doc: &Document, limit: u64, full: &Findings) -> bool {
+    let settings = Settings::new().with_budget(limit);
+    let (got, charged) = run(body, doc, &settings, &Stop::new());
+    assert!(charged > 0, "{limit}");
+    match got {
+        Err(CheckError::Exhausted { limit: l }) => {
+            assert_eq!(l, limit);
+            false
+        }
+        Err(e) => panic!("{limit}: {e:?}"),
+        Ok(f) => {
+            assert_eq!(charged, f.spent.work);
+            assert!(
+                f.list.iter().all(|x| full.list.contains(x)),
+                "{limit}: {f:?}"
+            );
+            if f.undecided.is_empty() {
+                assert_eq!((&f.list, f.class), (&full.list, full.class), "{limit}");
+                assert_eq!(f.unchecked, full.unchecked, "{limit}");
+                assert!(!f.ran_short(), "{limit}: {f:?}");
+            } else {
+                assert!(f.ran_short(), "{limit}: open and not for the budget: {f:?}");
+            }
+            f.is_clean()
+        }
+    }
+}
+
 #[test]
-fn a_budget_short_of_the_check_is_out_of_budget_never_clean() {
+fn a_check_on_a_short_budget_is_clean_only_where_every_pair_was_proved() {
     let doc = Document::default();
     let body = record(&doc);
-    let full = run(&body, &doc, &Settings::new(), &Stop::new())
-        .0
-        .unwrap()
-        .spent
-        .work;
-    for limit in [10, full / 8, full / 4, full / 2, full - 1] {
-        let (got, charged) = run(
-            &body,
-            &doc,
-            &Settings::new().with_budget(limit),
-            &Stop::new(),
-        );
-        assert!(charged > 0, "{limit}");
-        match got {
-            Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
-            Err(e) => panic!("{limit}: {e:?}"),
-            // a part whose share ran out is left undecided, never decided clean
-            Ok(f) => {
-                assert!(!f.undecided.is_empty(), "{limit}: {f:?}");
-                assert_eq!(charged, f.spent.work);
-            }
+    let full = run(&body, &doc, &Settings::new(), &Stop::new()).0.unwrap();
+    assert!(full.is_clean());
+    let whole = full.spent.work;
+    let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut ask = |limit: u64| {
+        *seen
+            .entry(limit)
+            .or_insert_with(|| clean_on(&body, &doc, limit, &full))
+    };
+    for k in 1..=40 {
+        ask(whole * k / 32);
+    }
+    // the least budget it is clean on, and unit steps about it and about the whole check's
+    let (mut open, mut clean) = (1, whole);
+    while clean - open > 1 {
+        let mid = u64::midpoint(open, clean);
+        if ask(mid) {
+            clean = mid;
+        } else {
+            open = mid;
         }
+    }
+    for by in 0..8 {
+        ask(clean - by);
+        ask(clean + by);
+        ask(whole - by);
+        ask(whole + by);
+    }
+    // the four pairs whose search runs out are proved for less than their search takes
+    assert!(clean < whole, "{clean} of {whole}");
+    // clean on one budget, it is clean on every larger one
+    let wrong: Vec<_> = seen.iter().filter(|&(&l, &c)| c != (l >= clean)).collect();
+    assert!(wrong.is_empty(), "from {clean} on: {wrong:?}");
+}
+
+/// A wall that starts under a curved sheet's edge and comes up through the sheet fails the check, and
+/// is clean on no budget.
+#[test]
+fn a_body_that_fails_the_check_is_clean_on_no_budget() {
+    let doc = Document::default();
+    let body = joint(WHOLE, THROUGH, &Affine::IDENTITY, false);
+    let full = run(&body, &doc, &Settings::new(), &Stop::new()).0.unwrap();
+    let cross = |f: &Finding| matches!(f, Finding::FacesCross { .. });
+    assert!(full.list.iter().any(cross), "{full:?}");
+    let whole = full.spent.work;
+    let coarse = (1..=80).map(|k| whole * k / 64);
+    for limit in (1..=64).chain(coarse).chain(whole - 8..=whole + 8) {
+        assert!(!clean_on(&body, &doc, limit, &full), "{limit}");
     }
 }
 

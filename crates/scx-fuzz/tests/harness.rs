@@ -236,7 +236,188 @@ fn a_reduced_input_keeps_its_finding() {
     );
     std::fs::write(&file, long).unwrap();
     let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    for old in [false, true] {
+        if old {
+            std::fs::write(small, "old case").unwrap();
+        }
+        let out = scx_fuzz(&["reduce", "trap", file, small]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+        let replay = scx_fuzz(&["replay", "trap", small]);
+        assert_eq!(replay.status.code(), Some(1), "{replay:?}");
+        assert!(replay.stdout.starts_with(b"FOUND trap: "));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+}
+
+/// The output can be the input itself.
+#[test]
+fn an_input_is_reduced_in_place() {
+    let dir = dir("reduce-in-place");
+    let file = dir.join("input.step");
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    let name = file.to_str().unwrap();
+    let out = scx_fuzz(&["reduce", "trap", name, name]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "RULE");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+/// An output that exists stays its owner's alone, also through a link, whose own file is left as
+/// it was. A new output has the rights of any new file, whatever those of the input are.
+#[cfg(unix)]
+#[test]
+fn an_output_gives_no_one_new_rights() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = dir("reduce-rights");
+    let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let reduce = |file: &Path, small: &Path| {
+        let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+        let out = scx_fuzz(&["reduce", "trap", file, small]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+    };
+    let (file, link, new) = (dir.join("in"), dir.join("link"), dir.join("new"));
+    for mode in [0o600, 0o640, 0o644] {
+        std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        reduce(&file, &file);
+        assert_eq!(rights(&file), 0o600, "{mode:o}");
+    }
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    reduce(&file, &link);
+    assert!(!link.is_symlink());
+    assert_eq!(rights(&link), 0o600);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE;RULE;TWO");
+    assert_eq!(rights(&file), 0o644);
+    reduce(&file, &new);
+    let any = dir.join("any");
+    std::fs::write(&any, "").unwrap();
+    assert_eq!(rights(&new), rights(&any));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+}
+
+/// With an access list the group's part of the mode is the list's mask: 0640 here, though the
+/// group may do nothing. A copy of that mode let the group read the case.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_access_list_s_mask_is_not_the_group_s_right() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = dir("reduce-access-list");
+    let file = dir.join("input.step");
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    let set = Command::new("setfacl")
+        .args(["-m", "g::---,m::r--"])
+        .arg(&file)
+        .output();
+    if !set.is_ok_and(|o| o.status.success()) {
+        eprintln!("passed over: no setfacl, or no access lists on this file system");
+        return;
+    }
+    assert_eq!(mode(), 0o640);
+    let name = file.to_str().unwrap();
+    let out = scx_fuzz(&["reduce", "trap", name, name]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "RULE");
+    assert_eq!(mode(), 0o600);
+}
+
+/// An output whose name is as long as a name can be (255 bytes) leaves no room for a suffix.
+#[cfg(unix)]
+#[test]
+fn an_output_with_the_longest_name_is_written() {
+    let dir = dir("reduce-long-name");
+    let (file, small) = (dir.join("input.step"), dir.join("s".repeat(255)));
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
     let out = scx_fuzz(&["reduce", "trap", file, small]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+    assert_eq!(std::fs::read(small).unwrap(), b"RULE");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+/// As above, for an input that replays cleanly: the earlier case stays.
+#[cfg(unix)]
+#[test]
+fn a_clean_replay_leaves_an_output_with_the_longest_name() {
+    let dir = dir("clean-long-name");
+    let (file, small) = (dir.join("input.step"), dir.join("s".repeat(255)));
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(&small, "RULE").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no finding in this file"), "{said}");
+    assert_eq!(std::fs::read(small).unwrap(), b"RULE");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+/// Removing the first record leaves a different finding. It must not be accepted.
+#[test]
+fn another_finding_does_not_count() {
+    let dir = dir("reduce-name");
+    let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+    std::fs::write(&file, "PANIC;RULE").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(small).unwrap(), "PANIC");
+}
+
+#[test]
+fn a_failed_reduction_leaves_the_destination_alone() {
+    for (text, error) in [
+        ("", "no finding in this file"),
+        ("EXIT2", "replay exited 2"),
+        // The original gives a finding. Removing the first record makes replay fail.
+        ("RULE;EXIT2", "replay exited 2"),
+    ] {
+        for old in [false, true] {
+            let dir = dir("failed-reduction");
+            let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+            std::fs::write(&file, text).unwrap();
+            if old {
+                std::fs::write(&small, "RULE").unwrap();
+            }
+            let out = scx_fuzz(&[
+                "reduce",
+                "trap",
+                file.to_str().unwrap(),
+                small.to_str().unwrap(),
+            ]);
+            assert_eq!(out.status.code(), Some(2), "{text}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(error),
+                "{text}: {out:?}"
+            );
+            if old {
+                assert_eq!(std::fs::read(&small).unwrap(), b"RULE");
+            } else {
+                assert!(!small.try_exists().unwrap());
+            }
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                1 + usize::from(old)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_is_still_a_finding() {
+    let dir = dir("reduce-signal");
+    let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+    std::fs::write(&file, "STACK").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let signal = scx_fuzz(&["replay", "trap", file]).status;
+    assert_eq!(signal.code(), None);
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(scx_fuzz(&["replay", "trap", small]).status, signal);
 }

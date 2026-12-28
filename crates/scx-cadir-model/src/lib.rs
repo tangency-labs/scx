@@ -11,6 +11,9 @@
 //! hostile. scx-cadir's reader checks each one and refuses with a typed cause; the model stays a
 //! value a test can write directly.
 //!
+//! A surface that is more than its net, a round, an offset, a screw wall, holds both, and what the
+//! writer says of the distance between them ([`definition`], PF10818).
+//!
 //! [`json`] writes a model as JSON text and reads it back, the same value bit for bit (PF4968),
 //! so an application can keep or send a model without a serialisation of its own.
 //!
@@ -21,11 +24,13 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod definition;
 pub mod geometry;
 pub mod json;
 pub mod key;
 pub mod model;
 
+pub use definition::{CurveForm, Defined, SurfaceDefinition};
 pub use geometry::{
     Curve, CurveCarrier, Frame, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement, Surface,
     SurfaceCarrier,

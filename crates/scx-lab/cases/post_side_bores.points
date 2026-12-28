@@ -1,0 +1,26 @@
+points 1
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
+point bore_seam_split
+  note A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
+  mode sample
+  param blend round
+  param nurbs off
+  param opening two_bores
+  param r 1.0
+  param seam 14.0
+  pin {"area":1976.5976203818313,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":6188.5590690447425}
+  expect match
+
+point bore_seam_split_nurbs
+  note NURBS twin of bore_seam_split: A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
+  mode sample
+  param blend round
+  param nurbs on
+  param opening two_bores
+  param r 1.0
+  param seam 14.0
+  pin {"area":null,"kind":"pin","name":"Status","node":5,"outcome":"Status","rank":0,"volume":null}
+  expect ahead
+  twin pin seam-in-band-of-chain-status verdict right=analytic
+  equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069

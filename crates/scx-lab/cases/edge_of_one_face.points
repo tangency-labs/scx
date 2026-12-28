@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 58b1877ee3
 
 point tip
   note The upright edge has the one wall on both sides. A corner of 81.8 degrees; solidcore refuses it. Truth 1038.4523676595: the outline with its corner rounded, an integral outside both kernels (PF9583).
@@ -20,7 +20,7 @@ point top
   param outline teardrop
   param r 0.5
   param split off
-  pin {"area":585.955513599718,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1037.1980136191667}
+  pin {"area":585.9555135997181,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1037.1980136191667}
   expect match
 
 point all
@@ -42,7 +42,7 @@ point all_split
   param outline teardrop
   param r 0.5
   param split on
-  pin {"area":574.4587932840031,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.4132265903497}
+  pin {"area":574.4587932840034,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.4132265903495}
   expect match
 
 point all_split_nurbs
@@ -53,5 +53,51 @@ point all_split_nurbs
   param outline teardrop
   param r 0.5
   param split on
-  pin {"area":574.4587836454241,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.4132265903497}
+  pin {"area":574.458783645424,"edges":19,"faces":11,"outcome":"valid","rank":4,"vertices":10,"volume":1034.41322659035}
+  expect match
+
+point notch_top
+  note The lobe's concave corner and one rim, the design's size: 571.380927191, the outline with its notch filled and moved in, an integral outside the kernels.
+  mode sample
+  param edges tip_top
+  param nurbs off
+  param outline lobe
+  param r 0.1
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point notch_all
+  note The design, the concave corner and both rims (refused as too large until PF10772). True volume 571.313287312, by the integral.
+  row PF10772
+  mode sample
+  param edges all
+  param nurbs off
+  param outline lobe
+  param r 0.1
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point notch_all_half
+  note The same three edges at a size scx builds: 568.492664902, by the integral.
+  mode sample
+  param edges all
+  param nurbs off
+  param outline lobe
+  param r 0.5
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point notch_rims_quarter
+  note Both rims without the concave corner (refused as too large until PF10772). True volume 570.586985 with the rounds run on straight past the notch, 570.586952 by the wall's own curve.
+  row PF10772
+  mode sample
+  param edges rims
+  param nurbs off
+  param outline lobe
+  param r 0.25
+  param split off
+  pin {"area":424.4295031932474,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":570.586984979888}
   expect match

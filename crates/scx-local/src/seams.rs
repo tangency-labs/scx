@@ -380,7 +380,7 @@ impl Uses {
 /// # Errors
 ///
 /// [`LocalError::Stopped`], or the spent budget's cause ([`LocalError::spent`]).
-fn turn(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+pub(crate) fn turn(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
     budget.charge(1).map_err(CurveError::from)?;
     Ok(())

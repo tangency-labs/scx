@@ -57,7 +57,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Cone, Plane, Surface, Torus};
 
 use super::split::Held;
-use super::{NewCurve, Taken, Work, absent};
+use super::{NewCurve, Stage, Taken, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
 /// An edge whose new ends cross, flipped (module docs).
@@ -77,6 +77,9 @@ pub(super) struct Flip {
     /// The new edge's curve from `p` to `q` where one of the four faces is curved, with its
     /// record where a sampled trace made it. `None`: the planes' line.
     pub(super) curve: Option<(Curve, Extent1d, Option<Taken>)>,
+    /// Where a tangent line of a round ends, the arc past it going with the edge
+    /// ([`Work::retract_arc`]); the corners of the arc meet there on the way.
+    pub(super) stop: Option<Point3>,
 }
 
 /// The faces and edges at the ends of an edge that may flip, the edge between `wall` and
@@ -521,6 +524,197 @@ impl Work<'_, '_> {
         }))
     }
 
+    // The inverse event. A cap on a cylindrical wall can lose the last
+    // arc between a tangent plane and a transverse cut. Their line now
+    // starts at the old generator's meeting with that cut.
+    fn retract_arc(
+        &self,
+        edge: EdgeId,
+        pair: [FaceId; 2],
+        places: [Point3; 2],
+    ) -> Result<Option<Flip>, LocalError> {
+        let [w, a] = pair;
+        let old = self.body.edge(edge).ok_or_else(|| absent(edge.into()))?;
+        let ends = old.ends();
+        let Some((s0, w0, a0)) = corner(self.body, edge, ends[0], pair)? else {
+            return Ok(None);
+        };
+        let Some((s1, w1, a1)) = corner(self.body, edge, ends[1], pair)? else {
+            return Ok(None);
+        };
+        let sides = [s0, s1];
+        let (round, cap, rails) = if self.new.contains_key(&w) {
+            (a, w, [a0, a1])
+        } else {
+            (w, a, [w0, w1])
+        };
+        let Some((generator, z)) = self.cylinder_rails(round, sides, rails, cap)? else {
+            return Ok(None);
+        };
+        let Some(moved) = plane(self.surface_of(cap)?) else {
+            return Ok(None);
+        };
+        let [Some(f), Some(g)] = [plane(self.surface_of(s0)?), plane(self.surface_of(s1)?)] else {
+            return Ok(None);
+        };
+        let Some(line) = self.planes_line(f, g, places) else {
+            return Ok(None);
+        };
+        let Some(peak) = meet(line, moved, self.tol) else {
+            return Ok(None);
+        };
+        let (rail, cut, before, after) = if generator == 0 {
+            (rails[0], g, old.start().point(), places[0])
+        } else {
+            (rails[1], f, old.end().point(), places[1])
+        };
+        let r = self.body.edge(rail).ok_or_else(|| absent(rail.into()))?;
+        let origin = r.start().point();
+        let Some(tip) = meet((origin, z), cut, self.tol) else {
+            return Ok(None);
+        };
+        if (tip - line.0).cross(line.1).length() > self.tol {
+            return Ok(None);
+        }
+        let zone = self.res.zone().mm();
+        if places[0].distance(places[1]) <= zone {
+            if places.iter().any(|&p| p.distance(tip) > self.tol) || peak.distance(tip) > self.tol {
+                return Ok(None);
+            }
+        } else if (tip - before).dot(z) * (tip - after).dot(z) >= 0. || peak.distance(tip) <= zone {
+            return Ok(None);
+        }
+        let (p, q) = if round == w { (tip, peak) } else { (peak, tip) };
+        Ok(Some(Flip {
+            edge,
+            ends,
+            wall_edges: [w0, w1],
+            across_edges: [a0, a1],
+            sides,
+            p,
+            q,
+            curve: None,
+            stop: Some(tip),
+        }))
+    }
+
+    // At the cylinder a tangent generator meets a cross cut shorter
+    // than half a turn. Require both trims on the stationary cylinder
+    // and, of the four faces, a transverse plane alone to move. What
+    // moves elsewhere on the body has no part in it. No seams or other
+    // branches.
+    fn cylinder_rails(
+        &self,
+        round: FaceId,
+        faces: [FaceId; 2],
+        rails: [EdgeId; 2],
+        cap: FaceId,
+    ) -> Result<Option<(usize, Vec3)>, LocalError> {
+        let Some(Surface::Cylinder(c)) = self.surface(round) else {
+            return Ok(None);
+        };
+        let z = c.frame().z().as_vec();
+        let Some(Surface::Plane(to)) = self.new.get(&cap) else {
+            return Ok(None);
+        };
+        if faces
+            .iter()
+            .chain([&round])
+            .any(|f| self.new.contains_key(f))
+            || to.frame().z().as_vec().dot(z).abs() <= crate::TANGENT_ANGLE
+            || !matches!(
+                self.body.face(cap).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_))
+            )
+        {
+            return Ok(None);
+        }
+        let mut generator = None;
+        for (i, (f, e)) in faces.into_iter().zip(rails).enumerate() {
+            let Some((p, n)) = plane(self.surface_of(f)?) else {
+                return Ok(None);
+            };
+            let rail = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let EdgeShape::Curve { curve, interval } = rail.shape() else {
+                return Ok(None);
+            };
+            if rail.start().id() == rail.end().id() {
+                return Ok(None);
+            }
+            match curve {
+                Curve::Line(_)
+                    if generator.is_none()
+                        && z.dot(n).abs() <= 128. * f64::EPSILON
+                        && ((p - c.frame().origin()).dot(n).abs() - c.radius().mm()).abs()
+                            <= self.tol =>
+                {
+                    generator = Some(i);
+                }
+                Curve::Circle(_) | Curve::Ellipse(_)
+                    if z.dot(n).abs() > crate::TANGENT_ANGLE
+                        && interval.length() < core::f64::consts::PI => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(generator.map(|i| (i, z)))
+    }
+
+    // The generator and the cross cut must both shrink, not run beyond
+    // either of their other corners. Then the part lost on the old
+    // cross cut determines the *same* angular interval on the new one:
+    // projection along the axis maps either conic to the base circle.
+    // The old interval is shorter than half a turn, so only one arc
+    // between these points qualifies, even across a parameter seam.
+    fn cylinder_arc(
+        &mut self,
+        e: EdgeId,
+        sides: [FaceId; 2],
+        rails: [EdgeId; 2],
+        ends: [Point3; 2],
+        bounds: &[Point3; 8],
+    ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+        for (rail, pt) in rails.into_iter().zip(ends) {
+            let EdgeShape::Curve { curve, interval } = self
+                .body
+                .edge(rail)
+                .ok_or_else(|| absent(rail.into()))?
+                .shape()
+            else {
+                return Ok(None);
+            };
+            let inv = self
+                .feet
+                .invert(curve, pt, Some(interval), self.budget, self.stop)?;
+            if curve.foot_within(interval, pt, inv).distance > self.tol {
+                return Ok(None);
+            }
+        }
+        let NewCurve::Pieces(ps, false) = self.section(e, sides[0], sides[1], bounds)? else {
+            return Ok(None);
+        };
+        let [pc] = ps.as_slice() else {
+            return Ok(None);
+        };
+        let c = &pc.curve;
+        if !matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) {
+            return Ok(None);
+        }
+        let [p, q] = ends;
+        let a = *self.feet.invert(c, p, None, self.budget, self.stop)?.foot();
+        let b = *self.feet.invert(c, q, None, self.budget, self.stop)?.foot();
+        if a.distance > self.tol || b.distance > self.tol {
+            return Ok(None);
+        }
+        let angle = b.at - a.at;
+        let sweep = scx_num::fmath::atan2(scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
+        if sweep.abs() >= core::f64::consts::PI || sweep == 0. {
+            return Ok(None);
+        }
+        let start = a.at * sweep.signum();
+        Ok(Extent1d::new(start, start + sweep.abs())
+            .map(|i| (if sweep > 0. { c.clone() } else { c.reversed() }, i)))
+    }
+
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`. `curves` are the
@@ -625,15 +819,107 @@ impl Work<'_, '_> {
                     .fins()
                     .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
             let least = if ring { zone } else { self.tol };
-            if length <= least {
+            if length <= zone {
                 continue;
             }
-            let closed = p0.distance(p1) <= least;
-            let crossed = (p1 - p0).dot(run) / length < -least;
-            if !closed && !crossed {
+            let apart = p0.distance(p1);
+            let on = (p1 - p0).dot(run) / length;
+            let closed = apart <= least;
+            let crossed = on < -least;
+            // Beside a round an edge longer than the zone stays an edge,
+            // as every edge does that comes no nearer to its end.
+            // `apart` is the distance between its corners, along an arc its
+            // chord: it bounds no other face's distance.
+            let ridge = (apart <= zone, on < -zone);
+            if !closed && !ridge.1 {
                 continue;
             }
-            // The additional corner lies outside the original
+            let mut fins = edge.fins();
+            let (Some(first), Some(second), None) = (fins.next(), fins.next(), fins.next()) else {
+                continue;
+            };
+            let [w, a] = [first.face, second.face];
+            if w == a {
+                continue;
+            }
+            // An arc a hair long is held as a line.
+            if self.stage == Stage::Final
+                && far.is_none()
+                && changed.contains(&e)
+                && (matches!(curve, Curve::Line(_))
+                    || matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                        && interval.length() < core::f64::consts::PI)
+                && [w, a]
+                    .iter()
+                    .any(|&f| matches!(self.surface(f), Some(Surface::Cylinder(_))))
+                && [w, a].iter().any(|&f| {
+                    self.new.contains_key(&f) && matches!(self.surface(f), Some(Surface::Plane(_)))
+                })
+                && let Some(flip) = self.retract_arc(e, [w, a], [p0, p1])?
+            {
+                match ridge {
+                    (true, _) => out.squeezed.push((e, v0, v1)),
+                    (_, true) => flips.push(flip),
+                    _ => {}
+                }
+                continue;
+            }
+            if self.stage == Stage::Final
+                && let Some(v) = far
+                && !changed.contains(&e)
+                && let Some((round, x, y)) = corner(body, e, v.id(), [w, a])?
+                && let Some((cap, _, _)) =
+                    corner(body, e, if v.id() == v0 { v1 } else { v0 }, [w, a])?
+                && self.cylinder_rails(round, [w, a], [x, y], cap)?.is_some()
+            {
+                if ridge.0 {
+                    out.squeezed.push((e, v0, v1));
+                } else if ridge.1
+                    && let Some(bounds) = corners
+                {
+                    let faces = [w, a];
+                    let (Some((s0, w0, a0)), Some((s1, w1, a1))) =
+                        (corner(body, e, v0, faces)?, corner(body, e, v1, faces)?)
+                    else {
+                        continue;
+                    };
+                    let mid = p0 + (p1 - p0) * 0.5;
+                    let Some(p) =
+                        self.triple(&[(w0, s1), (w1, s0)], [w, s0, s1], mid, curves, bounds)?
+                    else {
+                        continue;
+                    };
+                    let Some(q) =
+                        self.triple(&[(a0, s1), (a1, s0)], [a, s0, s1], mid, curves, bounds)?
+                    else {
+                        continue;
+                    };
+                    // An arc no longer than the zone is no edge either.
+                    if p.distance(q) <= zone {
+                        out.squeezed.push((e, v0, v1));
+                        continue;
+                    }
+                    let rails = [x, y];
+                    if let Some(section) = self.cylinder_arc(e, [s0, s1], rails, [p, q], bounds)? {
+                        flips.push(Flip {
+                            edge: e,
+                            ends: [v0, v1],
+                            wall_edges: [w0, w1],
+                            across_edges: [a0, a1],
+                            sides: [s0, s1],
+                            p,
+                            q,
+                            curve: Some((section.0, section.1, None)),
+                            stop: None,
+                        });
+                    }
+                }
+                continue;
+            }
+            if length <= least || (!closed && !crossed) {
+                continue;
+            }
+            // Otherwise the additional corner lies outside the original
             // trimming set. Admit only an ordinary planar corner
             // whose two other straight runs can be retrimmed.
             if let Some(v) = far
@@ -653,14 +939,6 @@ impl Work<'_, '_> {
                             })
                     }))
             {
-                continue;
-            }
-            let mut fins = edge.fins();
-            let (Some(first), Some(second), None) = (fins.next(), fins.next(), fins.next()) else {
-                continue;
-            };
-            let [w, a] = [first.face, second.face];
-            if w == a {
                 continue;
             }
             let around = around(body, e, [v0, v1], [w, a])?;
@@ -876,6 +1154,7 @@ impl Work<'_, '_> {
             *uses.entry(v).or_default() += 1;
         }
         flips.retain(|f| f.ends.iter().all(|v| uses.get(v) == Some(&1)));
+        self.came_back(vertices, &flips)?;
         for f in &flips {
             vertices.insert(f.ends[0], f.p);
             vertices.insert(f.ends[1], f.q);
@@ -1005,6 +1284,7 @@ impl Work<'_, '_> {
             p,
             q,
             curve: Some((link, span, section.taken)),
+            stop: None,
         }))
     }
 
@@ -1028,6 +1308,7 @@ impl Work<'_, '_> {
             p: meet(line, w, self.tol)?,
             q: meet(line, a, self.tol)?,
             curve: None,
+            stop: None,
         })
     }
 
@@ -1070,6 +1351,7 @@ impl Work<'_, '_> {
             p,
             q,
             curve: Some((curve, run, taken)),
+            stop: None,
         }))
     }
 

@@ -54,11 +54,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::certified::gamma;
 use scx_num::consts::MAX_ACCURACY_RATIO;
+use scx_num::units::Length;
 use scx_surface::{Aim, pcurve_edge_gap, vertex_curve_gap};
 
 use crate::error::{HealCause, RepairCause, RepairError};
 use crate::heal::reach;
-use crate::hold::measured;
 
 /// The width each gap is bracketed to: this times the limit (the pin's `limit / 100`).
 const WIDTH: f64 = 1e-2;
@@ -189,7 +189,7 @@ impl Over {
     fn recorded(self, need: f64, zone: f64) -> Option<Arc<Recorded>> {
         match self {
             Self::Stated(_) if need <= zone => None,
-            _ => measured(need),
+            _ => Recorded::measured(Length::from_mm(need)).map(Arc::new),
         }
     }
 

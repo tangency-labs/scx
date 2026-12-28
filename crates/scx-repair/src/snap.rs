@@ -82,7 +82,7 @@ use scx_surface::{Aim, Bracket, Surface, curve_surface_gap, vertex_curve_gap};
 
 use crate::error::{HoldCause, RepairError};
 use crate::heal::{distance, lift, moved, on_plane, trim};
-use crate::hold::{WIDTH, measured, within};
+use crate::hold::{WIDTH, within};
 
 /// The vertices to snap: each the check finds not clear, or undecided, or wide, or within
 /// coincidence of another vertex by its own reach (the pin's ball reaching other topology);
@@ -339,7 +339,9 @@ fn snap_edge(
     let pcurves = faces
         .into_iter()
         .map(|(f, s, pc, gap)| {
-            let bound = (gap > zone).then(|| measured(gap)).flatten();
+            let bound = (gap > zone)
+                .then(|| Recorded::measured(Length::from_mm(gap)).map(Arc::new))
+                .flatten();
             (f, s, pc, bound)
         })
         .collect();
@@ -369,7 +371,9 @@ fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
         _ => Accuracy::new(zone).ok_or(())?,
     };
     if s.grown.is_some() && s.need > before.length().mm() {
-        let rec = measured(s.need).ok_or(())?;
+        let rec = Recorded::measured(Length::from_mm(s.need))
+            .map(Arc::new)
+            .ok_or(())?;
         raise = Some(Raise {
             entity: Entity::Edge(s.edge),
             before,
@@ -380,7 +384,11 @@ fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
         scx_brep::op::rewrite(
             &mut g.accuracy,
             if s.need > zone.mm() {
-                Some(measured(s.need).ok_or(())?)
+                Some(
+                    Recorded::measured(Length::from_mm(s.need))
+                        .map(Arc::new)
+                        .ok_or(())?,
+                )
             } else {
                 None
             },
@@ -623,8 +631,11 @@ pub(crate) fn snap(
         }));
     }
     if need < before {
-        trial.vertex_mut(v).ok_or_else(draft_bug)?.accuracy =
-            if need > zone { measured(need) } else { None };
+        trial.vertex_mut(v).ok_or_else(draft_bug)?.accuracy = if need > zone {
+            Recorded::measured(Length::from_mm(need)).map(Arc::new)
+        } else {
+            None
+        };
         out = match finish(&trial, cx) {
             Ok((b, _)) => b,
             Err(cause) => {

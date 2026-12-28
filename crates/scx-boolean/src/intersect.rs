@@ -22,6 +22,7 @@
 //! operands give the same body.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
@@ -35,11 +36,13 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
-use crate::imprint::{measured, unbounded};
+use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::wires::face_shell;
 use scx_curve::Inversion;
+use scx_num::cert::Recorded;
 use scx_num::union_find;
+use scx_num::units::Length;
 use scx_ssi::analytic::Contact;
 
 /// The curves and points where `a` and `b` meet, as a wire body of `cx.doc`: stages 1 to 4
@@ -316,7 +319,11 @@ impl Wire<'_> {
         let mut rec = VertexRecord::new(at);
         // A NaN gap is recorded (refused), never left exact (PF1570).
         if gap.is_nan() || gap > self.zone {
-            rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
+            rec.accuracy = Some(
+                Recorded::measured(Length::from_mm(gap))
+                    .map(Arc::new)
+                    .ok_or_else(unbounded)?,
+            );
         }
         let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
         self.verts.push((v, at));
@@ -404,7 +411,11 @@ impl Wire<'_> {
             if need.is_nan() || need > had {
                 scx_brep::op::rewrite(
                     &mut rec.accuracy,
-                    Some(measured(need).ok_or_else(unbounded)?),
+                    Some(
+                        Recorded::measured(Length::from_mm(need))
+                            .map(Arc::new)
+                            .ok_or_else(unbounded)?,
+                    ),
                 );
             }
         }

@@ -17,8 +17,10 @@ pub const ROOT: &str = "api/v1";
 const MOST: usize = 1 << 20;
 
 /// The most cases taken from a server, and the most bytes of script in all (the server
-/// holds its list to the same: lab-view-server.py's `CASES_MOST` and `CASES_BYTES`).
-const CASES_MOST: usize = 64;
+/// holds its list to the same: lab-view-server.py's `CASES_MOST` and `CASES_BYTES`). Viewers
+/// before PF10852 refuse a `cases` list of more than 64, so a server sends the first 64
+/// there and the rest in `more`, a field they do not read ([`entries`]).
+const CASES_MOST: usize = 256;
 const CASES_BYTES: usize = 4 << 20;
 
 /// The largest answer read from a server's `version` or `cases` (the scripts' text escaped
@@ -63,9 +65,18 @@ pub fn version_of(body: &str) -> Result<(), String> {
     }
 }
 
+/// The entries of a server's case list: those of `cases`, then those of `more` where the
+/// answer has it (a list of over 64, PF10852).
+fn entries(j: &Json) -> impl Iterator<Item = &Json> {
+    ["cases", "more"]
+        .into_iter()
+        .filter_map(|k| j.get(k))
+        .flat_map(Json::items)
+}
+
 /// The cases of the server's `cases` answer, by name, in its order. The answer is taken
 /// whole or not at all (a viewer keeps the cases it has): this API's version, a list of at
-/// most 64 cases and 4 MiB of script, each with a plain name (once), its script and that
+/// most 256 cases and 4 MiB of script, each with a plain name (once), its script and that
 /// script's mark ([`crate::pin::script_mark`], which the server checks each comparison's
 /// script by).
 ///
@@ -83,12 +94,14 @@ pub fn cases_of(body: &str) -> Result<Vec<(String, String)>, String> {
             ));
         }
     }
-    let Some(list @ Json::Arr(_)) = j.get("cases") else {
+    if !matches!(j.get("cases"), Some(Json::Arr(_)))
+        || !matches!(j.get("more"), None | Some(Json::Arr(_)))
+    {
         return Err("the server's answer has no case list".to_string());
-    };
+    }
     let mut out: Vec<(String, String)> = Vec::new();
     let mut bytes = 0;
-    for c in list.items() {
+    for c in entries(&j) {
         if out.len() == CASES_MOST {
             return Err(format!("the server holds more than {CASES_MOST} cases"));
         }
@@ -130,9 +143,7 @@ pub fn points_of(body: &str) -> crate::PointsText {
     let Ok(j) = Json::parse(body.trim()) else {
         return crate::PointsText::new();
     };
-    j.get("cases")
-        .map_or_default(Json::items)
-        .iter()
+    entries(&j)
         .filter_map(|c| {
             let name = c.get("name").and_then(Json::text)?;
             let text = c.get("points").and_then(Json::text)?;
@@ -178,9 +189,7 @@ pub fn previews_of(body: &str) -> std::collections::BTreeMap<String, std::sync::
     let Ok(j) = Json::parse(body.trim()) else {
         return std::collections::BTreeMap::new();
     };
-    j.get("cases")
-        .map_or_default(Json::items)
-        .iter()
+    entries(&j)
         .filter_map(|c| {
             let script = c.get("script").and_then(Json::text)?;
             let text = c.get("preview").and_then(Json::text)?;
@@ -413,6 +422,50 @@ mod tests {
             .line()
     }
 
+    /// PF10852: a list of over 64 comes as the first 64 in `cases` (all that a viewer before
+    /// the row reads, and as many as it takes) and the rest in `more`: every case, its
+    /// points and its picture are taken from both, in order.
+    #[test]
+    fn the_cases_past_the_64_of_an_earlier_viewer_are_taken_from_more() {
+        let one = |i: usize| {
+            let script = format!("// {i}");
+            Json::obj()
+                .with("name", format!("c{i}"))
+                .with("mark", crate::pin::script_mark(&script))
+                .with("script", script)
+                .with("points", format!("points {i}"))
+                .with("preview", "cW9pZg==")
+        };
+        let list = |n: usize, more: Json| {
+            Json::obj()
+                .with("api", API)
+                .with("cases", Json::Arr((0..n).map(one).collect()))
+                .with("more", more)
+                .line()
+        };
+        let body = list(64, Json::Arr((64..70).map(one).collect()));
+        let got = cases_of(&body).unwrap();
+        assert_eq!(got.len(), 70);
+        assert!(
+            got.iter()
+                .enumerate()
+                .all(|(i, (n, s))| *n == format!("c{i}") && *s == format!("// {i}"))
+        );
+        let points = points_of(&body);
+        assert_eq!(points.len(), 70);
+        assert_eq!(points.get("c69").map(|p| &**p), Some("points 69"));
+        assert_eq!(previews_of(&body).len(), 70);
+        // the bounds hold for both parts together, and `more` is a list
+        assert!(
+            cases_of(&list(64, Json::Arr((64..257).map(one).collect())))
+                .is_err_and(|e| e.contains("more than 256"))
+        );
+        assert!(
+            cases_of(&list(2, Json::Arr(vec![one(1)]))).is_err_and(|e| e.contains("named twice"))
+        );
+        assert!(cases_of(&list(1, Json::obj())).is_err_and(|e| e.contains("no case list")));
+    }
+
     #[test]
     fn a_servers_test_points_come_with_its_cases_where_it_has_them() {
         let list = |points: Option<&str>| {
@@ -492,12 +545,12 @@ mod tests {
         refused(r#"{"api":1,"cases":{}}"#, "no case list");
         refused(&listed(1, &[]), "no cases");
         refused("{}", "API 1");
-        // at most 64 cases and 4 MiB of script in all
-        let many: Vec<String> = (0..65).map(|i| format!("c{i}")).collect();
+        // at most 256 cases and 4 MiB of script in all
+        let many: Vec<String> = (0..257).map(|i| format!("c{i}")).collect();
         let list: Vec<(&str, &str, &str)> =
             many.iter().map(|n| (n.as_str(), "", e.as_str())).collect();
-        refused(&listed(1, &list), "more than 64");
-        assert!(cases_of(&listed(1, &list[..64])).is_ok());
+        refused(&listed(1, &list), "more than 256");
+        assert!(cases_of(&listed(1, &list[..256])).is_ok());
         let big = "x".repeat(1 << 20);
         let m = script_mark(&big);
         let five: Vec<String> = (0..5).map(|i| format!("b{i}")).collect();

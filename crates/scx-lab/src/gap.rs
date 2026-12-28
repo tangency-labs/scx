@@ -50,6 +50,8 @@
 //! golden-section search. They miss a deviation between their samples (t2 1218zzCW: a 0.001
 //! mm bump on a cubic, between the samples, read as 1e-16), so no verdict reads them.
 
+use std::sync::OnceLock;
+
 use scx_brep::Edge;
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
@@ -98,6 +100,27 @@ pub struct Track<'a> {
     pub id: u32,
     shape: Shape<'a>,
     dense: Vec<(f64, Point3)>,
+    /// The curve's pieces with one hull each ([`Curve::hull_breaks`]), listed at the first ask of
+    /// [`beyond`]; `None` where it has no such cuts.
+    pieces: OnceLock<Option<Vec<Piece>>>,
+    /// The curve's first, middle and last parameters, each with its point enclosed
+    /// ([`source`]): the points a quick refusal tries against every other edge ([`gap`]).
+    tried: OnceLock<[(f64, Option<Ball>); 3]>,
+}
+
+/// A point enclosed: a ball's centre and radius.
+type Ball = (Point3, f64);
+
+/// What holds a piece of a curve ([`Curve::piece_tube`]): its chord's ends and its radius.
+type Tube = ([Point3; 2], f64);
+
+/// A piece of a curve over `[lo, hi]` and its tube, made at the first paid visit ([`beyond`])
+/// and kept: every other edge asks the same one.
+#[derive(Debug, Clone)]
+struct Piece {
+    lo: f64,
+    hi: f64,
+    tube: OnceLock<Option<Tube>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,7 +197,44 @@ impl<'a> Track<'a> {
                 .collect(),
             Shape::Point(p) => vec![(0.0, p)],
         };
-        Self { id, shape, dense }
+        Self {
+            id,
+            shape,
+            dense,
+            pieces: OnceLock::new(),
+            tried: OnceLock::new(),
+        }
+    }
+
+    /// The pieces of the edge's `curve` over `[lo, hi]` ([`Track`]'s field), no tube made.
+    fn pieces(&self, (curve, lo, hi): (&Curve, f64, f64)) -> Option<&[Piece]> {
+        let piece = |lo: f64, hi: f64| Piece {
+            lo,
+            hi,
+            tube: OnceLock::new(),
+        };
+        self.pieces
+            .get_or_init(|| {
+                let cuts = curve.hull_breaks(lo, hi)?;
+                let mut all: Vec<Piece> = cuts
+                    .iter()
+                    .zip(cuts.iter().skip(1))
+                    .map(|(&a, &b)| piece(a, b))
+                    .collect();
+                if all.is_empty() {
+                    // a single break: a piece of no length
+                    all.push(piece(lo, hi));
+                }
+                Some(all)
+            })
+            .as_deref()
+    }
+
+    /// The parameters a quick refusal tries on `curve`, enclosed ([`Track`]'s field).
+    fn tried(&self, (curve, lo, hi): (&Curve, f64, f64)) -> &[(f64, Option<Ball>); 3] {
+        self.tried.get_or_init(|| {
+            [lo, (0.5 * (lo + hi)).clamp(lo, hi), hi].map(|t| (t, source(curve, t)))
+        })
     }
 
     /// Whether the edge is collapsed to a point.
@@ -197,31 +257,40 @@ impl<'a> Track<'a> {
         }
     }
 
-    /// The sampled distance from `p` to the edge (diagnostic): the nearest dense point,
-    /// then a golden-section search over the dense intervals either side of it.
-    fn sampled_distance(&self, p: Point3) -> f64 {
-        self.sampled_foot(p).1
-    }
-
-    /// The parameter of the edge's point nearest `p` and their distance, sampled as
-    /// [`Track::sampled_distance`] finds it: it only chooses where to look (a piece's end
-    /// for [`crate::split`]), never a verdict. A collapsed edge's parameter is 0.
-    #[must_use]
-    pub fn sampled_foot(&self, p: Point3) -> (f64, f64) {
-        let (curve, lo, hi) = match self.shape {
-            Shape::Point(q) => return (0.0, (q - p).length()),
-            Shape::Curve { curve, lo, hi } => (curve, lo, hi),
-        };
-        let d = |t: f64| (curve.point(t) - p).length();
-        let Some((k, _)) = self
-            .dense
+    /// The dense point nearest `p`: its index and distance.
+    fn nearest_dense(&self, p: Point3) -> Option<(usize, f64)> {
+        self.dense
             .iter()
             .enumerate()
             .map(|(k, (_, q))| (k, (*q - p).length()))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-        else {
-            return (lo, f64::INFINITY);
+    }
+
+    /// The parameter of the edge's point nearest `p` and their distance, sampled (diagnostic):
+    /// the nearest dense point, then a golden-section search over the dense intervals either
+    /// side of it. It only chooses where to look (a piece's end for [`crate::split`]), never a
+    /// verdict. A collapsed edge's parameter is 0.
+    #[must_use]
+    pub fn sampled_foot(&self, p: Point3) -> (f64, f64) {
+        self.nearest_dense(p)
+            .and_then(|near| self.foot_from(p, near, f64::NEG_INFINITY))
+            .unwrap_or((0.0, f64::INFINITY))
+    }
+
+    /// [`Track::sampled_foot`]'s search from the dense point `k` at distance `dk`; `None` as
+    /// soon as the distance it ends at is known to be at most `floor`. The search keeps the
+    /// nearer of its two inner points at every step and ends at the nearest it holds, the dense
+    /// point among them, so no distance it has kept is under the one it ends at: said of the
+    /// distances evaluated, where they are finite, and of nothing between them.
+    fn foot_from(&self, p: Point3, (k, dk): (usize, f64), floor: f64) -> Option<(f64, f64)> {
+        if dk <= floor {
+            return None;
+        }
+        let (curve, lo, hi) = match self.shape {
+            Shape::Point(_) => return Some((0.0, dk)),
+            Shape::Curve { curve, lo, hi } => (curve, lo, hi),
         };
+        let d = |t: f64| (curve.point(t) - p).length();
         let at = |k: usize| self.dense.get(k).map_or(lo, |x| x.0);
         let (mut a, mut b) = (
             at(k.saturating_sub(1)),
@@ -231,6 +300,9 @@ impl<'a> Track<'a> {
         let (mut c, mut e) = (b - g * (b - a), a + g * (b - a));
         let (mut fc, mut fe) = (d(c), d(e));
         for _ in 0..80 {
+            if fc <= floor || fe <= floor {
+                return None;
+            }
             if fc < fe {
                 b = e;
                 e = c;
@@ -245,10 +317,10 @@ impl<'a> Track<'a> {
                 fe = d(e);
             }
         }
-        [(c, fc), (e, fe), (at(k), d(at(k)))]
+        [(c, fc), (e, fe), (at(k), dk)]
             .into_iter()
             .min_by(|x, y| x.1.total_cmp(&y.1))
-            .unwrap_or((lo, f64::INFINITY))
+            .filter(|x| x.1 > floor || x.1.is_nan())
     }
 
     /// The sampled two-sided distance between this edge and `other` (diagnostic only:
@@ -258,15 +330,63 @@ impl<'a> Track<'a> {
         if self.collapsed() != other.collapsed() {
             return f64::INFINITY;
         }
-        let one = self
-            .samples()
-            .map(|p| other.sampled_distance(p))
-            .fold(0.0, f64::max);
-        let two = other
-            .samples()
-            .map(|p| self.sampled_distance(p))
-            .fold(0.0, f64::max);
-        one.max(two)
+        self.gap_between(other, 0.0, f64::INFINITY)
+            .unwrap_or(f64::INFINITY)
+    }
+
+    /// The larger of `floor` and [`Track::sampled_gap`], or `None` where that is `below` or
+    /// more: the same number, found with less work. A sample whose distance cannot pass the
+    /// largest so far is not searched for its foot, and the first at `below` or past it ends
+    /// the comparison (the gap is the largest of the samples' distances).
+    #[must_use]
+    pub fn gap_between(&self, other: &Track<'_>, floor: f64, below: f64) -> Option<f64> {
+        if self.collapsed() != other.collapsed() {
+            return None;
+        }
+        let mut most = floor;
+        let mut left: Vec<(&Track<'_>, Point3, (usize, f64))> = Vec::new();
+        for (from, to) in [(self, other), (other, self)] {
+            for p in from.samples() {
+                let Some(near) = to.nearest_dense(p) else {
+                    continue;
+                };
+                // only a sample this far from the dense points can end the comparison: it is
+                // searched at once, the others after it, the farthest first
+                if near.1 >= below {
+                    if let Some((_, d)) = to.foot_from(p, near, most) {
+                        most = most.max(d);
+                    }
+                    if most >= below {
+                        return None;
+                    }
+                } else {
+                    left.push((to, p, near));
+                }
+            }
+        }
+        left.sort_by(|a, b| b.2.1.total_cmp(&a.2.1));
+        for (to, p, near) in left {
+            if let Some((_, d)) = to.foot_from(p, near, most) {
+                most = most.max(d);
+            }
+        }
+        (most < below).then_some(most)
+    }
+
+    /// The one of `others` nearest this edge by [`Track::sampled_gap`], the first of equals, and
+    /// that distance; `None` where there are none.
+    #[must_use]
+    pub fn sampled_nearest<'t, 'b: 't>(
+        &self,
+        others: impl IntoIterator<Item = &'t Track<'b>>,
+    ) -> Option<(usize, f64)> {
+        others.into_iter().enumerate().fold(None, |best, (j, t)| {
+            let below = best.map_or(f64::INFINITY, |(_, d)| d);
+            match self.gap_between(t, 0.0, below) {
+                Some(d) => Some((j, d)),
+                None => best.or(Some((j, f64::INFINITY))),
+            }
+        })
     }
 }
 
@@ -294,22 +414,31 @@ fn below_segment(p: Point3, a: Point3, b: Point3) -> f64 {
 
 /// The point of `curve` at `t`, enclosed: a ball's centre and radius holding the true
 /// point, or `None` where it has no enclosure (then it witnesses nothing).
-fn source(curve: &Curve, t: f64) -> Option<(Point3, f64)> {
+fn source(curve: &Curve, t: f64) -> Option<Ball> {
     curve.piece_ball(t, t)
 }
 
-/// A witness at `t` on side `side`: the source enclosed ([`source`]), and a lower bound past
-/// `reach` on its distance from `other`, the ball's radius taken off.
+/// A witness at `t` on side `side`: its point enclosed, `ball` ([`source`]), and a lower bound
+/// past `reach` on its distance from the edge `to` on the curve `other`, the ball's radius taken
+/// off.
 fn witness(
     side: usize,
-    (curve, t): (&Curve, f64),
-    other: (&Curve, f64, f64),
+    (t, ball): (f64, Option<Ball>),
+    (to, other): (&Track<'_>, (&Curve, f64, f64)),
     reach: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Witness> {
-    let (p, radius) = source(curve, t)?;
+    let (p, radius) = ball?;
     // the centre must clear the reach by the radius: ask for that much, then take it off
-    let far = beyond(p, other, reach + radius * (1.0 + gamma(1)), budget)?;
+    let far = beyond(
+        p,
+        to,
+        other,
+        reach + radius * (1.0 + gamma(1)),
+        budget,
+        stop,
+    )?;
     let at_least = (far - radius) * (1.0 - gamma(1)) - FLOOR;
     (at_least.is_finite() && at_least > reach).then_some(Witness {
         side,
@@ -320,43 +449,47 @@ fn witness(
     })
 }
 
-/// A proved lower bound past `reach` on the distance from `p` to `curve` over `[lo, hi]`,
-/// or `None`: a point of the curve lies within `reach`, or nothing is proved within
+/// A proved lower bound past `reach` on the distance from `p` to the edge `to`, on `curve` over
+/// `[lo, hi]`, or `None`: a point of the curve lies within `reach`, or nothing is proved within
 /// [`DEPTH`] halvings or the budget.
 fn beyond(
     p: Point3,
+    to: &Track<'_>,
     (curve, lo, hi): (&Curve, f64, f64),
     reach: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<f64> {
-    let cuts = curve.hull_breaks(lo, hi)?;
-    let mut stack: Vec<(f64, f64, usize)> = cuts
-        .iter()
-        .zip(cuts.iter().skip(1))
-        .map(|(&a, &b)| (a, b, 0))
-        .collect();
-    if stack.is_empty() {
-        // a single break: a piece of no length
-        stack.push((lo, hi, 0));
-    }
+    let pieces = to.pieces((curve, lo, hi))?;
     let mut least = f64::INFINITY;
-    while let Some((a, b, depth)) = stack.pop() {
-        budget.charge(1).ok()?;
-        let ([s, e], rho) = curve.piece_tube(a, b)?;
-        let size = p.to_vec().length() + s.to_vec().length() + e.to_vec().length();
-        let lower =
-            (below_segment(p, s, e) - rho * (1.0 + gamma(1)) - gamma(4) * size) * (1.0 - gamma(1));
-        if lower.is_finite() && lower > reach {
-            least = least.min(lower);
-            continue;
+    // what is left of the piece being halved: never the other pieces
+    let mut stack: Vec<(f64, f64, usize)> = Vec::new();
+    for piece in pieces.iter().rev() {
+        stack.push((piece.lo, piece.hi, 0));
+        while let Some((a, b, depth)) = stack.pop() {
+            // a visit is one unit, a kept tube's too, and nothing is read before it is paid
+            budget.charge(1).ok()?;
+            stop.check().ok()?;
+            let ([s, e], rho) = if depth == 0 {
+                (*piece.tube.get_or_init(|| curve.piece_tube(a, b)))?
+            } else {
+                curve.piece_tube(a, b)?
+            };
+            let size = p.to_vec().length() + s.to_vec().length() + e.to_vec().length();
+            let lower = (below_segment(p, s, e) - rho * (1.0 + gamma(1)) - gamma(4) * size)
+                * (1.0 - gamma(1));
+            if lower.is_finite() && lower > reach {
+                least = least.min(lower);
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            // NaN is not within: it proves nothing either way, and is not split past DEPTH
+            if curve.point(m).distance(p) <= reach || depth >= DEPTH || !(a < m && m < b) {
+                return None;
+            }
+            stack.push((m, b, depth + 1));
+            stack.push((a, m, depth + 1));
         }
-        let m = 0.5 * (a + b);
-        // NaN is not within: it proves nothing either way, and is not split past DEPTH
-        if curve.point(m).distance(p) <= reach || depth >= DEPTH || !(a < m && m < b) {
-            return None;
-        }
-        stack.push((m, b, depth + 1));
-        stack.push((a, m, depth + 1));
     }
     (least.is_finite() && least > reach).then_some(least)
 }
@@ -409,10 +542,17 @@ fn way(
         // (sampling only chooses; the parameter is kept in the span)
         let t = (0..=PROBES)
             .map(|i| (a + (b - a) * (i as f64) / (PROBES as f64)).clamp(a, b))
-            .map(|t| (t, to.sampled_distance(curve.point(t))))
+            .map(|t| (t, to.sampled_foot(curve.point(t)).1))
             .max_by(|x, y| x.1.total_cmp(&y.1))
             .map_or(a, |x| x.0);
-        if let Some(w) = witness(side, (curve, t), (other, olo, ohi), reach, budget) {
+        if let Some(w) = witness(
+            side,
+            (t, source(curve, t)),
+            (to, (other, olo, ohi)),
+            reach,
+            budget,
+            stop,
+        ) {
             return Way::Apart(w);
         }
         let m = 0.5 * (a + b);
@@ -498,9 +638,9 @@ pub fn gap(a: &Track<'_>, b: &Track<'_>, reach: f64, budget: &mut Budget, stop: 
         return Gap::Unresolved;
     }
     // A quick refusal first: the ends and middle of each, against the other.
-    for (side, (curve, lo, hi), other) in [(0, ca, cb), (1, cb, ca)] {
-        for t in [lo, (0.5 * (lo + hi)).clamp(lo, hi), hi] {
-            if let Some(w) = witness(side, (curve, t), other, reach, budget) {
+    for (side, from, to) in [(0, (a, ca), (b, cb)), (1, (b, cb), (a, ca))] {
+        for tried in from.0.tried(from.1) {
+            if let Some(w) = witness(side, *tried, to, reach, budget, stop) {
                 return Gap::Apart(w);
             }
         }
@@ -572,5 +712,60 @@ mod tests {
         // a reach in range shrinks by more than the floor
         let least = std::hint::black_box(MIN_REACH);
         assert!(least - least * SHRINK > FLOOR);
+    }
+
+    #[test]
+    fn a_tube_is_made_only_when_its_visit_is_paid_and_only_once() {
+        // t2 1356L: a line of 20,000 spans; the first point tried made every span's tube before
+        // the first unit was charged, whatever the grant
+        const SPANS: u32 = 20_000;
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(f64::from));
+        knots.push(f64::from(SPANS));
+        let line = |y: f64| {
+            let poles: Vec<[f64; 3]> = (0..=SPANS).map(|i| [f64::from(i), y, 0.0]).collect();
+            let c = scx_nurbs::KnotVector::new(1, knots.clone())
+                .and_then(|k| scx_nurbs::NurbsCurve::new(k, poles, None));
+            let Ok(c) = c else {
+                panic!("the line: {c:?}");
+            };
+            Curve::Nurbs(std::sync::Arc::new(c))
+        };
+        let (line, beside) = (line(0.0), line(1.0));
+        let fresh = || Track::curve(1, &line, 0.0, f64::from(SPANS));
+        let made = |t: &Track<'_>| {
+            let pieces = t.pieces.get().and_then(Option::as_ref);
+            pieces.map_or(0, |all| {
+                all.iter().filter(|x| x.tube.get().is_some()).count()
+            })
+        };
+        let ask = |t: &Track<'_>, grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let g = gap(t, t, 1e-5, &mut budget, stop);
+            assert_eq!(g, Gap::Unresolved, "a grant of {grant}");
+            budget.used()
+        };
+        // the work told is what it was when no tube was kept
+        for (grant, used, tubes) in [(0, 7, 0), (1, 8, 1), (8, 15, 8)] {
+            let t = fresh();
+            assert_eq!((ask(&t, grant, &Stop::new()), made(&t)), (used, tubes));
+            // asked again, the kept tubes are paid for and none is made
+            assert_eq!((ask(&t, grant, &Stop::new()), made(&t)), (used, tubes));
+        }
+        // a longer grant goes on from the ones kept
+        let t = fresh();
+        ask(&t, 8, &Stop::new());
+        ask(&t, 20, &Stop::new());
+        assert_eq!(made(&t), 20);
+        // a line 1 mm beside it is apart, every span of it cleared; stopped, none is read
+        let other = Track::curve(2, &beside, 0.0, f64::from(SPANS));
+        let against =
+            |t: &Track<'_>, stop: &Stop| gap(&other, t, 1e-5, &mut Budget::new(WORK), stop);
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(against(&t, &stop), Gap::Unresolved);
+        assert_eq!((made(&t), made(&other)), (20, 0));
+        assert!(matches!(against(&t, &Stop::new()), Gap::Apart(_)));
+        assert_eq!((made(&t), made(&other)), (20_000, 0));
     }
 }

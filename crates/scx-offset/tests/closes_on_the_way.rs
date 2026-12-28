@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Offset Face on bodies of planes where a hole, a boss or a neck closes on the way (row PF8509).
+//! Offset Face on bodies where a hole, a boss or a neck closes on the way (row PF8509).
 //! Walls that had passed their opposites both ways across left the hole open again, turned inside
 //! out twice: every face of a block with a hole 6 x 6 out by 4 left one 2 x 2, the body clean and
 //! nothing said. The volumes are by hand: a gap `w` wide is `w - 2 d` wide after, or gone.
@@ -7,20 +7,25 @@
 //! split.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Finding;
+use scx_local::Motion;
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -83,6 +88,14 @@ fn turned(b: &Brep) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
+fn volume_of(b: &Brep) -> f64 {
+    let accuracy = scx_mass::RelAccuracy::new(1e-10).unwrap();
+    let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
+    scx_mass::volume(b, accuracy, scratch, budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
 /// `asks` offset under both proof modes: checked in full, one lump, and the volume.
 fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
     parts(b, asks, volume, 1, 0);
@@ -90,9 +103,17 @@ fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
 
 /// [`builds`], in as many lumps as `lumps`, which touch each other at `touches` corners: the check
 /// says each, and nothing else, and the result warns of each (row PF9027).
-fn parts(b: &Brep, asks: &[(FaceId, f64)], volume: f64, lumps: usize, touches: usize) {
+/// Return the face count in each mode so a disappearing wall can be checked even
+/// when its volume falls below the accuracy of the mass integral.
+fn parts(
+    b: &Brep,
+    asks: &[(FaceId, f64)],
+    volume: f64,
+    lumps: usize,
+    touches: usize,
+) -> [usize; 2] {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    [Proofs::Prove, Proofs::Sample].map(|proofs| {
         run(proofs, |cx| {
             let done = offset_faces(b, &to, Join::Extend, cx).unwrap();
             let pinched = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
@@ -107,17 +128,378 @@ fn parts(b: &Brep, asks: &[(FaceId, f64)], volume: f64, lumps: usize, touches: u
                     && check.list.iter().all(touch),
                 "{asks:?}: {check:?}"
             );
-            let got = scx_mass::volume(
-                &made,
-                scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap()
-            .value;
+            let got = volume_of(&made);
             assert_eq!(made.lumps().count(), lumps, "{asks:?}");
             assert!((got - volume).abs() < 1e-5, "{asks:?}: {got} for {volume}");
+            made.faces().len()
+        })
+    })
+}
+
+fn post(at: Point3, axis: Vec3, radius: f64, height: f64) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(37_f64.to_radians());
+    let along = if axis == Vec3::Z {
+        Vec3::new(c, s, 0.)
+    } else {
+        Vec3::Y
+    };
+    let frame = Frame::new(at, axis, along).unwrap();
+    run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&frame, mm(radius), mm(height), cx)
+    })
+    .unwrap()
+    .body
+}
+
+// #650. A through bore ends at its axis just as a slot ends at its middle.
+// Before then the seventh face must remain, even for the last 0.0001 mm.
+#[test]
+fn round_and_straight_openings_close() {
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let drill = |z| post(Point3::new(10., 10., z), Vec3::Z, 2., 11. - z);
+    let through = all(&plate, &[drill(-1.)], BooleanOp::Subtract);
+    let blind = all(&plate, &[drill(5.)], BooleanOp::Subtract);
+    let slot = all(
+        &plate,
+        &[block([8., -1., 5.], [12., 21., 14.])],
+        BooleanOp::Subtract,
+    );
+    for d in [1_f64, 1.9999, 2., 2.0001, 2.5] {
+        let height = 10. + 2. * d;
+        let side = 20. + 2. * d;
+        let full = side * side * height;
+        let radius = (2. - d).max(0.);
+        let volume = full - PI * radius * radius * height;
+        let count = |b: &Brep, want| {
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), d)).collect();
+            parts(b, &asks, want, 1, 0)
+        };
+        assert_eq!(count(&through, volume), [if d < 2. { 7 } else { 6 }; 2]);
+        if d >= 2. {
+            assert_eq!(count(&blind, full), [6; 2]);
+            assert_eq!(count(&slot, full), [6; 2]);
+        }
+    }
+}
+
+// A block has twelve edges to prove convex once the bore is set aside.
+// The check must reach the meter even when the first edge runs out of budget.
+#[test]
+fn closing_the_wall_reports_its_distance_and_work() {
+    let b = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.)],
+        BooleanOp::Subtract,
+    );
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let one = [(wall, mm(2.5))];
+    let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let deleted = run(proofs, |cx| scx_local::delete_picks_alone(&b, &[wall], cx)).unwrap();
+        for asks in [&one[..], &every[..]] {
+            let mut budget = Budget::unlimited();
+            let done = run(proofs, |cx| {
+                cx.metered(&mut budget, |inner| {
+                    offset_faces(&b, asks, Join::Extend, inner)
+                })
+            })
+            .unwrap();
+            assert!(budget.used() >= 12);
+            if asks.len() == 1 {
+                assert_eq!(done.report.work, deleted.report.work + 12);
+            }
+            let mut events = done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }));
+            let warning = events.next().unwrap();
+            assert!(events.next().is_none());
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp {
+                at,
+                after: Some(after),
+                ..
+            } = warning.kind
+            else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, scx_brep::op::Mm::new(2.));
+            assert_eq!(at, [10., 10., 5.].map(scx_brep::op::Mm::new));
+        }
+        let mut empty = Budget::new(0);
+        let err = run(proofs, |cx| {
+            cx.metered(&mut empty, |inner| {
+                offset_faces(&b, &one, Join::Extend, inner)
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Exhausted);
+        assert_eq!(empty.used(), 1);
+    }
+}
+
+#[test]
+fn a_round_boss_can_lose_its_radius_or_its_height() {
+    let plate = block([-10., -10., -10.], [10., 10., 0.]);
+    let boss = |r, h| {
+        all(
+            &plate,
+            &[post(Point3::new(0., 0., 0.), Vec3::Z, r, h)],
+            BooleanOp::Union,
+        )
+    };
+    let tall = boss(2., 5.);
+    let wall = tall
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    for d in [2., 2.0001, 2.5] {
+        assert_eq!(parts(&tall, &[(wall, -d)], 4000., 1, 0), [6; 2]);
+    }
+    let low = boss(4., 2.);
+    let top = low
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z > 1.))
+        .unwrap()
+        .id();
+    assert_eq!(parts(&low, &[(top, -2.)], 4000., 1, 0), [6; 2]);
+}
+
+/// The plate 20 x 20 x 10 with a wall of radius 2 at (10, 10): a hole through it, one 5 deep, and a
+/// boss 5 high; each with its wall, how the wall moves to close (1 out into the void, -1 into the
+/// material) and the end that goes with it.
+fn round_walls() -> [(Brep, FaceId, f64, Option<FaceId>); 3] {
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let at = |z: f64, h: f64| post(Point3::new(10., 10., z), Vec3::Z, 2., h);
+    [
+        (at(-1., 12.), BooleanOp::Subtract, 1., None),
+        (at(5., 6.), BooleanOp::Subtract, 1., Some(5.)),
+        (at(10., 5.), BooleanOp::Union, -1., Some(15.)),
+    ]
+    .map(|(tool, op, way, end)| {
+        let b = all(&plate, &[tool], op);
+        let find = |is: &dyn Fn(&Surface) -> bool| {
+            let mut found = b.faces().filter(|f| is(f.surface()));
+            found.next().unwrap().id()
+        };
+        let wall = find(&|s| matches!(s, Surface::Cylinder(_)));
+        let end = end.map(|z: f64| {
+            find(&|s| matches!(s, Surface::Plane(p) if (p.frame().origin().z - z).abs() < 1e-9))
+        });
+        (b, wall, way, end)
+    })
+}
+
+/// A wall asked alone goes at its axis and past it, as the four walls of a square hole or boss do
+/// (Brett, D128), and one warning names it, with the end it takes along: every face that went is
+/// gone from the changes, so a later pick of it is told so. What is left thinner than the resolution
+/// goes the same way; just over it the wall stands.
+#[test]
+fn a_wall_alone_goes_past_its_axis_and_is_named() {
+    for (b, wall, way, end) in round_walls() {
+        let faces = b.faces().len();
+        for d in [1.999_995, 1.999_999, 2., 2.000_001, 2.000_1, 2.5, 30.] {
+            assert_eq!(parts(&b, &[(wall, way * d)], 4000., 1, 0), [6; 2]);
+            let done = run(Proofs::Prove, |cx| {
+                offset_faces(&b, &[(wall, mm(way * d))], Join::Extend, cx)
+            })
+            .unwrap();
+            let [warning] = done.report.warnings.as_slice() else {
+                panic!("{:?}", done.report.warnings);
+            };
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp { after, others, .. } = warning.kind else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, Some(scx_brep::op::Mm::new(d.min(2.))));
+            assert_eq!(others, usize::from(end.is_some()));
+            for f in core::iter::once(wall).chain(end) {
+                assert!(done.changes.faces.kept(f).is_empty(), "{f:?}");
+            }
+        }
+        let left = PI * 2e-5 * 2e-5 * if end.is_some() { 5. } else { 10. };
+        let volume = 4000. - way * left;
+        assert_eq!(
+            parts(&b, &[(wall, way * 1.999_98)], volume, 1, 0),
+            [faces; 2]
+        );
+    }
+}
+
+/// Every face out leaves the hole a radius under the resolution: it goes, the planes where asked.
+#[test]
+fn a_hole_left_under_the_resolution_goes_with_every_face_moved() {
+    for (b, _, _, _) in &round_walls()[..2] {
+        for d in [1.999_995, 1.999_999] {
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), d)).collect();
+            let side = 20. + 2. * d;
+            assert_eq!(parts(b, &asks, side * side * (10. + 2. * d), 1, 0), [6; 2]);
+        }
+    }
+}
+
+/// Every face out past a blind hole's radius: one event names the wall and counts the floor, which
+/// was asked too, and the changes hold both as gone and every other face as kept.
+#[test]
+fn a_blind_hole_passed_by_every_face_moved_is_said_once() {
+    let [_, (b, wall, _, floor), _] = round_walls();
+    let gone = [wall, floor.unwrap()];
+    for d in [2., 2.000_1, 2.5, 7.] {
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(d))).collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+            assert_eq!(done.body.faces().len(), 6);
+            let [warning] = done.report.warnings.as_slice() else {
+                panic!("{:?}", done.report.warnings);
+            };
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp { after, others, .. } = warning.kind else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, Some(scx_brep::op::Mm::new(2.)));
+            assert_eq!(others, 1);
+            for f in b.faces().map(scx_brep::Face::id) {
+                let kept = done.changes.faces.kept(f).len();
+                assert_eq!(kept, usize::from(!gone.contains(&f)), "{d} {f:?}");
+            }
+        }
+    }
+}
+
+/// The look at the shape, the deletion, the planes' offset and its check spend one grant: whatever it
+/// is, the answer is the same body or `Exhausted`, and the meter passes the grant by no more than
+/// the charge that ran out. Where the look declines the wall, the join has what is left.
+#[test]
+fn a_closing_wall_spends_its_grant_once() {
+    let hole = post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.);
+    let step = block([15., -1., 5.], [21., 21., 11.]);
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let through = all(&plate, core::slice::from_ref(&hole), BooleanOp::Subtract);
+    let stepped = all(&plate, &[hole, step], BooleanOp::Subtract);
+    for (b, builds) in [(&through, true), (&stepped, false)] {
+        let is = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        let wall = b.faces().find(|f| is(f.surface())).unwrap().id();
+        let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+        for asks in [&[(wall, mm(2.5))][..], &every[..]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let spent = |grant: u64| {
+                    let mut budget = Budget::new(grant);
+                    let made = run(proofs, |cx| {
+                        cx.metered(&mut budget, |cx| offset_faces(b, asks, Join::Extend, cx))
+                    });
+                    (made, budget.used())
+                };
+                let (free, whole) = spent(1 << 30);
+                assert_eq!(free.is_ok(), builds);
+                if let Ok(done) = &free {
+                    assert_eq!(done.report.work, whole);
+                }
+                // The most any step sets aside before it spends it is under a thousand here.
+                for grant in (0..=24).chain([80, 92, 128, whole, 2 * whole, 2000]) {
+                    let (made, used) = spent(grant);
+                    match made {
+                        Ok(done) => {
+                            assert!(builds && used == whole && whole <= grant);
+                            assert_eq!((done.body.faces().len(), done.report.work), (6, whole));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Exhausted => assert!(grant < 2000),
+                        Err(e) => {
+                            assert_eq!(e.kind(), ErrorKind::Refused, "{e:?}");
+                            assert!(!builds && whole <= grant);
+                        }
+                    }
+                    // Past the 12 of the look, the join a declined wall is left to has its own ways of
+                    // looking for a reason once it has failed.
+                    if builds || asks.len() == 1 || grant <= 12 {
+                        assert!(used <= grant + 1, "{grant} {used}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A stop ends the offset wherever a wall comes to its axis, on a body that is declined too.
+#[test]
+fn a_closing_wall_stops_when_asked() {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    stop.set();
+    let crossed = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[
+            post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.),
+            post(Point3::new(4., 4., -1.), Vec3::Z, 1., 12.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let [(through, wall, ..), ..] = round_walls();
+    let second = crossed
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    for (b, wall) in [(&through, wall), (&crossed, second.unwrap().id())] {
+        let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+        for asks in [&[(wall, mm(2.5))][..], &every[..]] {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let err = offset_faces(b, asks, Join::Extend, &mut cx).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
+        }
+    }
+}
+
+/// What may reach into the space that closes is told only where the body is convex without the
+/// wall: a plate with a second hole, and one with a step, keep the refusal that names the wall.
+#[test]
+fn a_wall_on_a_body_not_convex_without_it_is_refused() {
+    let hole = post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.);
+    let second = post(Point3::new(4., 4., -1.), Vec3::Z, 1., 12.);
+    let step = block([15., -1., 5.], [21., 21., 11.]);
+    for other in [second, step] {
+        let b = all(
+            &block([0.; 3], [20., 20., 10.]),
+            &[hole.clone(), other],
+            BooleanOp::Subtract,
+        );
+        let is = |s: &Surface| matches!(s, Surface::Cylinder(c) if c.radius().mm() > 1.5);
+        let wall = b.faces().find(|f| is(f.surface())).unwrap().id();
+        let asks = [(wall, mm(2.5))];
+        let err = run(Proofs::Prove, |cx| {
+            offset_faces(&b, &asks, Join::Extend, cx)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Refused, "{err:?}");
+        assert!(format!("{err:?}").contains(&format!("{wall:?}")), "{err:?}");
+    }
+}
+
+// A crossing R3 bore still has a millimetre of radius after the R2 bore closes.
+// The wall is interrupted, so keep the named refusal.
+#[test]
+fn a_cross_bore_is_not_filled_in() {
+    let b = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[
+            post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.),
+            post(Point3::new(-1., 10., 5.), Vec3::X, 3., 22.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        run(proofs, |cx| {
+            let err = offset_faces(&b, &asks, Join::Extend, cx).unwrap_err();
+            assert!(
+                matches!(err.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                "{err:?}"
+            );
         });
     }
 }
@@ -612,4 +994,100 @@ fn a_gabled_throat_closes_in_turn() {
         let side = 40. + 2. * d;
         side * side * (38. + 2. * d) - 18. * area(-8., d) - (20. + 2. * d) * area(-3., d)
     });
+}
+
+/// A notch with a bevel in its corner, moved by Move Face: one wall and an end, both walls, or all
+/// three, short of the place where the bevel closes, at it and past it. When both walls advance
+/// the bevel's width goes down twice as fast.
+#[test]
+fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
+    let b = prism(
+        &[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [10.25, 10.],
+            [10., 10.25],
+            [10., 20.],
+            [0., 20.],
+        ],
+        0.,
+        20.,
+    );
+    let at = |n: Vec3, d: f64| {
+        let mut on = b.faces().filter(|f| {
+            let (o, m) = f.outward_flat().unwrap();
+            (m - n).length() < 1e-9 && (o.to_vec().dot(n) - d).abs() < 1e-9
+        });
+        on.next().unwrap().id()
+    };
+    let (wall, other, end) = (at(Vec3::X, 10.), at(Vec3::Y, 10.), at(-Vec3::Z, 0.));
+    let half = 0.5_f64.sqrt();
+    let bevel = at(Vec3::new(half, half, 0.), 20.25 * half);
+    for (both, cap) in [(false, true), (true, false), (true, true)] {
+        let mut picks = vec![wall];
+        if both {
+            picks.push(other);
+        }
+        if cap {
+            picks.push(end);
+        }
+        let width = if both { 0.125 } else { 0.25 };
+        for d in [-0.3, width - 1e-5, width, width + 1e-5, 0.5] {
+            let y = if both { d } else { 0. };
+            let lower = if cap { d } else { 0. };
+            let left = (0.25_f64 - d - y).max(0.);
+            let area = 400. - (10. - d) * (10. - y) + left * left / 2.;
+            for _ in 0..2 {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    run(proofs, |cx| {
+                        let by = Motion::Offset(mm(d));
+                        let out = direct::move_faces(&b, &picks, by, cx).unwrap();
+                        let check = scx_check::check(&out.body, cx, scx_check::Scope::Full);
+                        assert!(check.unwrap().is_clean(), "{picks:?} by {d}");
+                        let got = volume_of(&out.body);
+                        let want = area * (20. + lower);
+                        assert!(
+                            (got - want).abs() < 1e-6,
+                            "{picks:?} by {d}: {got} for {want}"
+                        );
+                        // Two walls take the bevel out already the zone short of the closing.
+                        let gone = d >= width || both && d > 0.;
+                        assert_eq!(out.body.faces().len(), if gone { 8 } else { 9 });
+                        assert_eq!(out.changes.faces.kept(bevel).is_empty(), gone);
+                        assert_eq!(out.report.warnings.len(), usize::from(gone));
+                        for &id in &picks {
+                            assert_eq!(out.changes.faces.kept(id), [id]);
+                        }
+                    });
+                }
+                picks.reverse();
+            }
+        }
+    }
+}
+
+/// A block 20 x 20 x 20 with a bevel 1 x 3 along an edge, and a groove across it half as deep as
+/// the bevel. The bevelled side comes in, and the bevel closes on the way. Up to the zone before
+/// or after that, the corners left lie where the faces left meet. One stood on the bevel's old
+/// edge, up to the zone off the side: the volume was off by it, and at the zone itself the check
+/// could not decide.
+#[test]
+fn a_bevel_closes_with_a_groove_across_it() {
+    let bar = prism(
+        &[[-10., -10.], [10., -10.], [10., 7.], [9., 10.], [-10., 10.]],
+        -10.,
+        10.,
+    );
+    let groove = block([-11., 8.5, -2.], [11., 11., 3.]);
+    let b = all(&bar, &[groove], BooleanOp::Subtract);
+    let mut on = b.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(_, n)| (n - Vec3::X).length() < 1e-9)
+    });
+    let side = on.next().unwrap().id();
+    for by in [-1e-6, 0., 1e-7, 1e-6, 1e-5, 0.4] {
+        let d = 1. + by;
+        builds(&b, &[(side, -d)], (20. - d) * (400. - 5. * 1.5));
+    }
 }

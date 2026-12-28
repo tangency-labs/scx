@@ -187,6 +187,7 @@ fn a_faces_closure_reads_the_same_on_both_sides_of_the_switch() {
                         1e-7,
                         0.0,
                         &near,
+                        None,
                         InnerError::Carried,
                         meter,
                     )
@@ -585,6 +586,7 @@ fn a_trim_between_its_samples_states_the_span_it_reads() {
         1e-10,
         0.0,
         &near,
+        None,
         InnerError::Carried,
         meter,
     )

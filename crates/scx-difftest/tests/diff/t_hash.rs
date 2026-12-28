@@ -133,14 +133,21 @@ diff!(
                         buckets: mode.is_multiple_of(5).then_some(&bl[..]),
                         histogram: mode.is_multiple_of(2).then_some(&mut hist),
                     };
+                    // what was asked: the limit, whether the gaps are counted, the buckets
+                    let mut asked =
+                        vec![o(opts.limit_index), usize::from(opts.histogram.is_some())];
+                    match opts.buckets {
+                        Some(b) => asked.extend(std::iter::once(b.len()).chain(b.iter().copied())),
+                        None => asked.push(usize::MAX),
+                    }
                     match m::ht_find_pairs(&mut v, opts) {
                         Ok(p) => (
                             3,
-                            [p.first, p.second, hist.map(|h| h as usize).to_vec()].concat(),
+                            [asked, p.first, p.second, hist.map(|h| h as usize).to_vec()].concat(),
                             Vec::new(),
                             None,
                         ),
-                        Err(e) => (3, Vec::new(), Vec::new(), Some(m::err_text(&e))),
+                        Err(e) => (3, asked, Vec::new(), Some(m::err_text(&e))),
                     }
                 }
                 9 => {
@@ -264,3 +271,50 @@ diff!(
 );
 
 crate::diff_recorder!(ht_voxels, ht_table,);
+
+/// The check of the inputs that differ from the pin, on a trace of two near items across a
+/// voxel's corner: it takes scx's answer, and none that lacks the pair, though the placements
+/// explain the difference. Nor does it take a refused search, a gap not counted or an answer
+/// for another bucket.
+#[test]
+fn a_missing_pair_is_not_excused_by_a_placement() {
+    use crate::facade::x as m;
+    use m::hash_table::{FindPairsOptions, GAP_HISTOGRAM_BUCKETS, ObjsInVoxels};
+    let bbox = m::e3([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let mut v = ObjsInVoxels::<u32>::new(2, 2, 2, bbox.as_ref(), 0).unwrap();
+    let mut trace: Vec<Rec> = vec![state!(v)];
+    for (id, c) in [(4, 0.5 - 1e-7), (9, 0.5 + 1e-7)] {
+        let home = v.add(id, m::p3([c, c, c]), 1e-6, None).unwrap();
+        trace.push((1, vec![o(home)], Vec::new(), None));
+        trace.push(state!(v));
+    }
+    let mut hist = [0u64; GAP_HISTOGRAM_BUCKETS];
+    let opts = FindPairsOptions {
+        limit_index: Some(8),
+        buckets: Some(&[3, 6]),
+        histogram: Some(&mut hist),
+    };
+    let p = m::ht_find_pairs(&mut v, opts).unwrap();
+    assert_eq!((p.first.len(), p.second.len()), (1, 1));
+    let counted = hist.map(|h| h as usize).to_vec();
+    let asked = vec![8, 1, 2, 3, 6];
+    let check = |ints: Vec<usize>, err: Option<String>| {
+        let mut trace = trace.clone();
+        trace.push((3, ints, Vec::new(), err));
+        trace.push(state!(v));
+        (crate::pin_defects::ht_voxels().check)(&(1, [2.0; 3], 1.0), &trace)
+    };
+    let pair = [p.first, p.second].concat();
+    assert_eq!(check([&asked[..], &pair, &counted].concat(), None), Ok(()));
+    assert!(check([&asked[..], &counted].concat(), None).is_err());
+    assert!(check(asked.clone(), Some("refused".to_owned())).is_err());
+    assert!(check([&asked[..], &pair, &[0; 11]].concat(), None).is_err());
+    // every entry has an index under 16, so there is no pair to look at
+    assert!(check([&[16, 1, 2, 3, 6][..], &pair, &counted].concat(), None).is_err());
+    assert_eq!(
+        check([&[16, 1, 2, 3, 6][..], &[0; 11]].concat(), None),
+        Ok(())
+    );
+    // no bucket 8
+    assert!(check([&[8, 1, 1, 8][..], &[0; 11]].concat(), None).is_err());
+}

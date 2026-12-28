@@ -176,6 +176,39 @@ struct Taken {
     ends: [VertexId; 2],
 }
 
+impl Taken {
+    /// The seam between `ends`, enclosed along the line at `at`, in the same order; `on`, whether the
+    /// second is farther along than the first. `None` where that is not known: where the enclosures
+    /// overlap they do not order the vertices, and which of them is this seam's own start does decide.
+    fn of(at: [Ivl; 2], [v, w]: [VertexId; 2], on: Option<bool>) -> Option<Self> {
+        let whole = at[0].hull(at[1]);
+        on.map(|on| Self {
+            span: [whole.lo, whole.hi],
+            ends: if on { [v, w] } else { [w, v] },
+        })
+    }
+}
+
+/// Whether the straight `own` runs on the way `along` from its parameter `run[0]` to `run[1]`; `None`
+/// where they are one parameter, or its direction is not known to run either way.
+fn runs_on(own: &Curve, run: [f64; 2], along: Vec3) -> Option<bool> {
+    let Curve::Line(own) = own else {
+        return None;
+    };
+    let way = own.direction().map(Ivl::from).dot(along.map(Ivl::from));
+    let forward = match way {
+        w if w.lo > 0.0 => true,
+        w if w.hi < 0.0 => false,
+        _ => return None,
+    };
+    let [from, to] = run;
+    match from.partial_cmp(&to)? {
+        core::cmp::Ordering::Less => Some(forward),
+        core::cmp::Ordering::Greater => Some(!forward),
+        core::cmp::Ordering::Equal => None,
+    }
+}
+
 /// A stretch of an edge of the face that may meet the line, and where it comes from.
 #[derive(Clone, Copy, Debug)]
 struct Stretch {
@@ -1094,21 +1127,12 @@ impl Work<'_, '_> {
             }
             run
         };
-        Ok(lies_on(&ahead.line, own, run, self.tol).map(|ends| {
-            let along = ahead.along.map(Ivl::from);
-            let ([a, b], [v, w]) = (ends.map(|p| (p - ahead.known).dot(along)), edge.ends());
-            if a.lo <= b.lo {
-                Taken {
-                    span: [a.lo, b.hi],
-                    ends: [v, w],
-                }
-            } else {
-                Taken {
-                    span: [b.lo, a.hi],
-                    ends: [w, v],
-                }
-            }
-        }))
+        let Some(ends) = lies_on(&ahead.line, own, run, self.tol) else {
+            return Ok(None);
+        };
+        let along = ahead.along.map(Ivl::from);
+        let ends = ends.map(|p| (p - ahead.known).dot(along));
+        Ok(Taken::of(ends, edge.ends(), runs_on(own, run, ahead.along)))
     }
 
     /// Where `ahead`'s line meets the edge `asked` of `face`, past its start and away from the
@@ -1441,6 +1465,36 @@ mod tests {
                 ends: [self.vs[from], self.vs[to]],
             });
         }
+    }
+
+    /// Two ends whose enclosures along the line overlap are ordered by the way the seam runs, not by
+    /// their enclosures' lows, and the span holds both; a seam that runs neither way is not told.
+    #[test]
+    fn a_seam_s_ends_are_ordered_by_the_way_it_runs() {
+        let body = notched(false, 1.0);
+        let mut ids = body.vertices().map(scx_brep::Vertex::id);
+        let vs = [ids.next().unwrap(), ids.next().unwrap()];
+        let at = [Ivl::new(1.0, 1.5), Ivl::new(1.25, 1.375)];
+        let line = |z: f64| {
+            let to = Point3::new(1.0, 2.0, z);
+            Curve::Line(scx_curve::Line::through(Point3::new(1.0, 2.0, 0.0), to).unwrap())
+        };
+        for (z, run, turned) in [
+            (3.0, [0.25, 0.5], false),
+            (3.0, [0.5, 0.25], true),
+            (-3.0, [0.25, 0.5], true),
+            (-3.0, [0.5, 0.25], false),
+        ] {
+            for (at, swapped) in [(at, false), ([at[1], at[0]], true)] {
+                let on = runs_on(&line(z), run, Vec3::Z);
+                let t = Taken::of(at, vs, on).unwrap();
+                assert_eq!(t.span, [1.0, 1.5], "{z} {run:?} {swapped}");
+                let want = if turned { [vs[1], vs[0]] } else { vs };
+                assert_eq!(t.ends, want, "{z} {run:?} {swapped}");
+            }
+        }
+        assert!(runs_on(&line(3.0), [0.5, 0.5], Vec3::Z).is_none());
+        assert!(runs_on(&line(3.0), [0.25, 0.5], Vec3::X).is_none());
     }
 
     /// The first exit gives way to a stretch of the outline that may come before it, or lies over

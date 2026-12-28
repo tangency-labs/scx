@@ -2,12 +2,14 @@
 //! How far the edges an imprint makes end from their vertices (`PF3406`, `PF7510`, `PF7514`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{Draft, EdgeId, EdgeShape, VertexId};
 use scx_num::cert::Recorded;
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 
-use super::{measured, unbounded};
+use super::unbounded;
 use crate::error::{BooleanDefect, BooleanError};
 
 /// What the made edges ending at one vertex ask of its record.
@@ -90,7 +92,11 @@ pub(super) fn widen(
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
         scx_brep::op::rewrite(
             &mut rec.accuracy,
-            Some(measured(off.farthest).ok_or_else(unbounded)?),
+            Some(
+                Recorded::measured(Length::from_mm(off.farthest))
+                    .map(Arc::new)
+                    .ok_or_else(unbounded)?,
+            ),
         );
         if off.removes {
             reached.push((v, off.farthest));

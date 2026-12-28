@@ -43,12 +43,19 @@ const PROOF: f64 = 1.0e-9;
 /// What a programme came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QpOutcome {
-    /// Every row holds within the tolerance, at `y`.
+    /// Every row holds at `y`, but for the tolerance and for rounding: the computed
+    /// `C_i y - b_i`, plus `(n + 1) EPSILON` times the sum of the `|C_ik y_k|` and `|b_i|`, is
+    /// finite and at least `-tol`. Where these terms are large, a row can miss by more than
+    /// `tol` (`y >= 1e16 + 8` passes at `y = 1e16`). Each number of `y` is finite.
     Solved(Vec<f64>),
-    /// No `y` meets the rows, or no progress within the step limit; `proven`: shown infeasible
+    /// No `y` meets the rows, or no progress within the step limit, or a number of the
+    /// programme, of `y` or of a row's slack that is not finite; `proven`: shown infeasible
     /// from the rows themselves (a row a nonnegative combination of rows already held exceeds).
     Infeasible {
-        /// Shown from the rows themselves.
+        /// Shown from the rows themselves: no `y` whose `|y_k|` add up to 1 or less meets them
+        /// exactly. The check allows for its own rounding, so rows whose terms cancel can be
+        /// infeasible and not `proven`. It does not exclude a larger `y` (`1e-15 y >= 1` is
+        /// `proven`, and `y = 1e15` meets it), or one that meets them only within the tolerance.
         proven: bool,
     },
     /// `G` is not positive definite.
@@ -127,7 +134,8 @@ fn row_of(cm: &[f64], i: usize, n: usize) -> Result<&[f64]> {
 
 /// Row `C_i`'s slack `C_i y - b_i` past its own rounding bound: the slack plus
 /// `(n + 1) eps (sum_k |C_ik y_k| + |b_i|)`, the bound of its dot product's rounding. Negative
-/// only where the row is violated by more than its rounding can account for.
+/// only where the row is violated by more than its rounding can account for. Not finite where a
+/// term or a sum of them is past the doubles, which says nothing of the row.
 fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
     let mut s = -b;
     let mut size = b.abs();
@@ -202,7 +210,8 @@ pub trait QpRows {
     fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64>;
 
     /// The rows not `taken` violated at `y` by more than `tol` past their rounding bound, as
-    /// `(slack, slot)`. A source may skip building a row only where a bound proves it met.
+    /// `(slack, slot)`. A source may skip building a row only where a bound proves it met. A row
+    /// whose slack is not finite is not shown met, so it is among them.
     ///
     /// # Errors
     /// [`QpError::Dimensions`] for a row not as long as `y`.
@@ -220,7 +229,8 @@ pub trait QpRows {
                 return Err(QpError::Dimensions);
             }
             let slack = violation(&row, b, y);
-            if slack < -tol {
+            // the rounding bound of a row whose terms overflow is infinite, and shows nothing
+            if slack < -tol || !slack.is_finite() {
                 out.push((slack, slot));
             }
         }
@@ -373,6 +383,9 @@ impl State {
                 let lanes = LANES.min(m - i);
                 let values = scan(cm, b, y, i, lanes, n)?;
                 for (j, &s) in values.iter().take(lanes).enumerate() {
+                    if !s.is_finite() {
+                        return Ok(QpOutcome::Infeasible { proven: false });
+                    }
                     if s < worst {
                         worst = s;
                         p = i + j;
@@ -436,20 +449,38 @@ impl State {
                     if dz > NONE {
                         return Ok(QpOutcome::Infeasible { proven: false });
                     }
+                    // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
+                    let mut sound = true;
                     let (mut resid, mut scale, mut bound) = (0.0_f64, 1.0_f64, 0.0);
+                    // the largest sum of sizes of the terms of an `s`, and that of `bound`
+                    let (mut size, mut reach) = (0.0_f64, 0.0);
                     for k in 0..n {
                         let mut s = at(cm, p * n + k)?;
+                        let mut terms = s.abs();
                         for (a, &act) in active.iter().enumerate() {
-                            s -= at(&r, a)? * at(cm, act * n + k)?;
+                            let term = at(&r, a)? * at(cm, act * n + k)?;
+                            s -= term;
+                            terms += term.abs();
                         }
+                        sound &= s.is_finite();
                         resid = resid.max(s.abs());
+                        size = size.max(terms);
                     }
                     for (a, &act) in active.iter().enumerate() {
-                        bound += at(&r, a)? * at(b, act)?;
+                        let term = at(&r, a)? * at(b, act)?;
+                        bound += term;
+                        reach += term.abs();
                         scale = scale.max(at(&r, a)?.abs());
+                        sound &= at(&r, a)? <= 0.0;
                     }
                     let bp = at(b, p)?;
-                    let proven = resid <= PROOF * scale && bp - bound > PROOF * (scale + bp.abs());
+                    let excess = bp - bound;
+                    sound &= excess.is_finite();
+                    // where the terms cancel, their rounding can be more than the relative slack
+                    let rounding = (q + 1) as f64 * f64::EPSILON * (size + reach + bp.abs());
+                    let proven = sound
+                        && resid <= PROOF * scale
+                        && excess > PROOF * (scale + bp.abs()) + rounding;
                     return Ok(QpOutcome::Infeasible { proven });
                 }
                 if t2 != f64::INFINITY {
@@ -562,7 +593,12 @@ fn solve(
     for _ in 0..ROUNDS {
         let mut violated = rows.violated(&y, tol, &taken)?;
         if violated.is_empty() {
-            return Ok(QpOutcome::Solved(y));
+            // an infinite `y` can meet a row, and a NaN `tol` compares with no slack
+            return Ok(if y.iter().all(|v| v.is_finite()) && !tol.is_nan() {
+                QpOutcome::Solved(y)
+            } else {
+                QpOutcome::Infeasible { proven: false }
+            });
         }
         // the pairs' order (slack, then slot) is total on distinct slots
         violated.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

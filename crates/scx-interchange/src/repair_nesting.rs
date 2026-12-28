@@ -14,9 +14,10 @@
 //! a ray that grazes, which the solid angle then reads). No recursion.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use super::{MOST_FILL_WORK, Tri, cross, dot, pieces, runs_forward, sorted_tri, sub, unit};
+use crate::Map;
 use crate::difference;
 use crate::error::RepairRefusal;
 use scx_num::fmath as det;
@@ -126,7 +127,7 @@ pub(super) fn by_nesting_in(
     // Each facet keyed, and each one sorted, is charged to the work, and so polled.
     // (Kept in [`Views::order`], which every reading already carries.)
     let probes_of = |me: usize,
-                     order: &mut HashMap<usize, Vec<Tri>>,
+                     order: &mut Map<usize, Vec<Tri>>,
                      work: &mut u64|
      -> Result<(), RepairRefusal> {
         if order.contains_key(&me) {
@@ -352,9 +353,9 @@ pub(super) fn by_nesting_in(
     // Where each shell looked at lies, and its way: the winding number of the shells round it
     // (each looking out counts one, each looking in minus one; `None` where it could not be
     // told), and whether it looks out.
-    let mut placed: HashMap<usize, (Option<i64>, bool)> = HashMap::new();
+    let mut placed: Map<usize, (Option<i64>, bool)> = Map::default();
     // What `parent` gave for each shell asked.
-    let mut links: HashMap<usize, Link> = HashMap::new();
+    let mut links: Map<usize, Link> = Map::default();
     // The way of shell `at` lying where the shells round it wind `wind`. Given looking out
     // (most of its facets): out wherever it lies, as a solid may lie inside another. Else, in
     // material (a winding above 0) it is a cavity, and in space (0 or less: outside all, or in
@@ -503,14 +504,14 @@ fn votes(
     work: &mut u64,
     stop: &dyn Fn() -> Result<(), RepairRefusal>,
 ) -> Result<Vec<i64>, RepairRefusal> {
-    let mut present: HashMap<Tri, (usize, bool)> = HashMap::new();
+    let mut present: Map<Tri, (usize, bool)> = Map::default();
     for (me, (_, mine)) in shell_tris.iter().enumerate() {
         for t in mine {
             charge(work, 1, stop)?;
             present.insert(sorted_tri(*t), (me, runs_forward(*t)));
         }
     }
-    let mut split_into: HashMap<Tri, Vec<(Tri, Tri)>> = HashMap::new();
+    let mut split_into: Map<Tri, Vec<(Tri, Tri)>> = Map::default();
     for (whole, piece) in splits {
         charge(work, 1, stop)?;
         split_into
@@ -521,7 +522,7 @@ fn votes(
     // Copies of one facet given (the same corners) are followed once: each counts +1 where it
     // runs as the first of them, -1 where it runs against it, and the sum weighs the vote the
     // first one gets (so copies given opposite ways stop, and a majority counts as many).
-    let mut copies: HashMap<Tri, (Tri, i64)> = HashMap::new();
+    let mut copies: Map<Tri, (Tri, i64)> = Map::default();
     for g in given {
         charge(work, 1, stop)?;
         let (first, count) = copies.entry(sorted_tri(*g)).or_insert((*g, 0));
@@ -1054,7 +1055,7 @@ pub(super) struct Views {
     turned: [Vec<V3>; 2],
     /// A grid of each shell's facets seen along each axis, by shell and axis (0 along z, 1
     /// along x, 2 along y).
-    grids: HashMap<(usize, usize), FacetGrid>,
+    grids: Map<(usize, usize), FacetGrid>,
     /// Every shell's facets, with the shell of each, gathered the first time a search for the
     /// shells round one gives many ([`Round`]).
     all: Option<(Vec<Tri>, Vec<usize>)>,
@@ -1063,7 +1064,7 @@ pub(super) struct Views {
     all_grids: [Option<FacetGrid>; 3],
     /// Each probed shell's facets in the probes' order (made by `by_nesting` the first time
     /// the shell is probed).
-    order: HashMap<usize, Vec<Tri>>,
+    order: Map<usize, Vec<Tri>>,
     /// The stage of the probes that decided each placing, in order (0 a facet centre, 1 a
     /// corner, 2 a nudged centre), as the pin's tests read it.
     #[cfg(test)]

@@ -192,8 +192,10 @@ impl ParamDomain {
     }
 
     /// The domain of the parameter negated, `t -> -t`: each end negated and the sides
-    /// swapped, a period's start moved to `-(base + period)`. Exact: negation rounds
-    /// nothing, so every end stays finite.
+    /// swapped, a period's start moved to `-(base + period)`. Negation rounds
+    /// nothing, so an end is exact, but a period's start has the rounding of that sum.
+    /// Every end stays finite, but for a period that starts at `-f64::MAX`: its new end
+    /// can overflow.
     #[must_use]
     pub fn negated(self) -> Self {
         match self {
@@ -221,6 +223,9 @@ impl ParamDomain {
     /// `[base, base + period]`, up to a rounding at either end (where the two ends are one
     /// parameter). `None` for a direction that is not periodic, or `t` not finite.
     ///
+    /// This is true to `2^51` periods from the base. Further out the quotient rounds by more
+    /// than the one step below corrects, and `t - k·period` can be many periods off.
+    ///
     /// `floor((t - base) / period)` alone is one copy off where the quotient rounds across
     /// a whole number (PF2736 review: period 0.7, `t` = 3.4999999999999996 lies 1.8e-16
     /// below 5 * 0.7, yet `t / 0.7` rounds to 5); `t` moved by it, rounded down, says which
@@ -244,9 +249,11 @@ impl ParamDomain {
         })
     }
 
-    /// `x` moved back by `turns` whole periods: each end exact where the difference is, else
-    /// rounded outward, so it holds every parameter of `x` so moved. `x` itself for no turn and in
-    /// a direction that is not periodic; the whole line where an end is not finite.
+    /// `x` moved back by `turns` whole periods: each end exact where neither the product nor the
+    /// difference rounds, else rounded outward, so it holds every parameter of `x` so moved. A
+    /// rounded end can stand a step or two out even where the exact difference is an `f64`. `x`
+    /// itself for no turn and in a direction that is not periodic; the whole line where an end is
+    /// not finite.
     #[must_use]
     pub fn turned_back(&self, x: Ivl, turns: f64) -> Ivl {
         let Self::Periodic { period, .. } = *self else {
@@ -278,14 +285,16 @@ impl ParamDomain {
     }
 
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
-    /// from its `base`: the whole period when the range spans one, else the range shifted,
+    /// from its `base`: the whole period when the range spans one or starts too far out for its
+    /// turns to be counted (`2^51` periods from the base), else the range shifted,
     /// split in two where it runs over the period's end, each end rounded outward and kept
     /// within the period. `None` for a direction that is not periodic, a range already in
     /// the period, or one not finite.
     ///
     /// The parts hold every parameter of the range taken into the period, so an enclosure
-    /// of a periodic kind over them holds its values over the range. The first part is the
-    /// range moved by [`ParamDomain::turns`] of `lo` periods, the second by one more.
+    /// of a periodic kind over them holds its values over the range. Where the range is
+    /// shifted, the first part is the range moved by [`ParamDomain::turns`] of `lo` periods,
+    /// the second by one more.
     #[must_use]
     pub fn wrapped(&self, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
         let Self::Periodic { period, base } = *self else {
@@ -295,7 +304,8 @@ impl ParamDomain {
         if !(lo.is_finite() && hi.is_finite()) || (base <= lo && hi <= end) {
             return None;
         }
-        if hi - lo >= period {
+        // A count of turns this far out can be wrong, and the parts would miss the range.
+        if hi - lo >= period || (lo - base).abs() >= FURTHEST_TURNS * period {
             return Some(vec![(base, end)]);
         }
         let k = self.turns(lo)?;
@@ -364,6 +374,12 @@ impl ParamDomain {
         Extent1d::from_ordered(min, max)
     }
 }
+
+/// The periods from the base from which [`ParamDomain::wrapped`] gives the whole period, `2^51`:
+/// nearer, the quotient that counts them is off by less than the one step that
+/// [`ParamDomain::turns`] corrects. A range whose count is up to `2^50` is always shifted, so a
+/// caller that takes no more turns than that can pair the parts with the copies they are on.
+const FURTHEST_TURNS: f64 = 2_251_799_813_685_248.0;
 
 /// How far past a closed direction's cut at `at` an end that is on it may stand by rounding: a
 /// share of the turn no length is told by, and a few roundings of the parameter itself.
@@ -480,6 +496,46 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert!(two[0].0 <= 0.875 && two[0].1 == 1.0);
         assert!(two[1].0 == 0.0 && 0.125 <= two[1].1);
+    }
+
+    #[test]
+    fn wrapped_gives_the_whole_period_for_a_range_too_far_out() {
+        // The old count was turns off here: both ranges came out as the point 0, which is
+        // not where their one parameter lies (4.59 and 0.17).
+        let tau = crate::math::TWO_PI;
+        let whole = Some(vec![(0.0, tau)]);
+        assert_eq!(ParamDomain::TURN.wrapped(1e19, 1e19), whole);
+        assert_eq!(ParamDomain::TURN.wrapped(-1e18, -1e18), whole);
+        // From `2^51` periods on, on either side of the base; still shifted just before.
+        assert_eq!(FURTHEST_TURNS, (1_u64 << 51) as f64);
+        for base in [0.0, 3.0] {
+            let d = ParamDomain::periodic(1.0, base).unwrap();
+            let whole = Some(vec![(base, base + 1.0)]);
+            for far in [base + FURTHEST_TURNS, base - FURTHEST_TURNS] {
+                assert_eq!(d.wrapped(far, far + 0.25), whole);
+                let near = far - 0.5 * (far - base).signum();
+                assert_ne!(d.wrapped(near, near + 0.25), whole);
+            }
+        }
+        // Where the distance or the count overflows.
+        let d = ParamDomain::periodic(1e-300, 0.0).unwrap();
+        assert_eq!(d.wrapped(1e308, 1e308), Some(vec![(0.0, 1e-300)]));
+        let d = ParamDomain::periodic(1.0, 1e300).unwrap();
+        assert_eq!(
+            d.wrapped(-f64::MAX, -f64::MAX),
+            Some(vec![(1e300, 1e300 + 1.0)])
+        );
+    }
+
+    #[test]
+    fn wrapped_shifts_a_range_across_the_cut_at_the_furthest_copy() {
+        let d = ParamDomain::periodic(1.0, 0.0).unwrap();
+        let furthest = (1_u64 << 50) as f64;
+        for turns in [furthest, -furthest] {
+            let (lo, hi) = (turns + 0.75, turns + 1.25);
+            assert_eq!(d.turns(lo), Some(turns));
+            assert_eq!(d.wrapped(lo, hi), Some(vec![(0.75, 1.0), (0.0, 0.25)]));
+        }
     }
 
     /// `x` taken into the period by whole periods, to a rounding or two: `x - base` split

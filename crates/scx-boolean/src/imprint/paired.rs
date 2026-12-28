@@ -33,16 +33,18 @@
 //! sections stay apart ([`Build::paired`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::radial_tie::{CURVATURE_SLACK, Leave, lens_tied};
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId, VertexRecord};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{DecisionSite, Licence};
+use scx_num::cert::{DecisionSite, Licence, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::invert::Inversion;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -50,7 +52,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
 use super::doubled::near;
-use super::{Build, draft_defect, measured, record_gap, unbounded};
+use super::{Build, draft_defect, record_gap, unbounded};
 use crate::classify::material_back;
 use crate::contact::Refusal;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
@@ -386,7 +388,11 @@ impl Build<'_> {
             let mut rec = VertexRecord::new(p);
             let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
             if foot.distance > gamma(64) * size {
-                rec.accuracy = Some(measured(foot.distance).ok_or_else(unbounded)?);
+                rec.accuracy = Some(
+                    Recorded::measured(Length::from_mm(foot.distance))
+                        .map(Arc::new)
+                        .ok_or_else(unbounded)?,
+                );
             }
             let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
             let last = *pieces

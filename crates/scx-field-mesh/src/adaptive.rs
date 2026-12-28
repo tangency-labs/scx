@@ -2,10 +2,12 @@
 //! Bottom-up adaptation of dual cells. A collapse changes every incident
 //! triangle, including those spanning an octree boundary.
 mod links;
+mod preview;
 use super::{
     Aabb, Error, Field, Grid, Mesh, MeshError, Settings, Work, embedding::Contact, extract,
 };
 use links::Complex;
+pub use preview::{AdaptivePreview, mesh_adaptive_preview};
 use scx_num::{
     budget::{Budget, Stop},
     units::Length,
@@ -133,7 +135,7 @@ pub(super) fn adapt(
     audit(&fine, work)?;
     let original = fine.triangles.len();
     let mut surface = Complex::new(&fine, cells, options.min_cosine, work)?;
-    surface.coarsen(options, work)?;
+    surface.coarsen(options, None, work)?;
     let (mesh, bound) = surface.finish(fine.visited_cells, work)?;
     audit(&mesh, work)?;
     Ok((

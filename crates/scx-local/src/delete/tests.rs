@@ -39,7 +39,8 @@ use super::{
     net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
     read_as, surface_pieces, within,
 };
-use crate::error::{LocalDefect, LocalError};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::replace::ReplaceRefusal;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -3008,4 +3009,850 @@ fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
         let left = changed_uses(&sheet, &draft, f).unwrap();
         assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
     }
+}
+
+#[test]
+fn rejected_pairs_leave_only_the_nearest_proposal_until_a_spoke_fits() {
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, b) = (edge.start(), edge.end());
+    let shift = |k| BTreeMap::from([(a.id(), a.point() + (b.point() - a.point()) * k)]);
+    let prior = BTreeMap::new();
+    let earlier = BTreeMap::from([(b.id(), b.point())]);
+    work.proposed = Some(vec![earlier.clone()]);
+    // Both positions leave the spoke no length or turn it back.
+    for k in [1., 2.] {
+        assert!(
+            super::try_spokes(&mut work, &spokes, shift(k), &prior, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let seen = work.proposed.as_ref().unwrap();
+    assert_eq!(seen, &[earlier.clone(), shift(1.)]);
+    assert_eq!(
+        super::unambiguous(seen, res.xsect().mm()).get(&a.id()),
+        Some(&b.point())
+    );
+    assert!(
+        super::try_spokes(&mut work, &spokes, shift(0.5), &prior, 1)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(work.proposed.unwrap(), [earlier]);
+}
+
+/// A flat ellipse trimmed just past its tip, which is therefore outside the trim: its speed there
+/// is so small that the tolerance in parameters reaches back over it (t2's case).
+#[test]
+fn a_point_past_a_trims_end_is_not_inside_it() {
+    use super::Proved;
+    use core::f64::consts::TAU;
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let tip = Point3::new(10., 0., 0.);
+    let span = |lo, hi| Extent1d::new(lo, hi).unwrap();
+    let flat = Ellipse::new(upright(), mm(10.), mm(0.001), Sense::Forward).unwrap();
+    let ellipse = Curve::Ellipse(flat);
+    let back = ellipse.reversed();
+    assert!(back.point(-0.3).distance(ellipse.point(0.3)) < 1e-12);
+    // On both copies of a trim, and on the curve run backwards.
+    for turn in [-TAU, 0., TAU] {
+        for (curve, past, over) in [
+            (&ellipse, [0.005, 0.3], [-0.3, 0.3]),
+            (&back, [-0.3, -0.005], [-0.3, 0.3]),
+        ] {
+            let past = span(past[0] + turn, past[1] + turn);
+            assert!(work.on_run(curve, &past, 0.), "the slack this is about");
+            assert_eq!(
+                super::inside_trim(&mut work, curve, past, tip).unwrap(),
+                Proved::No
+            );
+            let over = span(over[0] + turn, over[1] + turn);
+            assert_eq!(
+                super::inside_trim(&mut work, curve, over, tip).unwrap(),
+                Proved::Yes
+            );
+        }
+    }
+    // The tip on a trim's own end is no crossing, and neither is a point off the curve.
+    assert_eq!(
+        super::inside_trim(&mut work, &ellipse, span(0., 0.3), tip).unwrap(),
+        Proved::No
+    );
+    let off = Point3::new(10.001, 0., 0.);
+    assert_eq!(
+        super::inside_trim(&mut work, &ellipse, span(-0.3, 0.3), off).unwrap(),
+        Proved::No
+    );
+    // A line through the tip, and the same line stopped short of it.
+    let line = scx_curve::Line::through(tip, Point3::new(11., 1., 0.)).unwrap();
+    let line = Curve::Line(line);
+    let at = work.foot_on(&line, tip).unwrap().foot().at;
+    assert_eq!(
+        super::inside_trim(&mut work, &line, span(at - 1., at + 1.), tip).unwrap(),
+        Proved::Yes
+    );
+    assert_eq!(
+        super::inside_trim(&mut work, &line, span(at + 1e-4, at + 1.), tip).unwrap(),
+        Proved::No
+    );
+}
+
+/// Far from the origin the evaluated point rounds by more than what tells a crossing from a miss.
+/// A closure may be ruled out only by a crossing proved inside its trims, the converse ruled out
+/// too, whichever of the two comes first (t2's two controls).
+#[test]
+fn an_unproved_crossing_does_not_choose_a_closure() {
+    use super::{Candidate, Proved, Run};
+    use core::f64::consts::TAU;
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let span = |lo, hi| Extent1d::new(lo, hi).unwrap();
+    let flat = |h: f64, a: f64| {
+        let at = Frame::new(Point3::new(h, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        Curve::Ellipse(Ellipse::new(at, mm(a), mm(0.001), Sense::Forward).unwrap())
+    };
+    let tip = |h: f64, x: f64| Point3::new(h + x, 0., 0.);
+    let (far24, far26, far) = (16_777_216., 67_108_864., 68_719_476_736.);
+    let line = |h: f64| {
+        let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let ends = vec![[h, -8., 0.], [h, 8., 0.]];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()))
+    };
+    let whole = [span(-0.3, 0.3), span(TAU - 0.3, TAU + 0.3)];
+    let short = span(TAU - 0.3, 6.285_180_257_179_586_5);
+    let mut cases = vec![
+        // An end 1.99988708e-5 from the point, which the evaluated points put past 2e-5.
+        (flat(far24, 10.), short, tip(far24, 10.), Proved::No),
+        (flat(far24, 10.), whole[1], tip(far24, 10.), Proved::Yes),
+        // A spline's point carries its coordinates' rounding, which near the origin is nothing.
+        (line(far), span(0., 1.), tip(far, 0.), Proved::Open),
+        (line(0.), span(0., 1.), tip(0., 0.), Proved::Yes),
+    ];
+    for on in whole {
+        // The whole ellipse is more than 2.1e-5 from the point, and evaluates to 1.5e-5.
+        let (h, a) = (far, 10. - 6e-6);
+        cases.push((flat(h, a), on, tip(h, 10. + 1. / 65_536.), Proved::No));
+        cases.push((flat(h, a), on, tip(h, 10.), Proved::Yes));
+        let (h, a) = (far26, 10. - 5e-9);
+        let past = tip(h, 10. + 1342. / far26);
+        cases.push((flat(h, a), on, past, Proved::No));
+        cases.push((flat(h, a), on, tip(h, 10.), Proved::Yes));
+    }
+    let edges: Vec<_> = body.edges().take(4).collect();
+    let corner: Vec<_> = body.vertices().take(4).map(scx_brep::Vertex::id).collect();
+    let face = body.faces().next().unwrap().id();
+    let runs: Vec<_> = corner
+        .iter()
+        .map(|&junction| Run {
+            face,
+            bounds: Vec::new(),
+            junction,
+        })
+        .collect();
+    // Every spoke on one curve and trim, both new vertices at one point.
+    let closure = |curve: &Curve, on: Extent1d, place: Point3| Candidate {
+        survivor: corner
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| (j, corner[i / 2 * 2]))
+            .collect(),
+        places: [corner[0], corner[2]].map(|v| (v, place)).into(),
+        spokes: edges
+            .iter()
+            .map(|e| (e.id(), (curve.clone(), on)))
+            .collect(),
+        edges: Vec::new(),
+    };
+    let own = flat(0., 10.);
+    for (i, (curve, on, point, want)) in cases.into_iter().enumerate() {
+        let read = super::inside_trim(&mut work, &curve, on, point).unwrap();
+        assert_eq!(read, want, "case {i}");
+        let spokes: Vec<_> = edges.iter().map(|e| (e.id(), own.clone())).collect();
+        // The other closure's trims miss this one's places, or cross them.
+        let clear = tip(0., 500.);
+        for (place, choice) in [(clear, want == Proved::Yes), (tip(0., 10.), false)] {
+            // Crossed for certain the other way, an answer needs a certain no here.
+            let turned = place != clear && want == Proved::No;
+            let pair = || [closure(&curve, on, place), closure(&own, whole[0], point)];
+            let [a, b] = pair();
+            let got = super::met_first(&mut work, &runs, &spokes, &[a, b]).unwrap();
+            let expect = if choice { Some(1) } else { turned.then_some(0) };
+            assert_eq!(got, expect, "case {i}");
+            let [a, b] = pair();
+            let got = super::met_first(&mut work, &runs, &spokes, &[b, a]).unwrap();
+            assert_eq!(got, expect.map(|k| 1 - k), "case {i} swapped");
+        }
+    }
+}
+
+/// A trim of thousands of spans is read a few spans at a time, each read charged and the stop
+/// asked before it: a budget one unit short and a stop on the way are the answer.
+#[test]
+fn a_dense_trim_is_read_on_the_callers_budget_and_stop() {
+    use super::{Proved, inside_trim, metered, trim_passes};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (tol, near) = (2e-5, Point3::new(0.01, 0., 0.));
+    let whole = Extent1d::new(0., 1.).unwrap();
+    let mut last = 0;
+    for (n, rational) in [(64_u32, true), (512, true), (4096, true), (4096, false)] {
+        let at = |i: u32| f64::from(i) / f64::from(n);
+        let mut knots = vec![0.];
+        knots.extend((0..=n).map(at));
+        knots.push(1.);
+        let poles = (0..=n).map(|i| [0., -8. + 16. * at(i), 0.]).collect();
+        let weights = rational.then(|| (0..=n).map(|i| f64::from(1 + i % 2)).collect());
+        let knots = KnotVector::new(1, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, weights).unwrap()));
+        let ask = |mut budget: Budget, stop: &Stop, point| {
+            let mut work = planning(
+                &body,
+                (doc.resolution(), tol),
+                &mut budget,
+                stop,
+                Distances::Automatic,
+            );
+            let read = inside_trim(&mut work, &curve, whole, point);
+            (read, budget.used())
+        };
+        let go = Stop::new();
+        let (read, used) = ask(Budget::unlimited(), &go, near);
+        assert_eq!(read.unwrap(), Proved::No);
+        assert_eq!(ask(Budget::new(used), &go, near).0.unwrap(), Proved::No);
+        let short = ask(Budget::new(used - 1), &go, near).0.unwrap_err();
+        assert!(
+            short.spent() && !matches!(short, LocalError::Stopped),
+            "{short:?}"
+        );
+        let on = Point3::new(0., 0.1, 0.);
+        assert_eq!(ask(Budget::unlimited(), &go, on).0.unwrap(), Proved::Yes);
+
+        // The walk alone, stopped on the way.
+        let mut budget = Budget::unlimited();
+        let mut reads = 0;
+        let mut walk = |stop_at: u32| {
+            let stop = Stop::new();
+            reads = 0;
+            let before = budget.used();
+            let read = trim_passes(&curve, whole, 0.5, near, tol, &mut |units| {
+                assert!(units <= 17, "{units} spans in one read");
+                reads += 1;
+                if reads == stop_at {
+                    stop.set();
+                }
+                metered(&mut budget, &stop, units)
+            });
+            (read, reads, budget.used() - before)
+        };
+        let (read, _, spans) = walk(0);
+        assert_eq!(read.unwrap(), Proved::No);
+        assert!(spans >= u64::from(n), "{spans} units for {n} spans");
+        if rational {
+            assert!(spans > last, "{spans} after {last}");
+            last = spans;
+        }
+        let stop_at = if n == 64 { 5 } else { 10 };
+        let (read, reads, _) = walk(stop_at);
+        assert!(matches!(read, Err(LocalError::Stopped)), "{read:?}");
+        assert_eq!(reads, stop_at);
+    }
+}
+
+/// Two pairs of places 0.00016 apart in what they move, just within the tie, on a gap 1024 long:
+/// a plain sum says past it or within it with the end that comes first (t2's numbers).
+#[test]
+fn a_tie_does_not_turn_on_the_end_named_first() {
+    let body = block(&upright(), [1.; 3], Document::default());
+    let (tol, p) = (2e-5, |x, y| Point3::new(x, y, 0.));
+    let a = [p(0., 0.), p(0.000_113_137_085_170_866_94, 1.)];
+    let b = [p(-512., 3.), p(512., 3.)];
+    let (at_a, at_b) = ([p(1., 0.), p(-1., 0.)], [p(0., 3.)]);
+    let plain = |x: Point3, first: [Point3; 2], y: Point3, then: [Point3; 2]| {
+        x.distance(first[0]) + x.distance(first[1]) + y.distance(then[0]) + y.distance(then[1])
+    };
+    let by = |x: f64, y: f64| x - y > 8. * tol;
+    let one = by(plain(at_a[1], a, at_b[0], b), plain(at_a[0], a, at_b[0], b));
+    let two = by(plain(at_b[0], b, at_a[1], a), plain(at_b[0], b, at_a[0], a));
+    assert!(one && !two, "the plain sums this is about");
+    let back = |x: [Point3; 2]| [x[1], x[0]];
+    for (old, places) in [
+        ([a, b], [&at_a[..], &at_b[..]]),
+        ([b, a], [&at_b[..], &at_a[..]]),
+        ([back(a), back(b)], [&back(at_a)[..], &at_b[..]]),
+        ([back(b), a], [&at_b[..], &back(at_a)[..]]),
+    ] {
+        let pairs = in_order(&body, old, places, tol);
+        let (kept, other) = (pairs[0], pairs[1]);
+        assert!([kept.a.x, kept.b.x].contains(&1.), "{kept:?}");
+        assert!(!other.past(&kept, tol), "{other:?}");
+    }
+    // Four tolerances more, and the other is out whichever end comes first.
+    let a = [a[0], p(a[1].x + 4. * tol, 1.)];
+    for (old, places) in [
+        ([a, b], [&at_a[..], &at_b[..]]),
+        ([b, a], [&at_b[..], &at_a[..]]),
+    ] {
+        let pairs = in_order(&body, old, places, tol);
+        assert!(pairs[1].past(&pairs[0], tol));
+    }
+}
+
+/// One spoke whose old end stands half way between the two places it could close at, both on the
+/// section and both leaving it a length: neither is the answer. Moved a little, or with the other
+/// place off the section or past the spoke's far end, there is one.
+#[test]
+fn two_places_that_close_as_well_are_rivals() {
+    use super::slide::tests::{Step, with_errors};
+    use super::{Closing, Ranked, closing};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, b) = (edge.start(), edge.end());
+    let along = b.point() - a.point();
+    let aside = Vec3::new(along.y, along.z, along.x);
+    let on = |k: f64| a.point() + along * k;
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let found = [straight(xyz(on(-4.)), xyz(on(4.)), Contact::Transversal)];
+    let old = [[a.point(); 2], [b.point(); 2]];
+    let ids = [[a.id(); 2], [b.id(); 2]];
+    for (other, rival) in [
+        (on(-0.25), true),
+        (on(-0.25 - 7e-5), true),
+        (on(-0.25 - 9e-5), false),
+        (on(-0.25) + aside * 1e-4, false),
+    ] {
+        for at_a in [[on(0.25), other], [other, on(0.25)]] {
+            for swap in [false, true] {
+                let (mut old, mut ids) = (old, ids);
+                let at_b = [b.point()];
+                let mut places = [&at_a[..], &at_b[..]];
+                if swap {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let (mut budget, tol) = (Budget::unlimited(), work.tol);
+                let pairs = Ranked::new(&mut budget, &stop, old, ids, places, tol).unwrap();
+                let prior = BTreeMap::new();
+                let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true);
+                match got.unwrap() {
+                    Closing::Tied => assert!(rival, "{other:?}"),
+                    Closing::One(p, _) => {
+                        assert!(!rival && [p.a, p.b].contains(&on(0.25)), "{other:?}");
+                    }
+                    Closing::None => panic!("{other:?}"),
+                }
+            }
+        }
+    }
+    // A place past the far end turns the spoke back and leaves it nothing. As near as the one at 0.5
+    // it is no rival; no farther one stands in for it.
+    for (from, want) in [(1.2, "half"), (1.25, "half"), (1.3, "none")] {
+        let old = [[on(from); 2], [b.point(); 2]];
+        let places = [&[on(0.5), on(2.)][..], &[b.point()]];
+        let mut budget = Budget::unlimited();
+        let pairs = Ranked::new(&mut budget, &stop, old, ids, places, work.tol).unwrap();
+        let prior = BTreeMap::new();
+        let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
+        let is = match got {
+            Closing::One(p, _) if p.a == on(0.5) => "half",
+            Closing::One(..) => "past the end",
+            Closing::Tied => "tied",
+            Closing::None => "none",
+        };
+        assert_eq!(is, want, "from {from}");
+    }
+    // Three places, each as near as the one before by the tie, the last farther than the first: at the
+    // first nothing is left, at the second the ends pass each other. Those as near as the first are
+    // asked, and the last is not, though it closes. As near as the first it is the answer.
+    let tol = work.tol;
+    let (none, half) = (on(2.), on(0.5));
+    for (step, want) in [(3.5, "refused"), (1.5, "half")] {
+        let (from, mid) = (on(1.25 + step * tol), on(0.5 + step * tol));
+        let at_mid = Step::Moved(a.id(), [mid.x, mid.y, mid.z].map(f64::to_bits));
+        for passed in [
+            ReplaceRefusal::EndsPassed { edge: edge.id() },
+            ReplaceRefusal::SeamPassed { vertex: a.id() },
+        ] {
+            for (swap, trimmed) in [(false, true), (true, true), (false, false), (true, false)] {
+                let (mut old, mut ids) = ([[from; 2], [b.point(); 2]], ids);
+                let (at_a, at_b) = ([half, none, mid], [b.point()]);
+                let mut places = [&at_a[..], &at_b[..]];
+                if swap {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let mut own = Budget::unlimited();
+                let pairs = Ranked::new(&mut own, &stop, old, ids, places, tol).unwrap();
+                let mut walk = pairs.walk();
+                let mut next = || walk.next(&mut own, &stop).unwrap().unwrap();
+                let [first, second, third] = [next(), next(), next()];
+                assert!([first.a, first.b].contains(&none) && [second.a, second.b].contains(&mid));
+                assert!(!second.past(&first, tol) && !third.past(&second, tol));
+                assert_eq!(third.past(&first, tol), want == "refused");
+                let prior = BTreeMap::new();
+                let given = vec![(at_mid, passed.clone().into())];
+                let got = with_errors(&stop, given, || {
+                    closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed)
+                });
+                let is = match &got {
+                    Ok(Closing::One(p, _)) if [p.a, p.b].contains(&half) => "half",
+                    // for the caller's own trims to refuse
+                    Ok(Closing::One(p, None)) if !trimmed && [p.a, p.b].contains(&mid) => "refused",
+                    Err(LocalError::Refused(LocalRefusal::Replace(e))) if *e == passed => "refused",
+                    _ => "another",
+                };
+                assert_eq!(is, want, "{passed:?} {swap} {trimmed}: {got:?}");
+            }
+        }
+    }
+}
+
+/// One spoke whose moved end could go to its other end, where nothing is left of it, or half way
+/// there. No farther place stands in for the one that leaves nothing, and one as near that closes is
+/// the answer.
+#[test]
+fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
+    use super::{Closing, Ranked, closing};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, c) = (edge.start(), edge.end());
+    let b = body
+        .vertices()
+        .find(|v| ![a.id(), c.id()].contains(&v.id()));
+    let b = b.unwrap();
+    let on = |k: f64| a.point() + (c.point() - a.point()) * k;
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let (none, half) = (c.point(), on(0.5));
+    let found = [none, half].map(|q| straight(xyz(q), xyz(b.point()), Contact::Transversal));
+    let ids = [[a.id(); 2], [b.id(); 2]];
+    // With the spokes trimmed later, the place that leaves nothing is given for those trims to refuse.
+    // A carried vertex that moves the far end on gives it a length: it is a place like any other.
+    let on_further = BTreeMap::from([(c.id(), on(2.))]);
+    for (prior, trimmed, wants) in [
+        (BTreeMap::new(), true, ["half", "half", "none"]),
+        (BTreeMap::new(), false, ["half", "half", "the end"]),
+        (on_further.clone(), true, ["half", "tied", "the end"]),
+        (on_further, false, ["half", "tied", "the end"]),
+    ] {
+        for (from, want) in [0.7, 0.75, 0.8].into_iter().zip(wants) {
+            let old = [[on(from); 2], [b.point(); 2]];
+            for at_a in [[none, half], [half, none]] {
+                for swap in [false, true] {
+                    let (mut old, mut ids, at_b) = (old, ids, [b.point()]);
+                    let mut places = [&at_a[..], &at_b[..]];
+                    if swap {
+                        old.reverse();
+                        ids.reverse();
+                        places.reverse();
+                    }
+                    let mut own = Budget::unlimited();
+                    let pairs = Ranked::new(&mut own, &stop, old, ids, places, work.tol).unwrap();
+                    let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed);
+                    let is = match got.unwrap() {
+                        Closing::One(p, _) if [p.a, p.b].contains(&half) => "half",
+                        Closing::One(..) => "the end",
+                        Closing::Tied => "tied",
+                        Closing::None => "none",
+                    };
+                    assert_eq!(is, want, "from {from}, trimmed {trimmed}");
+                }
+            }
+        }
+    }
+}
+
+/// What `meet_edge` says of the gap `cap` leaves in `body`, a run for each of its four sides, between
+/// the side `on` and the one across; the lift of the carried seams given `error`. With `stray` a seam
+/// is carried that stands on neither side. `apart` are places of the spokes' far ends already moved.
+fn met_on(
+    body: &Brep,
+    cap: FaceId,
+    on: FaceId,
+    apart: &[(Point3, Point3)],
+    (stray, error): (bool, Option<LocalError>),
+) -> Result<bool, LocalError> {
+    use super::slide::tests::{Step, with_errors};
+    let doc = Document::default();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let of = (doc.resolution(), doc.resolution().xsect().mm());
+    let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+    work.held = Held::of(body, &[cap]);
+    let gone = BTreeSet::from([cap]);
+    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let runs: Vec<super::Run> = cycles[0]
+        .iter()
+        .map(|b| super::Run {
+            face: b.face,
+            bounds: vec![*b],
+            junction: b.to,
+        })
+        .collect();
+    assert_eq!(runs.len(), 4);
+    let spokes: Vec<(EdgeId, Curve)> = runs
+        .iter()
+        .map(|r| {
+            let off = |e: &scx_brep::Edge<'_>| {
+                e.ends().contains(&r.junction) && e.fins().all(|f| f.face != cap)
+            };
+            let e = body.edges().find(off).unwrap();
+            let EdgeShape::Curve { curve, .. } = e.shape() else {
+                unreachable!()
+            };
+            (e.id(), curve.clone())
+        })
+        .collect();
+    let t = runs.iter().position(|r| r.face == on).unwrap() % 2;
+    let carried: Vec<super::Carry> = stray
+        .then(|| super::Carry {
+            run: t + 1,
+            after: 0,
+            vertex: runs[t].junction,
+            seam: spokes[t].0,
+            curve: spokes[t].1.clone(),
+        })
+        .into_iter()
+        .collect();
+    let corners = work.work_box(&BTreeSet::new()).unwrap();
+    let prior = apart
+        .iter()
+        .map(|(from, to)| {
+            let mut all = body.vertices();
+            let v = all.find(|v| v.point().distance(*from) < 1e-6).unwrap();
+            (v.id(), *to)
+        })
+        .collect();
+    let errors = error.into_iter().map(|e| (Step::Lift, e)).collect();
+    with_errors(&stop, errors, || {
+        super::meet_edge(&mut work, &runs, &spokes, &carried, &corners, t, &prior)
+    })
+    .map(|made| made.is_some())
+}
+
+/// An error met while the carried seams are run on is the answer, though the pairs alone would have
+/// said there is no edge (the four sides of a cut pyramid meet in a point) or no one edge (half of a
+/// drum with a flat, cut through the flat's middle, its far ends moved past both crossings of the
+/// flat and the drum: as near, both close). Seams that reach no new edge are no error, and leave both
+/// answers as they are.
+#[test]
+fn an_error_of_the_carried_seams_is_told_before_any_answer_of_the_pairs() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at =
+        |s: f64, z: f64| [(-s, -s), (s, -s), (s, s), (-s, s)].map(|(x, y)| Point3::new(x, y, z));
+    let points = [at(4., 0.), at(2., 4.)].concat();
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    rings.extend((0..4).map(|i| vec![i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4]));
+    let cut = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+    let mm = Length::from_mm;
+    let drum = scx_make::cylinder(&upright(), mm(5.), mm(4.), cx)
+        .unwrap()
+        .body;
+    let frame = Frame::new(Point3::new(0., 3., -1.), Vec3::Z, Vec3::X).unwrap();
+    let corner = block(&frame, [3.5, 20., 6.], doc);
+    let half = both(&drum, &corner, scx_boolean::BooleanOp::Intersect, doc);
+    let up = 12.75_f64.sqrt();
+    let apart: Vec<(Point3, Point3)> = [0., 4.]
+        .into_iter()
+        .flat_map(|z| {
+            let p = |x, y| Point3::new(x, y, z);
+            [(p(3.5, 3.), p(6., 3.)), (p(3.5, up), p(5., 0.))]
+        })
+        .collect();
+    let face = |b: &Brep, test: &dyn Fn(Point3) -> bool| {
+        let on = |f: &Face<'_, Finished>| f.uses().all(|u| test(u.start().point()));
+        b.faces().find(on).unwrap().id()
+    };
+    let top = face(&cut, &|p| p.z > 3.9);
+    let side = face(&cut, &|p| p.x > 1.9 && (p.x - 4. + p.z / 2.).abs() < 1e-9);
+    let middle = face(&half, &|p| p.x.abs() < 1e-9);
+    let flat = face(&half, &|p| (p.y - 3.).abs() < 1e-9);
+
+    let spent = Budget::new(0).charge(1).unwrap_err();
+    let errors: [LocalError; 3] = [
+        LocalError::Stopped,
+        CurveError::Exhausted(spent).into(),
+        LocalDefect::NoBox.into(),
+    ];
+    assert!(errors[1].spent());
+    for stray in [false, true] {
+        let none = met_on(&cut, top, side, &[], (stray, None));
+        assert!(matches!(none, Ok(false)), "{none:?}");
+        let tied = met_on(&half, middle, flat, &apart, (stray, None));
+        assert!(format!("{tied:?}").contains("Ambiguous"), "{tied:?}");
+        for e in &errors {
+            for (b, cap, on, apart) in [
+                (&cut, top, side, &[][..]),
+                (&half, middle, flat, &apart[..]),
+            ] {
+                let got = met_on(b, cap, on, apart, (stray, Some(e.clone())));
+                assert_eq!(format!("{:?}", got.unwrap_err()), format!("{e:?}"));
+            }
+        }
+    }
+}
+
+/// Every pair of places in [`super::Ranked`]'s order, the ends' junctions two of `body`'s.
+fn in_order(
+    body: &Brep,
+    old: [[Point3; 2]; 2],
+    places: [&[Point3]; 2],
+    tol: f64,
+) -> Vec<super::Pair> {
+    let v: Vec<_> = body.vertices().take(2).map(scx_brep::Vertex::id).collect();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let ids = [[v[0]; 2], [v[1]; 2]];
+    let pairs = super::Ranked::new(&mut budget, &stop, old, ids, places, tol).unwrap();
+    let mut walk = pairs.walk();
+    core::iter::from_fn(|| walk.next(&mut budget, &stop).unwrap()).collect()
+}
+
+/// A thousand places at each end make a million pairs. They are read one at a time, each on the
+/// caller's budget and stop, and only as many are held as one end has places.
+#[test]
+fn pairs_of_places_are_read_on_the_callers_budget_and_stop() {
+    use super::Ranked;
+    let body = block(&upright(), [1.; 3], Document::default());
+    let v: Vec<_> = body.vertices().take(2).map(scx_brep::Vertex::id).collect();
+    let ids = [[v[0]; 2], [v[1]; 2]];
+    let x = |x: f64| Point3::new(x, 0., 0.);
+    let old = [[x(0.), x(1.)], [x(1.), x(2.)]];
+    let lists = |n: u32| {
+        let at = |by: f64| {
+            (0..n)
+                .map(|i| x(f64::from(i) / 8. + by))
+                .collect::<Vec<_>>()
+        };
+        [at(0.), at(1. / 16.)]
+    };
+    let tol = 2e-5;
+    let spent = |e: &LocalError| e.spent() && !matches!(e, LocalError::Stopped);
+    let n = 1024_u32;
+    let [a, b] = lists(n);
+    let go = Stop::new();
+    let new = |budget: &mut Budget, stop: &Stop| Ranked::new(budget, stop, old, ids, [&a, &b], tol);
+    // Too little for the places, then for ten pairs.
+    let places = u64::from(2 * n);
+    let short = new(&mut Budget::new(places - 1), &go).err().unwrap();
+    assert!(spent(&short), "{short:?}");
+    let mut budget = Budget::new(places + 10);
+    let pairs = new(&mut budget, &go).unwrap();
+    let mut walk = pairs.walk();
+    for _ in 0..10 {
+        assert!(walk.next(&mut budget, &go).unwrap().is_some());
+        assert!(walk.next.len() <= a.len());
+    }
+    let short = walk.next(&mut budget, &go).unwrap_err();
+    assert!(spent(&short), "{short:?}");
+    // Stopped on the way, and before the first place.
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let mut walk = pairs.walk();
+    assert!(walk.next(&mut budget, &stop).unwrap().is_some());
+    stop.set();
+    assert!(matches!(
+        walk.next(&mut budget, &stop),
+        Err(LocalError::Stopped)
+    ));
+    assert_eq!(budget.used(), 1);
+    assert!(matches!(new(&mut budget, &stop), Err(LocalError::Stopped)));
+
+    // Small lists whole: a unit a place and a pair, in the order the pairs' own moves give.
+    let [a, b] = lists(12);
+    let read = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let pairs = Ranked::new(&mut budget, &go, old, ids, [&a, &b], tol)?;
+        let (mut walk, mut all) = (pairs.walk(), Vec::new());
+        while let Some(p) = walk.next(&mut budget, &go)? {
+            all.push(p);
+        }
+        Ok::<_, LocalError>(all)
+    };
+    let all = read(24 + 144).unwrap();
+    assert_eq!(all.len(), 144);
+    assert!(all.windows(2).all(|w| w[0].moves.lo <= w[1].moves.lo));
+    let seen: BTreeSet<_> = all
+        .iter()
+        .map(|p| [p.a.x.to_bits(), p.b.x.to_bits()])
+        .collect();
+    assert_eq!(seen.len(), 144);
+    assert!(spent(&read(24 + 143).unwrap_err()));
+}
+
+/// Two places that either end could take, the same move both ways round, on an arc whose ends
+/// pass each other one way round (t2's case). The other way is the answer, whatever the order of
+/// the places or the ends. Two places alike that both make the ends pass are refused.
+#[test]
+fn of_two_places_alike_the_one_that_closes_is_taken() {
+    use super::slide::tests::{Step, with_errors};
+    use super::{Closing, DeleteUnsupported, Ranked, closing};
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let mut pc = PlainCx::new();
+    let drum = scx_make::cylinder(&upright(), mm(10.), mm(4.), &mut pc.cx(&doc)).unwrap();
+    // Half the drum, y > 0: an arc over it from x = 10 to x = -10.
+    let at = Frame::new(Point3::new(-20., 0., -1.), Vec3::Z, Vec3::X).unwrap();
+    let half = block(&at, [40., 20., 6.], doc);
+    let body = both(&drum.body, &half, scx_boolean::BooleanOp::Intersect, doc);
+    let arc = body
+        .edges()
+        .find(|e| {
+            let curve = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+            curve && e.start().point().z.abs() < 1e-9 && e.end().point().z.abs() < 1e-9
+        })
+        .unwrap();
+    let EdgeShape::Curve { curve, .. } = arc.shape() else {
+        unreachable!()
+    };
+    let spokes = [(arc.id(), curve.clone())];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let (left, right) = (Point3::new(-6., 8., 0.), Point3::new(6., 8., 0.));
+    let low = Point3::new(75_f64.sqrt(), 5., 0.);
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let found = [(left, right), (left, low), (right, low)]
+        .map(|(p, q)| straight(xyz(p), xyz(q), Contact::Transversal));
+    let old = |y: f64| [Point3::new(0., y, -1.), Point3::new(0., y, 1.)];
+    let prior = BTreeMap::new();
+    let (s, e) = (arc.start().id(), arc.end().id());
+    let both_ways = [left, right];
+    // Which of the arc's ends leaves the end that was at y = 7, and where the other may go.
+    for (ids, other, want) in [
+        ([s, e], &both_ways[..], Some(right)),
+        ([e, s], &both_ways[..], Some(right)),
+        ([s, e], &[low][..], None),
+    ] {
+        let ids = ids.map(|v| [v; 2]);
+        for turned in [false, true] {
+            for (a_back, b_back) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (mut a, mut b) = (both_ways.to_vec(), other.to_vec());
+                if a_back {
+                    a.reverse();
+                }
+                if b_back {
+                    b.reverse();
+                }
+                let (mut old, mut ids) = ([old(7.), old(9.)], ids);
+                let mut places = [&a[..], &b[..]];
+                if turned {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let mut own = Budget::unlimited();
+                let pairs = Ranked::new(&mut own, &stop, old, ids, places, 2e-5).unwrap();
+                match closing(&mut work, &found, &spokes, &prior, ids, &pairs, true) {
+                    Ok(Closing::One(p, Some(_))) => {
+                        let start = if ids[0][0] == s { p.a } else { p.b };
+                        assert_eq!(Some(start), want);
+                    }
+                    Err(e) => assert!(
+                        want.is_none() && format!("{e:?}").contains("EndsPassed"),
+                        "{e:?}"
+                    ),
+                    got => panic!("{got:?}"),
+                }
+            }
+        }
+    }
+    // The way the ends pass gives another error in place of that: undecided, it is the answer
+    // beside the way that closes, asked first or second, with the spokes trimmed here or later.
+    let gone = Step::Moved(s, [left.x, left.y, left.z].map(f64::to_bits));
+    let errors: [LocalError; 2] = [
+        LocalDefect::Boundary.into(),
+        DeleteUnsupported::Junction { vertex: s }.into(),
+    ];
+    let mut first = BTreeSet::new();
+    for ids in [[s, e], [e, s]] {
+        let ids = ids.map(|v| [v; 2]);
+        let mut own = Budget::unlimited();
+        let places = [&both_ways[..]; 2];
+        let pairs = Ranked::new(&mut own, &stop, [old(7.), old(9.)], ids, places, 2e-5).unwrap();
+        let top = pairs.walk().next(&mut own, &stop).unwrap().unwrap();
+        first.insert((if ids[0][0] == s { top.a } else { top.b }) == left);
+        for trimmed in [false, true] {
+            let mut ask = || closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed);
+            let Ok(Closing::One(p, trims)) = ask() else {
+                panic!("{ids:?}")
+            };
+            assert_eq!(if ids[0][0] == s { p.a } else { p.b }, right);
+            assert_eq!(trims.is_some(), trimmed);
+            for error in &errors {
+                let got = with_errors(&stop, vec![(gone, error.clone())], &mut ask);
+                assert_eq!(format!("{:?}", got.unwrap_err()), format!("{error:?}"));
+            }
+        }
+    }
+    assert_eq!(first.len(), 2, "each way is asked first once");
 }

@@ -45,7 +45,7 @@ use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
 use crate::report::{Joined, Left, Split};
-use crate::stitch::{Build, Index, Seam, measured};
+use crate::stitch::{Build, Index, Seam};
 
 /// Work charged per box candidate.
 const UNIT: u64 = 1;
@@ -1182,7 +1182,9 @@ impl<'a> Build<'a> {
         if far <= reach {
             return Ok(());
         }
-        let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        let after = Recorded::measured(Length::from_mm(far))
+            .map(Arc::new)
+            .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let acc = after.acc;
         scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         let entity = Entity::Vertex(v);
@@ -1222,7 +1224,9 @@ impl<'a> Build<'a> {
         if far <= reach {
             return Ok(());
         }
-        let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        let after = Recorded::measured(Length::from_mm(far))
+            .map(Arc::new)
+            .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let acc = after.acc;
         scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         let entity = Entity::Edge(e);

@@ -284,3 +284,56 @@ fn two_edges_running_together_are_proved_in_one_walk() {
         assert!(budget.used() < 1000, "{} units", budget.used());
     }
 }
+
+/// The sampled gap by its definition: every one of the 33 samples of each edge searched for its
+/// foot on the other, the largest distance.
+fn every_sample(a: &Track<'_>, b: &Track<'_>) -> f64 {
+    let one_way = |from: &Track<'_>, to: &Track<'_>| match from.span() {
+        Some((curve, lo, hi)) => (0..=32)
+            .map(|i| lo + (hi - lo) * f64::from(8 * i) / 256.0)
+            .map(|t| to.sampled_foot(curve.point(t)).1)
+            .fold(0.0, f64::max),
+        None => f64::INFINITY,
+    };
+    one_way(a, b).max(one_way(b, a))
+}
+
+#[test]
+fn the_nearest_edge_found_with_less_work_is_the_one_every_sample_gives() {
+    // edges far apart, crossing, nearly on each other, the same twice, and one of another length
+    let curves = [
+        line(0.0),
+        bumped(0.0015),
+        bumped(0.4),
+        line(3e-5),
+        line(7.0),
+        bumped(-0.2),
+        line(0.0),
+    ];
+    let mut tracks: Vec<Track<'_>> = (1..)
+        .zip(&curves)
+        .map(|(id, c)| Track::curve(id, c, 0.0, 1.0))
+        .collect();
+    tracks.push(Track::curve(8, &curves[2], 0.1, 0.6));
+    for (i, a) in tracks.iter().enumerate() {
+        let gaps: Vec<f64> = tracks.iter().map(|b| every_sample(a, b)).collect();
+        for (b, &g) in tracks.iter().zip(&gaps) {
+            assert_eq!(a.sampled_gap(b), g);
+            assert_eq!(a.gap_between(b, 0.01, f64::INFINITY), Some(g.max(0.01)));
+            // a gap equal to the bound is not below it
+            assert_eq!(a.gap_between(b, 0.0, g), None);
+        }
+        // the first of the nearest among the others
+        let nearest = (0..).zip(&gaps).skip(i + 1).fold(None, |best, (j, &g)| {
+            if best.is_some_and(|(_, d)| d <= g) {
+                best
+            } else {
+                Some((j, g))
+            }
+        });
+        assert_eq!(
+            a.sampled_nearest(tracks.iter().skip(i + 1)),
+            nearest.map(|(j, g): (usize, f64)| (j - i - 1, g))
+        );
+    }
+}

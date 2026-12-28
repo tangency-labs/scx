@@ -2287,8 +2287,13 @@ impl Read {
                                 // A cone's sense also turns which way its height runs, so
                                 // both signs of the opening are tried with each.
                                 let half = scx_num::fmath::atan(beta / alpha).abs();
+                                // The one that opens as the normals do is asked for by its sign:
+                                // on a wall near flat the other, its mirror image, passes within
+                                // the resolution of the samples below too.
                                 for h in [half, -half] {
-                                    if let Ok(k) = Cone::new(frame, c.radius(), h, sense) {
+                                    if let Ok(k) = Cone::new(frame, c.radius(), h, sense)
+                                        && k.slope_along_z() * alpha * z.dot(axis) * beta > 0.0
+                                    {
                                         candidates.push(Surface::Cone(k));
                                     }
                                 }

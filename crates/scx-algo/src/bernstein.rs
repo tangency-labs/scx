@@ -79,12 +79,13 @@
 //! which moves it only where it is more exact (the header above). A root on a split point is
 //! reported once, in order, where the pin repeated it once per halving level.
 
+pub use scx_num::binomial::binomial;
+use scx_num::binomial::binomials;
 use scx_num::certified::gamma;
 use scx_num::error::Invalid;
 use scx_num::vector3d::Vec3;
 use scx_num::{NumError, Result};
 use std::borrow::Cow;
-use std::sync::OnceLock;
 
 /// The operation the refusals report (solidcore's `offset::construction::bernstein`).
 pub const OP: &str = "offset::construction::bernstein";
@@ -105,92 +106,13 @@ pub const MAX_DEGREE: usize = 128;
 /// are of degree up to 184 on a patch of a curve's highest degree (scx-make `patch::join`).
 pub const MAX_WIDE_DEGREE: usize = 512;
 
+const _: () = assert!(
+    2 * MAX_DEGREE <= scx_num::binomial::COMMON_MAX_ROW
+        && 2 * MAX_WIDE_DEGREE <= scx_num::binomial::MAX_ROW
+);
+
 const fn invalid(reason: Invalid) -> NumError {
     NumError::invalid_input(OP, reason)
-}
-
-/// Pascal's triangle from row `from` up to row `to`, each row from the one before.
-fn pascal_rows(from: &[f64], count: usize) -> Vec<Vec<f64>> {
-    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(count);
-    let mut row = from.to_vec();
-    for _ in 0..count {
-        let next: Vec<f64> = core::iter::once(1.0)
-            .chain(row.windows(2).map(|w| match *w {
-                [a, b] => a + b,
-                _ => 0.0,
-            }))
-            .chain(core::iter::once(1.0))
-            .collect();
-        rows.push(row);
-        row = next;
-    }
-    rows
-}
-
-/// Pascal's triangle up to row `2 * MAX_DEGREE`, built once.
-fn pascal() -> &'static [Vec<f64>] {
-    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
-    ROWS.get_or_init(|| pascal_rows(&[1.0], 2 * MAX_DEGREE + 1))
-}
-
-/// Its rows past `2 * MAX_DEGREE` up to `2 * MAX_WIDE_DEGREE`, built once on the first wide
-/// binomial (only the wide products read them; the common table stays as small as before).
-fn pascal_wide() -> &'static [Vec<f64>] {
-    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
-    ROWS.get_or_init(|| {
-        let last = pascal().last().map_or(&[1.0][..], Vec::as_slice);
-        let mut rows = pascal_rows(last, 2 * (MAX_WIDE_DEGREE - MAX_DEGREE) + 1);
-        // the first is the common table's last
-        rows.remove(0);
-        rows
-    })
-}
-
-/// `C(n, k)` as `f64`, for `n <= 2 * MAX_WIDE_DEGREE`: exact for `n <= 56`, past it Pascal's
-/// sums, each rounded (an enclosure that takes it as exact needs `n <= 56`). Zero for `k > n` or
-/// a larger `n`, so a quotient by it is no number there.
-// perf: a rational surface's partials ask for `n <= 6` a few times each, so those rows are read
-// in the caller; through the table alone a second-order jet cost 9% more.
-#[inline]
-#[must_use]
-pub fn binomial(n: usize, k: usize) -> f64 {
-    match LOW.get(n) {
-        Some(row) => row.get(k).copied().unwrap_or(0.0),
-        None => tabled(n, k),
-    }
-}
-
-/// The first rows of Pascal's triangle, zero past `k = n`.
-const LOW: [[f64; 7]; 7] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0],
-    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0],
-    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0],
-];
-
-/// [`binomial`] from the tables.
-fn tabled(n: usize, k: usize) -> f64 {
-    let common = pascal();
-    let row = match common.get(n) {
-        Some(row) => Some(row),
-        None => pascal_wide().get(n - common.len()),
-    };
-    row.and_then(|r| r.get(k)).copied().unwrap_or(0.0)
-}
-
-/// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, as [`binomial`] gives each: read
-/// once by a loop over the row, not looked up per term (row SD157). Empty past the table.
-fn binomials(n: usize) -> &'static [f64] {
-    let common = pascal();
-    match common.get(n) {
-        Some(row) => row,
-        None => pascal_wide()
-            .get(n - common.len())
-            .map_or(&[][..], Vec::as_slice),
-    }
 }
 
 /// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
@@ -1790,12 +1712,15 @@ fn newton_root(c: &[f64], first: f64) -> Option<f64> {
     if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
         return None;
     }
+    // perf: the two rows are read once, not at every step.
+    let n = c.len().checked_sub(1)?;
+    let rows = [binomials(n), binomials(n.checked_sub(1)?)];
     let side = |v: f64| (v > 0.0) == (first > 0.0);
     let (mut a, mut b) = (0.0_f64, 1.0_f64);
     let mut x = polygon_crossing(c, first).unwrap_or(0.5);
     let mut step_before = 1.0_f64;
     for _ in 0..NEWTON_STEPS {
-        let (v, d) = value_and_slope(c, x);
+        let (v, d) = value_and_slope(c, rows, x);
         if v == 0.0 {
             return Some(x);
         }
@@ -1842,18 +1767,14 @@ fn polygon_crossing(c: &[f64], first: f64) -> Option<f64> {
 }
 
 /// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c` (at
-/// least two, degree within the binomial table) in O(n): Horner's rule on the scaled
+/// least two), `rows` the binomials of its degree `n` and of `n - 1`, in O(n): Horner's rule on the scaled
 /// basis, `v_k = v_(k-1) (1 - t) + C(n, k) t^k c_k`, which sums `C(n, k) t^k (1 - t)^(n-k)
 /// c_k` without a division (Schumaker and Volk 1986, CAGD 3(2)); the derivative the same
 /// over `n (c_(k+1) - c_k)` at degree `n - 1`. Every term is a product of non-negative
 /// factors and a coefficient, so the rounding is of de Casteljau's order.
-fn value_and_slope(c: &[f64], t: f64) -> (f64, f64) {
+fn value_and_slope(c: &[f64], [row, row_d]: [&[f64]; 2], t: f64) -> (f64, f64) {
     let n = c.len() - 1;
     let s = 1.0 - t;
-    let rows = pascal();
-    let (Some(row), Some(row_d)) = (rows.get(n), n.checked_sub(1).and_then(|m| rows.get(m))) else {
-        return (f64::NAN, f64::NAN);
-    };
     let mut v = c.first().copied().unwrap_or(0.0);
     let mut d = 0.0;
     let mut tk = 1.0;

@@ -52,6 +52,7 @@ impl Work<'_, '_> {
     pub(super) fn came_back(
         &mut self,
         vertices: &BTreeMap<VertexId, Point3>,
+        flips: &[super::flip::Flip],
     ) -> Result<(), LocalError> {
         let body = self.body;
         let Some(bounds) = body.bounding_box() else {
@@ -138,6 +139,14 @@ impl Work<'_, '_> {
                         .at;
                     if b.curve.point(foot).distance(at) <= self.tol && self.ran(&b, foot) {
                         let edge = u.edge().id();
+                        // An arc a flip takes away closes right here, where the
+                        // round's tangent line ends. No edge is kept past it.
+                        if flips.iter().any(|flip| {
+                            flip.edge == edge
+                                && flip.stop.is_some_and(|tip| tip.distance(at) <= self.tol)
+                        }) {
+                            continue;
+                        }
                         return Err(gap(vec![f, side], GapCause::EdgeVanishes { edge }).into());
                     }
                 }

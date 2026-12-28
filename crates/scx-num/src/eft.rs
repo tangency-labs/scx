@@ -23,9 +23,17 @@
 #[must_use]
 pub fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
+    (s, two_sum_error(a, b, s))
+}
+
+/// The exact rounding error `(a + b) - s` of `s = fl(a + b)` (Knuth's two-sum), for a sum
+/// `s` that the caller has already formed. Valid under the same overflow conditions as
+/// [`two_sum`].
+#[inline]
+#[must_use]
+pub fn two_sum_error(a: f64, b: f64, s: f64) -> f64 {
     let bb = s - a;
-    let e = (a - (s - bb)) + (b - bb);
-    (s, e)
+    (a - (s - bb)) + (b - bb)
 }
 
 /// Dekker's fast two-sum: as [`two_sum`] with three operations instead of six, valid when
@@ -424,5 +432,30 @@ mod tests {
         let (p, e) = two_prod(0.1, 0.1);
         assert_eq!(p, 0.1 * 0.1);
         assert!(e != 0.0 && e.abs() <= p * p2(-53));
+    }
+
+    #[test]
+    fn two_sum_error_matches_two_sum_and_is_exact() {
+        let pairs = [
+            (1.0, p2(-53)),
+            (1.0, -p2(-53)),
+            (p2(-53), 1.0),
+            (1.0e16, 0.5),
+            (1.0e16, -0.25),
+            (0.1, 0.2),
+            (-1.0 / 3.0, 1.0e-12),
+            (f64::MIN_POSITIVE, f64::from_bits(1)),
+            (0.0, 0.0),
+        ];
+        for (a, b) in pairs {
+            let s = a + b;
+            let e = two_sum_error(a, b, s);
+            let (ts, te) = two_sum(a, b);
+            assert_eq!((s, e), (ts, te), "pair ({a:e}, {b:e})");
+            let diff = crate::expansion::Expansion::of(a)
+                .add(&crate::expansion::Expansion::of(b))
+                .sub(&crate::expansion::Expansion::of(s).add(&crate::expansion::Expansion::of(e)));
+            assert_eq!(diff.sign(), 0, "exactness for ({a:e}, {b:e})");
+        }
     }
 }

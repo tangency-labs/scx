@@ -1600,8 +1600,8 @@ fn settle(
     out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order holds along the whole line edge: its faces' sections are the same at
     // every point of it ([`sections`]), or the difference of their bends is linear along it and
-    // has one sign at both ends ([`sides`]), or they are a ball and its torus ([`ball`]). The
-    // others are certified.
+    // has one sign at both ends, or the plane supports the whole cone up to its apex
+    // ([`sides`]), or they are a ball and its torus ([`ball`]). The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
         .filter(|&k| {
             w.pairs()
@@ -1873,6 +1873,234 @@ mod tests {
             let got = read(walls, &[-FRAC_PI_2, FRAC_PI_2], 0.05, 1e-2);
             assert_eq!(got, (Some((touch, wrong)), true, false));
         }
+    }
+
+    /// PF10801 (#656): a plane on a cone along its seam ruling, up to the tip. The faces' own order
+    /// round it is kept, and none of the five others here is: found where the two part by more than
+    /// the contact tolerance, else left open. The faces are right in all of them, only their order
+    /// is changed. So for steep, flat and tiny cones, the
+    /// tip at either end, a cone as wide at its foot as it is high, the plane's normal either way,
+    /// and the plane tilted within the contact tolerance over the ruling. The edge's line may stand
+    /// off the ruling, along the normal or across, its accuracy stating how far: at thirty times
+    /// the contact tolerance the order is left open. So it is where the plane leaves the tip and the
+    /// line leaves the ruling, each by less than the tolerance and the line's end by more off the
+    /// plane, and is read where that end is within it.
+    #[test]
+    fn four_fins_put_out_of_order_round_a_ruling_to_the_tip_are_not_kept() {
+        use super::{Finding, Found, Leg, Pair, Proofs, Scope, settle, sides};
+        use core::cell::OnceCell;
+        use scx_curve::{Curve2, Line, Line2};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::Approach;
+        use scx_surface::{Plane, Surface};
+        use scx_testkit::bodies::made::cone;
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut found_wrong = 0;
+        for (r, h) in [
+            (5.0, 10.0),
+            (1.0, 1.0),
+            (0.01, 0.02),
+            (0.002, 0.002),
+            (10.0, 1.0),
+            (0.5, 100.0),
+            (500.0, 1000.0),
+        ] {
+            for tip_first in [true, false] {
+                let radii = if tip_first { [0.0, r] } else { [r, 0.0] };
+                let at = Frame::new(
+                    Point3::new(3.0, -2.0, 1.0),
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::X,
+                );
+                let body = cone(&at.unwrap(), radii.map(mm), mm(h), &doc).unwrap().body;
+                let straight = |e: &scx_brep::Edge<'_>| {
+                    matches!(
+                        e.shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                };
+                let edge = body.edges().find(straight).unwrap();
+                let contact = body.resolution().contact();
+                let zone = body.resolution().zone().mm();
+                let seam = Edgewise::new(edge, zone).unwrap();
+                let (lo, hi) = (seam.lo, seam.hi);
+                let mid = 0.5 * (lo + hi);
+                let tan = seam
+                    .curve
+                    .tangent_dir(mid, Approach::Above)
+                    .unwrap()
+                    .as_vec();
+                let out = seam.legs[0]
+                    .surface
+                    .normal(seam.legs[0].pc.point(mid), [Approach::Above; 2])
+                    .unwrap()
+                    .as_vec();
+                let foot = seam.curve.point(lo);
+                let speed = (seam.curve.point(hi) - foot).length() / (hi - lo);
+                let c = contact.mm();
+                let lines = [
+                    (0.0, out),
+                    (0.3 * c, out),
+                    (-0.3 * c, out),
+                    (0.3 * c, out.cross(tan)),
+                    (30.0 * c, out),
+                    (-30.0 * c, out),
+                    (30.0 * c, out.cross(tan)),
+                    (0.06 * c, out),
+                    (-0.06 * c, out),
+                ]
+                .map(|(off, way)| {
+                    let line = Line::new(seam.curve.point(0.0) + way * off, tan * speed);
+                    (off, Curve::Line(line.unwrap()))
+                });
+                let mut tilts = vec![0.0, 1e-9, -1e-9];
+                // the plane leaves the tip by nearly the contact tolerance, and the line both
+                let long = speed * (hi - lo);
+                if !tip_first && r == 5.0 {
+                    tilts.extend([0.985, -0.985, 0.9, -0.9].map(|share| share * c / long));
+                }
+                for flip in [1.0, -1.0] {
+                    for tilt in tilts.iter().copied() {
+                        let m = (out + tan * tilt).normalized().unwrap().as_vec() * flip;
+                        let plane = Surface::Plane(Plane::new(Frame::new(foot, m, tan).unwrap()));
+                        let pc = Curve2::Line(
+                            Line2::new(Point2::new(-speed * lo, 0.0), Vec2::new(speed, 0.0))
+                                .unwrap(),
+                        );
+                        // the ring of the four fins, the plane's added to the seam's two
+                        let ring = |order: [usize; 4]| {
+                            let mut w = Edgewise::new(edge, zone).unwrap();
+                            for sense in [1.0, -1.0] {
+                                let leave = scx_brep::radial_tie::Leave {
+                                    bend: 0.0,
+                                    kmax: 0.0,
+                                    quadric: Some(0.0),
+                                };
+                                w.legs.push(Leg {
+                                    fin: w.legs[0].fin,
+                                    surface: &plane,
+                                    pc: &pc,
+                                    sense: Ivl::from(sense),
+                                    spread: w.legs[0].spread,
+                                    leave,
+                                    stalled: false,
+                                    middle: OnceCell::new(),
+                                    lift: w.legs[0].lift,
+                                });
+                            }
+                            let mut legs: Vec<_> = w.legs.drain(..).map(Some).collect();
+                            w.legs = order.map(|k| legs[k].take().unwrap()).into();
+                            let dirs: Vec<Vec3> = (w.legs.iter())
+                                .map(|l| {
+                                    let n = l.surface.normal(l.pc.point(mid), [Approach::Above; 2]);
+                                    n.unwrap().as_vec().cross(tan) * l.sense.lo
+                                })
+                                .collect();
+                            let from = |a: Vec3, b: Vec3| {
+                                scx_num::fmath::atan2(a.cross(b).dot(tan), a.dot(b))
+                            };
+                            w.pairs = (0..4)
+                                .map(|a| {
+                                    let b = (a + 1) % 4;
+                                    Pair {
+                                        a,
+                                        b,
+                                        theta: from(dirs[a], dirs[b]),
+                                        spread: w.legs[a].spread + w.legs[b].spread,
+                                    }
+                                })
+                                .collect();
+                            w
+                        };
+                        // The cone lies on the -out side: from the plane's fin along `d` round by
+                        // `-out` the cone's fin along `d`, its fin along `-d`, the plane's.
+                        let w = ring([0, 1, 2, 3]);
+                        let d = out.cross(tan);
+                        let along = |k: usize| {
+                            let l = &w.legs[k];
+                            let n = l.surface.normal(l.pc.point(mid), [Approach::Above; 2]);
+                            (n.unwrap().as_vec().cross(tan) * l.sense.lo).dot(d) > 0.0
+                        };
+                        let of = |from: [usize; 2], way| {
+                            from.into_iter().find(|&k| along(k) == way).unwrap()
+                        };
+                        // `d` turned a quarter about `tan` is `out`, so counter-clockwise from the
+                        // plane's fin along `-d` comes `-out`
+                        let kept = [
+                            of([2, 3], false),
+                            of([0, 1], false),
+                            of([0, 1], true),
+                            of([2, 3], true),
+                        ];
+                        for p in [
+                            [0, 1, 2, 3],
+                            [0, 1, 3, 2],
+                            [0, 2, 1, 3],
+                            [0, 2, 3, 1],
+                            [0, 3, 1, 2],
+                            [0, 3, 2, 1],
+                        ] {
+                            for (off, line) in &lines {
+                                let leaves = tilt.abs() > 1e-8;
+                                let slight = off.abs() == 0.06 * c;
+                                if leaves != slight || (leaves && off.signum() != tilt.signum()) {
+                                    continue;
+                                }
+                                let what = format!("{r} {h} {tip_first} {flip} {tilt} {off} {p:?}");
+                                let mut w = ring(p.map(|k| kept[k]));
+                                if *off != 0.0 {
+                                    w.curve = line;
+                                    for leg in &mut w.legs {
+                                        leg.lift = leg.lift.max(off.abs()).max(2.0 * c);
+                                    }
+                                }
+                                for proofs in [Proofs::Prove, Proofs::Sample] {
+                                    let mut out = Found::default();
+                                    let mut budget = Budget::unlimited();
+                                    settle(
+                                        &w,
+                                        edge,
+                                        zone,
+                                        contact,
+                                        Scope::Full,
+                                        proofs,
+                                        &mut budget,
+                                        &mut out,
+                                    );
+                                    let found = (out.list.iter())
+                                        .any(|f| matches!(f, Finding::RadialOrder { .. }));
+                                    let open = !out.undecided.is_empty();
+                                    if p == [0, 1, 2, 3] {
+                                        let read = sides::tie_angles(&w, edge, zone, contact);
+                                        assert!(!found, "{what}: {read:?}");
+                                        if leaves {
+                                            // 1.045 of the tolerance off the plane at the tip, or 0.96
+                                            let far = (tilt * long + off).abs() > c;
+                                            assert_eq!(open, far, "{what}: {read:?}");
+                                        }
+                                        assert!(!open || *off != 0.0, "{what}: {read:?}");
+                                        assert!(open || off.abs() < c, "{what}: {read:?}");
+                                    } else {
+                                        assert!(found || open, "{what}: a changed order is kept");
+                                        found_wrong += usize::from(found);
+                                        assert!(found || r < 0.1 || *off != 0.0, "{what}: open");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found_wrong > 0);
     }
 
     /// Row PF6831: beside a cone and a cylinder touching along the edge, whose tie is read by their

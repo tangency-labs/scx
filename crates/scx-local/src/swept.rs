@@ -11,7 +11,7 @@
 //!
 //! **The space.** The face's own region extruded along its normal, each side then put on the
 //! surface of the face beside it there and the far cap on the moved plane
-//! ([`replace_faces`]): the floor between drafted walls, or one that turns, sweeps no straight
+//! ([`replace_step`]): the floor between drafted walls, or one that turns, sweeps no straight
 //! prism. A side beside a face that holds the normal is that face already. A side beside a
 //! round the plane was tangent to stays straight: the moved plane steps clear of the round
 //! ([`beside_round`]).
@@ -109,6 +109,7 @@ use scx_brep::{
 };
 use scx_curve::CurveError;
 use scx_make::Span;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -125,7 +126,7 @@ use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::loops::plane_loops;
 use crate::motion::{Beside, MoveRefusal, beside_round};
-use crate::replace::{loops_hold, replace_faces};
+use crate::replace::{loops_hold, replace_step};
 use crate::wedge::tool_faces_as;
 
 /// The least cosine between a plane and where it moves for heights over it to be read.
@@ -419,7 +420,7 @@ fn space(
     let body = if with.is_empty() {
         made.body
     } else {
-        match replace_faces(&made.body, &with, cx) {
+        match replace_step(&made.body, &with, cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
@@ -661,7 +662,8 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 ///
 /// [`MoveRefusal::Separates`] where the move would cut the body into more pieces than it has,
 /// [`MoveRefusal::NoSolid`] where it leaves nothing,
-/// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
+/// [`MoveRefusal::Touches`] (or a face's loops touching, as
+/// [`replace_faces`](crate::replace_faces)) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
@@ -688,6 +690,10 @@ pub(crate) enum Apart {
     /// that hands the body it then makes to [`crate::without_engulfed`]. Without that a hollow
     /// the move passed whole would stay, in the air.
     Left,
+    /// As [`Apart::Left`], on a body whose flat nets were read as planes. A sweep not made goes to
+    /// the replacement on the nets themselves, which can't always run their walls on, so a wall
+    /// near by is asked of the Boolean whether or not it is told clear.
+    LeftOfNets,
 }
 
 /// [`moved_through`], saying where it makes no body whether the way is clear.
@@ -739,6 +745,8 @@ fn in_turn<K>(
     let mut mouth = false;
     let mut so_far: Option<Brep> = None;
     let mut size = largest_coordinate(body.bounding_box());
+    // One grant for every wall read near a space, over all the turns.
+    let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
         let Some(mut s) = space(on, *f, to, None, cx)? else {
@@ -758,18 +766,9 @@ fn in_turn<K>(
         // A step wall of a face moved before is no face of the body.
         s.lies.retain(|_, g| body.face(*g).is_some());
         let next = beside(on, *f);
-        passed.extend(
-            body.faces()
-                .filter(|g| {
-                    let g = g.id();
-                    !moved.contains(&g) && !next.contains(&g) && !loose.contains(&g)
-                })
-                .filter(|g| {
-                    let on = least_gap(body, *f, g.id(), size);
-                    g.bounding_box().is_none_or(|b| comes_in(b, room, zone, on))
-                })
-                .map(Face::id),
-        );
+        let near = |g: FaceId| !moved.contains(&g) && !next.contains(&g) && !loose.contains(&g);
+        let way = (*f, to, room, size);
+        passed.extend(walls_met(body, &s.body, way, near, apart, &mut read, cx)?);
         for ((g, _), other) in with.iter().zip(&rooms) {
             if !next.contains(g)
                 && !other.are_disjoint(&room, least_gap(body, *f, *g, size))
@@ -783,7 +782,7 @@ fn in_turn<K>(
         if i + 1 == with.len() {
             break;
         }
-        match replace_faces(on, &[(*f, to.clone())], cx) {
+        match replace_step(on, &[(*f, to.clone())], cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
                 so_far = Some(done.body);
@@ -812,6 +811,124 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// The faces of `body` that `near` takes and that the `space` in the box `room`, swept by the face
+/// `f` to its target, comes to ([`comes_in`], and where the two are flat [`clear_of_flat`]). `size`
+/// is the largest coordinate so far. The reads share `budget`, and what they cost is noted in the
+/// scratch.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn walls_met(
+    body: &Brep,
+    space: &Brep,
+    (f, to, room, size): (FaceId, &Surface, Extent3d, f64),
+    near: impl Fn(FaceId) -> bool,
+    apart: Apart,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let mut met = Vec::new();
+    for g in body.faces().filter(|g| near(g.id())) {
+        let on = least_gap(body, f, g.id(), size);
+        if !g.bounding_box().is_none_or(|b| comes_in(b, room, zone, on)) {
+            continue;
+        }
+        if apart != Apart::LeftOfNets {
+            let before = budget.used();
+            let clear = clear_of_flat(space, to, g, on.max(zone), budget, cx.stop);
+            cx.scratch.note_unreported(budget.used() - before);
+            if clear? {
+                continue;
+            }
+        }
+        met.push(g.id());
+    }
+    Ok(met)
+}
+
+/// A box grown by the zone can reach across a short bevel even while
+/// the swept space and the opposite wall are more than a zone apart.
+/// Try the wall and target normals and their bisectors as separating
+/// axes. Only a strict gap between the full projections counts, so a wall
+/// exactly `gap` away is still asked of the Boolean. The usual check of
+/// the replaced faces still runs on an unread sweep. One unit an edge read.
+fn clear_of_flat(
+    space: &Brep,
+    target: &Surface,
+    wall: Face<'_>,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let (Surface::Plane(p), Surface::Plane(q)) = (target, wall.surface()) else {
+        return Ok(false);
+    };
+    let origin = q.frame().origin();
+    let a = p.frame().z().as_vec();
+    let b = q.frame().z().as_vec();
+    'axes: for d in [a, b, a - b, a + b] {
+        let Some(unit) = d.normalized() else {
+            continue;
+        };
+        let axis = *unit;
+        let Some(r) = span_of_flat(wall, origin, axis, budget, stop)? else {
+            return Ok(false);
+        };
+        let margin = (Ivl::from(gap) * Ivl::from(dot(axis, axis).hi.max(1.))).hi;
+        let mut above = true;
+        let mut below = true;
+        for face in space.faces() {
+            let Some(s) = span_of_flat(face, origin, axis, budget, stop)? else {
+                return Ok(false);
+            };
+            above &= (Ivl::from(s.lo) - Ivl::from(r.hi)).lo > margin;
+            below &= (Ivl::from(r.lo) - Ivl::from(s.hi)).lo > margin;
+            if !above && !below {
+                continue 'axes;
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Where the flat face `f`, bounded by lines, lies along `axis` from `origin`, its rim's
+/// accuracy added; `None` for any other face.
+fn span_of_flat(
+    f: Face<'_>,
+    origin: Point3,
+    axis: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Ivl>, LocalError> {
+    if !matches!(f.surface(), Surface::Plane(_)) || f.record().is_bounded_region() != Some(true) {
+        return Ok(None);
+    }
+    // A linear functional on a bounded polygon attains its extrema
+    // at vertices. Enclose each line on its recorded interval too.
+    let mut range = None::<Ivl>;
+    for u in f.uses() {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        budget.charge(1).map_err(CurveError::Exhausted)?;
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(line),
+            interval,
+        } = u.edge().shape()
+        else {
+            return Ok(None);
+        };
+        let t = Ivl::new(interval.min(), interval.max());
+        let h = height(line.origin(), origin, axis) + dot(line.direction(), axis) * t;
+        let v = height(u.start().point(), origin, axis);
+        let span = Ivl::new(h.lo.min(v.lo), h.hi.max(v.hi));
+        range = Some(range.map_or(span, |r| Ivl::new(r.lo.min(span.lo), r.hi.max(span.hi))));
+    }
+    let acc = f.rim_accuracy().unwrap_or(Accuracy::ZERO).length().mm();
+    Ok(range.map(|r| r + Ivl::new(-acc, acc) * Ivl::from(dot(axis, axis).hi.max(1.))))
 }
 
 /// Whether the box `b` of a face comes into the box `room` past the zone, or lies on it, within
@@ -905,7 +1022,7 @@ fn through<K>(
     let mut size = largest_coordinate(body.bounding_box());
     let loose = match apart {
         Apart::Counted => BTreeSet::new(),
-        Apart::Left => crate::engulfed::loose(body, &moved),
+        Apart::Left | Apart::LeftOfNets => crate::engulfed::loose(body, &moved),
     };
     for (f, to) in with {
         let next = beside(body, *f);

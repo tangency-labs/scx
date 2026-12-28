@@ -777,10 +777,12 @@ fn resolve_face(
                     noded: Vec::new(),
                     turns: BTreeMap::new(),
                     node_runs: Vec::new(),
+                    cone_pairs: crate::replace::cone_pair::ConePairs::default(),
                     held: crate::delete::Held::WORLD,
                     open: BTreeSet::new(),
                     inverts: false,
                     passing: false,
+                    stage: crate::replace::Stage::Final,
                     cut: BTreeSet::new(),
                     distances: crate::delete::Distances::Automatic,
                 };

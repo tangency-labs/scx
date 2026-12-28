@@ -5,7 +5,7 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_num::fmath::{cos, hypot, sin};
+use scx_num::fmath::{cos, hypot, powi, sin};
 use scx_num::math::{EFF_ZERO, Point3};
 use scx_num::vector3d::{UnitVec3, Vec3};
 
@@ -1175,4 +1175,66 @@ fn collinear_points_along_each_axis_fit_a_line_and_a_degenerate_plane() {
         assert_eq!(plane.set_type, PointSetType::Linear);
         assert!(plane.direction.unwrap().dot(axis).abs() > 1.0 - 1e-12);
     }
+}
+
+/// Points of the plane `x - 2 y + 2 z = 0`, `s` times whole numbers. All sums are exact when
+/// `s` is a power of two.
+fn tilted_rectangle(s: f64) -> [Point3; 4] {
+    // a (2, 1, 0) + b (-2, 4, 5), the two directions square to each other and to the normal
+    [(-4.0, -1.0), (4.0, -1.0), (4.0, 1.0), (-4.0, 1.0)]
+        .map(|(a, b)| p((2.0 * a - 2.0 * b) * s, (a + 4.0 * b) * s, 5.0 * b * s))
+}
+
+#[test]
+fn plane_fit_of_a_small_set_finds_its_plane() {
+    let n = unit(1.0, -2.0, 2.0);
+    // down to a trace near the least normal number
+    for k in [10, 20, 30, 100, 400, 500, 515] {
+        let f = best_fit_plane(&tilted_rectangle(powi(0.5, k)), 0.0).unwrap();
+        let sine = f.direction.unwrap().cross(*n).length();
+        assert!(sine < 1e-12, "2^-{k}: {sine}");
+    }
+}
+
+#[test]
+fn line_fit_of_a_small_set_finds_its_line() {
+    let d = unit(1.0, 2.0, 3.0);
+    for k in [10, 20, 30, 100, 400, 500, 515] {
+        let s = powi(0.5, k);
+        let pts = [-3.0, -1.0, 1.0, 3.0].map(|t| (t * s * v(1.0, 2.0, 3.0)).to_point());
+        let f = best_fit_line(&pts, 0.0).unwrap();
+        let sine = f.direction.unwrap().cross(*d).length();
+        assert!(sine < 1e-12, "2^-{k}: {sine}");
+    }
+}
+
+#[test]
+fn fits_of_an_ordinary_set_keep_their_bits() {
+    // The trace of the scatter matrix is above 1: the eigen solve gets the matrix as it is.
+    let pts = [
+        p(0.0, 0.0, 0.0),
+        p(40.0, 1.0, 0.1),
+        p(41.0, 20.0, 0.0),
+        p(-1.0, 22.0, -0.1),
+    ];
+    let bits = |u: Option<UnitVec3>| u.unwrap().to_array().map(f64::to_bits);
+    let line = best_fit_line(&pts, 0.01).unwrap();
+    let plane = best_fit_plane(&pts, 0.01).unwrap();
+    // The bits before the repair for small sets.
+    assert_eq!(
+        bits(line.direction),
+        [
+            0x3fef_feb9_bbf5_dc2e,
+            0xbf91_e2c5_8dbd_67f0,
+            0x3f64_23c1_11b8_aea6
+        ]
+    );
+    assert_eq!(
+        bits(plane.direction),
+        [
+            0xbf63_7305_ceab_03ee,
+            0x3f73_d725_4386_471c,
+            0x3fef_ffe1_7c91_cdfa
+        ]
+    );
 }

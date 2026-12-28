@@ -63,6 +63,12 @@ const ENDS_HELD: f64 = 1e-3;
 /// The share of the tolerance the span may use; the rest covers the ends ([`ENDS_HELD`]).
 const ROOM: f64 = 0.99;
 
+/// How many times the rounding of its joint a leg of a [`biarc`] is at least.
+const LEG: f64 = 1e5;
+/// The most a [`biarc`]'s stored pieces turn from the directions asked or from each other: the
+/// distance of the unit vectors, about the angle in radians.
+const TURNED: f64 = 1e-4;
+
 /// The segment from `a` leaving along `t` to `b`: the circular arc tangent to `t` at `a` through
 /// `b`, turning by twice the angle between `t` and the chord. The line from `a` to `b` where `b`
 /// is straight ahead (the arc would turn by less than [`MIN_ARC_TURN`]), where it is straight
@@ -72,7 +78,10 @@ pub fn arc_leaving(a: Point3, t: UnitVec3, b: Point3) -> PathSeg {
     let line = PathSeg::Line { a, b };
     let chord = b - a;
     let ahead = t.dot(chord);
+    // Taken square to the tangent twice: once leaves a rounding of the chord along it, which for a
+    // point almost straight ahead is more than the side itself.
     let side = chord - t * ahead;
+    let side = side - t * t.dot(side);
     let off = side.length();
     // (the pin's share: a side no more than the rounding of the chord is straight on)
     if off <= 1e-9 * chord.length() && ahead >= 0.0 {
@@ -89,7 +98,7 @@ pub fn arc_leaving(a: Point3, t: UnitVec3, b: Point3) -> PathSeg {
     if angle.is_nan() || angle < MIN_ARC_TURN {
         return line;
     }
-    let radius = chord.dot(chord) / (2.0 * chord.dot(*normal));
+    let radius = chord.dot(chord) / (2.0 * off);
     PathSeg::Arc {
         a,
         centre: a + normal * radius,
@@ -111,7 +120,9 @@ fn arriving(a: Point3, t: UnitVec3, b: Point3) -> UnitVec3 {
 /// ([`arc_leaving`], so a line where one is straight) meeting tangent at the joint, their tangent
 /// lengths equal. Directions alike give a line or an S where they lead to `p1` (or across the
 /// chord). `None` where the points coincide, where alike directions lead back from `p1` (no biarc
-/// joins them), or for a point that is not finite.
+/// joins them), where the joint falls on one of the points (directions opposite along the chord, or
+/// `t0 - t1` along it: one arc would have no length) or so near one that the rounding of its
+/// coordinates would turn the arc between them, or for a point that is not finite.
 #[must_use]
 pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[PathSeg; 2]> {
     let v = p1 - p0;
@@ -133,17 +144,37 @@ pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[Path
         }
     } else {
         let b = v.dot(*t0 + *t1);
-        (-b + sqrt(b * b + leading * vv)) / leading
+        let root = sqrt(b * b + leading * vv);
+        // (the form whose sum does not cancel)
+        if b > 0.0 {
+            vv / (b + root)
+        } else {
+            (root - b) / leading
+        }
     };
     if !(d.is_finite() && d > 0.0) {
         return None;
     }
     let joint = (p0 + t0 * d).midpoint(p1 - t1 * d);
+    // The joint is stored to within `4 EPSILON (size + d)`: `u = EPSILON / 2` a coordinate for each
+    // of the sums, twice for the midpoint, over three coordinates. An arc is none below the pin's
+    // share of the chord, nor where that rounding could turn it by more than `1 / LEG`.
+    let size = p0.to_vec().length().max(p1.to_vec().length());
+    let least = (MIN_ARC_TURN * sqrt(vv)).max(LEG * 4.0 * f64::EPSILON * (size + d));
+    let long = |leg: Vec3| leg.length() > least;
+    if !(long(joint - p0) && long(p1 - joint)) {
+        return None;
+    }
     // The second arc leaves the joint as the first arrives there.
-    Some([
-        arc_leaving(p0, t0, joint),
-        arc_leaving(joint, arriving(p0, t0, joint), p1),
-    ])
+    let on = arriving(p0, t0, joint);
+    let pieces = [arc_leaving(p0, t0, joint), arc_leaving(joint, on, p1)];
+    // The pieces as stored run as asked, or there is no answer.
+    let [first, second] = &pieces;
+    let ((leaves, meets), (parts, arrives)) = (first.tangents()?, second.tangents()?);
+    [(leaves, *t0), (meets, parts), (arrives, *t1)]
+        .iter()
+        .all(|&(is, asked)| (is - asked).length() <= TURNED)
+        .then_some(pieces)
 }
 
 /// How far a circular arc rounding the corner at `at`, between the straights from `prev` and to
@@ -195,7 +226,14 @@ pub fn fit_arcs(span: &SpaceBezier, tol: f64) -> Option<Vec<PathSeg>> {
         }
         let pieces = leaving(points.iter())
             .zip(leaving(points.iter().rev()))
-            .and_then(|(t0, back)| biarc(p0, t0, p1, -back))
+            .and_then(|(t0, back)| match biarc(p0, t0, p1, -back) {
+                // a stretch that turns back on its own line has no biarc: its chord is tried
+                None if t0.dot(*back) > 0.0 && p0.distance(p1) > POINT => Some([
+                    PathSeg::Line { a: p0, b: p1 },
+                    PathSeg::Line { a: p1, b: p1 },
+                ]),
+                pieces => pieces,
+            })
             .map(|[first, second]| {
                 let joint = second.start();
                 match (chord_if_wide(&first, joint), chord_if_wide(&second, p1)) {

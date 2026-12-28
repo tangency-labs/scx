@@ -326,6 +326,7 @@ fn every_kind() -> Model {
                 carrier,
             })
             .collect(),
+        sources: vec![],
         surfaces: surfaces
             .into_iter()
             .enumerate()
@@ -353,6 +354,7 @@ fn with_units(units: LengthUnit) -> Model {
         vertices: vec![],
         curves: vec![],
         surfaces: vec![],
+        sources: vec![],
     }
 }
 
@@ -538,8 +540,8 @@ fn hostile_text_is_refused_naming_where_and_why() {
     assert_eq!(refused("[]").cause, ReadCause::Expected("an object"));
     assert_eq!(refused("{}").cause, ReadCause::Format(None));
     assert_eq!(
-        refused(&good.replace(FORMAT, "scx-cadir-model/2")).cause,
-        ReadCause::Format(Some("scx-cadir-model/2".into()))
+        refused(&good.replace(FORMAT, "scx-cadir-model/3")).cause,
+        ReadCause::Format(Some("scx-cadir-model/3".into()))
     );
     assert_eq!(
         refused(r#"{"format":"x","format":"x"}"#).cause,

@@ -2453,3 +2453,219 @@ fn a_split_section_keeps_the_same_arc_as_the_body_turns() {
         }
     }
 }
+
+/// The two bands share a seam vertex. The short cone's frame is
+/// turned relative to that seam, as on a bevel around a tapered post.
+#[test]
+fn replacing_a_turned_pair_of_cones_keeps_their_common_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [q(0., 0.), q(6., 0.), q(3., 15.), q(2., 16.), q(0., 16.)];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut draft = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface()
+                && c.half_angle().abs() > 0.5
+            {
+                let frame = c.frame().turned(PI / 2.).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                draft.face_mut(f.id()).unwrap().surface = cone.into();
+                draft.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    let selected: Vec<_> = body
+        .faces()
+        .filter(|f| f.uses().any(|u| u.start().point().z > 14.))
+        .map(|f| (f.id(), f.surface().clone()))
+        .collect();
+    assert_eq!(selected.len(), 3);
+    for angle in [-0.015, 0.015] {
+        let map = Affine::rotation(Point3::ORIGIN, Vec3::Y, angle).unwrap();
+        let mut targets: Vec<_> = selected
+            .iter()
+            .map(|(f, s)| (*f, s.transformed(&map).unwrap().0))
+            .collect();
+        let ids: Vec<_> = selected.iter().map(|p| p.0).collect();
+        let by = scx_local::Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: Vec3::Y.normalized().unwrap(),
+            angle,
+        };
+        let expected = with_cx(|cx| scx_local::move_faces(&body, &ids, by, cx).unwrap().body);
+        for _ in 0..2 {
+            let got = replace(&body, &targets).unwrap().body;
+            close(vol(&got), vol(&expected));
+            let back = replace(&got, &selected).unwrap().body;
+            close(vol(&back), vol(&body));
+            for b in [&got, &back] {
+                assert_eq!(b.vertices().len(), body.vertices().len());
+                let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                assert!(check.is_clean(), "{check:?}");
+                assert_eq!(check.class, Class::Solid);
+            }
+            targets.reverse();
+        }
+    }
+}
+
+/// Three bands whose seams all stand at one angle off their surfaces' zeros, the lowest turned
+/// by a rounding less than the others: the zero angles meet after the turn, so every seam goes
+/// there. A pair told by its turns alone kept its old angle, off the seam of the third band.
+#[test]
+fn three_cones_turned_nearly_alike_keep_one_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(6., 0.),
+        q(5., 8.),
+        q(3., 14.),
+        q(2., 15.),
+        q(0., 15.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut draft = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface() {
+                let frame = c.frame().turned(0.6).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                draft.face_mut(f.id()).unwrap().surface = cone.into();
+                draft.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    // every face but the foot's, and whether it is the lowest band
+    let picked: Vec<_> = body
+        .faces()
+        .filter(|f| f.uses().any(|u| u.start().point().z > 1.))
+        .map(|f| {
+            let low = f.uses().any(|u| u.start().point().z < 1.);
+            (f.id(), f.surface().clone(), low)
+        })
+        .collect();
+    assert_eq!(picked.len(), 4);
+    let ids: Vec<_> = picked.iter().map(|p| p.0).collect();
+    let by = scx_local::Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: 0.015,
+    };
+    let expected = with_cx(|cx| scx_local::move_faces(&body, &ids, by, cx).unwrap().body);
+    for more in [0., 1e-14, 1e-12, 1e-9] {
+        let turn = |angle| Affine::rotation(Point3::ORIGIN, Vec3::Y, angle).unwrap();
+        let mut targets: Vec<_> = picked
+            .iter()
+            .map(|(f, s, low)| {
+                let map = turn(if *low { 0.015 } else { 0.015 + more });
+                (*f, s.transformed(&map).unwrap().0)
+            })
+            .collect();
+        for _ in 0..2 {
+            let got = replace(&body, &targets).unwrap_or_else(|e| panic!("{more}: {e:?}"));
+            close(vol(&got.body), vol(&expected));
+            let check = with_cx(|cx| scx_check::check(&got.body, cx, Scope::Full).unwrap());
+            assert!(check.is_clean(), "{more}: {check:?}");
+            targets.reverse();
+        }
+    }
+}
+
+/// A tapered, bevelled post with a tapered, countersunk bore, all but the foot turned about the
+/// origin. The volume by hand: the outer frusta less the inner ones, and what the slanted foot
+/// adds. The cone of slope `k` from its apex, `h` up the axis, to a plane at `t` to square is
+/// `pi k^2 h^3 / 3 (1 - k^2 tan^2 t)^(-3/2)`. The same whether the zero angles agree or not, and
+/// the body holds each surface as it was given.
+#[test]
+fn a_turned_bored_post_has_the_frusta_by_hand() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(3., 0.),
+        q(10., 0.),
+        q(8.5, 15.),
+        q(7.5, 16.),
+        q(5., 16.),
+        q(4., 15.),
+    ];
+    let frustum = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.;
+    let hollow =
+        frustum(10., 8.5, 15.) + frustum(8.5, 7.5, 1.) - frustum(3., 4., 15.) - frustum(4., 5., 1.);
+    let angle = 0.015;
+    let slant = |k: f64, h: f64| {
+        let t = scx_num::fmath::tan(angle);
+        let f = 1. - k * k * t * t;
+        PI * k * k * h * h * h / 3. * (1. / (f * f.sqrt()) - 1.)
+    };
+    // the wall's apex stands above the foot, the bore's below it
+    let want = hollow + slant(0.1, 100.) + slant(1. / 15., 45.);
+    for quarter in [0., PI / 2.] {
+        let sides = profile
+            .iter()
+            .zip(profile.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let body = with_cx(|cx| {
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+            let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+            let mut draft = made.body.edit();
+            for f in made.body.faces() {
+                if let Surface::Cone(c) = f.surface()
+                    && c.half_angle().abs() > 0.5
+                {
+                    let frame = c.frame().turned(quarter).unwrap();
+                    let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                    draft.face_mut(f.id()).unwrap().surface = cone.into();
+                    draft.write_pcurves(f.id(), cx.doc).unwrap();
+                }
+            }
+            draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+        });
+        close(vol(&body), hollow);
+        for by in [-angle, angle] {
+            let map = Affine::rotation(Point3::ORIGIN, Vec3::Y, by).unwrap();
+            let given: Vec<_> = body
+                .faces()
+                .filter(|f| f.uses().any(|u| u.start().point().z > 1.))
+                .map(|f| (f.id(), f.surface().transformed(&map).unwrap().0))
+                .collect();
+            assert_eq!(given.len(), 5);
+            let got = replace(&body, &given).unwrap_or_else(|e| panic!("{quarter} {by}: {e:?}"));
+            close(vol(&got.body), want);
+            assert!((want - hollow).abs() > 1e-3, "the slant is told");
+            for (f, s) in &given {
+                assert_eq!(got.body.face(*f).unwrap().surface(), s, "{quarter} {by}");
+            }
+            let check = with_cx(|cx| scx_check::check(&got.body, cx, Scope::Full).unwrap());
+            assert!(check.is_clean(), "{quarter} {by}: {check:?}");
+        }
+    }
+}

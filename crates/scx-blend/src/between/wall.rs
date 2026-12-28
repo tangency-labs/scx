@@ -78,6 +78,11 @@ impl Seat {
         [x, ivl_cross(&z, &x), z]
     }
 
+    /// The point at `p` of the seat's coordinates.
+    pub(super) fn place(&self, p: Vec3) -> Point3 {
+        self.at(Point2::new(p.x, p.y), p.z)
+    }
+
     /// The height of `p` along the axes.
     pub(super) fn height(&self, p: Point3) -> f64 {
         (p - self.origin).dot(self.z)

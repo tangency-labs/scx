@@ -474,7 +474,7 @@ pub mod pin_spatial {
 
 #[cfg(test)]
 mod tests {
-    use super::{BATCH, Checksum, Consume, Rng, edges, seeded};
+    use super::{BATCH, Case, Checksum, Consume, Rng, Side, case::both, edges, seeded};
     use scx_num::extent3d::Extent3d;
     use scx_num::vector3d::Point3;
 
@@ -524,6 +524,34 @@ mod tests {
         }
     }
 
+    #[test]
+    #[should_panic(expected = "test/map: unequal input counts (scx: 2, pin: 1)")]
+    fn map_rejects_unequal_batches_before_running_either_side() {
+        let unexpected = |_: &u64| -> u64 { panic!("ran a map operation") };
+        Case::map("test/map", (vec![10, 20], vec![10]), unexpected, unexpected);
+    }
+
+    #[test]
+    #[should_panic(expected = "test/fold: unequal input counts (scx: 1, pin: 2)")]
+    fn fold_rejects_unequal_batches_before_running_either_side() {
+        let unexpected = |_: &[u64]| -> u64 { panic!("ran a fold operation") };
+        Case::fold(
+            "test/fold",
+            (vec![10], vec![10, 20]),
+            unexpected,
+            unexpected,
+        );
+    }
+
+    #[test]
+    fn a_refused_input_is_skipped_on_both_sides() {
+        let inputs = both(&[10u64, 20], |&x| Some(x), |&x| (x != 20).then_some(x));
+        let case = Case::map("test/filtered", inputs, |&x| x, |&x| x);
+        assert_eq!(case.len, 1);
+        assert_eq!(case.run(Side::Scx), Checksum(10));
+        assert_eq!(case.run(Side::Pin), Checksum(10));
+    }
+
     /// Every case an instruction-count target names is one its crate's `cases()` makes,
     /// and every case is named there: the two targets measure the same set.
     #[test]
@@ -544,7 +572,11 @@ mod tests {
             assert_eq!(named, made);
             for c in &cases {
                 // The box tree cases read one set of `n` boxes, at their own sizes.
-                if !super::algo_btree::is_sized(&c.name) {
+                if super::algo_btree::is_sized(&c.name) {
+                    // Even a single prebuilt tree counts the boxes it contains.
+                    let (_, boxes) = c.name.rsplit_once('_').unwrap();
+                    assert_eq!(c.len, boxes.parse::<usize>().unwrap(), "{}", c.name);
+                } else {
                     assert_eq!(c.len, BATCH, "{}", c.name);
                 }
             }

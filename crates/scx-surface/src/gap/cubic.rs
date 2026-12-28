@@ -1,44 +1,29 @@
 // Written for solidcorex. Apache-2.0.
-//! A 3D cubic and its cylindrical pcurve fitted on the same stations.
+//! Cubic pcurves on cylinders and spheres. The edge can be a cubic on
+//! the same stations or a rational quartic with knots of its own.
 //! Bounding each separately loses their common motion. Keep one parameter
-//! through the cylinder's rational chart and subtract before taking ranges.
-use super::{chart::SelfGap, compose::span_piece};
+//! through the rational chart and subtract before taking ranges.
+use super::{
+    Aim,
+    chart::SelfGap,
+    compose::{one_span, span_piece},
+};
 use crate::{Cylinder, Surface};
+use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
 use scx_num::{
-    budget::Stop,
+    budget::{Budget, Stop},
     interval::{Ivl, norm3_upper},
     taylor_model::TmN,
     vector2d::Point2,
 };
+use scx_nurbs::{Approach, NurbsCurve};
 
 type Model = TmN<6>;
 
-// Cubic Bernstein basis at (1+t)/2, in powers of t on [-1,1].
-// These are interval coefficients. There is no truncation until
-// the chart is evaluated, where Model encloses the remainder.
-fn model([a, b, c, d]: [Ivl; 4]) -> Model {
-    let three = Ivl::from(3.);
-    let eighth = Ivl::from(0.125);
-    Model::from_poly(
-        &[
-            (a + d + (b + c) * three) * eighth,
-            (d - a + c - b) * three * eighth,
-            (a - b + d - c) * three * eighth,
-            (d - a + (b - c) * three) * eighth,
-        ],
-        Ivl::from(0.),
-    )
-}
-
 // At an arc boundary enclose both continuations, each over the
 // entire interval. The selected chart at any t is one of them.
-fn bound(s: &Cylinder, pts: &[[Ivl; 5]], target: f64, depth: u32) -> Option<f64> {
-    let &[a, b, c, d] = pts else { return None };
-    let coord = |k: usize| Some(model([*a.get(k)?, *b.get(k)?, *c.get(k)?, *d.get(k)?]));
-    let [u, v, x, y, z] = [coord(0)?, coord(1)?, coord(2)?, coord(3)?, coord(4)?];
-    let range = u.range();
-    let arcs = s.arcs();
+fn representatives(arcs: Arcs, range: Ivl) -> Option<Vec<f64>> {
     // Restrict the shortcut to nearby parameter turns, where the arc
     // index and both adjacent break indices are exactly representable.
     if !range.is_finite() || range.mag() > arcs.length() * 1024. {
@@ -50,14 +35,23 @@ fn bound(s: &Cylinder, pts: &[[Ivl; 5]], target: f64, depth: u32) -> Option<f64>
     }
     near.insert(0, range.lo);
     near.push(range.hi);
+    near.dedup_by_key(|t| arcs.piece(*t, Approach::Above));
+    Some(near)
+}
+
+fn bound(s: &Cylinder, pts: &[[Ivl; 5]], target: f64, depth: u32) -> Option<f64> {
+    let &[a, b, c, d] = pts else { return None };
+    let coord = |k: usize| {
+        Some(Model::from_cubic_bernstein([
+            *a.get(k)?,
+            *b.get(k)?,
+            *c.get(k)?,
+            *d.get(k)?,
+        ]))
+    };
+    let [u, v, x, y, z] = [coord(0)?, coord(1)?, coord(2)?, coord(3)?, coord(4)?];
     let mut upper = 0_f64;
-    let mut previous = None;
-    for at in near {
-        let piece = arcs.piece(at, scx_nurbs::Approach::Above);
-        if previous == Some(piece) {
-            continue;
-        }
-        previous = Some(piece);
+    for at in representatives(s.arcs(), u.range())? {
         let p = s.eval(u, v, Point2::new(at, 0.));
         let diff = [p.x - x, p.y - y, p.z - z].map(|a| a.range());
         if !diff.iter().all(|d| d.is_finite()) {
@@ -150,6 +144,150 @@ pub(super) fn gap(
     (spans > 0).then_some(SelfGap { upper, spans })
 }
 
+/// A nodal section is a rational quartic. Its cubic pcurve usually has
+/// many more knots. Search their common pieces in the edge parameter.
+pub(super) struct Quartic<'a> {
+    field: &'a super::PcurveField<'a>,
+    q: &'a NurbsCurve<2>,
+    c: &'a NurbsCurve<3>,
+    /// A piece bounded at or under this needs no tighter bound.
+    enough: f64,
+}
+
+impl<'a> Quartic<'a> {
+    pub(super) fn new(field: &'a super::PcurveField<'a>, aim: Aim) -> Option<Self> {
+        let (Surface::Cylinder(_) | Surface::Sphere(_), Curve2::Nurbs(q), Curve::Nurbs(c)) =
+            (field.surface, field.pcurve, field.curve)
+        else {
+            return None;
+        };
+        (q.degree() == 3 && !q.is_rational() && c.degree() == 4 && c.is_rational()).then_some(
+            Self {
+                field,
+                q,
+                c,
+                enough: match aim {
+                    Aim::Against(a) => a,
+                    Aim::Decide { .. } | Aim::Width(_) | Aim::Bound { .. } => f64::NEG_INFINITY,
+                },
+            },
+        )
+    }
+
+    pub(super) fn cuts(&self, lo: f64, hi: f64) -> Vec<f64> {
+        // A fit asks about one span at a time. Avoid copying and scanning
+        // all the other knots on each call.
+        let mut breaks = Vec::new();
+        for knots in [self.q.knots(), self.c.knots()] {
+            let from = knots.partition_point(|&k| k <= lo);
+            let to = knots.partition_point(|&k| k < hi);
+            if let Some(inside) = knots.get(from..to) {
+                breaks.extend_from_slice(inside);
+            }
+        }
+        super::cuts_in(lo, hi, &breaks, |_, _| 1)
+    }
+
+    // Write C = X/W using the stored numerators. Enclose W S(q) - X
+    // before dividing by the positive weight hull. Both blossoms use
+    // [a,b], so their Taylor variable is the same even on unequal spans.
+    fn upper(&self, a: f64, b: f64) -> Option<f64> {
+        let (q, c) = (self.q, self.c);
+        let ab = (Ivl::from(a), Ivl::from(b));
+        let j = one_span(q.knots(), 3, a, b)?;
+        let uv = span_piece(q.knots(), 3, j, |i| q.points().get(i).copied(), ab)?;
+        let uv: [[Ivl; 2]; 4] = uv.try_into().ok()?;
+        let u = Model::from_cubic_bernstein(uv.map(|[u, _]| u));
+        let v = Model::from_cubic_bernstein(uv.map(|[_, v]| v));
+        let k = one_span(c.knots(), 4, a, b)?;
+        let (h, weights) = (c.weighted_points()?, c.weights()?);
+        let xyzw = span_piece(
+            c.knots(),
+            4,
+            k,
+            |i| {
+                let &[x, y, z] = h.get(i)?;
+                Some([x, y, z, *weights.get(i)?])
+            },
+            ab,
+        )?;
+        let xyzw: [[Ivl; 4]; 5] = xyzw.try_into().ok()?;
+        let weight = xyzw.map(|[_, _, _, w]| w);
+        let w = weight.into_iter().reduce(Ivl::hull)?;
+        if !w.is_finite() || w.lo <= 0. {
+            return None;
+        }
+        // One de Casteljau step on two cubics, s = (1+t)/2.
+        let quartic = |[a, b, c, d, e]: [Ivl; 5]| {
+            let s = Model::from_points(&[0.5, 0.5]);
+            let left = Model::from_cubic_bernstein([a, b, c, d]);
+            left + s * (Model::from_cubic_bernstein([b, c, d, e]) - left)
+        };
+        let [x, y, z, weight] = [
+            xyzw.map(|[x, ..]| x),
+            xyzw.map(|[_, y, ..]| y),
+            xyzw.map(|[_, _, z, _]| z),
+            weight,
+        ]
+        .map(quartic);
+        let us = representatives(self.field.arcs.0?, u.range())?;
+        let vs = match self.field.arcs.1 {
+            Some(arcs) => representatives(arcs, v.range())?,
+            None => vec![0.],
+        };
+        let mut upper = 0_f64;
+        for at in us {
+            for &other in &vs {
+                let near = Point2::new(at, other);
+                let p = match self.field.surface {
+                    Surface::Cylinder(s) => s.eval(u, v, near),
+                    Surface::Sphere(s) => s.eval(u, v, near),
+                    _ => return None,
+                };
+                let gap =
+                    [weight * p.x - x, weight * p.y - y, weight * p.z - z].map(|r| r.range() / w);
+                if !gap.iter().all(|d| d.is_finite()) {
+                    return None;
+                }
+                upper = upper.max(norm3_upper(gap.map(Ivl::mag)));
+            }
+        }
+        upper.is_finite().then_some(upper)
+    }
+}
+
+impl super::Field for Quartic<'_> {
+    type Mark = Ivl;
+
+    fn at(
+        &self,
+        t: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(super::Bracket, Ivl), super::Short> {
+        self.field.at(t, budget, stop)
+    }
+
+    fn over(
+        &self,
+        a: (f64, Ivl),
+        b: (f64, Ivl),
+        _: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, super::Short> {
+        stop.check().map_err(|_| super::Short::Stopped)?;
+        // The chord bound can still be tighter near rounding. Both
+        // bounds have fixed work per piece, with the same charged ends.
+        // perf: the chord bound costs about as much again, so a piece already
+        // within the allowance goes without it.
+        let upper = self.upper(a.0, b.0).unwrap_or(f64::INFINITY);
+        if upper <= self.enough {
+            return Ok(upper);
+        }
+        Ok(upper.min(self.field.piece(a, b)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
@@ -195,18 +333,29 @@ mod tests {
         }
     }
 
-    /// The value on span `k` at `t`, by de Boor's algorithm.
+    /// The value on span `k` of a cubic at `t`.
     fn value<const K: usize>(knots: &[f64], pts: &[[f64; K]], k: usize, t: Dd) -> [Dd; K] {
-        let mut d: Vec<[Dd; K]> = pts[k - 3..=k].iter().map(|p| p.map(Dd::new)).collect();
-        for r in 1..=3 {
-            for i in (r..=3).rev() {
-                let (u0, u1) = (knots[k - 3 + i], knots[k + i + 1 - r]);
+        value_of(3, knots, pts, k, t)
+    }
+
+    /// The value on span `k` of a curve of degree `p` at `t`, by de Boor's algorithm.
+    fn value_of<const K: usize>(
+        p: usize,
+        knots: &[f64],
+        pts: &[[f64; K]],
+        k: usize,
+        t: Dd,
+    ) -> [Dd; K] {
+        let mut d: Vec<[Dd; K]> = pts[k - p..=k].iter().map(|x| x.map(Dd::new)).collect();
+        for r in 1..=p {
+            for i in (r..=p).rev() {
+                let (u0, u1) = (knots[k - p + i], knots[k + i + 1 - r]);
                 let al = (t - Dd::new(u0)) / Dd::diff(u1, u0);
                 let be = Dd::new(1.0) - al;
                 d[i] = std::array::from_fn(|c| be * d[i - 1][c] + al * d[i][c]);
             }
         }
-        d[3]
+        d[p]
     }
 
     /// The gap at `t` of span `k`, on the arc `u` is on there.
@@ -382,6 +531,224 @@ mod tests {
     #[test]
     fn the_bound_is_never_under_the_measured_gap() {
         never_below(1_500, 16, 7);
+    }
+
+    /// A short equatorial arc, drawn as a line in each chart. In the
+    /// first quarter turn, tau ranges from -d to d about pi/4. Elevate
+    /// 1, tau and tau^2 to degree four independently of the gap code.
+    #[test]
+    fn quartic_and_cubic_with_distinct_knots_need_only_their_common_cuts() {
+        use crate::{Sphere, pcurve_edge_gap};
+        use core::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+        use scx_num::extent1d::Extent1d;
+
+        let radius = 100_000.;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = Length::from_mm(radius);
+        let cylinder = Cylinder::new(frame, size, Sense::Forward).unwrap();
+        let sphere = Sphere::new(frame, size, Sense::Forward).unwrap();
+        let du = 1. / 4096.;
+        let d = 8. * (SQRT_2 - 1.) * du;
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..=4 {
+            let k = f64::from(i);
+            let linear = (0.5 * k - 1.) * d;
+            let square = (1. - k + k * (k - 1.) / 3.) * d * d;
+            let w = 1. + square;
+            let r = radius * FRAC_1_SQRT_2 / w;
+            points.push([
+                r * (1. - square - 2. * linear),
+                r * (1. - square + 2. * linear),
+                0.,
+            ]);
+            weights.push(w);
+        }
+        let knots = |degree| {
+            let mut k = vec![0.; degree + 1];
+            k.extend(vec![1.; degree + 1]);
+            KnotVector::new(degree, k).unwrap()
+        };
+        let over = Extent1d::new(0., 1.).unwrap();
+        for (surface, period, v) in [
+            (Surface::Cylinder(cylinder), cylinder.arcs().length(), 0.),
+            (Surface::Sphere(sphere), 1., 0.5),
+        ] {
+            let uv = (0..=3)
+                .map(|i| [(0.125 + (2. * f64::from(i) / 3. - 1.) * du) * period, v])
+                .collect();
+            let q = NurbsCurve::new(knots(3), uv, None)
+                .unwrap()
+                .insert_knot(0.25, 1)
+                .unwrap();
+            let pc = Curve2::Nurbs(Arc::new(q));
+            for bump in [0., 1e-3] {
+                let mut pts = points.clone();
+                pts[2][2] = bump;
+                let c = NurbsCurve::new(knots(4), pts, Some(weights.clone()))
+                    .unwrap()
+                    .insert_knot(0.75, 2)
+                    .unwrap();
+                let curve = Curve::Nurbs(Arc::new(c));
+                let gap = pcurve_edge_gap(
+                    &surface,
+                    &pc,
+                    &curve,
+                    &over,
+                    Aim::Against(1e-5),
+                    &mut Budget::new(4),
+                    &Stop::new(),
+                )
+                .unwrap();
+                // Both endpoints still agree when only the middle control moves.
+                assert_eq!(gap.exceeds(1e-5), Some(bump > 0.), "{gap:?}");
+                for i in 0..=128 {
+                    let t = f64::from(i) / 128.;
+                    let dist = (surface.point(pc.point(t)) - curve.point(t)).length();
+                    assert!(dist <= gap.upper() + 32. * f64::EPSILON * radius);
+                }
+            }
+        }
+    }
+
+    /// A cylinder or a sphere, a cubic pcurve about a break, a pole or the seam, and a rational
+    /// quartic along its lift with knots of its own, some a rounding from the pcurve's.
+    fn quartic_case(r: &mut impl FnMut() -> f64) -> (Surface, NurbsCurve<2>, NurbsCurve<4>) {
+        use crate::Sphere;
+        let mut pick = |n: f64| (r() * n) as usize;
+        let (ball, far, place, spread) = (pick(2.0) == 0, pick(4.0), pick(6.0), pick(5.0));
+        let (heavy, noise, beside) = (pick(4.0), pick(4.0), pick(4.0));
+        let mut sym = || 2.0 * r() - 1.0;
+        let radius = scx_num::fmath::powf(10.0, 1.5 + 3.5 * sym());
+        let away = [0.0, 1e3, 1e6, 1e9][far];
+        let frame = Frame::new(
+            Point3::new(away * sym(), away * sym(), away * sym()),
+            Vec3::new(sym(), sym(), 1.1),
+            Vec3::new(1.1, sym(), 0.0),
+        )
+        .unwrap();
+        let mm = Length::from_mm(radius);
+        let (s, turn, tall) = if ball {
+            let s = Sphere::new(frame, mm, Sense::Forward).unwrap();
+            (Surface::Sphere(s), 1.0, 1.0)
+        } else {
+            let s = Cylinder::new(frame, mm, Sense::Forward).unwrap();
+            (Surface::Cylinder(s), s.arcs().length(), radius)
+        };
+        let size = [1e-6, 1e-4, 1e-3, 1e-2, 0.1][spread];
+        // the seam, two breaks, one turn on, and both poles
+        let u = [0.0, 0.25, -0.5, 1.0, 0.1, 0.8][place] + size * sym();
+        let v = [1.0, 0.0, 1.0, 0.5, 1.0, 0.3][place] + size * sym();
+        let inner = 0.5 + 0.4 * sym();
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., inner, 1., 1., 1., 1.]).unwrap();
+        let uv = (0..5)
+            .map(|i| {
+                let x = 0.5 * f64::from(i) - 1.0;
+                [
+                    turn * (u + size * (x + 0.3 * sym())),
+                    tall * (v + size * (0.6 * x + 0.3 * sym())),
+                ]
+            })
+            .collect();
+        let q = NurbsCurve::new(k, uv, None).unwrap();
+        let own = [inner, inner.next_up(), inner - 1e-15, 0.5 + 0.4 * sym()][beside];
+        let mut knots = vec![0.0; 5];
+        knots.extend([own; 4]);
+        knots.extend([1.0; 5]);
+        let err = radius * size * [0.0, 1e-9, 1e-4, 1e-1][noise];
+        let lg = [0.0, 0.01, 0.5, 3.0][heavy];
+        let xyzw = (0..9)
+            .map(|i| {
+                let t = if i <= 4 {
+                    own * f64::from(i) / 4.0
+                } else {
+                    own + (1.0 - own) * f64::from(i - 4) / 4.0
+                };
+                let at = Curve2::Nurbs(Arc::new(q.clone())).point(t.min(1.0));
+                let w = scx_num::fmath::powf(10.0, lg * sym());
+                let [x, y, z] = s.point(at).to_array().map(|x| w * (x + err * sym()));
+                [x, y, z, w]
+            })
+            .collect();
+        let c = NurbsCurve::new(KnotVector::new(4, knots).unwrap(), xyzw, None).unwrap();
+        (s, q, c)
+    }
+
+    /// The quartic's bound alone, without the chord bound beside it, is never under the gap
+    /// measured at about 104 bits: at the poles, the seam and the breaks, knots a rounding
+    /// apart, uneven weights, parts of a piece, far from the origin.
+    #[test]
+    fn the_quartic_bound_is_never_under_the_measured_gap() {
+        let mut r = rng(11);
+        let (mut told, mut breaks, mut slivers) = (0_u32, 0_u32, 0_u32);
+        for i in 0..1_500 {
+            let (surface, q, h) = quartic_case(&mut r);
+            let weights: Vec<f64> = h.points().iter().map(|p| p[3]).collect();
+            let points = h.points().iter().map(|&[x, y, z, w]| [x / w, y / w, z / w]);
+            let knots = KnotVector::new(4, h.knots().to_vec()).unwrap();
+            let c = NurbsCurve::new(knots, points.collect(), Some(weights)).unwrap();
+            let (pcurve, curve) = (
+                Curve2::Nurbs(Arc::new(q.clone())),
+                Curve::Nurbs(Arc::new(c.clone())),
+            );
+            let field = crate::gap::PcurveField {
+                surface: &surface,
+                pcurve: &pcurve,
+                curve: &curve,
+                arcs: crate::gap::arcs_of(&surface),
+                lift: None,
+            };
+            let quartic = Quartic::new(&field, Aim::Against(0.0)).unwrap();
+            let (lo, hi) = if r() < 0.5 {
+                (0.0, 1.0)
+            } else {
+                let (x, y) = (r(), r());
+                (x.min(y), x.max(y))
+            };
+            // the stored numerators and weights, which are the curve
+            let stored: Vec<[f64; 4]> = c
+                .weighted_points()
+                .unwrap()
+                .iter()
+                .zip(c.weights().unwrap())
+                .map(|(&[x, y, z], &w)| [x, y, z, w])
+                .collect();
+            for ab in quartic.cuts(lo, hi).windows(2) {
+                let (a, b) = (ab[0], ab[1]);
+                let Some(upper) = quartic.upper(a, b) else {
+                    continue;
+                };
+                told += 1;
+                slivers += u32::from(b - a < 1e-14);
+                let j = one_span(q.knots(), 3, a, b).unwrap();
+                let k = one_span(c.knots(), 4, a, b).unwrap();
+                let mut arcs = Vec::new();
+                for n in 0..=24 {
+                    let t = Dd::new(a) + Dd::diff(b, a) * (f64::from(n) / 24.0);
+                    let [u, v] = value(q.knots(), q.points(), j, t);
+                    let [x, y, z, w] = value_of(4, c.knots(), &stored, k, t);
+                    let near = Point2::new(u.hi, v.hi);
+                    let p = match &surface {
+                        Surface::Cylinder(s) => s.eval(Wide(u), Wide(v), near),
+                        Surface::Sphere(s) => s.eval(Wide(u), Wide(v), near),
+                        _ => unreachable!(),
+                    };
+                    arcs.push(field.arcs.0.unwrap().piece(u.hi, Approach::Above));
+                    let d = [p.x.0 - x / w, p.y.0 - y / w, p.z.0 - z / w];
+                    let gap = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    let over = Dd::new(upper) - gap;
+                    assert!(
+                        over.hi >= 0.0,
+                        "case {i}, [{a}, {b}] at {n}: {upper} under {gap:?}"
+                    );
+                }
+                arcs.dedup();
+                breaks += u32::from(arcs.len() > 1);
+            }
+        }
+        assert!(told > 1_500, "{told}");
+        assert!(breaks > 100, "{breaks}");
+        assert!(slivers > 100, "{slivers}");
     }
 
     /// Sizes at the ends of the floating-point range give a bound that holds, or none.

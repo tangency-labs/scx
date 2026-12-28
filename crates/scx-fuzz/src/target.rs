@@ -263,6 +263,10 @@ fn trap(text: &str) -> Result<(), Broken> {
     fn down(n: u64) -> u64 {
         std::hint::black_box(if n == 0 { 0 } else { down(n - 1) + n })
     }
+    // Simulate a replay setup error, including when a cut first exposes this exact input.
+    if text == "EXIT2" {
+        std::process::exit(2);
+    }
     let holds = |word: &str| text.contains(word);
     assert!(!holds("PANIC"), "asked for");
     if holds("STACK") {

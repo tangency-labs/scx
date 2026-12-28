@@ -13,8 +13,9 @@
 //! that lie on the other patch, from a proof or from stations along the side: the answer built
 //! on them is sampled either way. One is a [`Stretch`] when all of these hold:
 //!
-//! - it is longer than 1/100 of the side ([`is_long`]); a shorter one is a point, at the end
-//!   nearer the other patch unless the start is on that patch's own side;
+//! - it is longer than 1/100 of the side ([`is_long`]), or a part of such a range the other patch's
+//!   seam cuts; a shorter one is a point, at the end nearer the other patch unless the start is on
+//!   that patch's own side;
 //! - its middle is on no stretch found before;
 //! - it has a pcurve on each patch whose image is within the tolerance of it, at every
 //!   parameter. That distance is computed ([`pcurve_edge_gap`]), never assumed. The other patch's
@@ -1545,13 +1546,20 @@ impl Work<'_> {
 
     /// A long range as a [`Stretch`], where it is one (module docs), split where the side
     /// crosses a side of the other patch ([`Self::crossings`]): each part is its own range.
+    ///
+    /// Whether it is long enough is asked of the whole range, as the pin asks it: a closed patch's
+    /// seam cuts one contact in parts of any length, each longer than the tolerance (row `PF9743`:
+    /// a thread's flank of 3.5 turns starts 0.11 of a radian before the seam of the cylinder its rim
+    /// lies on; read as a point, that part was marched from as the start of a crossing, along
+    /// the contact, and the pair was refused).
     fn stretch(&mut self, rim: &Rim, over: Extent1d) -> Result<(), Cut> {
         let over = self.clipped(rim, over)?;
+        let long = is_long(&over, &rim.ivl);
         let cuts = self.crossings(rim, over)?;
         let mut from = over.min();
         for to in cuts.into_iter().chain([over.max()]) {
             let part = Extent1d::new(from, to).ok_or(Cut::Undecided)?;
-            if is_long(&part, &rim.ivl) {
+            if long {
                 self.one_stretch(rim, part)?;
             } else {
                 self.short(rim, part)?;

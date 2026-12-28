@@ -5,14 +5,12 @@
 
 **Purpose:** The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study).
 
-**Layer:** 9 · **Path:** `scx_cadir` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 53 (53 with a doc comment)
+**Layer:** 13 · **Path:** `scx_cadir` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-cadir-model`](scx-cadir-model.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 32 (32 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_cadir::key::entity` | `fn entity(key: u64) -> Option<(Kind, usize)>` | [key.rs](../../crates/scx-cadir/src/key.rs) | The kind and index a key names; `None` for a `u64` no `key` gives. |
-| `scx_cadir::key::key` | `fn key(kind: Kind, index: usize) -> u64` | [key.rs](../../crates/scx-cadir/src/key.rs) | The key of the `index`th entity of `kind`. Indexes past 2^56 do not occur: a model that large does not fit in memory. |
 | `scx_cadir::read` | `fn read(model: &Model, gaps: Gaps, cx: &mut Cx<'_>) -> Result<Read, ModelError>` | [read.rs](../../crates/scx-cadir/src/read.rs) | Reads every body of `model`, each region once. |
 | `scx_cadir::write` | `fn write(b: &Brep, cx: &mut Cx<'_>) -> Result<Written, WriteError>` | [write.rs](../../crates/scx-cadir/src/write.rs) | Writes `b` as a `Model`. |
 
@@ -21,45 +19,26 @@
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_cadir::Approximation` | `struct Approximation` | [write.rs](../../crates/scx-cadir/src/write.rs) | A surface written as a NURBS net that stands for a procedural definition: how far the net is from it. |
-| `scx_cadir::Body` | `struct Body` | [model.rs](../../crates/scx-cadir/src/model.rs) | A body: its regions, and where the source places it. |
-| `scx_cadir::BodyKind` | `enum BodyKind` | [model.rs](../../crates/scx-cadir/src/model.rs) | What a body is meant to be. |
 | `scx_cadir::BodyRead` | `struct BodyRead` | [read.rs](../../crates/scx-cadir/src/read.rs) | One body read. |
-| `scx_cadir::Boundary` | `enum Boundary` | [model.rs](../../crates/scx-cadir/src/model.rs) | What a loop is made of. |
-| `scx_cadir::Coedge` | `struct Coedge` | [model.rs](../../crates/scx-cadir/src/model.rs) | One use of an edge by a loop. |
-| `scx_cadir::Curve` | `struct Curve` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A curve, by id. |
-| `scx_cadir::CurveCarrier` | `enum CurveCarrier` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A curve's kind and data. |
-| `scx_cadir::Edge` | `struct Edge` | [model.rs](../../crates/scx-cadir/src/model.rs) | An edge: a piece of a curve between two vertices. |
-| `scx_cadir::EdgeCarrier` | `enum EdgeCarrier` | [model.rs](../../crates/scx-cadir/src/model.rs) | What an edge lies on, as much as the source states. |
-| `scx_cadir::Face` | `struct Face` | [model.rs](../../crates/scx-cadir/src/model.rs) | A face: a piece of a surface bounded by loops. |
-| `scx_cadir::FaceLoops` | `enum FaceLoops` | [model.rs](../../crates/scx-cadir/src/model.rs) | A face's loops, and which one bounds it from outside where the source says. |
-| `scx_cadir::Frame` | `struct Frame` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A right-handed frame: an origin, its z axis and its x axis. |
 | `scx_cadir::Gaps` | `enum Gaps` | [read.rs](../../crates/scx-cadir/src/read.rs) | What to do with a region whose topology does not close. |
 | `scx_cadir::Joined` | `struct Joined` | [read.rs](../../crates/scx-cadir/src/read.rs) | Two vertices of a collapsed edge made one, within the region's allowance. |
-| `scx_cadir::Kind` | `enum Kind` | [key.rs](../../crates/scx-cadir/src/key.rs) | The kind of a model entity: which of the model's lists it is in. |
-| `Kind::name` | `fn name(self) -> &'static str` | [key.rs](../../crates/scx-cadir/src/key.rs) | The name of the kind, lower case (`"face"`). |
-| `scx_cadir::LengthUnit` | `enum LengthUnit` | [model.rs](../../crates/scx-cadir/src/model.rs) | The unit a model's lengths are in. Angles are always radians. |
-| `LengthUnit::millimetres` | `fn millimetres(&self) -> f64` | [model.rs](../../crates/scx-cadir/src/model.rs) | One unit in millimetres, as stated (an `Other` unit's size is not checked here). |
+| `scx_cadir::KeyMap` | `struct KeyMap` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | Each body entity and its model keys, and each key and its body entities. |
+| `KeyMap::key_of` | `fn key_of(&self, at: impl Into<Entity>) -> &[u64]` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | The keys of the model entities `at` stands for, in key order; empty where it stands for none. |
+| `KeyMap::id_of` | `fn id_of(&self, key: u64) -> &[Entity]` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | The body entities standing for the model entity `key` names, in entity order; empty where none does. |
+| `KeyMap::pairs` | `fn pairs(&self) -> impl Iterator<Item = (Entity, u64)> + '_` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | Every pair, by body entity. |
 | `scx_cadir::Loaded` | `struct Loaded` | [read.rs](../../crates/scx-cadir/src/read.rs) | A region built. Entities are named by key (`crate::key::entity`, `Model::id_of`). |
-| `scx_cadir::Loop` | `struct Loop` | [model.rs](../../crates/scx-cadir/src/model.rs) | A loop of a face. |
-| `scx_cadir::Model` | `struct Model` | [model.rs](../../crates/scx-cadir/src/model.rs) | A neutral model: the entities of one source, by kind, in the source's order. |
-| `Model::id_of` | `fn id_of(&self, key: u64) -> Option<&str>` | [key.rs](../../crates/scx-cadir/src/key.rs) | The source's id of the entity `key` names; `None` where it names none of this model's. |
-| `scx_cadir::NurbsCurve` | `struct NurbsCurve` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A NURBS curve: degree, full knot vector, control points and their weights. |
-| `scx_cadir::NurbsSurface` | `struct NurbsSurface` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A NURBS surface: degrees, full knot vectors, the control net and its weights. |
-| `scx_cadir::Placement` | `struct Placement` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A placement: the 3×4 matrix `[R \| t]` taking a point `p` of the placed carrier to `R p + t`, row by row. The reader accepts it only where `R` is a rotation (rigid). |
+| `Loaded::key_map` | `fn key_map(&self) -> KeyMap` | [read.rs](../../crates/scx-cadir/src/read.rs) | Each face, edge and vertex of `Self::body` and the key of the model entity it is read from, both ways (one key may stand for several edges where the region is sewn). |
 | `scx_cadir::PlacementFault` | `enum PlacementFault` | [cause.rs](../../crates/scx-cadir/src/cause.rs) | What is wrong with a placement (a placed carrier's, or a body's). |
 | `scx_cadir::Read` | `struct Read` | [read.rs](../../crates/scx-cadir/src/read.rs) | A model read: each body, in the model's order. |
 | `scx_cadir::ReadBody` | `struct ReadBody` | [read.rs](../../crates/scx-cadir/src/read.rs) | A body's regions, and its placement. |
 | `scx_cadir::Refusal` | `struct Refusal` | [read.rs](../../crates/scx-cadir/src/read.rs) | A face refused. |
-| `scx_cadir::Region` | `struct Region` | [model.rs](../../crates/scx-cadir/src/model.rs) | A region of a body: the shells that bound it. |
 | `scx_cadir::RegionRead` | `struct RegionRead` | [read.rs](../../crates/scx-cadir/src/read.rs) | One region read. |
-| `scx_cadir::Sense` | `enum Sense` | [model.rs](../../crates/scx-cadir/src/model.rs) | Whether an entity runs with the one it refers to (STEP's `same_sense` or `orientation`, `.T.`) or against it. |
-| `scx_cadir::Shell` | `struct Shell` | [model.rs](../../crates/scx-cadir/src/model.rs) | A shell: the connected faces, wire edges and free vertices of one boundary of a region. |
 | `scx_cadir::Source` | `enum Source` | [write.rs](../../crates/scx-cadir/src/write.rs) | The kind of procedural surface that was written as its net. |
-| `scx_cadir::Surface` | `struct Surface` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A surface, by id. |
-| `scx_cadir::SurfaceCarrier` | `enum SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | A surface's kind and data. |
-| `scx_cadir::Vertex` | `struct Vertex` | [model.rs](../../crates/scx-cadir/src/model.rs) | A vertex: a point. |
-| `scx_cadir::Written` | `struct Written` | [write.rs](../../crates/scx-cadir/src/write.rs) | A body written. |
+| `scx_cadir::Written` | `struct Written` | [write.rs](../../crates/scx-cadir/src/write.rs) | A body written. The model comes out only with what in it is not certified (`Written::into_parts`, research 105 §5.3). |
+| `Written::into_parts` | `fn into_parts(self) -> (Model, Provenance)` | [write.rs](../../crates/scx-cadir/src/write.rs) | The model and what in it is not certified: the only way to the model. |
+| `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-cadir/src/write.rs) | What in the model is not certified. |
 | `Written::largest_bound` | `fn largest_bound(&self) -> f64` | [write.rs](../../crates/scx-cadir/src/write.rs) | The largest bound of any `Approximation`: 0 where every surface is exact. |
+| `Written::key_map` | `fn key_map(&self) -> KeyMap` | [write.rs](../../crates/scx-cadir/src/write.rs) | Each written face, edge and vertex and the key of the model entity it is written as (`crate::key::key`), both ways. |
 
 ### Errors
 
@@ -80,9 +59,7 @@
 | Module | Source | Description |
 |---|---|---|
 | `scx_cadir::cause` | [cause.rs](../../crates/scx-cadir/src/cause.rs) | Why the reader refuses a model, a body, a region or a face: one typed cause per decision, naming the entity by the source's id (R22: each entity is decided once, never retried). |
-| `scx_cadir::geometry` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | The model's geometry: curves and surfaces as carriers by kind, in the source's own form. |
-| `scx_cadir::key` | [key.rs](../../crates/scx-cadir/src/key.rs) | The keys the reader names a model's entities by in the finishing step's records: an entity's kind and its index in the model's list of that kind, packed in a `u64` (the finishing step names every entity by the caller's `u64`, 86 CD1). |
-| `scx_cadir::model` | [model.rs](../../crates/scx-cadir/src/model.rs) | The model's topology: bodies down to vertices, each named by a string id. |
+| `scx_cadir::keys` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | Each body entity and the model key it is written as or read from, both ways (PF1646). |
 | `scx_cadir::read` | [read.rs](../../crates/scx-cadir/src/read.rs) | The reader: a `Model` into bodies, one region at a time, each entity decided once (R22). |
 | `scx_cadir::write` | [write.rs](../../crates/scx-cadir/src/write.rs) | The writer (86 CD3): a body into the neutral `Model`, the inverse of `read`. |
 
@@ -93,47 +70,58 @@ Names a `pub use` makes public at a path other than where they are defined.
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
 | `scx_cadir::Approximation` | `Approximation` | [write.rs](../../crates/scx-cadir/src/write.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Body` | `Body` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::BodyKind` | `BodyKind` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Body` | [`scx-cadir-model`](scx-cadir-model.md) `Body` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::BodyKind` | [`scx-cadir-model`](scx-cadir-model.md) `BodyKind` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::BodyRead` | `BodyRead` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Boundary` | `Boundary` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Boundary` | [`scx-cadir-model`](scx-cadir-model.md) `Boundary` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Cause` | `Cause` | [cause.rs](../../crates/scx-cadir/src/cause.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Coedge` | `Coedge` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Curve` | `Curve` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::CurveCarrier` | `CurveCarrier` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Edge` | `Edge` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::EdgeCarrier` | `EdgeCarrier` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Face` | `Face` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::FaceLoops` | `FaceLoops` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Frame` | `Frame` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Coedge` | [`scx-cadir-model`](scx-cadir-model.md) `Coedge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Curve` | [`scx-cadir-model`](scx-cadir-model.md) `Curve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::CurveCarrier` | [`scx-cadir-model`](scx-cadir-model.md) `CurveCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Edge` | [`scx-cadir-model`](scx-cadir-model.md) `Edge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::EdgeCarrier` | [`scx-cadir-model`](scx-cadir-model.md) `EdgeCarrier` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Face` | [`scx-cadir-model`](scx-cadir-model.md) `Face` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::FaceLoops` | [`scx-cadir-model`](scx-cadir-model.md) `FaceLoops` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Frame` | [`scx-cadir-model`](scx-cadir-model.md) `Frame` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Gaps` | `Gaps` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Joined` | `Joined` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Kind` | `Kind` | [key.rs](../../crates/scx-cadir/src/key.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::LengthUnit` | `LengthUnit` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::KeyMap` | `KeyMap` | [keys.rs](../../crates/scx-cadir/src/keys.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Kind` | [`scx-cadir-model`](scx-cadir-model.md) `Kind` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::LengthUnit` | [`scx-cadir-model`](scx-cadir-model.md) `LengthUnit` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Loaded` | `Loaded` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Loop` | `Loop` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Model` | `Model` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Loop` | [`scx-cadir-model`](scx-cadir-model.md) `Loop` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Model` | [`scx-cadir-model`](scx-cadir-model.md) `Model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::ModelError` | `ModelError` | [cause.rs](../../crates/scx-cadir/src/cause.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::NurbsCurve` | `NurbsCurve` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::NurbsSurface` | `NurbsSurface` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Placement` | `Placement` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::NurbsCurve` | [`scx-cadir-model`](scx-cadir-model.md) `NurbsCurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::NurbsPcurve` | [`scx-cadir-model`](scx-cadir-model.md) `NurbsPcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::NurbsSurface` | [`scx-cadir-model`](scx-cadir-model.md) `NurbsSurface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Pcurve` | [`scx-cadir-model`](scx-cadir-model.md) `Pcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Placement` | [`scx-cadir-model`](scx-cadir-model.md) `Placement` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::PlacementFault` | `PlacementFault` | [cause.rs](../../crates/scx-cadir/src/cause.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Provenance` | [`scx-step`](scx-step.md) `Provenance` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Read` | `Read` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::ReadBody` | `ReadBody` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Refusal` | `Refusal` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Region` | `Region` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Region` | [`scx-cadir-model`](scx-cadir-model.md) `Region` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::RegionRead` | `RegionRead` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Sense` | `Sense` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Shell` | `Shell` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Sense` | [`scx-cadir-model`](scx-cadir-model.md) `Sense` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Shell` | [`scx-cadir-model`](scx-cadir-model.md) `Shell` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Source` | `Source` | [write.rs](../../crates/scx-cadir/src/write.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Surface` | `Surface` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::SurfaceCarrier` | `SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
-| `scx_cadir::Vertex` | `Vertex` | [model.rs](../../crates/scx-cadir/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Surface` | [`scx-cadir-model`](scx-cadir-model.md) `Surface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::SurfaceCarrier` | [`scx-cadir-model`](scx-cadir-model.md) `SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::Vertex` | [`scx-cadir-model`](scx-cadir-model.md) `Vertex` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::WriteError` | `WriteError` | [error.rs](../../crates/scx-cadir/src/write/error.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::Written` | `Written` | [write.rs](../../crates/scx-cadir/src/write.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::assemble` | module of [`scx-step`](scx-step.md) | [assemble.rs](../../crates/scx-step/src/assemble.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::definition` | module of [`scx-cadir-model`](scx-cadir-model.md) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::geometry` | module of [`scx-cadir-model`](scx-cadir-model.md) | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::json` | module of [`scx-cadir-model`](scx-cadir-model.md) | [json.rs](../../crates/scx-cadir-model/src/json.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::key` | module of [`scx-cadir-model`](scx-cadir-model.md) | [key.rs](../../crates/scx-cadir-model/src/key.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::model` | module of [`scx-cadir-model`](scx-cadir-model.md) | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::read` | `read` | [read.rs](../../crates/scx-cadir/src/read.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
 | `scx_cadir::write` | `write` | [write.rs](../../crates/scx-cadir/src/write.rs) | [lib.rs](../../crates/scx-cadir/src/lib.rs) |
+| `scx_cadir::write::Provenance` | [`scx-step`](scx-step.md) `Provenance` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-cadir/src/write.rs) |
+| `scx_cadir::write::Unreadable` | [`scx-step`](scx-step.md) `Unreadable` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-cadir/src/write.rs) |
 | `scx_cadir::write::WriteError` | `WriteError` | [error.rs](../../crates/scx-cadir/src/write/error.rs) | [write.rs](../../crates/scx-cadir/src/write.rs) |
 
 <!-- api:end -->

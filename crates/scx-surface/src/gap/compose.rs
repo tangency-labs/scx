@@ -221,7 +221,7 @@ fn hull(x: &[Ivl]) -> (f64, f64) {
 
 /// The span of a NURBS curve over `[a, b]`, an end span continued past the domain; `None`
 /// where a knot lies strictly inside.
-fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
+pub(super) fn one_span(knots: &[f64], p: usize, a: f64, b: f64) -> Option<usize> {
     let (s, e) = spans(knots, p, a, b)?;
     (s == e).then_some(s)
 }

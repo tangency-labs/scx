@@ -22,7 +22,7 @@ const fn abs(v: Vec3) -> Vec3 {
 }
 
 /// `v`'s dot product with each of `rows`.
-fn times(rows: [Vec3; 3], v: Vec3) -> Vec3 {
+pub(crate) fn times(rows: [Vec3; 3], v: Vec3) -> Vec3 {
     let [x, y, z] = rows.map(|r| r.dot(v));
     Vec3::new(x, y, z)
 }
@@ -37,7 +37,7 @@ const fn rows_of(s: Sym3) -> [Vec3; 3] {
 }
 
 /// `R S R^T`, `rows` those of `R`.
-fn turned(rows: [Vec3; 3], s: Sym3) -> Sym3 {
+pub(crate) fn turned(rows: [Vec3; 3], s: Sym3) -> Sym3 {
     let [x, y, z] = rows;
     let [sx, sy, sz] = rows.map(|r| times(rows_of(s), r));
     Sym3 {
@@ -129,6 +129,17 @@ impl From<Affine> for Motion {
 }
 
 impl Motion {
+    /// Also cover the map between two stored frames. The linear part
+    /// differs by at most `turn` in norm and the origins by `shift` under
+    /// the given map, so at zero the error includes the lever of the origin.
+    pub(crate) fn covering(self, turn: f64, shift: f64, lever: f64) -> Self {
+        Self {
+            turn,
+            shift: (shift + turn * lever) * (1.0 + gamma(8)),
+            ..self
+        }
+    }
+
     /// The map.
     #[must_use]
     pub const fn map(&self) -> &Affine {

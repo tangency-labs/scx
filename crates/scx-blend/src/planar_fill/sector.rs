@@ -230,6 +230,21 @@ fn coefficient(pieces: &[Vec<Vec<f64>>], component: usize, piece: usize, i: usiz
         .unwrap_or(f64::NAN)
 }
 
+/// The slack `row . y - b` past its own rounding, as `qp` has it: not finite where a term or the sum
+/// of their sizes is past the doubles, whatever the terms themselves add up to.
+fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
+    let mut slack = -b;
+    let mut size = b.abs();
+    for (&c, &yf) in row.iter().zip(y) {
+        let term = c * yf;
+        slack += term;
+        size += term.abs();
+    }
+    #[allow(clippy::cast_precision_loss)] // the count of unknowns
+    let rounding = (y.len() + 1) as f64 * f64::EPSILON * size;
+    slack + rounding
+}
+
 impl QpRows for SectorRows {
     fn slot_count(&self) -> usize {
         self.slots
@@ -366,17 +381,8 @@ impl QpRows for SectorRows {
                         let Some(b) = self.row(current, &mut scratch) else {
                             continue;
                         };
-                        let mut slack = -b;
-                        let mut size = b.abs();
-                        for (&c, &yf) in scratch.iter().zip(y) {
-                            let term = c * yf;
-                            slack += term;
-                            size += term.abs();
-                        }
-                        #[allow(clippy::cast_precision_loss)] // the count of unknowns
-                        let rounding = (y.len() + 1) as f64 * f64::EPSILON * size;
-                        slack += rounding;
-                        if slack < -tol {
+                        let slack = violation(&scratch, b, y);
+                        if slack < -tol || !slack.is_finite() {
                             out.push((slack, current));
                         }
                     }
@@ -385,8 +391,10 @@ impl QpRows for SectorRows {
         }
         if let Some((row, b)) = &self.held {
             let current = self.slots - 1;
-            let slack = row.iter().zip(y).map(|(c, t)| c * t).sum::<f64>() - b;
-            if !taken.get(current).copied().ok_or(QpError::Defect)? && slack < -tol {
+            let slack = violation(row, *b, y);
+            if !taken.get(current).copied().ok_or(QpError::Defect)?
+                && (slack < -tol || !slack.is_finite())
+            {
                 out.push((slack, current));
             }
         }

@@ -324,6 +324,7 @@ pub type FitOut = (&'static str, XP, Option<[f64; 3]>, f64, f64);
 diff!(
     gu_best_fit_point_line,
     recorded,
+    pin_defect = crate::pin_defects::gu_small_set_line,
     |pts: Pts, tol: f64| {
         let p: Vec<XP> = pts.0.iter().map(|&q| xpt(q)).collect();
         let f = xfit::best_fit_point(&p, tol);
@@ -360,6 +361,7 @@ diff!(
 diff!(
     gu_best_fit_plane,
     recorded,
+    pin_defect = crate::pin_defects::gu_small_set_plane,
     |pts: Pts, tol: f64| {
         let p: Vec<XP> = pts.0.iter().map(|&q| xpt(q)).collect();
         xfit::best_fit_plane(&p, tol).ok().map(|f| -> FitOut {

@@ -64,6 +64,7 @@
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::Arc;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
@@ -103,6 +104,13 @@ pub(crate) struct PairAsked {
     /// The units its crease proof may spend, set before it is asked (`cross::CREASE_SHARE`), less
     /// what that has spent.
     pub(crate) crease: u64,
+    /// The units set aside for the proof asked last (`cross::HALVES_SHARE`), taken off its grant as
+    /// if spent, and the pair's shared edges, which that proof reads; `None` where it is not asked.
+    pub(crate) last: Option<(u64, Arc<Vec<EdgeId>>)>,
+    /// The units the proof asked last was handed and whether it proved the pair, for a test to see that
+    /// it was asked; `None` where it was not.
+    #[cfg(test)]
+    pub(crate) settled: Option<(u64, bool)>,
 }
 
 /// The gaps' findings and what they left undecided.
@@ -309,9 +317,21 @@ pub(crate) fn trim_bound_charged<'r>(
     zone: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
+    trim_bound_until(u, records, zone, budget, &Stop::new())
+}
+
+/// [`trim_bound_charged`], the search ended by `stop` too. The bound is then the allowance as where
+/// the budget ends it: the caller asks `stop` before it takes the bound.
+pub(crate) fn trim_bound_until<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
     raised(u, records, zone, |_| {
         let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, JOINT_WIDTH * zone, &mut own);
+        let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
         budget.record(own.used().max(1));
         found
     })
@@ -517,7 +537,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
     // perf: the finer width where the record is near the limit: 2 % more units over 1920 edits
     // of a rounded block's end, 40 % more on the lab's `disc_rim_overflow` (46 of 108 lifts).
     let width = if near_limit { JOINT_WIDTH } else { LIFT_WIDTH };
-    let found = lift_bracket(u, width * zone, &mut Budget::new(LIFT_WORK))?;
+    let found = lift_bracket(u, width * zone, &mut Budget::new(LIFT_WORK), &Stop::new())?;
     let (Ok(reached)
     | Err(GapError::Undecided {
         reached,
@@ -531,19 +551,23 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
 
 /// [`lift`] searched until its bracket is `width` wide.
 pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
-    lift_in(u, width, &mut Budget::new(LIFT_WORK))
+    lift_in(u, width, &mut Budget::new(LIFT_WORK), &Stop::new())
 }
 
-/// [`lift_to`] on `budget`.
-fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<f64> {
-    let found = lift_bracket(u, width, budget)?;
+/// [`lift_to`] on `budget`, until `stop` is set.
+fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let found = lift_bracket(u, width, budget, stop)?;
     Some(found.ok()?.upper()).filter(|b| b.is_finite())
 }
 
 /// The bracket on a use's lift, searched on `budget` until it is `width` wide; `None` for a
 /// curve edge's use with no pcurve.
-fn lift_bracket(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<Result<Bracket, GapError>> {
-    let stop = Stop::new();
+fn lift_bracket(
+    u: Use<'_>,
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Bracket, GapError>> {
     let surface = u.face().surface();
     Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
@@ -557,7 +581,7 @@ fn lift_bracket(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<Result<Br
                 interval,
                 Aim::Width(width),
                 budget,
-                &stop,
+                stop,
             )
         }
         // A collapsed edge's use against its point, decided at the same width.
@@ -567,7 +591,7 @@ fn lift_bracket(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<Result<Br
             Target::Point(u.edge().start().point()),
             width,
             budget,
-            &stop,
+            stop,
         ),
     })
 }
@@ -1893,7 +1917,7 @@ mod tests {
             .collect();
         let net = scx_nurbs_surface::Net::new(3, 3, pts).unwrap();
         let net = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(2), net, None).unwrap();
-        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let s = Surface::Nurbs(Arc::new(net));
         for (dir, over) in [(1.0, (0.0, 1.0)), (-1.0, (-1.0, 0.0))] {
             let line = scx_curve::Line2::new(
                 Point2::new(0.0, 0.0),
@@ -2014,7 +2038,6 @@ mod tests {
 #[cfg(test)]
 mod trim_tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-    use std::sync::Arc;
 
     use scx_brep::{Document, Draft};
     use scx_curve::Line2;

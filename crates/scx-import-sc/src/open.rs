@@ -43,7 +43,7 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeId, Entity, FaceId, FinishCause, GeometryCause, OrientationCause,
     ShellId, Unfinished, VertexId,
 };
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -466,7 +466,7 @@ fn settle(
         {
             return Err(cause);
         }
-        let Some(after) = measured(gap) else {
+        let Some(after) = Recorded::measured(Length::from_mm(gap)).map(Arc::new) else {
             return Err(cause);
         };
         let acc = after.acc;
@@ -544,16 +544,6 @@ fn off(cause: &FinishCause) -> Option<(Off, f64)> {
         }) => Some((Off::Use(*face, *edge, *sense), gap.mm())),
         _ => None,
     }
-}
-
-/// A raise to `mm`, [`Basis::Measured`]; `None` for a gap no accuracy holds.
-pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
 }
 
 /// The record entity a finish cause names first, where the record has it.

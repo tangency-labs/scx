@@ -327,7 +327,7 @@ pub(crate) fn rings(
         }
         rounds.push(r);
     }
-    let tools = tools_of(&rounds, regions, Vec::new(), tol, cx)?;
+    let tools = tools_of(&rounds, (regions, Vec::new()), Vec::new(), tol, budget, cx)?;
     let ready = Ready {
         overflow,
         rounds,
@@ -342,6 +342,7 @@ pub(crate) fn rings(
         fill: false,
         walls_of: Vec::new(),
         tips: Vec::new(),
+        pairs: BTreeMap::new(),
     };
     // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
     // cut where they meet, and it is their crossing there that is not made (row PF6453: small

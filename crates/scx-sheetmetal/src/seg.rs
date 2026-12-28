@@ -22,6 +22,7 @@
 
 use core::f64::consts::{PI, TAU};
 
+use scx_num::binomial::binomials;
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -162,17 +163,6 @@ pub(crate) fn arc_angles(centre: Point2, start: Point2, end: Point2, sense: Sens
     };
     let radius = 0.5 * (u.length() + v.length());
     [radius, fmath::atan2(u.y, u.x), sweep]
-}
-
-/// `C(n, i)` for every `i` from 0 to `n`.
-fn binomials(n: usize) -> Vec<f64> {
-    let mut out = Vec::with_capacity(n + 1);
-    let mut c = 1.0;
-    for i in 0..=n {
-        out.push(c);
-        c = c * (n - i) as f64 / (i + 1) as f64;
-    }
-    out
 }
 
 /// A homogeneous 2-D point: its weighted coordinates and its weight.

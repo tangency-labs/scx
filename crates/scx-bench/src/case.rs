@@ -47,9 +47,21 @@ fn batch<I, R: Consume>(inputs: &[I], f: &impl Fn(&I) -> R) -> Checksum {
     sum
 }
 
+// Both sides report throughput using this one count.
+fn batch_len(name: &str, scx: usize, pin: usize) -> usize {
+    assert!(
+        scx == pin,
+        "{name}: unequal input counts (scx: {scx}, pin: {pin})"
+    );
+    scx
+}
+
 impl Case {
     /// A per-input case: `scx` on each scx input and `pin` on each of the pin's (the two
     /// converted from the same values, as [`both`] makes them).
+    ///
+    /// # Panics
+    /// Panics if the two input counts differ.
     pub fn map<A, B, RA, RB>(
         name: &str,
         inputs: (Vec<A>, Vec<B>),
@@ -63,10 +75,10 @@ impl Case {
         RB: Consume,
     {
         let (a, b) = inputs;
-        debug_assert_eq!(a.len(), b.len());
+        let len = batch_len(name, a.len(), b.len());
         Self {
             name: name.to_string(),
-            len: a.len(),
+            len,
             scx: Box::new(move || batch(&a, &scx)),
             pin: Box::new(move || batch(&b, &pin)),
         }
@@ -74,6 +86,9 @@ impl Case {
 
     /// A whole-slice case (a fold): `scx` on all the scx inputs at once and `pin` on all
     /// the pin's.
+    ///
+    /// # Panics
+    /// Panics if the two input counts differ.
     pub fn fold<A, B, RA, RB>(
         name: &str,
         inputs: (Vec<A>, Vec<B>),
@@ -87,7 +102,7 @@ impl Case {
         RB: Consume,
     {
         let (a, b) = inputs;
-        debug_assert_eq!(a.len(), b.len());
+        let len = batch_len(name, a.len(), b.len());
         let whole = |r: &dyn Consume| {
             let mut sum = Checksum::default();
             r.consume(&mut sum);
@@ -95,7 +110,7 @@ impl Case {
         };
         Self {
             name: name.to_string(),
-            len: a.len(),
+            len,
             scx: Box::new(move || whole(&scx(black_box(&a)))),
             pin: Box::new(move || whole(&pin(black_box(&b)))),
         }

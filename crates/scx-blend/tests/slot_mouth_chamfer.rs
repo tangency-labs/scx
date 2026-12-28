@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The whole mouth of a slot cut into a post, chamfered (row PF8166, the case lab's
-//! `post_cross_cut_seam` with `tool` = slot): a post of radius 10 and height 20 on z, less a
+//! `post_slot_mouth`): a post of radius 10 and height 20 on z, less a
 //! slot 6 wide from the post's axis out along +x, its floor at 14. The mouth is one chain of
 //! six edges: the floor's arc, the two uprights on the post's wall, the two top edges and the
 //! back's top edge.

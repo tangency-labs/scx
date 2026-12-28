@@ -130,6 +130,12 @@ a user would see). This holds also when the shape goes into the lab.
 3. *No case covers it.* No existing case has the same base solids joined in the same way with the same
    operation. If one has, add an option or a point to that case instead.
 
+**An option or a case of its own.** An option changes one thing of the same part: a size, a place, a round or
+a chamfer, which edges are picked, one more hole. With every value of it drawn, the pictures show one part. A part that
+looks different is a case of its own, even where the operation is the same or the same fault shows in both; two
+parts are never put under one name to keep the number of cases down. The lab takes 256 published cases
+(`CASES_MOST`). An acid test stays one case, whatever its bodies.
+
 **3. These stay normal tests, however interesting:**
 
 - a contact that is only exact at one value, or a miss of about the resolution (1e-6 mm);
@@ -168,6 +174,7 @@ the same way. Nothing leaves the lab while it is the only thing that shows an op
 | A block's side touches a ring within 1e-6 mm; the section comes back short | normal test | rule 3: one exact contact, an inner function |
 | A tube standing on a tube, its edges rounded up to half the wall | case | the rounds stay apart, meet, then overlap |
 | The same tube with other edges picked | option on that case | rule 2.3 |
+| A disc with a pocket through its rim; a disc with a flat, its corners set back | two cases | they look different, though both round a cut disc's top rim |
 | A teardrop and a lobe, each from one closed spline with a sharp corner | one case, two outlines | the same detail twice |
 | A chamfer refused with the wrong size in its message | normal test | rule 3: a refusal |
 
@@ -517,7 +524,7 @@ its unit test hold this.
 
 ### 8.10 The build directory kept between CI runs (TB5, 12-04)
 
-The `tests` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
+The `tests-build` and `difftest` jobs mount `target/` from a Blacksmith sticky disk (an ext4 volume cloned
 from the last committed snapshot) instead of building every scx crate from nothing. Only a push to
 main commits the disk; a branch or pull request mounts a clone and never writes back, so nothing a
 branch builds can reach main's disk. A fork that sets `CI_RUNNER` has no disk and builds clean, as
@@ -624,7 +631,9 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | Job | What |
 |---|---|
 | `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest`. The formatting check runs in up to four parts and the checks that only read files up to four at a time; `XTASK_JOBS=1` or `2` lowers that. Every check that fails is named |
-| `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
+| `tests-build` | on one 32 vCPU Blacksmith runner: builds every test program of `cargo xtask tests` (every library and test kit and xtask, exactly what `cargo xtask fast` tests), packs them for the four machines below and runs the doctests |
+| `tests (1/4)` to `tests (4/4)` | a 16 vCPU Blacksmith runner each: every fourth test of the whole list |
+| `tests` | the required check: `tests-build` and the four passed, and every test ran exactly once ("Four machines" below) |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
 | `fast` | on main, on every merge gate (`ci/gate-*`) and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample run (rows PF2484 and PF6399). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Sample`, SolidCraft's default call (`SCX_DIFFTEST_PROOFS=sample`, `tests/diff/proofs.rs`), against the count files with the lines of `<suite>_sample.txt` over them: only the calls that land another way under Sample. A call Prove builds and Sample loses is never a line there: it is named with its row and its exact landing in `proofs::SAMPLE_KNOWN`. So the job goes red when a Sample landing changes, when another call is lost, and when a named one is mended. About 6 minutes, inside `tests`' time. "The Sample expectations" below says how they are approved and when to ask for a `fast-mode` run |
@@ -714,9 +723,31 @@ point in the regular set (`every_case_keeps_a_nurbs_point_in_the_regular_set`), 
 that an unmarked twin is gated against still runs. `scx-lab points check` builds every point unless
 `--regular` or `--marked` is given, and the release notes always build every one.
 
-**Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
+**Lint first.** `tests-build` (and so `tests`), `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
 not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
 run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
+
+**Four machines.** `tests-build` builds the tests once (the three builds of 8.9), and `cargo xtask tests --list` writes the merged list
+of the programs. It packs those programs, the programs they start and the list, nothing else of `target/`, into an
+artifact of the run that is kept a day. Each of the four machines checks out the commit, unpacks the artifact at the same path
+and runs `cargo nextest run --profile shard --binaries-metadata LIST --partition slice:K/4`: the default profile with
+its start order, and every fourth test of the whole list, so a new test needs no entry anywhere. `tests-build` also writes the name of
+every test that is to run, and each machine the names of those it ran (nextest's JUnit file). `tests` compares them
+(`.github/scripts/ci_tests.py check`): a test that did not run, was skipped, ran twice or is not in the list, a machine that failed, was
+cancelled or left no file, or a failed build or doctest is red, with the names. `tests` is skipped only where
+`tests-build` is. On main, when the same tree passed, only `tests-build` works: it builds, for the disk. In a fork that sets `CI_RUNNER`
+it runs all the tests itself. After a lost machine, "Re-run failed jobs" repeats that quarter alone, within the day; once an artifact
+is gone the check is red, and all jobs are to be run again.
+
+**Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone; `on`, in any case, is taken, so no trial branch may be called that). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
+push's and the pull request's. After lint the push's run asks GitHub (`once`, `.github/scripts/ci_once.py`): if a pull request run
+of exactly this commit against main waits or goes on and was made at most 30 s before the push's own (a later one counts too), `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
+skipped here, and the run's summary links that run. No pull request, a finished run (a passed one may be of an earlier push or an older main), a pull request against another
+branch, or any answer that does not read: both run in full. Main, the queue's requests (`ci/*`, the gates and probes among
+them), names ending in `-full` or holding `form-twin`, `fast-mode` or `sample-census`, and a fork's own runs are never skipped.
+The pull request's run tests the commit merged with main and the push's run the branch as it stands, so for such a commit the
+branch alone is no longer tested: a failure main has mended meanwhile does not show, and one that main brings does. Two runs are
+not kept in step afterwards: if the pull request's run is cancelled by hand, run it again, or the push's with all its jobs.
 
 **Experiments.** A branch that only prints a value or tries one idea does not take a full run: `ci-probe.sh NAME -- test -p CRATE ...`
 runs one test or one scx-lab command on it ("Probes" below). `ci-run.sh` refuses names that say look, print, probe, debug,

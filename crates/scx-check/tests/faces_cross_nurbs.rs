@@ -485,7 +485,7 @@ fn a_knot_dense_check_stops_on_its_budget_and_its_stop() {
         match got {
             Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
             Err(e) => panic!("{limit}: {e:?}"),
-            // a pair whose share ran out is left undecided, never decided clean
+            // a pair whose share ran out and that no proof decides is left undecided
             Ok(f) => assert!(!f.undecided.is_empty(), "{limit}: {f:?}"),
         }
     }

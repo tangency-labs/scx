@@ -28,7 +28,7 @@ pub(super) struct Complex {
     bound: f64,
 }
 
-fn normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
+pub(super) fn normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
     let [x, y, z] = sub(b, a);
     let [u, v, w] = sub(c, a);
     let area = [y * w - z * v, z * u - x * w, x * v - y * u];
@@ -245,6 +245,7 @@ impl Complex {
     pub(super) fn coarsen(
         &mut self,
         options: Coarsening,
+        probes: Option<&super::preview::Probes<'_>>,
         work: &mut Work,
     ) -> Result<(), MeshError> {
         for level in 1..=options.levels {
@@ -276,6 +277,26 @@ impl Complex {
                     }
                 }
                 if let Some((j, cluster, bound)) = best {
+                    if let Some(probes) = probes {
+                        let target = self.vertex(j)?.point;
+                        let mut accept = true;
+                        for (&x, &y) in &a.link {
+                            work.step()?;
+                            if x != j
+                                && y != j
+                                && !probes.accepts(
+                                    [target, self.vertex(x)?.point, self.vertex(y)?.point],
+                                    work,
+                                )?
+                            {
+                                accept = false;
+                                break;
+                            }
+                        }
+                        if !accept {
+                            continue;
+                        }
+                    }
                     self.contract(i, j, cluster, bound, work)?;
                 }
             }

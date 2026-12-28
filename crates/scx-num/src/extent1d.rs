@@ -99,6 +99,7 @@
 //!   ported (they do not change results). The destructor's "undefined" sentinel has
 //!   no Rust counterpart (a dropped value cannot be used), nor has `AssertDefined`.
 
+use crate::eft::two_sum;
 use crate::error::{Invalid, NumError, Result};
 use crate::math::{EFF_ZERO, EFF_ZERO_DEG};
 use crate::tol::{are_same, are_same_to_tol};
@@ -600,10 +601,13 @@ impl Extent1d {
 
     /// `v` wrapped into the interval, treating its length as the period; values
     /// within `EFF_ZERO` of an end snap to it. Returns `v` for a (near) zero-length
-    /// interval or when `v` is too large to wrap (`PeriodicWrap`).
+    /// interval or when `v` is too large to wrap (`PeriodicWrap`): one period does not change it.
+    ///
+    /// A `v` outside of the interval gives a NaN when the length of the interval overflows. It
+    /// gives an infinity when the length of the periods between `v` and the interval overflows.
     #[must_use]
     pub fn periodic_wrap(&self, v: f64) -> f64 {
-        wrap(self.min, self.max, v)
+        wrap(self.min, self.max, self.length(), v)
     }
 
     /// The intersection of two intervals of the same periodic space of length
@@ -644,8 +648,8 @@ impl Extent1d {
         let (lo, hi) = ordered(self.min, self.min + period);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, other.min);
-        let mut other_max = wrap(lo, hi, other.max);
+        let mut other_min = wrap(lo, hi, period.abs(), other.min);
+        let mut other_max = wrap(lo, hi, period.abs(), other.max);
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: f64, b: f64| {
             Self::spanning(a, b).ok_or(NumError::InvalidInput {
@@ -741,7 +745,7 @@ impl Extent1d {
         let (lo, hi) = ordered(self.min, self.min + period);
         let mut map = v;
         if !(v >= lo - zero && v <= hi + zero) {
-            map = wrap(lo, hi, v);
+            map = wrap(lo, hi, period.abs(), v);
         }
 
         contained = map > self.min - zero && map < self.max + zero;
@@ -807,8 +811,8 @@ impl Extent1d {
 
 /// [`Extent1d::periodic_wrap`] on the raw ends `[min, max]`: the periodic helpers wrap into
 /// `[min, min + period]`, which need not be finite when `period` is not, so they hold no
-/// [`Extent1d`].
-fn wrap(min: f64, max: f64, v: f64) -> f64 {
+/// [`Extent1d`]. `turn` is the period itself, which the rounded ends need not be apart by.
+fn wrap(min: f64, max: f64, turn: f64, v: f64) -> f64 {
     let period = max - min;
     if period <= EFF_ZERO {
         return v;
@@ -820,12 +824,61 @@ fn wrap(min: f64, max: f64, v: f64) -> f64 {
     if (v - max).abs() < EFF_ZERO {
         v = max;
     }
-    if v + period == v {
+    // (a value inside, the ordinary one, has nothing left to do)
+    if (min <= v && v <= max) || v + period == v {
         return v;
     }
-    // The whole periods to the interval in one step: a value below lands in
-    // `[min, max)`, one above in `(min, max]`, as upstream's one-period-a-time loop
-    // leaves them, which never ended for a value many periods out.
+    let far = v;
+    v = turned_in(min, max, period, v);
+    // Near `2^52` periods out, the count and the product round by a period or more, and `v`
+    // can still be outside. Its place in the period is lost with them, so it is not counted on
+    // from there: the place comes from the value as it was given.
+    if (v < min - EFF_ZERO || v > max + EFF_ZERO) && v.is_finite() {
+        v = residue(min, max, turn, far);
+    }
+    if (v - min).abs() < EFF_ZERO {
+        v = min;
+    }
+    if (v - max).abs() < EFF_ZERO {
+        v = max;
+    }
+    v
+}
+
+/// The value of `[min, max]` that is whole periods from `v`, a value outside of it. The remainders are
+/// exact, `v - min` need not be: its rounding far out can be a period. Whole periods from an end
+/// it is `min` from below and `max` from above, as [`turned_in`] has it.
+fn residue(min: f64, max: f64, period: f64, v: f64) -> f64 {
+    let near = v % period;
+    // how far past `min`, in `(-2 period, 2 period)`, with what its sum lost
+    let (mut past, lost) = two_sum(near, -(min % period));
+    if past >= period {
+        past -= period;
+    }
+    for _ in 0..2 {
+        if past < 0.0 {
+            past += period;
+        }
+    }
+    if past == 0.0 {
+        // just short of a whole period, or whole periods
+        return if lost < 0.0 || (lost == 0.0 && v > max) {
+            max
+        } else {
+            min
+        };
+    }
+    if min <= near && near <= max {
+        return near;
+    }
+    (min + past).clamp(min, max)
+}
+
+/// `v` moved by the whole periods to `[min, max]`, in one step: a value below lands in
+/// `[min, max)`, one above in `(min, max]`, as upstream's one-period-a-time loop leaves them,
+/// which never ended for a value many periods out.
+fn turned_in(min: f64, max: f64, period: f64, v: f64) -> f64 {
+    let mut v = v;
     // The count is the fewest periods that reach the interval to within `EFF_ZERO`, where
     // the loop stopped: the quotient's rounding can make its ceiling one too many.
     if v < min {
@@ -846,12 +899,6 @@ fn wrap(min: f64, max: f64, v: f64) -> f64 {
         v += period;
     } else if v > max + EFF_ZERO {
         v -= period;
-    }
-    if (v - min).abs() < EFF_ZERO {
-        v = min;
-    }
-    if (v - max).abs() < EFF_ZERO {
-        v = max;
     }
     v
 }
@@ -953,6 +1000,105 @@ impl ExtentNd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Near `2^52` periods out one count of the periods is not exact, and one period still
+    /// changes the value: the answer is in the interval all the same.
+    #[test]
+    fn periodic_wrap_ends_in_the_interval_from_far_out() {
+        let e = Extent1d::new(-0.626_880_570_431_004_4, 0.626_880_570_431_004_4).unwrap();
+        let far = 5_646_439_963_011_533.0;
+        assert_ne!(far + e.length(), far);
+        for v in [far, -far, far + 1.0, far - 1.0] {
+            let w = e.periodic_wrap(v);
+            assert!(e.contains_value(w, EFF_ZERO), "{v} gives {w}");
+        }
+        // One period does not change this value: it comes back.
+        assert_eq!(e.periodic_wrap(1e19), 1e19);
+        // The periods up to this value are longer than the largest double.
+        let long = Extent1d::new(0.0, 1e300).unwrap();
+        assert_eq!(long.periodic_wrap(f64::MIN), f64::INFINITY);
+    }
+
+    /// The place in the period is that of the value as given: near `2^52` periods out the count's
+    /// product loses it, and a value counted on from there is in the interval but elsewhere. The
+    /// places are worked out in whole fractions of the doubles.
+    #[test]
+    fn a_value_from_far_out_keeps_its_place_in_the_period() {
+        let m = 0.626_880_570_431_004_4;
+        let far = 5_646_439_963_011_533.0;
+        let place = 0.347_665_617_768_466_7;
+        let e = Extent1d::new(-m, m).unwrap();
+        assert_eq!(e.periodic_wrap(far), place);
+        assert_eq!(e.periodic_wrap(-far), -place);
+        // the first part of the period does not hold it, one round it does
+        let holds = |a: f64, b: f64, v: f64| {
+            let part = Extent1d::new(a, b).unwrap();
+            part.contains_periodic_value(v, 2.0 * m, 1e-12)
+        };
+        assert!(!holds(-m, -0.4, far).contained);
+        assert!(!holds(-m, -0.4, -far).contained && holds(-m, -0.34, -far).contained);
+        assert!(holds(-m, 0.35, far).contained && !holds(-m, 0.34, far).contained);
+        // periods that start elsewhere, the last one five on, whose ends are rounded
+        assert!(!holds(0.3, 1.2, far + 1.0).contained);
+        let on = holds(0.3, 1.35, far + 1.0);
+        assert!(on.contained && (on.periodic_value - 1.347_665_617_768_466_7).abs() < 1e-15);
+        let on = holds(10.0 * m, 7.11, far + 3.0);
+        assert!(on.contained && (on.periodic_value - 7.108_949_040_354_493).abs() < 1e-14);
+        assert!(!holds(10.0 * m, 7.1, far + 3.0).contained);
+        // just past the start and just short of the end
+        for (min, max, v, place) in [
+            (
+                0.510_666_565_301_063_5,
+                3.885_302_706_801_040_6,
+                34_149_182_723_689_860.0,
+                0.513_577_278_600_062_7,
+            ),
+            (
+                -2.270_428_512_927_379,
+                -0.547_560_622_152_792,
+                17_295_575_544_663_870.0,
+                -2.268_569_485_069_759_8,
+            ),
+            (
+                -1.514_544_679_424_980_2,
+                -0.139_730_099_940_282_18,
+                15_828_151_872_231_920.0,
+                -0.139_746_792_388_089_74,
+            ),
+            (
+                -3.003_369_136_667_306_5,
+                -0.296_609_074_612_020_7,
+                30_812_825_481_747_140.0,
+                -0.296_614_222_946_543_4,
+            ),
+        ] {
+            let w = Extent1d::new(min, max).unwrap().periodic_wrap(v);
+            assert!((w - place).abs() < 2e-15, "{v}: {w}");
+            let w = Extent1d::new(-max, -min).unwrap().periodic_wrap(-v);
+            assert!((w + place).abs() < 2e-15, "-{v}: {w}");
+        }
+    }
+
+    /// Whole periods from an end, a value from below is `min` and one from above `max`; just to
+    /// either side of them it is beside the one or the other.
+    #[test]
+    fn a_remainder_ends_on_the_side_it_came_from() {
+        let far = 6_755_399_441_055_744.0; // 1.5 * 2^52
+        for min in [0.0, -1.0, 3.0, 1024.0] {
+            let max = min + 2.0;
+            let start = min % 2.0;
+            assert_eq!(residue(min, max, 2.0, far + start), max);
+            assert_eq!(residue(min, max, 2.0, -far + start), min);
+            assert_eq!(residue(min, max, 2.0, far + start + 1.0), min + 1.0);
+            assert_eq!(residue(min, max, 2.0, -far + start - 1.0), min + 1.0);
+        }
+        // a quarter past the end and a quarter short of it
+        assert_eq!(residue(-1.0, 1.0, 2.0, 1_125_899_906_842_625.25), -0.75);
+        assert_eq!(residue(-1.0, 1.0, 2.0, 1_125_899_906_842_624.75), 0.75);
+        // short of a whole period by less than the sum of the remainders can hold
+        assert_eq!(residue(1.0_f64.next_up(), 3.0, 2.0, -1.0), 3.0);
+        assert_eq!(residue(1e-20, 2.0, 2.0, -2.0), 2.0);
+    }
 
     #[test]
     fn construct_and_access() {

@@ -777,9 +777,11 @@ pub enum LoftRefusal {
     },
     /// A rail held loft (guided, rails in space, two rails) with a rail span still not
     /// proved within the tolerance at [`MAX_WIRES`](super::MAX_WIRES) wires (the pin's
-    /// `RailPastStationCap`, PF1775): the tolerance asked, the largest bound the last skin
-    /// proved, and the wires used. No tolerance is loosened and no unproved loft returned.
+    /// `RailPastStationCap`, PF1775): the rail, the tolerance asked, the largest bound the last
+    /// skin proved, and the wires used. No tolerance is loosened and no unproved loft returned.
     RailPastStationCap {
+        /// The rail the bound is largest for.
+        rail: usize,
         /// The tolerance asked (mm).
         asked: f64,
         /// The largest bound proved on any span at the cap (mm).
@@ -1490,12 +1492,13 @@ impl fmt::Display for LoftError {
                 "the holes of loft section {section} cannot be paired by position: each hole needs one nearest match"
             ),
             Self::Refused(LoftRefusal::RailPastStationCap {
+                rail,
                 asked,
                 reached,
                 wires,
             }) => write!(
                 f,
-                "a rail is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
+                "rail {rail} is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")

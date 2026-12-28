@@ -246,13 +246,7 @@ fn frames(points: &[Point3], closed: bool) -> Result<Vec<Frame>> {
         tangents.push(last);
     }
     let start = *tangents.first().ok_or_else(|| bad("empty pipe path"))?;
-    let axis = if start.x.abs() < 0.9 {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
-    let mut up = unit(unit(start.cross(axis)).unwrap_or(Vec3::Z))
-        .ok_or_else(|| bad("pipe frame has no first perpendicular"))?;
+    let mut up = start.any_perp().as_vec();
     let mut out = Vec::with_capacity(points.len());
     let mut previous = start;
     for (i, tangent) in tangents.into_iter().enumerate() {

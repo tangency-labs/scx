@@ -5,12 +5,17 @@
 
 **Purpose:** The neutral CAD model's data types and entity keys, with no dependencies (PF1645).
 
-**Layer:** 0 · **Path:** `scx_cadir_model` · **Depends on:** std only · **Public items:** 29 (29 with a doc comment)
+**Layer:** 0 · **Path:** `scx_cadir_model` · **Depends on:** std only · **Public items:** 82 (82 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_cadir_model::definition::faults` | `fn faults(model: &Model) -> Vec<Faulty>` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | The model's own surfaces with a definition, and its curves with a form, that cannot be used as stated, surfaces first, each in the model's order. |
+| `scx_cadir_model::definition::half_angles_follow` | `fn half_angles_follow(stations: &[f64], half_angles: &[f64]) -> bool` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | Whether a wall that keeps a half angle for each span of `stations` is a `ScrewWall`, whose half angles are half the widths: each span's is, but for the rounding of the stations. |
+| `scx_cadir_model::definition::similarity` | `fn similarity(p: &Placement) -> Option<Similarity>` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What `p` does, where it is a similarity; `None` where it shears, flattens or stretches one way more than another, or holds a number that is not finite. |
+| `scx_cadir_model::json::read` | `fn read(text: &str) -> Result<Model, ReadError>` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The model `text` gives, in the form of the module doc. |
+| `scx_cadir_model::json::write` | `fn write(model: &Model) -> Result<String, WriteError>` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | `model` as one line of JSON in the form of the module doc. |
 | `scx_cadir_model::key::entity` | `fn entity(key: u64) -> Option<(Kind, usize)>` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The kind and index a key names; `None` for a `u64` no `key` gives. |
 | `scx_cadir_model::key::key` | `fn key(kind: Kind, index: usize) -> u64` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The key of the `index`th entity of `kind`. Indexes past 2^56 do not occur: a model that large does not fit in memory. |
 
@@ -24,6 +29,8 @@
 | `scx_cadir_model::Coedge` | `struct Coedge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | One use of an edge by a loop. |
 | `scx_cadir_model::Curve` | `struct Curve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A curve, by id. |
 | `scx_cadir_model::CurveCarrier` | `enum CurveCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A curve's kind and data. |
+| `scx_cadir_model::CurveForm` | `struct CurveForm` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A curve held by a net that is a line, a circle or an ellipse. |
+| `scx_cadir_model::Defined` | `struct Defined` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A surface with a definition (module docs). |
 | `scx_cadir_model::Edge` | `struct Edge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | An edge: a piece of a curve between two vertices. |
 | `scx_cadir_model::EdgeCarrier` | `enum EdgeCarrier` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | What an edge lies on, as much as the source states. |
 | `scx_cadir_model::Face` | `struct Face` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A face: a piece of a surface bounded by loops. |
@@ -37,20 +44,78 @@
 | `scx_cadir_model::Model` | `struct Model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A neutral model: the entities of one source, by kind, in the source's order. |
 | `Model::id_of` | `fn id_of(&self, key: u64) -> Option<&str>` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The source's id of the entity `key` names; `None` where it names none of this model's. |
 | `scx_cadir_model::NurbsCurve` | `struct NurbsCurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS curve: degree, full knot vector, control points and their weights. |
+| `scx_cadir_model::NurbsPcurve` | `struct NurbsPcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS curve in a surface's chart: degree, full knot vector, `(u, v)` control points and their weights. |
 | `scx_cadir_model::NurbsSurface` | `struct NurbsSurface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS surface: degrees, full knot vectors, the control net and its weights. |
+| `scx_cadir_model::Pcurve` | `enum Pcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A coedge's image in its face's surface carrier's parameters (a pcurve): a curve in the carrier's own chart (STEP's: a plane's `(u, v)` along its frame's x and y, a cylinder's or a cone's angle in radians and height, a sphere's longitude and latitude, a torus's two angles, a NURBS surface's knot parameters), run over the parameter of its edge's 3-D curve: at the edge's parameter `t` the surface at the pcurve's point is the curve's point at `t`. |
 | `scx_cadir_model::Placement` | `struct Placement` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A placement: the 3×4 matrix `[R \| t]` taking a point `p` of the placed carrier to `R p + t`, row by row. The reader accepts it only where `R` is a rotation (rigid). |
 | `scx_cadir_model::Region` | `struct Region` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A region of a body: the shells that bound it. |
 | `scx_cadir_model::Sense` | `enum Sense` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | Whether an entity runs with the one it refers to (STEP's `same_sense` or `orientation`, `.T.`) or against it. |
 | `scx_cadir_model::Shell` | `struct Shell` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A shell: the connected faces, wire edges and free vertices of one boundary of a region. |
 | `scx_cadir_model::Surface` | `struct Surface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A surface, by id. |
 | `scx_cadir_model::SurfaceCarrier` | `enum SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A surface's kind and data. |
+| `scx_cadir_model::SurfaceDefinition` | `enum SurfaceDefinition` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What a surface is. |
+| `SurfaceDefinition::kind` | `fn kind(&self) -> &'static str` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | Its kind's name, as the JSON form writes it. |
+| `SurfaceDefinition::uses` | `fn uses(&self) -> Uses` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | The surfaces and curves it names itself (not those they are made from in turn). |
 | `scx_cadir_model::Vertex` | `struct Vertex` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A vertex: a point. |
+| `scx_cadir_model::definition::Against` | `enum Against` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What a `Claim`'s distance is measured to. |
+| `scx_cadir_model::definition::Asked` | `struct Asked` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A chamfer's size as asked, turned to offsets at one angle between the supports. |
+| `scx_cadir_model::definition::AskedSize` | `enum AskedSize` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What a chamfer was asked by. |
+| `scx_cadir_model::definition::BallPatch` | `struct BallPatch` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A piece of a sphere. |
+| `scx_cadir_model::definition::Blend` | `struct Blend` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A round or a chamfer: the surface a section between two supports runs through as it follows a spine. |
+| `Blend::is_a_kind` | `fn is_a_kind(&self) -> bool` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | Whether its section, size, class and the size asked for go together: a chord with offsets, setbacks or a law, a circle with a radius or a law, a smooth section with a radius; a size asked for beside a chord alone; a class `"chord"` for a chord of offsets and any other for a circle of one radius. |
+| `Blend::contradiction` | `fn contradiction(&self) -> Option<Contradiction>` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | Where its size disagrees with its exact class's inputs, or with the setbacks asked for. |
+| `scx_cadir_model::definition::Claim` | `struct Claim` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | The writer's statement of its net's distance from the definition. A reader checks it. |
+| `scx_cadir_model::definition::ClaimBasis` | `enum ClaimBasis` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What a `Claim`'s distance comes from. |
+| `scx_cadir_model::definition::ClassInputs` | `struct ClassInputs` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What an exact class is told by, besides the supports. |
+| `scx_cadir_model::definition::Contradiction` | `enum Contradiction` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | A blend's stated sizes that disagree. Neither is taken. |
+| `scx_cadir_model::definition::ExactClass` | `struct ExactClass` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | The closed form a writer says a round has. |
+| `scx_cadir_model::definition::Fault` | `enum Fault` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | Why a definition or a curve's form cannot be used: its net still stands. |
+| `scx_cadir_model::definition::Faulty` | `struct Faulty` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | A surface or a curve of the model whose definition or form cannot be used. |
+| `scx_cadir_model::definition::Form` | `struct Form` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | An analytic surface behind a net that has parameters of its own. |
+| `scx_cadir_model::definition::Fullness` | `enum Fullness` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | How full a smooth section is: a rule, whose weight follows the angle between the supports, or one weight at every station. Neither can be written as the other. |
+| `scx_cadir_model::definition::Offset` | `struct Offset` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A surface moved along its normal. |
+| `scx_cadir_model::definition::RadialLaw` | `struct RadialLaw` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A move square to a screw's axis: straight between its points, still past them. |
+| `scx_cadir_model::definition::RadiusLaw` | `struct RadiusLaw` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A radius varying along the spine: a NURBS function of its parameter. |
+| `scx_cadir_model::definition::ScrewWall` | `struct ScrewWall` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A profile carried by a screw motion: `u` along the turns, `v` the profile's parameter. |
+| `ScrewWall::is_a_wall` | `fn is_a_wall(&self) -> bool` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | Whether its numbers are those of a wall: finite, an axis, a pitch, a range that rises, at least two stations, each span of a half angle that may be an eighth of pi or less but for the stations' rounding, wider than that rounding and less than a whole turn, and a taper with a distance for each of its rising turns. |
+| `scx_cadir_model::definition::Section` | `enum Section` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A blend's section between its feet. |
+| `scx_cadir_model::definition::Similarity` | `struct Similarity` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | What a placement that keeps shapes does to them. Its scale is the mean of three that may differ by 64 ε, so it carries no proved bound from one side of the placement to the other. |
+| `scx_cadir_model::definition::Size` | `enum Size` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | A blend's size, the same at every station unless it is a law. |
+| `scx_cadir_model::definition::SmoothOrder` | `enum SmoothOrder` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | How smoothly a section meets its supports. |
+| `scx_cadir_model::definition::Source` | `struct Source` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | Surfaces and curves of another document or unit, for the definitions made from them. Their ids are looked up here only, so none is mistaken for one of the model's. |
+| `scx_cadir_model::definition::SpineMap` | `struct SpineMap` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | How a net runs along a spine: at `w`, the net's `u` (its `v` where `along_v`), the spine's parameter is `offset + scale w`. |
+| `scx_cadir_model::definition::StandsFor` | `struct StandsFor` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | The analytic surface a support stands for, and where the writer says so. |
+| `scx_cadir_model::definition::Stations` | `enum Stations` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | Which round a varying radius makes. |
+| `scx_cadir_model::definition::Support` | `struct Support` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | One of a blend's two supports. |
+| `scx_cadir_model::definition::Uses` | `struct Uses` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | The entities a definition is made from, one id for each time it is named, in the fields' order. |
+| `scx_cadir_model::definition::UvMap` | `struct UvMap` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | An affine map of parameters: `(u, v) = offset + scale (p, q)`, `(p, q)` the net's parameters, or its `(v, u)` where `swapped`: exchanged first, then scaled, then moved. |
+
+### Errors
+
+| Item | Signature | Source | Description |
+|---|---|---|---|
+| `scx_cadir_model::json::ReadCause` | `enum ReadCause` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | What `read` found wrong. |
+| `scx_cadir_model::json::ReadError` | `struct ReadError` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | Why `read` gave no model: where, and what is wrong there. |
+| `scx_cadir_model::json::WriteError` | `enum WriteError` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | Why `write` gave no text. |
+
+### Constants, statics and macros
+
+| Item | Signature | Source | Description |
+|---|---|---|---|
+| `scx_cadir_model::definition::MAX_NESTED` | `const MAX_NESTED: usize` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | How many surfaces and curves may lie one under another in what a definition is made from. |
+| `scx_cadir_model::definition::MAX_STEPS` | `const MAX_STEPS: usize` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | How many surfaces, curves and names of them `faults` follows in one model: one for each entity when it is first met and one for each surface or curve it names, each time it names it and whether or not that was met before. |
+| `scx_cadir_model::json::FORMAT` | `const FORMAT: &str` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The form's name and version, written as the model's `"format"`. |
+| `scx_cadir_model::json::FORMAT_2` | `const FORMAT_2: &str` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The form's name and version for a model that holds a definition, or what comes with one. |
+| `scx_cadir_model::json::MAX_DEPTH` | `const MAX_DEPTH: usize` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | How deep arrays and objects may nest in text `read` takes. |
+| `scx_cadir_model::json::MAX_SOURCES` | `const MAX_SOURCES: usize` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The most sources a model's text may hold. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
+| `scx_cadir_model::definition` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | Surfaces that are more than their net: a `Defined` carrier holds a surface's NURBS net and what the surface is, a round between two supports, an offset, a screw wall (PF10818); and curves held by a net that is a line, a circle or an ellipse (`CurveForm`). |
 | `scx_cadir_model::geometry` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | The model's geometry: curves and surfaces as carriers by kind, in the source's own form. |
+| `scx_cadir_model::json` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The model as JSON text, written and read back with the standard library only (PF4968). |
 | `scx_cadir_model::key` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The keys the reader names a model's entities by in the finishing step's records: an entity's kind and its index in the model's list of that kind, packed in a `u64` (the finishing step names every entity by the caller's `u64`, 86 CD1). |
 | `scx_cadir_model::model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | The model's topology: bodies down to vertices, each named by a string id. |
 
@@ -66,6 +131,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_cadir_model::Coedge` | `Coedge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Curve` | `Curve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::CurveCarrier` | `CurveCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::CurveForm` | `CurveForm` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::Defined` | `Defined` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Edge` | `Edge` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::EdgeCarrier` | `EdgeCarrier` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Face` | `Face` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
@@ -76,13 +143,22 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_cadir_model::Loop` | `Loop` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Model` | `Model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::NurbsCurve` | `NurbsCurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::NurbsPcurve` | `NurbsPcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::NurbsSurface` | `NurbsSurface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::Pcurve` | `Pcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Placement` | `Placement` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Region` | `Region` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Sense` | `Sense` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Shell` | `Shell` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Surface` | `Surface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::SurfaceCarrier` | `SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::SurfaceDefinition` | `SurfaceDefinition` | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Vertex` | `Vertex` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
+| `scx_cadir_model::definition::Contradiction` | `Contradiction` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
+| `scx_cadir_model::definition::Fault` | `Fault` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
+| `scx_cadir_model::definition::Faulty` | `Faulty` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
+| `scx_cadir_model::definition::MAX_NESTED` | `MAX_NESTED` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
+| `scx_cadir_model::definition::MAX_STEPS` | `MAX_STEPS` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
+| `scx_cadir_model::definition::faults` | `faults` | [faults.rs](../../crates/scx-cadir-model/src/definition/faults.rs) | [definition.rs](../../crates/scx-cadir-model/src/definition.rs) |
 
 <!-- api:end -->

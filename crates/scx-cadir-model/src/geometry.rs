@@ -11,6 +11,7 @@
 //! cylinder's angle in radians and height, a sphere's longitude and latitude), over the
 //! parameter of the 3-D curve of the edge it images.
 
+use crate::definition::{CurveForm, Defined};
 use crate::model::Sense;
 
 /// A right-handed frame: an origin, its z axis and its x axis.
@@ -85,6 +86,11 @@ pub enum CurveCarrier {
     },
     /// A NURBS curve.
     Nurbs(NurbsCurve),
+    /// A NURBS curve whose points are written multiplied by their weights
+    /// ([`SurfaceCarrier::NurbsWeighted`]).
+    NurbsWeighted(NurbsCurve),
+    /// A NURBS curve that is a line or a conic: its parameter is the net's.
+    Form(Box<CurveForm>),
     /// Straight segments through `points` in order.
     Polyline {
         /// The points.
@@ -192,6 +198,12 @@ pub enum SurfaceCarrier {
         /// The axis's direction (the revolution is right-handed about it).
         axis: [f64; 3],
     },
+    /// A NURBS surface whose points are written multiplied by their weights, as a kernel that
+    /// holds them so has them, `(w x, w y, w z)` beside `w`: dividing here and multiplying there
+    /// need not give them back. There is a weight for each point, finite and above 0.
+    NurbsWeighted(NurbsSurface),
+    /// A surface with a definition, a round or an offset, and its net.
+    Defined(Box<Defined>),
     /// Another surface, placed.
     Placed {
         /// The surface placed, by id.
@@ -269,6 +281,9 @@ pub enum Pcurve {
     },
     /// A NURBS curve in the chart.
     Nurbs(NurbsPcurve),
+    /// A NURBS curve in the chart whose points are written multiplied by their weights
+    /// ([`SurfaceCarrier::NurbsWeighted`]): `(w u, w v)` beside `w`.
+    NurbsWeighted(NurbsPcurve),
 }
 
 /// A NURBS curve in a surface's chart: degree, full knot vector, `(u, v)` control points and

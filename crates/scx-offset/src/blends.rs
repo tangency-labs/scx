@@ -3371,7 +3371,7 @@ pub(crate) use mitre::Neighbour;
 pub(crate) use relied::Relied;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
-    LeftBehind, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
+    LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
     prepare_turn, reach_of, rolls_on,
 };
 

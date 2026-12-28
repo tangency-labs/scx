@@ -65,7 +65,7 @@ use scx_brep::{
 };
 use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{
-    expansion::Expansion,
+    expansion::{Expansion, difference3, dot3, vec3},
     math::Affine,
     units::{Length, Resolution},
     vector3d::{Point3, Vec3},
@@ -357,10 +357,14 @@ fn as_faces(
         Ok((turn, relied))
     })?;
     let (turn, relied) = turn;
+    let recut = cx.metered(&mut budget, |cx| {
+        recut(body, faces, turn.as_ref(), request, cx)
+    })?;
     cx.metered(&mut budget, |cx| {
-        let out = match turn {
-            Some(turn) => turn.once(body, cx, step)?,
-            None => step(body, cx)?,
+        let out = match (recut, turn) {
+            (Some(recut), _) => recut.build(body, faces, cx, step)?,
+            (None, Some(turn)) => turn.once(body, cx, step)?,
+            (None, None) => step(body, cx)?,
         };
         Relied::hold_noted(relied, noted, out, cx)
     })
@@ -1336,9 +1340,20 @@ impl Prepared<'_> {
             }
         }
         let relied = none_left(body, &self.faces, &self.left, Request::Motion(by), cx)?;
-        let out = match self.turn.as_ref().map_err(Clone::clone)? {
-            Some(turn) => turn.apply(body, cx, step)?,
-            None => step(body, cx)?,
+        let turn = self.turn.as_ref().map_err(Clone::clone)?.as_ref();
+        let recut = if self.chamfers.is_empty() {
+            cx.metered(&mut budget, |cx| {
+                recut(body, &self.faces, turn, Request::Motion(by), cx)
+            })?
+        } else {
+            None
+        };
+        let out = match (recut, turn) {
+            (Some(recut), _) => {
+                cx.metered(&mut budget, |cx| recut.build(body, &self.faces, cx, step))?
+            }
+            (None, Some(turn)) => turn.apply(body, cx, step)?,
+            (None, None) => step(body, cx)?,
         };
         Relied::hold_noted(relied, noted, out, cx)
     }
@@ -1916,6 +1931,24 @@ fn followed(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
+/// The bevel `request` has cut anew ([`crate::blends::Recut::plan`]). A turn is no offset of any
+/// plane, so nothing is read for one.
+fn recut(
+    body: &Brep,
+    faces: &[FaceId],
+    turn: Option<&crate::blends::Turn>,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::blends::Recut>, OffsetError> {
+    if matches!(
+        request,
+        Request::Motion(Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+    ) {
+        return Ok(None);
+    }
+    crate::blends::Recut::plan(body, faces, turn, || levels(body, faces, request), cx)
+}
+
 /// The request as offsets along the faces' outward normals, or `None` where it is not one: an
 /// offset itself, or planes translated or given parallel supports.
 fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceId, Length)>> {
@@ -1939,7 +1972,10 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
                 let face = b.face(*f)?;
                 let at = face.uses().next()?.start().point();
                 let m = to.frame().z().as_vec();
-                let d = m.dot(to.frame().origin() - at) / m.dot(n);
+                // The terms can be as far apart as the origin is far, so they are summed exactly.
+                let m = vec3(m);
+                let d =
+                    dot3(&difference3(to.frame().origin(), at), &m).quotient(&dot3(&m, &vec3(n)));
                 parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),

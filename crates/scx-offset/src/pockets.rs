@@ -65,6 +65,8 @@ use crate::extinct::{Halfspace, plane_of};
 pub(crate) struct Pocket {
     /// Its walls and its floor.
     faces: Vec<FaceId>,
+    /// The same, to look one up.
+    held: BTreeSet<FaceId>,
     /// The floor's edges, each its curve over the edge's interval.
     floor: Vec<(Curve, Extent1d)>,
     /// The floor's plane, its normal out of the material (into the pocket).
@@ -138,11 +140,12 @@ fn pocket_from(
     start: FaceId,
     host: FaceId,
     plane: Halfspace,
-    moved: &[FaceId],
+    moved: &BTreeSet<FaceId>,
     tol: f64,
 ) -> Option<Pocket> {
     // the faces reached without crossing the host, and the floor among them
     let mut faces = vec![start];
+    let mut held = BTreeSet::from([start]);
     let mut floor: Option<(FaceId, Halfspace)> = None;
     let mut i = 0usize;
     while let Some(&f) = faces.get(i) {
@@ -158,7 +161,7 @@ fn pocket_from(
                 // an edge that is not manifold is no pocket
                 _ => return None,
             };
-            if g == host || faces.contains(&g) {
+            if g == host || held.contains(&g) {
                 continue;
             }
             // a pocket reaches no moved face: past one, this is the body's outside
@@ -177,6 +180,7 @@ fn pocket_from(
                 // anything else is a wall, checked once the depth is known
                 _ => faces.push(g),
             }
+            held.insert(g);
         }
     }
     let (floor, floor_plane) = floor?;
@@ -196,7 +200,7 @@ fn pocket_from(
         }
         // a wall bounded by the host, the floor and the other walls only
         for others in across(body, w) {
-            if others.iter().any(|g| *g != host && !faces.contains(g)) {
+            if others.iter().any(|g| *g != host && !held.contains(g)) {
                 return None;
             }
         }
@@ -205,16 +209,15 @@ fn pocket_from(
     // out, a second floor, refused above)
     let mut curves = Vec::new();
     let floor_face = body.face(floor)?;
-    let mut seen = Vec::new();
+    let mut seen = BTreeSet::new();
     for u in floor_face.uses() {
         let e = u.edge();
-        if seen.contains(&e.id()) {
+        if !seen.insert(e.id()) {
             continue;
         }
-        seen.push(e.id());
         let mut fins = e.fins().filter(|x| x.face != floor);
         match (fins.next(), fins.next()) {
-            (Some(x), None) if walls.contains(&x.face) => {}
+            (Some(x), None) if held.contains(&x.face) => {}
             _ => return None,
         }
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -228,7 +231,7 @@ fn pocket_from(
             let e = u.edge();
             for v in [e.start(), e.end()] {
                 for g in v.edges() {
-                    if g.fins().any(|x| x.face != host && !faces.contains(&x.face)) {
+                    if g.fins().any(|x| x.face != host && !held.contains(&x.face)) {
                         return None;
                     }
                 }
@@ -237,6 +240,7 @@ fn pocket_from(
     }
     Some(Pocket {
         faces,
+        held,
         floor: curves,
         floor_plane,
         floor_box,
@@ -261,16 +265,14 @@ fn clear_above(body: &Brep, pocket: &Pocket, host: FaceId, plane: Halfspace, tol
     let Some(above) = hull.finish() else {
         return false;
     };
-    body.faces().all(|g| {
-        if g.id() == host || pocket.faces.contains(&g.id()) {
+    // a face without a box is among them
+    body.faces_meeting(above).all(|g| {
+        if g.id() == host || pocket.held.contains(&g.id()) {
             return true;
         }
         let Some(gb) = g.bounding_box() else {
             return false;
         };
-        if gb.are_disjoint(&above, 0.0) {
-            return true;
-        }
         let [_, high] = gb.span_along(plane.origin, plane.outward);
         high < 2.0 * tol
     })
@@ -287,12 +289,14 @@ pub(crate) fn closed_pockets(body: &Brep, moved: &[FaceId]) -> Vec<(Pocket, Face
     // finds nothing new, as each start gives what it gave before or is now skipped as one
     // of a pocket's faces. PF5816 (a comb's top beside each of N tips: N² edges read).
     let mut looked: BTreeSet<FaceId> = BTreeSet::new();
+    let drafted: BTreeSet<FaceId> = moved.iter().copied().collect();
+    let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     for &m in moved {
         for others in across(body, m) {
             let &[host] = others.as_slice() else {
                 continue;
             };
-            if moved.contains(&host) || !looked.insert(host) {
+            if drafted.contains(&host) || !looked.insert(host) {
                 continue;
             }
             let Some(plane) = plane_of(body, host) else {
@@ -302,12 +306,13 @@ pub(crate) fn closed_pockets(body: &Brep, moved: &[FaceId]) -> Vec<(Pocket, Face
                 let &[start] = starts.as_slice() else {
                     continue;
                 };
-                if moved.contains(&start) || found.iter().any(|(p, _)| p.faces.contains(&start)) {
+                if drafted.contains(&start) || taken.contains(&start) {
                     continue;
                 }
-                if let Some(pocket) = pocket_from(body, start, host, plane, moved, tol)
+                if let Some(pocket) = pocket_from(body, start, host, plane, &drafted, tol)
                     && clear_above(body, &pocket, host, plane, tol)
                 {
+                    taken.extend(&pocket.held);
                     found.push((pocket, host));
                 }
             }

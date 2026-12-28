@@ -18,6 +18,10 @@
 pub mod berns;
 pub mod bless;
 pub mod boundaries;
+// Exercise the capture writer in CI without linking the pin.
+#[cfg(not(scx_pin_recorder))]
+#[path = "../../../scx-pin-record/capture/src/output.rs"]
+mod capture;
 pub mod checks;
 pub mod facade;
 pub mod form_twin;

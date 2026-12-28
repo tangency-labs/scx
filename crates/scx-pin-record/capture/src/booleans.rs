@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The Boolean entries, captured as `booleans` cases (see the crate docs).
 
-use crate::{out_dir, skip, snap, write_case};
+use crate::{capture_call, output::Case, snap};
 use real_ops::boolean::BooleanOp;
 use real_ops::{Body, Contract, Result};
 use serde_json::{Value, json};
@@ -14,32 +14,23 @@ fn op_word(op: BooleanOp) -> &'static str {
     }
 }
 
-/// The case for a call on `bodies`, or why it has none.
-fn case(
-    op: &str,
-    params: Value,
-    bodies: &[&Body],
-    contract: Contract,
-) -> std::result::Result<(), String> {
-    if out_dir().is_none() {
-        return Ok(());
-    }
-    if contract != Contract::default() {
-        return Err(format!("contract {contract:?}"));
-    }
-    let snaps = bodies
-        .iter()
-        .map(|b| snap(b))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let records: Vec<&Value> = snaps.iter().map(|s| &s.record).collect();
-    write_case("booleans", op, params, &records);
-    Ok(())
-}
-
-fn capture(op: &str, params: Value, bodies: &[&Body], contract: Contract) {
-    if let Err(why) = case(op, params, bodies, contract) {
-        skip(op, &why);
-    }
+fn capture(op: &'static str, params: Value, bodies: &[&Body], contract: Contract) {
+    capture_call(op, || {
+        if contract != Contract::default() {
+            return Err(format!("contract {contract:?}"));
+        }
+        let records = bodies
+            .iter()
+            .map(|body| snap(body).map(|s| s.record))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Case {
+            area: "booleans",
+            source: crate::SOURCE,
+            op,
+            params,
+            records,
+        })
+    });
 }
 
 /// The pin's `boolean`, captured.

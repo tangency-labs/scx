@@ -34,14 +34,18 @@ mod notch;
 mod parted;
 mod parting;
 mod post;
+mod reclip;
 mod resize;
+mod ridge_arc;
 mod rim;
+mod rim_net;
 mod ringed;
 mod round;
 mod stops;
 mod taper;
 mod termination;
 mod unread_round;
+mod web;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -6432,6 +6436,93 @@ fn heal_posts_at_the_stock_rim_keeps_the_other_posts() {
                 assert_eq!(out.body.vertices().len(), base.vertices().len());
                 assert!((valid(&out.body, cx) - 8048.).abs() < 1e-6);
             }
+        }
+    }
+}
+
+// The side of a bevel stays put. As the lid drops past the end of
+// the round's generator, a short ridge gives way to a circular arc.
+// Cutting the bevel on stock of the final height is an independent
+// construction: its equal setbacks change by the lid's displacement.
+#[test]
+fn bevel_ridge_exchanges_with_round_arc_in_both_directions() {
+    fn stock(height: f64, setback: f64, cx: &mut Cx<'_>) -> Brep {
+        let block = scx_make::block(&frame(0., 0., 0.), [mm(20.), mm(20.), mm(height)], cx)
+            .unwrap()
+            .body;
+        let edge = block
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().x.abs() < 1e-8 && v.point().y.abs() < 1e-8)
+            })
+            .unwrap()
+            .id();
+        let fillet = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(2.)),
+            section: Section::Circle,
+        };
+        let round =
+            scx_blend::blend_with(&block, &[fillet], &scx_blend::BlendOptions::default(), cx)
+                .unwrap()
+                .done
+                .body;
+        let rim = round
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().x.abs() < 1e-8 && (v.point().z - height).abs() < 1e-8)
+            })
+            .unwrap()
+            .id();
+        let bevel = BlendAsk {
+            edges: vec![rim],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(setback))),
+            section: Section::Chord,
+        };
+        scx_blend::blend_with(&round, &[bevel], &scx_blend::BlendOptions::default(), cx)
+            .unwrap()
+            .done
+            .body
+    }
+    fn agrees(actual: &Brep, expected: &Brep, cx: &mut Cx<'_>) {
+        assert_eq!(actual.edges().len(), expected.edges().len());
+        assert_eq!(actual.vertices().len(), expected.vertices().len());
+        for v in expected.vertices() {
+            assert!(
+                actual
+                    .vertices()
+                    .any(|u| u.point().distance(v.point()) < expected.resolution().zone().mm()),
+                "{:?}",
+                v.point()
+            );
+        }
+        let delta = valid(actual, cx) - valid(expected, cx);
+        assert!(delta.abs() < 1e-8, "volume difference {delta}");
+    }
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (width, step) in [(2.4, -0.4), (1.6, 0.4), (2., -0.4), (2., 0.4)] {
+        let body = stock(20., width, cx);
+        let lid=body.faces().find(|f|matches!(f.surface(),Surface::Plane(p) if p.frame().z().z.abs()>0.99999&&(p.frame().origin().z-20.).abs()<1e-8)).unwrap();
+        for h in [step * 0.5, step, step * 2.] {
+            let map = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN + Vec3::Z * h);
+            let surface = lid.surface().transformed(&map).unwrap().0;
+            let moved = direct::replace_faces(&body, &[(lid.id(), surface)], cx).unwrap();
+            agrees(&moved.body, &stock(20. + h, width + h, cx), cx);
+            let kept = moved.changes.faces.kept(lid.id());
+            assert_eq!(kept.len(), 1);
+            let back = direct::replace_faces(
+                &moved.body,
+                &[(*kept.first().unwrap(), lid.surface().clone())],
+                cx,
+            )
+            .unwrap();
+            agrees(&back.body, &body, cx);
         }
     }
 }

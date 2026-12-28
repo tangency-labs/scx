@@ -426,6 +426,88 @@ pub fn skin_open_on<const D: usize>(
     Ok(Skinned { surface, through })
 }
 
+/// The open surface through `sections` at `params` that turns a corner at each of the sections
+/// `corners` (inner ones, increasing): the [`skin`] of each piece between corners on its own, of
+/// degree `degree` or, through too few sections, of the highest they give, raised to `degree`; a
+/// corner's parameter is a knot of multiplicity `degree`. The ends are free.
+///
+/// # Errors
+///
+/// [`skin`]'s of a piece; [`SkinError::Defect`] for a corner that is no inner section or not past
+/// the one before; [`SkinError::Through`] and [`SkinError::WeightsLost`] when the bound cannot be
+/// formed.
+pub fn skin_cornered<const D: usize>(
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+    degree: usize,
+    corners: &[usize],
+) -> Result<Skinned<D>> {
+    let failed = |_| defect("the pieces of a skin with corners do not join");
+    let last = sections.count().saturating_sub(1);
+    let free = Skin::Open {
+        start: Edge::Point,
+        end: Edge::Point,
+    };
+    let mut knots: Vec<f64> = Vec::with_capacity(params.len() + 2 * degree);
+    // By row of the net, a control point of the sections: its points, and weights, across them.
+    let width = sections.knot_vector().point_count();
+    let mut points: Vec<Vec<[f64; D]>> = vec![Vec::new(); width];
+    let mut weights: Vec<Vec<f64>> = vec![Vec::new(); width];
+    let mut along = None;
+    let mut from = 0;
+    for &to in corners.iter().chain(core::iter::once(&last)) {
+        let (true, Some(at)) = (from < to && to <= last, params.get(from..=to)) else {
+            return Err(defect("a skin's corner is no inner section"));
+        };
+        let curves = (from..=to)
+            .map(|k| sections.curve(k))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| defect("a skin's corner is no inner section"))?;
+        let piece = CompatibleCurves::from_curves(&curves)
+            .map_err(|_| defect("the pieces of a skin with corners do not join"))?;
+        let own = degree.min(to - from);
+        let made = skin(&piece, at, own, &free)?.surface;
+        let made = made.elevate(ParamAxis::V, degree - own).map_err(failed)?;
+        // The first piece whole but its last knot; each later one past its first `degree + 1`,
+        // and past its first column, which is the last of the piece before.
+        let k = made.knots(ParamAxis::V);
+        let start = if from == 0 { 0 } else { degree + 1 };
+        let keep = if to == last { k.len() } else { k.len() - 1 };
+        knots.extend(k.get(start..keep).unwrap_or_default());
+        let skip = usize::from(from > 0);
+        for (out, row) in points.iter_mut().zip(made.points().rows()) {
+            out.extend(row.iter().skip(skip));
+        }
+        if let Some(w) = made.weights() {
+            for (out, row) in weights.iter_mut().zip(w.rows()) {
+                out.extend(row.iter().skip(skip));
+            }
+        }
+        along.get_or_insert_with(|| made.knot_vector(ParamAxis::U).clone());
+        from = to;
+    }
+    let net = |e| {
+        let _: NurbsSurfaceError = e;
+        defect("the pieces of a skin with corners do not join")
+    };
+    let columns = points.first().map_or(0, Vec::len);
+    let weights = weights.concat();
+    let surface = NurbsSurface::new(
+        along.ok_or_else(|| defect("a skin with corners has no piece"))?,
+        KnotVector::new(degree, knots)
+            .map_err(|_| defect("the pieces of a skin with corners do not join"))?,
+        Net::new(width, columns, points.concat()).map_err(net)?,
+        if weights.is_empty() {
+            None
+        } else {
+            Some(Net::new(width, columns, weights).map_err(net)?)
+        },
+    )
+    .map_err(failed)?;
+    let through = through(&surface, sections, params)?;
+    Ok(Skinned { surface, through })
+}
+
 /// The surface of degree 2 or 3 along `v` through `sections` at `params` with the derivative
 /// along `v` of every section's control points held at its parameter (the pin's
 /// `create_skin_spine` with derivatives at every section;

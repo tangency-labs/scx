@@ -192,6 +192,45 @@ pub(crate) fn offset_unsaid(
         done.settle(cx.scratch, mark);
         return Ok(done);
     }
+    // At zero radius there is no ring to build. Remove an isolated
+    // wall and its end loops before extending the remaining faces.
+    if join == Join::Extend {
+        let mut budget = cx.budget();
+        let made = match crate::drop::closed_wall(body, asks, &mut budget, cx) {
+            Ok(Some(mut done)) => {
+                done.settle(cx.scratch, mark);
+                return Ok(done);
+            }
+            // declined at no cost, as for every ask but a wall brought to its axis
+            Ok(None) if budget.used() == 0 => None,
+            // declined by the look at the body's shape: what is left of the budget is the rest's
+            Ok(None) => Some(
+                counted(
+                    &mut budget,
+                    cx,
+                    |cx| offset_standing(body, asks, join, mark, cx),
+                    |d| Some(&d.report),
+                )
+                .and_then(|made| settled(made?, &mut budget)),
+            ),
+            Err(e) => Some(Err(e)),
+        };
+        if let Some(made) = made {
+            return made.inspect_err(|_| cx.scratch.note_unreported(budget.used()));
+        }
+    }
+    offset_standing(body, asks, join, mark, cx)
+}
+
+/// [`offset_unsaid`] where no wall goes at its axis. `mark` is what the scratch owed when the
+/// operation began.
+fn offset_standing(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    mark: scx_brep::op::OwedMark,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     // A whole cylinder wall between two planes square to its axis moves by one Boolean with
     // the ring between its radii (the pin's `offset_complete_cylinder`, #27064, row PF3900:
     // `scx_local::ring`), chosen by geometry before anything is built.
@@ -403,7 +442,9 @@ pub(crate) fn offset_faces_by(
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     let done =
         scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)?;
-    in_all(done, cx)
+    // The web tips are read on what the whole offset left of the limit.
+    let done = in_all(done, cx)?;
+    scx_local::without_web_tips(body, done, cx).map_err(OffsetError::of_move)
 }
 
 /// `done`, whose last steps each had a budget of their own: [`OffsetError::Exhausted`] where the work

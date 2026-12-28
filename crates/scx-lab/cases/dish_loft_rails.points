@@ -2,7 +2,7 @@ points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point rise_5
-  note The plain dish at rise 5, a section drawn as its four sides: scx 12966.0989, solidcore 12965.8977, the frustums the rails draw 12965.6694.
+  note The plain dish at rise 5, a section drawn as its four sides: three frustums, 12965.6694 on scx; solidcore 12965.8977.
   mode sample
   param bot 0.0
   param down off
@@ -15,7 +15,7 @@ point rise_5
   expect match
 
 point rise_5_nurbs
-  note NURBS twin of rise_5: The plain dish at rise 5, a section drawn as its four sides: scx 12966.0989, solidcore 12965.8977, the frustums the rails draw 12965.6694.
+  note NURBS twin of rise_5: The plain dish at rise 5, a section drawn as its four sides: three frustums, 12965.6694 on scx; solidcore 12965.8977.
   mode sample
   param bot 0.0
   param down off
@@ -28,7 +28,7 @@ point rise_5_nurbs
   expect match
 
 point rise_5_one_curve
-  note The same dish, each section drawn as one NURBS curve: still 6 faces and 12 edges.
+  note The same dish, each section drawn as one NURBS curve: the same solid.
   mode sample
   param bot 0.0
   param down off
@@ -41,7 +41,7 @@ point rise_5_one_curve
   expect match
 
 point rise_5_one_curve_nurbs
-  note NURBS twin of rise_5_one_curve: The same dish, each section drawn as one NURBS curve: still 6 faces and 12 edges.
+  note NURBS twin of rise_5_one_curve: The same dish, each section drawn as one NURBS curve: the same solid.
   mode sample
   param bot 0.0
   param down off
@@ -106,8 +106,7 @@ point top_knife_nurbs
   expect ahead
 
 point design
-  note Open question: the plain dish as the case opens: scx 1322.502788, solidcore 1322.186728; on the rails exactly it is 1320.001268. Both hold the rails only within the loft's tolerance.
-  row PF8180
+  note The plain dish as the case opens. A station is a level square with its corners on the rails, so the truth is three frustums stacked, dz (A + B + sqrt(A B)) / 3 each. solidcore rounds the two rims within the loft's tolerance: 1322.186728.
   mode sample
   param bot 0.0
   param down off
@@ -117,12 +116,10 @@ point design
   param top 0.0
   param wires pieces
   pin {"area":7793.7869775112795,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1322.186727758381}
-  expect known
-  scx {"area":7793.78827599428,"edges":12,"faces":6,"outcome":"clean","rank":4,"vertices":8,"volume":1322.502788338502}
+  expect truth 1320.001268 tol 0.00001 bug rail-corner-at-a-section-rounded-off
 
 point design_nurbs
-  note NURBS twin of design: Open question: the plain dish as the case opens: scx 1322.502788, solidcore 1322.186728; on the rails exactly it is 1320.001268. Both hold the rails only within the loft's tolerance.
-  row PF8180
+  note NURBS twin of design: the plain dish as the case opens, three frustums stacked.
   mode sample
   param bot 0.0
   param down off
@@ -132,8 +129,7 @@ point design_nurbs
   param top 0.0
   param wires pieces
   pin {"area":7793.7869775112795,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1322.186727758381}
-  expect known
-  scx {"area":7793.78827599428,"edges":12,"faces":6,"outcome":"clean","rank":4,"vertices":8,"volume":1322.502788338502}
+  expect truth 1320.001268 tol 0.00001 bug rail-corner-at-a-section-rounded-off
 
 point bot
   note The bottom edges, all but smooth at 178.5 degrees, rounded r 1: takes off 5.77e-5 on scx, 5.97e-5 on solidcore, 5.99e-5 by the integral over plane walls.

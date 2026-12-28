@@ -263,6 +263,50 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
     Some(cuts)
 }
 
+/// How many knots [`proof_breaks`] reads between two looks at the stop flag.
+const KNOTS_AT_ONCE: usize = 256;
+
+/// [`hull_breaks`] for a proof over at most [`MAX_PIECES`] pieces: `None` too as soon as a curve
+/// is found to need more, which nothing can be proved of, without its other knots being read. `poll`
+/// is asked before every [`KNOTS_AT_ONCE`] knots.
+pub(crate) fn proof_breaks<E>(
+    curve: &Curve,
+    a: f64,
+    b: f64,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
+    poll()?;
+    let Curve::Nurbs(n) = curve else {
+        return Ok(hull_breaks(curve, a, b));
+    };
+    if !(a.is_finite() && b.is_finite() && a <= b) {
+        return Ok(None);
+    }
+    let ks = n.knots();
+    let inside = ks
+        .get(ks.partition_point(|&u| u <= a)..ks.partition_point(|&u| u < b))
+        .unwrap_or_default();
+    let mut cuts = vec![a];
+    for (i, block) in inside.chunks(KNOTS_AT_ONCE).enumerate() {
+        if i > 0 {
+            poll()?;
+        }
+        for &u in block {
+            if cuts.last() != Some(&u) {
+                // a piece ends at each cut but the first, and at `b`
+                if cuts.len() == MAX_PIECES {
+                    return Ok(None);
+                }
+                cuts.push(u);
+            }
+        }
+    }
+    if b > a {
+        cuts.push(b);
+    }
+    Ok(Some(cuts))
+}
+
 /// [`hull_breaks`], one unit charged for each cut there may be, and the stop polled, before any
 /// is listed.
 pub(crate) fn charged_breaks(
@@ -1038,7 +1082,7 @@ impl Curve {
         if !([a, b, lo, hi, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
             return Ok(None);
         }
-        let Some(mut cuts) = hull_breaks(self, a, b) else {
+        let Some(mut cuts) = proof_breaks(self, a, b, || stop.check())? else {
             return Ok(None);
         };
         if cuts.len() == 1 {
@@ -1967,3 +2011,7 @@ impl Curve {
         Ok((!stray.is_nan()).then_some(stray))
     }
 }
+
+#[cfg(test)]
+#[path = "proximity_tests.rs"]
+mod tests;

@@ -65,3 +65,8 @@ pad_corner_rounds
 ramp_foot_edges
 acid_11_orrery
 step_edge_pocket
+post_in_walls
+slanted_cylinder
+cylinders_end_on
+post_slot_mouth
+post_side_bores

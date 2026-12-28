@@ -1,0 +1,64 @@
+points 1
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
+point slot_mouth
+  note The slot's whole mouth rounded 1, the seam clear of it. Derived 5915.471934 with the ball rolled round the back's two upright edges (scx), 5915.430786 with them mitred (the pin).
+  mode sample
+  param blend round
+  param nurbs off
+  param r 1.0
+  param seam 45.0
+  pin {"area":1973.6174224564966,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018324}
+  expect match
+
+point slot_mouth_nurbs
+  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
+  mode sample
+  param blend round
+  param nurbs on
+  param r 1.0
+  param seam 45.0
+  pin {"area":1973.6170286812596,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018323}
+  expect match
+
+point slot_mouth_seam_on_floor
+  note slot_mouth with the seam ending on the slot's floor arc: the same solid.
+  mode sample
+  param blend round
+  param nurbs off
+  param r 1.0
+  param seam 0.0
+  pin {"area":1973.6174223722007,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
+  expect match
+
+point slot_mouth_seam_on_floor_nurbs
+  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
+  mode sample
+  param blend round
+  param nurbs on
+  param r 1.0
+  param seam 0.0
+  pin {"area":1973.6170571875439,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
+  expect match
+
+point slot_mouth_chamfer
+  note The slot's whole mouth chamfered 2.2 (PF8166, Brett's report), mitred at the back. truth=5819.897066 tol=1e-5 (D59, each foot 2.2 along its face; derived from the solid's sections, scx-blend tests/slot_mouth_chamfer.rs). The pin's 5819.833548 is the same integral with the uprights' feet the chord 2.2 (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param r 2.2
+  param seam 45.0
+  pin {"area":1937.659110125966,"edges":31,"faces":13,"outcome":"valid","rank":4,"vertices":20,"volume":5819.833548306399}
+  expect truth 5819.897066 tol 0.00001 bug chamfer-section-chord-setback
+
+point slot_mouth_chamfer_nurbs
+  note NURBS twin of slot_mouth_chamfer: the same solid, truth=5819.897066 tol=1e-5 (D59). The pin builds 5806.8146, 13.08 under: the uprights' chamfer over the NURBS wall sets its feet too far back (docs/12 pin-chamfer-volume-changes-over-nurbs). One upright pair alone is 12.66 under, so not the corners. So did scx before PF1992 (PF6008).
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param r 2.2
+  param seam 45.0
+  pin {"area":1931.3290183461831,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5806.814640482542}
+  expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the slot's walls and the post are one point set in both forms, so the chamfered mouth is one solid, 5819.897066

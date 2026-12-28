@@ -35,7 +35,10 @@
 use std::cmp::Ordering;
 
 use scx_num::budget::Stop;
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{
+    ExactVec3 as Exact3, Expansion, cross3 as exact_cross, difference3 as exact_offset,
+    dot3 as exact_dot, vec3 as exact3,
+};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -807,41 +810,6 @@ impl Along {
 /// How `a` compares with `b`, exactly.
 fn exact_cmp(a: &Expansion, b: &Expansion) -> Ordering {
     a.sub(b).sign().cmp(&0)
-}
-
-/// A vector of three exact values.
-type Exact3 = [Expansion; 3];
-
-/// The vector `v`, exactly.
-fn exact3(v: Vec3) -> Exact3 {
-    [v.x, v.y, v.z].map(Expansion::of)
-}
-
-/// `p - o`, exactly.
-fn exact_offset(p: Point3, o: Point3) -> Exact3 {
-    [
-        Expansion::difference(p.x, o.x),
-        Expansion::difference(p.y, o.y),
-        Expansion::difference(p.z, o.z),
-    ]
-}
-
-/// `a . b`, exactly.
-fn exact_dot(a: &Exact3, b: &Exact3) -> Expansion {
-    a.iter()
-        .zip(b)
-        .fold(Expansion::default(), |acc, (x, y)| acc.add(&x.mul(y)))
-}
-
-/// `a x b`, exactly.
-fn exact_cross(a: &Exact3, b: &Exact3) -> Exact3 {
-    let [ax, ay, az] = a;
-    let [bx, by, bz] = b;
-    [
-        ay.mul(bz).sub(&az.mul(by)),
-        az.mul(bx).sub(&ax.mul(bz)),
-        ax.mul(by).sub(&ay.mul(bx)),
-    ]
 }
 
 /// A joint line as its places are read, exactly: its point `o`, its vector `D` as given (not

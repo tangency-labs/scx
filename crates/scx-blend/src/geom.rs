@@ -383,6 +383,9 @@ const CHECKS: usize = 9;
 /// The share of each side an extent is widened by before a closed-form cut.
 const PAD: f64 = 0.25;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod deferred_tests;
 mod groups;
 pub(crate) use groups::EndSlots;
 mod other_way;
@@ -2888,7 +2891,9 @@ fn past_the_end(
 }
 
 /// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports, or on
-/// to the run's own end (row `PF1002`).
+/// to the run's own end (row `PF1002`). A piece the plan traced is judged there; one traced here
+/// is judged here, once, before any face is made of it ([`crate::trace::piece_folds`], row
+/// `PF10674`).
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
@@ -2924,13 +2929,17 @@ fn roll_on_run(
             crate::trace::roll_on_to_end(body, run, s.at, s.boundary, tol, s.scale, budget, stop)
         }
     };
-    piece.map_err(typed)?.ok_or_else(|| {
+    let piece = piece.map_err(typed)?.ok_or_else(|| {
         typed(crate::TraceError::RollOn {
             edge: run.lead(),
             boundary: s.boundary,
             face: s.at.onto,
         })
-    })
+    })?;
+    match crate::trace::piece_folds(&piece, tol, budget, stop).map_err(typed)? {
+        Some(cause) => Err(typed(cause)),
+        None => Ok(piece),
+    }
 }
 
 /// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the
@@ -3127,6 +3136,8 @@ struct Crossed {
     tips: [Point3; 2],
     /// How far past an end an away edge's crossing may lie: the round's width.
     slack: f64,
+    /// Which side of the corner the edge's line meets the round on.
+    side: MeetsAt,
 }
 
 /// The least sine between a rail and an end face's surface that tells which way the rail
@@ -3140,6 +3151,22 @@ struct Crossed {
 /// [`GeomError::RibNeedsGeneral`]). A cut that comes back over a rail is never built
 /// ([`Ctx::clear_of_rails`]), however flat the rail.
 const STEEP: f64 = 1e-3;
+
+/// How much farther than [`MeetsAt::Before`]'s distance the crossing is looked for. Room for the
+/// search alone: it proves nothing, and what the search finds is judged as any crossing is.
+const BEFORE_SPARE: f64 = 1.125;
+
+/// The side of the corner the shared edge of the end faces, carried on straight from there, meets
+/// the round on, told from the rails' ends alone ([`Ctx::meets_at`], row `PF10625`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MeetsAt {
+    /// The blend's side, a straight edge's line no farther off than this.
+    Before(f64),
+    /// The edge's own side.
+    Past,
+    /// It runs along the blend, or is not at its corner.
+    Untold,
+}
 
 /// Where the edge two end faces share meets a round ([`Ctx::met`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3264,10 +3291,11 @@ impl Crossed {
 
     /// Whether crossing `hit` (`None`: none in reach) of this edge, at the round's end
     /// vertex, lies past its end `far` (0 its start) by more than `reach`: the cuts meet beyond
-    /// that vertex (row `PF1003`).
+    /// that vertex (row `PF1003`). No crossing found is one past it only where the edge's
+    /// line is known to meet the round on the edge's side of the corner (row `PF10625`).
     fn passed(&self, hit: Option<(f64, Point3)>, far: usize, reach: f64) -> bool {
         let Some((t, p)) = hit else {
-            return true;
+            return self.side == MeetsAt::Past;
         };
         let beyond = if far == 0 {
             t < self.interval.min()
@@ -9811,7 +9839,7 @@ impl Ctx<'_> {
             }
         }
         // the cuts meet past the far vertex of a shared edge at the round's end vertex, or
-        // nowhere in reach of it (row `PF1003`): the edge lies inside the round, and the cut
+        // on its side and out of reach (row `PF1003`): the edge lies inside the round, and the cut
         // crosses the faces round that vertex in its place, as the pin's insertion cuts the
         // round by every face it crosses. Their edges are away from the corner, so this is
         // asked once. Where those cuts are not made either, the end is answered as before
@@ -10531,8 +10559,28 @@ impl Ctx<'_> {
             ends.is_some_and(|y| y.contains(&v))
                 && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
         };
-        let back = if smooth(s) { 0.0 } else { reach };
-        let on = if smooth(t) { 0.0 } else { reach };
+        let mut back = if smooth(s) { 0.0 } else { reach };
+        let mut on = if smooth(t) { 0.0 } else { reach };
+        // a wide blend's end meets a short `x`'s line farther before the corner than `x` is long
+        let mut side = MeetsAt::Untold;
+        for (v, end, past) in [(s, interval.min(), &mut back), (t, interval.max(), &mut on)] {
+            if !ends.is_some_and(|y| y.contains(&v)) {
+                continue;
+            }
+            side = if smooth(v) {
+                MeetsAt::Past
+            } else {
+                self.meets_at(x, v, q)
+            };
+            if let MeetsAt::Before(d) = side
+                && matches!(curve, Curve::Line(_) | Curve::Nurbs(_))
+            {
+                let speed = curve.jet::<1>(end, Approach::Above).d[0].length();
+                if speed > 0.0 {
+                    *past = past.max(BEFORE_SPARE * d / speed);
+                }
+            }
+        }
         let mut wide =
             Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
@@ -10563,7 +10611,31 @@ impl Ctx<'_> {
             away,
             tips,
             slack: (q[1] - q[0]).length(),
+            side,
         })
+    }
+
+    /// Which side of the corner `v` the line of the end faces' shared edge `x` meets the flat on
+    /// that holds both rails' ends `q` and runs along the blended edge (row `PF10625`).
+    ///
+    /// A chamfer of one section is that flat, and a round's arc lies between it and the corner: a
+    /// straight `x`'s line meets either one on that side, no farther off. For an `x` that bends, or
+    /// a blend along a bent edge, the tangents at `v` prove no side: they choose how far to look and
+    /// whether the faces past `x`'s far vertex are asked, and any end is still checked as made.
+    fn meets_at(&self, x: EdgeId, v: VertexId, q: [Point3; 2]) -> MeetsAt {
+        let told = || {
+            let along = crate::runout::leaving(self.body, self.run.at_vertex(self.body, v), v)?;
+            let line = crate::runout::leaving(self.body, x, v)?;
+            let normal = Vec3::from((q[1] - q[0]).cross(along).normalized()?);
+            let rise = line.dot(normal);
+            let off = (q[0] - self.body.vertex(v)?.point()).dot(normal);
+            (rise.abs() > scx_local::TANGENT_ANGLE && off.abs() > self.tol).then_some(off / rise)
+        };
+        match told() {
+            Some(d) if d < 0.0 => MeetsAt::Before(-d),
+            Some(_) => MeetsAt::Past,
+            None => MeetsAt::Untold,
+        }
     }
 
     /// The piece of the round `surface` (over `re`) cut by end face `f` that passes through

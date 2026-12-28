@@ -934,6 +934,7 @@ fn supports(
                 },
                 Request::Supports(with) => scx_local::replace_faces(body, with, cx)
                     .and_then(|d| scx_local::without_cut_open(body, ids, d, cx))
+                    .and_then(|d| scx_local::without_web_tips(body, d, cx))
                     .and_then(|d| match sweep {
                         // The ball is cut here: put right as a hollow too it would open twice.
                         Sweep::Alone => Ok(d),

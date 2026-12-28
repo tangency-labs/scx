@@ -60,8 +60,9 @@
 //! twice is left to the search.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
-use scx_brep::{CellSides, EdgeId, Face, UvSide};
+use scx_brep::{CellSides, EdgeId, Face, FaceId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
@@ -73,7 +74,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Along, AlongKept, Surface};
 
-use super::crease::{Image, NODES, WIDENINGS, farthest, image_of, nodes_of};
+use super::crease::{Image, Kept, NODES, WIDENINGS, farthest, image_of, nodes_of};
 use crate::cross::boxes_apart;
 
 /// The most pairs of cells one pair of faces is cut into: past it the pair is not proved here (a
@@ -126,17 +127,19 @@ fn read(f: Face<'_>) -> Option<Cow<'_, Surface>> {
 
 /// Whether `faces`, which share the edges `shared`, are proved to hold no crossing past
 /// `allowed` (module doc); false where they are not of the kinds read here, where the proof is not
-/// expected to come out and where a pair of cells is left. `zone` is the resolution's; `budget`
+/// expected to come out and where a pair of cells is left. `zone` is the resolution's; `kept` keeps
+/// the faces' images of the edges for the proofs asked after this one ([`Kept`]); `budget`
 /// is charged the work whether the pair is proved or not.
 ///
 /// # Errors
 ///
 /// [`Stopped`] where the caller stopped the check.
-pub(in crate::cross) fn joined_clean(
-    faces: [Face<'_>; 2],
+pub(in crate::cross) fn joined_clean<'a>(
+    faces: [Face<'a>; 2],
     shared: &[EdgeId],
     allowed: f64,
     zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Stopped> {
@@ -157,7 +160,7 @@ pub(in crate::cross) fn joined_clean(
     let surfaces = [&*sa, &*sb];
     let mut joints = Vec::with_capacity(shared.len());
     for &e in shared {
-        let Some(joint) = joint(faces, e, zone, budget) else {
+        let Some(joint) = joint(faces, e, zone, kept, budget) else {
             return Ok(false);
         };
         joints.push(joint);
@@ -181,9 +184,18 @@ pub(in crate::cross) fn joined_clean(
 
 /// The shared edge `e` as both faces read it; `None` where either has no single pcurve over the
 /// edge's own parameters ([`image_of`]).
-fn joint<'a>(faces: [Face<'a>; 2], e: EdgeId, zone: f64, budget: &mut Budget) -> Option<Joint<'a>> {
+fn joint<'a>(
+    faces: [Face<'a>; 2],
+    e: EdgeId,
+    zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+    budget: &mut Budget,
+) -> Option<Joint<'a>> {
     let [a, b] = faces;
-    let (a, b) = (image_of(a, e, zone, budget)?, image_of(b, e, zone, budget)?);
+    let (a, b) = (
+        image_of(a, e, zone, kept, budget)?,
+        image_of(b, e, zone, kept, budget)?,
+    );
     Some(Joint::new(a, b))
 }
 

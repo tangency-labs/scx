@@ -3,6 +3,8 @@
 //! form is a plane, line or point worked out by hand, and each refusal is its typed
 //! [`DatumError`].
 
+mod nearest;
+
 use super::*;
 use scx_num::fmath;
 use scx_num::hash::Rng;
@@ -1140,4 +1142,373 @@ fn a_plane_along_a_slot_faces_out_though_an_end_turns_within_one_step() {
     assert_close(*cw.z(), -Y, 1e-12);
     // The halving stops at the read cap: never more than PATH_READS_MAX directions.
     assert!(path_directions(|s| Some(stadium(s))).len() <= PATH_READS_MAX);
+}
+
+#[test]
+fn plane_nearest_points_matches_three_point_plane_exactly() {
+    let tol = tol();
+    let a = p(1.0, 2.0, 3.0);
+    let b = p(5.0, 2.0, 3.0);
+    let c = p(2.0, 6.0, 3.0);
+    let exact = plane_through_points(a, b, c, &tol).expect("three points");
+    let fitted = plane_nearest_points(&[a, b, c], &tol).expect("three-point fit");
+    assert_eq!(fitted.frame, exact);
+    assert_eq!(fitted.rms, 0.0);
+    assert_eq!(fitted.largest, 0.0);
+
+    assert_refuses(
+        plane_nearest_points(&[a, a, c], &tol),
+        DatumError::CoincidentPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[a, b, p(9.0, 2.0, 3.0)], &tol),
+        DatumError::CollinearPoints,
+    );
+}
+
+#[test]
+fn plane_nearest_points_fits_noisy_points_and_reports_rms_and_largest() {
+    let tol = tol();
+    // Four corners of a 10 mm square with alternating ±0.1 mm Z noise.
+    let square = [
+        p(0.0, 0.0, 0.1),
+        p(10.0, 0.0, -0.1),
+        p(10.0, 10.0, 0.1),
+        p(0.0, 10.0, -0.1),
+    ];
+    let fitted = plane_nearest_points(&square, &tol).expect("noisy square");
+    assert_at(fitted.frame.origin(), p(5.0, 5.0, 0.0), 1e-12);
+    assert_close(*fitted.frame.z(), Z, 1e-12);
+    assert_close(*fitted.frame.x(), X, 1e-12);
+    assert!((fitted.rms - 0.1).abs() < 1e-12, "rms={}", fitted.rms);
+    assert!(
+        (fitted.largest - 0.1).abs() < 1e-12,
+        "largest={}",
+        fitted.largest
+    );
+
+    // Adding the centroid on the plane lowers rms below largest.
+    let with_center = [square[0], square[1], square[2], square[3], p(5.0, 5.0, 0.0)];
+    let five = plane_nearest_points(&with_center, &tol).expect("five points");
+    let want_rms = sqrt(4.0 * 0.01 / 5.0);
+    assert_at(five.frame.origin(), p(5.0, 5.0, 0.0), 1e-12);
+    assert_close(*five.frame.z(), Z, 1e-12);
+    assert!(
+        (five.largest - 0.1).abs() < 1e-12,
+        "largest={}",
+        five.largest
+    );
+    assert!(
+        (five.rms - want_rms).abs() < 1e-12,
+        "rms={} vs {want_rms}",
+        five.rms
+    );
+    assert!(five.rms < five.largest);
+}
+
+#[test]
+fn plane_nearest_points_skips_point_directly_above_first_and_tracks_winding() {
+    let tol = tol();
+    // Second point sits directly above the first (zero in-plane separation), so X must pick
+    // the third point instead.
+    let pts = [
+        p(0.0, 0.0, 0.05),
+        p(0.0, 0.0, -0.05),
+        p(10.0, 0.0, 0.0),
+        p(10.0, 10.0, 0.0),
+        p(0.0, 10.0, 0.0),
+    ];
+    let ccw = plane_nearest_points(&pts, &tol).expect("ccw");
+    assert_close(*ccw.frame.z(), Z, 1e-12);
+    assert_close(*ccw.frame.x(), X, 1e-12);
+
+    // Mirroring Y reverses the winding, flipping the normal while keeping the same deviations.
+    let cw_pts = pts.map(|q| p(q.x, -q.y, q.z));
+    let cw = plane_nearest_points(&cw_pts, &tol).expect("cw");
+    assert_close(*cw.frame.z(), -Z, 1e-12);
+    assert_close(*cw.frame.x(), X, 1e-12);
+    assert!((cw.rms - ccw.rms).abs() < 1e-12);
+    assert!((cw.largest - ccw.largest).abs() < 1e-12);
+}
+
+#[test]
+fn plane_nearest_points_frame_transforms_rigidly_under_rotation_and_translation() {
+    use scx_num::math::Affine;
+
+    let tol = tol();
+    let base = [
+        p(0.0, 0.0, 0.08),
+        p(12.0, 0.0, -0.06),
+        p(11.0, 9.0, 0.09),
+        p(1.0, 8.0, -0.07),
+        p(6.0, 4.0, -0.04),
+    ];
+    let expected = plane_nearest_points(&base, &tol).expect("base fit");
+
+    for step in 0..24 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 24.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.7 * angle + 0.3).expect("rz");
+        let shift = Affine::translation(Vec3::new(15.0, -22.0, 7.5));
+        let motion = shift * rz * rx;
+
+        let moved = base.map(|q| motion.apply(q));
+        let got = plane_nearest_points(&moved, &tol).expect("moved fit");
+
+        assert_at(
+            got.frame.origin(),
+            motion.apply(expected.frame.origin()),
+            1e-9,
+        );
+        assert_close(*got.frame.x(), motion.apply_vec(*expected.frame.x()), 1e-9);
+        assert_close(*got.frame.y(), motion.apply_vec(*expected.frame.y()), 1e-9);
+        assert_close(*got.frame.z(), motion.apply_vec(*expected.frame.z()), 1e-9);
+        assert!((got.rms - expected.rms).abs() < 1e-9);
+        assert!((got.largest - expected.largest).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn plane_nearest_points_refuses_too_few_collinear_and_non_finite_inputs() {
+    let tol = tol();
+    assert_refuses(plane_nearest_points(&[], &tol), DatumError::TooFewPoints);
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN], &tol),
+        DatumError::TooFewPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN, p(1.0, 0.0, 0.0)], &tol),
+        DatumError::TooFewPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(
+            &[
+                p(0.0, 0.0, 0.0),
+                p(1.0, 2.0, 3.0),
+                p(2.0, 4.0, 6.0),
+                p(3.0, 6.0, 9.0),
+            ],
+            &tol,
+        ),
+        DatumError::CollinearPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(&[ORIGIN; 4], &tol),
+        DatumError::CollinearPoints,
+    );
+    assert_refuses(
+        plane_nearest_points(
+            &[
+                ORIGIN,
+                p(1.0, 0.0, 0.0),
+                p(0.0, 1.0, 0.0),
+                p(f64::NAN, 1.0, 0.0),
+            ],
+            &tol,
+        ),
+        DatumError::NotFinite,
+    );
+    let bad_tol = Tolerances {
+        linear: Length::from_mm(-1.0),
+        reach: tol.reach,
+    };
+    let nan_tol = Tolerances {
+        linear: Length::from_mm(f64::NAN),
+        reach: tol.reach,
+    };
+    let tri = [ORIGIN, p(1.0, 0.0, 0.0), p(0.0, 1.0, 0.0)];
+    let quad = [ORIGIN, p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)];
+    for bad in [&bad_tol, &nan_tol] {
+        assert_refuses(plane_nearest_points(&tri, bad), DatumError::NotFinite);
+        assert_refuses(plane_nearest_points(&quad, bad), DatumError::NotFinite);
+    }
+}
+
+#[test]
+fn plane_nearest_points_handles_tiny_extents_accurately() {
+    let tol = tight();
+    let want_n = Vec3::new(-1.0, -1.0, 1.0)
+        .normalized()
+        .expect("unit")
+        .as_vec();
+    for s in [1e-6, 1e-5] {
+        let pts = [
+            p(0.0, 0.0, 0.0),
+            p(s, 0.0, s),
+            p(s, s, 2.0 * s),
+            p(0.0, s, s),
+        ];
+        let fitted = plane_nearest_points(&pts, &tol).expect("tiny coplanar quad");
+        assert_close(*fitted.frame.z(), want_n, 1e-12);
+        assert!(fitted.rms < 1e-15, "s={s}: rms={}", fitted.rms);
+        assert!(fitted.largest < 1e-15, "s={s}: largest={}", fitted.largest);
+    }
+}
+
+#[test]
+fn plane_nearest_points_resolves_tied_eigenvalues_rigidly() {
+    use scx_num::math::Affine;
+
+    let tol = tight();
+
+    // 3-fold eigenvalue tie: regular tetrahedron (all three scatter eigenvalues equal 4).
+    let tetra = [
+        p(1.0, 1.0, 1.0),
+        p(1.0, -1.0, -1.0),
+        p(-1.0, 1.0, -1.0),
+        p(-1.0, -1.0, 1.0),
+    ];
+    let base_tetra = plane_nearest_points(&tetra, &tol).expect("tetrahedron");
+    assert!((base_tetra.rms - 1.0).abs() < 1e-12);
+    // Cyclic coordinate permutation (x, y, z) -> (z, x, y), an exact proper rotation.
+    let perm = Affine::from_axes(Y, Z, X, ORIGIN);
+    let perm_pts = tetra.map(|q| perm.apply(q));
+    let perm_fit = plane_nearest_points(&perm_pts, &tol).expect("permuted tetrahedron");
+    assert_at(
+        perm_fit.frame.origin(),
+        perm.apply(base_tetra.frame.origin()),
+        1e-12,
+    );
+    assert_close(
+        *perm_fit.frame.x(),
+        perm.apply_vec(*base_tetra.frame.x()),
+        1e-12,
+    );
+    assert_close(
+        *perm_fit.frame.y(),
+        perm.apply_vec(*base_tetra.frame.y()),
+        1e-12,
+    );
+    assert_close(
+        *perm_fit.frame.z(),
+        perm.apply_vec(*base_tetra.frame.z()),
+        1e-12,
+    );
+
+    // 2-fold eigenvalue tie: elongated square prism (λ0 = λ1 = 8 < λ2 = 200).
+    let prism = [
+        p(1.0, 1.0, -5.0),
+        p(-1.0, 1.0, -5.0),
+        p(-1.0, -1.0, -5.0),
+        p(1.0, -1.0, -5.0),
+        p(1.0, 1.0, 5.0),
+        p(-1.0, 1.0, 5.0),
+        p(-1.0, -1.0, 5.0),
+        p(1.0, -1.0, 5.0),
+    ];
+    let base_prism = plane_nearest_points(&prism, &tol).expect("prism");
+    assert!((base_prism.rms - 1.0).abs() < 1e-12);
+
+    for step in 0..24 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 24.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.7 * angle + 0.3).expect("rz");
+        let shift = Affine::translation(Vec3::new(-4.0, 9.0, 2.5));
+        let motion = shift * rz * rx;
+
+        for (pts, base) in [(&tetra[..], base_tetra), (&prism[..], base_prism)] {
+            let moved: Vec<Point3> = pts.iter().map(|&q| motion.apply(q)).collect();
+            let got = plane_nearest_points(&moved, &tol).expect("moved symmetric fit");
+            assert_at(got.frame.origin(), motion.apply(base.frame.origin()), 1e-9);
+            assert_close(*got.frame.x(), motion.apply_vec(*base.frame.x()), 1e-9);
+            assert_close(*got.frame.y(), motion.apply_vec(*base.frame.y()), 1e-9);
+            assert_close(*got.frame.z(), motion.apply_vec(*base.frame.z()), 1e-9);
+            assert!((got.rms - base.rms).abs() < 1e-9);
+            assert!((got.largest - base.largest).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn plane_nearest_points_handles_extreme_scales_without_overflow_or_underflow() {
+    let tol = tight();
+    let big = [
+        p(1e155, 0.0, 0.0),
+        p(-1e155, 0.0, 0.0),
+        p(0.0, 1e155, 0.0),
+        p(0.0, -1e155, 0.0),
+    ];
+    let fitted_big = plane_nearest_points(&big, &tol).expect("1e155 coplanar points");
+    assert_close(*fitted_big.frame.z(), -Z, 1e-12);
+    assert_eq!(fitted_big.rms, 0.0);
+    assert_eq!(fitted_big.largest, 0.0);
+
+    let zero_tol = Tolerances {
+        linear: Length::from_mm(0.0),
+        reach: tol.reach,
+    };
+    let tiny = [
+        p(1e-170, 0.0, 0.0),
+        p(-1e-170, 0.0, 0.0),
+        p(0.0, 1e-170, 0.0),
+        p(0.0, -1e-170, 0.0),
+    ];
+    let fitted_tiny = plane_nearest_points(&tiny, &zero_tol).expect("1e-170 coplanar points");
+    assert_close(*fitted_tiny.frame.z(), -Z, 1e-12);
+    assert_eq!(fitted_tiny.rms, 0.0);
+    assert_eq!(fitted_tiny.largest, 0.0);
+}
+
+#[test]
+fn plane_nearest_points_preserves_unique_minor_normal_on_slender_clouds() {
+    use scx_num::math::Affine;
+
+    let tol = tight();
+    let slender = [
+        p(1000.0, 0.01, 0.005),
+        p(-1000.0, 0.01, -0.005),
+        p(1000.0, -0.01, -0.005),
+        p(-1000.0, -0.01, 0.005),
+    ];
+    let base = plane_nearest_points(&slender, &tol).expect("slender cloud");
+    assert_close(*base.frame.z(), Z, 1e-12);
+    assert!((base.rms - 0.005).abs() < 1e-12, "rms={}", base.rms);
+    assert!(
+        (base.largest - 0.005).abs() < 1e-12,
+        "largest={}",
+        base.largest
+    );
+
+    // Check rotated slender clouds keep the same unique least-squares normal and RMS.
+    for step in 0..12 {
+        let angle = core::f64::consts::TAU * f64::from(step) / 12.0;
+        let rx = Affine::rotation(ORIGIN, X, angle).expect("rx");
+        let rz = Affine::rotation(ORIGIN, Z, 0.6 * angle + 0.2).expect("rz");
+        let motion = rz * rx;
+        let moved = slender.map(|q| motion.apply(q));
+        let got = plane_nearest_points(&moved, &tol).expect("rotated slender cloud");
+        assert_close(*got.frame.z(), motion.apply_vec(*base.frame.z()), 1e-5);
+        assert!(
+            (got.rms - 0.005).abs() < 1e-9,
+            "step={step} rms={}",
+            got.rms
+        );
+    }
+}
+
+#[test]
+fn plane_nearest_points_collinearity_is_equivariant_for_isotropic_clouds() {
+    use scx_num::math::Affine;
+
+    let tol = Tolerances {
+        linear: Length::from_mm(2.9),
+        reach: Length::from_mm(100.0),
+    };
+    let octa = [
+        p(3.0, 0.0, 0.0),
+        p(-3.0, 0.0, 0.0),
+        p(0.0, 3.0, 0.0),
+        p(0.0, -3.0, 0.0),
+        p(0.0, 0.0, 3.0),
+        p(0.0, 0.0, -3.0),
+        ORIGIN,
+        ORIGIN,
+    ];
+    let base = plane_nearest_points(&octa, &tol).expect("isotropic octahedron");
+    let diag = Vec3::new(1.0, 1.0, 1.0).normalized().expect("unit");
+    let half_turn = Affine::rotation(ORIGIN, *diag, core::f64::consts::PI).expect("half turn");
+    let turned = octa.map(|q| half_turn.apply(q));
+    let got = plane_nearest_points(&turned, &tol).expect("rotated isotropic octahedron");
+    assert_close(*got.frame.z(), half_turn.apply_vec(*base.frame.z()), 1e-12);
+    assert_close(*got.frame.x(), half_turn.apply_vec(*base.frame.x()), 1e-12);
 }

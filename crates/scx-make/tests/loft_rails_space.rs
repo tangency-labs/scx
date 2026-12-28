@@ -243,6 +243,7 @@ fn a_rail_not_held_by_the_wire_cap_is_refused() {
             asked,
             reached,
             wires,
+            ..
         })) => {
             assert_eq!(asked, tol);
             assert!(reached > tol, "{reached}");
@@ -783,6 +784,83 @@ fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
     .value;
     assert!((volume - 8000.0).abs() <= 1e-6 * 8000.0, "{volume}");
     assert!((area_of(&made) - 2400.0).abs() <= 1e-6 * 2400.0);
+}
+
+/// The closed curve round `corners` at height `z`, from the first: at degree 2, every span's inner
+/// control points the shares `f` and `g` of half the span from its end and from its start (at 0 it
+/// stands still at every corner), or, given none, the polyline with each corner twice.
+fn round_corners(corners: &[[f64; 2]], z: f64, how: Option<(f64, f64)>) -> NurbsCurve<3> {
+    let n = corners.len();
+    let at = |i: usize| [corners[i % n][0], corners[i % n][1], z];
+    let Some((f, g)) = how else {
+        return polyline((0..=n).flat_map(|i| [at(i); 2]).collect());
+    };
+    let part = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| a[i] + f * (b[i] - a[i]));
+    let mut net = vec![at(0)];
+    let mut knots = vec![0.0; 3];
+    for i in 0..n {
+        let (a, b) = (at(i), at(i + 1));
+        net.extend([part(a, b, 0.5 * g), part(a, b, 0.5), part(b, a, 0.5 * f), b]);
+        knots.extend([
+            i as f64 + 0.5,
+            i as f64 + 0.5,
+            i as f64 + 1.0,
+            i as f64 + 1.0,
+        ]);
+    }
+    knots.push(n as f64);
+    NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, None).unwrap()
+}
+
+/// PF10626, PF10882: two sections 2 x 2, each one curve, and rails that widen them to 2 x 4 halfway:
+/// 120 by hand with a rail up each corner. How fast the sections are run through at their corners,
+/// down to a stand, or with every corner twice, changes nothing, with the rail up the first corner
+/// alone too, at the curve's seam or inside it. Read off velocities, sections that stand still had no
+/// edge there: 133.3333 and, with the one rail, 156.3976 for 133.3338, on no station.
+///
+/// Volumes only: the walls of a section that stands still are cut at its middle alone, and Full names
+/// the edges that stand (`TrimShape`, `Slow`), before as after.
+#[test]
+fn a_section_that_stands_at_its_corners_is_held_by_its_edges() {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|&[x, y]| polyline(vec![[x, y, 0.0], [x, 2.0 * y, 10.0], [x, y, 20.0]]))
+        .collect();
+    let volume = |from: &[[f64; 2]], how: Option<(f64, f64)>, held: &[NurbsCurve<3>]| {
+        let sections = [0.0, 20.0].map(|z| CurveSection {
+            curve: round_corners(from, z, how),
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+        });
+        let made = lofted_with(&sections, held, RailFit::Scale, 2e-3, SpaceEnds::Capped).unwrap();
+        assert_certified(&made, held.len(), 2e-3);
+        scx_mass::volume(
+            &made.body,
+            scx_mass::RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    // the first corner at the seam, and inside the curve
+    for turn in [0, 1] {
+        let mut from = corners;
+        from.rotate_left(turn);
+        for held in [&rails[..], &rails[..1]] {
+            let at_speed = volume(&from, Some((0.5, 0.5)), held);
+            if held.len() == 4 {
+                // the tolerance over the two walls the rails move
+                assert!((at_speed - 120.0).abs() <= 2e-3 * 80.0, "{at_speed}");
+            }
+            for how in [Some((0.0, 0.0)), Some((0.0, 0.5)), Some((0.5, 0.0)), None] {
+                let v = volume(&from, how, held);
+                let tag = format!("{turn}, {how:?}, {} rails: {v} for {at_speed}", held.len());
+                assert!((v - at_speed).abs() <= 1e-9 * at_speed, "{tag}");
+            }
+        }
+    }
 }
 
 /// PF7529's review: two quadratics on one set of control points, `16` and `15` steps of `2^-49`

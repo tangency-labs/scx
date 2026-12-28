@@ -330,10 +330,8 @@ impl BlockNormal {
 
     fn add(&mut self, r: usize, s: usize, v: f64) {
         if r >= self.owner.len() || s >= self.owner.len() {
-            self.invalid_shape = true;
-            return;
-        }
-        if v != 0.0 {
+            self.invalid_shape |= v != 0.0;
+        } else if v != 0.0 {
             *self.entries.entry((r, s)).or_insert(0.0) += v;
         }
     }
@@ -810,6 +808,27 @@ mod tests {
                     Err(SolveError::InvalidShape),
                     "{n} {lost:?}"
                 );
+            }
+        }
+    }
+
+    /// The same in the form by patches: an entry outside the matrix is an error, and a zero there
+    /// changes nothing.
+    #[test]
+    fn an_entry_outside_the_matrix_is_an_error_in_the_form_by_patches() {
+        for owner in [vec![Some(0)], vec![None]] {
+            let solve = |r: usize, s: usize, v: f64| {
+                let mut normal = Normal::blocks(owner.clone()).expect("blocks");
+                normal.add(0, 0, 4.);
+                normal.add(r, s, v);
+                normal.solve(vec![1.])
+            };
+            for (r, s) in [(0, 1), (1, 0), (1, 1), (usize::MAX, usize::MAX)] {
+                assert_eq!(solve(r, s, 0.), Ok(vec![0.25]), "{r} {s}");
+                assert_eq!(solve(r, s, -0.), Ok(vec![0.25]), "{r} {s}");
+                for lost in [1., f64::NAN] {
+                    assert_eq!(solve(r, s, lost), Err(SolveError::InvalidShape), "{r} {s}");
+                }
             }
         }
     }

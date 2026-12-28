@@ -83,6 +83,9 @@ pub(super) struct Station {
     side: Vec3,
     /// Half the arc's angle.
     pub(super) half: f64,
+    /// How far `mid` and `side` lean back to the plane through both axes, for each mm the centre
+    /// stands off it.
+    back: [f64; 2],
 }
 
 impl Station {
@@ -94,10 +97,38 @@ impl Station {
             + self.side * (self.size * fmath::sin(turn))
     }
 
+    /// The unit direction of the arc at `s`, towards the contact with A.
+    pub(super) fn arc_dir(&self, s: f64) -> Vec3 {
+        let turn = self.half * s;
+        self.side * fmath::cos(turn) - self.mid * fmath::sin(turn)
+    }
+
     /// Where on the arc the direction `d` from the centre lies, `None` off the arc.
     fn along_arc(&self, d: Vec3) -> Option<f64> {
         let s = fmath::atan2(d.dot(self.side), d.dot(self.mid)) / self.half;
         (s.abs() <= 1.0).then_some(s)
+    }
+
+    /// Where the arc, run on as a circle, meets the plane through both axes: towards the contact
+    /// with A and with B. `None` where the ball stands clear of that plane in the arc's plane.
+    ///
+    /// The centre's distance from the plane is divided out, so on the saddle, where the whole arc
+    /// lies in the plane, this is what the places on the arcs beside it run into.
+    fn at_plane(&self) -> Option<[f64; 2]> {
+        let [mid, side] = self.back.map(|b| b * self.size);
+        let reach = (mid * mid + side * side).sqrt();
+        (reach >= 1.0).then(|| {
+            let (middle, turn) = (fmath::atan2(side, mid), fmath::acos(1.0 / reach));
+            [middle + turn, middle - turn].map(|t| t / self.half)
+        })
+    }
+
+    /// Which side of the plane through both axes the arc's point at `s` is on, for each mm the
+    /// centre stands off it: above zero on the centre's own side.
+    fn before_plane(&self, s: f64) -> f64 {
+        let turn = self.half * s;
+        let [mid, side] = self.back.map(|b| b * self.size);
+        1.0 - mid * fmath::cos(turn) - side * fmath::sin(turn)
     }
 
     /// The lowest direction square to the path, `None` where the path stands upright.
@@ -210,6 +241,8 @@ impl Track {
             let [cos, sin] = self.flanks.get(i).map_or([f64::NAN; 2], Flank::lean);
             Vec3::new(-cos * (x - axis) / reach, -cos * y / reach, -sin)
         });
+        let [by_a, by_b] = [(0, a), (1, b)]
+            .map(|(i, reach)| self.flanks.get(i).map_or(f64::NAN, |f| f.lean()[0]) / reach);
         let (sum, dif) = (to_a + to_b, to_a - to_b);
         let (l, m) = (sum.length(), dif.length());
         positive(l)?;
@@ -222,6 +255,7 @@ impl Track {
             mid: sum * (1.0 / l),
             side: dif * (1.0 / m),
             half: fmath::atan2(m, l),
+            back: [(by_a + by_b) / l, (by_a - by_b) / m],
         })
     }
 
@@ -377,6 +411,37 @@ impl Track {
         found
     }
 
+    /// How far along [`Run::Over`] the ridge over the gap reaches down, `None` without one: the
+    /// arcs over the saddle and beside it cross the plane through both axes as far as `far` at
+    /// most, and this is the last that does.
+    pub(super) fn ridge(&self, far: f64) -> Option<f64> {
+        let clear = |p: f64| {
+            let [mid, side] = self.station(Run::Over, p)?.back.map(|b| b * self.size);
+            Some(1.0 - (mid * mid + side * side).sqrt())
+        };
+        let last = root(clear, 0.0, far)?;
+        (last > 0.0 && last < far).then_some(last)
+    }
+
+    /// Where the arc at `p` of [`Run::Over`] meets the plane through both axes, towards the
+    /// contacts with A and with B.
+    pub(super) fn ridge_at(&self, p: f64) -> Option<[f64; 2]> {
+        self.station(Run::Over, p)?.at_plane()
+    }
+
+    /// The `p` of [`Run::Over`] from `first` to `last` of the arc that meets the plane through both
+    /// axes at `s`: `first` where that one reaches no nearer to the contact, beside the ridge.
+    pub(super) fn crest(&self, [first, last]: [f64; 2], s: f64) -> Option<f64> {
+        let before = |p| Some(self.station(Run::Over, p)?.before_plane(s));
+        root(before, first, last)
+    }
+
+    /// Where on the arc at `p` of [`Run::Over`] its lowest point is.
+    pub(super) fn falls_to(&self, p: f64) -> Option<f64> {
+        let station = self.station(Run::Over, p)?;
+        station.along_arc(station.lowest()?)
+    }
+
     /// Whether this ball's round in front, at the height `z`, stays in front of `other`'s round
     /// behind: the least thickness left between them, and where along the axes' distance.
     pub(super) fn thickness(&self, other: &Self, runs: [Run; 2], z: f64) -> Option<[f64; 2]> {
@@ -472,7 +537,7 @@ fn bernstein(c: &[f64]) -> Vec<f64> {
 /// The root of `f` between `a`, where it is at most zero, and `b`, where it is at least zero:
 /// by inverse quadratic steps where the last three points allow one (Chandrupatla 1997), by
 /// halves otherwise. An end where `f` is not on its side within rounding is the root.
-fn root(f: impl Fn(f64) -> Option<f64>, a: f64, b: f64) -> Option<f64> {
+pub(super) fn root(f: impl Fn(f64) -> Option<f64>, a: f64, b: f64) -> Option<f64> {
     let (mut a, mut b) = (a, b);
     let (mut fa, mut fb) = (f(a)?, f(b)?);
     if fa >= 0.0 {
@@ -510,7 +575,7 @@ fn root(f: impl Fn(f64) -> Option<f64>, a: f64, b: f64) -> Option<f64> {
 }
 
 /// Where `f`, with one low between `lo` and `hi`, is lowest: by thirds.
-fn lowest_of(f: impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
+pub(super) fn lowest_of(f: impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
     for _ in 0..HALVINGS {
         let third = (hi - lo) / 3.0;
         let (a, b) = (lo + third, hi - third);

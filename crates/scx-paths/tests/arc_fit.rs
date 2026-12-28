@@ -264,3 +264,116 @@ fn a_cusp_is_followed_and_nothing_is_refused() {
         }
     }
 }
+
+/// Opposite directions along the chord have no biarc: one of its arcs would have no length, and
+/// the other would run against the direction asked. A little off the chord they have one.
+#[test]
+fn opposite_directions_along_the_chord_have_no_biarc() {
+    let x = UnitVec3::X;
+    for end in [p(10.0, 0.0, 0.0), p(1e-3, 0.0, 0.0), p(1e5, 0.0, 0.0)] {
+        assert_eq!(biarc(O, x, end, -x), None, "{end:?}");
+        assert_eq!(biarc(O, -x, end, x), None, "{end:?}");
+    }
+    let end = p(10.0, 1.0, 0.0);
+    let [first, second] = biarc(O, x, end, -x).unwrap();
+    let ((leaves, _), (_, arrives)) = (first.tangents().unwrap(), second.tangents().unwrap());
+    assert!(
+        along(leaves, *x) && along(arrives, *-x),
+        "{first:?} {second:?}"
+    );
+}
+
+/// The same far from the origin, where the joint's coordinates round: no biarc either, along the
+/// chord or off it by less than the rounding can hold. The shortest chord there still has one
+/// between other directions.
+#[test]
+fn opposite_directions_far_from_the_origin_have_no_biarc() {
+    for k in 1..200 {
+        let k = f64::from(k);
+        let from = p(1e4 + 0.37 * k, -7e3 + 0.11 * k, 5e3 - 0.23 * k);
+        for size in [1e-3, 1.0, 10.0] {
+            let end = from + *unit(k, 3.0, -2.0) * size;
+            let u = (end - from).normalized().unwrap();
+            assert_eq!(biarc(from, u, end, -u), None, "{k} {size}");
+            assert_eq!(biarc(from, -u, end, u), None, "{k} {size}");
+            let side = u.cross(Vec3::Z).normalized().unwrap();
+            assert!(biarc(from, side, end, side).is_some(), "{k} {size}");
+            assert!(biarc(from, side, end, -side).is_some(), "{k} {size}");
+        }
+    }
+}
+
+/// The joint falls on a point though the directions are not opposite, or a hair off opposite (the
+/// pin's `biarc_refuses_collapsed_joint_and_keeps_semicircle`).
+#[test]
+fn a_joint_on_one_of_the_points_is_no_biarc() {
+    let (x, y, end) = (UnitVec3::X, UnitVec3::Y, p(10.0, 0.0, 0.0));
+    let nearly = unit(-1.0, 1e-12, 0.0);
+    assert_eq!(biarc(O, x, end, nearly), None);
+    assert_eq!(biarc(O, nearly, end, x), None);
+    assert_eq!(biarc(O, y, p(10.0, -10.0, 0.0), x), None);
+    assert_eq!(biarc(O, y, p(-10.0, 10.0, 0.0), x), None);
+    // square to the chord they make a half circle
+    let [first, second] = biarc(O, y, end, -y).unwrap();
+    let ((leaves, joint), (on, arrives)) = (first.tangents().unwrap(), second.tangents().unwrap());
+    assert!(close(first.start(), O) && close(first.end(), second.start()));
+    assert!(close(second.end(), end) && along(leaves, *y));
+    assert!(along(joint, on) && along(arrives, *-y));
+}
+
+/// An arc to a point a hair off straight ahead bends to that point's side by the closed radius, and
+/// ends on it: `chord^2 / (2 off)`.
+#[test]
+fn an_arc_almost_straight_ends_on_its_point() {
+    for k in 1..400 {
+        let k = f64::from(k);
+        let t = unit(fmath::sin(k), fmath::cos(1.7 * k), fmath::sin(2.3 * k));
+        let side = t.cross(*unit(1.0, k, -3.0)).normalized().unwrap();
+        for lean in [3e-9, 1e-8, 1e-7, 1e-5] {
+            let end = O + *t * 10.0 + *side * (10.0 * lean);
+            let arc = arc_leaving(O, t, end);
+            let PathSeg::Arc { centre, angle, .. } = arc else {
+                panic!("{k} {lean}: {arc:?}")
+            };
+            let radius = 5.0 / lean;
+            assert!(
+                (angle / (2.0 * lean) - 1.0).abs() < 1e-6,
+                "{k} {lean}: {angle}"
+            );
+            let off = centre.distance(O + *side * radius);
+            assert!(off < 1e-6 * radius, "{k} {lean}: {centre:?} {off}");
+            assert!(arc.end().distance(end) < 1e-15 * radius, "{k} {lean}");
+        }
+    }
+}
+
+/// Far out a short leg can be less than one step of the joint's coordinates: stored, it has no
+/// length or runs another way. There is no biarc then, either way round; with the same directions
+/// over a chord whose short leg the coordinates do hold there is one, as asked.
+#[test]
+fn a_leg_the_coordinates_cannot_hold_is_no_biarc() {
+    let (far, step) = (34_359_738_368.0, 1.0 / 131_072.0);
+    let from = p(far, far, 0.0);
+    assert!(from.x + step > from.x && from.x + step / 4.0 == from.x);
+    let t = unit(1.0, 0.005, 0.0);
+    for steps in [128.0, 1.0] {
+        let to = p(far + steps * step, far, 0.0);
+        for t in [t, -t] {
+            assert_eq!(biarc(from, t, to, -t), None, "{steps}");
+            assert_eq!(biarc(to, t, from, -t), None, "{steps}");
+        }
+    }
+    let to = p(far + 8192.0, far, 0.0);
+    for t in [t, -t] {
+        for (a, b) in [(from, to), (to, from)] {
+            let [first, second] = biarc(a, t, b, -t).unwrap();
+            let ((leaves, joint), (on, arrives)) =
+                (first.tangents().unwrap(), second.tangents().unwrap());
+            let as_asked = |is: Vec3, asked: Vec3| (is - asked).length() < 1e-5;
+            assert!(first.start() == a && as_asked(leaves, *t), "{first:?}");
+            assert!(as_asked(joint, on), "{first:?} {second:?}");
+            assert!(second.end().distance(b) < 1e-4, "{second:?}");
+            assert!(as_asked(arrives, *-t), "{second:?}");
+        }
+    }
+}

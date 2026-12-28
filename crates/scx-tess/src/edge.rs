@@ -39,7 +39,9 @@
 //! none: developable, its curvature across a segment is at most the curve's own along it
 //! (the triangle test there must use the developable bound). A sphere gives `1/r`, a torus
 //! its tube's: a hole narrower than the tube bends tighter round the axis, but the face bounds
-//! that apart ([`crate::curved::torus_line_length`]), and cuts a side it finds too long.
+//! that apart ([`crate::curved::torus_line_length`]), and cuts a side it finds too long. A whole
+//! thin ring's two seams each take their own circle's step in a proved mesh
+//! ([`crate::curved::RingGrid`]).
 //!
 //! Every non-line edge has at least two segments and a closed one at least three, so no face
 //! closes into a sliver: but an open edge with no point found apart from both its vertices by
@@ -406,6 +408,16 @@ pub(crate) fn sample_edge_for(
     // rule and needs no grid. Skip its loop search even on a rim shared
     // with a curved face, which can still set a limit.
     for u in edge.uses_on(|f| meshed(f.id()) && !matches!(f.surface(), Surface::Plane(_))) {
+        // A whole thin torus of a proved mesh has a different chord step on each seam. Applying
+        // the tube's isotropic face size here would oversample every parallel (#657). A display
+        // mesh keeps the pin's size, which reads the two directions apart already.
+        if !grids.is_some_and(|g| g.most().is_finite())
+            && let Some(arc) = crate::curved::RingGrid::of(u.face(), spec)
+                .and_then(|grid| grid.length(curve, u.geom()))
+        {
+            face_len = face_len.min(arc);
+            continue;
+        }
         match face_need(u.face().surface(), spec) {
             Ok(len) => {
                 // A ring torus's parallel or meridian: the turn along it, not the face's

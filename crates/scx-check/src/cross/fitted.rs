@@ -12,21 +12,6 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 type Model = TmN<5>;
 
-// The cubic Bernstein polynomial at (1+t)/2 for t in [-1,1].
-fn cubic([a, b, c, d]: [Ivl; 4]) -> Model {
-    let three = Ivl::from(3.);
-    let eighth = Ivl::from(0.125);
-    Model::from_poly(
-        &[
-            (a + d + (b + c) * three) * eighth,
-            (d - a + c - b) * three * eighth,
-            (a - b + d - c) * three * eighth,
-            (d - a + (b - c) * three) * eighth,
-        ],
-        Ivl::from(0.),
-    )
-}
-
 // Likewise the quartic, composed with the quadratic correspondence.
 // Model encloses the higher powers in its remainder.
 fn quartic([a, b, c, d, e]: [Ivl; 5], s: Model) -> Model {
@@ -148,7 +133,8 @@ pub(super) fn bound(
     }
     // Subtract in homogeneous coordinates before taking ranges,
     // keeping the common motion in the same variable on both sides.
-    let residual = |a: [Ivl; 5], b: [Ivl; 4]| (quartic(a, s) - w * cubic(b)).range();
+    let residual =
+        |a: [Ivl; 5], b: [Ivl; 4]| (quartic(a, s) - w * Model::from_cubic_bernstein(b)).range();
     let diff = [
         residual(q.map(|v| v[0]), p.map(|v| v[0])),
         residual(q.map(|v| v[1]), p.map(|v| v[1])),

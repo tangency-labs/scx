@@ -15,6 +15,7 @@
 //! The pin returns `Error::EmptyRefuted` to the caller. The empty answer here means the
 //! pipeline is wrong, not the input, so it is [`BooleanDefect::EmptyRefuted`].
 
+use scx_algo::point_grid::PointGrid;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under};
 use scx_brep::Brep;
 use scx_num::Proofs;
@@ -61,16 +62,33 @@ pub(crate) fn refute_empty(
             a: from,
             b: against,
         };
+        // perf: only the vertices about a place are asked how far they are, by the most any two
+        // here may stand apart. The grid looks in 27 cubes for each place, so that few are asked
+        // all, at less cost and with the same answer.
+        let most = |body: &Brep| {
+            let all = body.vertices().filter_map(|v| recorded(v.accuracy()));
+            all.max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()))
+        };
+        let near: Vec<_> = against.vertices().collect();
+        let grid = (near.len() > 27).then(|| {
+            let reach = ops.coincidence(most(against), most(from));
+            PointGrid::new(near.iter().map(|x| x.point()), reach)
+        });
         for v in from.vertices() {
             if !v.edges().any(|e| e.fins().len() >= 1) {
                 continue;
             }
             // A vertex within coincidence of a vertex of the other operand is on its boundary
             // (a stage 2 vertex-vertex contact) and decides nothing: not classified.
-            if against.vertices().any(|x| {
+            let meets = |x: &scx_brep::Vertex<'_>| {
                 x.point().distance(v.point())
                     <= ops.coincidence(recorded(x.accuracy()), recorded(v.accuracy()))
-            }) {
+            };
+            let on_one = match &grid {
+                Some(grid) => grid.near(v.point()).filter_map(|i| near.get(i)).any(meets),
+                None => near.iter().any(meets),
+            };
+            if on_one {
                 continue;
             }
             // PF3843: where the result records a film it opened, a vertex of that film (a

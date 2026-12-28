@@ -258,6 +258,14 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// Two walls beside a moved face meet before they reach it, past the face they end on, and
+    /// what stands there is not made to end on that face ([`crate::without_web_tips`]).
+    WebOver {
+        /// The walls, and the face they stop at.
+        walls: Vec<FaceId>,
+        /// The face they end on.
+        face: FaceId,
+    },
 }
 
 /// What a move does not do yet.
@@ -633,7 +641,7 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::read_through(&read, &onto, Apart::Left, cx)?;
+    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
     if matches!(done, Swept::Made(_)) && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
@@ -827,6 +835,7 @@ fn settled(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     let done = crate::cut_open::without_cut_open(body, faces, done, cx)?;
+    let done = crate::web_tip::without_web_tips(body, done, cx)?;
     if sweep == Sweep::Alone {
         return Ok(done);
     }
@@ -1179,6 +1188,11 @@ impl scx_brep::Located for MoveRefusal {
             | Self::PassesEnd { faces }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::PassesThrough { faces } => faces.to_vec().loci(),
+            Self::WebOver { walls, face } => {
+                let mut loci = walls.loci();
+                loci.extend(face.loci());
+                loci
+            }
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }

@@ -27,20 +27,39 @@
 //! - Strings are JSON strings; `"`, `\` and control characters are escaped, everything else is
 //!   written as it is (UTF-8).
 //!
-//! [`read`] takes any order of keys and any white space, ignores keys it does not know (a later
-//! form may add some), and takes a missing optional field as `None`. It refuses with a
+//! [`read`] takes any order of keys and any white space, ignores keys it does not know in a
+//! text of [`FORMAT`], and takes a missing optional field as `None`. It refuses with a
 //! [`ReadError`] naming where (`faces[3].loops`) anything else: text that is not JSON, nesting
 //! past [`MAX_DEPTH`], a key given twice, another format, a required field missing or of the
 //! wrong kind, a variant name it does not know, a number out of `f64`'s range. It checks the
 //! shape only, as the model's types do: ids may dangle and numbers may be hostile; scx-cadir's
 //! reader judges the model.
 //!
+//! # Definitions
+//!
+//! A surface with a definition ([`crate::Defined`], PF10818) is `{"defined": {"net": ..,
+//! "weighted": .., "definition": {"<kind>": ..}, "source": .., "placement": .., "map": ..,
+//! "claim": ..}}`, and a curve held by the net of a line, a circle or an ellipse
+//! ([`crate::definition::CurveForm`]) `{"form": {"exact": .., "net": .., "weighted": ..,
+//! "within": ..}}`. A model that holds one, or anything else that came with them (points
+//! multiplied by their weights, sources), is written as [`FORMAT_2`], which a reader from before
+//! refuses by name; any other is [`FORMAT`], byte for byte as it always was.
+//!
+//! In a text of [`FORMAT_2`] nothing is ignored: a key [`read`] does not know refuses it by name,
+//! in the records [`FORMAT`] has too. So whatever is added needs a format of its own, and a
+//! reader of this one can misread nothing. What a text says may still be wrong or name nothing
+//! ([`crate::definition::faults`]).
+//!
 //! Differences from SolidCraft's `serde_json` form: none in the value. Keys are written in the
 //! type's field order (`serde_json`'s map writes them sorted); a key given twice is refused
 //! (`serde_json` keeps the last); nesting is limited to [`MAX_DEPTH`] (`serde_json`: 128).
 
 use core::fmt::{self, Write as _};
+use std::sync::OnceLock;
 
+mod definition;
+
+use crate::definition::Source;
 use crate::geometry::{
     Curve, CurveCarrier, Frame, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement, Surface,
     SurfaceCarrier,
@@ -53,11 +72,18 @@ use crate::model::{
 /// The form's name and version, written as the model's `"format"`.
 pub const FORMAT: &str = "scx-cadir-model/1";
 
-/// How deep arrays and objects may nest in text [`read`] takes. The deepest the form writes is
-/// 8 (a NURBS surface's control point: the model, its surfaces, a surface, its carrier, the
-/// `nurbs` data, the net, a row, the point); anything much deeper is not this form, and the
+/// The form's name and version for a model that holds a definition, or what comes with one.
+pub const FORMAT_2: &str = "scx-cadir-model/2";
+
+/// How deep arrays and objects may nest in text [`read`] takes. Without a
+/// definition the deepest the form writes is 8 (a NURBS surface's control point: the model, its
+/// surfaces, a surface, its carrier, the `nurbs` data, the net, a row, the point), and with one
+/// 16 (a control point of a support's foot, in a source); anything much deeper is not this form, and the
 /// limit keeps hostile text from exhausting the stack.
 pub const MAX_DEPTH: usize = 32;
+
+/// The most sources a model's text may hold.
+pub const MAX_SOURCES: usize = 4096;
 
 /// Why [`write`] gave no text.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +96,8 @@ pub enum WriteError {
         /// The number.
         value: f64,
     },
+    /// A model has more than [`MAX_SOURCES`] sources: how many.
+    Sources(usize),
 }
 
 impl fmt::Display for WriteError {
@@ -81,6 +109,7 @@ impl fmt::Display for WriteError {
                     "{at}: the number {value} is not finite, which JSON cannot hold"
                 )
             }
+            Self::Sources(n) => write!(f, "{n} sources, past {MAX_SOURCES}"),
         }
     }
 }
@@ -114,7 +143,8 @@ pub enum ReadCause {
     },
     /// An object gives the key twice.
     DuplicateKey(String),
-    /// The model's `"format"` is not [`FORMAT`]: what it is, if a string.
+    /// The model's `"format"` is not [`FORMAT`] or [`FORMAT_2`], or is [`FORMAT`] and the model
+    /// holds what only [`FORMAT_2`] has: what it is, if a string.
     Format(Option<String>),
     /// A required field is missing.
     Missing(&'static str),
@@ -131,6 +161,10 @@ pub enum ReadCause {
     },
     /// A number past `f64`'s range.
     OutOfRange(String),
+    /// A text of [`FORMAT_2`] holds a key the form does not have.
+    UnknownKey(String),
+    /// The model has more than [`MAX_SOURCES`] sources: how many.
+    Sources(usize),
 }
 
 impl fmt::Display for ReadError {
@@ -146,6 +180,9 @@ impl fmt::Display for ReadError {
                 write!(f, "nested deeper than {MAX_DEPTH} at byte {offset}")
             }
             ReadCause::DuplicateKey(k) => write!(f, "the key `{k}` is given twice"),
+            ReadCause::Format(Some(s)) if s == FORMAT => {
+                write!(f, "a {FORMAT} model holds what only {FORMAT_2} has")
+            }
             ReadCause::Format(Some(s)) => write!(f, "not a {FORMAT} model (format `{s}`)"),
             ReadCause::Format(None) => write!(f, "not a {FORMAT} model (no format)"),
             ReadCause::Missing(k) => write!(f, "`{k}` is missing"),
@@ -155,6 +192,8 @@ impl fmt::Display for ReadError {
                 write!(f, "{found} values where {expected} belong")
             }
             ReadCause::OutOfRange(n) => write!(f, "the number {n} is past f64's range"),
+            ReadCause::UnknownKey(k) => write!(f, "no field `{k}` here"),
+            ReadCause::Sources(n) => write!(f, "{n} sources, past {MAX_SOURCES}"),
         }
     }
 }
@@ -376,7 +415,9 @@ impl Writer {
 
     fn model(&mut self, m: &Model) -> W {
         self.object(|w| {
-            w.field("format", |w| w.str(FORMAT))?;
+            w.field("format", |w| {
+                w.str(if second_form(m) { FORMAT_2 } else { FORMAT })
+            })?;
             w.field("units", |w| w.units(&m.units))?;
             w.field("tolerance", |w| w.opt_num(m.tolerance))?;
             w.field("description", |w| w.strs(&m.description))?;
@@ -389,7 +430,14 @@ impl Writer {
             w.field("edges", |w| w.array(&m.edges, Self::edge))?;
             w.field("vertices", |w| w.array(&m.vertices, Self::vertex))?;
             w.field("curves", |w| w.array(&m.curves, Self::curve))?;
-            w.field("surfaces", |w| w.array(&m.surfaces, Self::surface))
+            w.field("surfaces", |w| w.array(&m.surfaces, Self::surface))?;
+            if m.sources.is_empty() {
+                return Ok(());
+            }
+            if m.sources.len() > MAX_SOURCES {
+                return Err(WriteError::Sources(m.sources.len()));
+            }
+            w.field("sources", |w| w.array(&m.sources, definition::put))
         })
     }
 
@@ -522,18 +570,21 @@ impl Writer {
                     w.field("sense", |w| w.sense(*sense))
                 })
             }),
-            Pcurve::Nurbs(n) => self.variant("nurbs", |w| {
-                w.object(|w| {
-                    w.field("degree", |w| w.uint(n.degree))?;
-                    w.field("knots", |w| w.nums(&n.knots))?;
-                    w.field("points", |w| w.points(&n.points))?;
-                    w.field("weights", |w| match &n.weights {
-                        Some(ws) => w.nums(ws),
-                        None => w.null(),
-                    })
-                })
-            }),
+            Pcurve::Nurbs(n) => self.variant("nurbs", |w| w.nurbs_pcurve(n)),
+            Pcurve::NurbsWeighted(n) => self.variant("nurbs_weighted", |w| w.nurbs_pcurve(n)),
         }
+    }
+
+    fn nurbs_pcurve(&mut self, n: &NurbsPcurve) -> W {
+        self.object(|w| {
+            w.field("degree", |w| w.uint(n.degree))?;
+            w.field("knots", |w| w.nums(&n.knots))?;
+            w.field("points", |w| w.points(&n.points))?;
+            w.field("weights", |w| match &n.weights {
+                Some(ws) => w.nums(ws),
+                None => w.null(),
+            })
+        })
     }
 
     fn edge(&mut self, e: &Edge) -> W {
@@ -571,6 +622,19 @@ impl Writer {
         })
     }
 
+    fn nurbs_curve(&mut self, n: &NurbsCurve) -> W {
+        self.object(|w| {
+            w.field("degree", |w| w.uint(n.degree))?;
+            w.field("knots", |w| w.nums(&n.knots))?;
+            w.field("points", |w| w.points(&n.points))?;
+            w.field("weights", |w| match &n.weights {
+                Some(ws) => w.nums(ws),
+                None => w.null(),
+            })?;
+            w.field("periodic", |w| w.bool(n.periodic))
+        })
+    }
+
     fn curve_carrier(&mut self, c: &CurveCarrier) -> W {
         match c {
             CurveCarrier::Line { origin, direction } => self.variant("line", |w| {
@@ -601,18 +665,9 @@ impl Writer {
                 major,
                 minor,
             } => self.variant("hyperbola", |w| w.conic(frame, *major, *minor)),
-            CurveCarrier::Nurbs(n) => self.variant("nurbs", |w| {
-                w.object(|w| {
-                    w.field("degree", |w| w.uint(n.degree))?;
-                    w.field("knots", |w| w.nums(&n.knots))?;
-                    w.field("points", |w| w.points(&n.points))?;
-                    w.field("weights", |w| match &n.weights {
-                        Some(ws) => w.nums(ws),
-                        None => w.null(),
-                    })?;
-                    w.field("periodic", |w| w.bool(n.periodic))
-                })
-            }),
+            CurveCarrier::Nurbs(n) => self.variant("nurbs", |w| w.nurbs_curve(n)),
+            CurveCarrier::NurbsWeighted(n) => self.variant("nurbs_weighted", |w| w.nurbs_curve(n)),
+            CurveCarrier::Form(f) => self.variant("form", |w| definition::put(w, &**f)),
             CurveCarrier::Polyline { points } => self.variant("polyline", |w| {
                 w.object(|w| w.field("points", |w| w.points(points)))
             }),
@@ -650,6 +705,22 @@ impl Writer {
         })
     }
 
+    fn nurbs_surface(&mut self, n: &NurbsSurface) -> W {
+        self.object(|w| {
+            w.field("u_degree", |w| w.uint(n.u_degree))?;
+            w.field("v_degree", |w| w.uint(n.v_degree))?;
+            w.field("u_knots", |w| w.nums(&n.u_knots))?;
+            w.field("v_knots", |w| w.nums(&n.v_knots))?;
+            w.field("points", |w| w.array(&n.points, |w, r| w.points(r)))?;
+            w.field("weights", |w| match &n.weights {
+                Some(ws) => w.array(ws, |w, r| w.nums(r)),
+                None => w.null(),
+            })?;
+            w.field("u_periodic", |w| w.bool(n.u_periodic))?;
+            w.field("v_periodic", |w| w.bool(n.v_periodic))
+        })
+    }
+
     fn surface_carrier(&mut self, s: &SurfaceCarrier) -> W {
         match s {
             SurfaceCarrier::Plane { frame } => self.variant("plane", |w| {
@@ -683,21 +754,11 @@ impl Writer {
                 major,
                 minor,
             } => self.variant("torus", |w| w.conic(frame, *major, *minor)),
-            SurfaceCarrier::Nurbs(n) => self.variant("nurbs", |w| {
-                w.object(|w| {
-                    w.field("u_degree", |w| w.uint(n.u_degree))?;
-                    w.field("v_degree", |w| w.uint(n.v_degree))?;
-                    w.field("u_knots", |w| w.nums(&n.u_knots))?;
-                    w.field("v_knots", |w| w.nums(&n.v_knots))?;
-                    w.field("points", |w| w.array(&n.points, |w, r| w.points(r)))?;
-                    w.field("weights", |w| match &n.weights {
-                        Some(ws) => w.array(ws, |w, r| w.nums(r)),
-                        None => w.null(),
-                    })?;
-                    w.field("u_periodic", |w| w.bool(n.u_periodic))?;
-                    w.field("v_periodic", |w| w.bool(n.v_periodic))
-                })
-            }),
+            SurfaceCarrier::Nurbs(n) => self.variant("nurbs", |w| w.nurbs_surface(n)),
+            SurfaceCarrier::NurbsWeighted(n) => {
+                self.variant("nurbs_weighted", |w| w.nurbs_surface(n))
+            }
+            SurfaceCarrier::Defined(d) => self.variant("defined", |w| definition::put(w, &**d)),
             SurfaceCarrier::Extrusion { profile, vector } => self.variant("extrusion", |w| {
                 w.object(|w| {
                     w.field("profile", |w| w.str(profile))?;
@@ -723,6 +784,26 @@ impl Writer {
             }
         }
     }
+}
+
+/// Whether `m` holds what only [`FORMAT_2`] has.
+fn second_form(m: &Model) -> bool {
+    !m.sources.is_empty()
+        || m.coedges
+            .iter()
+            .any(|c| matches!(c.pcurve, Some(Pcurve::NurbsWeighted(_))))
+        || m.surfaces.iter().any(|s| {
+            matches!(
+                s.carrier,
+                SurfaceCarrier::Defined(_) | SurfaceCarrier::NurbsWeighted(_)
+            )
+        })
+        || m.curves.iter().any(|c| {
+            matches!(
+                c.carrier,
+                CurveCarrier::NurbsWeighted(_) | CurveCarrier::Form(_)
+            )
+        })
 }
 
 fn sense_name(s: Sense) -> &'static str {
@@ -822,7 +903,16 @@ enum Value {
     Number(String),
     String(String),
     Array(Vec<Value>),
-    Object(Vec<(String, Value)>),
+    Object(Vec<Member>),
+}
+
+/// A key of an object and its value.
+#[derive(Debug)]
+struct Member {
+    key: String,
+    value: Value,
+    /// Whether the form has asked for it: what is left at the end the form does not have.
+    asked: OnceLock<()>,
 }
 
 struct Parser<'a> {
@@ -913,7 +1003,7 @@ impl Parser<'_> {
                     return fail("", ReadCause::TooDeep { offset: self.pos });
                 }
                 self.pos += 1;
-                let mut fields: Vec<(String, Value)> = Vec::new();
+                let mut fields: Vec<Member> = Vec::new();
                 self.space();
                 if self.peek() == Some(b'}') {
                     self.pos += 1;
@@ -925,14 +1015,17 @@ impl Parser<'_> {
                         return Err(self.syntax("a key"));
                     }
                     let key = self.string()?;
-                    if fields.iter().any(|(k, _)| *k == key) {
+                    if fields.iter().any(|m| m.key == key) {
                         return fail("", ReadCause::DuplicateKey(key));
                     }
                     self.space();
                     self.eat(b':', "`:`")?;
                     self.space();
-                    let v = self.value(depth + 1)?;
-                    fields.push((key, v));
+                    fields.push(Member {
+                        key,
+                        value: self.value(depth + 1)?,
+                        asked: OnceLock::new(),
+                    });
                     self.space();
                     match self.peek() {
                         Some(b',') => self.pos += 1,
@@ -1076,7 +1169,7 @@ fn child(at: &str, key: &str) -> String {
 }
 
 /// An object's fields.
-fn obj<'a>(v: &'a Value, at: &str) -> R<&'a [(String, Value)]> {
+fn obj<'a>(v: &'a Value, at: &str) -> R<&'a [Member]> {
     match v {
         Value::Object(f) => Ok(f),
         _ => fail(at, ReadCause::Expected("an object")),
@@ -1084,12 +1177,14 @@ fn obj<'a>(v: &'a Value, at: &str) -> R<&'a [(String, Value)]> {
 }
 
 /// A field that may be missing.
-fn get<'a>(o: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
-    o.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+fn get<'a>(o: &'a [Member], key: &str) -> Option<&'a Value> {
+    let m = o.iter().find(|m| m.key == key)?;
+    m.asked.get_or_init(|| ());
+    Some(&m.value)
 }
 
 /// A required field and its path.
-fn field<'a>(o: &'a [(String, Value)], key: &'static str, at: &str) -> R<(&'a Value, String)> {
+fn field<'a>(o: &'a [Member], key: &'static str, at: &str) -> R<(&'a Value, String)> {
     match get(o, key) {
         Some(v) => Ok((v, child(at, key))),
         None => fail(at, ReadCause::Missing(key)),
@@ -1097,19 +1192,14 @@ fn field<'a>(o: &'a [(String, Value)], key: &'static str, at: &str) -> R<(&'a Va
 }
 
 /// A required field read by `f`.
-fn req<T>(
-    o: &[(String, Value)],
-    key: &'static str,
-    at: &str,
-    f: impl FnOnce(&Value, &str) -> R<T>,
-) -> R<T> {
+fn req<T>(o: &[Member], key: &'static str, at: &str, f: impl FnOnce(&Value, &str) -> R<T>) -> R<T> {
     let (v, at) = field(o, key, at)?;
     f(v, &at)
 }
 
 /// A field that may be missing or `null`, read by `f`.
 fn opt<T>(
-    o: &[(String, Value)],
+    o: &[Member],
     key: &'static str,
     at: &str,
     f: impl FnOnce(&Value, &str) -> R<T>,
@@ -1185,11 +1275,13 @@ fn points_of<const N: usize>(v: &Value, at: &str) -> R<Vec<[f64; N]>> {
 
 /// An enum: its variant's name and data (`Null` for a variant written as its name alone).
 fn variant_of<'a>(v: &'a Value, at: &str) -> R<(&'a str, &'a Value, String)> {
-    static NOTHING: Value = Value::Null;
     match v {
-        Value::String(t) => Ok((t.as_str(), &NOTHING, at.to_string())),
+        Value::String(t) => Ok((t.as_str(), &Value::Null, at.to_string())),
         Value::Object(f) => match f.as_slice() {
-            [(k, v)] => Ok((k.as_str(), v, child(at, k))),
+            [m] => {
+                m.asked.get_or_init(|| ());
+                Ok((m.key.as_str(), &m.value, child(at, &m.key)))
+            }
             _ => fail(at, ReadCause::Expected("one kind")),
         },
         _ => fail(at, ReadCause::Expected("one kind")),
@@ -1230,12 +1322,13 @@ fn placement_of(v: &Value, at: &str) -> R<Placement> {
 fn model_of(v: &Value) -> R<Model> {
     let at = "";
     let o = obj(v, at)?;
-    match get(o, "format") {
-        Some(Value::String(s)) if s == FORMAT => {}
+    let second = match get(o, "format") {
+        Some(Value::String(s)) if s == FORMAT => false,
+        Some(Value::String(s)) if s == FORMAT_2 => true,
         Some(Value::String(s)) => return fail(at, ReadCause::Format(Some(s.clone()))),
         _ => return fail(at, ReadCause::Format(None)),
-    }
-    Ok(Model {
+    };
+    let model = Model {
         units: req(o, "units", at, units_of)?,
         tolerance: opt(o, "tolerance", at, f64_of)?,
         description: req(o, "description", at, strings_of)?,
@@ -1249,7 +1342,45 @@ fn model_of(v: &Value) -> R<Model> {
         vertices: req(o, "vertices", at, |v, at| list_of(v, at, vertex_of))?,
         curves: req(o, "curves", at, |v, at| list_of(v, at, curve_of))?,
         surfaces: req(o, "surfaces", at, |v, at| list_of(v, at, surface_of))?,
-    })
+        // Not a key of the first form: there it is ignored as any other.
+        sources: if second {
+            opt(o, "sources", at, sources_of)?.unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+    };
+    if !second && second_form(&model) {
+        return fail(at, ReadCause::Format(Some(FORMAT.to_owned())));
+    }
+    if second && let Some((at, key)) = not_asked(v) {
+        return fail(at.trim_start_matches('.'), ReadCause::UnknownKey(key));
+    }
+    Ok(model)
+}
+
+/// The first key in `v` that the form did not ask for, and where it is under `v`.
+fn not_asked(v: &Value) -> Option<(String, String)> {
+    match v {
+        Value::Object(members) => members.iter().find_map(|m| {
+            if m.asked.get().is_some() {
+                not_asked(&m.value).map(|(at, key)| (format!(".{}{at}", m.key), key))
+            } else {
+                Some((String::new(), m.key.clone()))
+            }
+        }),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| not_asked(v).map(|(at, key)| (format!("[{i}]{at}"), key))),
+        _ => None,
+    }
+}
+
+fn sources_of(v: &Value, at: &str) -> R<Vec<Source>> {
+    match v {
+        Value::Array(all) if all.len() > MAX_SOURCES => fail(at, ReadCause::Sources(all.len())),
+        _ => list_of(v, at, definition::take),
+    }
 }
 
 fn units_of(v: &Value, at: &str) -> R<LengthUnit> {
@@ -1388,13 +1519,19 @@ fn pcurve_of(v: &Value, at: &str) -> R<Pcurve> {
             minor: req(i, "minor", at, f64_of)?,
             sense: req(i, "sense", at, sense_of)?,
         },
-        "nurbs" => Pcurve::Nurbs(NurbsPcurve {
-            degree: req(i, "degree", at, degree_of)?,
-            knots: req(i, "knots", at, floats_of)?,
-            points: req(i, "points", at, points_of::<2>)?,
-            weights: opt(i, "weights", at, floats_of)?,
-        }),
+        "nurbs" => Pcurve::Nurbs(nurbs_pcurve_of(inner, at)?),
+        "nurbs_weighted" => Pcurve::NurbsWeighted(nurbs_pcurve_of(inner, at)?),
         t => return unknown(at, t),
+    })
+}
+
+fn nurbs_pcurve_of(v: &Value, at: &str) -> R<NurbsPcurve> {
+    let i = obj(v, at)?;
+    Ok(NurbsPcurve {
+        degree: req(i, "degree", at, degree_of)?,
+        knots: req(i, "knots", at, floats_of)?,
+        points: req(i, "points", at, points_of::<2>)?,
+        weights: opt(i, "weights", at, floats_of)?,
     })
 }
 
@@ -1442,6 +1579,17 @@ fn curve_of(v: &Value, at: &str) -> R<Curve> {
     })
 }
 
+fn nurbs_curve_of(v: &Value, at: &str) -> R<NurbsCurve> {
+    let i = obj(v, at)?;
+    Ok(NurbsCurve {
+        degree: req(i, "degree", at, degree_of)?,
+        knots: req(i, "knots", at, floats_of)?,
+        points: req(i, "points", at, points_of::<3>)?,
+        weights: opt(i, "weights", at, floats_of)?,
+        periodic: req(i, "periodic", at, bool_of)?,
+    })
+}
+
 fn curve_carrier_of(v: &Value, at: &str) -> R<CurveCarrier> {
     let (tag, inner, at) = variant_of(v, at)?;
     let at = at.as_str();
@@ -1469,13 +1617,9 @@ fn curve_carrier_of(v: &Value, at: &str) -> R<CurveCarrier> {
             major: req(i, "major", at, f64_of)?,
             minor: req(i, "minor", at, f64_of)?,
         },
-        "nurbs" => CurveCarrier::Nurbs(NurbsCurve {
-            degree: req(i, "degree", at, degree_of)?,
-            knots: req(i, "knots", at, floats_of)?,
-            points: req(i, "points", at, points_of::<3>)?,
-            weights: opt(i, "weights", at, floats_of)?,
-            periodic: req(i, "periodic", at, bool_of)?,
-        }),
+        "nurbs" => CurveCarrier::Nurbs(nurbs_curve_of(inner, at)?),
+        "nurbs_weighted" => CurveCarrier::NurbsWeighted(nurbs_curve_of(inner, at)?),
+        "form" => CurveCarrier::Form(Box::new(definition::take(inner, at)?)),
         "polyline" => CurveCarrier::Polyline {
             points: req(i, "points", at, points_of::<3>)?,
         },
@@ -1498,6 +1642,20 @@ fn surface_of(v: &Value, at: &str) -> R<Surface> {
     Ok(Surface {
         id: req(o, "id", at, string_of)?,
         carrier: req(o, "carrier", at, surface_carrier_of)?,
+    })
+}
+
+fn nurbs_surface_of(v: &Value, at: &str) -> R<NurbsSurface> {
+    let i = obj(v, at)?;
+    Ok(NurbsSurface {
+        u_degree: req(i, "u_degree", at, degree_of)?,
+        v_degree: req(i, "v_degree", at, degree_of)?,
+        u_knots: req(i, "u_knots", at, floats_of)?,
+        v_knots: req(i, "v_knots", at, floats_of)?,
+        points: req(i, "points", at, |v, at| list_of(v, at, points_of::<3>))?,
+        weights: opt(i, "weights", at, |v, at| list_of(v, at, floats_of))?,
+        u_periodic: req(i, "u_periodic", at, bool_of)?,
+        v_periodic: req(i, "v_periodic", at, bool_of)?,
     })
 }
 
@@ -1527,16 +1685,9 @@ fn surface_carrier_of(v: &Value, at: &str) -> R<SurfaceCarrier> {
             major: req(i, "major", at, f64_of)?,
             minor: req(i, "minor", at, f64_of)?,
         },
-        "nurbs" => SurfaceCarrier::Nurbs(NurbsSurface {
-            u_degree: req(i, "u_degree", at, degree_of)?,
-            v_degree: req(i, "v_degree", at, degree_of)?,
-            u_knots: req(i, "u_knots", at, floats_of)?,
-            v_knots: req(i, "v_knots", at, floats_of)?,
-            points: req(i, "points", at, |v, at| list_of(v, at, points_of::<3>))?,
-            weights: opt(i, "weights", at, |v, at| list_of(v, at, floats_of))?,
-            u_periodic: req(i, "u_periodic", at, bool_of)?,
-            v_periodic: req(i, "v_periodic", at, bool_of)?,
-        }),
+        "nurbs" => SurfaceCarrier::Nurbs(nurbs_surface_of(inner, at)?),
+        "nurbs_weighted" => SurfaceCarrier::NurbsWeighted(nurbs_surface_of(inner, at)?),
+        "defined" => SurfaceCarrier::Defined(Box::new(definition::take(inner, at)?)),
         "extrusion" => SurfaceCarrier::Extrusion {
             profile: req(i, "profile", at, string_of)?,
             vector: req(i, "vector", at, fixed)?,

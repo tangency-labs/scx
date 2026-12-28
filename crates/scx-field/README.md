@@ -20,6 +20,7 @@ the interface for querying one, and the file format.
 - `Field`: the trait for values, gradients and bounds over a box.
 - `Provider`: resolves references to outside geometry.
 - `Node`, `Aabb`, `Interval`, `SampleWork`, `Error`.
+- `branch::lower` exposes the competing zero surfaces of a sign expression.
 
 A cylinder of radius 1 about the z axis, built from its formula:
 
@@ -53,6 +54,31 @@ assert_eq!(graph.root, surface);
 - A rigid node evaluates `child(Rᵀ(p − t))` at parent point `p`. The stored row-major matrix `R` and translation `t` define that expression. The gradient in the parent frame is `R` times the local gradient. Bounds enclose the same transpose pullback.
 - The columns of `R` give the local axes in parent coordinates. Validation uses `scx_num::affine_fit::proper_axes` with the kernel frame tolerance `δ = 8 × f64::EPSILON`. Squared lengths must be within δ of one, pairwise dot products within δ of zero and the determinant at least 1 − δ. Validation preserves the stored coefficients. For exactly orthogonal `R`, the pullback inverts the placement `q ↦ Rq + t`. Rounding can break this identity, so a validated placement alone cannot certify distance preservation.
 - An external node refers to one asset and revision. The application binds the graph to its asset namespace. The resolver is responsible for checking identity, availability and revision. A graph round trip preserves the reference alone.
+
+## Sign supports
+
+A mesher interested in where two branches meet can use `branch::lower`. It returns ordinary
+graphs for the scalar supports and a postfix program combining them. Evaluate all the graphs
+with the same point and bindings. Propagate any failure before interpreting the program.
+Each field instruction pushes one signed sample. Each binary instruction removes the right
+operand, then the left, and pushes their minimum, maximum or difference (maximum with the
+negative right operand). A zero stays zero under negation, including where two supports tie.
+
+For example, the zero surfaces of `x - max(y, z)` come from `x - y` and `x - z`. The program
+takes their minimum because subtraction reverses the order of the second operands. The same
+rule handles division by a negative literal. Multiplication by a variable and other operations
+of unknown monotonicity stay intact. Splitting preserves arithmetic order within each branch.
+It may expose overflow in a branch that previously lost a comparison.
+
+The program represents signs only. A box in a Boolean operand splits into six planes, while
+a box used in arithmetic, moved by a rigid node or negated keeps its distance formula. Reverse comparisons can reuse a field
+by taking its difference from an everywhere-negative field. Neither a unique normal nor a
+regular surface is guaranteed, and the original graph remains the source for distance queries.
+
+The pass charges the caller's budget for graph validation, each appended or visited node,
+support keys and postfix instructions. It polls the caller's stop flag and limits the program to
+255 instructions, the number of fields to 64 and each of the additional scratch nodes and
+combined output nodes to 65,536. Exhaustion returns no partial program.
 
 ## Wire format
 

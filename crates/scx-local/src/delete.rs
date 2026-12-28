@@ -91,7 +91,8 @@
 //! edges (`capped`); a face whose box meets a capped piece's is named. The result contract is not run
 //! (research 78 R11). The input is read only.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
@@ -101,7 +102,7 @@ use scx_brep::{
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
-use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
+use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
@@ -400,7 +401,8 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A hole loop whose sense does not show (a loop round a cylinder, an unproved area).
+    /// A loop whose sense does not show: a hole's (a loop round a cylinder, an unproved area), or
+    /// one that winds round its surface once the gap is closed and needs a seam edge.
     LoopSense {
         /// The face.
         face: FaceId,
@@ -679,7 +681,10 @@ fn counted<R>(budget: &mut Budget, cx: &mut Cx<'_>, f: impl FnOnce(&mut Budget, 
     read
 }
 
-/// The deletion of `faces` and of those of `ends` that close with them, which are said.
+/// The deletion of `faces` and of those of `ends` that close with them, which are said. Where a triangle
+/// of `ends` stays, as nothing is shown of it, there is no deletion, whatever closure could be found: the
+/// refusal is that end's, or the own one of another gap of the pick. An end with more to it has a
+/// place on the closed body, but it may not be gone from it ([`end_panels::lost`]).
 fn delete_ending(
     body: &Brep,
     faces: &[FaceId],
@@ -688,8 +693,29 @@ fn delete_ending(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     let gone = ends.with(faces);
+    // decided before anything is planned: with a triangle that is not shown to close no body is made
+    let left = ends.left();
+    if let Some(stays) = left
+        && counted(budget, cx, |b, stop| {
+            end_panels::alone(body, stays, &gone, b, stop)
+        })?
+    {
+        return Err(end_panels::stays(stays));
+    }
     match delete_named(body, &gone, &BTreeMap::new(), budget, cx) {
-        Ok(done) => Ok(ends.say(done, body, faces)),
+        Ok(done) => {
+            // the other gaps of the pick close, and have no cause of their own to tell
+            let lost = match left {
+                None => counted(budget, cx, |b, stop| {
+                    end_panels::lost(body, &gone, &done, b, stop)
+                })?,
+                left => left,
+            };
+            match lost {
+                Some(stays) => Err(end_panels::stays(stays)),
+                None => Ok(ends.say(done, body, faces)),
+            }
+        }
         Err(e) => Err(counted(budget, cx, |b, stop| {
             ends.named(body, &gone, e, b, stop)
         })),
@@ -1003,10 +1029,12 @@ fn planning<'a, 'b>(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances,
     }
@@ -10823,6 +10851,305 @@ fn pair_places(
     Ok(Some(hits))
 }
 
+/// Check a section-compatible pair in distance order. A refused closure
+/// still tells `closure_moves` where its nearest pair would meet. Keep
+/// only that proposal while trying the others. If a pair fits, the
+/// ordinary path below records its moves instead.
+fn try_spokes(
+    work: &mut Work<'_, '_>,
+    spokes: &[(EdgeId, Curve)],
+    moved: BTreeMap<VertexId, Point3>,
+    prior: &BTreeMap<VertexId, Point3>,
+    before: usize,
+) -> Result<Option<Extended>, LocalError> {
+    let trial = extend(work, spokes, &moved, prior);
+    if let Some(seen) = &mut work.proposed {
+        if matches!(trial, Ok(Some(_))) {
+            seen.truncate(before);
+        } else if seen.len() == before {
+            seen.push(moved);
+        }
+    }
+    trial
+}
+
+/// The deleted faces across the gap edges of `runs`, in id order.
+fn across_gap(body: &Brep, runs: &[Run]) -> Result<Vec<FaceId>, LocalError> {
+    let mut gone = BTreeSet::new();
+    for r in runs {
+        let e = gap_edge(body, r)?;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        gone.extend(edge.fins().map(|f| f.face).filter(|f| *f != r.face));
+    }
+    Ok(gone.into_iter().collect())
+}
+
+/// Two places the junctions of a gap could close at, and how far they move the four old ones.
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    a: Point3,
+    b: Point3,
+    /// The four distances' sum, enclosed: a gap far longer than the tie asked about rounds a
+    /// plain sum either way with the order the four are added in.
+    moves: Ivl,
+}
+
+impl Pair {
+    /// Whether this pair moves the junctions farther than `kept` for certain: by more than each
+    /// pair's four distances, read to the tolerance, can take up.
+    fn past(&self, kept: &Self, tol: f64) -> bool {
+        self.moves.lo > (kept.moves + Ivl::from(8.) * Ivl::from(tol)).hi
+    }
+}
+
+/// A float in its total order.
+#[derive(Debug, Clone, Copy)]
+struct Total(f64);
+
+impl PartialEq for Total {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+
+impl Eq for Total {}
+
+impl PartialOrd for Total {
+    fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Total {
+    fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// A place an end could close at: how far it moves the end's two old junctions, enclosed, then
+/// its coordinates.
+type Place = [Total; 5];
+
+/// The pairs of places, one of each end's, the least move first ([`Ranked::walk`]). A pair's
+/// move is its two places' sum, so the two lists alone are kept, not their product. The order is
+/// the same whichever end, junction or place is given first: of pairs that move the junctions
+/// alike, the places at one end, told by where it was, decide.
+struct Ranked {
+    ends: [Vec<Place>; 2],
+    /// The second end given is `ends[0]`.
+    turned: bool,
+    tol: f64,
+}
+
+impl Ranked {
+    /// `old` are the places each end's junctions `j` had, `places` those it could go to: a unit
+    /// each.
+    fn new(
+        budget: &mut Budget,
+        stop: &Stop,
+        old: [[Point3; 2]; 2],
+        j: [[VertexId; 2]; 2],
+        places: [&[Point3]; 2],
+        tol: f64,
+    ) -> Result<Self, LocalError> {
+        let xyz = |p: Point3| [p.x, p.y, p.z].map(Total);
+        let end = |old: [Point3; 2], [j0, j1]: [VertexId; 2]| {
+            let mut at = old.map(xyz);
+            at.sort_unstable();
+            (at, j0.min(j1))
+        };
+        let far = |p: Point3, q: Point3| {
+            Vec3::new(
+                Ivl::difference(p.x, q.x),
+                Ivl::difference(p.y, q.y),
+                Ivl::difference(p.z, q.z),
+            )
+            .norm()
+        };
+        let mut sorted = |[o0, o1]: [Point3; 2], places: &[Point3]| {
+            let mut heap = BinaryHeap::new();
+            for &p in places {
+                metered(budget, stop, 1)?;
+                let moves = far(p, o0) + far(p, o1);
+                let [x, y, z] = xyz(p);
+                heap.push(Reverse([Total(moves.lo), Total(moves.hi), x, y, z]));
+            }
+            let mut out = Vec::new();
+            while let Some(Reverse(p)) = heap.pop() {
+                metered(budget, stop, 0)?;
+                out.push(p);
+            }
+            Ok::<_, LocalError>(out)
+        };
+        let turned = end(old[1], j[1]) < end(old[0], j[0]);
+        let ends = [sorted(old[0], places[0])?, sorted(old[1], places[1])?];
+        let ends = if turned {
+            let [a, b] = ends;
+            [b, a]
+        } else {
+            ends
+        };
+        Ok(Self { ends, turned, tol })
+    }
+
+    /// The pairs from the first.
+    fn walk(&self) -> Walk<'_> {
+        let mut walk = Walk {
+            of: self,
+            next: BinaryHeap::new(),
+        };
+        walk.add(0, 0);
+        walk
+    }
+
+    fn pair(&self, i: usize, k: usize) -> Option<Pair> {
+        let [p, q] = [self.ends[0].get(i)?, self.ends[1].get(k)?];
+        let at = |p: &Place| Point3::new(p[2].0, p[3].0, p[4].0);
+        let moves = Ivl::new(p[0].0, p[1].0) + Ivl::new(q[0].0, q[1].0);
+        let (a, b) = if self.turned {
+            (at(q), at(p))
+        } else {
+            (at(p), at(q))
+        };
+        Some(Pair { a, b, moves })
+    }
+}
+
+/// [`Ranked`]'s pairs in order. It holds one pair at most for each place of the first end: a
+/// pair's successors, one place on at either end, have no lesser lower end and are later among
+/// equals.
+struct Walk<'a> {
+    of: &'a Ranked,
+    next: BinaryHeap<Reverse<(Total, usize, usize)>>,
+}
+
+impl Walk<'_> {
+    fn add(&mut self, i: usize, k: usize) {
+        if let Some(p) = self.of.pair(i, k) {
+            self.next.push(Reverse((Total(p.moves.lo), i, k)));
+        }
+    }
+
+    /// The next pair whose places stand apart; every pair read costs a unit.
+    fn next(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Option<Pair>, LocalError> {
+        while !self.next.is_empty() {
+            metered(budget, stop, 1)?;
+            let Some(Reverse((_, i, k))) = self.next.pop() else {
+                break;
+            };
+            self.add(i, k + 1);
+            if k == 0 {
+                self.add(i + 1, 0);
+            }
+            if let Some(p) = self.of.pair(i, k)
+                && p.a.distance(p.b) > self.of.tol
+            {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Which pair of places a gap closes at.
+#[derive(Debug)]
+enum Closing {
+    None,
+    /// The one, with its trims where they were asked for.
+    One(Pair, Option<Extended>),
+    /// More than one that move the junctions alike.
+    Tied,
+}
+
+/// Of `pairs`, the junctions `j` for each end, the one that closes the gap on a piece of `found`:
+/// the first, in the order of their moves, that leaves every spoke a length.
+///
+/// Pairs that move the junctions alike with the first on the section ([`Pair::past`]) are asked
+/// together, and no others. A crossing on the
+/// stretch between an end's two old junctions has the least sum, so none of them lies there, and
+/// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
+/// none does, the refusal of one is the answer: past it a farther pair closes round the far side
+/// of a cylinder. Where a spoke shrinks to nothing at a pair there is no closure, so one as near that
+/// closes is the answer; no farther one stands in for it.
+/// `prior` holds every other vertex known to move, so a length missing here is missing for good.
+/// With `trimmed` false the spokes are trimmed later, beside others: then a pair whose ends pass, or
+/// failing that one that leaves a spoke no length, is given for the caller's own trims to refuse,
+/// unless one alike closes. Any other error is the answer.
+fn closing(
+    work: &mut Work<'_, '_>,
+    found: &[IntersectionCurve],
+    spokes: &[(EdgeId, Curve)],
+    prior: &BTreeMap<VertexId, Point3>,
+    [ja, jb]: [[VertexId; 2]; 2],
+    pairs: &Ranked,
+    trimmed: bool,
+) -> Result<Closing, LocalError> {
+    let tol = work.tol;
+    // Whether a pair is on the section is read to the rounding of its coordinates too: one that
+    // may be is no answer, but where it closes neither is one like it.
+    let reach = |q: Point3| tol + 16.0 * f64::EPSILON * q.x.abs().max(q.y.abs()).max(q.z.abs());
+    let before = work.proposed.as_ref().map_or(0, Vec::len);
+    let mut kept: Option<(Pair, Option<Extended>)> = None;
+    let mut refused: Option<(Pair, Option<LocalError>)> = None;
+    let mut no_length: Option<Pair> = None;
+    let mut maybe = false;
+    // The first pair on the section, whatever came of it: those asked are the ones alike with it, and
+    // no later one's outcome lets in a farther pair.
+    let mut nearest: Option<Pair> = None;
+    let mut walk = pairs.walk();
+    while let Some(pair) = walk.next(work.budget, work.stop)? {
+        // The rest move them no less. Nor does a farther one stand in where a spoke shrinks to
+        // nothing: that closure leaves a side of the gap no room, and the farther one folds it.
+        if nearest.is_some_and(|n| pair.past(&n, tol)) {
+            break;
+        }
+        let (pa, pb) = (pair.a, pair.b);
+        if let Some((k, _)) = &kept
+            && pa.distance(k.a) <= tol
+            && pb.distance(k.b) <= tol
+        {
+            continue;
+        }
+        let on = piece_through(work, found, &[(pa, tol), (pb, tol)])?.is_some();
+        if !on && piece_through(work, found, &[(pa, reach(pa)), (pb, reach(pb))])?.is_none() {
+            continue;
+        }
+        if on {
+            nearest = nearest.or(Some(pair));
+        }
+        let moved = BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
+        let trial = if on && trimmed && kept.is_none() {
+            try_spokes(work, spokes, moved, prior, before)
+        } else {
+            extend(work, spokes, &moved, prior)
+        };
+        match trial {
+            Ok(Some(_)) if kept.is_some() || (on && maybe) => return Ok(Closing::Tied),
+            Ok(Some(_)) if !on => maybe = true,
+            Ok(Some(trims)) => kept = Some((pair, trimmed.then_some(trims))),
+            Ok(None) => no_length = no_length.or_else(|| on.then_some(pair)),
+            Err(LocalError::Refused(LocalRefusal::Replace(
+                e @ (ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. }),
+            ))) => {
+                if on && refused.is_none() {
+                    refused = Some((pair, trimmed.then(|| e.into())));
+                }
+            }
+            // Undecided, whatever another alike says.
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(match (kept, refused) {
+        (Some((pair, trims)), _) => Closing::One(pair, trims),
+        (None, Some((_, Some(e)))) => return Err(e),
+        (None, Some((pair, None))) => Closing::One(pair, None),
+        (None, None) => match no_length {
+            Some(pair) if !trimmed => Closing::One(pair, None),
+            _ => Closing::None,
+        },
+    })
+}
+
 /// Four runs closing to an edge between runs `t` and `t + 2`.
 fn meet_edge(
     work: &mut Work<'_, '_>,
@@ -10839,7 +11166,7 @@ fn meet_edge(
     let Some(hits) = pair_places(work, runs, spokes, corners, t)? else {
         return Ok(None);
     };
-    let [(old_a, ref at_a), (old_b, ref at_b)] = hits[..] else {
+    let [(_, ref at_a), (_, ref at_b)] = hits[..] else {
         return Err(LocalDefect::Boundary.into());
     };
     // The new edge on runs t and t+2's surfaces, from B to A.
@@ -10851,6 +11178,18 @@ fn meet_edge(
     // its old end on the circle's far crossing, the round's arc meets the side on the near
     // one). Every pair is decided exactly; with one crossing each there is one pair, held to
     // the piece below as before.
+    let (ja, jb) = (
+        [nth(runs, t)?.junction, nth(runs, at(t + 1))?.junction],
+        [
+            nth(runs, at(t + 2))?.junction,
+            nth(runs, at(t + 3))?.junction,
+        ],
+    );
+    // Where the carried seams' own ends go turns on no pair, so each pair is asked with them moved.
+    // An error of the lift is the answer whatever the pairs say. Seams that do not reach the new edge
+    // are no error: a tie between the pairs is still told first.
+    let lifted = lift_seams(work, runs, carried, [t, at(t + 2)], corners)?;
+    let mut prepared = None;
     let mut pieces = None;
     let (pa, pb) = if let ([pa], [pb]) = (&at_a[..], &at_b[..]) {
         (*pa, *pb)
@@ -10858,27 +11197,33 @@ fn meet_edge(
         let NewCurve::Pieces(found, _) = work.section(gap_edge, ft, fo, corners)? else {
             return Ok(None);
         };
-        let mut pairs: Vec<(f64, Point3, Point3)> = at_a
-            .iter()
-            .flat_map(|&pa| {
-                at_b.iter()
-                    .map(move |&pb| (pa.distance(old_a) + pb.distance(old_b), pa, pb))
-            })
-            .filter(|(_, pa, pb)| pa.distance(*pb) > tol)
-            .collect();
-        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut held = None;
-        for &(_, pa, pb) in &pairs {
-            if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
-                held = Some((pa, pb));
-                break;
-            }
+        // How far a pair moves all four old junctions. One of each two alone may stand as far
+        // from the wrong crossing as from the right one: the tip of a rim round's flat end lies
+        // in the plane through the cylinder's axis.
+        let mut old = [Point3::ORIGIN; 4];
+        for (p, j) in old.iter_mut().zip(ja.into_iter().chain(jb)) {
+            *p = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
         }
-        let Some((pa, pb)) = held else {
-            return Ok(None);
+        let [a0, a1, b0, b1] = old;
+        let (old, j) = ([[a0, a1], [b0, b1]], [ja, jb]);
+        let pairs = Ranked::new(work.budget, work.stop, old, j, [at_a, at_b], tol)?;
+        let mut known = prior.clone();
+        if let Some(lifted) = &lifted {
+            known.extend(lifted.iter().map(|(q, c)| (c.vertex, *q)));
+        }
+        let kept = match closing(work, &found, spokes, &known, j, &pairs, carried.is_empty())? {
+            Closing::None => return Ok(None),
+            Closing::Tied => {
+                let faces = across_gap(body, runs)?;
+                return Err(DeleteUnsupported::Ambiguous { faces }.into());
+            }
+            Closing::One(kept, trims) => {
+                prepared = trims;
+                kept
+            }
         };
         pieces = Some(found);
-        (pa, pb)
+        (kept.a, kept.b)
     };
     // The intersection tolerance bounds the surface residual.
     // The length of a straight ridge uses the coincidence zone.
@@ -10894,15 +11239,8 @@ fn meet_edge(
     if pa.distance(pb) <= reach {
         return Ok(None);
     }
-    let (ja, jb) = (
-        [nth(runs, t)?.junction, nth(runs, at(t + 1))?.junction],
-        [
-            nth(runs, at(t + 2))?.junction,
-            nth(runs, at(t + 3))?.junction,
-        ],
-    );
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
-    let Some(lifted) = lift_seams(work, runs, carried, [t, at(t + 2)], corners)? else {
+    let Some(lifted) = lifted else {
         return Ok(None);
     };
     let mut moved = BTreeMap::new();
@@ -10918,10 +11256,15 @@ fn meet_edge(
     if let Some(seen) = &mut work.proposed {
         seen.push(moved.clone());
     }
-    let mut all = spokes.to_vec();
-    all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
-    let Some(spokes) = extend(work, &all, &moved, prior)? else {
-        return Ok(None);
+    let spokes = if let Some(trimmed) = prepared {
+        trimmed
+    } else {
+        let mut all = spokes.to_vec();
+        all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
+        let Some(trimmed) = extend(work, &all, &moved, prior)? else {
+            return Ok(None);
+        };
+        trimmed
     };
     let pieces = if let Some(pieces) = pieces {
         pieces
@@ -10989,6 +11332,151 @@ fn meet_edge(
     }))
 }
 
+/// What a reading proves. `Open` is neither: it may not stand for `No`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proved {
+    Yes,
+    No,
+    Open,
+}
+
+/// Charges `units` of the caller's budget and asks its stop: either is the answer, never an open
+/// reading.
+fn metered(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(budget.charge(units).map_err(CurveError::Exhausted)?)
+}
+
+/// Whether `curve` passes `point` within the tolerance strictly inside the trim `span`, both the
+/// trim's ends farther than that ([`trim_passes`], from the foot on the whole curve, lifted by
+/// whole periods). [`Work::on_run`] takes a point past an end by the tolerance over the speed
+/// there, which on a flat ellipse is far.
+fn inside_trim(
+    work: &mut Work<'_, '_>,
+    curve: &Curve,
+    span: Extent1d,
+    point: Point3,
+) -> Result<Proved, LocalError> {
+    let at = work.foot_on(curve, point)?.foot().at;
+    let at = match curve.domain() {
+        ParamDomain::Periodic { period, .. } if period > 0. => {
+            span.min() + (at - span.min()).rem_euclid(period)
+        }
+        _ => at,
+    };
+    let (tol, budget, stop) = (work.tol, &mut *work.budget, work.stop);
+    trim_passes(curve, span, at, point, tol, &mut |units| {
+        metered(budget, stop, units)
+    })
+}
+
+/// [`inside_trim`] by enclosures alone, `at` only the first place tried. Every distance is
+/// enclosed with `point` taken off the curve's origin first, so a body far out is not read to its
+/// coordinates' rounding. `charge` is asked before every piece, for what its hull reads.
+fn trim_passes(
+    curve: &Curve,
+    span: Extent1d,
+    at: f64,
+    point: Point3,
+    tol: f64,
+    charge: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<Proved, LocalError> {
+    /// Pieces halved before the answer stays open.
+    const PIECES: usize = 256;
+    /// Knots inside a piece at most when its hull is read.
+    const KNOTS: usize = 16;
+    let (lo, hi) = (span.min(), span.max());
+    let unit = enclosure_units(curve);
+    let mut gap = |a: f64, b: f64, spans: usize| -> Result<Ivl, LocalError> {
+        charge(unit * spans as u64)?;
+        Ok(match curve {
+            Curve::Nurbs(_) if a < b => {
+                let q = curve.enclose_over(a, b);
+                Vec3::new(
+                    q.x - Ivl::from(point.x),
+                    q.y - Ivl::from(point.y),
+                    q.z - Ivl::from(point.z),
+                )
+                .norm()
+            }
+            _ => curve.point_about(Ivl::new(a, b), point).norm(),
+        })
+    };
+    let ends = [gap(lo, lo, 1)?, gap(hi, hi, 1)?];
+    if ends.iter().any(|d| d.hi <= tol) {
+        return Ok(Proved::No);
+    }
+    if !ends.iter().all(|d| d.lo > tol) {
+        return Ok(Proved::Open);
+    }
+    if lo < at && at < hi && gap(at, at, 1)?.hi <= tol {
+        return Ok(Proved::Yes);
+    }
+    let mut halved = 0;
+    let mut left = vec![(lo, hi)];
+    while let Some((a, b)) = left.pop() {
+        // A hull reads every span it meets, so a long piece is parted at a knot first.
+        let mut inner = 0;
+        if let Curve::Nurbs(n) = curve {
+            let from = n.knots().partition_point(|k| *k <= a);
+            let to = n.knots().partition_point(|k| *k < b);
+            inner = to.saturating_sub(from);
+            if inner > KNOTS
+                && let Some(&m) = n.knots().get(from + inner / 2)
+            {
+                left.extend([(a, m), (m, b)]);
+                continue;
+            }
+        }
+        if gap(a, b, inner + 1)?.lo > tol {
+            continue;
+        }
+        let m = a.midpoint(b);
+        if halved == PIECES || !(a < m && m < b) {
+            return Ok(Proved::Open);
+        }
+        halved += 1;
+        if gap(m, m, 1)?.hi <= tol {
+            return Ok(Proved::Yes);
+        }
+        left.extend([(a, m), (m, b)]);
+    }
+    Ok(Proved::No)
+}
+
+/// A junction of one closure can be strictly inside both of the
+/// corresponding spokes of the other closure. Those trims would cross
+/// inside a loop. Check the actual finite runs, including their periods,
+/// rather than ordering the parameters of a closed curve.
+fn passes_junction(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    candidate: &Candidate,
+    other: &Candidate,
+) -> Result<Proved, LocalError> {
+    let mut open = false;
+    for (&vertex, &point) in &other.places {
+        let (mut inside, mut maybe) = (0, 0);
+        for (r, (edge, _)) in runs.iter().zip(spokes) {
+            if other.survivor.get(&r.junction) != Some(&vertex) {
+                continue;
+            }
+            let (curve, span) = candidate.spokes.get(edge).ok_or(LocalDefect::Boundary)?;
+            match inside_trim(work, curve, *span, point)? {
+                Proved::Yes => inside += 1,
+                Proved::Open => maybe += 1,
+                Proved::No => {}
+            }
+        }
+        if inside == 2 {
+            return Ok(Proved::Yes);
+        }
+        open |= inside + maybe == 2;
+    }
+    Ok(if open { Proved::Open } else { Proved::No })
+}
+
 /// Of the two pairs of a four-run collapse that both close ([`meet_edge`] for `t` 0 and 1),
 /// the one every spoke meets first (PF4140): the index in `found` of the candidate that moves
 /// each junction, along its spoke and the same way as the other candidate, the shorter
@@ -10996,9 +11484,9 @@ fn meet_edge(
 /// first far face; the other pair's meet lies past that, so its patch crosses the first pair's
 /// faces (a narrow flat across a block's corner whose top rises away from the flat: the two
 /// sides meet at the sharp corner, the top and the bottom only far beyond it). `None` where
-/// the spokes disagree, a junction stays put or the two move it opposite ways, or a spoke is
-/// periodic (its parameter has no one order): the collapse stays ambiguous. Decided on the
-/// spokes' own parameters, no constant.
+/// the spokes disagree, a junction stays put or the two move it opposite ways, or a periodic
+/// spoke leaves the choice ambiguous. For a periodic spoke only an
+/// interior crossing of one candidate rules it out, and only where the converse is ruled out too.
 fn met_first(
     work: &mut Work<'_, '_>,
     runs: &[Run],
@@ -11010,11 +11498,24 @@ fn met_first(
     if runs.len() != 4 || spokes.len() != 4 || found.len() != 2 {
         return Ok(None);
     }
+    if spokes
+        .iter()
+        .any(|(_, c)| matches!(c.domain(), ParamDomain::Periodic { .. }))
+        && let [a, b] = found
+    {
+        return Ok(
+            match (
+                passes_junction(work, runs, spokes, a, b)?,
+                passes_junction(work, runs, spokes, b, a)?,
+            ) {
+                (Proved::Yes, Proved::No) => Some(1),
+                (Proved::No, Proved::Yes) => Some(0),
+                _ => None,
+            },
+        );
+    }
     let mut pick: Option<usize> = None;
     for (r, (_, curve)) in runs.iter().zip(spokes) {
-        if matches!(curve.domain(), ParamDomain::Periodic { .. }) {
-            return Ok(None);
-        }
         let j = r.junction;
         let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
         let at_old = work.foot_on(curve, old)?.foot().at;
@@ -11087,6 +11588,10 @@ fn lift_seams<'c>(
     main: [usize; 2],
     corners: &[Point3; 8],
 ) -> Result<Option<Vec<(Point3, &'c Carry)>>, LocalError> {
+    #[cfg(test)]
+    if let Some(e) = slide::tests::enter(work.stop, slide::tests::Step::Lift) {
+        return Err(e);
+    }
     let body = work.body;
     let mut lifted = Vec::with_capacity(carried.len());
     for c in carried {
@@ -11426,6 +11931,13 @@ fn extend(
     moved: &BTreeMap<VertexId, Point3>,
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Extended>, LocalError> {
+    #[cfg(test)]
+    for (v, p) in moved {
+        let step = slide::tests::Step::Moved(*v, [p.x, p.y, p.z].map(f64::to_bits));
+        if let Some(e) = slide::tests::enter(work.stop, step) {
+            return Err(e);
+        }
+    }
     let mut all = prior.clone();
     all.extend(moved.iter().map(|(v, p)| (*v, *p)));
     let mut out = BTreeMap::new();
@@ -11915,7 +12427,8 @@ fn apply(
     // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
+            .map_err(|e| wound(f, e))?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
@@ -11965,7 +12478,8 @@ fn apply(
             rec.surface = own;
         } else if let Some(kept) = continued_to_uses(&changed, &own, budget)? {
             rec.surface = kept;
-            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
+                .map_err(|e| wound(f, e))?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -12472,6 +12986,18 @@ fn wide_enough(
         }
     }
     Ok(None)
+}
+
+/// The refusal of a face `f` of the body whose loop, closed, winds round its surface: it needs a
+/// seam edge there, which the closure does not lay (row `PF10420`: a cone's chamfered rim). Any
+/// other error is as it was.
+fn wound(f: FaceId, e: LocalError) -> LocalError {
+    match e {
+        LocalError::Defect(LocalDefect::Pcurves(scx_brep::PcurveWriteError::Winds { .. })) => {
+            DeleteUnsupported::LoopSense { face: f }.into()
+        }
+        e => e,
+    }
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.

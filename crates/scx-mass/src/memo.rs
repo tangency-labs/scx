@@ -55,9 +55,29 @@ pub(crate) fn integrate(
     scratch: &mut Scratch,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
-    let Some(bits) = bits(face, face.surface(), set, accuracy) else {
-        return face::integrate(face, set, accuracy, meter);
+    integrate_on(face, set, accuracy, scratch, meter, None)
+}
+
+/// The native frame reading uses the same record and a separate memo key.
+/// Its frame and scale follow from that record alone.
+pub(crate) fn integrate_on(
+    face: Face<'_>,
+    set: Set,
+    accuracy: f64,
+    scratch: &mut Scratch,
+    meter: &mut Meter<'_>,
+    native: Option<(&Surface, f64)>,
+) -> Result<FaceIntegral, MassError> {
+    let read = |meter: &mut Meter<'_>| match native {
+        None => face::integrate(face, set, accuracy, meter),
+        Some(_) => face::integrate_on(face, set, accuracy, meter, native),
     };
+    let Some(mut bits) = bits(face, face.surface(), set, accuracy) else {
+        return read(meter);
+    };
+    if native.is_some() {
+        bits.push(1);
+    }
     let key = bits_key(&bits);
     let miss = match scratch.memo::<Vec<u8>, FaceIntegral>(key, bits) {
         Memo::Hit(hit) => {
@@ -68,7 +88,7 @@ pub(crate) fn integrate(
         Memo::Miss(miss) => miss,
     };
     let before = meter.used();
-    let integral = face::integrate(face, set, accuracy, meter)?;
+    let integral = read(meter)?;
     let work = meter.used().saturating_sub(before);
     miss.keep(scratch, integral, work);
     Ok(integral)

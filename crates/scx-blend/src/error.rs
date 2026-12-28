@@ -138,7 +138,9 @@ pub enum TraceError {
     /// (`None`: no smaller ball is regular there either, or the blend was built at it and
     /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`). Sampling, a round that
     /// folds inside itself alone is cut along its crease instead ([`Owed::BallsCover`], row
-    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not.
+    /// `PF7108`), so a size over `fits` may build; this is the refusal of one that is not. A piece
+    /// of the round rolled on past a seam is judged likewise on the faces it rolls on (row
+    /// `PF10674`), and there `fits` is a radius regular along that piece.
     BallFolds {
         /// The edge.
         edge: EdgeId,

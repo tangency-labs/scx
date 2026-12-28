@@ -58,6 +58,8 @@
 //! With `L` the reach about the reference, a volume moment of degree `k` has a field within
 //! `L^(k+1)` whose divergence is within `L^k`: it changes by at most `L^k (swept + L walls)`.
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, Face, FaceSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -74,6 +76,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::Patch as Piecewise;
 
+use crate::axial::Axial;
 use crate::body::{counts_in_area, volume_sign};
 use crate::closure::Strip;
 use crate::face::{Corner, EVAL_ROUNDINGS, Path, Piece, pieces};
@@ -277,6 +280,28 @@ fn loosely(x: Ivl, d: Ivl, dt: f64) -> bool {
     !(wide.is_finite() && along <= 8.0 * wide + 1e-6 * far)
 }
 
+/// Total variation of a spherical coordinate on a circular arc. Near a pole the
+/// largest speed can occur over a tiny fraction of the interval (#825). In the
+/// sphere's frame each of x, y and z has trigonometric degree one. Longitude
+/// turns where x y' - y x' vanishes, latitude where
+/// (x² + y²) z' - z (x x' + y y') does. Each has degree at most three, hence
+/// at most six zeros in less than a turn unless identically zero. The chart's
+/// rational arc parameters are monotone in those angles. Count all seven runs,
+/// retaining the derivative bound on a singular or unbounded piece.
+fn travel(curve: &Curve2, dt: f64, range: Ivl, slope: Ivl) -> f64 {
+    let length = slope.mag() * dt;
+    if let Curve2::OnChart(c) = curve
+        && matches!(c.chart().kind(), scx_curve::ChartKind::Sphere)
+        && matches!(c.curve(), Curve::Circle(_))
+        && dt * c.shift().stretch() <= 6.0
+        && length.is_finite()
+        && range.is_finite()
+    {
+        return length.min(7.0 * (range.hi - range.lo));
+    }
+    length
+}
+
 /// The length a piece runs along `u` and along `v`, at most, and its box.
 fn run_of(p: &Piece<'_>) -> Run {
     let mut run = Run::empty();
@@ -332,7 +357,7 @@ fn run_of(p: &Piece<'_>) -> Run {
                     left.push((t0, mid, depth + 1));
                     continue;
                 }
-                let (lo, hi, along) = (u.lo, u.hi, d.x.mag() * (t1 - t0));
+                let (lo, hi, along) = (u.lo, u.hi, travel(curve, t1 - t0, u, d.x));
                 hold(0, lo, hi, along);
                 let once = d.x.lo >= 0.0 || d.x.hi <= 0.0;
                 ran.push(Part {
@@ -341,7 +366,7 @@ fn run_of(p: &Piece<'_>) -> Run {
                     along: if once { along.min(hi - lo) } else { along },
                     once,
                 });
-                hold(1, v.lo, v.hi, d.y.mag() * (t1 - t0));
+                hold(1, v.lo, v.hi, travel(curve, t1 - t0, v, d.y));
             }
         }
     }
@@ -1000,13 +1025,31 @@ impl Placement {
         if source.faces().len() == 0 {
             return Some(out);
         }
+        // An axial reading is one patch's moments in its own frame. For
+        // identical charts only that frame moves. Bound the exact map G F^-1
+        // by (G - M F) F^-1, retaining M as the requested move. Require the
+        // same reading at both ends, and still compare every record below.
+        let read = |b: &Brep| match Axial::of(b, || Ok::<(), Infallible>(())) {
+            Ok(own) => own,
+            Err(e) => match e {},
+        };
+        let axial = match (read(source), read(copy)) {
+            (None, None) => None,
+            (Some(p), Some(q)) if p.id == q.id => {
+                let (shift, turn) = off_frame(map, &p.frame, &q.frame);
+                let lever = (p.frame.origin() - Point3::ORIGIN).length();
+                out.motion = out.motion.covering(turn * UP, shift * UP, lever);
+                Some((p.frame, q.frame))
+            }
+            _ => return None,
+        };
         let sides = source.bounding_box()?;
         let size = (sides.max() - sides.min()).length();
         for (f, g) in source.faces().zip(copy.faces()) {
             if f.id() != g.id() || !same_sides(f, g) {
                 return None;
             }
-            out.add_face(map, f, g, size)?;
+            out.add_face(map, f, g, size, axial)?;
         }
         let up = |x: f64| x * UP;
         let out = Self {
@@ -1021,7 +1064,14 @@ impl Placement {
         sum.is_finite().then_some(out)
     }
 
-    fn add_face(&mut self, a: &Affine, f: Face<'_>, g: Face<'_>, size: f64) -> Option<()> {
+    fn add_face(
+        &mut self,
+        a: &Affine,
+        f: Face<'_>,
+        g: Face<'_>,
+        size: f64,
+        axial: Option<(Frame, Frame)>,
+    ) -> Option<()> {
         let (volume, area) = (volume_sign(f) != 0.0, counts_in_area(f));
         if !volume && !area {
             return Some(());
@@ -1055,6 +1105,19 @@ impl Placement {
         };
         self.drift = self.drift.max(patch.e);
         let closed = b.pieces.iter().any(|p| p.strip.is_some());
+        let volume = volume && axial.is_none();
+        if let (Some((p, q)), Surface::Plane(u), Surface::Plane(v)) =
+            (axial, f.surface(), g.surface())
+        {
+            // A floor carried by that very map has no independent drift.
+            // Comparing its whole bounding rectangle would charge a thin
+            // annulus for the empty disc inside it.
+            let (s, t) = (u.frame(), v.frame());
+            if (*s == p && *t == q) || (*s == p.half_turn_about_x() && *t == q.half_turn_about_x())
+            {
+                return Some(());
+            }
+        }
         let mut turn = None;
         if area {
             self.area += patch.b;

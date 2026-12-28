@@ -130,7 +130,7 @@ impl PointSet {
     /// axes.
     ///
     /// # Errors
-    /// The plane fit's, when its eigen solve does not converge (points not finite).
+    /// The plane fit's ([`best_fit_plane`]), when its matrix is not finite.
     pub fn new(points: Vec<Point3>, tol_3d: f64) -> Result<Self> {
         let tol_3d = tol_3d.abs();
         let fit = best_fit_plane(&points, tol_3d)?;

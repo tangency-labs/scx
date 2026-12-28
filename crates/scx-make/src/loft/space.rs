@@ -81,10 +81,10 @@ use scx_nurbs_surface::{Net, ParamAxis};
 use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
 
-use super::build::{LoftCertificate, creases};
+use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
-use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
+use super::guide::{Around, Rounds, Start, WireAt, check_tolerance, rounds, turned_sections};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_choices, section_normals, slab_between,
@@ -254,6 +254,10 @@ fn tube(
         Some(_) => Assembly::new(cx.doc)?,
         None => Assembly::one_sheet(cx.doc)?,
     };
+    let vs: Vec<f64> = core::iter::once(dom.y_min())
+        .chain(done.corners.iter().copied())
+        .chain(core::iter::once(dom.y_max()))
+        .collect();
     let Cells {
         faces: mut walls,
         rows,
@@ -261,7 +265,7 @@ fn tube(
     } = Grid {
         skin,
         us: &us,
-        vs: &[dom.y_min(), dom.y_max()],
+        vs: &vs,
         round: true,
         across: false,
         shift: 0,
@@ -405,7 +409,21 @@ fn held(
     let v = grid_parameters(&net, Param::ChordLength)
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0;
-    let skin_of = |wires: &CompatibleCurves<3>, v: &[f64]| -> Result<Skinned<3>, LoftError> {
+    let skin_of = |wires: &CompatibleCurves<3>,
+                   v: &[f64],
+                   corners: &[usize]|
+     -> Result<Skinned<3>, LoftError> {
+        if !corners.is_empty() {
+            return skin_between(
+                [None, None],
+                [LoftEnd::Free; 2],
+                [None, None],
+                wires,
+                v,
+                corners,
+                res,
+            );
+        }
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {
             start: Edge::Point,
@@ -413,7 +431,7 @@ fn held(
         };
         Ok(skin(wires, v, degree, &open)?)
     };
-    let plain = skin_of(&compatible, &v)?.surface;
+    let plain = skin_of(&compatible, &v, &[])?.surface;
     let on_curves: Vec<Curve> = curves
         .iter()
         .map(|c| Curve::Nurbs(Arc::new(c.clone())))
@@ -530,9 +548,18 @@ fn held(
     let mut plain = plain;
     if closed && let Some(s) = clear_seam(&anchors, compatible.knot_vector())? {
         compatible = seam_at(&compatible, s, res)?;
-        plain = skin_of(&compatible, &v)?.surface;
+        plain = skin_of(&compatible, &v, &[])?.surface;
         for a in anchors.iter_mut().flatten() {
             a.u = (a.u - s).rem_euclid(1.0);
+        }
+    }
+    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
+    if closed {
+        let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
+        let tol = tolerance.length().mm();
+        let corners = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        if !corners.is_empty() {
+            plain = skin_of(&compatible, &v, &corners)?.surface;
         }
     }
     let guides = Railed::of(
@@ -570,7 +597,14 @@ fn held(
             v: vk,
         });
     }
-    let mut done = rounds(start, 1.0, &guides, tolerance, &skin_of, budget, stop)?;
+    let around = if closed {
+        Around::Closed { creases: true }
+    } else {
+        Around::Open
+    };
+    let mut done = rounds(
+        start, 1.0, &guides, tolerance, &skin_of, around, budget, stop,
+    )?;
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();
     }

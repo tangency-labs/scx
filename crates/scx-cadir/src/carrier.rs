@@ -436,6 +436,21 @@ impl<'m> Carriers<'m> {
                     knot_spec: geom::KnotSpec::Unspecified,
                 }))
             }
+            CurveCarrier::NurbsWeighted(_) => {
+                return Err(Cause::Unsupported {
+                    kind: Kind::Curve,
+                    id: c.id.clone(),
+                    name: "NURBS curve of weighted points".to_owned(),
+                });
+            }
+            // As for a surface with a definition: its net would do, but not in silence.
+            CurveCarrier::Form(_) => {
+                return Err(Cause::Unsupported {
+                    kind: Kind::Curve,
+                    id: c.id.clone(),
+                    name: "NURBS form of a line, circle or ellipse".to_owned(),
+                });
+            }
             CurveCarrier::Polyline { points } => {
                 ok(points.iter().all(|p| finite(p)))?;
                 G::Polyline(points.iter().map(|&p| scaled(p, mm)).collect())
@@ -645,6 +660,22 @@ impl<'m> Carriers<'m> {
                     kind: Kind::Surface,
                     id: s.id.clone(),
                     name: kind.clone(),
+                });
+            }
+            SurfaceCarrier::NurbsWeighted(_) => {
+                return Err(Cause::Unsupported {
+                    kind: Kind::Surface,
+                    id: s.id.clone(),
+                    name: "NURBS surface of weighted points".to_owned(),
+                });
+            }
+            // Its net would build the face, but nothing here can say yet that the definition
+            // was left out (PF10819), so it is refused by its kind and not lost in silence.
+            SurfaceCarrier::Defined(d) => {
+                return Err(Cause::Unsupported {
+                    kind: Kind::Surface,
+                    id: s.id.clone(),
+                    name: d.definition.kind().to_owned(),
                 });
             }
             // As for curves: `surface` resolves a placed carrier first.

@@ -3696,6 +3696,7 @@ impl Grid {
         let (su, sv) = self.mesh;
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
+        let contacts = crate::curved::Contacts::new(s);
         let mut index = Rows::default();
         for (rows, columns) in self.blocks() {
             let (Some(&v0), Some(&v1)) = (self.vs.get(rows.0), self.vs.get(rows.1)) else {
@@ -3712,6 +3713,7 @@ impl Grid {
                 }
             }
             index.build(&s.uv, &near, v0, v1);
+            let beside = contacts.band(v0, v1);
             // A band of several rows lays one row spacing across all its runs, the least any
             // of them asks for, so neighbouring runs meet on the same rows (PF2907). Laid at
             // their own spacings, runs of one deep band meet with rows apart, and the
@@ -3743,6 +3745,7 @@ impl Grid {
                 }
                 let (du, dv) = ((u1 - u0) / nu, (v1 - v0) / nv);
                 let (cu, cv) = (CLEAR * du, CLEAR * dv);
+                let mut contacts = beside.run(u0 - cu, u1 + cu);
                 let mut row = 0.0;
                 while row < nv {
                     let y = v0 + (row + 0.5) * dv;
@@ -3758,10 +3761,12 @@ impl Grid {
                         0.75
                     };
                     let near_row = index.over(y - cv, y + cv);
+                    contacts.row(y - cv, y + cv);
                     let mut k = 0.0;
                     while k < nu {
                         let x = u0 + (k + shift) * du;
                         if s.cross.iter().all(|xs| inside(xs, x, cu))
+                            && contacts.clear(x, cu)
                             && clear_of(&s.uv, near_row, Point2::new(x, y), (cu, cv))
                         {
                             let uv = Point2::new(x, y);
@@ -3823,6 +3828,7 @@ impl Grid {
                 near.push([a, b]);
             }
         }
+        let mut contacts = crate::curved::Contacts::new(s);
         let mut index = Rows::default();
         index.build(&s.uv, &near, v0, v1);
         for (&y, &dv) in vs.iter().skip(1).zip(&gv) {
@@ -3834,8 +3840,10 @@ impl Grid {
                 crossings_of(s, index.at(yy), yy, c);
             }
             let near_row = index.over(y - cv, y + cv);
+            contacts.row(y - cv, y + cv);
             for (&x, &du) in us.iter().skip(1).zip(&gu) {
                 if s.cross.iter().all(|xs| inside(xs, x, CLEAR * du))
+                    && contacts.clear(x, CLEAR * du)
                     && clear_of(&s.uv, near_row, Point2::new(x, y), (CLEAR * du, cv))
                 {
                     let uv = Point2::new(x, y);
@@ -5372,6 +5380,108 @@ mod tests {
         grid.lattice(&surface, &mut s, &Budget::new(u64::MAX))
             .unwrap();
         assert!(s.uv.len() as f64 >= needed);
+    }
+
+    /// `columns` runs of one cell, over `[0, 1] x [0, 0.01]` of the plane of [`creased`]: every
+    /// other run (`apart`) at a quarter of the others' side, so with rows of its own.
+    fn column_runs(columns: u32, apart: bool) -> (Surface, Grid) {
+        let (surface, mut grid) = creased();
+        grid.creases.clear();
+        grid.us = (0..=columns)
+            .map(|i| f64::from(i) / f64::from(columns))
+            .collect();
+        grid.vs = vec![0.0, 0.01];
+        let bend = |m: f64| Bend {
+            m,
+            q: [m; 3],
+            ..Bend::ZERO
+        };
+        // A side goes as one over the root of the bend: a little under a cell's width.
+        let one = grid.side(bend(1.0)) * f64::from(columns);
+        let m = 1.01 * one * one;
+        grid.m = (0..columns)
+            .map(|i| if apart && i % 2 == 1 { 16.0 * m } else { m })
+            .map(|m| OnceCell::from(Some(bend(m))))
+            .collect();
+        grid.fine = (0..columns).map(|_| OnceCell::new()).collect();
+        let runs = grid.blocks();
+        assert_eq!((runs.len(), runs[0].1.len()), (1, columns as usize));
+        (surface, grid)
+    }
+
+    /// The lattice of `grid` over the face of [`column_runs`], with the contacts `at`.
+    fn laid_about(surface: &Surface, grid: &Grid, at: &[Point2]) -> Vec<Point2> {
+        let mut s = polygon(surface, &[(0.0, 0.0), (1.0, 0.0), (1.0, 0.01), (0.0, 0.01)]);
+        for &q in at {
+            s.point_loops.push(s.uv.len() as u32);
+            s.push(q, surface.point(q), None, false);
+        }
+        let before = s.uv.len();
+        grid.lattice(surface, &mut s, &Budget::unlimited()).unwrap();
+        s.uv[before..].to_vec()
+    }
+
+    /// Each run of columns gives way to the contacts within its own points' clearance, those
+    /// just past its ends in the next run too, and to no other: the lattice is the one without
+    /// contacts less the points a scan of them all takes out.
+    #[test]
+    fn a_column_run_gives_way_to_a_contact_just_past_its_end() {
+        let columns = 40;
+        let (surface, grid) = column_runs(columns, true);
+        let free = laid_about(&surface, &grid, &[]);
+        // Each run's steps, as `Grid::lattice` rounds them.
+        let steps: Vec<[f64; 2]> = grid.blocks()[0]
+            .1
+            .iter()
+            .map(|&(i, j, bend)| {
+                let side = grid.side(bend);
+                let (w, h) = (grid.us[j] - grid.us[i], 0.01);
+                [w / (w / side).ceil(), h / (h / (ROW * side)).ceil()]
+            })
+            .collect();
+        let run = |q: Point2| ((q.x * f64::from(columns)) as usize).min(steps.len() - 1);
+        // Beside the points nearest each run's ends, a little past the end, at their height.
+        let mut at = Vec::new();
+        for (i, &[du, _]) in steps.iter().enumerate().skip(1).step_by(3) {
+            let (u0, u1) = (grid.us[i], grid.us[i + 1]);
+            let first = free.iter().find(|q| run(**q) == i && q.x - u0 < 0.3 * du);
+            let last = free
+                .iter()
+                .rev()
+                .find(|q| run(**q) == i && u1 - q.x < 0.3 * du);
+            at.extend(first.map(|q| Point2::new(u0 - 0.1 * du, q.y)));
+            at.extend(last.map(|q| Point2::new(u1 + 0.1 * du, q.y)));
+        }
+        at.retain(|q| q.x > 0.0 && q.x < 1.0);
+        let mut across = 0;
+        let want: Vec<Point2> = (free.iter().copied())
+            .filter(|&q| {
+                let [du, dv] = steps[run(q)];
+                let hit =
+                    |c: &&Point2| (q.x - c.x).abs() < CLEAR * du && (q.y - c.y).abs() < CLEAR * dv;
+                across += usize::from(at.iter().any(|c| hit(&c) && run(*c) != run(q)));
+                !at.iter().any(|c| hit(&c))
+            })
+            .collect();
+        assert!(across >= 20, "{across}");
+        assert_eq!(laid_about(&surface, &grid, &at), want);
+    }
+
+    /// 200,000 contacts on one row of 2,000 runs of columns: that row alone is left out. Taken
+    /// and sorted whole by every run, they were 4e8 reads.
+    #[test]
+    fn a_crowded_row_is_shared_out_over_many_column_runs() {
+        let (surface, grid) = column_runs(2000, false);
+        let free = laid_about(&surface, &grid, &[]);
+        let y = free[free.len() / 2].y;
+        let n = 200_000_u32;
+        let at: Vec<Point2> = (0..n)
+            .map(|k| (u64::from(k) * 77_773 % u64::from(n)) as u32)
+            .map(|k| Point2::new((f64::from(k) + 0.5) / f64::from(n), y))
+            .collect();
+        let want: Vec<Point2> = free.iter().copied().filter(|q| q.y != y).collect();
+        assert!(free.len() - want.len() >= 2000);
+        assert_eq!(laid_about(&surface, &grid, &at), want);
     }
 
     /// PF2872: cells far narrower than a lattice step (a skin's knot spans, a few hundred

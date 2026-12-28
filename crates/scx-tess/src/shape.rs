@@ -1794,6 +1794,7 @@ mod tests {
             zone: 1e-6,
             size: 0.0,
             surface: on,
+            stored: None,
         };
         shape(s, tris, &sh, &read, budget, &Stop::new())
     }

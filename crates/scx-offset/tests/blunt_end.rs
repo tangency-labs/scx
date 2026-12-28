@@ -6,7 +6,7 @@
 //!
 //! The truth is worked out from the dimensions: each flank moved is a screw sweep of the moved
 //! line, the groove's ends are flat faces through the axis moved by the wall.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::{FRAC_PI_6, PI, TAU};
 
@@ -14,6 +14,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_check::{Scope, check};
 use scx_make::{Screw, ScrewAxis, screw};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -21,7 +22,7 @@ use scx_num::vector3d::Point3;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 use scx_planar::Region;
 
-use crate::sc_b11::{cylinder, face_at, frame, mm, polygon, vol, with_cx};
+use crate::sc_b11::{block, cylinder, face_at, frame, mm, polygon, vol, with_cx};
 
 /// The bore's radius, the groove's floor, half its floor's width, where its middle starts, and
 /// how high the bore is (from z 5).
@@ -131,6 +132,20 @@ impl Groove {
             grown += k * h / 3.0 * r * round * (self.height(r, m.low) + self.height(r, m.high));
         }
         PI * r0 * r0 * (HIGH + 2.0 * m.rest) + grown
+    }
+
+    /// What [`Self::volume`] counts twice where each turn runs into the next: over all but the last
+    /// turn, the height the two have in common.
+    fn shared(self, m: Wall) -> f64 {
+        let n = 2000;
+        let h = (FLOOR - BORE) / f64::from(n);
+        let at = |i: i32| {
+            let r = BORE + m.rest + h * (f64::from(i) + 0.5);
+            let round = TAU * (self.turns - 1.0) + 2.0 * fmath::asin(m.rest / r);
+            let high = self.height(r, m.low) + self.height(r, m.high) - self.pitch;
+            r * round * high.max(0.0)
+        };
+        (0..n).map(at).sum::<f64>() * h
     }
 
     /// The eight corners of the grown groove, each on the turn it came from: the end it bounds
@@ -267,6 +282,63 @@ fn a_blunt_end_is_found_on_the_run_past_the_flank_in_prove() {
         Proofs::Prove,
         &[(0.5, Wall::all(0.1)), (0.8, Wall::all(0.5))],
     );
+}
+
+/// One flank moved by the wall of 1.2 and the other held back: the groove stays narrower than the
+/// pitch, and its edges go 0.69 along the axis, past half way to the next turn. So do the places
+/// where they cross the bore's seam, which has no third face to tell its turn (row `PF9743`).
+#[test]
+fn a_groove_that_crosses_the_seam_keeps_its_turn_there() {
+    let m = |low, high| Wall {
+        rest: 1.2,
+        low,
+        high,
+    };
+    let (down, up) = (m(1.2, 0.17), m(0.17, 1.2));
+    for start in [37.0, -1.0] {
+        let cases = [(1.1, down), (1.1, up), (2.6, down), (2.6, up)];
+        build(1.0, start, Proofs::Sample, &cases);
+    }
+    build(1.0, 0.0, Proofs::Sample, &[(1.1, up), (2.6, up)]);
+}
+
+/// A thread's void taken off a block in two bands, each with one flank moved less, so both have the
+/// moved bore and floor in common and the second band's flanks run out along cylinders the block
+/// has by then. The grown groove starts a little before the bore's seam: less than a hundredth of
+/// that contact is before it, and it is a part of the contact all the same (row `PF9743`). At this
+/// wall each turn runs into the next, which one move of the faces does not give.
+#[test]
+fn a_thread_s_void_is_taken_off_in_two_bands() {
+    let m = |low, high| Wall {
+        rest: 0.3,
+        low,
+        high,
+    };
+    for turns in [3.5, 5.0] {
+        let g = Groove {
+            pitch: 1.0,
+            turns,
+            start: 0.0,
+        };
+        let mut out = block([-12.0, -12.0, 0.0], [24.0, 24.0, 30.0]);
+        for band in [m(0.3, 0.17), m(0.17, 0.3)] {
+            let grown = g.grown(band, Proofs::Sample).unwrap();
+            let cut = with(Proofs::Sample, |cx| {
+                boolean(&out, &grown, BooleanOp::Subtract, cx).map(|d| d.body)
+            });
+            out = cut.unwrap_or_else(|e| panic!("{turns} turns, {band:?}: {e:?}"));
+        }
+        // the moved bore goes on to 5 + HIGH + 0.3, past the block's top at 30
+        let above = PI * (BORE + 0.3) * (BORE + 0.3) * (HIGH + 5.3 - 30.0);
+        let whole = Wall::all(0.3);
+        let want = 24.0 * 24.0 * 30.0 - (g.volume(whole) - g.shared(whole) - above);
+        let report = with(Proofs::Sample, |cx| check(&out, cx, Scope::Full).unwrap());
+        let got = vol(&out);
+        assert!(
+            (got - want).abs() < 1.0e-4 && report.is_clean(),
+            "{turns} turns: volume {got} for {want}, {report:?}"
+        );
+    }
 }
 
 /// From 0.95 turns at these walls the grown ends pass each other, so the floor covers a part of

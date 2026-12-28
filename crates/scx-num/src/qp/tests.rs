@@ -85,6 +85,108 @@ fn infeasible_rows_are_proven_and_an_indefinite_g_refused() {
     assert_eq!(compare(&[0.0], &[0.0], &rows), QpOutcome::NotDefinite);
 }
 
+/// A row that `y = 1e15` meets is `proven` infeasible: the outcome's doc says so.
+#[test]
+fn a_row_of_a_very_small_coefficient_is_proven_only_near_the_origin() {
+    let rows = SparseRows {
+        dense: vec![(vec![1e-15], 1.0)],
+    };
+    assert_eq!(
+        compare(&[1.0], &[0.0], &rows),
+        QpOutcome::Infeasible { proven: true }
+    );
+}
+
+/// `y = 0.9` meets both rows. The quotient of a multiplier and its step overflows, so the
+/// method has no step, but the multiplier is positive and shows nothing.
+#[test]
+fn a_step_that_overflows_proves_nothing() {
+    let rows = SparseRows {
+        dense: vec![(vec![1e290], 0.5e290), (vec![1e-7], 0.8e-7)],
+    };
+    assert_eq!(
+        compare(&[1e302], &[0.0], &rows),
+        QpOutcome::Infeasible { proven: false }
+    );
+}
+
+#[test]
+fn a_solution_is_finite_and_its_rows_are_shown_met() {
+    let solve = |gm: f64, g: f64, c: f64, b: f64, tol: f64| {
+        let cm = Matrix::from_row_major(1, 1, vec![c]).unwrap();
+        dual_qp(
+            &square(1, &[gm]),
+            &[g],
+            &DenseRows::new(&cm, &[b]).unwrap(),
+            tol,
+        )
+        .unwrap()
+        .outcome
+    };
+    let none = QpOutcome::Infeasible { proven: false };
+    // a NaN in `g`, in a row, in its right-hand side and in the tolerance
+    assert_eq!(solve(1.0, f64::NAN, 1.0, 0.0, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, f64::NAN, 0.0, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, 1.0, f64::NAN, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, 1.0, 5.0, f64::NAN), none);
+    // `y` overflows, on the side where the row does not hold and on the side where it does
+    assert_eq!(solve(1e-300, 1e200, 1.0, 0.0, 0.0), none);
+    assert_eq!(solve(1e-300, -1e200, 1.0, 0.0, 0.0), none);
+    // `y = -1e200` is finite, and the row's slack there overflows
+    assert_eq!(solve(1.0, 1e200, 1e200, 0.0, 0.0), none);
+    assert_eq!(
+        solve(1.0, 1e200, 1.0, 0.0, 0.0),
+        QpOutcome::Solved(vec![0.0])
+    );
+}
+
+/// The terms of `1e308 (y0 - y1) >= 0` are finite at `y = (1, 1)` and cancel, but the sum of their
+/// sizes, the norm the rounding bound is taken from, overflows: the row holds, and is not shown to.
+/// The same row at the size of 1 is met, and the solution is that of the free programme.
+#[test]
+fn a_row_whose_sizes_overflow_in_their_sum_is_not_shown_met() {
+    let solve = |c: f64| {
+        let rows = SparseRows {
+            dense: vec![(vec![c, -c], 0.0)],
+        };
+        compare(&[1.0, 0.0, 0.0, 1.0], &[-1.0, -1.0], &rows)
+    };
+    assert_eq!(solve(1e308), QpOutcome::Infeasible { proven: false });
+    assert_eq!(solve(1.0), QpOutcome::Solved(vec![1.0, 1.0]));
+}
+
+/// `1e308 y >= 1.5e308` is `y >= 1.5`, but the size of its slack's terms is past the doubles: that
+/// says nothing of the row, so it is not taken for met: in the first scan (`y = 1` misses it), nor,
+/// for `1e150 y >= 1.5e308`, in the working set's, by one row or by four side by side.
+#[test]
+fn a_row_whose_slack_overflows_is_not_taken_for_met() {
+    let solve = |g: f64, rows: usize, c: f64, b: f64| {
+        let cm = Matrix::from_row_major(rows, 1, vec![c; rows]).unwrap();
+        let b = vec![b; rows];
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        dual_qp(&square(1, &[1.0]), &[g], &rows, 1e-13)
+            .unwrap()
+            .outcome
+    };
+    // (g, then a row and the same row scaled, whose least y is the last)
+    for (g, [c, b], [least, unit]) in [
+        (-1.0, [1e308, 1.5e308], [1.5, 1.0]),
+        (0.0, [1e150, 1.5e308], [1.5e158, 1.0]),
+    ] {
+        for rows in [1, LANES, LANES + 1] {
+            assert_eq!(
+                solve(g, rows, c, b),
+                QpOutcome::Infeasible { proven: false },
+                "{c} {rows}"
+            );
+            let QpOutcome::Solved(y) = solve(g, rows, unit, least) else {
+                panic!("{c} {rows}")
+            };
+            assert!((y[0] / least - 1.0).abs() < 1e-15, "{c} {rows}: {y:?}");
+        }
+    }
+}
+
 #[test]
 fn a_row_is_violated_only_past_its_rounding() {
     let b = f64::from_bits(1.0_f64.to_bits() + 1);
@@ -135,6 +237,45 @@ fn a_two_row_programme_meets_its_kkt_conditions() {
     assert!(
         (y[0] - 0.5).abs() <= 1.0e-15 && (y[1] - 1.5).abs() <= 1.0e-15,
         "{y:?}"
+    );
+}
+
+/// The terms of `1e308 y >= 1.5e308` at `y = 0.5` are finite, but their rounding bound is not. An
+/// infinite bound does not show the row met: it needs `y >= 1.5`.
+#[test]
+fn a_row_whose_rounding_bound_overflows_is_not_shown_met() {
+    let y = [0.5];
+    assert_eq!(violation(&[1.0e308], 1.5e308, &y), f64::INFINITY);
+    let rows = SparseRows {
+        dense: vec![(vec![1.0e308], 1.5e308)],
+    };
+    assert_eq!(
+        rows.violated(&y, 1.0e-13, &[false; 2]).unwrap(),
+        vec![(f64::INFINITY, 0)]
+    );
+    assert_eq!(
+        compare(&[1.0], &[-0.5], &rows),
+        QpOutcome::Infeasible { proven: false }
+    );
+}
+
+/// `y = (1, 0)` meets each row exactly. In the check, `r_a b_a` are about `2e16` and `-2e16`: their
+/// sum rounds by more than the relative slack, so it proves nothing.
+#[test]
+fn rows_whose_terms_cancel_are_not_proven_infeasible() {
+    let rows = SparseRows {
+        dense: vec![
+            (vec![1.0, -1.0e8], 1.0),
+            (vec![-7.0e8, 0.0], -7.0e8),
+            (vec![1.0e8, 0.5], 1.0e8),
+        ],
+    };
+    for (c, b) in &rows.dense {
+        assert_eq!(c[0] * 1.0 + c[1] * 0.0, *b);
+    }
+    assert_ne!(
+        compare(&[1.0, 0.0, 0.0, 1.0], &[0.0, 0.5], &rows),
+        QpOutcome::Infeasible { proven: true }
     );
 }
 

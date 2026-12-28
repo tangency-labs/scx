@@ -18,14 +18,16 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{SurfaceError, recognize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod end_bevel;
 pub(super) mod mixed;
+mod reclip;
 mod stop;
 use super::mitre::{Mitred, Neighbour, rounding, stored};
 use super::onward::{self, Allowance, Opened};
 use super::relied::{Claim, Relied};
+pub(crate) use reclip::Recut;
 pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
@@ -1756,10 +1758,16 @@ enum By {
 
 impl By {
     /// `faces` and those of the blends' own ends that go with them.
-    fn ends(self, b: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<FaceId>, LocalError> {
+    /// With them those that stay, each with its blend.
+    fn ends(
+        self,
+        b: &Brep,
+        faces: &[FaceId],
+        cx: &mut Cx<'_>,
+    ) -> Result<(Vec<FaceId>, BTreeMap<FaceId, FaceId>), LocalError> {
         match self {
             Self::Person => scx_blend::with_flat_ends_covered(b, faces, cx),
-            Self::Step => scx_blend::with_flat_ends(b, faces, cx),
+            Self::Step => Ok((scx_blend::with_flat_ends(b, faces, cx)?, BTreeMap::new())),
         }
     }
 
@@ -1792,8 +1800,14 @@ fn heal_with(
         });
     }
     let Some((wall, caps)) = upright(body, faces) else {
-        *gone = by.ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return by.delete(body, gone, cx).map_err(OffsetError::Local);
+        let (taken, left) = by.ends(body, faces, cx).map_err(OffsetError::Local)?;
+        *gone = taken;
+        let done = by.delete(body, gone, cx).map_err(OffsetError::Local)?;
+        // an end that is not shown to close stays, whatever closure was found
+        return match scx_blend::ends_stay(&left) {
+            Some(stays) => Err(OffsetError::Local(stays)),
+            None => Ok(done),
+        };
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();

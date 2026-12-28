@@ -435,6 +435,14 @@ fn wraps(length: f64, period: Option<f64>) -> Option<bool> {
     }
 }
 
+/// Whether the box `bx` on `surface` has an edge of some length at both ends of its `v`: neither
+/// is a pole, or near enough to one for the writer to close it there.
+pub(crate) fn keeps_both_rims(surface: &Surface, bx: &Extent2d) -> bool {
+    let v = bx.y_interval();
+    Shape::of(surface)
+        .is_ok_and(|s| [v.min(), v.max()].map(|v| s.reach(v)) == [Reach::Inside, Reach::Inside])
+}
+
 fn in_box(
     surface: &Surface,
     shape: &Shape,

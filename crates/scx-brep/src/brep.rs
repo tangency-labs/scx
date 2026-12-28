@@ -331,20 +331,22 @@ impl Brep {
         gone: &[FaceId],
         doc: &crate::Document,
     ) -> Result<Self, Box<crate::Unfinished>> {
+        let without: BTreeSet<FaceId> = gone.iter().copied().collect();
+        // in id order, as the edges are
         let orphan: Vec<EdgeId> = self
             .edges()
-            .filter(|e| e.fins().all(|f| gone.contains(&f.face)))
+            .filter(|e| e.fins().all(|f| without.contains(&f.face)))
             .map(Edge::id)
             .collect();
         let lone: Vec<VertexId> = self
             .vertices()
-            .filter(|v| v.edges().all(|e| orphan.contains(&e.id())))
+            .filter(|v| v.edges().all(|e| orphan.binary_search(&e.id()).is_ok()))
             .map(Vertex::id)
             .collect();
         // each kept face bounds its void side on both sides, as a sheet's face does: the
         // shell on its void side (a sheet's face has the same shell on both)
         let mut sides: Vec<(FaceId, ShellId)> = Vec::new();
-        for f in self.faces().filter(|f| !gone.contains(&f.id())) {
+        for f in self.faces().filter(|f| !without.contains(&f.id())) {
             let front = f.shell(crate::FaceSide::Front);
             let back = f.shell(crate::FaceSide::Back);
             let void = if front.region().is_solid() {

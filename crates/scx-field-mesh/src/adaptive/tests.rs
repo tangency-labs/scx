@@ -263,3 +263,112 @@ fn displacement_bound_covers_sampled_points_of_both_surfaces() -> Result<(), Mes
     }
     Ok(())
 }
+
+#[test]
+fn field_probes_vary_density_and_preserve_corners() -> Result<(), MeshError> {
+    let run = |field: &dyn Field, offset| {
+        mesh_adaptive_preview(
+            field,
+            DOMAIN,
+            SETTINGS,
+            ADAPT,
+            Length::from_mm(offset),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let fine = mesh(&BLOCK, DOMAIN, SETTINGS)?;
+    let flat = run(&BLOCK, 0.0001)?;
+    assert_eq!(flat.original_triangles, fine.triangles.len());
+    assert!(flat.mesh.triangles.len() < flat.original_triangles);
+    assert!(flat.mesh.is_closed_preview());
+    assert!(flat.displacement_bound.mm() <= ADAPT.max_displacement.mm());
+    for i in 0..8 {
+        let p = corner(
+            i,
+            Aabb {
+                min: BLOCK.half.map(|x| -x),
+                max: BLOCK.half,
+            },
+        );
+        let closest = |m: &Mesh| {
+            m.vertices
+                .iter()
+                .map(|&v| norm(sub(p, v)))
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert_eq!(closest(&fine), closest(&flat.mesh));
+    }
+    let tight = run(&BALL, 0.00001)?;
+    let loose = run(&BALL, 0.05)?;
+    assert!(tight.mesh.triangles.len() > loose.mesh.triangles.len());
+    assert!(tight.mesh.is_closed_preview() && loose.mesh.is_closed_preview());
+    for offset in [0., -1., f64::NAN, f64::INFINITY] {
+        assert!(matches!(run(&BALL, offset), Err(MeshError::InvalidInput)));
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_retains_uncertainty_and_obeys_shared_limits() -> Result<(), MeshError> {
+    // No interval implementation. Same-sign leaves must remain unresolved.
+    struct SampleOnly;
+    impl Field for SampleOnly {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            BLOCK.sample(p)
+        }
+        fn sample_with(&self, p: Vec3, b: &mut Budget, s: &Stop) -> Result<f64, Error> {
+            BLOCK.sample_with(p, b, s)
+        }
+    }
+    let fine = crate::mesh_with_budget(
+        &SampleOnly,
+        DOMAIN,
+        SETTINGS,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )?;
+    assert!(!fine.unresolved.is_empty());
+    let stop = Stop::new();
+    let run = |b: &mut Budget| {
+        mesh_adaptive_preview(
+            &SampleOnly,
+            DOMAIN,
+            SETTINGS,
+            ADAPT,
+            Length::from_mm(0.001),
+            b,
+            &stop,
+        )
+    };
+    let mut budget = Budget::unlimited();
+    let adapted = run(&mut budget)?;
+    assert_eq!(adapted.mesh.unresolved, fine.unresolved);
+    assert_eq!(adapted.mesh.visited_cells, fine.visited_cells);
+    assert!(!adapted.mesh.is_closed_preview());
+    assert!(adapted.mesh.triangles.len() < fine.triangles.len());
+    assert!(matches!(
+        mesh_adaptive(
+            &SampleOnly,
+            DOMAIN,
+            SETTINGS,
+            ADAPT,
+            &mut Budget::unlimited(),
+            &stop
+        ),
+        Err(MeshError::Field(Error::Unknown))
+    ));
+    let repeat = run(&mut Budget::new(budget.used()))?;
+    assert_eq!(repeat.mesh.vertices, adapted.mesh.vertices);
+    assert_eq!(repeat.mesh.triangles, adapted.mesh.triangles);
+    assert!(matches!(
+        run(&mut Budget::new(budget.used() - 1)),
+        Err(MeshError::Field(Error::Limit))
+    ));
+    stop.set();
+    assert!(matches!(
+        run(&mut Budget::unlimited()),
+        Err(MeshError::Field(Error::Cancelled))
+    ));
+    Ok(())
+}

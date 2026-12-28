@@ -5,6 +5,7 @@
 //! nothing, or an entity of the wrong kind, is the reader's to refuse; the types do not prevent
 //! it, so a test can build any hostile model directly.
 
+use crate::definition::Source;
 use crate::geometry::{Curve, Pcurve, Placement, Surface};
 
 /// A neutral model: the entities of one source, by kind, in the source's order.
@@ -41,6 +42,9 @@ pub struct Model {
     pub curves: Vec<Curve>,
     /// The surfaces faces lie on, and surfaces other carriers are placed from.
     pub surfaces: Vec<Surface>,
+    /// Surfaces and curves of other documents, kept for the definitions made from them; empty
+    /// in a model whose definitions, if any, are its own.
+    pub sources: Vec<Source>,
 }
 
 /// The unit a model's lengths are in. Angles are always radians.

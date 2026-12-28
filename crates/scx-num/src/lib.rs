@@ -11,12 +11,13 @@
 //! ([`fmath`]), and the exact orientation and in-circle predicates ([`predicates`]), and an
 //! exact sum of triple products ([`exact_sum`]), and exact rationals of bounded size that
 //! refuse past it ([`rational`]), and disjoint sets of indices ([`union_find`]), here because
-//! every crate that joins things into groups can reach this one.
+//! every crate that joins things into groups can reach this one, and the binomial coefficients
+//! as doubles ([`binomial`]).
 //! Depends on nothing.
 //!
-//! Every module but [`budget`], [`cert`], [`consts`], [`dense`], [`eft`], [`exact_sum`], [`fmath`],
-//! [`hash`], [`invert`], [`jet`], [`trig`], [`union_find`], [`units`], [`error`] and the crate's own
-//! `expansion` (exact sums and products) is moved from solidcore at commit
+//! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`dense`], [`eft`],
+//! [`exact_sum`], [`fmath`], [`hash`], [`invert`], [`jet`], [`trig`], [`union_find`], [`units`],
+//! [`error`] and the crate's own `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
 //! (`docs/research/52-num-move.md`; the interval modules, `53-interval-and-algo.md`), except
 //! that the transcendental functions are [`fmath`]'s in place of the C library's, which may
@@ -34,6 +35,7 @@
 
 pub mod affine_fit;
 pub mod banded;
+pub mod binomial;
 pub mod budget;
 pub mod cert;
 pub mod certified;

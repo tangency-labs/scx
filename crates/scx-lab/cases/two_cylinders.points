@@ -5,11 +5,9 @@ point square_union
   note Two cylinders crossing square, united, no blend.
   mode sample
   param blend none
-  param joint crossed
   param lean 90.0
   param nurbs off
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.4457304176448}
   expect match
@@ -18,11 +16,9 @@ point square_union_nurbs
   note NURBS twin of square_union: Two cylinders crossing square, united, no blend.
   mode sample
   param blend none
-  param joint crossed
   param lean 90.0
   param nurbs on
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.44494866191577,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644796}
   expect match
@@ -31,11 +27,9 @@ point square_round
   note The default: the crossing's two rims rounded 0.1.
   mode sample
   param blend round
-  param joint crossed
   param lean 90.0
   param nurbs off
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031595}
   expect match
@@ -44,11 +38,9 @@ point square_round_nurbs
   note NURBS twin of square_round: The default: the crossing's two rims rounded 0.1.
   mode sample
   param blend round
-  param joint crossed
   param lean 90.0
   param nurbs on
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.372140070428394,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031595}
   expect match
@@ -57,11 +49,9 @@ point lean60_chamfer
   note The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
-  param joint crossed
   param lean 60.0
   param nurbs off
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.21681928387928,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299322}
   expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
@@ -70,11 +60,9 @@ point lean60_chamfer_nurbs
   note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
-  param joint crossed
   param lean 60.0
   param nurbs on
   param rb 0.5
-  param rim halves
   param size 0.1
   pin {"area":50.216806442889535,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993234}
   expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
@@ -83,11 +71,9 @@ point lean15_round
   note A shallow lean (15 degrees), a small round: the rims turn sharply.
   mode sample
   param blend round
-  param joint crossed
   param lean 15.0
   param nurbs off
   param rb 0.5
-  param rim halves
   param size 0.05
   pin {"area":53.08845085515727,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.14751262725276}
   expect match
@@ -96,11 +82,9 @@ point lean15_round_nurbs
   note NURBS twin of lean15_round: A shallow lean (15 degrees), a small round: the rims turn sharply.
   mode sample
   param blend round
-  param joint crossed
   param lean 15.0
   param nurbs on
   param rb 0.5
-  param rim halves
   param size 0.05
   pin {"area":53.08843970715826,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.14751262725277}
   expect match
@@ -112,11 +96,9 @@ point tangent_walls_round
   row PF5739
   mode sample
   param blend round
-  param joint crossed
   param lean 90.0
   param nurbs off
   param rb 1.0
-  param rim halves
   param size 0.1
   pin {"area":57.87163453597787,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910893992}
   expect match
@@ -126,11 +108,9 @@ point tangent_walls_round_nurbs
   row PF6047
   mode sample
   param blend round
-  param joint crossed
   param lean 90.0
   param nurbs on
   param rb 1.0
-  param rim halves
   param size 0.1
   pin {"area":57.87163318641953,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910894003}
   expect match
@@ -141,11 +121,9 @@ point round_past_rod_end
   note Boss rb 0.49 leaning 30.5 degrees, round 0.1: the joint stays short of the rod's end disc but the round's rail on the rod runs over its rim; scx builds the round cut by the disc's plane (derived 20.420525683889, PF6104); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.5
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -154,11 +132,9 @@ point round_past_rod_end_nurbs
   note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.5
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -168,11 +144,9 @@ point round_past_rod_end_rim
   note Lean 30.7, near the band's edge (the rod's rail first reaches the disc at 30.777): scx builds the derived 20.420119700954 (PF6104); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.7
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -181,11 +155,9 @@ point round_past_rod_end_rim_nurbs
   note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.7
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -195,11 +167,9 @@ point round_past_rod_end_both
   note Lean 29 (the report): both rails run past the disc's plane, the crease from the rod's rail to the boss's; scx builds the derived 20.420138542976 (PF6104 topology ii); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 29.0
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -208,11 +178,9 @@ point round_past_rod_end_both_nurbs
   note NURBS twin of round_past_rod_end_both: lean 29 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 29.0
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -222,11 +190,9 @@ point round_past_rod_end_low
   note Lean 27.5, near the band's low edge (the joint reaches the disc near 27.4): both rails and the rib run past the disc's plane; scx builds about the derived 20.416954695 (quadrature to 1e-9, PF6104 topology ii); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 27.5
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -235,11 +201,9 @@ point round_past_rod_end_low_nurbs
   note NURBS twin of round_past_rod_end_low: lean 27.5 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 27.5
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -249,11 +213,9 @@ point round_past_rod_end_dip_low
   note Lean 29.9, just inside topology iii (29.87 to 30.31236): the rib at the round's seam dips back across the disc's plane, which cuts the round in two (the disc's crescent and a planar crescent on the boss's ellipse); scx builds the derived 20.421501883768 (PF6104); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 29.9
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -262,11 +224,9 @@ point round_past_rod_end_dip_low_nurbs
   note NURBS twin of round_past_rod_end_dip_low: lean 29.9 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 29.9
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -276,11 +236,9 @@ point round_past_rod_end_dip
   note Lean 30, topology iii: the disc's plane cuts the round in two across its seam; scx builds the derived 20.421406896708, two faces more than the union (PF6104); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.0
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -289,11 +247,9 @@ point round_past_rod_end_dip_nurbs
   note NURBS twin of round_past_rod_end_dip: lean 30 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.0
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -303,11 +259,9 @@ point round_past_rod_end_dip_high
   note Lean 30.3, near topology iii's high edge (30.31236, where the boss's rail stops reaching the plane); scx builds the derived 20.420917958102 (PF6104); the pin refuses (TooLarge).
   mode sample
   param blend round
-  param joint crossed
   param lean 30.3
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -317,11 +271,9 @@ point round_past_rod_end_dip_high_nurbs
   row PF6205
   mode sample
   param blend round
-  param joint crossed
   param lean 30.3
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -333,11 +285,9 @@ point round_17_pin_refuses
   note The pin refuses (NoRoom); scx builds. Truth 20.793600 (quadrature).
   mode sample
   param blend round
-  param joint crossed
   param lean 17.0
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -347,11 +297,9 @@ point round_17_pin_refuses_nurbs
   row PF7209
   mode sample
   param blend round
-  param joint crossed
   param lean 17.0
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -360,11 +308,9 @@ point seam_beside_corner_15
   note The leaning cylinder's seam parts the edge on the end disc beside the rim corner. Truth 21.052627 (quadrature). The same solid builds the same with the seam elsewhere (PF7209).
   mode sample
   param blend round
-  param joint crossed
   param lean 15.0
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":52.8553821578543,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767332137}
   expect match
@@ -373,11 +319,9 @@ point seam_beside_corner_15_nurbs
   note NURBS twin of seam_beside_corner_15: The leaning cylinder's seam parts the edge on the end disc beside the rim corner. Truth 21.052627 (quadrature). The same solid builds with the seam elsewhere (PF7209).
   mode sample
   param blend round
-  param joint crossed
   param lean 15.0
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":52.85537338399706,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.052627463114817}
   expect match
@@ -388,11 +332,9 @@ point seam_beside_corner_16
   note As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
   mode sample
   param blend round
-  param joint crossed
   param lean 16.0
   param nurbs off
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":52.23018739035749,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.909977002799483}
   expect match
@@ -401,100 +343,11 @@ point seam_beside_corner_16_nurbs
   note NURBS twin of seam_beside_corner_16: As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
   mode sample
   param blend round
-  param joint crossed
   param lean 16.0
   param nurbs on
   param rb 0.49
-  param rim halves
   param size 0.11
   pin {"area":52.23017717744539,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.909976941699163}
   expect match
   twin pin PF7209 faces:8/10,undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
-
-point end_on_both_ways
-  note A round over a joint sharp outward on one side and inward on the other, shrinking to nothing where it turns.
-  mode sample
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs off
-  param rb 0.5
-  param rim halves
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-
-point end_on_both_ways_nurbs
-  note NURBS twin of end_on_both_ways: A round over a joint sharp outward on one side and inward on the other, shrinking to nothing where it turns.
-  row PF9680
-  mode sample
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs on
-  param rb 0.5
-  param rim halves
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-
-point end_on_both_ways_prove
-  note As end_on_both_ways with proofs: 117809.718271596 by the flux of the ball's envelope (scx-blend's smooth_point_vertex), which scx's body meets; solidcore refuses. The round has no width at the two smooth points, and the check reads its ends as points.
-  mode prove
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs off
-  param rb 0.5
-  param rim halves
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
-
-point end_on_both_ways_prove_nurbs
-  note NURBS twin of end_on_both_ways_prove: As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.
-  row PF9680
-  mode prove
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs on
-  param rb 0.5
-  param rim halves
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":3,"outcome":"trace_rail","rank":0,"volume":null}
-  twin scx PF9680 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input
-
-point end_on_one_circle
-  note The same joint drawn as one whole circle: one edge turns from outward to inward. A failure: refused as smooth; solidcore refuses too.
-  row PF9674
-  mode sample
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs off
-  param rb 0.5
-  param rim whole
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"trace_smooth","node":3,"outcome":"trace_smooth","rank":0,"volume":null}
-
-point end_on_one_circle_nurbs
-  note NURBS twin of end_on_one_circle: The same joint drawn as one whole circle: one edge turns from outward to inward. A failure: refused as smooth; solidcore refuses too.
-  row PF9674
-  mode sample
-  param blend round
-  param joint end_on
-  param lean 71.56505117707799
-  param nurbs on
-  param rb 0.5
-  param rim whole
-  param size 5.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"trace_smooth","node":3,"outcome":"trace_smooth","rank":0,"volume":null}

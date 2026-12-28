@@ -108,6 +108,24 @@ fn up(x: f64, n: usize) -> f64 {
     x * (1.0 + gamma(n))
 }
 
+/// At least `num / den^2`, for a non-negative `num` and a positive `den` (the pin's
+/// `over_square`): the square, the quotient and the multiplication in [`up`] are three
+/// roundings. The square is never rounded up on its own, as that takes the quotient below the
+/// exact one. Infinite where the square or the quotient leaves the normal doubles, where a
+/// rounding is not relative; 0 only for `num` 0.
+fn over_square(num: f64, den: f64) -> f64 {
+    if num == 0.0 && den > 0.0 {
+        return 0.0;
+    }
+    let square = den * den;
+    let quotient = num / square;
+    if square.is_normal() && quotient.is_normal() {
+        up(quotient, 3)
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// The angle (radians) below which two blends of offsets up to `size` may share one section
 /// within `xsect_tol` with the section behind the second blend (#16627, the pin's
 /// `join_within_xsect_tolerance_deg`): `2 atan(budget / (2 size))`, the budget shrunk by
@@ -317,7 +335,7 @@ fn spline_curvature(
         most = most.max(up(r.length(), 5) + e);
     }
     let far = if at_start { hi } else { lo };
-    Some((up(most / up(lead * lead, 1), 1), far))
+    Some((over_square(most, lead), far))
 }
 
 /// The edge curve's [`EdgeBend`] next to its end at `param` (`at_start`: the interval's low
@@ -348,7 +366,7 @@ fn edge_bend(
             if !above(small, 0.0) {
                 return None;
             }
-            (up(big / up(small * small, 1), 1), other)
+            (over_square(big, small), other)
         }
         Curve::Nurbs(c) => {
             let (k, end) = spline_curvature(c, param, at_start, tangent)?;

@@ -1893,6 +1893,35 @@ fn folding_ball(run: &Run) -> Option<TraceError> {
         })
 }
 
+/// The refusal of the piece `run`, rolled on past a seam, whose ball folds over itself there
+/// (row `PF10674`, [`ball_regular::piece`]); `None` where it does not, and for a piece of a run
+/// that is cut along its crease ([`Run::creased`]), whose fold is known and dealt with.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn piece_folds(
+    run: &Run,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, TraceError> {
+    if run.creased().is_some() {
+        return Ok(None);
+    }
+    let [[a0, b0], [a1, b1]] = run.rails();
+    let over = [a0.max(a1), b0.min(b1)];
+    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    Ok(match folds {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
+            edge: run.lead(),
+            radius,
+            fits,
+        }),
+        _ => None,
+    })
+}
+
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
 /// the trace after it, as where the trace had stopped at that link: a spent budget or a stop
 /// stands.

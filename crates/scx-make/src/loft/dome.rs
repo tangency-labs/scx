@@ -128,9 +128,9 @@ fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<Loft
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
+            sources: faces.sources(&plan.sources),
             walls: faces.walls,
             collapsed: faces.collapsed,
-            sources: faces.cuts.sources(&plan.sources),
             certificate: LoftCertificate {
                 // The wall's first row is the section's curve: it holds the section exactly.
                 through: 0.0,

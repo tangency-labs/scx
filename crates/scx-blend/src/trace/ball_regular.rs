@@ -78,7 +78,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Blend, FeetNear, Section, Size};
+use scx_surface::blend::{Blend, FeetNear, RailSpan, Section, Size};
 use scx_surface::{Surface, SurfaceError};
 
 use super::{ABOVE, FOCAL, SETTLED, Tracer, curvature_toward, round_of};
@@ -826,6 +826,243 @@ fn refine(
 fn edge_closed(tracer: &Tracer<'_>) -> bool {
     let closed = tracer.edge.is_closed(tracer.body);
     closed.is_ok_and(|c| c) && tracer.edge.curve(tracer.body).is_ok()
+}
+
+/// The share a trial radius is stepped down by from a ball that folds ([`Piece::limit`]).
+const STEP_DOWN: f64 = 0.95;
+
+/// The steps down at most, to a twentieth of the ball's radius.
+const STEPS_DOWN: usize = 60;
+
+/// A piece rolled on past a seam as its ball is judged ([`piece`]).
+struct Piece<'a> {
+    blend: &'a Blend,
+    radius: f64,
+    tol: f64,
+}
+
+impl Piece<'_> {
+    /// The ball of `blend` judged at `t` from the feet `seed`, with its feet: `None` where no
+    /// section settles there.
+    fn judged(
+        &self,
+        blend: &Blend,
+        t: f64,
+        seed: [Point2; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Judged, [Point2; 2])>, TraceError> {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok(blend
+            .feet_from(t, seed)
+            .ok()
+            .filter(|s| s.residual <= SETTLED * self.tol)
+            .map(|s| (judge(blend, &s, true, self.tol), s.uv)))
+    }
+
+    /// The largest radius whose ball does not fold at `t`, `seed` the feet of the ball that
+    /// does: stepped down from it, each ball's feet the next one's start, then bisected. 0
+    /// where none is found.
+    fn limit(
+        &self,
+        t: f64,
+        mut seed: [Point2; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, TraceError> {
+        let trial = |radius: f64, seed, budget: &mut Budget| {
+            let Ok(b) = Blend::new(
+                self.blend.supports().clone(),
+                self.blend.spine().clone(),
+                Size::Constant(Length::from_mm(radius)),
+                self.blend.section(),
+            ) else {
+                return Ok(None);
+            };
+            self.judged(&b, t, seed, budget, stop)
+        };
+        let (mut lo, mut hi) = (0.0, self.radius);
+        for _ in 0..STEPS_DOWN {
+            let Some((at, uv)) = trial(hi * STEP_DOWN, seed, budget)? else {
+                return Ok(0.0);
+            };
+            seed = uv;
+            if at.regular() {
+                lo = hi * STEP_DOWN;
+                break;
+            }
+            hi *= STEP_DOWN;
+        }
+        if lo == 0.0 {
+            return Ok(0.0);
+        }
+        for _ in 0..BISECTIONS {
+            let mid = 0.5 * (lo + hi);
+            match trial(mid, seed, budget)? {
+                Some((at, uv)) if at.regular() => (lo, seed) = (mid, uv),
+                _ => hi = mid,
+            }
+        }
+        Ok(lo)
+    }
+}
+
+/// The least of `f` between `a` and `b` by golden section, in [`DIP_STEPS`] steps: where, and
+/// its value. Left once `done` holds of a value.
+fn least_between(
+    [mut a, mut b]: [f64; 2],
+    done: impl Fn(f64) -> bool,
+    mut f: impl FnMut(f64) -> Result<f64, TraceError>,
+) -> Result<(f64, f64), TraceError> {
+    let golden = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let mut x = [b - golden * (b - a), a + golden * (b - a)];
+    let mut y = [f(x[0])?, f(x[1])?];
+    for _ in 0..DIP_STEPS {
+        if y.into_iter().any(&done) {
+            break;
+        }
+        if y[0] < y[1] {
+            b = x[1];
+            x = [b - golden * (b - a), x[0]];
+            y = [f(x[0])?, y[0]];
+        } else {
+            a = x[0];
+            x = [x[1], a + golden * (b - a)];
+            y = [y[1], f(x[1])?];
+        }
+    }
+    let [x0, x1] = x;
+    let [y0, y1] = y;
+    Ok(if y0 <= y1 { (x0, y0) } else { (x1, y1) })
+}
+
+/// The ball of a piece rolled on past a seam judged along it, `over` the stretch both its rails
+/// run on (row `PF10674`): [`Irregular::Folds`] where it folds over itself. The scan above
+/// judges the ball on the edge's own two faces; on the face it rolls onto, the centre runs on
+/// another curve, which may turn more tightly than the ball is wide where the first does not. A
+/// foot round of 24 of a pipe of radius 12 on a drum of radius 50 folds so on the drum's rounded
+/// rim (radius 6), and is regular along the whole foot.
+///
+/// The ball is read at the ends and the middle of the piece's spans, from the marched feet, and
+/// each least progress between two of them is found by golden section. The size named is one
+/// that does not fold at the worst place on the piece's own faces, no maximum: a smaller ball's
+/// piece is another one.
+///
+/// Sampled, as the scan is: [`Owed::BallsFold`] is the basis of the refusal, and a ball found
+/// regular is not claimed to be. A dip narrower than the stations can be missed, and a section
+/// that does not settle is not read. Judged for one constant radius, as there; a law's piece is
+/// not (row `PF10677`).
+///
+/// perf: three sections a span and some 27 more a dip, each a Newton step or two from the marched
+/// feet, on a piece rolled on over a seam only.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn piece(
+    blend: &Blend,
+    spans: &[RailSpan],
+    over: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Irregular>, TraceError> {
+    let Size::Constant(radius) = blend.size() else {
+        return Ok(None);
+    };
+    let radius = radius.mm();
+    let p = Piece { blend, radius, tol };
+    let [lo, hi] = over;
+    let mut read: Vec<(f64, f64, [Point2; 2])> = Vec::with_capacity(2 * spans.len() + 1);
+    for s in spans {
+        let [a, b] = s.t();
+        let (from, to) = (a.max(lo), b.min(hi));
+        if !(from < to) {
+            continue;
+        }
+        for t in [from, 0.5 * (from + to), to] {
+            if read.last().is_some_and(|r| r.0 >= t) {
+                continue;
+            }
+            let w = (t - a) / (b - a);
+            let seed = s.controls().map(|c| cubic(c, w));
+            if let Some((at, uv)) = p.judged(blend, t, seed, budget, stop)? {
+                read.push((t, at.progress, uv));
+            }
+        }
+    }
+    // the least progress: at a station, or between the two beside one lower than both
+    let mut folds: Vec<(f64, [Point2; 2])> = Vec::new();
+    for (i, &(t, y, uv)) in read.iter().enumerate() {
+        if y <= 0.0 {
+            folds.push((t, uv));
+            continue;
+        }
+        let beside = |j: Option<usize>| j.and_then(|j| read.get(j)).copied();
+        let (before, after) = (beside(i.checked_sub(1)), beside(Some(i + 1)));
+        let lower = |n: Option<(f64, f64, [Point2; 2])>| n.is_none_or(|n| y <= n.1);
+        if !y.is_finite() || !lower(before) || !lower(after) {
+            continue;
+        }
+        let ends = [before.map_or(t, |n| n.0), after.map_or(t, |n| n.0)];
+        let mut at_uv = uv;
+        let (at, least) = least_between(
+            ends,
+            |y| y <= 0.0,
+            |t| {
+                let got = p.judged(blend, t, at_uv, budget, stop)?;
+                Ok(got.map_or(f64::INFINITY, |(j, near)| {
+                    at_uv = near;
+                    j.progress
+                }))
+            },
+        )?;
+        if least <= 0.0 {
+            folds.push((at, at_uv));
+        }
+    }
+    let mut worst: Option<(f64, f64, [Point2; 2])> = None;
+    for (t, uv) in folds {
+        let fits = p.limit(t, uv, budget, stop)?;
+        if worst.is_none_or(|w| fits < w.1) {
+            worst = Some((t, fits, uv));
+        }
+    }
+    let Some((t, mut fits, uv)) = worst else {
+        return Ok(None);
+    };
+    if fits > 0.0 {
+        // the least limit between the stations about the worst one
+        let from = read.iter().rev().find(|r| r.0 < t).map_or(t, |r| r.0);
+        let to = read.iter().find(|r| r.0 > t).map_or(t, |r| r.0);
+        let (_, least) = least_between(
+            [from, to],
+            |_| false,
+            |t| {
+                let Some((at, near)) = p.judged(blend, t, uv, budget, stop)? else {
+                    return Ok(f64::INFINITY);
+                };
+                if at.regular() {
+                    return Ok(radius);
+                }
+                p.limit(t, near, budget, stop)
+            },
+        )?;
+        fits = fits.min(least);
+    }
+    Ok(Some(Irregular::Folds {
+        radius,
+        fits: (fits > 0.0).then_some(fits),
+    }))
+}
+
+/// The point at `w` of the cubic of control points `c`.
+fn cubic(c: [Point2; 4], w: f64) -> Point2 {
+    let mix = |a: Point2, b: Point2| a + (b - a) * w;
+    let [a, b, c, d] = c;
+    let [ab, bc, cd] = [mix(a, b), mix(b, c), mix(c, d)];
+    mix(mix(ab, bc), mix(bc, cd))
 }
 
 /// The pin's `DIP_DEPTH`: the least depth in degrees of a wedge's dip below the nearer of its

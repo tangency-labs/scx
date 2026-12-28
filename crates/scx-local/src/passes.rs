@@ -1089,9 +1089,10 @@ fn same_heights(p: Plane, q: Plane) -> bool {
 
 /// The height along `p`'s normal at which face `c`, beside a moved face on the plane `p`,
 /// closes to nothing as that plane moves along its normal (the pin's `closes_at`). `c` is a
-/// plane bounded by lines, each of its vertices on `p` or on the parallel plane at that
+/// plane bounded by lines or arcs, each of its vertices on `p` or on the parallel plane at that
 /// height (each to its own tolerance and the rounding of its height, [`height`]), with at
-/// least one vertex on each. Every edge of it on `p` is an edge of a moved face, and no other
+/// least one vertex on each. Where a side is an arc, the far end is one corner and each arc stays
+/// between the planes (the piece of a top between two bores and a bevel, row PF9669). Every edge of it on `p` is an edge of a moved face, and no other
 /// edge of it is. Then the face lies between the two planes, its far edges stay where they
 /// are, and the moved plane at that height holds them: it closes to an edge where the moved
 /// plane meets the face across. `None` for any other face. Where a face across a far edge is
@@ -1115,6 +1116,8 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     let mut far: Vec<(f64, f64)> = Vec::new();
     let mut told = 0.0_f64;
     let mut far_edges = Vec::new();
+    let mut rounded = Vec::new();
+    let mut far_corners = BTreeSet::new();
     let mut tolerance = 0.0_f64;
     let mut on_p = false;
     for u in face.uses() {
@@ -1128,6 +1131,11 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
                 curve: Curve::Circle(_),
                 ..
             } if arc => {}
+            EdgeShape::Curve { curve, interval } if !arc => {
+                let (o, n) = (p.origin, p.normal);
+                let held = scx_curve::circle_gap::conic_range(curve, *interval, o, n)?.holds;
+                rounded.push((held.lo, held.hi));
+            }
             _ => return None,
         }
         let mut ends_far = 0;
@@ -1136,6 +1144,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
             tolerance = tolerance.max(acc(v));
             if h.abs() > slack {
                 ends_far += 1;
+                far_corners.insert(v.id());
                 far.push((h, slack));
                 // The vertex and the plane are rounded copies of their places: two
                 // constructions of one height differ by that much too.
@@ -1160,6 +1169,13 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
     let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
     if !on_p || !far.iter().all(|&x| at_top(x)) {
+        return None;
+    }
+    // A bent side runs from the moved plane to the far corner and no farther. No face between the
+    // planes should have two far corners there, each alone; the count guards the claim of one.
+    let (low, high) = (top.min(0.0) - top_slack, top.max(0.0) + top_slack);
+    let one_corner = far_edges.is_empty() && far_corners.len() == 1;
+    if !rounded.is_empty() && !one_corner || !rounded.iter().all(|r| low <= r.0 && r.1 <= high) {
         return None;
     }
     let mut staying = Vec::new();

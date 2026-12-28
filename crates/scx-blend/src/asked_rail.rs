@@ -30,7 +30,9 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{
+    ExactVec3 as Exact, Expansion, cross3 as cross, difference3, dot3 as dot, vec3 as exact,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
@@ -38,7 +40,7 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Bracket, NEAR, Surface};
@@ -58,28 +60,6 @@ pub(crate) enum Asked {
     Past,
     /// The enclosure of the distance holds the zone and is wider than that: not decided.
     Open(Bracket),
-}
-
-type Exact = [Expansion; 3];
-
-fn exact(v: Vec3) -> Exact {
-    [v.x, v.y, v.z].map(Expansion::of)
-}
-
-fn from_to(p: Point3, q: Point3) -> Exact {
-    [(q.x, p.x), (q.y, p.y), (q.z, p.z)].map(|(a, b)| Expansion::difference(a, b))
-}
-
-fn dot([a, b, c]: &Exact, [x, y, z]: &Exact) -> Expansion {
-    a.mul(x).add(&b.mul(y)).add(&c.mul(z))
-}
-
-fn cross([a, b, c]: &Exact, [x, y, z]: &Exact) -> Exact {
-    [
-        b.mul(z).sub(&c.mul(y)),
-        c.mul(x).sub(&a.mul(z)),
-        a.mul(y).sub(&b.mul(x)),
-    ]
 }
 
 /// The length of `v`.
@@ -215,7 +195,7 @@ pub(crate) fn stands(
         return Ok(None);
     };
     // how far a point stands off the face's own plane
-    let lift = |q: Point3| on.reach(&from_to(p, q)).mag();
+    let lift = |q: Point3| on.reach(&difference3(q, p)).mag();
     // and off the line asked for, in the plane and across it
     let off_line = |q: Point3| hypot((away(&p, d, q) - at).mag(), lift(q));
     // a point's distance from a line is largest, along a chord, at one of its ends; the
@@ -238,7 +218,7 @@ pub(crate) fn stands(
     }
     let m = dot(d, d);
     let read = |q: Point3, at: Ivl| {
-        let w = cross(&from_to(p, q), d);
+        let w = cross(&difference3(q, p), d);
         strip(&dot(&w, &w), &m, at, zone)
     };
     let parallel = cross(d, &far.along).iter().all(|c| c.sign() == 0);
@@ -311,12 +291,12 @@ fn line(curve: &Curve, over: Extent1d, rounding: f64) -> Option<Straight> {
     curve.line_within(over, rounding)?;
     let stored = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
     let (p, q) = (stored(n.points().first()?), stored(n.points().last()?));
-    let d = from_to(p, q);
+    let d = difference3(q, p);
     if dot(&d, &d).sign() == 0 {
         return None;
     }
     let on = |c: &[f64; 3]| {
-        cross(&from_to(p, stored(c)), &d)
+        cross(&difference3(stored(c), p), &d)
             .iter()
             .all(|x| x.sign() == 0)
     };
@@ -381,13 +361,13 @@ fn net_normal(s: &NurbsSurface<3>, over: &Extent2d) -> Option<Normal> {
         .collect::<Option<_>>()?;
     let nonzero = |v: &Exact| dot(v, v).sign() > 0;
     let (o, rest) = points.split_first()?;
-    let a = rest.iter().map(|q| from_to(*o, *q)).find(nonzero)?;
+    let a = rest.iter().map(|q| difference3(*q, *o)).find(nonzero)?;
     let n = rest
         .iter()
-        .map(|q| cross(&a, &from_to(*o, *q)))
+        .map(|q| cross(&a, &difference3(*q, *o)))
         .find(nonzero)?;
     rest.iter()
-        .all(|q| dot(&n, &from_to(*o, *q)).sign() == 0)
+        .all(|q| dot(&n, &difference3(*q, *o)).sign() == 0)
         .then_some(Normal::Exact(n))
 }
 
@@ -422,7 +402,7 @@ fn corner_normal(s: &Surface, over: &Extent2d, rounding: f64) -> Normal {
 
 /// How far the point `b` stands from the line through `p` along `d`.
 fn away(p: &Point3, d: &Exact, b: Point3) -> Ivl {
-    length(&cross(&from_to(*p, b), d)) / length(d)
+    length(&cross(&difference3(b, *p), d)) / length(d)
 }
 
 /// How far from the edge the ask `size` puts the rail on `face`, between planes of normals

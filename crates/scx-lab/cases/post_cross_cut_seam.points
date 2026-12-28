@@ -7,11 +7,9 @@ point cut_only
   param blend none
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1706.3840580614901,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886696}
   expect match
@@ -22,11 +20,9 @@ point cut_only_nurbs
   param blend none
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1706.3838439150443,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
   expect match
@@ -37,11 +33,9 @@ point seam_on_cut
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1625.0611825794813,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038283}
   expect match
@@ -52,11 +46,9 @@ point seam_on_cut_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1625.0609050354192,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038284}
   expect match
@@ -67,11 +59,9 @@ point seam_90
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 90.0
-  param tool cylinder
   param wall plain
   pin {"area":1625.0611707544554,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038285}
   expect match
@@ -82,11 +72,9 @@ point seam_90_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 90.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -99,11 +87,9 @@ point seam_180
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall plain
   pin {"area":1625.0611823158317,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.5228710382835}
   expect match
@@ -114,11 +100,9 @@ point seam_180_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall plain
   pin {"area":1625.0609047717671,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.5228710382835}
   expect match
@@ -129,11 +113,9 @@ point chamfer_1
   param blend chamfer
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1654.2470125389827,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4335.9471643524685}
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -144,11 +126,9 @@ point chamfer_1_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall plain
   pin {"area":1655.4291914519426,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4336.954731597026}
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -161,11 +141,9 @@ point chamfer_1_seam_180
   param blend chamfer
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall plain
   pin {"area":1661.0432444856556,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992963}
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -176,11 +154,9 @@ point chamfer_1_seam_180_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall plain
   pin {"area":1662.2540991503352,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649655}
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -193,11 +169,9 @@ point seam_100
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -208,11 +182,9 @@ point seam_100_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect truth 4304.522869 tol 0.0001 bug seam-in-band-of-chain-status
@@ -224,11 +196,9 @@ point seam_260
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 260.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -239,11 +209,9 @@ point seam_260_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 260.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect truth 4304.522869 tol 0.0001 bug seam-in-band-of-chain-status
@@ -255,11 +223,9 @@ point ring_seam_0
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378705686534,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491248}
   expect match
@@ -270,11 +236,9 @@ point ring_seam_0_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4375919701615,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491247}
   expect match
@@ -285,11 +249,9 @@ point ring_seam_83
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 83.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378174011968,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491248}
   expect match
@@ -301,11 +263,9 @@ point ring_seam_83_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 83.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -318,11 +278,9 @@ point ring_seam_84
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 84.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.437817399686,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491239}
   expect match
@@ -334,11 +292,9 @@ point ring_seam_84_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 84.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -351,11 +307,9 @@ point ring_seam_85
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 85.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378174012018,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect match
@@ -366,11 +320,9 @@ point ring_seam_85_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 85.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -383,11 +335,9 @@ point ring_seam_86
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 86.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378174011983,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491249}
   expect match
@@ -398,11 +348,9 @@ point ring_seam_86_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 86.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -415,11 +363,9 @@ point ring_seam_87
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 87.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378174011977,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect match
@@ -430,11 +376,9 @@ point ring_seam_87_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 87.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -447,11 +391,9 @@ point ring_seam_88
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 88.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378174012013,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491243}
   expect match
@@ -462,11 +404,9 @@ point ring_seam_88_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 88.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -479,11 +419,9 @@ point ring_seam_91
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 91.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
@@ -494,11 +432,9 @@ point ring_seam_91_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 91.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -510,11 +446,9 @@ point ring_seam_93
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 93.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378583021796,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491248}
   expect match
@@ -525,11 +459,9 @@ point ring_seam_93_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 93.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -542,11 +474,9 @@ point ring_seam_95
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 95.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378497857417,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -557,11 +487,9 @@ point ring_seam_95_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 95.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -574,11 +502,9 @@ point ring_seam_98
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 98.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -590,11 +516,9 @@ point ring_seam_98_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 98.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -606,11 +530,9 @@ point ring_seam_100
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -621,11 +543,9 @@ point ring_seam_100_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -637,11 +557,9 @@ point ring_seam_101
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 101.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -652,11 +570,9 @@ point ring_seam_101_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 101.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -668,11 +584,9 @@ point ring_seam_180
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378703050038,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491248}
   expect match
@@ -683,11 +597,9 @@ point ring_seam_180_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4375917065136,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -698,11 +610,9 @@ point ring_seam_265
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 265.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4378869258005,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -713,11 +623,9 @@ point ring_seam_265_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 265.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect truth 4233.9457 tol 0.0001 bug seam-in-band-of-chain-status
@@ -730,11 +638,9 @@ point ring_seam_272
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 272.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4377940140344,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect match
@@ -745,11 +651,9 @@ point ring_seam_272_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 272.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -762,11 +666,9 @@ point ring_seam_274
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 274.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4377939871526,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -777,11 +679,9 @@ point ring_seam_274_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 274.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -794,11 +694,9 @@ point ring_seam_276
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 276.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4377940036443,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -809,11 +707,9 @@ point ring_seam_276_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 276.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -826,11 +722,9 @@ point ring_seam_277
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 277.0
-  param tool cylinder
   param wall ring
   pin {"area":1856.4377940003703,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.9457024912435}
   expect match
@@ -841,11 +735,9 @@ point ring_seam_277_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 277.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
@@ -858,11 +750,9 @@ point ring_seam_90_5_r1_45
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 90.5
-  param tool cylinder
   param wall ring
   pin {"area":1877.8849443957715,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4268.404742393503}
   expect match
@@ -874,11 +764,9 @@ point ring_seam_90_5_r1_45_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 90.5
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -893,11 +781,9 @@ point ring_seam_95_r1_45
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 95.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -909,11 +795,9 @@ point ring_seam_95_r1_45_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 95.0
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -927,11 +811,9 @@ point ring_seam_90_5_r1_5
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 1.5
   param rc 10.0
   param seam 90.5
-  param tool cylinder
   param wall ring
   pin {"area":1875.9325070375662,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4265.697746756311}
   expect match
@@ -943,11 +825,9 @@ point ring_seam_90_5_r1_5_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 1.5
   param rc 10.0
   param seam 90.5
-  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -956,130 +836,6 @@ point ring_seam_90_5_r1_5_nurbs
   twin pin seam-in-band-of-chain-status verdict right=analytic
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
-point slot_mouth
-  note The slot's whole mouth rounded 1, the seam clear of it. Derived 5915.471934 with the ball rolled round the back's two upright edges (scx), 5915.430786 with them mitred (the pin).
-  mode sample
-  param blend round
-  param nurbs off
-  param off 10.0
-  param opening cross_cut
-  param r 1.0
-  param rc 10.0
-  param seam 45.0
-  param tool slot
-  param wall plain
-  pin {"area":1973.6174224564966,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018324}
-  expect match
-
-point slot_mouth_nurbs
-  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
-  mode sample
-  param blend round
-  param nurbs on
-  param off 10.0
-  param opening cross_cut
-  param r 1.0
-  param rc 10.0
-  param seam 45.0
-  param tool slot
-  param wall plain
-  pin {"area":1973.6170286812596,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018323}
-  expect match
-
-point slot_mouth_seam_on_floor
-  note slot_mouth with the seam ending on the slot's floor arc: the same solid.
-  mode sample
-  param blend round
-  param nurbs off
-  param off 10.0
-  param opening cross_cut
-  param r 1.0
-  param rc 10.0
-  param seam 0.0
-  param tool slot
-  param wall plain
-  pin {"area":1973.6174223722007,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
-  expect match
-
-point slot_mouth_seam_on_floor_nurbs
-  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body), which scx gives since PF7014. The pin's 5915.430786 is the same mouth mitred, also derived.
-  mode sample
-  param blend round
-  param nurbs on
-  param off 10.0
-  param opening cross_cut
-  param r 1.0
-  param rc 10.0
-  param seam 0.0
-  param tool slot
-  param wall plain
-  pin {"area":1973.6170571875439,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
-  expect match
-
-point slot_mouth_chamfer
-  note The slot's whole mouth chamfered 2.2 (PF8166, Brett's report), mitred at the back. truth=5819.897066 tol=1e-5 (D59, each foot 2.2 along its face; derived from the solid's sections, scx-blend tests/slot_mouth_chamfer.rs). The pin's 5819.833548 is the same integral with the uprights' feet the chord 2.2 (docs/12 chamfer-section-chord-setback).
-  mode sample
-  param blend chamfer
-  param nurbs off
-  param off 10.0
-  param opening cross_cut
-  param r 2.2
-  param rc 10.0
-  param seam 45.0
-  param tool slot
-  param wall plain
-  pin {"area":1937.659110125966,"edges":31,"faces":13,"outcome":"valid","rank":4,"vertices":20,"volume":5819.833548306399}
-  expect truth 5819.897066 tol 0.00001 bug chamfer-section-chord-setback
-
-point slot_mouth_chamfer_nurbs
-  note NURBS twin of slot_mouth_chamfer: the same solid, truth=5819.897066 tol=1e-5 (D59). The pin builds 5806.8146, 13.08 under: the uprights' chamfer over the NURBS wall sets its feet too far back (docs/12 pin-chamfer-volume-changes-over-nurbs). One upright pair alone is 12.66 under, so not the corners. So did scx before PF1992 (PF6008).
-  mode sample
-  param blend chamfer
-  param nurbs on
-  param off 10.0
-  param opening cross_cut
-  param r 2.2
-  param rc 10.0
-  param seam 45.0
-  param tool slot
-  param wall plain
-  pin {"area":1931.3290183461831,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5806.814640482542}
-  expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs
-  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the slot's walls and the post are one point set in both forms, so the chamfered mouth is one solid, 5819.897066
-
-point bore_seam_split
-  note A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
-  mode sample
-  param blend round
-  param nurbs off
-  param off 10.0
-  param opening two_bores
-  param r 1.0
-  param rc 10.0
-  param seam 14.0
-  param tool cylinder
-  param wall plain
-  pin {"area":1976.5976203818313,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":6188.5590690447425}
-  expect match
-
-point bore_seam_split_nurbs
-  note NURBS twin of bore_seam_split: A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
-  mode sample
-  param blend round
-  param nurbs on
-  param off 10.0
-  param opening two_bores
-  param r 1.0
-  param rc 10.0
-  param seam 14.0
-  param tool cylinder
-  param wall plain
-  pin {"area":null,"kind":"pin","name":"Status","node":5,"outcome":"Status","rank":0,"volume":null}
-  expect ahead
-  twin pin seam-in-band-of-chain-status verdict right=analytic
-  equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069
-
 point seam_280
   note A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam to 190 degrees before the round (PF5460), so the round here meets none; that turn goes with PF8106, and the report stays open until then; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
   row PF8106
@@ -1087,11 +843,9 @@ point seam_280
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 280.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -1103,11 +857,9 @@ point seam_280_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 280.0
-  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -1119,11 +871,9 @@ point ring_seam_0_rc_8
   param blend round
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 8.0
   param seam 0.0
-  param tool cylinder
   param wall ring
   pin {"area":1945.2387209302058,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4924.8378013359725}
   expect match
@@ -1134,11 +884,9 @@ point ring_seam_0_rc_8_nurbs
   param blend round
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.0
   param rc 8.0
   param seam 0.0
-  param tool cylinder
   param wall ring
   pin {"area":1945.238403989427,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4924.8378013359825}
   expect match
@@ -1149,11 +897,9 @@ point chamfer_2_76_ring_seam_69
   param blend chamfer
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 2.76
   param rc 10.0
   param seam 68.87
-  param tool cylinder
   param wall ring
   pin {"area":1799.1847339191863,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4033.831971148918}
   expect truth 4054.805118 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -1164,11 +910,9 @@ point chamfer_2_76_ring_seam_69_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 2.76
   param rc 10.0
   param seam 68.87
-  param tool cylinder
   param wall ring
   pin {"area":1806.1667230559265,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4048.57641652128}
   expect truth 4054.805118 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -1181,11 +925,9 @@ point chamfer_3_seam_213
   param blend chamfer
   param nurbs off
   param off 10.0
-  param opening cross_cut
   param r 3.0
   param rc 10.0
   param seam 213.0
-  param tool cylinder
   param wall plain
   pin {"area":1554.7071651504257,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4055.1542577051014}
   expect truth 4080.737871 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
@@ -1196,11 +938,9 @@ point chamfer_3_seam_213_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
-  param opening cross_cut
   param r 3.0
   param rc 10.0
   param seam 213.0
-  param tool cylinder
   param wall plain
   pin {"area":1562.7106721403138,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4073.042392816568}
   expect truth 4080.737871 tol 0.0001 bug equal-chamfer-distance-held-at-one-station

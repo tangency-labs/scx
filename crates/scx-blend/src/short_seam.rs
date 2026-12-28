@@ -44,6 +44,7 @@
 //! lookups and one closed form; through a hole, one walk along `F`'s loop per mouth, and
 //! the loop split and placed once by its vertices.
 
+use scx_brep::loop_chain::{Fork, closed_chains};
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, LoopRecord, UseGeom, VertexId,
@@ -404,23 +405,12 @@ fn closed_runs(
     uses: &[EdgeUse],
     ends: &dyn Fn(&EdgeUse) -> Option<[VertexId; 2]>,
 ) -> Option<Vec<Vec<EdgeUse>>> {
-    let mut left: Vec<(EdgeUse, [VertexId; 2])> = uses
-        .iter()
-        .map(|u| Some((u.clone(), ends(u)?)))
-        .collect::<Option<_>>()?;
-    let mut runs = Vec::new();
-    while !left.is_empty() {
-        let (first, [start, mut end]) = left.remove(0);
-        let mut run = vec![first];
-        while end != start {
-            let k = left.iter().position(|(_, [a, _])| *a == end)?;
-            let (u, [_, b]) = left.remove(k);
-            run.push(u);
-            end = b;
-        }
-        runs.push(run);
-    }
-    Some(runs)
+    let spans: Vec<[VertexId; 2]> = uses.iter().map(ends).collect::<Option<_>>()?;
+    let runs = closed_chains(&spans, Fork::First)?.into_iter();
+    Some(
+        runs.map(|run| run.iter().filter_map(|&i| uses.get(i)).cloned().collect())
+            .collect(),
+    )
 }
 
 /// `run`'s uses, each after the first moved by whole periods so it starts nearest where the

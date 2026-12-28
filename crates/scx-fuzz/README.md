@@ -62,7 +62,15 @@ repository can download it.
    cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- reduce parse FILE small.step
    ```
 
-   `reduce` leaves out records, then tokens, while the finding keeps its name.
+   `reduce` leaves out records, then tokens, while the finding keeps its name. It tries each
+   candidate in a scratch file beside the output. It replaces the output only after the final
+   replay gives the original finding or signal. If the input replays cleanly or replay fails to
+   start, it exits 2 and leaves the output alone. The scratch file is private to you (on Unix).
+   There an existing regular file, including the regular target of a link, comes out private to
+   you too, whatever its rights or access list gave others, and one that belongs to another user
+   is refused. A new output gets the rights of
+   any new file. An output that is a link is replaced by a file, and the file it led to is left
+   alone. A run that is killed can leave its scratch file, `.reduce-` and two numbers.
 2. Write the test in the reader's crate, not here: `crates/scx-p21/tests/` or
    `crates/scx-step/tests/`. Put a short text into the test itself. A file of its own goes to the
    crate's `tests/data/` with a row in its `NOTICE` that names the seed it was made from.

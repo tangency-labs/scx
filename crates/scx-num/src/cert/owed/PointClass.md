@@ -4,10 +4,12 @@ Where a point lies against a body (row `PF3769`; the fillet band check's section
 (`topology::brep::p2::ray_fire`, `SolverOperation::Rayfire`) meets each NURBS face by a walk of
 the surface's patches on the ray's box test and, in each patch kept, the pin's leaf solve
 (`SmLSIGlobalSolver::LocalSolve`: guesses from the ray's stretch in the patch's box, each
-solved by the local curve-surface Newton) and its search with "Certify geometry" off
-(`LsiGlobalSolver::add_sampled_roots`: the same Newton from a 3 x 3 grid of cells), in
-`scx_surface::intersect_line_sampled`. A crossing no start's Newton converges to is not seen
-and the ray may read the wrong region. Analytic faces, the boundary test, the clean-hit rules
+solved by the local curve-surface Newton). In place of the pin's search with "Certify geometry"
+off (`LsiGlobalSolver::add_sampled_roots`: the same Newton from fixed starts) the ray's crossings
+are looked for by halving the patch as the ray sees it, in plain `f64` (row `PF10772`), in
+`scx_surface::intersect_line_sampled`; where that does not decide the whole patch the ray decides
+nothing and the next is tried. Rounding may still lose or add a crossing, and the ray then
+reads the wrong region. Analytic faces, the boundary test, the clean-hit rules
 and the fallback are the certified ones, as under Prove.
 Arms prove+sample: the certified box search (`nurbs_hits`, `scx_bodyq::classify_point`) is
 the Prove arm and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class

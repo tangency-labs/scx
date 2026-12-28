@@ -887,6 +887,271 @@ fn a_turning_law_extension_past_a_bodys_side_is_refused() {
     );
 }
 
+/// A flat sheet of straight sides in the plane through `o` square to `n`, x along `x`.
+fn flat(o: Point3, n: Vec3, x: Vec3, pts: &[(f64, f64)]) -> Brep {
+    let region = Region::new(polygon(pts), Vec::new(), Document::default().resolution()).unwrap();
+    with_cx(|cx| scx_make::sheet(&[region], &Frame::new(o, n, x).unwrap(), cx))
+        .unwrap()
+        .body
+}
+
+/// The solid `a` and the sheet `b` in one body, not united.
+fn with_sheet(a: &Brep, b: &Brep) -> Brep {
+    let mut d = a.edit();
+    d.append(b).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A sheet over part of a law strip, in front of the slab the whole strip stops on: refused as a
+/// partial shadow, for the square's straight edge (the side proved along the rulings) and for the
+/// quarter cylinder's arc (the side sampled). Standing along the rulings it stops nothing: the
+/// strips run past it to the slab, the square to x = 17 (170) and the cylinder to z = 30
+/// (5 pi 30).
+#[test]
+fn a_law_extension_through_a_sheet_over_part_of_it_is_refused() {
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let strip = |lo: f64, hi: f64| [(lo, -4.0), (hi, -4.0), (hi, 4.0), (lo, 4.0)];
+    let refused = |r: Result<Brep, LawError>| {
+        assert!(
+            matches!(
+                &r,
+                Err(LawError::Stop(scx_boolean::stop::StopError {
+                    cause: scx_boolean::stop::StopCause::PartialShadow(_),
+                    ..
+                }))
+            ),
+            "{r:?}"
+        );
+    };
+
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let wall = cuboid(p(17.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    // Across the way at x = 13, over y 6 to 12; along it at y = 6, over x 12 to 15.
+    let across = flat(p(13.0, 0.0, 0.0), x, y, &strip(6.0, 12.0));
+    let on_way = flat(
+        p(0.0, 6.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        x,
+        &strip(12.0, 15.0),
+    );
+    refused(up_to_body(&s, &e, 0.0, &with_sheet(&wall, &across)));
+    let out = up_to_body(&s, &e, 0.0, &with_sheet(&wall, &on_way)).unwrap();
+    assert!(rel(area_of(&out), 170.0) < 1e-9, "{}", area_of(&out));
+
+    let c = quarter_cylinder();
+    let d = fmath::cos(FRAC_PI_4);
+    let top = [edge_at(&c, p(10.0 * d, 10.0 * d, 20.0))];
+    let slab = cuboid(p(-1.0, -1.0, 30.0), [15.0, 15.0, 7.0]);
+    // Level at z = 25 over x past 5; upright through the axis at 45 degrees, z 22 to 28.
+    let across = flat(
+        p(0.0, 0.0, 25.0),
+        z,
+        x,
+        &[(5.0, -1.0), (14.0, -1.0), (14.0, 14.0), (5.0, 14.0)],
+    );
+    let on_way = flat(
+        p(0.0, 0.0, 25.0),
+        Vec3::new(d, -d, 0.0),
+        z,
+        &[(-3.0, 6.0), (3.0, 6.0), (3.0, 14.0), (-3.0, 14.0)],
+    );
+    refused(up_to_body(&c, &top, 0.0, &with_sheet(&slab, &across)));
+    let out = up_to_body(&c, &top, 0.0, &with_sheet(&slab, &on_way)).unwrap();
+    assert!(rel(area_of(&out), 150.0 * PI) < 1e-9, "{}", area_of(&out));
+}
+
+/// A sheet that follows the rim of the original where it ends and in the middle, and leaves it by up
+/// to 8e-4 between (10 + 0.05 t (1 - t) (t - 1/2)^2 over y = 3 to 7), stops that width of the
+/// extension: refused. One that stands on the rim all along is on the original, which the extension
+/// starts past: it runs on to the wall at x = 17 (170).
+#[test]
+fn a_sheet_that_leaves_the_rim_between_its_ends_is_not_on_the_original() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, StopCause, stop_at_bodies};
+    let s = square();
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let long = flat(
+        Point3::ORIGIN,
+        z,
+        x,
+        &[(0.0, 0.0), (50.0, 0.0), (50.0, 10.0), (0.0, 10.0)],
+    );
+    let start = [edge_at(&long, p(0.0, 5.0, 0.0))];
+    let wall = cuboid(p(17.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
+    // The Bernstein coefficients of c t (1 - t) (t - 1/2)^2 in degree 4: 0, c/16, -c/12, c/16, 0
+    // (from t/4 - 5t^2/4 + 2t^3 - t^4).
+    let sheet = |c: f64| {
+        let by = [0.0, c / 16.0, -c / 12.0, c / 16.0, 0.0];
+        let q: Vec<Point2> = (0..5_u8)
+            .zip(by)
+            .map(|(i, d)| Point2::new(10.0 + d, 3.0 + f64::from(i)))
+            .collect();
+        let side = if c == 0.0 {
+            Segment::line(q[0], q[4])
+        } else {
+            Segment::bezier(&q).unwrap()
+        };
+        let line = Polycurve::new(vec![side], Document::default().resolution()).unwrap();
+        with_cx(|cx| {
+            let span = scx_make::Span::new(mm(-4.0), mm(4.0));
+            scx_make::extrude_sheet(&line, &Frame::WORLD, span, cx)
+        })
+        .unwrap()
+        .body
+    };
+    let go = |b: &Brep| {
+        with_cx(|cx| {
+            let start = Start {
+                edges: &start,
+                along: x,
+            };
+            stop_at_bodies(
+                &long,
+                start,
+                Reach::Extension { original: &s },
+                &[b, &wall],
+                cx,
+            )
+        })
+    };
+    let r = go(&sheet(0.05));
+    assert!(
+        matches!(&r, Err(e) if matches!(e.cause, StopCause::PartialShadow(_))),
+        "{r:?}"
+    );
+    match go(&sheet(0.0)) {
+        Ok(Stopped::Stopped(d)) => assert!(rel(area_of(&d.body), 170.0) < 1e-9),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The square carried on to x = 50 as a second face, up to a wall at x = 17 with a sheet in front
+/// that spans 2^-14 across the way, in one piece or eight: refused whether the side is proved along
+/// the rulings or read from the nearest points of the square.
+#[test]
+fn a_stop_of_a_sewn_extension_sees_a_sheet_in_pieces() {
+    use scx_boolean::stop::{StopCause, stop_extension};
+    let s = square();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let long = law(&s, &[edge_at(&s, p(10.0, 5.0, 0.0))], 0.0, 40.0).unwrap();
+    let seeds: Vec<_> = long
+        .faces()
+        .filter(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.start().point().x).collect::<Vec<_>>())
+                .all(|x| x < 11.0)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(seeds.len(), 1);
+    let far = [edge_at(&long, p(50.0, 5.0, 0.0))];
+    let wall = cuboid(p(17.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
+    for n in [1_u32, 8] {
+        let line: Vec<Point2> = (0..=n)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(n);
+                Point2::new(11.0 + 5.0 * t, 4.0 + t * fmath::powi(2.0, -14))
+            })
+            .collect();
+        let line = line.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
+        let line = Polycurve::new(line, Document::default().resolution()).unwrap();
+        let sheet = with_cx(|cx| {
+            let span = scx_make::Span::new(mm(-4.0), mm(4.0));
+            scx_make::extrude_sheet(&line, &Frame::WORLD, span, cx)
+        })
+        .unwrap()
+        .body;
+        let body = with_sheet(&wall, &sheet);
+        for along in [Some(x), None] {
+            let r = with_cx(|cx| stop_extension(&long, &s, &seeds, &far, along, &body, cx));
+            assert!(
+                matches!(&r, Err(e) if matches!(e.cause, StopCause::PartialShadow(_))),
+                "{n} {along:?}: {r:?}"
+            );
+        }
+    }
+}
+
+/// A curved wall's section by a plane that leans by 1e-6 or less is drawn as a ruling, which runs
+/// across nothing: the 1.5e-4 or 6e-5 the sheet does stop is told by what the edge records of its
+/// accuracy and by its ends. Refused in one piece or eight, on the quarter cylinder of radius
+/// sqrt(2) 250 and on the same arc as a rational surface; upright the walls run on to the plane at
+/// z = 1000 (PF10709).
+#[test]
+fn a_leaning_sheet_through_a_curved_wall_is_seen_past_its_ruling() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, StopCause, stop_at_bodies};
+    let at = Point2::new;
+    let arc = Segment::Arc {
+        centre: at(250.0, -250.0),
+        start: at(0.0, 0.0),
+        end: at(500.0, 0.0),
+        sense: Sense::Reversed,
+    };
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let rational = Segment::rational(at(0.0, 0.0), at(250.0, 250.0), at(500.0, 0.0), half);
+    let along = Vec3::new(0.0, 0.0, 1.0);
+    let drawn = |chain: Vec<Segment>, f: &Frame, lo: f64, hi: f64| {
+        let c = Polycurve::new(chain, Document::default().resolution()).unwrap();
+        with_cx(|cx| scx_make::extrude_sheet(&c, f, scx_make::Span::new(mm(lo), mm(hi)), cx))
+            .unwrap()
+            .body
+    };
+    // Drawn as x across and z up, through the walls in y.
+    let side = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let top = drawn(
+        vec![Segment::line(at(-25.0, 1000.0), at(525.0, 1000.0))],
+        &side,
+        -375.0,
+        375.0,
+    );
+    for wall in [arc, rational.unwrap()] {
+        let long = drawn(vec![wall], &Frame::WORLD, 0.0, 2500.0);
+        let start = [edge_at(
+            &long,
+            p(250.0, 250.0 * core::f64::consts::SQRT_2 - 250.0, 0.0),
+        )];
+        let go = |width: f64, n: u32| {
+            let line: Vec<Point2> = (0..=n)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(n);
+                    at(250.0 + t * width, 650.0 + 150.0 * t)
+                })
+                .collect();
+            let line = line.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
+            let near = drawn(line, &side, -375.0, 375.0);
+            with_cx(|cx| {
+                let start = Start {
+                    edges: &start,
+                    along,
+                };
+                stop_at_bodies(&long, start, Reach::Walls, &[&near, &top], cx)
+            })
+        };
+        for n in [1, 8] {
+            for width in [1.5e-4, 6e-5] {
+                let r = go(width, n);
+                assert!(
+                    matches!(&r, Err(e) if matches!(e.cause, StopCause::PartialShadow(_))),
+                    "{width} {n}: {r:?}"
+                );
+            }
+            match go(0.0, n) {
+                Ok(Stopped::Stopped(d)) => {
+                    let right = 250.0 * core::f64::consts::SQRT_2 * FRAC_PI_2 * 1000.0;
+                    assert!(rel(area_of(&d.body), right) < 1e-9);
+                }
+                other => panic!("{n}: {other:?}"),
+            }
+        }
+    }
+}
+
 /// The law strip off the quarter cylinder's top arc at -60 degrees, `length` long, stopped by
 /// `body` ([`scx_boolean::stop::stop_extension`]): seeded on the cylinder's face, its far edges
 /// the strip's edges of one face use with neither end on the cylinder (z above 20).

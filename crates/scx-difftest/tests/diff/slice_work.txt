@@ -51,7 +51,7 @@ s7-all-subtract-2-cubes 697
 s7-all-union-3-cubes 601
 s7-all-union-chain-3-spheres 73
 s7-all-union-chain-5-boxes 1332
-s7-blend-box-edge 52
+s7-blend-box-edge 58
 s7-blend-cylinder-rim 41
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176

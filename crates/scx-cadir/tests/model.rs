@@ -77,6 +77,7 @@ fn unit_cube() -> Model {
             .collect(),
         curves: Vec::new(),
         surfaces: Vec::new(),
+        sources: Vec::new(),
     };
     let mut made = BTreeMap::new();
     for (f, quad) in FACES.iter().enumerate() {

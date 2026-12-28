@@ -2587,6 +2587,74 @@ fn two_lines_a_zone_apart_are_decided_in_closed_form() {
     holds(g, far.length());
 }
 
+/// PF10289: two circles on one axis, 2e-5 apart, about an axis 2.3e5 mm from the origin and at it,
+/// are read in closed form at one unit, a part of one against the whole other too; a centre off the
+/// axis and a height over the plane count.
+#[test]
+fn two_circles_on_one_axis_are_read_in_closed_form() {
+    let near = tilted();
+    let far = frame_at(Point3::new(1e5, -2e5, 5e4), *near.z(), *near.x());
+    for f in [near, far] {
+        for r in [0.3, 30.0, 30_000.0] {
+            let whole = circle(&f, (0.0, 0.0, 0.0), r);
+            for (centre, inner, truth) in [
+                ((0.0, 0.0, 0.0), r - 2e-5, 2e-5),
+                ((0.0, 0.0, 3e-5), r - 4e-5, 5e-5),
+                ((1e-5, 0.0, 0.0), r - 2e-5, 3e-5),
+            ] {
+                let mut budget = Budget::new(1);
+                let g = curve_curve_gap(
+                    &circle(&f, centre, inner),
+                    &over(0.0, 4.0),
+                    &whole,
+                    &over(0.5, 0.5 + TAU),
+                    Aim::Decide {
+                        allowance: 1.0,
+                        width: 1e-8,
+                    },
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(budget.used(), 1, "{f:?} {r}");
+                let off = 1e-10;
+                assert!(
+                    g.lower() <= truth + off && g.upper() >= truth - off,
+                    "{g:?} {truth}"
+                );
+                if centre.0 == 0.0 {
+                    assert!(g.width() < 1e-9, "{g:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF10289, review 1357P: circles of 10 and `10 - d`, the centres `d` apart, are nowhere more than
+/// `2 d` from each other and touch: no distance is proved, either way round. On one axis they are
+/// `d` apart all round, and `sqrt 2 d` with one `d` higher.
+#[test]
+fn circles_that_touch_are_proved_no_distance_apart() {
+    let d = f64::from(1u32 << 17).recip();
+    for f in [tilted(), frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X)] {
+        let whole = circle(&f, (0.0, 0.0, 0.0), 10.0);
+        for (centre, clear) in [
+            ((d, 0.0, 0.0), 0.0),
+            ((0.0, 0.0, 0.0), d),
+            ((0.0, 0.0, d), d * 2.0_f64.sqrt()),
+        ] {
+            let other = circle(&f, centre, 10.0 - d);
+            for (a, b) in [(&whole, &other), (&other, &whole)] {
+                let got = circles_clear(a, b).unwrap();
+                assert!(
+                    got <= clear + 1e-14 && got >= clear - 1e-12,
+                    "{centre:?}: {got}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_point_against_a_curve() {
     let f = tilted();
@@ -6298,4 +6366,188 @@ fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
             .unwrap()
             .is_none()
     );
+}
+
+/// What [`Rereads`] answers for a point read finer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Finer {
+    Narrow,
+    Rounding,
+    TooDear,
+}
+
+/// Every point straddles an allowance of 1, 0.3 wide, until it is read finer (0.02 wide, one
+/// unit); every piece is bounded by `bound` however it is cut, so nothing closes. A cut costs
+/// `cut` units, charged one by one as a search inside it does (row PF10652).
+struct Rereads<'a> {
+    bound: f64,
+    cut: u64,
+    finer: Finer,
+    /// The stop, set by the caller while a point is read finer, or in a cut.
+    stop: &'a Stop,
+    set_in: Option<&'static str>,
+}
+
+impl Rereads<'_> {
+    fn turn(&self, at: &'static str) {
+        if self.set_in == Some(at) {
+            self.stop.set();
+        }
+    }
+}
+
+const COARSE: Bracket = Bracket {
+    lower: 0.9,
+    upper: 1.2,
+};
+
+impl Field for Rereads<'_> {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((COARSE, ()))
+    }
+    fn between(
+        &self,
+        _: f64,
+        _: (f64, ()),
+        _: (f64, ()),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<(Bracket, ()), Short> {
+        self.turn("cut");
+        for _ in 0..self.cut {
+            budget.charge(1).map_err(Short::Exhausted)?;
+        }
+        Ok((COARSE, ()))
+    }
+    fn over(&self, _: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.bound)
+    }
+    fn open(&self, b: Bracket) -> bool {
+        b.width() > 0.025 && b.exceeds(1.0).is_none()
+    }
+    fn refined(
+        &self,
+        _: f64,
+        (): (),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        self.turn("reread");
+        budget.charge(1).map_err(Short::Exhausted)?;
+        match self.finer {
+            Finer::Narrow => Ok(Some(Bracket {
+                lower: 0.99,
+                upper: 1.01,
+            })),
+            Finer::Rounding => Ok(None),
+            Finer::TooDear => loop {
+                budget.charge(1).map_err(Short::Exhausted)?;
+            },
+        }
+    }
+}
+
+const REREAD_AIM: Aim = Aim::Decide {
+    allowance: 1.0,
+    width: 0.1,
+};
+
+/// A cut that does not fit what is left of the search's own limit ends it there, though the
+/// caller has more: 8,192 units, where the third cut would have ended at 9,000 and more.
+#[test]
+fn a_dear_cut_before_the_cutoff_does_not_pass_it() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.15,
+        cut: 3_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    for (grant, used, private) in [
+        (1_000_000, 8_192, true),
+        (8_193, 8_192, true),
+        (8_191, 8_192, false),
+        (5_000, 5_001, false),
+    ] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{grant}: {got:?}");
+        };
+        // the caller is told its own limit ran out only where it did
+        let ran_out = Short::Exhausted(Budget::new(grant).charge(grant + 1).unwrap_err());
+        assert_eq!(why, if private { Short::Precision } else { ran_out });
+        assert_eq!((reached.lower, reached.upper), (0.99, 1.15), "{grant}");
+        assert_eq!(budget.used(), used, "{grant}");
+    }
+}
+
+/// A bracket that meets the aim is the answer when the look for a better one runs out, and
+/// the unit that did not fit is not charged, at every grant from the least that reaches it.
+#[test]
+fn an_answer_kept_while_more_is_looked_for_uses_no_more_than_was_granted() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.05,
+        cut: 9_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    // two points, and each read finer
+    for grant in [4, 5, 4_000, 8_191, 8_192, 8_193, 1_000_000] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let b = got.unwrap_or_else(|e| panic!("{grant}: {e:?}")).0;
+        assert_eq!((b.lower, b.upper), (0.99, 1.05), "{grant}");
+        assert_eq!(budget.used(), grant.min(8_192));
+    }
+    let mut budget = Budget::new(3);
+    let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+    let Err(GapError::Undecided { why, .. }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(
+        matches!(why, Short::Exhausted(e) if e.limit == 3),
+        "{why:?}"
+    );
+    assert_eq!(budget.used(), 4);
+}
+
+/// A stop set while a point is read finer, whatever that reading answers, or in the cut that
+/// then runs out with an answer kept, is a stop.
+#[test]
+fn a_stop_during_a_finer_reading_is_never_an_answer() {
+    for (finer, set_in) in [
+        (Finer::Narrow, "reread"),
+        (Finer::Rounding, "reread"),
+        (Finer::TooDear, "reread"),
+        (Finer::Narrow, "cut"),
+    ] {
+        for grant in [5, 100, 1_000_000] {
+            let stop = Stop::new();
+            let field = Rereads {
+                bound: 1.05,
+                cut: 9_000,
+                finer,
+                stop: &stop,
+                set_in: Some(set_in),
+            };
+            let mut budget = Budget::new(grant);
+            let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+            assert!(
+                matches!(
+                    got,
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    })
+                ),
+                "{finer:?} {set_in} {grant}: {got:?}"
+            );
+        }
+    }
 }

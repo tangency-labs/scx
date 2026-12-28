@@ -47,8 +47,11 @@
 //! round. The two heights are the roots of the forms themselves ([`Form::root`]). A pair
 //! without one is faint, and a fault that rests on it is not decided.
 //!
-//! Faces whose curvatures cannot be told apart, any other surface, an edge through a cone's
-//! apex, or a tie among three or more fins in one direction stay
+//! **An end at the apex** (#656). No bound on the curvature there is needed against a
+//! supporting plane. The whole cone face must stand to the side its regular section gives,
+//! within the same contact tolerance ([`supported`]). A line through the apex, a plane
+//! cutting into the cone beyond that band, other unresolved bends or surfaces, and a
+//! tie among three or more fins in one direction stay
 //! [`crate::findings::Why::Tangent`]. A closed form, no sampling for the order, no tolerance of
 //! its own; a fixed amount of work per tied pair.
 
@@ -231,6 +234,17 @@ impl Form {
         Some([self.yy, self.zz].map(|x| Ivl::from(x.mag()) / twice))
     }
 
+    /// The widest `y` read on a cone's own nappe, `bend` its [`Form::bends`] across the edge:
+    /// each of `ky y` and `kz z`, `z` at most `2 bend y^2`, takes under half of the least radius
+    /// off it ([`Form::sheet`] asks it). It is what bounds `y` where `zz` is 0, on a cone as
+    /// wide at its foot as it is high: its section square to a ruling is a parabola.
+    fn room(&self, bend: Ivl) -> f64 {
+        let Some((low, [ky, kz])) = self.nappe else {
+            return f64::INFINITY;
+        };
+        (0.45 * low / ky).min(sqrt(0.45 * low / (2.0 * kz * bend.hi)))
+    }
+
     /// The face's one root over `|y| <= reach`, bounded. The form reads
     /// `z = -(c0 + 2 cy y + yy y^2 + (2 yz y + zz z) z) / (2 cz)`; with `P(y)` the bound of the
     /// terms without `z` and `Z = 2 P(reach)`, the right side takes `|z| <= Z` into itself and
@@ -360,7 +374,9 @@ fn part(a: &Form, b: &Form) -> Option<Parting> {
     let ([ya, za], [yb, zb]) = (a.bends()?, b.bends()?);
     let rest = iv(8.0) * (za * ya * ya + zb * yb * yb);
     let bend = (za * ya).hi.max((zb * yb).hi);
-    let reach = sqrt(0.5 * least.lo / rest.hi).min(sqrt(0.0625 / bend));
+    let reach = (sqrt(0.5 * least.lo / rest.hi).min(sqrt(0.0625 / bend)))
+        .min(a.room(ya))
+        .min(b.room(yb));
     if !(reach > 0.0 && reach.is_finite()) {
         return None;
     }
@@ -417,7 +433,12 @@ pub(super) fn tie_angles(
             .collect()
     };
     let places = STATIONS.map(|share| w.lo + share * (w.hi - w.lo));
-    match over(w, contact, [w.curve.point(w.lo), w.curve.point(w.hi)]) {
+    let ends = [w.curve.point(w.lo), w.curve.point(w.hi)];
+    let order = match over(w, contact, ends) {
+        Over::Open => Over::Read(supported(w, edge, ends, contact)?),
+        other => other,
+    };
+    match order {
         Over::Read(angles) => {
             // one order all along the edge: each pair's witness may stand at its own place
             let mut faint = Vec::new();
@@ -464,6 +485,129 @@ pub(super) fn tie_angles(
             wrong
         }
     }
+}
+
+/// The order at a regular section carried to an apex only when a supporting plane
+/// proves it for the entire face. Keep the same witness requirement for a fault.
+/// perf: on an unresolved line only, one read of the uses and a height range per tie.
+fn supported(
+    w: &Edgewise<'_>,
+    edge: Edge<'_>,
+    ends: [Point3; 2],
+    contact: Length,
+) -> Option<Vec<f64>> {
+    let [first, last] = ends;
+    let mid = w.curve.point(0.5 * (w.lo + w.hi));
+    // The coordinates compared are the line's, as [`pair`]'s: a frame's origin may lie anywhere
+    // on its plane or along its axis and allows nothing.
+    let size = max_dimension(first).max(max_dimension(last));
+    // Each tied cone's tip is at one end, the same for all.
+    let mut tip_last = None;
+    for q in w.pairs.iter().filter(|q| q.tied()) {
+        let tip = [q.a, q.b]
+            .iter()
+            .find_map(|&k| match w.legs.get(k)?.surface {
+                Surface::Cone(c) => Some(c),
+                _ => None,
+            })?;
+        let [at_first, at_last] = ends.map(|p| within_contact_tol(off_tip(tip, p), contact, size));
+        if at_first == at_last || tip_last.is_some_and(|l| l != at_last) {
+            return None;
+        }
+        tip_last = Some(at_last);
+    }
+    // From the middle to the end away from the tip the bends settle the order and hold the line to
+    // both faces; from there to the tip it is held to them by its two ends.
+    let (away, end) = if tip_last? {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    let Over::Read(angles) = over(w, contact, [mid, away]) else {
+        return None;
+    };
+    for (q, angle) in w.pairs.iter().zip(&angles).filter(|(q, _)| q.tied()) {
+        let (a, b) = (w.legs.get(q.a)?, w.legs.get(q.b)?);
+        let (cone, i, plane, turn) = match (a.surface, b.surface) {
+            (Surface::Plane(p), Surface::Cone(c)) => (c, q.b, p, a.sense.lo),
+            (Surface::Cone(c), Surface::Plane(p)) => (c, q.a, p, -b.sense.lo),
+            _ => return None,
+        };
+        // The line's own end: the tip may stand off it and off the plane, each by the tolerance.
+        let gap = off_plane(plane, end);
+        if !(gap.is_finite() && within_contact_tol(gap.mag(), contact, size)) {
+            return None;
+        }
+        let id = w.legs.get(i)?.fin.face;
+        let mut faces = edge.uses().map(scx_brep::Use::face);
+        let uv = faces.find(|f| f.id() == id)?.uv_cover()?;
+        let side = support(cone, plane, [uv.y_min(), uv.y_max()], contact, size)?;
+        // From the plane's leaving direction (normal cross tangent times sense),
+        // a positive turn about the edge points along its normal times sense.
+        if !under(0.0, turn * side * angle) {
+            return None;
+        }
+    }
+    Some(angles)
+}
+
+/// How far `p` stands from the cone's tip at most, enclosed: a tip far along the axis from the
+/// frame's origin is no surer than its numbers. Not finite where nothing bounds it.
+fn off_tip(c: &scx_surface::Cone, p: Point3) -> f64 {
+    let f = c.frame();
+    let up = -(Ivl::from(c.radius().mm()) / Ivl::from(c.slope())) * Ivl::from(c.sense().sign());
+    let d = from_to(p, f.origin()) + f.z().as_vec().map(Ivl::from) * up;
+    d.dot(d).sqrt().mag()
+}
+
+/// The signed distance of `p` from the plane along its normal, enclosed.
+fn off_plane(plane: &scx_surface::Plane, p: Point3) -> Ivl {
+    let g = plane.frame();
+    let n = g.z().as_vec().map(Ivl::from);
+    n.dot(from_to(g.origin(), p)) / n.dot(n).sqrt()
+}
+
+/// Which side of the plane holds the cone. At height v its centre has signed
+/// height H(v) and its whole circle projects to H(v) ± |r + kv| A, with A the
+/// length of the normal's two radial components. The least height on either
+/// chosen side is concave in v. Its minimum over the face is at an end, even
+/// where one end rounds past the apex. Require contact there at both ends and
+/// a centre distinctly on the chosen side. A secant gives no order. `size` is the largest
+/// coordinate of the places compared, never of a frame's origin: the rounding a far origin
+/// brings is in the enclosure, and widens it until no side is given.
+fn support(
+    c: &scx_surface::Cone,
+    p: &scx_surface::Plane,
+    heights: [f64; 2],
+    contact: Length,
+    size: f64,
+) -> Option<f64> {
+    let (f, g) = (c.frame(), p.frame());
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let n = iv(g.z().as_vec());
+    let length = n.dot(n).sqrt();
+    let radial = (n.dot(iv(f.x().as_vec())).square() + n.dot(iv(f.y().as_vec())).square()).sqrt();
+    let origin = n.dot(from_to(g.origin(), f.origin()));
+    let along = n.dot(iv(f.z().as_vec())) * Ivl::from(c.sense().sign());
+    let k = Ivl::from(c.slope());
+    let r = Ivl::from(c.radius().mm());
+    let direction = along * k;
+    if !direction.is_finite() || direction.mig() == 0.0 {
+        return None;
+    }
+    let side = direction.lo.signum();
+    let mut distinct = false;
+    for v in heights.map(Ivl::from) {
+        let centre = (origin + along * v) * Ivl::from(side) / length;
+        let radius = r + k * v;
+        let reach = radial * Ivl::new(radius.mig(), radius.mag()) / length;
+        let height = centre - reach;
+        if !height.is_finite() || !within_contact_tol(height.mag(), contact, size) {
+            return None;
+        }
+        distinct |= !within_contact_tol(centre.lo, contact, size);
+    }
+    distinct.then_some(side)
 }
 
 /// Whether the fins `[a, b]` are proved past the contact tolerance apart, in the order their
@@ -751,6 +895,140 @@ mod tests {
             panic!("not ordered");
         };
         assert!(sign == -1.0 && band < 1e-12, "{sign} {band}");
+    }
+
+    #[test]
+    fn both_sides_of_a_groove_support_the_cone_but_a_secant_through_the_ruling_does_not() {
+        let (Surface::Cone(c), ..) = cone() else {
+            panic!("cone")
+        };
+        let contact = Length::from_mm(1e-5);
+        // Radius 4 - v/2. Both planes ±2 y + z = 8 contain a ruling ending at the tip.
+        // Adding x to the normal leaves that ruling fixed but cuts into the cone.
+        for y in [-2., 2.] {
+            let at = |n| {
+                let frame = Frame::new(c.pole().point, n, Vec3::X).unwrap();
+                support(&c, &scx_surface::Plane::new(frame), [0., 8.], contact, 8.)
+            };
+            let n = Vec3::new(0., y, 1.);
+            assert_eq!(at(n), Some(-1.));
+            assert_eq!(at(n * -1.), Some(1.));
+            assert_eq!(at(n + Vec3::X * 0.1), None);
+        }
+    }
+
+    /// The side [`support`] gives holds on every circle of the face, against the circles read
+    /// point by point: steep and flat cones, opening and closing, either sense, their heights
+    /// ending at the tip, a rounding past it and well on the other nappe, the plane turned
+    /// about the ruling and moved off it, near the origin and far from it.
+    #[test]
+    fn a_support_is_given_only_where_every_circle_stands_to_its_side() {
+        let contact = Length::from_mm(1e-5);
+        let (mut given, mut withheld) = (0, 0);
+        for (angle, sense) in [
+            (0.01, Sense::Forward),
+            (-0.5, Sense::Forward),
+            (0.5, Sense::Reversed),
+            (-1.4, Sense::Reversed),
+        ] {
+            for far in [0.0, 1e5] {
+                let f = Frame::new(
+                    Point3::new(far, -far, 0.5 * far),
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::X,
+                );
+                let c = Cone::new(f.unwrap(), Length::from_mm(2.0), angle, sense).unwrap();
+                let (tip, away) = (c.pole(), angle.signum());
+                let on = |u: f64, v: f64| c.point(scx_num::vector2d::Point2::new(u, v));
+                let wide = tip.v + away * 6.0;
+                let t = (on(0.3, wide) - tip.point).normalized().unwrap().as_vec();
+                let round = on(0.3 + 1e-3, wide) - on(0.3 - 1e-3, wide);
+                let n = t.cross(round).normalized().unwrap().as_vec();
+                for turned in [0.0, 1e-6, -1e-4, 1e-2, -0.3] {
+                    for off in [0.0, 5e-6, -5e-6, 3e-5, -3e-5] {
+                        let m = n * scx_num::fmath::cos(turned)
+                            + t.cross(n) * scx_num::fmath::sin(turned);
+                        let frame = Frame::new(tip.point + m * off, m, t).unwrap();
+                        let plane = scx_surface::Plane::new(frame);
+                        for past in [0.0, 1e-9, 1e-3, 2.0] {
+                            let near = tip.v - away * past;
+                            let heights = [near.min(wide), near.max(wide)];
+                            let got = support(
+                                &c,
+                                &plane,
+                                heights,
+                                contact,
+                                max_dimension(tip.point) + 40.0,
+                            );
+                            let what = format!("{angle} {sense:?} {far} {turned} {off} {past}");
+                            if turned == 0.0 && off == 0.0 && past <= 1e-9 {
+                                assert!(got.is_some(), "{what}");
+                            }
+                            let Some(side) = got else {
+                                withheld += 1;
+                                continue;
+                            };
+                            given += 1;
+                            let mut least = f64::INFINITY;
+                            for i in 0..=24 {
+                                let v = near + (wide - near) * f64::from(i) / 24.0;
+                                for j in 0..=200 {
+                                    // round the ruling, where the plane is nearest, and all round
+                                    let x = f64::from(j - 100) / 100.0;
+                                    for u in [0.3 + 0.5 * x, 0.3 + 0.5 * x * x * x] {
+                                        let p = on(u.rem_euclid(1.0), v);
+                                        least = least.min(side * (p - frame.origin()).dot(m));
+                                    }
+                                }
+                            }
+                            assert!(least >= -contact.mm() - 1e-9, "{what}: {least}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(given > 100 && withheld > 300, "{given} {withheld}");
+    }
+
+    /// One plane and one cone, each stored through a near and a far origin of its own: a plane
+    /// through the ruling's middle that the cone's foot passes by 1.16e-5 is no support in any of
+    /// them, though 1e-5 and the rounding of a coordinate of 2^30 would hold it. The plane that
+    /// supports the cone is given its side, or none where the far origin's rounding hides the gap.
+    #[test]
+    fn a_support_does_not_depend_on_where_a_frame_has_its_origin() {
+        let contact = Length::from_mm(1e-5);
+        let far = |e: u32| f64::from(1_u32 << e);
+        let mut given = 0;
+        for down in [0.0, far(10), far(20), far(30), far(31)] {
+            // radius 4 - v/2 over the heights 0 to 8, the frame `down` below them
+            let f = Frame::new(Point3::new(0.0, 0.0, -down), Vec3::Z, Vec3::X).unwrap();
+            let radius = Length::from_mm(4.0 + 0.5 * down);
+            let c = Cone::new(f, radius, -scx_num::fmath::atan(0.5), Sense::Forward).unwrap();
+            let read = |lean: f64, along: f64, flip: f64| {
+                let n = Vec3::new(0.0, 2.0, 1.0 - lean);
+                let slide = n.cross(Vec3::X).normalized().unwrap().as_vec();
+                [Vec3::X, slide].map(|way| {
+                    let at = Point3::new(0.0, 2.0, 4.0) + way * along;
+                    let plane = scx_surface::Plane::new(Frame::new(at, n * flip, Vec3::X).unwrap());
+                    support(&c, &plane, [down, down + 8.0], contact, 8.0)
+                })
+            };
+            for along in [0.0, far(20), -far(30), far(30), far(31)] {
+                for flip in [1.0, -1.0] {
+                    let what = format!("{down} {along} {flip}");
+                    assert_eq!(read(6.5e-6, along, flip), [None, None], "{what}");
+                    for side in read(0.0, along, flip) {
+                        let near = down <= far(20) && along.abs() <= far(20);
+                        assert!(
+                            side == Some(-flip) || (side.is_none() && !near),
+                            "{what}: {side:?}"
+                        );
+                        given += usize::from(side.is_some());
+                    }
+                }
+            }
+        }
+        assert!(given >= 24, "{given}");
     }
 
     /// PF3412: a steep cone (radius 1000, slope -1000) read near its apex, where the radius law

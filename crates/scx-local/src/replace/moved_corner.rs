@@ -60,24 +60,35 @@
 //! whose move the caller does not give, normals with a triple product under [`SQUARE`], a step not
 //! proved, a surface that ends first), the old corner decides as it does without it.
 //!
+//! **On a seam** (row `PF9743`). Where an edge crosses the seam of a face, two faces meet and the
+//! seam is the third: it goes out along its face's normal, so it stays in the plane of that normal
+//! and its own direction, a side that does not move. For a bore, whose seam is a straight ruling,
+//! that plane holds the whole seam before and after. The seam is left where it lies. On a general
+//! net the plane is the seam's at the old corner alone: the moved seam may leave it, and may meet it
+//! again elsewhere, so the place it gives proves nothing of the seam. It still only chooses among
+//! the crossings found, as above, each of which lies on its surfaces: with none as near the place,
+//! the old corner decides.
+//!
 //! The pin takes the crossing nearest the old corner (`trim_extended_edge_ends`), and has this
 //! rule for the corners of a rounded thread alone (`thread_land_end_on_original_turn`: "use this
 //! end instead of a root on another turn").
 
 use std::collections::BTreeMap;
 
-use scx_brep::{FaceId, VertexId};
+use scx_brep::{EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::patch::Jet;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use super::{SIDES, SQUARE, Work, absent};
 use crate::error::LocalError;
@@ -1122,8 +1133,8 @@ fn followed(
 
 impl Work<'_, '_> {
     /// Where the moves of `faces` point their corner `v`, at `old`: where it would go if the faces
-    /// were flat. It decides nothing: where the crossing chosen without the path is the nearest to
-    /// it too, the path is not asked for.
+    /// were flat. A face named twice stands for itself and its seam at `v`. It decides nothing: where
+    /// the crossing chosen without the path is the nearest to it too, the path is not asked for.
     ///
     /// # Errors
     ///
@@ -1143,7 +1154,13 @@ impl Work<'_, '_> {
         }
         let body = self.body;
         let (mut normals, mut moves) = (Vec::with_capacity(3), Vec::with_capacity(3));
+        let mut last = None;
         for f in faces {
+            if last.replace(f) == Some(f) {
+                normals.extend(self.seam_plane(v, f, old)?.map(|p| p.frame().z().as_vec()));
+                moves.push(0.0);
+                continue;
+            }
             let s = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
             let (uv, _) = self.foot(s, old)?;
             normals.extend(s.normal(uv, SIDES).map(UnitVec3::as_vec));
@@ -1158,7 +1175,8 @@ impl Work<'_, '_> {
         Ok(at)
     }
 
-    /// Where the moves of `faces` take their corner `v`, at `old` (module docs); read once.
+    /// Where the moves of `faces` take their corner `v`, at `old` (module docs); read once. A face
+    /// named twice stands for itself and its seam at `v`.
     ///
     /// # Errors
     ///
@@ -1176,21 +1194,32 @@ impl Work<'_, '_> {
         if let Some(&known) = self.moves.places.get(&(v, faces)) {
             return Ok(known);
         }
-        let place = self.read_corner(old, faces)?;
+        let place = self.read_corner(v, old, faces)?;
         self.moves.places.insert((v, faces), place);
         Ok(place)
     }
 
     fn read_corner(
         &mut self,
+        v: VertexId,
         old: Point3,
         [a, b, c]: [FaceId; 3],
     ) -> Result<Option<Place>, LocalError> {
-        let (Some(a), Some(b), Some(c)) = (
-            self.corner_side(a, old)?,
-            self.corner_side(b, old)?,
-            self.corner_side(c, old)?,
-        ) else {
+        // sorted, so a face named twice stands beside itself
+        let second = if a == b || b == c {
+            let plane = self.seam_plane(v, b, old)?;
+            let foot = (0.0, Point2::new(0.0, 0.0));
+            let side = plane.map(|p| {
+                let room = MENDED * self.tol;
+                Side::new(Surface::Plane(p), foot, room, self.budget, self.stop)
+            });
+            side.transpose()?
+        } else {
+            self.corner_side(b, old)?
+        };
+        let (Some(a), Some(b), Some(c)) =
+            (self.corner_side(a, old)?, second, self.corner_side(c, old)?)
+        else {
             return Ok(None);
         };
         Ok(followed(
@@ -1200,6 +1229,39 @@ impl Work<'_, '_> {
             self.budget,
             self.stop,
         )?)
+    }
+
+    /// The plane the seam of `f` at the vertex `v` moves in: through `old`, along the seam and the
+    /// face's normal there. It holds a straight seam whole, any other to first order at `old` only
+    /// (module docs, "On a seam"). `None` where `f` has no seam at `v`.
+    fn seam_plane(
+        &mut self,
+        v: VertexId,
+        f: FaceId,
+        old: Point3,
+    ) -> Result<Option<Plane>, LocalError> {
+        let body = self.body;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut way = None;
+        for e in vx.edges() {
+            let seam = self.around(e.id())? == [f, f];
+            if let (true, EdgeShape::Curve { curve, interval }) = (seam, e.shape()) {
+                let (t, from) = if e.start().id() == v {
+                    (interval.min(), Approach::Above)
+                } else {
+                    (interval.max(), Approach::Below)
+                };
+                way = Some(curve.jet::<1>(t, from).d[0]);
+                break;
+            }
+        }
+        let was = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+        let (uv, _) = self.foot(was, old)?;
+        let (Some(way), Some(n)) = (way, was.normal(uv, SIDES)) else {
+            return Ok(None);
+        };
+        let n = n.as_vec();
+        Ok(Frame::new(old, way.cross(n), n).map(Plane::new))
     }
 
     /// Face `f` at its old corner `old`: its new surface, with the foot there of the corner's own

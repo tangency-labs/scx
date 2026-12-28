@@ -78,7 +78,7 @@ use scx_surface::{
     pcurve_edge_gap, pcurve_of,
 };
 
-use crate::open::{Trust, measured};
+use crate::open::Trust;
 use crate::record::{self, Brep, Loop, Shell, Site, StructureCause};
 
 pub use error::{BuildCause, BuildError};
@@ -982,7 +982,7 @@ fn raise_ends(draft: &mut Draft, edges: &[EdgeId], doc: Document) -> Vec<Raise> 
             else {
                 break;
             };
-            let Some(after) = measured(gap.mm()) else {
+            let Some(after) = Recorded::measured(gap).map(Arc::new) else {
                 break;
             };
             let acc = after.acc;
@@ -1048,7 +1048,7 @@ fn raise_off_surface(
         let Some(miss) = draft.off_surface_miss(e, surface, res) else {
             continue;
         };
-        let Some(after) = measured(miss) else {
+        let Some(after) = Recorded::measured(Length::from_mm(miss)).map(Arc::new) else {
             continue;
         };
         let acc = after.acc;
@@ -1198,7 +1198,7 @@ fn write_loops(
                 if !raised.iter().any(|r| r.entity == Entity::Edge(edge))
                     && let Some(miss) =
                         kept_off_surface(draft, edge, surface, doc.resolution(), budget, stop)
-                    && let Some(after) = measured(miss)
+                    && let Some(after) = Recorded::measured(Length::from_mm(miss)).map(Arc::new)
                     && let Some(rec) = draft.edge_mut(edge)
                     // Never to less than it states: that holds on its other face too (PF7470).
                     && rec.accuracy.as_ref().is_none_or(|r| r.acc < after.acc)
@@ -1228,7 +1228,9 @@ fn write_loops(
                     .iter_mut()
                     .find(|g| g.edge == edge && g.bound.is_none())
                     .ok_or(Written::Pcurve(e))?;
-                let after = measured(gap.upper()).ok_or(Written::Pcurve(e))?;
+                let after = Recorded::measured(Length::from_mm(gap.upper()))
+                    .map(Arc::new)
+                    .ok_or(Written::Pcurve(e))?;
                 heals.push(after.acc);
                 g.bound = Some(after);
                 // The writer reads the bound only from a pcurve it is handed: a face of exact

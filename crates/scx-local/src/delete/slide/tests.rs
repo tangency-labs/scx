@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -32,6 +32,10 @@ pub(in crate::delete) enum Step {
     Closure,
     /// The places a slid junction could go to where the closure failed.
     Place,
+    /// The carried seams run on to the new edge.
+    Lift,
+    /// The spokes' trims with a junction moved to a point, by its bits.
+    Moved(VertexId, [u64; 3]),
 }
 
 /// The errors a call (its stop, by address) is given: the tests beside it read as they are.
@@ -49,6 +53,19 @@ pub(in crate::delete) fn enter(stop: &Stop, step: Step) -> Option<LocalError> {
     mine.iter()
         .find(|(s, _)| *s == step)
         .map(|(_, e)| e.clone())
+}
+
+/// What `f` answers where the calls under `stop` are given `errors`.
+pub(in crate::delete) fn with_errors<T>(
+    stop: &Stop,
+    errors: Vec<(Step, LocalError)>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let all = || FORCED.lock().unwrap_or_else(PoisonError::into_inner);
+    all().push((key(stop), errors));
+    let out = f();
+    all().retain(|(k, _)| *k != key(stop));
+    out
 }
 
 fn mm(x: f64) -> Length {
@@ -323,14 +340,12 @@ fn closed_with(
     work.held = Held::of(&body, &[cut]);
     let gone = BTreeSet::from([cut]);
     let cycles = super::super::cycles(&super::super::bounds(&work, &gone).unwrap()).unwrap();
-    let all = || FORCED.lock().unwrap_or_else(PoisonError::into_inner);
-    all().push((key(&stop), forced));
     let mut plan = Plan::default();
     let reach = BTreeMap::new();
     let given = (&reach, true);
-    let out = super::super::collapse(&mut work, &[cut], &cycles[0], given, &mut plan);
-    all().retain(|(k, _)| *k != key(&stop));
-    out.map(|_| ())
+    with_errors(&stop, forced, || {
+        super::super::collapse(&mut work, &[cut], &cycles[0], given, &mut plan).map(|_| ())
+    })
 }
 
 /// A closure that fails with the corner slid is asked for again with it kept only where the edges

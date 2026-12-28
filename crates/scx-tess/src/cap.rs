@@ -228,7 +228,7 @@ fn ring_off_boundary(s: &Points, cap: &Cap) -> bool {
         k == cap.before as usize || k == cap.after as usize || cap.copies.contains(&(k as u32))
     };
     let inside = |t: f64| t > 0.0 && t < span;
-    let near = s.loops().flatten().any(|&k| {
+    let near = s.loops().flatten().chain(&s.point_loops).any(|&k| {
         let k = k as usize;
         !ours(k) && uv(k).is_some_and(|q| inside(along(q)) && across(q) * pole_side >= 0.0)
     });
@@ -879,6 +879,28 @@ mod tests {
             after: 2,
         };
         ring_off_boundary(&s, &cap)
+    }
+
+    /// A loop of one point under the ring is a corner of the face: the fan would cover it.
+    #[test]
+    fn a_pole_ring_is_moved_off_a_contact() {
+        let hit = |contact: [f64; 2]| {
+            let mut s = Points::default();
+            for q in [[0.0, 0.0], [0.5, 1.0], [1.0, 0.0], [0.5, -1.0], contact] {
+                let at = Point3::new(q[0], q[1], 0.0);
+                s.push(Point2::new(q[0], q[1]), at, Some(0), false);
+            }
+            s.set_rings(&[(0, 4)]);
+            s.point_loops.push(4);
+            let cap = Cap {
+                copies: vec![1],
+                before: 0,
+                after: 2,
+            };
+            ring_off_boundary(&s, &cap)
+        };
+        assert!(hit([0.5, 0.5]));
+        assert!(!hit([0.5, -0.5]));
     }
 
     /// The pin's `a_pole_ring_is_moved_only_off_a_boundary_it_meets`.

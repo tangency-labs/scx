@@ -27,18 +27,23 @@
 //! the ball or capsule is taken where all of `E` is shown to lie at it ([`reaches`]), and any other
 //! part goes to the usual rounds.
 //!
+//! A ball cut by one plane, its rim rounded, comes to the same: [`caps`].
+//!
 //! Differs from the pin: decided from the geometry up front, where the pin tries it after its own
 //! refusal; a body of several solids is taken solid by solid; a net that is exactly a plane is one.
 //!
 //! Volumes: the ball `4 pi r^3 / 3`; the capsule over a segment `l` long, `pi r^2 l` more.
 
+use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, FaceId, FaceSide, Origin, RegionId, VertexId};
+use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, FaceSide, Origin, RegionId, VertexId};
 use scx_make::{Turn, revolve, sphere};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -77,7 +82,7 @@ pub(crate) struct Under {
     pub(crate) d: f64,
 }
 
-/// One solid of the body, convex between planes.
+/// One convex solid, bounded by planes, or by a sphere and one plane ([`Cap`]).
 pub(crate) struct Lump {
     pub(crate) region: RegionId,
     pub(crate) planes: Vec<Under>,
@@ -563,6 +568,317 @@ pub(crate) fn sized(asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
         .collect()
 }
 
+/// Picks of cap rims read before the reading is charged: a request of a few costs the routes after it
+/// nothing (#648).
+const FREE_PICKS: usize = 64;
+
+/// The picks on the edges between one plane face and one sphere, all of one radius.
+struct Rim {
+    dome: FaceId,
+    size: f64,
+    picks: BTreeSet<EdgeId>,
+}
+
+/// The picks of `asks` by the plane face they bound, where each is a round of an edge between a plane
+/// and a sphere, of one radius on each flat; `None` at the first that is not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: a look at each pick, so any other request ends at its first; no walk of the body
+fn rims(
+    asks: &[BlendAsk],
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<BTreeMap<FaceId, Rim>>, InsertError> {
+    let mut out: BTreeMap<FaceId, Rim> = BTreeMap::new();
+    let picks = asks
+        .iter()
+        .flat_map(|a| a.edges.iter().map(move |&e| (a, e)));
+    for (i, (ask, edge)) in picks.enumerate() {
+        stop.check()?;
+        if i >= FREE_PICKS {
+            budget.charge(1)?;
+        }
+        let (Size::Radius(size), Section::Circle) = (&ask.size, ask.section) else {
+            return Ok(None);
+        };
+        let pair = body.edge_face_pair(edge).and_then(|[a, b]| {
+            let (f, g) = (body.face(a)?, body.face(b)?);
+            match (f.surface(), g.surface()) {
+                (Surface::Plane(_), Surface::Sphere(_)) => Some((a, b)),
+                (Surface::Sphere(_), Surface::Plane(_)) => Some((b, a)),
+                _ => None,
+            }
+        });
+        let Some((flat, dome)) = pair else {
+            return Ok(None);
+        };
+        let size = size.mm();
+        let rim = out.entry(flat).or_insert_with(|| Rim {
+            dome,
+            size,
+            picks: BTreeSet::new(),
+        });
+        if rim.dome != dome || rim.size != size {
+            return Ok(None);
+        }
+        rim.picks.insert(edge);
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// The caps a request turns into balls ([`caps`]).
+#[derive(Default)]
+struct Caps {
+    filled: Vec<(Lump, Filled)>,
+    /// The flats under the resolution that went, each with its record.
+    gone: Vec<(FaceId, Removed)>,
+}
+
+/// The ball in place of each cap whose whole rim `asks` round: a solid between one sphere, of radius
+/// `R`, and one plane, a half ball among them (#648, row `PF9849`). `None` for any other blend, and
+/// where a cap keeps some of its faces.
+///
+/// The ball's centre lies within `R - r` of the sphere's and at least `r` under the flat. With the
+/// sphere's centre `c` past the flat (below 0 inside) that is a lens `R - c - 2 r` high, on a disc of
+/// radius `a`, `a^2 = (R + c) (R - c - 2 r)`, the flat left of the rounds. At `r = (R - c) / 2` it is
+/// one point, no round has a length, and the ball about it is what is left.
+///
+/// - **Past the limit** by no more than the resolution the size is the limit, as for a cube: no larger
+///   ball fits, nothing is lost, and the made face states the radius it has ([`MadeBlend::Filled`]).
+/// - **Below it** the flat goes only where it is proved no wider (`2 a`) than the resolution, with a
+///   warning and a record ([`Cap::rest`]). The height is read from the stored numbers with nothing
+///   rounded on the way ([`Cap::high`]): where the body stands says nothing about it.
+///
+/// Caps of one request where one is at its limit and another keeps its faces go to the usual rounds.
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`] past the limit, naming it; a spent budget or a stop.
+// perf: the picks looked up once each, then each cap's own edges walked, only where every one of them
+// is a whole rim at its limit
+fn caps(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Caps>, InsertError> {
+    let Some(rims) = rims(asks, body, budget, stop)? else {
+        return Ok(None);
+    };
+    let mut found = Vec::with_capacity(rims.len());
+    let mut picked = 0;
+    for (flat, rim) in &rims {
+        stop.check()?;
+        let Some(cap) = Cap::read(body, *flat, rim) else {
+            return Ok(None);
+        };
+        picked += rim.picks.len();
+        found.push((cap, rim));
+    }
+    // as in [`lumps`]: any other request is charged as before
+    budget.charge(picked as u64)?;
+    let zone = body.resolution().zone().mm();
+    let (mut past, mut kept) = (None, false);
+    let mut gone = Vec::new();
+    for (cap, rim) in &found {
+        stop.check()?;
+        let high = cap.high(rim.size);
+        if !high.is_finite() {
+            return Ok(None);
+        }
+        if (high + Ivl::from(2.0 * zone)).hi < 0.0 {
+            let edge = rim.picks.first().copied();
+            past = past.or_else(|| edge.map(|e| (e, cap.limit())));
+        } else if high.hi > 0.0 {
+            match cap.rest(rim.size, high.hi, zone) {
+                Some(rest) => gone.push((cap.flat, rest)),
+                None => kept = true,
+            }
+        }
+    }
+    if let Some((edge, fits)) = past {
+        return Err(InsertError::too_large(edge, fits));
+    }
+    if kept {
+        return Ok(None);
+    }
+    let mut filled = Vec::with_capacity(found.len());
+    for (cap, _) in found {
+        filled.push(cap.filled(body, budget, stop)?);
+    }
+    Ok(Some(Caps { filled, gone }))
+}
+
+/// A solid between one sphere and one plane.
+struct Cap {
+    region: RegionId,
+    flat: FaceId,
+    dome: FaceId,
+    centre: Point3,
+    radius: f64,
+    /// A point of the flat.
+    on: Point3,
+    /// The flat's unit normal, out of the solid.
+    out: Vec3,
+    /// How far the sphere's centre lies past the flat.
+    past: Ivl,
+}
+
+impl Cap {
+    /// The solid under `flat` as one, `rim` its whole rim: `None` where it has another face, a cavity,
+    /// wires or a loop more on its flat, or an edge of the flat is not picked. No loop is walked.
+    fn read(body: &Brep, flat: FaceId, rim: &Rim) -> Option<Self> {
+        let (flat, dome) = (body.face(flat)?, body.face(rim.dome)?);
+        let mut loops = flat.loops();
+        let (Some(around), None) = (loops.next(), loops.next()) else {
+            return None;
+        };
+        // each pick lies between the two faces, so it has one use here
+        if around.len() != rim.picks.len() {
+            return None;
+        }
+        let (Surface::Plane(plane), Surface::Sphere(sphere)) = (flat.surface(), dome.surface())
+        else {
+            return None;
+        };
+        // the solid behind the face's natural normal, or before it; nothing but the outside beyond
+        let side = |f: scx_brep::Face<'_>| {
+            let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
+            match (front, back) {
+                (RegionId::OUTSIDE, r) => Some((r, true)),
+                (r, RegionId::OUTSIDE) => Some((r, false)),
+                _ => None,
+            }
+        };
+        let (region, behind) = side(flat)?;
+        if side(dome)? != (region, sphere.sense() == Sense::Forward) {
+            return None;
+        }
+        let region = body.region(region).filter(|r| r.is_solid())?;
+        let mut shells = region.shells();
+        let (Some(shell), None) = (shells.next(), shells.next()) else {
+            return None;
+        };
+        if shell.faces().take(3).count() != 2
+            || shell.wires().len() != 0
+            || shell.lone_vertices().len() != 0
+        {
+            return None;
+        }
+        let z = Vec3::from(plane.frame().z());
+        let out = if behind { z } else { -z };
+        let (centre, on) = (sphere.frame().origin(), plane.frame().origin());
+        Some(Self {
+            region: region.id(),
+            flat: flat.id(),
+            dome: dome.id(),
+            centre,
+            radius: sphere.radius().mm(),
+            on,
+            out,
+            past: Expansion::height(on, out, centre),
+        })
+    }
+
+    /// The radius of the largest ball in it.
+    fn limit(&self) -> f64 {
+        0.5 * (self.radius - self.past.mid())
+    }
+
+    /// `R - c - 2 r`, the height left to the centre of a ball of radius `r`: below 0 past the limit.
+    /// The sum is exact and rounded once, so its bounds are narrow beside the height itself, and 0 is
+    /// exactly 0, however far off the body stands; only the length of a stored normal that is not 1
+    /// adds to them, in proportion to `c`.
+    fn high(&self, r: f64) -> Ivl {
+        let normal = vec3(self.out);
+        let past = dot3(&difference3(self.centre, self.on), &normal);
+        let sum = Expansion::of(self.radius).sub(&Expansion::of(2.0 * r));
+        let sum = sum.sub(&past).enclosure();
+        // `past` is `|n| c`, and `c = past - past (|n|^2 - 1) / (|n| (|n| + 1))`
+        let long = dot3(&normal, &normal).sub(&Expansion::of(1.0));
+        if long.sign() == 0 || past.sign() == 0 {
+            return sum;
+        }
+        let one = Ivl::from(1.0);
+        let length = dot3(&normal, &normal).enclosure().sqrt();
+        sum + past.enclosure() * long.enclosure() / (length * (length + one))
+    }
+
+    /// The record of the flat that rounds of radius `r` leave, `high` at most the height left to their
+    /// ball's centre; `None` where it is not proved to be under the resolution `zone`, in width and
+    /// height.
+    ///
+    /// The volume is of the whole affected round, not of the flat: the body of the size asked holds
+    /// the limit's ball, and is the union of the balls about a lens inside the disc of `a`, `high`
+    /// thick. By Steiner's formula for that disc it is at most `4 pi r^3 / 3` and
+    /// `pi a^2 h + 2 pi a (a + h) r + pi (pi a + h) r^2`; the limit's ball, of `r + h / 2`, is at
+    /// least `4 pi r^3 / 3 + 2 pi r^2 h`. The difference is under `pi (a^2 h + 2 a (a + h) r +
+    /// pi a r^2)`.
+    fn rest(&self, r: f64, high: f64, zone: f64) -> Option<Removed> {
+        let square = |x: Ivl| x * x;
+        let (r, h) = (Ivl::from(r), Ivl::from(high));
+        let over = Ivl::from(self.radius) + self.past;
+        let a2 = over * h;
+        // a lens over more than half its ball is wider than its disc
+        if over.lo < high || high > zone || (Ivl::from(4.0) * a2).hi > square(Ivl::from(zone)).lo {
+            return None;
+        }
+        let a = Ivl::from(a2.hi).sqrt();
+        let pi = Ivl::outward_ulp(PI, PI);
+        let bound = pi * (a2 * h + Ivl::from(2.0) * a * (a + h) * r + pi * a * square(r));
+        Some(Removed {
+            how: Removal::Collapsed,
+            area: (pi * a2).hi,
+            bound: bound.hi,
+            owed: None,
+        })
+    }
+
+    /// With the ball of the limit, which touches the dome's top and the flat under it. The sphere's
+    /// seam and its poles go with it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn filled(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Lump, Filled), InsertError> {
+        let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
+        let faces = [self.flat, self.dome];
+        for u in faces
+            .iter()
+            .filter_map(|f| body.face(*f))
+            .flat_map(scx_brep::Face::uses)
+        {
+            budget.charge(1)?;
+            stop.check()?;
+            let e = u.edge();
+            edges.insert(e.id());
+            vertices.extend([e.start().id(), e.end().id()]);
+        }
+        let (radius, past) = (self.limit(), self.past.mid());
+        let centre = self.centre - self.out * (past + radius);
+        let lump = Lump {
+            region: self.region,
+            planes: vec![Under {
+                n: self.out,
+                d: self.out.dot(self.centre.to_vec()) - past,
+            }],
+            faces: faces.to_vec(),
+            edges,
+            vertices,
+            accuracy: 0.0,
+        };
+        Ok((lump, Filled::Ball { centre, radius }))
+    }
+}
+
 /// The rounds `asks` where their ball fills each solid across: the ball or the capsule in each
 /// one's place. `None` for any other blend.
 ///
@@ -580,20 +896,42 @@ pub(crate) fn blend(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mut budget = cx.budget();
-    let found = ahead(body, asks, &mut budget, cx.stop);
+    let found = match caps(body, asks, &mut budget, cx.stop) {
+        Ok(Some(found)) => Ok(Some(found)),
+        Ok(None) => ahead(body, asks, &mut budget, cx.stop).map(|found| {
+            found.map(|filled| Caps {
+                filled,
+                gone: Vec::new(),
+            })
+        }),
+        Err(e) => Err(e),
+    };
     cx.scratch.note_charged(budget.used());
-    let Some(found) = found? else {
+    let Some(Caps {
+        filled: found,
+        gone,
+    }) = found?
+    else {
         return Ok(None);
     };
     let mut draft = body.edit();
     let mut rounds = Vec::new();
     for (lump, fill) in &found {
+        cx.stop.check()?;
         rounds.extend(put(body, &mut draft, lump, *fill, cx)?);
+    }
+    for (_, removed) in &gone {
+        draft.note_removed(*removed);
     }
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
-    let report = reported(&out, budget.used());
+    let mut report = reported(&out, budget.used());
+    report.warnings.extend(gone.iter().map(|(flat, r)| Warning {
+        entity: Entity::Face(*flat),
+        kind: WarningKind::FeatureRemoved { how: r.how },
+    }));
+    report.warnings.sort();
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
         named(asks, &rounds),
@@ -604,14 +942,18 @@ pub(crate) fn blend(
 /// A made face for each asked edge, in ask order, from the face its round lies on in `rounds`. A
 /// chain is one edge: no two edges of a convex part between planes run on smoothly.
 pub(crate) fn named(asks: &[BlendAsk], rounds: &[(EdgeId, FaceId, MadeBlend)]) -> Vec<MadeFace> {
+    let mut on: BTreeMap<EdgeId, (FaceId, &MadeBlend)> = BTreeMap::new();
+    for (edge, face, blend) in rounds {
+        on.entry(*edge).or_insert((*face, blend));
+    }
     asks.iter()
         .enumerate()
         .flat_map(|(ask, a)| a.edges.iter().map(move |&edge| (ask, edge)))
         .enumerate()
         .filter_map(|(chain, (ask, edge))| {
-            let (_, face, blend) = rounds.iter().find(|r| r.0 == edge)?;
+            let &(face, blend) = on.get(&edge)?;
             Some(MadeFace {
-                face: *face,
+                face,
                 edge,
                 chain,
                 ask,
@@ -807,6 +1149,13 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
             .filter(|e| lies_on(body, lump, **e, fill, surface))
             .map(|e| Origin::Edge(*e))
             .collect(),
+        // a cap has no corners: its rim made the ball
+        (Surface::Sphere(_), Filled::Ball { .. }) if lump.planes.len() == 1 => lump
+            .edges
+            .iter()
+            .filter(|&&e| body.edge_face_pair(e).is_some_and(|[a, b]| a != b))
+            .map(|&e| Origin::Edge(e))
+            .collect(),
         _ => corners(&|_| true),
     }
 }
@@ -814,6 +1163,169 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two poles split this rim. Its first arc alone must leave
+    /// the entire budget available to the following routes.
+    #[test]
+    fn only_a_complete_hemisphere_rim_costs_work() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        let axis = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let ball = sphere(&axis, mm(10.), &mut cx).unwrap().body;
+        let at = Frame::new(Point3::new(-20., -20., -20.), Vec3::Z, Vec3::X).unwrap();
+        let base = scx_make::block(&at, [40., 40., 20.].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let half = scx_boolean::boolean(&ball, &base, scx_boolean::BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let flat = half
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap();
+        let mut ask = BlendAsk {
+            edges: flat.uses().map(|u| u.edge().id()).collect(),
+            size: Size::Radius(mm(5.)),
+            section: Section::Circle,
+        };
+        let mut budget = Budget::new(0);
+        let last = ask.edges.pop().unwrap();
+        assert!(!ask.edges.is_empty());
+        assert!(
+            caps(&half, core::slice::from_ref(&ask), &mut budget, cx.stop)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(budget.used(), 0);
+        ask.edges.push(last);
+        assert!(matches!(
+            caps(&half, &[ask], &mut budget, cx.stop),
+            Err(InsertError::Exhausted(_))
+        ));
+    }
+
+    /// `n` half balls of 10 in a row, the first's rim in at least `pieces` edges; the rims.
+    fn halves(n: usize, pieces: usize) -> (Brep, Vec<Vec<EdgeId>>) {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        let mut one = |i: usize| {
+            let x = 30.0 * f64::from(u32::try_from(i).unwrap());
+            let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+            let ball = sphere(&at(x, 0.0, 0.0), mm(10.0), &mut cx).unwrap().body;
+            let under = scx_make::block(
+                &at(x - 20.0, -20.0, -20.0),
+                [40., 40., 20.].map(mm),
+                &mut cx,
+            );
+            let under = under.unwrap().body;
+            let half =
+                scx_boolean::boolean(&ball, &under, scx_boolean::BooleanOp::Subtract, &mut cx);
+            half.unwrap().body
+        };
+        let mut draft = one(0).edit();
+        for i in 1..n {
+            draft.append(&one(i)).unwrap();
+        }
+        let (mut body, _) = draft.finish(&doc).unwrap();
+        let rims = |b: &Brep| -> Vec<Vec<EdgeId>> {
+            b.faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+                .map(|f| f.uses().map(|u| u.edge().id()).collect())
+                .collect()
+        };
+        while rims(&body)[0].len() < pieces {
+            let mut draft = body.edit();
+            for &e in &rims(&body)[0] {
+                let scx_brep::EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape()
+                else {
+                    panic!("a rim's edge is a curve");
+                };
+                draft.split_edge(e, interval.mid()).unwrap();
+            }
+            body = draft.finish(&doc).unwrap().0;
+        }
+        let rims = rims(&body);
+        assert_eq!(rims.len(), n);
+        (body, rims)
+    }
+
+    fn rounds(edges: &[EdgeId]) -> BlendAsk {
+        BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(Length::from_mm(5.0)),
+            section: Section::Circle,
+        }
+    }
+
+    /// The work of [`caps`] on a grant of `grant`, with what came of it.
+    fn work(b: &Brep, asks: &[BlendAsk], grant: u64) -> (u64, Result<Option<usize>, InsertError>) {
+        let mut budget = Budget::new(grant);
+        let made = caps(b, asks, &mut budget, &Stop::new());
+        (budget.used(), made.map(|c| c.map(|c| c.filled.len())))
+    }
+
+    /// A rim in many edges: read only as far as it is picked, all but the first few picks charged where it
+    /// is turned away too, and ended by a short grant or a stop.
+    #[test]
+    fn a_long_rim_is_charged_and_stops() {
+        let (b, rims) = halves(1, 1024);
+        let rim = &rims[0];
+        let (n, free) = (rim.len(), FREE_PICKS);
+        let whole = [rounds(rim)];
+        let part = [rounds(&rim[1..])];
+        assert!(matches!(work(&b, &part, 1 << 20), (w, Ok(None)) if w == (n - 1 - free) as u64));
+        // a second pick of one edge is read as well
+        let twice = [rounds(&rim[1..]), rounds(&rim[1..])];
+        let read = (2 * (n - 1) - free) as u64;
+        assert!(matches!(work(&b, &twice, 1 << 20), (w, Ok(None)) if w == read));
+        let (all, made) = work(&b, &whole, 1 << 20);
+        assert_eq!(made.unwrap(), Some(1));
+        // the picks, then every use of the flat and of the dome
+        let uses: usize = b.faces().map(|f| f.uses().count()).sum();
+        assert_eq!(all, (n - free + n + uses) as u64);
+        for asks in [&part, &whole] {
+            assert!(matches!(
+                work(&b, asks, 10).1,
+                Err(InsertError::Exhausted(_))
+            ));
+        }
+        for grant in [n as u64, (2 * n) as u64, all - 1] {
+            let short = work(&b, &whole, grant).1;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        for asks in [&part, &whole] {
+            let stopped = caps(&b, asks, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(InsertError::Stopped)));
+        }
+    }
+
+    /// Many half balls, a pick for each: the work grows as their number, and what is not picked is not
+    /// read.
+    #[test]
+    fn many_half_balls_cost_by_their_number() {
+        let (b, rims) = halves(96, 1);
+        let asks: Vec<BlendAsk> = rims.iter().map(|r| rounds(r)).collect();
+        let (one, made) = work(&b, &asks[..1], 1 << 20);
+        assert_eq!(made.unwrap(), Some(1));
+        let (all, made) = work(&b, &asks, 1 << 20);
+        assert_eq!(made.unwrap(), Some(96));
+        let picks: usize = rims.iter().map(Vec::len).sum();
+        assert_eq!(all, 96 * one + (picks - FREE_PICKS) as u64);
+        assert!(matches!(
+            work(&b, &asks, all / 2).1,
+            Err(InsertError::Exhausted(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = caps(&b, &asks, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(InsertError::Stopped)));
+    }
 
     /// A bar's planes in mm: `z` within 10, `y` within `10 + k x`, `x` up to 100010, and a slanted
     /// cap that the ball of 10 about the origin does not reach.

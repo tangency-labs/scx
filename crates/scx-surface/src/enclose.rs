@@ -552,6 +552,12 @@ impl Surface {
             ) {
                 let both = |su, sv| Some((finite_vec(su)?, finite_vec(sv)?));
                 let hull = |(a, b), (c, d)| (vec_hull(a, c), vec_hull(b, d));
+                // a wall that closes is read on its own turn, as its normal is
+                if let Definition::DraftWall(_) = p.definition()
+                    && let Some(at) = off_period(p.domain(), uv)
+                {
+                    return over_parts(at, |e| self.partials_over(e), hull);
+                }
                 return over_slopes(p, uv, both, hull);
             }
         }

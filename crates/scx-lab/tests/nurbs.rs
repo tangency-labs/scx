@@ -181,10 +181,36 @@ fn fillet_top_rounds_the_four_edges_of_the_boxs_top() {
     assert!(
         load(
             SPHERE_BOX,
-            &at(&[("fillet_top", "on"), ("d", "1.0"), ("top_fillet", "0.5")])
+            &at(&[("fillet_top", "on"), ("d", "1.0"), ("top_fillet", "0.6")])
         )
         .is_err()
     );
+}
+
+/// `fillet_top` at exactly half the box's side: the four rounds of a square box meet in a point over its
+/// middle. A box of 6 x 6 standing 8 out of the slab (24 x 24 x 5): the outline moved in by
+/// `u = r - sqrt(r^2 - (r - z)^2)` loses `4 (6 u - u^2)`, over the rounds' depth `r = 3` in all
+/// `24 r^2 (1 - pi/4) - 4 r^3 (5/3 - pi/2) = 36`, so 2880 + 288 - 36 = 3132.
+#[test]
+fn a_top_fillet_of_half_the_boxs_side_leaves_a_point() {
+    let case = load(
+        SPHERE_BOX,
+        &at(&[
+            ("base", "slab"),
+            ("blend", "none"),
+            ("w", "6.0"),
+            ("d", "6.0"),
+            ("rise", "8.0"),
+            ("fillet_top", "on"),
+            ("top_fillet", "3.0"),
+        ]),
+    )
+    .unwrap_or_else(|e| unreachable!("{}", e.message));
+    let made = run_mode(&case, Mode::Sample);
+    assert!(made.not_made.is_none(), "{made:?}");
+    assert!(made.findings.is_empty() && made.undecided == 0, "{made:?}");
+    let volume = made.volume.unwrap_or_else(|| unreachable!("{made:?}"));
+    near("volume", volume, 3132.0);
 }
 
 /// PF5973: the union of two crossing cylinders, the round's input, has a cylinder face whose

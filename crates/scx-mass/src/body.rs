@@ -8,8 +8,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::axial::Axial;
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::{debt, meets, reference, rim};
+use crate::face::{debt, fail, meets, reference, rim};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
@@ -58,6 +59,14 @@ fn body_reference(body: &Brep, about: Option<Point3>) -> Result<Point3, MassErro
     }
 }
 
+/// [`Axial::of`], each record it reads charged.
+fn axial(body: &Brep, meter: &mut Meter<'_>) -> Result<Option<Axial>, MassError> {
+    let Some(first) = body.faces().next() else {
+        return Ok(None);
+    };
+    Axial::of(body, || meter.charge_aside(1)).map_err(|f| fail(Entity::from(first.id()), f))
+}
+
 /// The distance from `about` to the farthest corner of the body's box, rounded up.
 fn reach(body: &Brep, about: Point3) -> f64 {
     body.bounding_box().map_or(f64::INFINITY, |b| {
@@ -95,6 +104,7 @@ pub fn volume(
 ) -> Result<Estimate, MassError> {
     let about = body_reference(body, None)?;
     let mut meter = Meter::new(budget, stop);
+    let axial = axial(body, &mut meter)?;
     let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
     let (mut gaps_proved, mut rounding_estimated) = (true, false);
     let mut shells = Shells::default();
@@ -104,8 +114,14 @@ pub fn volume(
             shells.skip(f);
             continue;
         }
-        let mut r = memo::integrate(f, Set::Volume, accuracy.get(), scratch, &mut meter)?;
-        shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
+        let native = axial.as_ref().and_then(|a| a.native(f));
+        let acc = accuracy.get();
+        let mut r = memo::integrate_on(f, Set::Volume, acc, scratch, &mut meter, native)?;
+        let to = match &axial {
+            Some(a) => a.restore(f, Set::Volume, about, &mut r),
+            None => r.reference - about,
+        };
+        shift(Set::Volume, to, &mut r.value, &mut r.error);
         value.add(sign * r.value[1]);
         error += r.error[1];
         owed = debt(owed, r.owed.or_else(|| f.surface().rests_on()));
@@ -304,6 +320,7 @@ pub fn mass(
         _ => None,
     };
     let mut meter = Meter::new(budget, stop);
+    let axial = axial(body, &mut meter)?;
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
     let mut shells = Shells::default();
@@ -319,8 +336,14 @@ pub fn mass(
         if sign == 0.0 && !in_area {
             continue;
         }
-        let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
-        shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+        let native = axial.as_ref().and_then(|a| a.native(f));
+        let acc = spec.accuracy.get();
+        let mut r = memo::integrate_on(f, Set::Full, acc, scratch, &mut meter, native)?;
+        let to = match &axial {
+            Some(a) => a.restore(f, Set::Full, about, &mut r),
+            None => r.reference - about,
+        };
+        shift(Set::Full, to, &mut r.value, &mut r.error);
         rounding_estimated |= sign != 0.0 && meets(f);
         if let Some((away, size)) = lever.filter(|&(away, _)| sign != 0.0 && away > 0.0) {
             // On a memo hit as well: the entry holds the integral alone.

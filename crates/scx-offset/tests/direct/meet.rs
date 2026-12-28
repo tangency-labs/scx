@@ -1232,6 +1232,26 @@ fn an_end_panel_with_a_wide_edge_is_never_taken_along() {
                         let named = scx_local::DeleteUnsupported::BevelEndStays { face, by: strip };
                         let named = scx_offset::OffsetError::Local(named.into());
                         assert_eq!(out.map(|out| out.changes).unwrap_err(), named);
+                        // nor on any other route of a person's pick
+                        let named = scx_local::DeleteUnsupported::BevelEndStays { face, by: strip };
+                        let named = scx_local::LocalError::from(named);
+                        let out = scx_local::delete_faces(&b, &[strip], cx);
+                        assert_eq!(out.map(|out| out.changes).unwrap_err(), named);
+                        let out = scx_blend::delete_faces_past_later_round(&b, &[strip], cx);
+                        assert_eq!(out.map(|out| out.changes).unwrap_err(), named);
+                        // a step's own deletion, with one end or none: a closure farther off
+                        // would leave the triangle folded on its old edge
+                        for picks in [
+                            vec![strip],
+                            ends.iter()
+                                .copied()
+                                .filter(|&f| f != face)
+                                .chain([strip])
+                                .collect(),
+                        ] {
+                            let out = scx_local::delete_picks_alone(&b, &picks, cx);
+                            assert!(out.is_err(), "{picks:?}: {:?}", out.map(|out| out.changes));
+                        }
                     }
                 }
             }

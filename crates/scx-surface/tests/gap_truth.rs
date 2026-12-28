@@ -853,3 +853,151 @@ fn a_bound_on_a_nurbs_cylinder_at_the_zone_ends_within_a_capped_budget() {
         }
     }
 }
+
+/// A short tangent line above a circle. The endpoints are farthest:
+/// the radial excess grows with |y| and every foot is on the arc.
+/// The separation in z is the displacement actually stored.
+#[test]
+fn the_point_search_does_not_hold_a_curve_pair_above_its_decision_width() {
+    use scx_curve::Line;
+    use scx_surface::curve_curve_gap;
+
+    let allowance = 1e-5;
+    let width = 2.5e-9;
+    let half = 1e-4_f64;
+    let r = 5.0;
+    let mm = Length::from_mm;
+    let radial = half * half / (fmath::hypot(r, half) + r);
+    let arc = Extent1d::new(-0.5, 1.3).unwrap();
+    let span = Extent1d::new(-half, half).unwrap();
+    for z in [0.0, 10_000.0, -100_000.0] {
+        let o = Point3::new(0.0, 0.0, z);
+        let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+        for shift in [-2.0 * width, 0.0, 2.0 * width] {
+            let at = z + (allowance + shift);
+            let line = Curve::Line(Line::new(Point3::new(r, 0.0, at), Vec3::Y).unwrap());
+            let truth = fmath::hypot(at - z, radial);
+            let b = curve_curve_gap(
+                &line,
+                &span,
+                &circle,
+                &arc,
+                Aim::Decide { allowance, width },
+                &mut Budget::new(10_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(b.lower() <= truth && truth <= b.upper(), "{b:?}, {truth}");
+            assert!(b.upper() <= allowance || b.lower() > allowance || b.width() <= width);
+        }
+    }
+}
+
+/// A line `l` long at each end beside a circle of radius `r` about `f`'s axis, `up` above its
+/// tangent at the angle zero, asked against `allowance` with `units` of work.
+fn line_over_circle(
+    f: &Frame,
+    [r, l, up]: [f64; 3],
+    aim: Aim,
+    units: u64,
+    stop: &Stop,
+) -> (Result<Bracket, GapError>, u64) {
+    let circle = Circle::new(*f, Length::from_mm(r), Sense::Forward).unwrap();
+    let from = f.origin() + *f.x() * r + *f.z() * up;
+    let line = scx_curve::Line::new(from, f.y().as_vec()).unwrap();
+    let mut budget = Budget::new(units);
+    let got = scx_surface::curve_curve_gap(
+        &Curve::Line(line),
+        &over(-l, 0.8 * l),
+        &Curve::Circle(circle),
+        &over(-0.40002, 0.300016),
+        aim,
+        &mut budget,
+        stop,
+    );
+    (got, budget.used())
+}
+
+fn leaning(at: f64) -> Frame {
+    Frame::new(
+        Point3::new(at, -at, 0.7 * at + 0.3),
+        Vec3::new(0.31, -0.22, 0.87),
+        Vec3::new(0.7, 0.4, 0.1),
+    )
+    .unwrap()
+}
+
+/// PF10652: reading a point finer never costs an answer the search had. A kilometre off, some
+/// point's lower end tells these gaps from their allowance, 2e-8 and 5e-9 under them, though the
+/// points that straddle it are not read as narrow as asked. Read finer at once, those points
+/// spent the search's work before it came to that one, and the gaps were left undecided.
+#[test]
+fn a_gap_past_its_allowance_far_out_is_still_found_past_it() {
+    let f = leaning(1e6);
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    for (r, l, past) in [(0.5, 1e-5, 2e-8), (5.0, 1e-4, 5e-9)] {
+        let (got, used) = line_over_circle(&f, [r, l, allowance + past], aim, 20_000, &Stop::new());
+        let side = |b: Bracket| b.exceeds(allowance);
+        assert_eq!(got.map(side), Ok(Some(true)), "radius {r}, {used} units");
+    }
+}
+
+/// PF10652: where rounding keeps the points straddling the allowance the pair stays undecided,
+/// and says so for little more work than the search does by itself. A stop set before is a stop.
+#[test]
+fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
+    let f = leaning(1e7);
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
+    let why = |g| match g {
+        Err(GapError::Undecided { why, .. }) => why,
+        g => panic!("{g:?}"),
+    };
+    assert_eq!(why(got), Short::Precision);
+    assert!(used < 20_000, "{used}");
+    let stop = Stop::new();
+    stop.set();
+    let (got, _) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &stop);
+    assert_eq!(why(got), Short::Stopped);
+}
+
+/// PF10652: the search keeps a bracket as narrow as asked while it looks for a lower end past
+/// the allowance, and that look ends at the caller's limit or at the search's own, 8,192 units
+/// here, whichever is less. An answer uses no more than was granted; one unit less than the
+/// least that reaches it, and the caller is told its limit ran out.
+#[test]
+fn an_answer_uses_no_more_work_than_granted() {
+    let f = leaning(1e4);
+    let (allowance, width) = (1e-5, 2.5e-9);
+    let aim = Aim::Decide { allowance, width };
+    let ask = |units| line_over_circle(&f, [0.5, 1e-5, 1e-5], aim, units, &Stop::new());
+    for grant in [572, 1_000, 8_191, 8_192, 8_194, 20_000] {
+        let (got, used) = ask(grant);
+        let b = got.unwrap_or_else(|e| panic!("{grant}: {e:?}"));
+        assert!(
+            b.exceeds(allowance).is_none() && b.width() <= width,
+            "{b:?}"
+        );
+        assert!(used <= grant.min(8_192), "{used} of {grant}");
+    }
+    // the least grant with an answer, by halving: more never loses it
+    let (mut no, mut yes) = (0, 572);
+    while yes - no > 1 {
+        let mid = no + (yes - no) / 2;
+        if ask(mid).0.is_ok() {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    assert!(ask(yes).1 <= yes);
+    let (got, used) = ask(no);
+    assert!(
+        matches!(got, Err(GapError::Undecided { why: Short::Exhausted(e), .. }) if e.limit == no),
+        "{got:?}"
+    );
+    assert!(used > no);
+}

@@ -55,7 +55,23 @@ pub fn imprint(
     what: Imprint,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    imprinted(target, tool, what, Dangling::Dropped, cx)
+    Ok(imprinted(target, tool, what, Dangling::Dropped, cx)?.0)
+}
+
+/// [`imprint`] with [`Imprint::Edges`], and whether a section that ends inside a target face was
+/// left out of it: the tool crosses the target there, and the result does not show it. On the
+/// caller's `budget`: the result's work is what that has spent, with what the caller spent before.
+///
+/// # Errors
+///
+/// As [`imprint`].
+pub(crate) fn imprint_telling(
+    target: &Brep,
+    tool: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, bool), BooleanError> {
+    imprinted_on(target, tool, Imprint::Edges, Dangling::Dropped, budget, cx)
 }
 
 /// [`imprint`] with [`Imprint::Edges`], a section that ends inside a target face kept as a
@@ -65,7 +81,7 @@ pub fn imprint(
 /// that ends inside an extension is seen where it meets it ([`crate::stop::faces_met_first`]).
 /// The result is no valid body where it holds a slit (`scx_check`'s `Finding::Slit`,
 /// `PF3668`): it is for reading where the tool meets the target, never returned by an
-/// operation as its result.
+/// operation as its result. On the caller's `budget`, as [`imprint_telling`].
 ///
 /// # Errors
 ///
@@ -73,19 +89,21 @@ pub fn imprint(
 pub(crate) fn imprint_with_slits(
     target: &Brep,
     tool: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    imprinted(target, tool, Imprint::Edges, Dangling::Slits, cx)
+    Ok(imprinted_on(target, tool, Imprint::Edges, Dangling::Slits, budget, cx)?.0)
 }
 
-/// [`imprint`], the dangling cuts of the target's faces as `dangling` says.
+/// [`imprint`], the dangling cuts of the target's faces as `dangling` says, and whether one was
+/// dropped.
 fn imprinted(
     target: &Brep,
     tool: &Brep,
     what: Imprint,
     dangling: Dangling,
     cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
+) -> Result<(Done<NoItems>, bool), BooleanError> {
     cx.own_budget(|budget, cx| imprinted_on(target, tool, what, dangling, budget, cx))
 }
 
@@ -97,7 +115,7 @@ fn imprinted_on(
     dangling: Dangling,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
+) -> Result<(Done<NoItems>, bool), BooleanError> {
     let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([target, tool]) {
         if body.resolution() != res {
@@ -127,9 +145,10 @@ fn imprinted_on(
         budget,
         cx.stop,
     )?;
+    let dropped = m.dangled;
     let mut done = finish_target(m, cx, budget)?;
     done.changes = drawn.since(done.changes, &done.body);
-    Ok(done)
+    Ok((done, dropped))
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they

@@ -10,7 +10,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::VecDeque;
 
 use scx_curve::Curve2;
-use scx_num::expansion::Expansion as Exact;
+use scx_num::expansion::{Expansion as Exact, difference3, dot3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -1632,12 +1632,12 @@ struct Stand {
 
 impl Stand {
     fn of(k: &Sphere, plane: &Plane) -> Self {
-        let n = Exact::vector(plane.frame().z().as_vec());
-        let from = Exact::between(k.frame().origin(), plane.frame().origin());
+        let n = vec3(plane.frame().z().as_vec());
+        let from = difference3(plane.frame().origin(), k.frame().origin());
         let mut stand = Self {
             big: k.radius().mm(),
-            far: Exact::dot(&from, &n),
-            square: Exact::dot(&n, &n),
+            far: dot3(&from, &n),
+            square: dot3(&n, &n),
             cap: Exact::default(),
         };
         stand.cap = stand.within(&Exact::of(stand.big));
