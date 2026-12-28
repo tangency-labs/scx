@@ -15,14 +15,16 @@
 //! the aperture of has one hit, at the depth of the ray's nearest approach to it. An edge has
 //! one hit for each stretch of its curve within the aperture of the ray, at the nearest
 //! approach. A vertex has one hit at its nearest approach. The aperture is widened by the
-//! entity's coincidence, as `pick_at`'s is.
+//! entity's coincidence, as `pick_at`'s is, and no hit is farther than that from the ray, whose
+//! start is its nearest point to what lies behind it.
 //!
 //! **How an approach is found.** The edge's curve meets the thin cylinder of the aperture's
 //! radius about the ray (`intersect_curve`, closed form on every analytic curve); the nearest
 //! approach about each entry and exit is the least distance from the curve to the ray there,
 //! searched with proved bounds ([`least`]): the curve may have several dips between them. A
 //! face's nearest approach is its boundary edges' (a ray not crossing a trimmed plane or a
-//! curved face's trim comes nearest on its boundary), or, for a sphere, cylinder, cone or torus, the dip of the distance to the
+//! curved face's trim comes nearest on its boundary), or the ray's start's (a ray that starts
+//! beside the face and leaves it), or, for a sphere, cylinder, cone or torus, the dip of the distance to the
 //! surface inside the ray's crossing of the surface offset by the aperture (an offset of each
 //! of those is a surface of the same kind). A ray that crosses a sphere or cylinder only outside
 //! the face has no such dip: its nearest approach is its boundary edges' or one of its own ends',
@@ -40,7 +42,9 @@
 //!
 //! **Not covered.** A ray running parallel to a face at a standoff within the aperture, with
 //! no crossing, is picked at its boundary edge's nearest approach (where it leaves the face),
-//! not where it first comes over it.
+//! not where it first comes over it. The dips of a cone or torus face are searched by golden
+//! section, one for each place the ray enters or leaves the reach: of two so near each other that
+//! they share one, the shallower may be the one found.
 //!
 //! **NURBS and procedural faces** (PT400). A crossing is the certified curve-surface search's
 //! (research 77 §6.3), a procedural face read through its net within the zone. Where the ray
@@ -90,9 +94,7 @@ use scx_surface::{
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::geom::{
-    coincidence, face_foot, offset_distance, recorded, segment_distance, slab, uv_rank,
-};
+use crate::geom::{coincidence, face_foot, recorded, segment_distance, slab, uv_rank};
 use crate::pick_at::faceless;
 use crate::reach::{finite_point, unit3};
 
@@ -166,7 +168,9 @@ impl Ray {
         self.off(w).norm()
     }
 
-    /// The thin cylinder of radius `r` about the ray, with the uv box that spans the ray.
+    /// The thin cylinder of radius `r` about the ray's line, with the uv box that spans the ray
+    /// and as far again behind it: a curve may come beside the ray's start and leave without
+    /// meeting the cylinder in front of it. No place of a body lies farther behind than `len`.
     fn tube(&self, r: f64) -> Result<(Surface, Extent2d), BodyqError> {
         let ray = BodyqError::Defect(BodyqDefect::Ray);
         // The axis the ray runs least along is a hint well off it.
@@ -179,7 +183,8 @@ impl Ray {
         };
         let frame = Frame::new(self.p, self.d, hint).ok_or(ray)?;
         let cyl = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| ray)?;
-        let se = Extent2d::from_bounds(0.0, -r, 2.0 * PI * r, self.len + r).ok_or(ray)?;
+        let se =
+            Extent2d::from_bounds(0.0, -self.len - r, 2.0 * PI * r, self.len + r).ok_or(ray)?;
         Ok((Surface::Cylinder(cyl), se))
     }
 }
@@ -484,14 +489,12 @@ fn face_hits(
     // face is nearest at its boundary or at one of the ray's ends, whichever is nearer, the
     // first along the ray where they are as near.
     // perf: the dip search is skipped for these kinds; a cone or torus face keeps it.
-    let convex = Round::of(face.surface());
+    let convex = matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_));
     let zone = body.resolution().zone().mm();
-    let mut near: Vec<Approach> = Vec::new();
-    let dips = if let Some(round) = convex.filter(|_| crossed) {
-        near = ends_by_face(face, &round, ray, (reach, zone), budget, stop)?;
+    let dips = if convex && crossed {
         Vec::new()
     } else {
-        dip_toward_surface(body, face, ray, reach, budget, stop)?
+        dip_toward_surface(body, face, ray, (reach, false), budget, stop)?
     };
     if !dips.is_empty() {
         out.extend(dips.into_iter().map(|(depth, distance, at)| RayPicked {
@@ -502,6 +505,7 @@ fn face_hits(
         }));
         return Ok(());
     }
+    let mut near = ends_by_face(face, ray, (reach, zone), budget, stop)?;
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     for u in face.uses() {
         let edge = u.edge();
@@ -518,6 +522,22 @@ fn face_hits(
                 Some(UvSide::Near),
                 zone,
             ));
+        }
+    }
+    // The ray may have come within the reach of the surface off the face, or have started there,
+    // and dip toward it over the face: then its start or an edge is within the reach too.
+    let least = near.iter().map(|a| a.place.distance).min_by(f64::total_cmp);
+    if let Some(least) = least.filter(|_| !(convex && crossed)) {
+        let dips = dip_toward_surface(body, face, ray, (reach, true), budget, stop)?;
+        let nearer = dips.into_iter().filter(|d| d.1 < least - zone);
+        if let Some((depth, distance, at)) = nearer.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            out.push(RayPicked {
+                entity,
+                depth,
+                distance,
+                at,
+            });
+            return Ok(());
         }
     }
     if let Some(p) = Approach::nearest(face.id(), &near)? {
@@ -762,57 +782,70 @@ fn square_to(d: Vec3) -> Vec<Vec3> {
         .collect()
 }
 
-/// A sphere, or a cylinder about its frame's z: the surfaces a line meets at most twice.
-struct Round {
-    frame: Frame,
-    radius: f64,
-    ball: bool,
+/// The distance from the ray's point at depth `t` to `surface`, enclosed: a closed form of the
+/// point's displacement from the frame's origin, so no search and no far coordinate enters.
+/// `None` for a surface with none.
+fn gap_at(surface: &Surface, ray: &Ray, t: f64) -> Option<Ivl> {
+    let frame = match surface {
+        Surface::Plane(s) => s.frame(),
+        Surface::Sphere(s) => s.frame(),
+        Surface::Cylinder(s) => s.frame(),
+        Surface::Cone(s) => s.frame(),
+        Surface::Torus(s) => s.frame(),
+        _ => return None,
+    };
+    let start = ray.p.map(Ivl::from) - frame.origin().map(Ivl::from);
+    let q = start + ray.enclosed_direction() * Ivl::from(t);
+    let along = |v: Vec3| q.dot(v.map(enclosed_unit));
+    let norm = |x, y| Vec3::new(x, y, Ivl::from(0.0)).norm();
+    let height = || along(frame.z().as_vec());
+    let from_axis = || norm(along(frame.x().as_vec()), along(frame.y().as_vec()));
+    let off = match surface {
+        Surface::Sphere(s) => q.norm() - Ivl::from(s.radius().mm()),
+        Surface::Cylinder(s) => from_axis() - Ivl::from(s.radius().mm()),
+        Surface::Cone(s) => {
+            let (sin, cos) = scx_num::fmath::sin_cos(s.half_angle());
+            let (sin, cos) = (enclosed_unit(sin), enclosed_unit(cos));
+            let (radius, rho, z) = (Ivl::from(s.radius().mm()), from_axis(), height());
+            let side = (rho - radius) * cos - z * sin;
+            // The axis radius of the foot on the side: past the tip the tip is the foot.
+            let foot = ((rho - radius) * sin + z * cos) * sin + radius;
+            if foot.lo >= 0.0 {
+                side
+            } else {
+                let tip = norm(rho, z + radius * cos / sin);
+                if foot.hi < 0.0 { tip } else { side.hull(tip) }
+            }
+        }
+        Surface::Torus(s) => {
+            norm(from_axis() - Ivl::from(s.major().mm()), height()) - Ivl::from(s.minor().mm())
+        }
+        _ => height(),
+    };
+    Some(Ivl::new(off.mig(), off.mag()))
 }
 
-impl Round {
-    fn of(surface: &Surface) -> Option<Self> {
-        let (frame, radius, ball) = match surface {
-            Surface::Sphere(s) => (*s.frame(), s.radius(), true),
-            Surface::Cylinder(s) => (*s.frame(), s.radius(), false),
-            _ => return None,
-        };
-        Some(Self {
-            frame,
-            radius: radius.mm(),
-            ball,
-        })
-    }
-
-    /// The distance from the ray's point at depth `t` to the surface, enclosed: a closed form of
-    /// the point's displacement from the frame's origin, so no search and no far coordinate
-    /// enters.
-    fn gap(&self, ray: &Ray, t: f64) -> Ivl {
-        let start = ray.p.map(Ivl::from) - self.frame.origin().map(Ivl::from);
-        let q = start + ray.enclosed_direction() * Ivl::from(t);
-        let out = if self.ball {
-            q
-        } else {
-            let along = |v: Vec3| q.dot(v.map(enclosed_unit));
-            let (x, y) = (self.frame.x().as_vec(), self.frame.y().as_vec());
-            Vec3::new(along(x), along(y), Ivl::from(0.0))
-        };
-        let off = out.norm() - Ivl::from(self.radius);
-        Ivl::new(off.mig(), off.mag())
-    }
-}
-
-/// The ray's ends within `reach` of `face`, whose surface is `round`, their feet not off its
-/// region.
+/// The ray's ends within `reach` of `face`, their feet not off its region: a ray that starts
+/// beside the face and leaves it comes nearest there. None for a NURBS or procedural face, whose
+/// dips ([`free_form_dips`]) have them.
 fn ends_by_face(
     face: Face<'_>,
-    round: &Round,
     ray: &Ray,
     (reach, zone): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Approach>, BodyqError> {
     let mut out = Vec::new();
+    // perf: most rays start clear of the face, which its box tells without a foot.
+    let bx = face.bounding_box();
+    let clear = |p: Point3| bx.is_some_and(|b| b.min_distance_to_point(p) > reach);
     for t in [0.0, ray.len] {
+        let Some(gap) = gap_at(face.surface(), ray, t) else {
+            break;
+        };
+        if gap.lo > reach || clear(ray.at(t)) {
+            continue;
+        }
         let foot = face_foot(face, ray.at(t), budget, stop)?;
         if foot.side != Some(UvSide::Outside) && foot.distance <= reach {
             let place = Place {
@@ -820,7 +853,6 @@ fn ends_by_face(
                 distance: foot.distance,
                 at: foot.point,
             };
-            let gap = round.gap(ray, t);
             out.push(Approach::new(place, gap, face.accuracy(), foot.side, zone));
         }
     }
@@ -831,16 +863,16 @@ fn ends_by_face(
 /// the ray does not cross it, inside the face: each dip of the foot's distance where the ray
 /// meets the surface offset by `reach`. None for a plane (a ray not crossing a trimmed plane
 /// comes nearest on its boundary) or where a dip's foot is outside the face. A NURBS or
-/// procedural face is [`free_form_dips`]'.
+/// procedural face is [`free_form_dips`]'. With `anywhere` a ray that does not meet the offset
+/// surface over the face is searched whole.
 fn dip_toward_surface(
     body: &Brep,
     face: Face<'_>,
     ray: &Ray,
-    reach: f64,
+    (reach, anywhere): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
-    let off = |e: SurfaceError| BodyqError::of_surface(e, face.id());
     let offset = match face.surface() {
         Surface::Sphere(s) => Sphere::new(
             *s.frame(),
@@ -871,6 +903,7 @@ fn dip_toward_surface(
         Surface::Plane(_) => return Ok(Vec::new()),
         // A NURBS or procedural face has no offset surface of its kind to meet: its dips are
         // found by the certified search at the reach (PT400).
+        Surface::Nurbs(_) | Surface::Procedural(_) if anywhere => return Ok(Vec::new()),
         Surface::Nurbs(_) | Surface::Procedural(_) => {
             return free_form_dips(body, face, ray, reach, budget, stop);
         }
@@ -880,26 +913,15 @@ fn dip_toward_surface(
             }));
         }
     };
-    // An offset that is no surface (a torus whose tube grows past its ring) is not tried.
-    let Ok(offset) = offset else {
-        return Ok(Vec::new());
+    let mut ts: Vec<f64> = match offset {
+        Ok(offset) => meets_offset(body, face, ray, &offset, budget, stop)?,
+        // An offset that is no surface (a torus whose tube grows past its ring) is met nowhere:
+        // the ray is searched whole.
+        Err(_) => vec![0.0],
     };
-    let ray_err = BodyqError::Defect(BodyqDefect::Ray);
-    let curve = Curve::Line(Line::new(ray.p, ray.d).map_err(|_| ray_err)?);
-    let ce = Extent1d::new(0.0, ray.len).ok_or(ray_err)?;
-    let se = face
-        .uv_box()
-        .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let found =
-        intersect_curve(&curve, &ce, &offset, &se, body.resolution(), budget, stop).map_err(off)?;
-    let mut ts: Vec<f64> = found
-        .iter()
-        .filter_map(|h| match h {
-            CurveSurfaceHit::Point { t, .. } => Some(*t),
-            CurveSurfaceHit::Overlap { .. } => None,
-        })
-        .collect();
-    ts.sort_by(f64::total_cmp);
+    if ts.is_empty() && anywhere {
+        ts.push(0.0);
+    }
     let mut out: Vec<(f64, f64, Point3)> = Vec::new();
     for (a, b, inner) in brackets(&ts, 0.0, ray.len) {
         let (t, _) = minimize(
@@ -917,6 +939,41 @@ fn dip_toward_surface(
     merge_equal(&mut out, |h| h.2);
     one_per_dip(body, face, ray, &mut out, budget, stop)?;
     Ok(out)
+}
+
+/// Where the ray meets `offset`, `face`'s surface moved out, over the face's box, in the order
+/// along the ray.
+fn meets_offset(
+    body: &Brep,
+    face: Face<'_>,
+    ray: &Ray,
+    offset: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, BodyqError> {
+    let ray_err = BodyqError::Defect(BodyqDefect::Ray);
+    let curve = Curve::Line(Line::new(ray.p, ray.d).map_err(|_| ray_err)?);
+    let ce = Extent1d::new(0.0, ray.len).ok_or(ray_err)?;
+    let mut se = face
+        .uv_box()
+        .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+    if let (Surface::Cylinder(own), Surface::Cylinder(out)) = (face.surface(), offset) {
+        // A cylinder's u is its arc length, which grows with the radius.
+        let by = out.radius().mm() / own.radius().mm();
+        se = Extent2d::from_bounds(se.x_min() * by, se.y_min(), se.x_max() * by, se.y_max())
+            .ok_or(ray_err)?;
+    }
+    let found = intersect_curve(&curve, &ce, offset, &se, body.resolution(), budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face.id()))?;
+    let mut ts: Vec<f64> = found
+        .iter()
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Point { t, .. } => Some(*t),
+            CurveSurfaceHit::Overlap { .. } => None,
+        })
+        .collect();
+    ts.sort_by(f64::total_cmp);
+    Ok(ts)
 }
 
 /// An intersection's error at `face`: a search that could not prove a box near the face is
@@ -1078,17 +1135,22 @@ fn edge_approaches(
     }
     // An end inside the tube has no entry or exit there.
     for s in [interval.min(), interval.max()] {
-        if offset_distance(ray.displacement(curve, s), ray.d, ray.len).0 <= reach {
+        let w = ray.displacement(curve, s);
+        if (w - ray.d * w.dot(ray.d)).length() <= reach {
             ss.push(s);
         }
     }
     ss.sort_by(f64::total_cmp);
     ss.dedup();
-    curve_approaches(ray, curve, interval, &ss, zone, budget, stop)?.ok_or_else(|| {
+    let found = curve_approaches(ray, curve, interval, &ss, zone, budget, stop)?;
+    let mut found = found.ok_or_else(|| {
         BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
             at: Entity::Edge(edge.id()),
         })
-    })
+    })?;
+    // The tube goes on past the ray's ends: a place in it may be farther than the reach.
+    found.retain(|(place, _)| place.distance <= reach);
+    Ok(found)
 }
 
 /// The nearest approach of `curve` over `interval` in the bracket about each of the places `ss`
@@ -1266,6 +1328,7 @@ mod tests {
     use super::*;
     use scx_curve::{Circle, Ellipse};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
 
     /// The ray up from `(x, 0, 0)`.
     fn up_from(x: f64) -> Ray {
@@ -1737,14 +1800,51 @@ mod tests {
         for x in [0.0, 1e10] {
             let ray = up_from(x);
             let frame = Frame::new(Point3::new(x - 9.75, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
-            for ball in [true, false] {
-                let round = Round {
-                    frame,
-                    radius: 10.0,
-                    ball,
-                };
-                let g = round.gap(&ray, 0.0);
+            let mm = Length::from_mm;
+            for surface in [
+                Surface::Sphere(Sphere::new(frame, mm(10.0), Sense::Forward).unwrap()),
+                Surface::Cylinder(Cylinder::new(frame, mm(10.0), Sense::Forward).unwrap()),
+                Surface::Torus(Torus::new(frame, mm(7.0), mm(3.0), Sense::Forward).unwrap()),
+            ] {
+                let g = gap_at(&surface, &ray, 0.0).unwrap();
                 assert!(g.lo <= 0.25 && 0.25 <= g.hi && g.hi - g.lo < 1e-13, "{g:?}");
+            }
+            // Its foot on a plane square to x, and on a cone of 45 degrees about the same axis.
+            let square = Frame::new(Point3::new(x - 9.75, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let plane = Surface::Plane(Plane::new(square));
+            let cone = Cone::new(frame, mm(10.0), 0.25 * PI, Sense::Forward).unwrap();
+            for (surface, off) in [(plane, 9.75), (Surface::Cone(cone), 0.25 / 2.0_f64.sqrt())] {
+                let g = gap_at(&surface, &ray, 0.0).unwrap();
+                assert!(g.lo - 1e-14 <= off && off <= g.hi + 1e-14, "{g:?}");
+                assert!(g.hi - g.lo < 1e-13, "{g:?}");
+            }
+        }
+    }
+
+    /// Past a cone's tip the distance is to the tip, not to its side drawn on. A cone of 45 degrees
+    /// up from (0, 0, 0), as its tip and as a radius of 3 at z = 3.
+    #[test]
+    fn past_a_cones_tip_the_distance_is_to_the_tip() {
+        let half = 0.5_f64.sqrt();
+        for (radius, z) in [(0.0, 0.0), (3.0, 3.0)] {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let cone = Cone::new(frame, Length::from_mm(radius), 0.25 * PI, Sense::Forward);
+            let Ok(cone) = cone else { continue };
+            for (at, off) in [
+                ([0.0, 0.0, -2.0], 2.0),
+                ([1.0, 0.0, -2.0], 5.0_f64.sqrt()),
+                ([1.0, 0.0, -0.5], half * 1.5),
+                ([2.0, 0.0, 0.0], half * 2.0),
+                ([0.0, 0.0, 2.0], half * 2.0),
+            ] {
+                let ray = Ray {
+                    p: Point3::new(at[0], at[1], at[2]),
+                    d: Vec3::Y,
+                    len: 1.0,
+                };
+                let g = gap_at(&Surface::Cone(cone), &ray, 0.0).unwrap();
+                assert!(g.lo - 1e-14 <= off && off <= g.hi + 1e-14, "{at:?} {g:?}");
+                assert!(g.hi - g.lo < 1e-13, "{at:?} {g:?}");
             }
         }
     }
