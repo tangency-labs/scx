@@ -25,6 +25,8 @@
 //! not prove clear is refused [`Refusal::MeetsItself`]. The pin builds such a sweep in one
 //! piece, its walls through each other (`docs/12` `sweep-overlaps-itself`).
 
+use core::ops::Range;
+
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
@@ -38,6 +40,7 @@ use scx_planar::{Region, RegionBooleanError, Segment};
 
 use super::walls::crossing::{Asks, Swept, clear};
 use super::walls::{self, SweepFaces};
+use super::within::Within;
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -145,7 +148,8 @@ fn halves(
     {
         return walls::build(profile, joins, plane, path, doc);
     }
-    let (head, tail) = pieces.split_at(pieces.len() / 2);
+    let middle = pieces.len() / 2;
+    let (head, tail) = pieces.split_at(middle);
     let head = path.alike(head, res)?;
     let tail = path.alike(tail, res)?;
     let joint = place_end(&head, plane, doc)?;
@@ -155,8 +159,12 @@ fn halves(
         joint.apply(plane.x().as_vec()),
     )
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let first = halves(profile, joins, plane, &head, true, cx)?;
-    let second = halves(profile, joins, &tail_plane, &tail, true, cx)?;
+    let halved = |half: &Path, from: Range<usize>, pose: &Frame, cx: &mut Cx<'_>| {
+        let part = Within::new(path, half, from);
+        halves(profile, joins, pose, half, true, cx).map_err(|e| part.error(e))
+    };
+    let first = halved(&head, 0..middle, plane, cx)?;
+    let second = halved(&tail, middle..pieces.len(), &tail_plane, cx)?;
     // both halves are the sweep's own: merge across their construction edges
     let joined = boolean_with(
         &first.body,

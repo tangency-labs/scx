@@ -59,6 +59,7 @@ use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
 use super::walls::{SweepFaces, reach};
+use super::within::Within;
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
@@ -2497,8 +2498,9 @@ pub(super) fn plain(
             Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?
         };
-        let made = super::ends::plain(profile, joins, &pose, &sub, cx)
-            .map_err(|e| super::walls::renamed(e, |k| k + i))?;
+        let stretch = Within::new(path, &sub, i..j);
+        let made =
+            super::ends::plain(profile, joins, &pose, &sub, cx).map_err(|e| stretch.error(e))?;
         groups.push(vec![(
             0,
             Part {
@@ -2524,7 +2526,12 @@ pub(super) fn plain(
                 },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
-                warnings: made.faces.warnings,
+                warnings: made
+                    .faces
+                    .warnings
+                    .into_iter()
+                    .map(|w| stretch.warning(w))
+                    .collect(),
             },
         )]);
         i = j;

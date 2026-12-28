@@ -539,6 +539,22 @@ pub enum Defect {
     },
 }
 
+/// The pieces and corners a frame error names, as [`MakeError::renumbered`] has them.
+fn renumber_frame(
+    e: &mut FrameError,
+    piece: impl Fn(usize) -> usize,
+    corner: impl Fn(usize) -> usize,
+) {
+    match e {
+        FrameError::Gap { index, .. }
+        | FrameError::DoublesBack { index }
+        | FrameError::InPlane { index }
+        | FrameError::HelixCrossing { index } => *index = piece(*index),
+        FrameError::NoCorner(k) => *k = corner(*k),
+        _ => {}
+    }
+}
+
 /// Why no body was made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -565,6 +581,60 @@ pub enum MakeError {
 }
 
 impl MakeError {
+    /// The error with each path piece it names read as `piece` takes it, each corner as `corner`
+    /// and each fraction of the path's length as `fraction`: of a sweep of another path than the
+    /// caller's, a part of it or the same restated. Two pieces, or two fractions, stay in order.
+    ///
+    /// A variant that names a place along a path has an arm here; the regions and segments the
+    /// others name are none.
+    #[must_use]
+    pub(crate) fn renumbered(
+        self,
+        piece: impl Fn(usize) -> usize,
+        corner: impl Fn(usize) -> usize,
+        fraction: impl Fn(f64) -> f64,
+    ) -> Self {
+        let mut e = self;
+        let pair = |a: &mut usize, b: &mut usize| {
+            let (i, j) = (piece(*a), piece(*b));
+            (*a, *b) = (i.min(j), i.max(j));
+        };
+        match &mut e {
+            Self::Refused(r) => match r {
+                Refusal::TightArc { piece: p, .. }
+                | Refusal::MitresMeet { piece: p }
+                | Refusal::ShortPiece { piece: p, .. }
+                | Refusal::ArcTurn { piece: p, .. }
+                | Refusal::HelixStations { piece: p, .. }
+                | Refusal::HelixPrecision { piece: p } => *p = piece(*p),
+                Refusal::PiecesMeet { first, second, .. }
+                | Refusal::PiecesUndecided { first, second } => pair(first, second),
+                Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
+                Refusal::MeetsItself { first, second } => {
+                    let (a, b) = (fraction(*first), fraction(*second));
+                    (*first, *second) = (a.min(b), a.max(b));
+                }
+                Refusal::Path(f) => renumber_frame(f, piece, corner),
+                _ => {}
+            },
+            Self::Unsupported(u) => match u {
+                Unsupported::HelixPiece { piece: p }
+                | Unsupported::WallsBesideAxis { piece: p, .. }
+                | Unsupported::EndsWallLost { piece: p }
+                | Unsupported::CornerWallLost { piece: p } => *p = piece(*p),
+                Unsupported::CornerOnArc { corner: k } => *k = corner(*k),
+                _ => {}
+            },
+            Self::Defect(d) => match d {
+                Defect::CornerUnrun { corner: k } => *k = corner(*k),
+                Defect::Station(f) => renumber_frame(f, piece, corner),
+                _ => {}
+            },
+            _ => {}
+        }
+        e
+    }
+
     /// The kind: [`ErrorKind::Refused`] for a refusal, [`ErrorKind::Unsupported`] for an
     /// unsupported input, [`ErrorKind::Defect`] for a defect, [`ErrorKind::Exhausted`] for a
     /// full table. A coil whose turns meet has its own ([`MeetingFault::kind`]).

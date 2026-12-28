@@ -77,6 +77,7 @@ mod placed;
 mod sized;
 mod started;
 mod touch;
+mod within;
 pub use placed::{
     Beside, carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
     square_chain,
