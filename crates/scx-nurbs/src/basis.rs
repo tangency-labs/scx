@@ -129,18 +129,36 @@ fn first_column<const P: usize>(
     let below: &[f64; P] = below.try_into().ok()?;
     let above: &[f64; P] = above.try_into().ok()?;
     let mut prev = [0.; P];
-    *prev.first_mut()? = 1.;
-    for j in 1..P {
-        let mut saved = 0.;
-        for (r, value) in prev.iter_mut().take(j).enumerate() {
-            let rr = above.get(r)? - u;
-            let ll = u - below.get(P - j + r)?;
-            let den = rr + ll;
-            let old = *value;
-            *value = saved + old * (rr / den);
-            saved = old * (ll / den);
+    // Double knots on each side of a cubic span give the same
+    // left and right distances in both leading columns of A2.3.
+    // Share their two divisions. Keep the two rounded factors (one
+    // is not reconstructed as the complement of the other), the
+    // additions and even the signs of zeros in the same order.
+    if let ([_, l, ll], [r, rr, _], [a, b, c]) = (&below[..], &above[..], &mut prev[..])
+        && l.to_bits() == ll.to_bits()
+        && r.to_bits() == rr.to_bits()
+    {
+        let (left, right) = (u - l, r - u);
+        let den = right + left;
+        let (lo, hi) = (right / den, left / den);
+        let v = 0.0 + lo;
+        *a = 0.0 + v * lo;
+        *b = v * hi + hi * lo;
+        *c = hi * hi;
+    } else {
+        *prev.first_mut()? = 1.;
+        for j in 1..P {
+            let mut saved = 0.;
+            for (r, value) in prev.iter_mut().take(j).enumerate() {
+                let rr = above.get(r)? - u;
+                let ll = u - below.get(P - j + r)?;
+                let den = rr + ll;
+                let old = *value;
+                *value = saved + old * (rr / den);
+                saved = old * (ll / den);
+            }
+            *prev.get_mut(j)? = saved;
         }
-        *prev.get_mut(j)? = saved;
     }
     let factor = P as f64;
     let (mut saved, mut left) = (0., 0.);
@@ -732,6 +750,26 @@ mod tests {
         assert_eq!(d.row(3).unwrap(), [-6.0, 18.0, -18.0, 6.0]);
         assert_eq!(d.row(4).unwrap(), [0.0; 4]);
         assert!(d.row(5).is_none());
+    }
+
+    #[test]
+    fn double_knots_preserve_both_rows_on_either_side() {
+        let kv = KnotVector::new(
+            3,
+            vec![0., 0., 0., 0., 0.25, 0.25, 0.75, 0.75, 1., 1., 1., 1.],
+        )
+        .unwrap();
+        for u in [0., 0.13, 0.25, 0.49, 0.75, 0.91, 1.] {
+            for side in [Approach::Above, Approach::Below] {
+                let (_, v, d) = kv.first_rows::<4>(u, side).unwrap();
+                let all = kv.basis_derivs::<3>(u, side).unwrap();
+                for (j, row) in [v, d].into_iter().enumerate() {
+                    for (a, b) in row.into_iter().zip(all.row(j).unwrap()) {
+                        assert_eq!(a.to_bits(), b.to_bits(), "{u} {side} {j}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
