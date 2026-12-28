@@ -97,6 +97,7 @@ mod notes;
 mod part;
 mod per_unit;
 mod placements;
+pub(crate) mod property;
 mod standard;
 pub mod symbol;
 pub mod symbols;

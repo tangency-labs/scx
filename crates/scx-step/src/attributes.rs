@@ -42,6 +42,7 @@ use scx_p21::product::representation_params;
 use crate::composite;
 use crate::material;
 use crate::pmi::generals::{CLASS, DEFAULTS};
+use crate::pmi::property::PROPERTY as PMI_VALIDATION;
 use crate::validation::{Gathered, Numbers, Says, decomposition};
 
 mod aspect;
@@ -60,7 +61,7 @@ pub use value::{Measure, Quantity, Unit, Value};
 const MAX_KNOWN_NAME: usize = 128;
 
 /// The names of the validation properties that [`crate::validation`] and [`crate::pmi`] read.
-const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation property"];
+const VALIDATION: [&str; 2] = ["geometric validation property", PMI_VALIDATION];
 
 /// The names of the validation properties of the recommended practices of which no reader takes
 /// all. With an association such a property is an attribute like any other, but for the numbers

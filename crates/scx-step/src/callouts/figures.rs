@@ -13,14 +13,10 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units::{UnitKind, unit_factor};
 
-use super::reader::refs;
 use super::{Drawing, Read, Readers, Stroke, measure};
 use crate::ReadOptions;
+use crate::pmi::property::{Listed, target};
 
-/// The name every PMI validation property carries.
-const PROPERTY: &str = "pmi validation property";
-/// Most items the properties of one file have together, one shared by several once for each.
-const MAX_FIGURES: usize = 1_000_000;
 /// A figure may be this part of itself off: files write theirs, and the coordinates they are of,
 /// with five digits or so.
 const NEAR: f64 = 2e-5;
@@ -77,7 +73,7 @@ pub struct Mismatch {
 pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
     let annotations = by_entity(drawn);
     let mut readers = Readers::new(ex, opts);
-    let mut left = MAX_FIGURES;
+    let mut listed = Listed::new();
     let mut out = Vec::new();
     for (_, link) in ex.instances() {
         if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
@@ -91,14 +87,11 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
         let (Some(on), Some(p)) = (on, ex.get(rep).and_then(representation_params)) else {
             continue;
         };
-        // Many properties may name one representation.
-        let listed = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
-        let Some(less) = left.checked_sub(listed) else {
+        let Some(items) = listed.items(p) else {
             continue;
         };
-        left = less;
         let context = p.get(2).and_then(Param::as_ref_id);
-        let figures = refs(p.get(1)).filter_map(|i| {
+        let figures = items.iter().filter_map(Param::as_ref_id).filter_map(|i| {
             let figure = figure(ex, i, readers.lengths(context).ok())?;
             Some(Stated { on, figure })
         });
@@ -110,12 +103,7 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
 /// The annotation the property definition `id` is of, if it is a PMI validation property: named
 /// by a `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`, or by itself.
 fn stated_of(ex: &Exchange, id: u64) -> Option<u64> {
-    let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
-    let is = |k: usize| {
-        let word = p.get(k).and_then(Param::as_str).unwrap_or("");
-        word.trim().eq_ignore_ascii_case(PROPERTY)
-    };
-    let of = p.get(2)?.as_ref_id().filter(|_| is(0) || is(1))?;
+    let of = target(ex, id)?;
     let e = ex.get(of)?;
     match e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION") {
         Some(p) if e.is_complex() => p.first()?.as_ref_id(),

@@ -9,15 +9,17 @@
 //! `number of PMI presentation elements`, `equivalent unicode string` and the tessellated
 //! figures NIST's files add for presentation elements.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::representation_params;
 use scx_p21::units::length_mm;
 
+use super::property::{Listed, target};
 use crate::units::scaled;
 use crate::validation::scale;
-
-const PROPERTY: &str = "pmi validation property";
 
 /// What a file states of one PMI element.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,10 +39,15 @@ pub struct Stated {
 /// three figures, in file order of the properties; an element with several properties has them
 /// merged, the first figure of a name kept. An area or a length in a unit whose size the file does
 /// not state ([`length_mm`]) is no figure. A property on a `PRODUCT_DEFINITION_SHAPE` is the
-/// part's own ([`counts`](super::counts)).
+/// part's own ([`counts`](super::counts)). A property is one by its name or its description. Of a
+/// file whose properties list over a million items together, a property that would pass that is
+/// not read.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     let mut out: Vec<Stated> = Vec::new();
+    // Where each element is in `out`.
+    let mut places: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut listed = Listed::new();
     for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
@@ -51,40 +58,27 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
         ) else {
             continue;
         };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
+        let is_element = |s: &u64| {
+            let e = ex.get(*s);
+            e.is_some_and(|e| !e.has("PRODUCT_DEFINITION_SHAPE"))
+        };
+        let Some(entity) = target(ex, property).filter(is_element) else {
             continue;
         };
-        let named = p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(PROPERTY));
-        let Some(entity) = p.get(2).and_then(Param::as_ref_id).filter(|&s| {
-            ex.get(s)
-                .is_some_and(|e| !e.has("PRODUCT_DEFINITION_SHAPE"))
-        }) else {
+        let rep = ex.get(rep).and_then(representation_params);
+        let Some(items) = listed.items(rep.unwrap_or_default()) else {
             continue;
         };
-        if !named {
-            continue;
-        }
-        let items = ex
-            .get(rep)
-            .and_then(representation_params)
-            .and_then(|r| r.get(1))
-            .and_then(Param::as_list)
-            .unwrap_or(&[]);
         let mut found = Stated {
             entity,
             ..Stated::default()
         };
+        let mut datums = None;
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(e) = ex.get(item) else { continue };
             if let Some(d) = e.record("DESCRIPTIVE_REPRESENTATION_ITEM") {
                 if d.first().and_then(Param::as_str) == Some("datum references") {
-                    found.datum_references = d.get(1).and_then(Param::as_str).map(str::to_owned);
+                    datums = d.get(1).and_then(Param::as_str);
                 }
                 continue;
             }
@@ -127,16 +121,22 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
                 _ => {}
             }
         }
+        found.datum_references = datums.map(str::to_owned);
         if found.area.is_none() && found.length.is_none() && found.datum_references.is_none() {
             continue;
         }
-        match out.iter_mut().find(|s| s.entity == entity) {
-            Some(s) => {
-                s.area = s.area.or(found.area);
-                s.length = s.length.or(found.length);
-                s.datum_references = s.datum_references.take().or(found.datum_references);
+        match places.entry(entity) {
+            Entry::Occupied(place) => {
+                if let Some(s) = out.get_mut(*place.get()) {
+                    s.area = s.area.or(found.area);
+                    s.length = s.length.or(found.length);
+                    s.datum_references = s.datum_references.take().or(found.datum_references);
+                }
             }
-            None => out.push(found),
+            Entry::Vacant(place) => {
+                place.insert(out.len());
+                out.push(found);
+            }
         }
     }
     out

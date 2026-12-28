@@ -12,10 +12,8 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
+use super::property::{Listed, target};
 use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Record, Tolerance};
-
-/// The name every PMI validation property carries.
-pub(super) const PROPERTY: &str = "pmi validation property";
 
 /// One of the part-level counts of RP 4.1 Tables 22 and 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -192,12 +190,15 @@ pub struct Stated {
 
 /// Every count the file's PMI validation properties state, in file order of the properties and,
 /// within one, of its items. A count a property gives twice is read twice; an item that is not
-/// one of Table 22's, or not a whole non-negative number, is not read.
+/// one of Table 22's, or not a whole non-negative number, is not read. A property is one by its
+/// name or its description. Of a file whose properties list over a million items together, a
+/// property that would pass that is not read.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     use crate::validation;
 
     let mut out = Vec::new();
+    let mut listed = Listed::new();
     for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
@@ -208,29 +209,17 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
         ) else {
             continue;
         };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
+        let is_shape = |s: &u64| {
+            let e = ex.get(*s);
+            e.is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE"))
+        };
+        let Some(shape) = target(ex, property).filter(is_shape) else {
             continue;
         };
-        let named = p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(PROPERTY));
-        let shape = p
-            .get(2)
-            .and_then(Param::as_ref_id)
-            .filter(|&s| ex.get(s).is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE")));
-        let (true, Some(shape)) = (named, shape) else {
+        let rep = ex.get(rep).and_then(representation_params);
+        let Some(items) = listed.items(rep.unwrap_or_default()) else {
             continue;
         };
-        let items = ex
-            .get(rep)
-            .and_then(representation_params)
-            .and_then(|r| r.get(1))
-            .and_then(Param::as_list)
-            .unwrap_or(&[]);
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(e) = ex.get(item) else { continue };
             if let (Some(count), Some(value)) =

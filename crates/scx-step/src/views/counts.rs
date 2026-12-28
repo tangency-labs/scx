@@ -14,11 +14,10 @@ use scx_p21::product::representation_params;
 
 use super::{Camera, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Callout, Readers, Shows, refs};
+use crate::callouts::{self, Callout, Readers, Shows};
+use crate::pmi::property::{Listed, target};
 
-/// The name every PMI validation property carries.
-const PROPERTY: &str = "pmi validation property";
-/// Most items the properties of one file have together, and most points its camera checks have.
+/// Most points the camera checks of one file have together.
 const MAX_POINTS: usize = 1_000_000;
 
 /// A count of annotations or views.
@@ -101,7 +100,7 @@ pub struct Stated {
 pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
     let mut out = Vec::new();
     let mut readers = Readers::new(ex, opts);
-    let (mut left, mut items) = (MAX_POINTS, MAX_POINTS);
+    let (mut left, mut listed) = (MAX_POINTS, Listed::new());
     for (_, link) in ex.instances() {
         if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
             continue;
@@ -117,15 +116,12 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
             .get(rep)
             .and_then(representation_params)
             .unwrap_or_default();
-        // Many properties may name one representation.
-        let listed = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
-        let Some(less) = items.checked_sub(listed) else {
+        let Some(items) = listed.items(p) else {
             continue;
         };
-        items = less;
         let context = p.get(2).and_then(Param::as_ref_id);
         let (mut world, mut camera) = (None, None);
-        for e in refs(p.get(1)).filter_map(|i| ex.get(i)) {
+        for e in items.iter().filter_map(|i| ex.get(i.as_ref_id()?)) {
             let p = e.params();
             let name = p.first().and_then(Param::as_str).unwrap_or("");
             if e.name() == "COORDINATES_LIST" {
@@ -173,16 +169,7 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
 /// What the property definition `id` is of, if it is a PMI validation property of a part, a
 /// model or a view.
 fn stated_of(ex: &Exchange, id: u64) -> Option<On> {
-    let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
-    // Its name, or its description where the name is the figure's (NIST `stc_09`).
-    let is = |k: usize| {
-        let word = p.get(k).and_then(Param::as_str).unwrap_or("");
-        word.trim().eq_ignore_ascii_case(PROPERTY)
-    };
-    if !is(0) && !is(1) {
-        return None;
-    }
-    let of = p.get(2)?.as_ref_id()?;
+    let of = target(ex, id)?;
     let e = ex.get(of)?;
     if e.has("PRODUCT_DEFINITION_SHAPE") {
         Some(On::Part(of))
