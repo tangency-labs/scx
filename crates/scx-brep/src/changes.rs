@@ -430,6 +430,34 @@ impl<I: Tracked> EntityChanges<I> {
         let at = self.split.binary_search_by(|s| s.from.cmp(&from)).ok()?;
         self.split.get(at)
     }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) with what `map`
+    /// returns, maintaining canonical ordering and [`Merge::taken`] invariants, and clear
+    /// `coincident`. `replaced`, `removed` and `split` are left unchanged.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        for (_, origins) in &mut self.created {
+            let mapped = origins.iter().copied().flat_map(&mut map).collect();
+            *origins = Origins::normal(mapped);
+        }
+        self.merged.retain_mut(|m| {
+            let mut taken: Vec<Origin> = m
+                .taken
+                .iter()
+                .copied()
+                .flat_map(&mut map)
+                .filter(|&o| {
+                    o != Origin::Free
+                        && o != m.survivor.origin()
+                        && !m.absorbed.iter().any(|a| a.origin() == o)
+                })
+                .collect();
+            taken.sort_unstable();
+            taken.dedup();
+            m.taken = taken;
+            !m.absorbed.is_empty() || !m.taken.is_empty()
+        });
+        self.coincident.clear();
+    }
 }
 
 /// Where the entities of one kind went in an edit ([`EntityChanges::kept_index`]).
@@ -485,6 +513,24 @@ impl Changes {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.edges.is_empty() && self.vertices.is_empty()
+    }
+
+    /// Replace every origin in `created` and `merged` ([`Merge::taken`]) across faces, edges
+    /// and vertices with what `map` returns, and clear `coincident`.
+    pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        self.faces.map_origins(&mut map);
+        self.edges.map_origins(&mut map);
+        self.vertices.map_origins(&mut map);
+    }
+
+    /// Replace every [`Origin::Operand`] in `created` and `merged` ([`Merge::taken`]) across
+    /// faces, edges and vertices with what `map` says that operand entity stands for in the
+    /// edited body, and clear `coincident`. An empty return means the entity is new (`Free`).
+    pub fn map_operand_origins(&mut self, mut map: impl FnMut(Operand, Entity) -> Vec<Origin>) {
+        self.map_origins(|origin| match origin {
+            Origin::Operand(op, entity) => map(op, entity),
+            other => vec![other],
+        });
     }
 }
 

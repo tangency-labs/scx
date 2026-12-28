@@ -80,8 +80,7 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
-    VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, UvSide, VertexId,
 };
 use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -1168,32 +1167,10 @@ impl Inside {
             };
             steps.push((f, step.wall));
         }
-        let map = |o: &Origin| match *o {
-            Origin::Operand(op, Entity::Face(f)) if op == Operand::from_raw(1) => {
-                piece_of(f).unwrap_or(Origin::Free)
-            }
-            Origin::Operand(..) => Origin::Free,
-            o => o,
-        };
-        let fix = |os: &mut Origins| *os = Origins::new(os.iter().map(map).collect());
-        stitched
-            .faces
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched
-            .edges
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched
-            .vertices
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched.faces.coincident.clear();
-        stitched.edges.coincident.clear();
-        stitched.vertices.coincident.clear();
+        stitched.map_operand_origins(|op, e| match e {
+            Entity::Face(f) if op == Operand::from_raw(1) => piece_of(f).into_iter().collect(),
+            _ => Vec::new(),
+        });
         let result = &done.body;
         let ib = &imprint.body;
         let mut faces: Vec<FaceId> = ib

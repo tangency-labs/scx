@@ -895,3 +895,228 @@ fn the_index_of_the_changes_says_what_kept_does() {
         assert_eq!(read(limit).0.err(), Some(limit + 1));
     }
 }
+
+/// [`Changes::map_operand_origins`] rewrites `created` and `merged.taken` across faces, edges
+/// and vertices, enforces canonical `Origins` and `Merge::taken` invariants, drops empty merges,
+/// clears `coincident`, and leaves `replaced`, `removed` and `split` untouched.
+#[test]
+fn map_operand_origins_rewrites_created_and_merged_taken_canonically() {
+    let f0 = FaceId::from_raw(0);
+    let f1 = FaceId::from_raw(1);
+    let f2 = FaceId::from_raw(2);
+    let f3 = FaceId::from_raw(3);
+    let f4 = FaceId::from_raw(4);
+    let e0 = EdgeId::from_raw(0);
+    let e1 = EdgeId::from_raw(1);
+    let e2 = EdgeId::from_raw(2);
+    let v0 = VertexId::from_raw(0);
+    let v1 = VertexId::from_raw(1);
+    let op1 = Operand::from_raw(1);
+    let op2 = Operand::from_raw(2);
+
+    let mut changes = Changes {
+        faces: EntityChanges {
+            replaced: vec![(f0, Touch::Boundary)],
+            created: vec![
+                // Operand 1 maps to multiple unsorted origins + Free; Operand 2 maps to empty.
+                (
+                    f3,
+                    Origins::new(vec![
+                        Origin::Operand(op1, Entity::Face(f2)),
+                        Origin::Face(f1),
+                    ]),
+                ),
+                (
+                    f4,
+                    Origins::new(vec![Origin::Operand(op2, Entity::Face(f0))]),
+                ),
+            ],
+            merged: vec![
+                // Survivor absorbs f1 and took an operand origin that expands to survivor,
+                // absorbed, Free, duplicate, and a new real origin f2.
+                Merge {
+                    survivor: f0,
+                    absorbed: vec![f1],
+                    taken: vec![Origin::Operand(op1, Entity::Face(f0))],
+                },
+                // Survivor with no absorbed faces whose only taken origin becomes Free -> dropped.
+                Merge {
+                    survivor: f2,
+                    absorbed: Vec::new(),
+                    taken: vec![Origin::Operand(op2, Entity::Face(f0))],
+                },
+                // Survivor with absorbed face whose taken origin becomes Free -> merge stays with empty taken.
+                Merge {
+                    survivor: f3,
+                    absorbed: vec![f4],
+                    taken: vec![Origin::Operand(op2, Entity::Face(f1))],
+                },
+            ],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: f0,
+                onto: f1,
+            }],
+            removed: vec![f4],
+            split: vec![Split {
+                from: f0,
+                pieces: vec![f0, f3],
+            }],
+        },
+        edges: EntityChanges {
+            created: vec![(
+                e2,
+                Origins::new(vec![Origin::Operand(op1, Entity::Edge(e0))]),
+            )],
+            merged: vec![Merge {
+                survivor: e0,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Operand(op1, Entity::Edge(e1))],
+            }],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: e0,
+                onto: e1,
+            }],
+            ..EntityChanges::default()
+        },
+        vertices: EntityChanges {
+            merged: vec![Merge {
+                survivor: v0,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Operand(op1, Entity::Vertex(v1))],
+            }],
+            coincident: vec![Coincidence {
+                operand: op1,
+                entity: v0,
+                onto: v1,
+            }],
+            ..EntityChanges::default()
+        },
+    };
+
+    changes.map_operand_origins(|op, entity| match (op, entity) {
+        (o, Entity::Face(f)) if o == op1 && f == f2 => {
+            vec![
+                Origin::Free,
+                Origin::Face(f2),
+                Origin::Face(f0),
+                Origin::Face(f2),
+            ]
+        }
+        (o, Entity::Face(f)) if o == op1 && f == f0 => {
+            vec![
+                Origin::Face(f2),
+                Origin::Face(f0), // survivor: stripped from taken
+                Origin::Face(f1), // absorbed: stripped from taken
+                Origin::Free,     // Free: stripped from taken
+                Origin::Face(f2), // duplicate: deduplicated
+            ]
+        }
+        (o, Entity::Edge(e)) if o == op1 => vec![Origin::Offset(Entity::Edge(e))],
+        (o, Entity::Vertex(v)) if o == op1 => vec![Origin::Vertex(v)],
+        _ => Vec::new(),
+    });
+
+    // Created origins sorted, deduplicated, Free dropped beside real origins, empty -> [Free].
+    assert_eq!(
+        changes.faces.origins(f3).unwrap().as_slice(),
+        [Origin::Face(f0), Origin::Face(f1), Origin::Face(f2)]
+    );
+    assert_eq!(
+        changes.faces.origins(f4).unwrap().as_slice(),
+        [Origin::Free]
+    );
+    assert_eq!(
+        changes.edges.origins(e2).unwrap().as_slice(),
+        [Origin::Offset(Entity::Edge(e0))]
+    );
+
+    // Merged taken rewritten across all three kinds; empty absorbed+taken merge dropped.
+    assert_eq!(
+        changes.faces.merged,
+        vec![
+            Merge {
+                survivor: f0,
+                absorbed: vec![f1],
+                taken: vec![Origin::Face(f2)],
+            },
+            Merge {
+                survivor: f3,
+                absorbed: vec![f4],
+                taken: Vec::new(),
+            },
+        ]
+    );
+    assert_eq!(
+        changes.edges.merged,
+        vec![Merge {
+            survivor: e0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Offset(Entity::Edge(e1))],
+        }]
+    );
+    assert_eq!(
+        changes.vertices.merged,
+        vec![Merge {
+            survivor: v0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Vertex(v1)],
+        }]
+    );
+
+    // Coincidences cleared; replaced, removed, and split preserved.
+    assert!(changes.faces.coincident.is_empty());
+    assert!(changes.edges.coincident.is_empty());
+    assert!(changes.vertices.coincident.is_empty());
+    assert_eq!(changes.faces.replaced, vec![(f0, Touch::Boundary)]);
+    assert_eq!(changes.faces.removed, vec![f4]);
+    assert_eq!(
+        changes.faces.split,
+        vec![Split {
+            from: f0,
+            pieces: vec![f0, f3],
+        }]
+    );
+
+    // `kept` now resolves the remapped `taken` face `f2` to survivor `f0` and created `f3`.
+    assert_eq!(changes.faces.kept(f2), vec![f2, f3, f0]);
+}
+
+/// [`Changes::map_origins`] transforms non-operand origins as well as operand origins.
+#[test]
+fn map_origins_transforms_all_origin_kinds() {
+    let f0 = FaceId::from_raw(0);
+    let f1 = FaceId::from_raw(1);
+    let f2 = FaceId::from_raw(2);
+    let mut changes = Changes {
+        faces: EntityChanges {
+            created: vec![(f2, Origins::new(vec![Origin::Face(f0)]))],
+            merged: vec![Merge {
+                survivor: f1,
+                absorbed: Vec::new(),
+                taken: vec![Origin::Face(f0)],
+            }],
+            ..EntityChanges::default()
+        },
+        ..Changes::default()
+    };
+
+    changes.map_origins(|o| match o {
+        Origin::Face(f) if f == f0 => vec![Origin::Offset(Entity::Face(f0))],
+        other => vec![other],
+    });
+
+    assert_eq!(
+        changes.faces.origins(f2).unwrap().as_slice(),
+        [Origin::Offset(Entity::Face(f0))]
+    );
+    assert_eq!(
+        changes.faces.merged,
+        vec![Merge {
+            survivor: f1,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Offset(Entity::Face(f0))],
+        }]
+    );
+}

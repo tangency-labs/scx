@@ -96,8 +96,8 @@ use scx_boolean::{
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, Origins, PcurveWriteError, RegionId,
-    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::Curve;
 use scx_local::{
@@ -2371,28 +2371,7 @@ pub(crate) fn own_lineage(
 /// `changes` with every origin naming an operand's entity `x` replaced by `as_own(x)`, and
 /// no coincidence (an operand's entity found on the body's) listed.
 pub(crate) fn operands_as(mut changes: Changes, as_own: impl Fn(Entity) -> Vec<Origin>) -> Changes {
-    let own = |os: &mut Origins| {
-        if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
-            let list = os
-                .iter()
-                .flat_map(|&o| match o {
-                    Origin::Operand(_, x) => as_own(x),
-                    o => vec![o],
-                })
-                .collect();
-            *os = Origins::new(list);
-        }
-    };
-    changes.faces.created.iter_mut().for_each(|(_, os)| own(os));
-    changes.edges.created.iter_mut().for_each(|(_, os)| own(os));
-    changes
-        .vertices
-        .created
-        .iter_mut()
-        .for_each(|(_, os)| own(os));
-    changes.faces.coincident.clear();
-    changes.edges.coincident.clear();
-    changes.vertices.coincident.clear();
+    changes.map_operand_origins(|_, x| as_own(x));
     changes
 }
 
@@ -4858,5 +4837,54 @@ mod tests {
                 why: NotHonoured::ShellNotOpened,
             },
         }));
+    }
+
+    #[test]
+    fn operands_as_and_one_operand_rewrite_merged_taken() {
+        use scx_brep::{EdgeId, Merge, Operand, VertexId};
+
+        let f0 = FaceId::from_raw(0);
+        let f1 = FaceId::from_raw(1);
+        let e0 = EdgeId::from_raw(0);
+        let e1 = EdgeId::from_raw(1);
+        let v0 = VertexId::from_raw(0);
+        let v1 = VertexId::from_raw(1);
+        let op = Operand::from_raw(1);
+
+        let mut changes = Changes::default();
+        changes.faces.merged.push(Merge {
+            survivor: f0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Operand(op, Entity::Face(f1))],
+        });
+        changes.edges.merged.push(Merge {
+            survivor: e0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Operand(op, Entity::Edge(e1))],
+        });
+        changes.vertices.merged.push(Merge {
+            survivor: v0,
+            absorbed: Vec::new(),
+            taken: vec![Origin::Operand(op, Entity::Vertex(v1))],
+        });
+
+        let mapped = operands_as(changes.clone(), |x| vec![Origin::Offset(x)]);
+        assert_eq!(
+            mapped.faces.merged[0].taken,
+            vec![Origin::Offset(Entity::Face(f1))]
+        );
+        assert_eq!(
+            mapped.edges.merged[0].taken,
+            vec![Origin::Offset(Entity::Edge(e1))]
+        );
+        assert_eq!(
+            mapped.vertices.merged[0].taken,
+            vec![Origin::Offset(Entity::Vertex(v1))]
+        );
+
+        let single = one_operand(changes);
+        assert!(single.faces.merged.is_empty());
+        assert!(single.edges.merged.is_empty());
+        assert!(single.vertices.merged.is_empty());
     }
 }

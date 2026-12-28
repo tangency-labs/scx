@@ -2525,40 +2525,12 @@ fn build(
 /// what came of the prisms and pieces is new, and their coincidences are dropped (the blend
 /// has no other operand).
 pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
-    let map = |o: &Origin| match *o {
-        Origin::Operand(..) => Origin::Free,
-        o => o,
-    };
+    c.map_operand_origins(|_, _| Vec::new());
     for (f, os) in &mut c.faces.created {
-        *os = match made.iter().find(|m| m.face == *f) {
-            Some(m) => Origins::new(vec![Origin::Edge(m.edge)]),
-            None => Origins::new(os.iter().map(map).collect()),
-        };
+        if let Some(m) = made.iter().find(|m| m.face == *f) {
+            *os = Origins::new(vec![Origin::Edge(m.edge)]);
+        }
     }
-    for (_, os) in &mut c.edges.created {
-        *os = Origins::new(os.iter().map(map).collect());
-    }
-    for (_, os) in &mut c.vertices.created {
-        *os = Origins::new(os.iter().map(map).collect());
-    }
-    for m in &mut c.faces.merged {
-        m.taken = m.taken.iter().map(map).collect();
-        m.taken.sort_unstable();
-        m.taken.dedup();
-    }
-    for m in &mut c.edges.merged {
-        m.taken = m.taken.iter().map(map).collect();
-        m.taken.sort_unstable();
-        m.taken.dedup();
-    }
-    for m in &mut c.vertices.merged {
-        m.taken = m.taken.iter().map(map).collect();
-        m.taken.sort_unstable();
-        m.taken.dedup();
-    }
-    c.faces.coincident.clear();
-    c.edges.coincident.clear();
-    c.vertices.coincident.clear();
     c
 }
 
