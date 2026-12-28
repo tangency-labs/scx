@@ -2056,6 +2056,39 @@ pub(crate) fn ders_basis(
     ders: &mut [Ivl],
     work: &mut [Ivl],
 ) {
+    // A linear ruling has just two active entries. Keep the
+    // interval operations of A2.3, even its additions of zero and
+    // final multiplications by one. The two positive reciprocals
+    // are identical. Avoid the scratch matrices in this case.
+    if p == 1
+        && let Some([a, b]) = knots.get(k..=k + 1)
+        && let [v0, v1, rest @ ..] = ders
+    {
+        let (a, b, one) = (Ivl::from(*a), Ivl::from(*b), Ivl::from(1.));
+        let den = b - a;
+        let inv = one / den;
+        *v0 = IZ + (b - x) * inv;
+        *v1 = (x - a) * inv;
+        if n > 0
+            && let [d0, d1, ..] = rest
+        {
+            *d0 = (IZ + ((IZ - one) / den) * one) * one;
+            *d1 = (inv * one) * one;
+        }
+        return;
+    }
+    basis_table(knots, k, p, n, x, ders, work);
+}
+
+fn basis_table(
+    knots: &[f64],
+    k: usize,
+    p: usize,
+    n: usize,
+    x: Ivl,
+    ders: &mut [Ivl],
+    work: &mut [Ivl],
+) {
     let n = n.min(p) as isize;
     let r1 = work.len();
     let w = p + 1;

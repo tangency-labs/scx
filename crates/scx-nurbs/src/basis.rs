@@ -531,7 +531,13 @@ impl KnotVector {
         let mut v = [0.; M];
         let mut d = [0.; M];
         let window = self.window(span)?;
-        derivs_into(window, u, &mut v, core::slice::from_mut(&mut d))?;
+        // Dispatch by the caller's row width, known at compile time.
+        match M {
+            2 => first_column::<1>(window, u, &mut v, &mut d),
+            3 => first_column::<2>(window, u, &mut v, &mut d),
+            4 => first_column::<3>(window, u, &mut v, &mut d),
+            _ => derivs_into(window, u, &mut v, core::slice::from_mut(&mut d)),
+        }?;
         v.iter()
             .chain(&d)
             .all(|x| x.is_finite())

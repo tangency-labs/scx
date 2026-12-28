@@ -316,6 +316,7 @@ impl KnotVector {
     ///
     /// At a knot, `side` picks the span ([`Approach`]). At or past an end of the domain the end
     /// span is returned, so a parameter outside the domain evaluates the end piece.
+    #[inline]
     pub fn span(&self, u: f64, side: Approach) -> Result<usize> {
         if !u.is_finite() {
             return Err(NurbsError::ParameterNotFinite { parameter: u });
@@ -347,7 +348,17 @@ impl KnotVector {
     }
 
     /// [`KnotVector::span`] for a finite `u`.
+    #[inline]
     pub(crate) fn span_of(&self, u: f64, side: Approach) -> usize {
+        // A single span also owns both extensions and both sides of
+        // each end. This is the ruling of every two-row patch.
+        if self.point_count() == self.degree + 1 {
+            return self.degree;
+        }
+        self.find_span(u, side)
+    }
+
+    fn find_span(&self, u: f64, side: Approach) -> usize {
         let (low, high) = (self.domain.min(), self.domain.max());
         // Each count below is at least p + 1 (U[p] = low <= the bound) and at most m - p
         // (U[m-p] = high > the bound), so the span is in p..m-p.
@@ -368,6 +379,7 @@ impl KnotVector {
 
     /// The knots `U[span+1-p..=span]` and `U[span+1..=span+p]` the basis at `span` reads:
     /// `p` each.
+    #[inline]
     pub(crate) fn window(&self, span: usize) -> Option<(&[f64], &[f64])> {
         let p = self.degree;
         let below = self.knots.get(span + 1 - p..=span)?;
