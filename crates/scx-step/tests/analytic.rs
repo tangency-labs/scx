@@ -6040,3 +6040,54 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
         }
     }
 }
+
+#[test]
+fn independent_step_builds_collect_in_file_order() {
+    use scx_algo::executor::{Scoped, Serial};
+    let mut w = W::default();
+    let mut parts = Vec::new();
+    for size in 1..=4 {
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [f64::from(size); 3],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        parts.push(w.add(format!("MANIFOLD_SOLID_BREP('ok',#{shell})")));
+        parts.push(cone_with(&mut w, Some([4.0, 0.0, 5.0])));
+    }
+    let ex = w.part(&parts);
+    let doc = Document::default();
+    for limit in [1, u64::MAX] {
+        let run = |pool: Option<&dyn scx_step::Executor>| {
+            let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let opts = ReadOptions::default();
+            let result = match pool {
+                Some(pool) => scx_step::import_with_executor(&ex, &opts, &mut cx, pool),
+                None => import(&ex, &opts, &mut cx),
+            }
+            .unwrap();
+            let bodies: Vec<_> = result
+                .built
+                .iter()
+                .map(|b| (b.entity, vol(b).to_bits()))
+                .collect();
+            let refused: Vec<_> = result
+                .unbuilt
+                .iter()
+                .map(|b| (b.entity, b.why.name()))
+                .collect();
+            (bodies, refused, scratch.charged(), scratch.unreported())
+        };
+        let expected = run(None);
+        if limit == u64::MAX {
+            assert_eq!(expected.0.len(), 4);
+        }
+        assert_eq!(run(Some(&Serial)), expected);
+        assert_eq!(run(Some(&Scoped::new(3.try_into().unwrap()))), expected);
+    }
+}

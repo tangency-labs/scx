@@ -140,7 +140,10 @@ pub mod validation;
 pub mod views;
 pub mod write;
 
-pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use build::{
+    MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import,
+    import_with_executor,
+};
 pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
 pub use curves::{
     CurvePiece, CurveSet, CurveSetKind, FreeCurve, FreePoint, ImportedCurves, PlacedCurves,
@@ -159,6 +162,7 @@ pub use repair::{EdgeReference, EdgeRepair, RepairStage, edge_deviation};
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
 };
+pub use scx_algo::executor::Executor;
 pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use solids::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};

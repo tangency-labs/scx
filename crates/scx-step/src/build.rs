@@ -1191,6 +1191,32 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, None)
+}
+
+/// As [`import`], with independent bodies built by the caller's executor.
+/// Each gets its own scratch space and the same settings, budget per body,
+/// document and cancellation token. The results and charges are collected
+/// in file order. Already running builds poll the stop independently.
+///
+/// # Errors
+///
+/// As [`import`]. A failed body is reported in the corresponding unbuilt list.
+pub fn import_with_executor(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: &dyn crate::Executor,
+) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, Some(executor))
+}
+
+fn import_on(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: Option<&dyn crate::Executor>,
+) -> core::result::Result<Import, StepError> {
     let (presentation, used) = crate::presentation::read(ex);
     let Whole {
         mut read,
@@ -1201,22 +1227,48 @@ pub fn import(
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
-        for body in bodies {
-            // Once the stop is set no further body is built: each is cancelled.
-            let made = if cx.stop.is_set() {
+        let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
+            Ok(b) => {
+                raised.extend(b.raised.iter().copied());
+                built.push(b);
+            }
+            Err(why) => unbuilt.push(Unbuilt {
+                entity: body.entity,
+                why,
+            }),
+        };
+        let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
+            if ctx.stop.is_set() {
                 Err(BuildError::Cancelled)
             } else {
-                build_body(ex, body, opts, cx)
+                build_body(ex, body, opts, ctx)
+            }
+        };
+        if let Some(pool) = executor.filter(|_| bodies.len() > 1 && !cx.stop.is_set()) {
+            // perf: no shared mutable assembler or caches. Each slot is
+            // consumed exactly once, including with a partial executor.
+            let limits = cx.scratch.limits();
+            let make = |body: &ImportedBody| {
+                let mut scratch = scx_brep::op::Scratch::with_limits(limits);
+                let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
+                let made = build_one(body, &mut local);
+                (made, scratch.charged(), scratch.unreported())
             };
-            match made {
-                Ok(b) => {
-                    raised.extend(b.raised.iter().copied());
-                    built.push(b);
+            let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
+            pool.scope(bodies.len(), &|i| {
+                if let Some((slot, body)) = slots.get(i).zip(bodies.get(i)) {
+                    slot.get_or_init(|| make(body));
                 }
-                Err(why) => unbuilt.push(Unbuilt {
-                    entity: body.entity,
-                    why,
-                }),
+            });
+            for (slot, body) in slots.into_iter().zip(bodies) {
+                let (made, charged, unreported) = slot.into_inner().unwrap_or_else(|| make(body));
+                cx.scratch.note_charged(charged);
+                cx.scratch.note_unreported(unreported);
+                collect(body, made);
+            }
+        } else {
+            for body in bodies {
+                collect(body, build_one(body, cx));
             }
         }
         (built, unbuilt)
