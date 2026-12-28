@@ -31,6 +31,7 @@ use super::{
     point,
 };
 use crate::products::{LackingUses, LeftOutUse, ProductTree};
+use crate::turned::Written;
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
@@ -437,7 +438,8 @@ impl<'a> Placed<'a> {
             Err(why) => return Totals::Unknown(why),
         };
         let by = self.tree.instances.get(i).and_then(|i| i.by.as_ref());
-        match (sum.moved(&local), by) {
+        let written = self.tree.instances.get(i).map(|i| i.written);
+        match (sum.moved(&local, written.unwrap_or_default()), by) {
             (Some(sum), _) => Totals::Known(sum),
             (None, Some(by)) => Totals::Unknown(Why::Stretched {
                 occurrence: by.entity,
@@ -481,9 +483,9 @@ impl From<LeftOutUse> for Why {
 }
 
 impl Sum {
-    /// These bodies moved by `map`; `None` for a map that does not scale every direction alike,
-    /// which gives no area from the area alone.
-    fn moved(&self, map: &Affine) -> Option<Self> {
+    /// These bodies moved by `map`, which may be off by `written`; `None` for a map that does not
+    /// scale every direction alike, which gives no area from the area alone.
+    fn moved(&self, map: &Affine, written: Written) -> Option<Self> {
         let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array()));
         let scale = (x + y + z) / 3.0;
         let even = |l: f64| (l - scale).abs() <= SIMILAR * scale;
@@ -500,7 +502,16 @@ impl Sum {
             let moved = map.apply_vec(Vec3::new(x, y, z)) + map.translation_part() * w;
             [moved.x * by, moved.y * by, moved.z * by]
         };
+        // What this place adds to what those further in do, each by the distance at its own level.
+        let [of_volume, of_area] = self.written;
+        let off = |before: f64, sum: [f64; 3], w: f64, by: f64| {
+            (before + written.moved(sum, w)) * scale * by
+        };
         Some(Self {
+            written: [
+                off(of_volume, self.by_volume, self.volume, by_volume),
+                off(of_area, self.by_area, self.area, by_area),
+            ],
             volume: self.volume * by_volume,
             area: self.area * by_area,
             by_volume: centre(self.by_volume, self.volume, by_volume),

@@ -626,6 +626,8 @@ struct Sum {
     by_volume: [f64; 3],
     /// Their area-weighted centres, not yet divided.
     by_area: [f64; 3],
+    /// How far each of the two may be off by the digits the file writes its places with.
+    written: [f64; 2],
     /// Whether each has one shell.
     single_shells: bool,
     /// Whether any has the centre of its volume, which is not its area's.
@@ -643,6 +645,7 @@ impl Sum {
         area: 0.0,
         by_volume: [0.0; 3],
         by_area: [0.0; 3],
+        written: [0.0; 2],
         single_shells: true,
         closed: false,
         any: false,
@@ -669,6 +672,10 @@ impl Sum {
             area: self.area + more.area,
             by_volume: sum(self.by_volume, more.by_volume),
             by_area: sum(self.by_area, more.by_area),
+            written: {
+                let ([av, aa], [bv, ba]) = (self.written, more.written);
+                [av + bv, aa + ba]
+            },
             single_shells: self.single_shells && more.single_shells,
             closed: self.closed || more.closed,
             any: self.any || more.any,
@@ -722,6 +729,7 @@ fn totals<'p>(
             area: m.area,
             by_volume: m.centroid.map(|c| c * m.volume),
             by_area: m.centroid.map(|c| c * m.area),
+            written: [0.0; 2],
             single_shells: m.shells <= 1,
             closed: m.closed,
             any: true,
@@ -918,14 +926,27 @@ fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limit: Near) -> Judged {
     near(Value::Box(stated), ends, limit.of(diagonal(found)))
 }
 
-/// A centre against the bodies', `weighted / w`, by what is near for their `size` (nothing to
-/// compare when the weight is not positive).
-fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, limit: Near) -> Judged {
+/// A centre against the bodies', `weighted / w`, by what is near for their `size` and what the
+/// digits the file writes their places with may take of it, `written / w` (nothing to compare when
+/// the weight is not positive). Where these allow more than the `size`, being within it says
+/// nothing.
+fn centre(
+    stated: [f64; 3],
+    (weighted, written): ([f64; 3], f64),
+    w: f64,
+    size: f64,
+    limit: Near,
+) -> Judged {
     if w.is_nan() || w <= 0.0 {
         return Judged::Skipped(Why::NoSize);
     }
     let measured = weighted.map(|x| x / w);
-    near(Value::Point(stated), Value::Point(measured), limit.of(size))
+    let digits = written / w;
+    let limit = limit.of(size).map(|limit| limit + digits);
+    match near(Value::Point(stated), Value::Point(measured), limit) {
+        Judged::Matches(_) if digits > size => Judged::Skipped(Why::FewDigits),
+        judged => judged,
+    }
 }
 
 /// Figure `stated` of a part against its bodies, `sums` giving the totals of its solids
@@ -976,12 +997,26 @@ fn judged(
             scalar(a, sum.area, limits.area)
         }
         (Kind::Centre, Value::Point(c)) => {
-            centre(c, sum.by_volume, sum.volume, size(sum), limits.centre)
+            let [written, _] = sum.written;
+            centre(
+                c,
+                (sum.by_volume, written),
+                sum.volume,
+                size(sum),
+                limits.centre,
+            )
         }
         // Not even where the two agree: the file may state the wrong one of them.
         (Kind::SheetCentre, Value::Point(_)) if sum.closed => Judged::Skipped(Why::CentreOfVolume),
         (Kind::SheetCentre, Value::Point(c)) => {
-            centre(c, sum.by_area, sum.area, size(sum), limits.centre)
+            let [_, written] = sum.written;
+            centre(
+                c,
+                (sum.by_area, written),
+                sum.area,
+                size(sum),
+                limits.centre,
+            )
         }
         _ => Judged::Skipped(Why::Unsupported),
     }

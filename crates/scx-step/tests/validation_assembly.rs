@@ -1910,3 +1910,32 @@ fn the_digits_of_an_assembly_in_an_assembly_add_up() {
     assert_eq!(stated_off(&text, [once, twice], 0.0), [Outcome::Matches; 2]);
     assert!(differ(stated_off(&text, [once, twice], 1.0)));
 }
+
+/// An X axis written (0.7, 0.7, 0.0) may be off by 0.087, half of the last place on each axis. For a
+/// cube of 10 mm 1000 mm out that is 87 mm, more than the cube is large, so that a centre there is
+/// right says nothing: it is not compared. 200 mm off it differs all the same. At the origin the
+/// centre may be off by 0.8 mm, and matches. An eighth of a turn about z takes (x, y, z) to
+/// ((x - y), (x + y)) / root 2 and z.
+#[test]
+fn a_centre_that_a_few_digits_leave_open_is_not_compared() {
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let eighth = [[0.0, 0.0, 1.0], [r, r, 0.0]];
+    let cube = |far| far_cube(eighth, [far, 0.0, 0.0], Some(1), false);
+    let far_out = [[1000.0 * r, 1010.0 * r, 5.0]; 2];
+    let why = Why::FewDigits;
+    let text = cube(1000.0);
+    assert_eq!(
+        stated_off(&text, far_out, 0.0),
+        [Outcome::NotChecked { why }; 2]
+    );
+    assert!(differ(stated_off(&text, far_out, 200.0)));
+    let at_the_origin = [[0.0, 10.0 * r, 5.0]; 2];
+    assert_eq!(
+        stated_off(&cube(0.0), at_the_origin, 0.0),
+        [Outcome::Matches; 2]
+    );
+    assert_eq!(
+        why.to_string(),
+        "the axes of its placements are written with too few digits"
+    );
+}

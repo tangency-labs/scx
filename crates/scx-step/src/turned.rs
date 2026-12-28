@@ -10,7 +10,13 @@
 //! stretched. One rule holds for a whole chain of places ([`Turned::distorts`]): once a turn is
 //! uncertain, a length or an area is known only if every map further out turns, mirrors or scales
 //! all ways alike.
+//!
+//! Beside the rounding of the numbers read there is that of the numbers written: a direction with
+//! seven decimals may be off by half of the last ([`Written`]). What a file means by a direction
+//! that is exact as it stands cannot be told: a tiny turn that was rounded to (0, 0, 1) looks like
+//! none, and nothing is allowed for it.
 
+use scx_num::fmath::powi;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::part42::geom::Placement;
@@ -81,6 +87,76 @@ fn flat(o: &Operator) -> bool {
     let y = o.axis2.unwrap_or([0.0, 1.0, 0.0]);
     let zero = |(x, (y, z)): (f64, (f64, f64))| x == 0.0 && y == 0.0 && z == 0.0;
     x.into_iter().zip(y.into_iter().zip(z)).any(zero)
+}
+
+/// How far a direction may be from the one the file means by the digits it is written with, as a
+/// part of its length. A direction whose length is 1 as far as its digits go, and not just 1, was
+/// rounded to them: by a half of the last place on each axis, the root of three for all. The last
+/// place is the finest of the three, as a writer may leave out the zeros at the end of a number. Any
+/// other direction is what it says, as (1, 2, 3) and (0.6, 0.8, 0) are.
+fn rounded(v: [f64; 3]) -> f64 {
+    // The shortest number that reads as `x`, with no exponent: 1.E-7 has seven decimals.
+    let decimals = |x: &f64| format!("{x}").split_once('.').map_or(0, |(_, d)| d.len());
+    let places = v.iter().map(decimals).max().unwrap_or(0);
+    let half = 0.5 * powi(10.0, -i32::try_from(places).unwrap_or(i32::MAX));
+    let (by, off) = (3.0_f64.sqrt() * half, (norm(v) - 1.0).abs());
+    if off > 8.0 * f64::EPSILON && off <= by {
+        by
+    } else {
+        0.0
+    }
+}
+
+/// How far the axes of `f` may be turned, in radians, by the digits its directions are written with
+/// ([`rounded`]): Z by its own, and X about it by both, as it is made square to Z.
+fn written(f: &Frame) -> f64 {
+    let (z, x) = match f {
+        Frame::Placement(p) => (p.axis, p.ref_direction),
+        Frame::Operator(o) => (o.axis3, o.axis1),
+    };
+    let [of_z, of_x] = [z, x].map(|v| v.map_or(0.0, rounded));
+    if of_z + of_x == 0.0 {
+        return 0.0;
+    }
+    let sine = sine(z, x).unwrap_or(0.0).min(1.0);
+    let cosine = (1.0 - sine * sine).sqrt();
+    norm([of_z, (of_x + of_z * cosine) / sine, 0.0]).min(UNKNOWN)
+}
+
+/// How far a place an occurrence gives may be off by the digits the directions of its axes are
+/// written with. It is made of one placement or of two, what is in the first put on the second. An
+/// error of either turns what is placed about the origin of the first: that is where the two meet,
+/// so what is placed is as far from the one as from the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Written {
+    /// The turn of both, in radians: a point is off by this for each millimetre from `about`.
+    pub turn: f64,
+    /// The origin of the first, in the frame of what is placed (mm).
+    pub about: [f64; 3],
+}
+
+impl Written {
+    /// The place that puts what is in `from`, or in the frame it is in, on `to`.
+    pub(crate) fn of(to: &Frame, from: Option<&Frame>) -> Self {
+        Self {
+            turn: written(to) + from.map_or(0.0, written),
+            about: from.map_or([0.0; 3], |f| match f {
+                Frame::Placement(p) => p.origin,
+                Frame::Operator(o) => o.origin,
+            }),
+        }
+    }
+
+    /// How far things of the weight `w` may be off together, times `w`, whose places times their
+    /// weights add up to `sum`.
+    pub(crate) fn moved(&self, sum: [f64; 3], w: f64) -> f64 {
+        if self.turn > 0.0 {
+            let ([x, y, z], [ax, ay, az]) = (sum, self.about);
+            self.turn * norm([x - ax * w, y - ay * w, z - az * w])
+        } else {
+            0.0
+        }
+    }
 }
 
 impl Made {
@@ -248,6 +324,77 @@ mod tests {
     use scx_num::vector3d::Point3;
 
     use super::*;
+
+    /// The exact direction is within what is said of the one written with fewer digits, and what is
+    /// said is no more than the root of three halves of the last place. One that is what it says has
+    /// nothing said of it, nor has one with all its digits.
+    #[test]
+    fn a_direction_is_rounded_by_the_digits_it_has() {
+        // (1, 2, 3) made unit, to 17 places.
+        let exact = [
+            0.267_261_241_912_424_4,
+            0.534_522_483_824_848_8,
+            0.801_783_725_737_273_2,
+        ];
+        for (written, last) in [
+            ([0.267, 0.535, 0.802], 1e-3),
+            ([0.267_26, 0.534_52, 0.801_78], 1e-5),
+            ([0.267_261_2, 0.534_522_5, 0.801_783_7], 1e-7),
+        ] {
+            let off = norm([0, 1, 2].map(|i: usize| written[i] - exact[i]));
+            let said = rounded(written);
+            assert!(off <= said && said < 0.87 * last, "{off:e} {said:e}");
+        }
+        // The finest place counts, as a writer may leave out zeros, and with an exponent too:
+        // 1.E-7 has seven.
+        for (written, last) in [([0.6, 0.8, 0.01], 1e-2), ([1e-7, 0.0, 1.0], 1e-7)] {
+            let said = rounded(written) / (0.75_f64.sqrt() * last);
+            assert!((said - 1.0).abs() < 1e-12, "{written:?} {said}");
+        }
+        for as_it_says in [
+            exact,
+            [1.0, 2.0, 3.0],
+            [0.6, 0.8, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 2.5],
+        ] {
+            assert!(rounded(as_it_says) <= 0.0, "{as_it_says:?}");
+        }
+    }
+
+    /// Both directions of both placements count, each by 0.87e-3 (three decimals), and what is
+    /// placed is off by how far it is from the origin of the first, not from its own: 100 mm here.
+    #[test]
+    fn a_pair_of_placements_is_off_by_all_its_directions() {
+        let exact = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        // Square to each other, and of length 1 but for the last place.
+        let short = ([0.601, 0.0, 0.799], [0.799, 0.0, -0.601]);
+        let at = |origin, (axis, x)| {
+            Frame::Placement(Placement {
+                origin,
+                axis: Some(axis),
+                ref_direction: Some(x),
+            })
+        };
+        let (from, to) = ([900.0, 0.0, 0.0], [0.0, 5000.0, 0.0]);
+        let one = 0.75_f64.sqrt() * 1e-3;
+        for (first, second, directions) in [
+            (exact, exact, 0.0),
+            (short, exact, 2.0_f64.sqrt()),
+            (exact, short, 2.0_f64.sqrt()),
+            (short, short, 8.0_f64.sqrt()),
+            (exact, (exact.0, [0.6, 0.801, 0.0]), 1.0),
+            (exact, (short.0, [0.0, 1.0, 0.0]), 1.0),
+        ] {
+            let written = Written::of(&at(to, second), Some(&at(from, first)));
+            // A weight of 2 at (1000, 0, 0).
+            let off = written.moved([2000.0, 0.0, 0.0], 2.0) / 2.0;
+            assert!(
+                (off - 100.0 * one * directions).abs() < 1e-3 * one,
+                "{off} {directions}"
+            );
+        }
+    }
 
     /// (1,1,1) and (1,1+d,1+2d) make the axes (-1,0,1)/√2, (1,-2,1)/√6 and (1,1,1)/√3, whatever `d`
     /// is and however long the two are, each way round the axes: a point 1 mm out on each is off by

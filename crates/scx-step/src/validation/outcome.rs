@@ -312,6 +312,9 @@ pub enum Why {
         /// The occurrence that places it (entity id).
         occurrence: u64,
     },
+    /// The digits the file writes the axes of its places with are so few that they allow the centre
+    /// to be further off than what is placed is large.
+    FewDigits,
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
     NoChildren,
     /// The file states it of an item no such value is compared for: one that is no body of the
@@ -427,6 +430,9 @@ impl fmt::Display for Why {
             Self::Assembly => f.write_str("it is a total over an assembly"),
             Self::Unplaced { occurrence } => write!(f, "#{occurrence} gives its part no place"),
             Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
+            Self::FewDigits => {
+                f.write_str("the axes of its placements are written with too few digits")
+            }
             Self::NoChildren => f.write_str("the part is no assembly"),
             Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
             Self::NoBoxes => f.write_str("the bodies' boxes were not given"),

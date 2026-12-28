@@ -49,7 +49,7 @@ use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
-use crate::turned::{Made, Turned};
+use crate::turned::{Made, Turned, Written};
 
 pub(crate) mod related;
 
@@ -128,6 +128,8 @@ pub struct Instance {
     pub parent: Option<usize>,
     /// Where it is in the file's world frame.
     pub world: World,
+    /// How far its place in its parent may be off by the digits the file writes.
+    pub written: Written,
 }
 
 /// Where something sits in the file's world frame.
@@ -721,7 +723,8 @@ fn tree_within<'a>(
     // after that no representation is walked, and what they lack is told by this.
     let of_parts = OnceCell::new();
     let of_parts = || of_parts.get_or_init(|| bringing.main(ps, related, alternatives));
-    let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
+    let mut places: BTreeMap<usize, core::result::Result<(Affine, Written), Unplaced>> =
+        BTreeMap::new();
     let mut own_places = OwnPlaces::of(ps);
     let mut amounts = BTreeSet::new();
     for node in &nodes {
@@ -736,12 +739,16 @@ fn tree_within<'a>(
                 o.map(|o| (at, o)).ok_or_else(|| missing(definition.entity))
             })
             .transpose()?;
+        let mut written = Written::default();
         let world = match (used, node.parent.map(|p| instances.get(p))) {
             (Some((at, o)), Some(Some(parent))) => match parent.world {
                 World::Placed(parent) => {
                     let local = places.entry(at);
                     match local.or_insert_with(|| walk.occurrence(o, node.definition)) {
-                        Ok(local) => composed(&parent, local, o.entity),
+                        Ok((local, by)) => {
+                            written = *by;
+                            composed(&parent, local, o.entity)
+                        }
                         Err(why) => World::Unplaced(*why),
                     }
                 }
@@ -750,7 +757,7 @@ fn tree_within<'a>(
             (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
-        let world = own_places.place(&walk, &instances, node, world);
+        let (world, written) = own_places.place(&walk, &instances, node, (world, written));
         if let Some((_, o)) = used
             && o.quantity.is_some_and(|q| !q.is_one())
         {
@@ -786,6 +793,7 @@ fn tree_within<'a>(
             }),
             parent: node.parent,
             world,
+            written,
         });
     }
     let old_places = if reach.uncounted {
@@ -1031,7 +1039,7 @@ enum OwnPlace {
     NotAskedFor,
     /// None is known, or two differ.
     Unknown,
-    At(Affine),
+    At(Affine, Written),
 }
 
 /// One placement that higher usages name: one of them, by ISO 10303-44 (`UR1`).
@@ -1085,10 +1093,10 @@ impl OwnPlaces {
         walk: &Walk<'_>,
         instances: &[Instance],
         node: &Node,
-        mut world: World,
-    ) -> World {
+        (mut world, mut written): (World, Written),
+    ) -> (World, Written) {
         if !self.any {
-            return world;
+            return (world, written);
         }
         let mut names = Vec::new();
         if let (Some(next), Some(above)) = (node.occurrence, node.parent) {
@@ -1107,19 +1115,19 @@ impl OwnPlaces {
             if world.placed().is_some() {
                 named.not_used = true;
             } else if let Some(World::Placed(from)) = instances.get(from).map(|i| i.world)
-                && let Some(local) = named.place(walk, node.definition)
+                && let Some((local, by)) = named.place(walk, node.definition)
                 && let Some(o) = named
                     .usages
                     .first()
                     .and_then(|&o| walk.ps.occurrences.get(o))
                 && let placed @ World::Placed(_) = composed(&from, &local, o.entity)
             {
-                world = placed;
+                (world, written) = (placed, by);
             }
         }
         self.names.push(names);
         self.of_instance.push(node.occurrence.zip(node.parent));
-        world
+        (world, written)
     }
 
     /// What is to be said: the places not used, and the usages that name one placement together.
@@ -1146,7 +1154,7 @@ impl OwnPlaces {
 impl NamedPlacement {
     /// The place its usages give the instance of definition `child`: none where one of theirs cannot be
     /// formed or two are not the same to the bit, as nothing says which is meant.
-    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<Affine> {
+    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<(Affine, Written)> {
         if let OwnPlace::NotAskedFor = self.place {
             let usages = self.usages.iter();
             let usages = usages.filter_map(|&o| walk.ps.occurrences.get(o));
@@ -1154,11 +1162,13 @@ impl NamedPlacement {
                 .filter(|o| !o.placements.is_empty())
                 .map(|o| walk.occurrence(o, child).ok());
             let first = places.next().flatten();
-            let one = first.filter(|_| places.all(|p| p == first));
-            self.place = one.map_or(OwnPlace::Unknown, OwnPlace::At);
+            // The same place may be written with other digits.
+            let map = |p: Option<(Affine, Written)>| p.map(|(map, _)| map);
+            let one = first.filter(|_| places.all(|p| map(p) == map(first)));
+            self.place = one.map_or(OwnPlace::Unknown, |(map, by)| OwnPlace::At(map, by));
         }
         match self.place {
-            OwnPlace::At(place) => Some(place),
+            OwnPlace::At(map, by) => Some((map, by)),
             OwnPlace::NotAskedFor | OwnPlace::Unknown => None,
         }
     }
@@ -2308,12 +2318,13 @@ impl Walk<'_> {
         Duplicates::new(reps.iter().flat_map(listed), same_unit, sketches)
     }
 
-    /// The map that places definition `child`, that of `occurrence`, in its parent.
+    /// The map that places definition `child`, that of `occurrence`, in its parent, and how far it
+    /// may be off by the digits written.
     fn occurrence(
         &self,
         occurrence: &Occurrence,
         child: usize,
-    ) -> core::result::Result<Affine, Unplaced> {
+    ) -> core::result::Result<(Affine, Written), Unplaced> {
         if occurrence.placements.is_empty() {
             return Err(Unplaced::NoRelationship {
                 occurrence: occurrence.entity,
@@ -2353,7 +2364,9 @@ impl Walk<'_> {
                 entity: link.entity,
             };
             let map = match &link.transformation {
-                Some(Transformation::Frame(f)) => frame(f).ok_or_else(degenerate)?,
+                Some(Transformation::Frame(f)) => {
+                    (frame(f).ok_or_else(degenerate)?, Written::of(f, None))
+                }
                 Some(Transformation::Items {
                     item_1,
                     item_2,
@@ -2365,16 +2378,19 @@ impl Walk<'_> {
                         (item_2, item_1)
                     };
                     let bad = || Unplaced::Degenerate { entity: *entity };
+                    let written = Written::of(to, Some(from));
                     let from = frame(from).ok_or_else(bad)?;
                     let to = frame(to).ok_or_else(bad)?;
-                    to * from.inverse().ok_or_else(bad)?
+                    (to * from.inverse().ok_or_else(bad)?, written)
                 }
                 None => continue,
             };
             maps.push(map);
         }
-        let (Some(&one), true) = (maps.first(), maps.iter().all(|m| Some(m) == maps.first()))
-        else {
+        // The same place may be written with other digits.
+        let first = maps.first().map(|(map, _)| map);
+        let same = maps.iter().all(|(map, _)| Some(map) == first);
+        let (Some(&one), true) = (maps.first(), same) else {
             return Err(Unplaced::Several {
                 occurrence: occurrence.entity,
             });
