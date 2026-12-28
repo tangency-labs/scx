@@ -13577,6 +13577,73 @@ enum Stand {
     Unsettled(Result<Bracket, GapError>),
 }
 
+/// A rail can inherit an overestimate from the entire fitted strip.
+/// Its support pcurve gives a cheaper witness than globally minimizing
+/// the distance at every knot: the nearest point is no farther than
+/// this particular point. Only a certified upper bound can settle it.
+/// A miss says nothing about the nearest point.
+fn rail_lift_within(
+    surface: &Surface,
+    pc: &Curve2,
+    written: &Curve,
+    over: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_nurbs_surface::ParamAxis;
+    let (Surface::Nurbs(n), Curve2::Nurbs(path)) = (surface, pc) else {
+        return Ok(false);
+    };
+    // Neither a polynomial continuation of the path nor a lift on
+    // the continuation of an open support proves a distance to the
+    // bounded surface. On its own domain a polynomial spline lies
+    // in the convex hull of its controls. An exactly tiled direction
+    // may use any copy, including a crossing at the seam.
+    if path.is_rational() || over.min() < path.domain().min() || over.max() > path.domain().max() {
+        return Ok(false);
+    }
+    let inside = [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let domain = n.knot_vector(axis).domain();
+        let tiled = n
+            .period(axis)
+            .is_some_and(|p| scx_num::eft::two_sum(domain.min(), p) == (domain.max(), 0.0));
+        move |x: f64| tiled || (domain.min() <= x && x <= domain.max())
+    });
+    let [u, v] = inside;
+    // perf: cap this optional proof at linear work in the path size.
+    // Charge its scan and its actual spend, even on an inconclusive
+    // answer. Leave the global search alone on a short budget.
+    let points = path.points();
+    let limit = points.len() as u64;
+    let scan = limit.div_ceil(256);
+    if budget.remaining() <= limit.saturating_add(scan) {
+        return Ok(false);
+    }
+    for chunk in points.chunks(256) {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        if !chunk.iter().all(|&[a, b]| u(a) && v(b)) {
+            return Ok(false);
+        }
+    }
+    let mut local = Budget::new(limit);
+    let result = scx_surface::pcurve_edge_gap(
+        surface,
+        pc,
+        written,
+        &over,
+        Aim::near(zone),
+        &mut local,
+        stop,
+    );
+    budget
+        .charge(local.used())
+        .map_err(InsertError::Exhausted)?;
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(result.is_ok_and(|g| g.upper() <= zone))
+}
+
 /// `upper` as an edge's accuracy, a certified bound on its distance from its surfaces.
 fn stands_at(upper: f64) -> Option<Recorded> {
     let bound = Length::from_mm(upper);
@@ -26247,7 +26314,7 @@ impl Insert<'_> {
     /// then found `EdgeOffFace`; the pin's healing gain on it (1.1) still falls short. A
     /// distance that is not bracketed is left unrecorded: the check then reads the edge
     /// against the zone, as before.
-    // perf: one certified curve-surface gap search per rail whose use is bounded past the
+    // perf: one certified gap search where the lift cannot settle a rail bounded past the
     // zone, in every mode (row PF5260: the turned lobe at r 9.99 under Sample 11.4G -> 20.8G
     // instructions, the pin 72G; the time is the interval enclosure of the NURBS wall)
     fn rail_stands(
@@ -26258,6 +26325,17 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Option<Arc<Recorded>>, InsertError> {
         if r.bound().is_none_or(|b| b <= self.res.zone().mm()) {
+            return Ok(None);
+        }
+        if rail_lift_within(
+            surface,
+            r.on_support(),
+            written,
+            r.over(),
+            self.res.zone().mm(),
+            budget,
+            self.stop,
+        )? {
             return Ok(None);
         }
         Ok(match self.stand_on(written, &r.over(), surface, budget)? {
@@ -44424,6 +44502,99 @@ mod tests {
         let block = scx_make::block(&turned, [mm(10.0); 3], &mut cx.cx(&doc)).unwrap();
         let side = turned.origin() + Vec3::from(turned.x()) * 5.0 + Vec3::from(turned.z()) * 10.0;
         is(reach(&block.body, side), 1.0);
+    }
+
+    #[test]
+    fn a_rail_needs_a_certified_lift_on_the_bounded_support() {
+        use super::{Budget, Curve, Curve2, Stop, Surface, rail_lift_within};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        use std::sync::Arc;
+        let linear = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let plane = NurbsSurface::new(
+            linear(),
+            linear(),
+            Net::new(
+                2,
+                2,
+                vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(plane));
+        let path = |x| {
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(linear(), vec![[x, 0.], [x, 1.]], None).unwrap(),
+            ))
+        };
+        let edge = |x, z| {
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(linear(), vec![[x, 0., z], [x, 1., z]], None).unwrap(),
+            ))
+        };
+        let over = linear().domain();
+        let check = |s, x, y, z| {
+            rail_lift_within(
+                s,
+                &path(x),
+                &edge(y, z),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(check(&s, 0.5, 0.5, 0.));
+        assert!(!check(&s, 0.5, 0.5, 1e-4));
+        assert!(!check(&s, 0.5, 0.25, 0.));
+        // The continuation contains this line exactly, the patch does not.
+        assert!(!check(&s, 1.5, 1.5, 0.));
+        let stop = Stop::new();
+        let mut budget = Budget::new(1);
+        assert!(
+            !rail_lift_within(&s, &path(0.), &edge(0., 0.), over, 1e-5, &mut budget, &stop)
+                .unwrap()
+        );
+        assert_eq!(budget.used(), 0);
+        stop.set();
+        assert!(matches!(
+            rail_lift_within(
+                &s,
+                &path(0.),
+                &edge(0., 0.),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &stop
+            ),
+            Err(super::InsertError::Stopped)
+        ));
+        // A whole turn on a closed net names the same ruling.
+        let folded = NurbsSurface::new(
+            KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap(),
+            linear(),
+            Net::new(
+                3,
+                2,
+                vec![
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                    [1., 0., 0.],
+                    [1., 1., 0.],
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        assert!(check(&Surface::Nurbs(Arc::new(folded)), 1.25, 0.5, 0.));
     }
 
     /// The patch `(1 + v)(1 - u^2, 2 u, 0)` over `u` in `[-2, 2]`, `v` in `[0, 1]` (t2's review
