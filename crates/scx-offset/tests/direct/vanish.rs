@@ -4304,3 +4304,94 @@ fn return_a_distant_floor_to_a_sloping_shelf() {
         }
     }
 }
+
+/// The union can already split the bottom rim at first contact.
+/// A lift beyond the high end of the slope must work both with
+/// that split and with the first gap still open.
+#[test]
+fn shelf_at_the_modelling_zone_matches_a_fresh_cut() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let slab = scx_make::block(&frame(-10., -10., -1.), [mm(20.), mm(20.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let zone = slab.resolution().zone().mm();
+    // At natural size the union can already sew the tip into the rim.
+    // Building twice as large and scaling down preserves the unsplit rim.
+    for (scale, first) in [
+        (1., zone),
+        (1., 1.1 * zone),
+        (2., zone.next_down()),
+        (2., zone),
+        (2., zone.next_up()),
+    ] {
+        let block = scx_make::block(
+            &frame(-10. * scale, -10. * scale, 0.),
+            [mm(20. * scale); 3],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let at = Frame::new(
+            Point3::new(2. * scale, -scale, first * scale),
+            Vec3::new(-5., 0., 12.),
+            Vec3::new(12., 0., 5.),
+        )
+        .unwrap();
+        let bar = scx_make::block(&at, [mm(18. * scale), mm(15. * scale), mm(22. * scale)], cx)
+            .unwrap()
+            .body;
+        let mut b = scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        if scale > 1. {
+            let mut draft = b.edit();
+            draft
+                .transform(&Affine::uniform_scaling(Point3::ORIGIN, 0.5).unwrap(), &doc)
+                .unwrap();
+            b = draft.finish(&doc).unwrap().0;
+            let nearest = b
+                .vertices()
+                .map(|p| p.point().z)
+                .filter(|z| *z > 0.)
+                .min_by(f64::total_cmp)
+                .unwrap();
+            assert_eq!(nearest.to_bits(), first.to_bits());
+        }
+        let floor = b
+            .faces()
+            .find(
+                |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99999),
+            )
+            .unwrap();
+        assert_eq!(
+            floor.uses().count(),
+            if scale < 2. && first <= zone { 5 } else { 4 }
+        );
+        let id = floor.id();
+        let reference = scx_boolean::boolean(&b, &slab, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let want = valid(&reference, cx);
+        let moved = direct::move_faces(&b, &[id], Motion::Offset(mm(-4.)), cx).unwrap();
+        let shifted =
+            scx_offset::offset_faces(&b, &[(id, mm(-4.))], scx_offset::Join::Extend, cx).unwrap();
+        for (body, changes) in [
+            (&moved.body, &moved.changes),
+            (&shifted.body, &shifted.changes),
+        ] {
+            no_tool(changes);
+            assert_eq!(changes.faces.kept(id).len(), 1);
+            assert!((valid(body, cx) - want).abs() < 1e-7);
+            assert_eq!(body.faces().len(), reference.faces().len());
+            assert_eq!(body.vertices().len(), reference.vertices().len());
+            for p in reference.vertices() {
+                assert!(
+                    body.vertices()
+                        .any(|q| (q.point() - p.point()).length() < 1e-8)
+                );
+            }
+        }
+    }
+}

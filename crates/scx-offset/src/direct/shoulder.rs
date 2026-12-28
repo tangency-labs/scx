@@ -104,7 +104,11 @@ fn reached(
                 let h = (a - left).dot(out);
                 let k = (a - right).dot(out);
                 let first = h.min(k);
-                if first <= zone || first > -d.mm() + zone || (h - k).abs() <= zone {
+                // Only the direction of travel matters here. An unsplit
+                // rim may still have a distinct tip a zone ahead, e.g.
+                // after scaling. A tip already sewn into the rim is
+                // excluded by the interior station check below.
+                if first <= 0. || first > -d.mm() + zone || (h - k).abs() <= zone {
                     continue;
                 }
                 let near = if h < k { left } else { right };
@@ -1137,7 +1141,7 @@ fn split_shelf(
 
 /// Resume the sweep of a split rim in either direction, up to the
 /// next parallel level. The ordinary step rules own that level.
-pub(super) fn across_shelf(
+pub(crate) fn across_shelf(
     b: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
@@ -1171,7 +1175,8 @@ pub(super) fn across_shelf(
     {
         return Ok(None);
     }
-    let outline = straight_spans(b, end, out).ok_or_else(|| super::topology(&[id]))?;
+    let outline = super::end::scan(cx, &mut budget, |tick| straight_spans(b, end, out, tick))?
+        .ok_or_else(|| super::topology(&[id]))?;
     let mut made = advance_in(
         b,
         (id, &own_faces(b, end)),
@@ -1201,7 +1206,12 @@ struct Shelf {
 /// seams at the old location of the joint. Intersect each wall normal
 /// with the end plane to read the direction even on very short spans.
 /// Only the tool is drawn anew. The stock retains its complete history.
-fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
+fn straight_spans(
+    b: &Brep,
+    end: Face<'_>,
+    out: Vec3,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Shelf> {
     let Surface::Plane(plane) = end.surface() else {
         return None;
     };
@@ -1220,6 +1230,7 @@ fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
     // the next edit still sees a straight run at a change of wall.
     let mut sides = Vec::new();
     for rim in end.uses() {
+        tick()?;
         let next = line(rim.next())?;
         if line(rim)?.cross(next).length() > 64. * f64::EPSILON {
             sides.push((rim.end().point() - here, next));
@@ -1230,6 +1241,7 @@ fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
     }
     let mut corners = Vec::with_capacity(sides.len());
     for (&(p, u), &(q, v)) in sides.iter().zip(sides.iter().cycle().skip(1)) {
+        tick()?;
         let det = u.cross(v).dot(out);
         if det.abs() <= 64. * f64::EPSILON {
             return None;
@@ -1245,6 +1257,7 @@ fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
     let pairs = corners.iter().zip(corners.iter().cycle().skip(1));
     let pieces = pairs
         .map(|(&p, &q)| {
+            tick()?;
             let segment = scx_curve::Line::new(p, q - p).ok()?;
             Some((Curve::Line(segment), unit))
         })
@@ -1316,9 +1329,31 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
         Some(())
     );
     assert_eq!(exact.used(), 18);
+    // Four sides, four corners and four segments in the outline.
+    let end = body.face(asks[0].0).unwrap();
+    let (_, out) = outward_plane(end).unwrap();
+    let outline = |tick: &mut dyn FnMut() -> Option<()>| straight_spans(&body, end, out, tick);
+    for last in [3, 7, 11] {
+        let mut short = Budget::new(last);
+        assert!(matches!(
+            super::end::scan(&mut metered.cx(&doc), &mut short, outline),
+            Err(OffsetError::Exhausted)
+        ));
+    }
+    let mut full = Budget::new(12);
+    assert!(
+        super::end::scan(&mut metered.cx(&doc), &mut full, outline)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(full.used(), 12);
     let stop = Stop::new();
     stop.set();
     let cx = &mut pc.cx_stopping(&doc, &stop);
+    assert!(matches!(
+        super::end::scan(cx, &mut budget, outline),
+        Err(OffsetError::Stopped)
+    ));
     assert!(matches!(
         across_shelf(&body, &asks, cx),
         Err(OffsetError::Stopped)

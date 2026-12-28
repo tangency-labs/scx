@@ -821,6 +821,25 @@ fn resolved(
     // The work noted from here that no report carries is the join's ([`gated`]).
     let since = cx.scratch.unreported();
     kinds(body, asks, rounds)?;
+    // A union can already have sewn the tip of a shelf into the
+    // floor. Resume that sweep before trying to close a thin wall
+    // beside the joint. There is no longer a gap to cross.
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && matches!(asks, [(_, d)] if d.mm() < -body.resolution().zone().mm())
+    {
+        let mut budget = cx.budget();
+        let split = counted(
+            &mut budget,
+            cx,
+            |cx| crate::direct::shoulder::across_shelf(body, asks, cx),
+            |d| d.as_ref().map(|d| &d.report),
+        )?;
+        if let Some(done) = split? {
+            return settled(done.kind(), &mut budget).map(Gated::passed);
+        }
+        cx.scratch.note_unreported(budget.used());
+    }
     if matches!(offsetting, Offsetting::Faces)
         && rounds.is_empty()
         && let Some(done) = crate::direct::shoulder::pull_pair(body, asks, cx)?
