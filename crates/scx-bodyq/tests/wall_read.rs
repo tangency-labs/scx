@@ -1788,3 +1788,46 @@ fn on_face_within_and_ball_clear_of_reject_hostile_tolerances() {
     };
     assert!(!ball_clear_of(&nan_ball, &sb, 1e-6));
 }
+
+/// `sheet_offset_bound` validates `depth` and `budget` before returning `Ok(None)` when the
+/// source face has no material side (a sheet face where `wall_side` is `None`).
+#[test]
+fn sheet_offset_bound_validates_options_before_wall_side_early_return() {
+    let sheet = finish(generate(Kind::QuadSheet, 0, 1).unwrap().draft);
+    let f = sheet.faces().next().unwrap().id();
+    assert!(wall_side(&sheet, f).unwrap().is_none());
+
+    let mut work = Budget::new(200_000_000);
+    let stop = Stop::new();
+
+    for bad_depth in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
+        let err =
+            scx_bodyq::sheet_offset_bound(&sheet, f, &sheet, f, bad_depth, 0.01, &mut work, &stop)
+                .expect_err("invalid depth must be refused even when wall_side is None");
+        assert!(
+            matches!(
+                err,
+                BodyqError::Refused(scx_bodyq::BodyqRefusal::BadOption { name: "depth" })
+            ),
+            "{bad_depth}: {err:?}"
+        );
+    }
+
+    for bad_budget in [f64::NAN, 0.0, -0.01, f64::INFINITY] {
+        let err =
+            scx_bodyq::sheet_offset_bound(&sheet, f, &sheet, f, 2.0, bad_budget, &mut work, &stop)
+                .expect_err("invalid budget must be refused even when wall_side is None");
+        assert!(
+            matches!(
+                err,
+                BodyqError::Refused(scx_bodyq::BodyqRefusal::BadOption { name: "budget" })
+            ),
+            "{bad_budget}: {err:?}"
+        );
+    }
+
+    assert_eq!(
+        scx_bodyq::sheet_offset_bound(&sheet, f, &sheet, f, 2.0, 0.01, &mut work, &stop).unwrap(),
+        None
+    );
+}
