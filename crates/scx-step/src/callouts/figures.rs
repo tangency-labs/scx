@@ -10,12 +10,11 @@ use std::collections::BTreeMap;
 use scx_num::fmath::{powi, sin_cos};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::product::representation_params;
 use scx_p21::units::{UnitKind, unit_factor};
 
 use super::{Drawing, Read, Readers, Stroke, measure};
 use crate::ReadOptions;
-use crate::pmi::property::{Listed, target};
+use crate::pmi::property::{Checks, checks};
 
 /// A figure may be this part of itself off: files write theirs, and the coordinates they are of,
 /// with five digits or so.
@@ -68,42 +67,28 @@ pub struct Mismatch {
 
 /// Every figure the file's PMI validation properties state of an annotation of `drawn`
 /// ([`read`](super::read) of the same file), in file order. One that is no number, or in a unit
-/// that does not read, is not here.
+/// that does not read, is not here. The properties of a file may list a million items together: one
+/// that would pass that is in [`Checks::left_out`].
 #[must_use]
-pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
+pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Checks<Stated> {
     let annotations = by_entity(drawn);
     let mut readers = Readers::new(ex, opts);
-    let mut listed = Listed::new();
-    let mut out = Vec::new();
-    for (_, link) in ex.instances() {
-        if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
-            continue;
-        }
-        let at = |k: usize| link.params().get(k).and_then(Param::as_ref_id);
-        let (Some(property), Some(rep)) = (at(0), at(1)) else {
-            continue;
-        };
-        let on = stated_of(ex, property).filter(|on| annotations.contains_key(on));
-        let (Some(on), Some(p)) = (on, ex.get(rep).and_then(representation_params)) else {
-            continue;
-        };
-        let Some(items) = listed.items(p) else {
-            continue;
-        };
-        let context = p.get(2).and_then(Param::as_ref_id);
-        let figures = items.iter().filter_map(Param::as_ref_id).filter_map(|i| {
+    let on = |id| stated_of(ex, id).filter(|on| annotations.contains_key(on));
+    checks(ex, on, |given, out| {
+        let on = given.on;
+        let context = given.representation.get(2).and_then(Param::as_ref_id);
+        let items = given.items.iter().filter_map(Param::as_ref_id);
+        out.extend(items.filter_map(|i| {
             let figure = figure(ex, i, readers.lengths(context).ok())?;
             Some(Stated { on, figure })
-        });
-        out.extend(figures);
-    }
-    out
+        }));
+        true
+    })
 }
 
-/// The annotation the property definition `id` is of, if it is a PMI validation property: named
-/// by a `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`, or by itself.
-fn stated_of(ex: &Exchange, id: u64) -> Option<u64> {
-    let of = target(ex, id)?;
+/// The annotation a PMI validation property of `#of` is of: named by a
+/// `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`, or by itself.
+fn stated_of(ex: &Exchange, of: u64) -> Option<u64> {
     let e = ex.get(of)?;
     match e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION") {
         Some(p) if e.is_complex() => p.first()?.as_ref_id(),

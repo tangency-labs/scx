@@ -613,9 +613,10 @@ impl<'a> Reader<'a> {
         if name.eq_ignore_ascii_case("semantic text") {
             return Some(Reason::Note);
         }
-        let p = self.ex.get(property)?.record("PROPERTY_DEFINITION")?;
-        // Those readers go by a property's own representations.
-        (validation::kind(p).is_some_and(|kind| VALIDATION.contains(&kind))
+        // Those readers go by a property's own representations. One that only its description makes
+        // theirs is still what its association says, an attribute of its own name: they check what
+        // they know of it, and any other value would be lost there.
+        (VALIDATION.iter().any(|n| name.eq_ignore_ascii_case(n))
             && self.links.values.contains_key(&property))
         .then_some(Reason::Validation)
     }

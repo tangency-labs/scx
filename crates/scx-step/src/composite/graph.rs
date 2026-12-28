@@ -9,6 +9,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::TableKind;
+use crate::validation::kind;
 
 /// The tables of the practice.
 const TABLES: [TableKind; 4] = [
@@ -154,6 +155,8 @@ pub(super) struct Property<'a> {
     /// The property (entity id), or the aspect that is given the representation itself.
     pub entity: u64,
     pub name: &'a str,
+    /// Whether it is a validation property ([`kind`]): what it states is a check of the file.
+    pub check: bool,
     pub representation: u64,
 }
 
@@ -328,7 +331,7 @@ pub(super) fn any_table(ex: &Exchange) -> bool {
 impl<'a> Graph<'a> {
     pub fn new(ex: &'a Exchange) -> Self {
         let mut g = Self::default();
-        let mut property: BTreeMap<u64, (&str, u64)> = BTreeMap::new();
+        let mut property: BTreeMap<u64, (&str, bool, u64)> = BTreeMap::new();
         let mut represented: Vec<(u64, u64)> = Vec::new();
         let all = ex.in_id_order();
         for (id, e) in all.iter() {
@@ -352,8 +355,12 @@ impl<'a> Graph<'a> {
         }
         for (p, representation) in represented {
             // One given to an aspect itself, with no property between, is the aspect's.
-            let direct = || ex.get(p).and_then(|e| aspect(ex, e)).map(|_| ("", p));
-            let Some((name, of)) = property.get(&p).copied().or_else(direct) else {
+            let direct = || {
+                ex.get(p)
+                    .and_then(|e| aspect(ex, e))
+                    .map(|_| ("", false, p))
+            };
+            let Some((name, check, of)) = property.get(&p).copied().or_else(direct) else {
                 continue;
             };
             // What a property of a product's shape states is the product's; only what
@@ -365,6 +372,7 @@ impl<'a> Graph<'a> {
             g.properties.entry(of).or_default().push(Property {
                 entity: p,
                 name,
+                check,
                 representation,
             });
         }
@@ -376,7 +384,7 @@ impl<'a> Graph<'a> {
         ex: &'a Exchange,
         id: u64,
         e: &'a Instance,
-        property: &mut BTreeMap<u64, (&'a str, u64)>,
+        property: &mut BTreeMap<u64, (&'a str, bool, u64)>,
         represented: &mut Vec<(u64, u64)>,
     ) {
         if let Some(role) = role(e) {
@@ -465,7 +473,8 @@ impl<'a> Graph<'a> {
             if let Some(of) = reference(p, 2) {
                 // What represents a shape is the shape's, and no other property of the product.
                 let shape = e.has("PRODUCT_DEFINITION_SHAPE");
-                property.insert(id, (text(p, 0), if shape { id } else { of }));
+                let of_what = if shape { id } else { of };
+                property.insert(id, (text(p, 0), kind(p).is_some(), of_what));
                 if shape {
                     self.shapes.entry(of).or_default().push(id);
                 }

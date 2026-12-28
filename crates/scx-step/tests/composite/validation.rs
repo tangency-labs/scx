@@ -205,3 +205,48 @@ fn a_part_of_a_shape_has_no_area() {
     assert!(near(whole, 100.0) && near(two, 200.0), "{areas:?}");
     assert_eq!((areas.get(&lost), areas.get(&refused)), (None, None));
 }
+
+/// A composite check is one by its description too, where its name is of no kind, and written with
+/// underscores as the practice's other names; one that its name makes another kind's is none.
+#[test]
+fn a_check_is_known_by_name_or_description() {
+    for (name, description, known) in [
+        ("composite validation property", "", true),
+        ("Composite_Validation_Property", "", true),
+        ("plies of the plate", "composite validation property", true),
+        ("", " Composite_Validation_Property ", true),
+        (
+            "composite validation property",
+            "geometric validation property",
+            true,
+        ),
+        (
+            "geometric validation property",
+            "composite validation property",
+            false,
+        ),
+        (
+            "plies of the plate",
+            "a composite validation property",
+            false,
+        ),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+        let part = p.part;
+        let item = p.file.add(count("number of plies", "5."));
+        let rep = p.file.add(format!("REPRESENTATION('',(#{item}),#4)"));
+        let property = p.file.add(format!(
+            "PROPERTY_DEFINITION('{name}','{description}',#{part})"
+        ));
+        p.file.add(format!(
+            "PROPERTY_DEFINITION_REPRESENTATION(#{property},#{rep})"
+        ));
+        let got: Vec<_> = answers(&p, &Areas::new())
+            .iter()
+            .map(|a| (a.on, a.outcome))
+            .collect();
+        let (stated, found) = (5.0, 4.0);
+        let want = [(On::Part(part), Outcome::Differs { stated, found })];
+        assert_eq!(got, want[..usize::from(known)], "{name:?} {description:?}");
+    }
+}

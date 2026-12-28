@@ -841,10 +841,10 @@ fn what_is_read_elsewhere_is_not_an_attribute() {
     assert_eq!(read.attributes, []);
 }
 
-/// The other readers know a property by its own whole name, or a validation property by its whole
-/// description where the name is of none. One that only ends like theirs is an
+/// The other readers know a property by its own whole name. One that only ends like theirs is an
 /// attribute, with an association or alone, and so is one whose general property has the name of
-/// theirs. A property of their name is theirs whatever its general property is called, but not
+/// theirs, and one of another name that an association makes an attribute and its description a
+/// validation property: they would not give its value (a text here). A property of their name is theirs whatever its general property is called, but not
 /// where it has no value of its own, which they do not look for in the general one.
 #[test]
 fn only_a_name_another_reader_takes_is_left_to_it() {
@@ -865,11 +865,14 @@ fn only_a_name_another_reader_takes_is_left_to_it() {
         + &renamed(150, "colour", " PMI Validation Property ")
         + &renamed(160, "colour", "geometric validation property")
             .replace("REPRESENTATION(#161,", "REPRESENTATION(#160,")
-        // Said in the description to be theirs, and to be one that is an attribute too.
         + &described(170, "volume of #20", "Geometric Validation Property")
         + &described(180, "views", "pmi validation property")
         + &described(190, "facets", "tessellated validation property")
-        + &described(200, "attribute validation property", "geometric validation property");
+        + &described(
+            200,
+            "attribute validation property",
+            "geometric validation property",
+        );
     let read = all(&file(MM, &entities));
     let found: Vec<(u64, &str)> = read
         .attributes
@@ -886,12 +889,13 @@ fn only_a_name_another_reader_takes_is_left_to_it() {
             (130, "supplier validation property"),
             (145, "attribute validation property"),
             (165, "colour"),
+            (175, "volume of #20"),
+            (185, "views"),
             (195, "facets"),
             (205, "attribute validation property"),
         ]
     );
-    let theirs = [155, 175, 185].map(|entity| (entity, Reason::Validation));
-    assert_eq!(reasons(&read.left_out), theirs);
+    assert_eq!(reasons(&read.left_out), [(155, Reason::Validation)]);
 }
 
 /// A value whose unit is an entity of another kind is listed with that entity, not returned under

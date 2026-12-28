@@ -20,12 +20,28 @@ const KINDS: [&str; 6] = [
 /// The kind a property with the parameters `p` is of, by the name of it: the one its own name says,
 /// or its description where the name says none. Some writers name each property for what it checks
 /// and say in the description that it is a check (`volume of #4613`, NIST `stc_09`). Case and the
-/// spaces about either do not count.
+/// spaces about either do not count, nor in the composite kind an underscore for a space, as its
+/// practice writes some names. Whoever may ask of one property many times keeps the answer: the
+/// texts can be long.
 pub(crate) fn kind(p: &[Param]) -> Option<&'static str> {
     p.iter().take(2).find_map(|said| {
         let said = said.as_str()?.trim();
-        KINDS.into_iter().find(|k| said.eq_ignore_ascii_case(k))
+        KINDS.into_iter().find(|k| {
+            said.eq_ignore_ascii_case(k) || (*k == composite::validation::NAME && spaced(said, k))
+        })
     })
+}
+
+/// Whether `said` is `name` but for case and its underscores, which are spaces there.
+fn spaced(said: &str, name: &str) -> bool {
+    let plain = |b: u8| {
+        if b == b'_' {
+            b' '
+        } else {
+            b.to_ascii_lowercase()
+        }
+    };
+    said.len() == name.len() && said.bytes().map(plain).eq(name.bytes())
 }
 
 #[cfg(test)]
@@ -64,6 +80,12 @@ mod tests {
             assert_eq!(kind(&[Param::List(vec![said])]), None);
         }
         assert_eq!(of("", ""), None);
+        // Only the composite practice writes underscores.
+        let named = |s: &str| of(&s.replace(' ', "_").to_uppercase(), "");
+        for a in KINDS {
+            let is = (a == composite::validation::NAME).then_some(a);
+            assert_eq!(named(a), is);
+        }
         assert_eq!(kind(&[]), None);
     }
 }

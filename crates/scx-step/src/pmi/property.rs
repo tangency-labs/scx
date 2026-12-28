@@ -2,7 +2,10 @@
 //! The `pmi validation property` as every reader of one finds it: the counts of a part, the
 //! figures of a PMI element, of an annotation and of a view, and the text a drawing states.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product::representation_params;
 
 use crate::validation::kind;
 
@@ -18,27 +21,78 @@ pub(crate) fn property(e: &Instance) -> Option<&[Param]> {
     (kind(p) == Some(PROPERTY)).then_some(p)
 }
 
-/// What PMI validation property `#id` is of; `None` for any other entity.
-pub(crate) fn target(ex: &Exchange, id: u64) -> Option<u64> {
-    property(ex.get(id)?)?.get(2)?.as_ref_id()
+/// What a file's PMI validation properties state, as one reader of them has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checks<T> {
+    /// What they state.
+    pub stated: Vec<T>,
+    /// The properties (entity ids) of which something is not in `stated` because the file asks for
+    /// more than is read of one, each once and in order. With none here `stated` is whole.
+    pub left_out: Vec<u64>,
 }
 
-/// The items the representations of a file's properties may still list. Many properties may name
-/// one representation, so a file made to asks for the square of its size.
-pub(crate) struct Listed {
-    left: usize,
+/// A representation that a property of `on` gives.
+pub(crate) struct Given<'e, T> {
+    /// What the property is of.
+    pub on: T,
+    /// The attributes of the representation; none where it does not read.
+    pub representation: &'e [Param],
+    /// Its items.
+    pub items: &'e [Param],
 }
 
-impl Listed {
-    pub(crate) const fn new() -> Self {
-        Self { left: MAX_LISTED }
+/// What the PMI validation properties of `ex` state: `read` adds what it has of each
+/// representation they give, in the order of the `PROPERTY_DEFINITION_REPRESENTATION`s, and says
+/// whether that is all of it. `on` tells what entity `#id` that a property is of is to the reader
+/// (`None`: nothing of its).
+///
+/// Many of those may name one property, whose texts can be as long as the file, so each property
+/// is asked about once. And many properties may name one representation, so a file made to asks for
+/// the square of its size: past [`MAX_LISTED`] items a representation that would go over is left
+/// out, and smaller ones after it are still read.
+pub(crate) fn checks<'e, S, T: Copy>(
+    ex: &'e Exchange,
+    on: impl Fn(u64) -> Option<T>,
+    mut read: impl FnMut(Given<'e, T>, &mut Vec<S>) -> bool,
+) -> Checks<S> {
+    let mut known: BTreeMap<u64, Option<T>> = BTreeMap::new();
+    let mut left = MAX_LISTED;
+    let mut stated = Vec::new();
+    let mut left_out = BTreeSet::new();
+    for (_, link) in ex.in_id_order().iter() {
+        let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
+            continue;
+        };
+        let at = |k: usize| link.get(k).and_then(Param::as_ref_id);
+        let (Some(id), Some(representation)) = (at(0), at(1)) else {
+            continue;
+        };
+        let of = || on(property(ex.get(id)?)?.get(2)?.as_ref_id()?);
+        let Some(on) = *known.entry(id).or_insert_with(of) else {
+            continue;
+        };
+        let representation = ex.get(representation).and_then(representation_params);
+        let representation = representation.unwrap_or_default();
+        let items = representation.get(1).and_then(Param::as_list);
+        let items = items.unwrap_or_default();
+        let given = Given {
+            on,
+            representation,
+            items,
+        };
+        let whole = match left.checked_sub(items.len()) {
+            Some(less) => {
+                left = less;
+                read(given, &mut stated)
+            }
+            None => false,
+        };
+        if !whole {
+            left_out.insert(id);
+        }
     }
-
-    /// The items of a representation, whose attributes are `rep`; `None` where they are more than
-    /// are left, which leaves what is left for the representations after it.
-    pub(crate) fn items<'e>(&mut self, rep: &'e [Param]) -> Option<&'e [Param]> {
-        let items = rep.get(1).and_then(Param::as_list).unwrap_or(&[]);
-        self.left = self.left.checked_sub(items.len())?;
-        Some(items)
+    Checks {
+        stated,
+        left_out: left_out.into_iter().collect(),
     }
 }

@@ -339,7 +339,7 @@ entities of its type; none without validation properties).
 `scx_step::pmi::counts` reads the counts a file states and checks them against what `read`
 found, as `scx_step::validation` does for volume and area. `stated(&Exchange)` gives each
 Table 22 figure of each `pmi validation property` on a `PRODUCT_DEFINITION_SHAPE`;
-`check(&Exchange, &Read)` gives a `Mismatch` for each figure that is not the number of records
+`check(&Exchange, &Read)` gives a `Mismatch` in `mismatches` for each figure that is not the number of records
 read for that part, with the number of entities of that kind the reader skipped (`accounted()`
 says the figure is the records read plus the skips). It does not fail and is not on the import's
 path. The writer and the reader count by one function, `Pmi::counts`, so a written file always
@@ -380,6 +380,11 @@ still written. An area whose error counts gaps that are only sampled is written,
 certified: sampled figure_gaps` line counts it (PF8739). A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
 `pmi::elements::stated(&Exchange)` reads the three figures back, in millimetres, for a caller to
 check against the bodies it built.
+
+The readers of these properties (`counts`, `elements`, `callouts::figures`, `views::counts`) share one
+walk, `pmi::property::checks`. It asks about each property once and reads a million listed items of a
+file; a property past that is in `left_out` (`Checks`, `counts::Checked`), so an empty list of
+mismatches with nothing left out is a file that agrees.
 
 Not written: `equivalent unicode string` and `number of PMI presentation elements`. Both
 describe the presentation of an element (the NIST files give them only with their annotation

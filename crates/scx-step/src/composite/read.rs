@@ -592,7 +592,8 @@ impl<'a> Reading<'a> {
         let mut found = Vec::new();
         // What a property for validation states is a check, and no value of the ply.
         let stated = graph.properties_of(d).iter();
-        for p in stated.filter(|p| !plain(p.name).ends_with("validation property")) {
+        let check = |p: &&Property| p.check || plain(p.name).ends_with("validation property");
+        for p in stated.filter(|p| !check(p)) {
             let Some(rep) = ex.get(p.representation) else {
                 continue;
             };

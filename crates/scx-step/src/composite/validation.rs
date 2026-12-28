@@ -4,8 +4,8 @@
 //! what [`read`](super::read) found: [`compare`] gives an [`Answer`] for each. A ply lost on
 //! the way in shows there.
 //!
-//! A value is an item of a `PROPERTY_DEFINITION` named `composite validation property` on a
-//! part, a laminate table, a sequence or a ply. Compared are the numbers of tables, sequences,
+//! A value is an item of a `PROPERTY_DEFINITION` named `composite validation property`, or
+//! described as one where its name is another, on a part, a laminate table, a sequence or a ply. Compared are the numbers of tables, sequences,
 //! plies, cores, materials, orientations, rosettes and ply pieces, and the total ply surface
 //! area, for which the caller gives the area of each ply ([`Areas`], [`areas`]). Any other value
 //! of the practice (volumes, centres, curve lengths, ordered lists) is answered as not checked.
@@ -21,13 +21,13 @@ use scx_brep::op::Cx;
 use scx_mass::{RelAccuracy, area};
 use scx_p21::exchange::{Exchange, Instance, Param};
 
-use super::graph::{items, plain, text};
+use super::graph::{items, plain};
 use super::orientation::item_name;
 use super::shape::{Links, Shape};
 use super::tally::{Entry, Tally, tally};
 use super::unit;
 use super::{Composites, LaminateTable, Ply, PlyKind, ShapeKind};
-use crate::validation::RELATIVE;
+use crate::validation::{RELATIVE, kind};
 use crate::{ReadOptions, SolidOrSheet, build_body};
 
 /// The name of every such property.
@@ -267,6 +267,13 @@ pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
     let mut found: BTreeMap<On, Vec<(Quantity, Found)>> = BTreeMap::new();
     let mut out = Vec::new();
     let mut left = Links(super::MAX_LINKS);
+    // What each property asked about is of, if it is one: many representations may be of one.
+    let mut known: BTreeMap<u64, Option<On>> = BTreeMap::new();
+    let on = |property| {
+        let p = ex.get(property)?.record("PROPERTY_DEFINITION")?;
+        let of = || places.of(ex, p.get(2).and_then(Param::as_ref_id));
+        (kind(p) == Some(NAME)).then(of)
+    };
     for (_, e) in ex.in_id_order().iter() {
         let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
@@ -275,14 +282,9 @@ pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
         let (Some(property), Some(rep)) = (at(0), at(1)) else {
             continue;
         };
-        let Some(own) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-            .filter(|p| plain(text(p, 0)) == NAME)
-        else {
+        let Some(on) = *known.entry(property).or_insert_with(|| on(property)) else {
             continue;
         };
-        let on = places.of(ex, own.get(2).and_then(Param::as_ref_id));
         let found = found.entry(on).or_insert_with(|| places.found(on, areas));
         for item in ex.get(rep).into_iter().flat_map(items) {
             if !left.one() {

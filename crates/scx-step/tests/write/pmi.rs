@@ -2341,7 +2341,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
     let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
     let got = read_pmi(ex);
-    let stated = counts::stated(ex);
+    let stated = counts::stated(ex).stated;
     assert_eq!(stated.len(), Count::WRITTEN.len());
     let shape = got.parts[0].shape;
     for (s, (count, n)) in stated.iter().zip(pmi.counts()) {
@@ -2352,7 +2352,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
             .iter()
             .any(|s| s.count == Count::Datums && s.value > 0)
     );
-    assert_eq!(counts::check(ex, &got), []);
+    assert_eq!(counts::check(ex, &got).mismatches, []);
 
     // A file that states one more size than the reader found.
     let sizes = stated
@@ -2368,7 +2368,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
     let ex = parse(&text).unwrap().exchange;
     let got = read_pmi(&ex);
     assert_eq!(
-        counts::check(&ex, &got),
+        counts::check(&ex, &got).mismatches,
         [counts::Mismatch {
             shape,
             count: Count::Sizes,
@@ -2377,7 +2377,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
             skipped: 0,
         }]
     );
-    assert!(!counts::check(&ex, &got)[0].accounted());
+    assert!(!counts::check(&ex, &got).mismatches[0].accounted());
 
     // A size the reader skips (a name outside RP 4.1 Table 4) is one the file states: the
     // counts are the file's, so the check lists them and the skip accounts for each.
@@ -2397,7 +2397,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
             ..
         }]
     ));
-    let found = counts::check(&ex, &got);
+    let found = counts::check(&ex, &got).mismatches;
     let counts_hit: Vec<Count> = found.iter().map(|m| m.count).collect();
     assert_eq!(counts_hit, [Count::Elements, Count::Sizes, Count::Datums]);
     assert!(
@@ -2408,7 +2408,10 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
 
     // No part states nothing, and a part without PMI that states counts has none read.
     let w = export(&bodies, Pmi::default()).unwrap();
-    assert_eq!(counts::stated(&w.clone().into_parts().0.exchange), []);
+    assert_eq!(
+        counts::stated(&w.clone().into_parts().0.exchange).stated,
+        []
+    );
 }
 
 /// Each of the 16 NIST AP242 files states its counts its own way: the check says per file which
@@ -2430,8 +2433,8 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
         let bytes = std::fs::read(&file).unwrap();
         let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
         let got = read_pmi(&ex);
-        let stated = counts::stated(&ex);
-        let found = counts::check(&ex, &got);
+        let stated = counts::stated(&ex).stated;
+        let found = counts::check(&ex, &got).mismatches;
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         let line: Vec<String> = found
             .iter()
@@ -2496,7 +2499,7 @@ fn each_element_states_the_area_and_length_it_affects_and_its_datum_references()
     let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
     let ex = &w.clone().into_parts().0.exchange;
-    let figures = elements::stated(ex);
+    let figures = elements::stated(ex).stated;
     let of = |entity: u64| {
         figures
             .iter()
@@ -2592,7 +2595,11 @@ fn each_element_states_the_area_and_length_it_affects_and_its_datum_references()
 
     // Without validation properties, none.
     let plain = export(&bodies, pmi).unwrap();
-    assert!(elements::stated(&plain.clone().into_parts().0.exchange).is_empty());
+    assert!(
+        elements::stated(&plain.clone().into_parts().0.exchange)
+            .stated
+            .is_empty()
+    );
 }
 
 /// Supplemental geometry (RP 4.1 §6.8: a trimmed curve, a curve set, a point) and a whole solid
@@ -2836,13 +2843,14 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
     let figures: Vec<(Count, u64)> = pmi.counts().to_vec();
     assert!(figures.contains(&(Count::Tolerances, 4)));
     assert!(figures.contains(&(Count::CompositeTolerances, 2)));
-    let stated = counts::stated(ex);
+    let stated = counts::stated(ex).stated;
     for (count, n) in figures {
         let s = stated.iter().find(|s| s.count == count).unwrap();
         assert_eq!(s.value, n, "{count:?}");
     }
-    assert_eq!(counts::check(ex, &got), []);
+    assert_eq!(counts::check(ex, &got).mismatches, []);
     let references: Vec<String> = elements::stated(ex)
+        .stated
         .iter()
         .filter_map(|e| e.datum_references.clone())
         .collect();
@@ -3090,7 +3098,7 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
     assert!(records.contains(&Record::Tolerance(0)));
     assert!(records.contains(&Record::Datum(0)));
     // No area or length is written; the datum references of each tolerance are; the counts too.
-    let figures = elements::stated(&w.clone().into_parts().0.exchange);
+    let figures = elements::stated(&w.clone().into_parts().0.exchange).stated;
     assert!(
         figures
             .iter()
@@ -3102,7 +3110,9 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
         .count();
     assert_eq!(references, pmi.tolerances.len());
     assert_eq!(
-        counts::stated(&w.clone().into_parts().0.exchange).len(),
+        counts::stated(&w.clone().into_parts().0.exchange)
+            .stated
+            .len(),
         Count::WRITTEN.len(),
         "the part's counts are written"
     );
@@ -3160,7 +3170,7 @@ fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
         let owed = w.provenance().sampled.get(&Owed::FigureGaps).copied();
         let sampled = matches!(basis, Basis::Sampled { .. });
         assert_eq!(owed, sampled.then_some(2), "{what}");
-        let figures = elements::stated(&w.clone().into_parts().0.exchange);
+        let figures = elements::stated(&w.clone().into_parts().0.exchange).stated;
         assert_eq!(figures.len(), 1, "{what}: {figures:?}");
         assert_eq!(figures[0].area.is_some(), written, "{what}: {figures:?}");
         assert!(figures[0].datum_references.is_some(), "{what}");
@@ -3232,7 +3242,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     let got = read_pmi(ex);
     assert_eq!(got.parts.len(), 2);
     assert_ne!(got.parts[0].shape, got.parts[1].shape);
-    let stated = counts::stated(ex);
+    let stated = counts::stated(ex).stated;
     assert_eq!(stated.len(), 2 * Count::WRITTEN.len());
     let of = |shape: u64, count: Count| {
         stated
@@ -3248,7 +3258,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
         (1, 0)
     );
     assert_eq!((of(p1, Count::Sizes), of(p2, Count::Sizes)), (0, 1));
-    assert_eq!(counts::check(ex, &got), []);
+    assert_eq!(counts::check(ex, &got).mismatches, []);
 
     // Part 2 states three datums: only part 2 is found, the other part's figure is its own.
     let two_datums = format!("'number of datums',{}.)", 2);
@@ -3261,7 +3271,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     assert_ne!(text, w.clone().into_parts().0.text);
     let ex2 = parse(&text).unwrap().exchange;
     let got2 = read_pmi(&ex2);
-    let found = counts::check(&ex2, &got2);
+    let found = counts::check(&ex2, &got2).mismatches;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
         (
@@ -3280,7 +3290,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
         .text
         .replace("'number of datums'", "'number of datum features'");
     let ex3 = parse(&text).unwrap().exchange;
-    let stated = counts::stated(&ex3);
+    let stated = counts::stated(&ex3).stated;
     assert_eq!(
         stated
             .iter()
@@ -3290,14 +3300,14 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
         [(p1, 1), (p2, 2)]
     );
     assert!(stated.iter().all(|s| s.count != Count::Datums));
-    assert_eq!(counts::check(&ex3, &read_pmi(&ex3)), []);
+    assert_eq!(counts::check(&ex3, &read_pmi(&ex3)).mismatches, []);
     let text = text.replacen(
         "'number of datum features',2.)",
         "'number of datum features',5.)",
         1,
     );
     let ex4 = parse(&text).unwrap().exchange;
-    let found = counts::check(&ex4, &read_pmi(&ex4));
+    let found = counts::check(&ex4, &read_pmi(&ex4)).mismatches;
     assert_eq!(
         found
             .iter()
@@ -3668,7 +3678,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     }
     // What each states it affects: the area of a circle and a rectangle, the length of a line
     // and a circular curve, nothing for a point.
-    let figures = elements::stated(ex);
+    let figures = elements::stated(ex).stated;
     let of = |target: u64| figures.iter().find(|f| f.entity == target);
     assert!(of(written[0].0).is_none());
     assert_eq!(of(written[1].0).unwrap().length, Some(12.0));
@@ -3708,14 +3718,14 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     }
     assert_eq!(read, &stripped);
     // Counted as datum targets (and as elements), and the part's counts check clean.
-    let stated = counts::stated(ex);
+    let stated = counts::stated(ex).stated;
     let targets = stated
         .iter()
         .find(|s| s.count == Count::DatumTargets)
         .unwrap();
     assert_eq!(targets.value, 6);
     assert_eq!(pmi.counts()[6], (Count::DatumTargets, 6));
-    assert_eq!(counts::check(ex, &got), []);
+    assert_eq!(counts::check(ex, &got).mismatches, []);
     // A target whose description is no shape of the table skips with it, and the figure the
     // file states is accounted by the skip.
     let text = w
@@ -3727,7 +3737,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     let got = read_pmi(&parse(&text).unwrap().exchange);
     assert_eq!(got.skipped.len(), 1);
     assert_eq!(got.skipped[0].why, Skip::TargetKind("blob".into()));
-    let counted = counts::check(&parse(&text).unwrap().exchange, &got);
+    let counted = counts::check(&parse(&text).unwrap().exchange, &got).mismatches;
     assert!(
         counted.iter().all(counts::Mismatch::accounted),
         "{counted:?}"

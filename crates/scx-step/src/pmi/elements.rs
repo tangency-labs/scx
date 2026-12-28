@@ -14,10 +14,9 @@ use std::collections::btree_map::Entry;
 
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_p21::product::representation_params;
 use scx_p21::units::length_mm;
 
-use super::property::{Listed, target};
+use super::property::{Checks, checks};
 use crate::units::scaled;
 use crate::validation::scale;
 
@@ -39,42 +38,22 @@ pub struct Stated {
 /// three figures, in file order of the properties; an element with several properties has them
 /// merged, the first figure of a name kept. An area or a length in a unit whose size the file does
 /// not state ([`length_mm`]) is no figure. A property on a `PRODUCT_DEFINITION_SHAPE` is the
-/// part's own ([`counts`](super::counts)). A property is one by its name or its description. Of a
-/// file whose properties list over a million items together, a property that would pass that is
-/// not read.
+/// part's own ([`counts`](super::counts)). A property is one by its name or its description. The
+/// properties of a file may list a million items together: one that would pass that is in
+/// [`Checks::left_out`], and its element is missing or lacks what that property states.
 #[must_use]
-pub fn stated(ex: &Exchange) -> Vec<Stated> {
-    let mut out: Vec<Stated> = Vec::new();
+pub fn stated(ex: &Exchange) -> Checks<Stated> {
     // Where each element is in `out`.
     let mut places: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut listed = Listed::new();
-    for (_, link) in ex.in_id_order().iter() {
-        let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
-            continue;
-        };
-        let (Some(property), Some(rep)) = (
-            link.first().and_then(Param::as_ref_id),
-            link.get(1).and_then(Param::as_ref_id),
-        ) else {
-            continue;
-        };
-        let is_element = |s: &u64| {
-            let e = ex.get(*s);
-            e.is_some_and(|e| !e.has("PRODUCT_DEFINITION_SHAPE"))
-        };
-        let Some(entity) = target(ex, property).filter(is_element) else {
-            continue;
-        };
-        let rep = ex.get(rep).and_then(representation_params);
-        let Some(items) = listed.items(rep.unwrap_or_default()) else {
-            continue;
-        };
+    let element = |id| (!ex.get(id)?.has("PRODUCT_DEFINITION_SHAPE")).then_some(id);
+    checks(ex, element, |given, out: &mut Vec<Stated>| {
+        let entity = given.on;
         let mut found = Stated {
             entity,
             ..Stated::default()
         };
         let mut datums = None;
-        for item in items.iter().filter_map(Param::as_ref_id) {
+        for item in given.items.iter().filter_map(Param::as_ref_id) {
             let Some(e) = ex.get(item) else { continue };
             if let Some(d) = e.record("DESCRIPTIVE_REPRESENTATION_ITEM") {
                 if d.first().and_then(Param::as_str) == Some("datum references") {
@@ -123,7 +102,7 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
         }
         found.datum_references = datums.map(str::to_owned);
         if found.area.is_none() && found.length.is_none() && found.datum_references.is_none() {
-            continue;
+            return true;
         }
         match places.entry(entity) {
             Entry::Occupied(place) => {
@@ -138,6 +117,6 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
                 out.push(found);
             }
         }
-    }
-    out
+        true
+    })
 }

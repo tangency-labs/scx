@@ -851,6 +851,7 @@ fn the_numbers_of_the_nist_files_match() {
         files += usize::from(numbers > 0);
         all += numbers;
         let expected: Vec<_> = pmi::counts::check(&ex, &pmi::read(&ex))
+            .mismatches
             .into_iter()
             .map(|m| (m.count, Value::Count(m.stated), Value::Count(m.read)))
             .collect();
@@ -894,7 +895,7 @@ fn a_number_of_pmi_records_reads_in_every_form() {
                 .collect();
             let datums = Kind::Pmi(Count::Datums);
             assert_eq!(answers, [(On::Part(PART), datums, outcome)], "{item}");
-            let stated = pmi::counts::stated(&ex);
+            let stated = pmi::counts::stated(&ex).stated;
             let [figure] = &stated[..] else {
                 panic!("{item}: {stated:?}")
             };

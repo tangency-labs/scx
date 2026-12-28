@@ -510,7 +510,7 @@ fn a_pmi_elements_figures_need_a_unit_with_a_size() {
              #110=DATUM('','',#13,.F.,'A');\n\
              #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
         ));
-        let [stated] = &elements::stated(&ex)[..] else {
+        let [stated] = &elements::stated(&ex).stated[..] else {
             panic!("one element")
         };
         assert_eq!(stated.datum_references.as_deref(), Some("A"));
@@ -1063,6 +1063,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         expected.push(on(t.items.clone(), Some(datums)));
     }
     let mut stated: Vec<Figures> = elements::stated(&opened.ex)
+        .stated
         .into_iter()
         .map(|s| {
             (
@@ -1102,11 +1103,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     }
     // The counts, those of the PMI given.
     let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
+        .stated
         .iter()
         .map(|c| (c.count, c.value))
         .collect();
     assert_eq!(counted, given.counts());
-    assert_eq!(counts::check(&opened.ex, &got), []);
+    assert_eq!(counts::check(&opened.ex, &got).mismatches, []);
 }
 
 /// [`check`] says of a file what [`compare`] says, but for what it passes over.

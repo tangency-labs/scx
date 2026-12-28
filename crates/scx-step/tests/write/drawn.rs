@@ -299,7 +299,7 @@ fn back(ex: &Exchange) -> (callouts::Read, views::Views) {
     let v = views::read(ex, &opts, &drawn);
     assert!(drawn.skipped.is_empty(), "{:?}", drawn.skipped);
     assert!(v.skipped.is_empty(), "{:?}", v.skipped);
-    let bad = counts::check(&counts::stated(ex, &opts), &drawn, &v);
+    let bad = counts::check(&counts::stated(ex, &opts).stated, &drawn, &v);
     assert!(bad.is_empty(), "{bad:?}");
     (drawn, v)
 }
@@ -1351,7 +1351,7 @@ fn callouts_about_nothing_are_their_part_s() {
     let opts = WriteOptions::default().drawing(drawn(0)).drawing(drawn(1));
     let w = run(|cx| write(&[part("A", Some(1)), part("B", None)], 0, &opts, cx)).unwrap();
     let ex = w.into_parts().0.exchange;
-    assert_eq!(counts::stated(&ex, &ReadOptions::default()).len(), 4);
+    assert_eq!(counts::stated(&ex, &ReadOptions::default()).stated.len(), 4);
     let (read, _) = back(&ex);
     let shapes: Vec<_> = read.callouts.iter().map(|c| c.shape.unwrap()).collect();
     assert_eq!(shapes.len(), 2);

@@ -126,6 +126,7 @@ pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record, Unspecified};
 pub use per_unit::PerUnit;
 pub(crate) use placements::placed_ends;
+pub use property::Checks;
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};

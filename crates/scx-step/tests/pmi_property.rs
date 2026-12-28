@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_step::callouts::{self, figures};
 use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::{elements, symbols};
-use scx_step::{ReadOptions, views};
+use scx_step::{ReadOptions, attributes, composite, validation, views};
 
 /// A part (its shape #13) with a datum #40 on it, a view model #50 that shows the callout #51,
 /// a line drawn, and `entities`.
@@ -63,10 +63,12 @@ fn read_by_each(name: &str, description: &str) -> [usize; 5] {
         "DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','SRFAPA')",
     );
     [
-        counts::stated(&part).len(),
-        elements::stated(&element).len(),
-        figures::stated(&line, &opts, &callouts::read(&line, &opts)).len(),
-        views::counts::stated(&model, &opts).len(),
+        counts::stated(&part).stated.len(),
+        elements::stated(&element).stated.len(),
+        figures::stated(&line, &opts, &callouts::read(&line, &opts))
+            .stated
+            .len(),
+        views::counts::stated(&model, &opts).stated.len(),
         symbols::drawn(&symbol).symbols.len(),
     ]
 }
@@ -141,11 +143,14 @@ fn a_count_is_judged_the_same_by_name_and_by_description() {
             let ex = file(&(property(a, b, 13, "#103") + &item));
             let read = scx_step::pmi::read(&ex);
             let stated: Vec<_> = counts::stated(&ex)
+                .stated
                 .iter()
                 .map(|s| (s.shape, s.count, s.value))
                 .collect();
             assert_eq!(stated, [(13, Count::Datums, n)]);
-            counts::check(&ex, &read)
+            let checked = counts::check(&ex, &read);
+            assert_eq!(checked.left_out, []);
+            checked.mismatches
         });
         assert_eq!(by_name, by_description);
         assert_eq!(by_name.len(), usize::from(n != 0), "{by_name:?}");
@@ -162,7 +167,12 @@ fn a_part_s_property_is_the_counts_and_an_element_s_the_figures() {
         ("'x'", "'pmi validation property'"),
     ] {
         let of = |id| file(&(property(name, description, id, "#103,#104") + items));
-        let both = |ex: &Exchange| (counts::stated(ex).len(), elements::stated(ex).len());
+        let both = |ex: &Exchange| {
+            (
+                counts::stated(ex).stated.len(),
+                elements::stated(ex).stated.len(),
+            )
+        };
         assert_eq!(both(&of(13)), (1, 0));
         assert_eq!(both(&of(40)), (0, 1));
         // Of nothing in the file.
@@ -222,7 +232,7 @@ fn an_element_s_properties_are_merged_in_file_order() {
             datum_references: None,
         },
     ];
-    assert_eq!(got, want);
+    assert_eq!((&got.stated[..], &got.left_out[..]), (&want[..], &[][..]));
 }
 
 /// `m` properties of the part and `m` of as many datums that all name one representation of `n`
@@ -259,23 +269,124 @@ fn shared(m: usize, n: usize) -> Exchange {
     file(&s)
 }
 
-/// A million items are gone through in all; a property that would pass that is left out, and a
-/// smaller one after it still read.
+/// A million items are gone through in all; a property that would pass that is said to be left
+/// out, and a smaller one after it still read.
 #[test]
 fn properties_that_share_one_representation_are_read_to_a_limit() {
+    let part = |k: u64| 1000 + 5 * k;
+    let datum = |k: u64| 1003 + 5 * k;
     let ex = shared(1200, 1000);
-    assert_eq!(counts::stated(&ex).len(), 1_000_000);
-    assert_eq!(elements::stated(&ex).len(), 1000);
+    let (counts, areas) = (counts::stated(&ex), elements::stated(&ex));
+    assert_eq!((counts.stated.len(), areas.stated.len()), (1_000_000, 1000));
+    // Nothing is left for the small ones either.
+    assert_eq!(counts.left_out, (1000..=1200).map(part).collect::<Vec<_>>());
+    assert_eq!(areas.left_out, (1000..=1200).map(datum).collect::<Vec<_>>());
     let ex = shared(1200, 999);
     // 1001 properties of 999 items are 999,999, and the last has one.
-    assert_eq!(counts::stated(&ex).len(), 1_000_000);
-    assert_eq!(elements::stated(&ex).len(), 1002);
+    let (counts, areas) = (counts::stated(&ex), elements::stated(&ex));
+    assert_eq!((counts.stated.len(), areas.stated.len()), (1_000_000, 1002));
+    assert_eq!(counts.left_out, (1001..1200).map(part).collect::<Vec<_>>());
+    assert_eq!(areas.left_out, (1001..1200).map(datum).collect::<Vec<_>>());
+}
+
+/// A wrong count past the limit is no mismatch, and the check says that it did not compare it: an
+/// empty list of mismatches alone would read as a file that agrees.
+#[test]
+fn a_check_that_is_not_whole_says_so() {
+    // The file has one datum, which has no feature and is not read: `0` agrees, and `7` does not.
+    let of = |n: usize| {
+        let items = vec!["#103"; n].join(",");
+        let s = property("'pmi validation property'", "''", 13, &items)
+            + "#103=INTEGER_REPRESENTATION_ITEM('number of datums',0);\n\
+               #110=PROPERTY_DEFINITION('pmi validation property','',#13);\n\
+               #111=REPRESENTATION('',(#113),#5);\n\
+               #112=PROPERTY_DEFINITION_REPRESENTATION(#110,#111);\n\
+               #113=INTEGER_REPRESENTATION_ITEM('number of datums',7);\n";
+        let ex = file(&s);
+        counts::check(&ex, &scx_step::pmi::read(&ex))
+    };
+    let whole = of(999_999);
+    assert_eq!((whole.mismatches.len(), whole.left_out), (1, vec![]));
+    let part = of(1_000_000);
+    assert_eq!((part.mismatches, part.left_out), (vec![], vec![110]));
+    // The large one is what is left out where it does not fit itself.
+    let part = of(1_000_001);
+    assert_eq!((part.mismatches.len(), part.left_out), (1, vec![100]));
+}
+
+/// The annotations' and the views' figures have the same limit, and the points of a camera check
+/// one of their own.
+#[test]
+fn the_drawn_figures_say_what_is_left_out_too() {
+    let opts = ReadOptions::default();
+    let is = "'pmi validation property'";
+    for n in [1_000_000, 1_000_001] {
+        let items = vec!["#103"; n].join(",");
+        let left = if n > 1_000_000 { vec![100] } else { vec![] };
+        let item = "#103=CARTESIAN_POINT('',(0.,0.,0.));\n";
+        let ex = file(&(property(is, "''", 51, &items) + item));
+        let read = figures::stated(&ex, &opts, &callouts::read(&ex, &opts));
+        assert_eq!(read.left_out, left, "{n}");
+        let ex = file(&(property(is, "''", 50, &items) + item));
+        assert_eq!(views::counts::stated(&ex, &opts).left_out, left, "{n}");
+    }
+    for n in [500_000, 500_001] {
+        let points = vec!["(0.,0.,0.)"; n].join(",");
+        let list = |id: u64, name: &str| {
+            format!("#{id}=COORDINATES_LIST('saved view {name} coordinates',{n},({points}));\n")
+        };
+        let ex = file(
+            &(property(is, "''", 50, "#103,#104,#105")
+                + &list(103, "world")
+                + &list(104, "camera")
+                + "#105=INTEGER_REPRESENTATION_ITEM('number of annotations',1);\n"),
+        );
+        let read = views::counts::stated(&ex, &opts);
+        // What does fit is read all the same.
+        let (figures, left) = if n > 500_000 {
+            (1, vec![100])
+        } else {
+            (2, vec![])
+        };
+        assert_eq!((read.stated.len(), read.left_out), (figures, left), "{n}");
+    }
+}
+
+/// A property whose texts are a mebibyte of spaces and of no kind, that 20,000 links name, is
+/// looked at once by each reader: 20 GiB otherwise.
+#[test]
+fn a_shared_property_of_long_texts_is_looked_at_once() {
+    let spaces = " ".repeat(1 << 20);
+    let mut links = String::new();
+    for id in 1000..21_000 {
+        writeln!(
+            links,
+            "#{id}=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);"
+        )
+        .unwrap();
+    }
+    let opts = ReadOptions::default();
+    for of in [13, 40, 50, 51] {
+        let ex = file(&(property("'x'", &format!("'x{spaces}'"), of, "") + &links));
+        assert_eq!(counts::stated(&ex).stated, []);
+        assert_eq!(elements::stated(&ex).stated, []);
+        let drawn = callouts::read(&ex, &opts);
+        assert_eq!(figures::stated(&ex, &opts, &drawn).stated, []);
+        assert_eq!(views::counts::stated(&ex, &opts).stated, []);
+        let composites = composite::read(&ex, &opts);
+        let none = composite::validation::Areas::new();
+        assert_eq!(composite::validation::compare(&ex, &composites, &none), []);
+        assert_eq!(validation::read(&ex), []);
+        let limits = attributes::Limits::default();
+        assert_eq!(attributes::read(&ex, &limits).attributes, []);
+    }
 }
 
 /// A file as large as real ones, each property with its own representation, is read whole.
 #[test]
 fn many_properties_of_their_own_are_all_read() {
     let ex = shared(20_000, 3);
-    assert_eq!(counts::stated(&ex).len(), 60_001);
-    assert_eq!(elements::stated(&ex).len(), 20_001);
+    let (counts, areas) = (counts::stated(&ex), elements::stated(&ex));
+    assert_eq!((counts.stated.len(), areas.stated.len()), (60_001, 20_001));
+    assert_eq!((counts.left_out, areas.left_out), (vec![], vec![]));
 }

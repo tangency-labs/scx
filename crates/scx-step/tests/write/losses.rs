@@ -778,7 +778,7 @@ ENDSEC;{end}"
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{bare}");
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         let is: Vec<_> = found
             .iter()
             .map(|m| (m.count, m.stated, m.read, m.skipped, m.accounted()))
@@ -825,7 +825,7 @@ ENDSEC;{end}"
         let got = read_pmi(&ex);
         let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
         assert_eq!(skipped, [(60, &Skip::Kind(kind.into()))]);
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         assert!(!found.is_empty(), "{kind}");
         assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
         assert!(found.iter().all(|m| m.skipped == 1), "{found:?}");
@@ -1805,8 +1805,8 @@ fn a_skipped_record_counts_for_the_figure_the_file_states() {
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{entity}");
-        let [mismatch] = counts::check(&ex, &got)[..] else {
-            panic!("{entity}: {:?}", counts::check(&ex, &got));
+        let [mismatch] = counts::check(&ex, &got).mismatches[..] else {
+            panic!("{entity}: {:?}", counts::check(&ex, &got).mismatches);
         };
         assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
     }
@@ -2049,7 +2049,10 @@ fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
         );
         let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
         let ex = parse(&text).unwrap().exchange;
-        (counts::stated(&ex).len(), elements::stated(&ex).len())
+        (
+            counts::stated(&ex).stated.len(),
+            elements::stated(&ex).stated.len(),
+        )
     };
     let links = "#85=PROPERTY_DEFINITION_REPRESENTATION(#80,#82);
 #86=PROPERTY_DEFINITION_REPRESENTATION(#81,#82);";

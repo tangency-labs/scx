@@ -229,9 +229,11 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
 }
 
 /// The file's properties that `wanted` picks by id and parameters, in the order of their
-/// `PROPERTY_DEFINITION_REPRESENTATION`s.
+/// `PROPERTY_DEFINITION_REPRESENTATION`s. Many of those may name one property, whose texts can be as
+/// long as the file, so `wanted` is asked once for each property.
 fn properties_that(ex: &Exchange, wanted: impl Fn(u64, &[Param]) -> bool) -> Vec<Property<'_>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
+    let mut asked: BTreeMap<u64, bool> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {
         let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
@@ -243,7 +245,7 @@ fn properties_that(ex: &Exchange, wanted: impl Fn(u64, &[Param]) -> bool) -> Vec
         let Some(p) = ex.get(id).and_then(|e| e.record("PROPERTY_DEFINITION")) else {
             continue;
         };
-        if !wanted(id, p) {
+        if !*asked.entry(id).or_insert_with(|| wanted(id, p)) {
             continue;
         }
         let representation = link.get(1).and_then(Param::as_ref_id);
