@@ -58,12 +58,12 @@ pub const ELEVATION_ERROR: f64 = 1.0e-7;
 /// rounded to the nearest `f64`.
 pub const GAUSS_LEGENDRE_8: [(f64, f64); 8] = [
     (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
-    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
-    (-0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
+    (-0.525_532_409_916_329, 0.313_706_645_877_887_27),
     (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
     (0.183_434_642_495_649_8, 0.362_683_783_378_362),
-    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
-    (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_27),
+    (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
     (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
 ];
 
@@ -94,6 +94,18 @@ mod tests {
 
     #[test]
     fn gauss_legendre_8_is_symmetric_and_exact_to_degree_15() {
+        // Exact nearest-f64 bit patterns for the four positive (node, weight) pairs.
+        let expected_bits: [(u64, u64); 4] = [
+            (0x3fc7_7ac9_4f3c_7345, 0x3fd7_3636_0b19_9343),
+            (0x3fe0_d129_5832_84b4, 0x3fd4_13c5_0a25_5615),
+            (0x3fe9_7e4a_b249_f41e, 0x3fcc_76fb_531d_2b96),
+            (0x3fee_bab1_cb0a_cc67, 0x3fb9_ea1d_04ca_0374),
+        ];
+        for (i, &(xb, wb)) in expected_bits.iter().enumerate() {
+            let (xr, wr) = GAUSS_LEGENDRE_8[4 + i];
+            assert_eq!(xr.to_bits(), xb, "positive node {i}");
+            assert_eq!(wr.to_bits(), wb, "positive weight {i}");
+        }
         for i in 0..4 {
             let (xl, wl) = GAUSS_LEGENDRE_8[i];
             let (xr, wr) = GAUSS_LEGENDRE_8[7 - i];
