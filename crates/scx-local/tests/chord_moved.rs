@@ -123,3 +123,90 @@ fn a_chord_moved_parallel_keeps_each_end_on_its_own_side_however_short_its_rulin
         }
     }
 }
+
+/// A cylinder of radius 5 clipped at y = 3 has two straight edges there, at x = ±4.
+/// Its upper surface is the lower of z = 10 and z = 10 + (x - t) / 2.
+/// As t falls through 4, a short arc gives way to a straight edge on the chord.
+/// Build either side of the event afresh, without using the moving face.
+fn clipped(t: f64) -> Brep {
+    with_cx(|cx| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let cylinder = scx_make::cylinder(&f, mm(5.), mm(10.), cx).unwrap().body;
+        let side = Frame::new(Point3::new(-6., -6., -1.), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&side, [mm(12.), mm(9.), mm(14.)], cx)
+            .unwrap()
+            .body;
+        let bar = boolean(&cylinder, &block, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let cut = Frame::new(
+            Point3::new(t - 12., -8., 4.),
+            Vec3::new(-1., 0., 2.),
+            Vec3::new(2., 0., 1.),
+        )
+        .unwrap();
+        let tool = scx_make::block(&cut, [mm(30.), mm(16.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        boolean(&bar, &tool, BooleanOp::Subtract, cx).unwrap().body
+    })
+}
+
+fn set_cut(body: &Brep, t: f64) -> Brep {
+    let (face, frame) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.4 => Some((f.id(), *p.frame())),
+            _ => None,
+        })
+        .unwrap();
+    let on = Point3::new(t, 0., 10.);
+    let height = (on - frame.origin()).dot(frame.z().as_vec());
+    let moved = Surface::Plane(Plane::new(frame.offset(height).unwrap()));
+    with_cx(|cx| replace_faces(body, &[(face, moved)], cx))
+        .unwrap()
+        .body
+}
+
+fn same_cut(got: &Brep, want: &Brep) {
+    with_cx(|cx| {
+        let report = scx_check::check(got, cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            report.is_clean() && report.class == Class::Solid,
+            "{report:?}"
+        );
+        scx_check::contract(got, cx, scx_check::Contacts::Manifold).unwrap();
+    });
+    assert_eq!(got.faces().len(), want.faces().len());
+    assert_eq!(got.edges().len(), want.edges().len());
+    assert_eq!(got.vertices().count(), want.vertices().count());
+    for a in want.vertices() {
+        assert!(
+            got.vertices()
+                .any(|b| (a.point() - b.point()).length() < 1e-8)
+        );
+    }
+    assert!((vol(got) - vol(want)).abs() < 1e-7);
+}
+
+#[test]
+fn a_cap_passes_one_end_of_a_chord_and_returns() {
+    let stock = clipped(4.5);
+    for t in [4.01, 4., 3.99, 3.5] {
+        let moved = set_cut(&stock, t);
+        same_cut(&moved, &clipped(t));
+        same_cut(&set_cut(&moved, 4.5), &stock);
+    }
+}
+
+#[test]
+fn the_chord_can_be_left_at_contact_and_extended_or_shortened_again() {
+    let stock = clipped(3.5);
+    let at = set_cut(&stock, 4.);
+    same_cut(&at, &clipped(4.));
+    for t in [3.5, 4.5] {
+        let moved = set_cut(&at, t);
+        same_cut(&moved, &clipped(t));
+        same_cut(&set_cut(&moved, 4.), &at);
+    }
+}

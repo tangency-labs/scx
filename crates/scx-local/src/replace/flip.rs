@@ -77,7 +77,7 @@ pub(super) struct Flip {
     /// The new edge's curve from `p` to `q` where one of the four faces is curved, with its
     /// record where a sampled trace made it. `None`: the planes' line.
     pub(super) curve: Option<(Curve, Extent1d, Option<Taken>)>,
-    /// Where a tangent line of a round ends, the arc past it going with the edge
+    /// Where the generator of a round ends, the arc past it going with the edge
     /// ([`Work::retract_arc`]); the corners of the arc meet there on the way.
     pub(super) stop: Option<Point3>,
 }
@@ -525,7 +525,7 @@ impl Work<'_, '_> {
     }
 
     // The inverse event. A cap on a cylindrical wall can lose the last
-    // arc between a tangent plane and a transverse cut. Their line now
+    // arc between an axial plane and a transverse cut. Their line now
     // starts at the old generator's meeting with that cut.
     fn retract_arc(
         &self,
@@ -584,6 +584,24 @@ impl Work<'_, '_> {
         } else if (tip - before).dot(z) * (tip - after).dot(z) >= 0. || peak.distance(tip) <= zone {
             return Ok(None);
         }
+        // A secant has two generators. The existing straight edge
+        // selects the first. Project along the cylinder onto the
+        // chord and stop before its other end. The continuation
+        // through a second corner is a different change of topology.
+        let Some(Surface::Cylinder(c)) = self.surface(round) else {
+            return Ok(None);
+        };
+        let (wall, normal) = if generator == 0 { f } else { g };
+        let chord = z.cross(normal);
+        let half = (c.frame().origin() - tip).dot(chord);
+        if (wall - c.frame().origin()).dot(normal).abs() < c.radius().mm() - self.tol
+            && peak.distance(tip) > self.tol
+        {
+            let run = (peak - tip).dot(chord) * half.signum();
+            if run <= self.tol || run + self.tol >= 2. * half.abs() {
+                return Ok(None);
+            }
+        }
         let (p, q) = if round == w { (tip, peak) } else { (peak, tip) };
         Ok(Some(Flip {
             edge,
@@ -598,7 +616,7 @@ impl Work<'_, '_> {
         }))
     }
 
-    // At the cylinder a tangent generator meets a cross cut shorter
+    // At the cylinder a straight generator meets a cross cut shorter
     // than half a turn. Require both trims on the stationary cylinder
     // and, of the four faces, a transverse plane alone to move. What
     // moves elsewhere on the body has no part in it. No seams or other
@@ -642,12 +660,19 @@ impl Work<'_, '_> {
                 return Ok(None);
             }
             match curve {
-                Curve::Line(_)
-                    if generator.is_none()
-                        && z.dot(n).abs() <= 128. * f64::EPSILON
-                        && ((p - c.frame().origin()).dot(n).abs() - c.radius().mm()).abs()
-                            <= self.tol =>
-                {
+                Curve::Line(_) if generator.is_none() && z.dot(n).abs() <= 128. * f64::EPSILON => {
+                    let distance = (p - c.frame().origin()).dot(n).abs();
+                    if (distance - c.radius().mm()).abs() > self.tol {
+                        let a = rail.start().point();
+                        let b = rail.end().point();
+                        if distance >= c.radius().mm()
+                            || (a - b).cross(z).length() > self.tol
+                            || ((a - c.frame().origin()).cross(z).length() - c.radius().mm()).abs()
+                                > self.tol
+                        {
+                            return Ok(None);
+                        }
+                    }
                     generator = Some(i);
                 }
                 Curve::Circle(_) | Curve::Ellipse(_)
@@ -730,6 +755,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let mut out = Reshape::default();
         let mut flips: Vec<Flip> = Vec::new();
+        let mut segments = BTreeSet::new();
         let zone = self.res.zone().mm();
         for &e in if self.passing { touched } else { changed } {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -870,8 +896,10 @@ impl Work<'_, '_> {
                 && let Some((round, x, y)) = corner(body, e, v.id(), [w, a])?
                 && let Some((cap, _, _)) =
                     corner(body, e, if v.id() == v0 { v1 } else { v0 }, [w, a])?
-                && self.cylinder_rails(round, [w, a], [x, y], cap)?.is_some()
+                && let Some((generator, _)) = self.cylinder_rails(round, [w, a], [x, y], cap)?
             {
+                let cross_cut = if generator == 0 { a } else { w };
+                segments.insert((cross_cut, e));
                 if ridge.0 {
                     out.squeezed.push((e, v0, v1));
                 } else if ridge.1
@@ -1043,6 +1071,28 @@ impl Work<'_, '_> {
                         .map(|u| u.edge().id())
                         .filter(|id| removed.contains(id))
                 };
+                // On the transverse cut the two remaining sides can
+                // bound a circular or elliptic segment. The rail at
+                // the fixed end is its short arc (cylinder_rails).
+                // Require a straight chord and just this one loss.
+                if lp.len() == 3
+                    && let Some(e) = losses().next()
+                    && segments.contains(&(f, e))
+                    && losses().count() == 1
+                    && lp.uses().any(|u| {
+                        let other = u.edge();
+                        other.id() != e
+                            && matches!(
+                                other.shape(),
+                                EdgeShape::Curve {
+                                    curve: Curve::Line(_),
+                                    ..
+                                }
+                            )
+                    })
+                {
+                    continue;
+                }
                 if lp.len() < 3 + losses().count() {
                     blocked.extend(losses());
                 }
