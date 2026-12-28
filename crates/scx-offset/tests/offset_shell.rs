@@ -1576,6 +1576,31 @@ fn overlapping_bars_shell_inward_across_overlap_angles() {
     });
 }
 
+/// A shell only the last route builds, with less and less work allowed: it is built, or it says that
+/// its budget is spent, and never that the shape is refused.
+#[test]
+fn overlapping_bars_out_of_budget_say_so() {
+    use scx_num::error::ErrorKind;
+    let (body, far, want) = with_cx(|cx| overlapping_bars(17.0, [0.0; 2], [80.0; 2], 2.0, cx));
+    let (mut built, mut spent) = (0, 0);
+    for power in 0..28 {
+        let limit = 1_u64 << power;
+        let mut p = PlainCx::with_budget(limit);
+        match shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())) {
+            Ok(done) => {
+                let got = vol(&done.body);
+                assert!((got - want).abs() < 1e-8 * want, "{limit}: {got} vs {want}");
+                built += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                spent += 1;
+            }
+        }
+    }
+    assert!(built > 0 && spent > 0, "{built} built, {spent} spent");
+}
+
 /// Bars of different lengths, whose ends lie in planes at their own heights, and the open faces
 /// named in either order. Below about 16 degrees another route shells these, not held here.
 #[test]

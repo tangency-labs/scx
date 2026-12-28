@@ -1640,13 +1640,10 @@ pub(crate) fn hollow_choosing(
                             None => {
                                 match by_features(body, &opened, outer, thickness, join, e, cx) {
                                     // Last, so that it changes nothing another route builds:
-                                    // bars whose open ends overlap (#905).
-                                    Err(e)
-                                        if !matches!(
-                                            e,
-                                            OffsetError::Stopped | OffsetError::Exhausted
-                                        ) =>
-                                    {
+                                    // bars whose open ends overlap (#905). A stop or a spent
+                                    // budget, however wrapped, is the answer; a defect is gone
+                                    // past, for what this builds is proved on its own.
+                                    Err(e) if !e.spent() => {
                                         by_more_terms(body, &opened, outer, t, cx)?.ok_or(e)
                                     }
                                     made => made,
