@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Two picked pieces of one edge parted by a slot the blend reaches past (row `PF7443`, slice 3).
+//! Two picked pieces of one edge — or the two ends of one circular arc — parted by a slot the
+//! blend reaches past (row `PF7443`, slice 3).
 //!
 //! The pieces lie on one line, or one circle, between the same two surfaces, and the ends that
 //! face each other lie on two flat walls of one opening. Where every line of the blend along the
@@ -12,11 +13,11 @@
 //! own two asks, which are alike; what else the call asks does not matter to it. The opening is a
 //! prism: from one wall to the other over floors that meet in straight edges of one direction, the
 //! *run*. Its section square to the run is the floors' outline between the walls' lines, open where
-//! the edge's faces lie over it, closed by the one it stands on (beside a foot). A flat face across
-//! from the floors, or leaning to the run, bounds the filling too. Along the run it ends at a flat
-//! face square to it, or comes out of the part, or, where it goes on past the blend, the filling
-//! stops there. An opening of another shape is not read, and one in which something stands is not
-//! filled: both leave the pieces to the ordinary blend.
+//! the edge's faces lie over it, closed by the face it stands on or by a flat face across from its
+//! floors. A flat face across from the floors, or leaning to the run, bounds the column too. Along
+//! the run it ends at a flat face square to it, or comes out of the part, or, where it goes on past
+//! the blend, the filling stops there. An opening of another shape is not read, and one in which
+//! something stands is not filled: both leave the pieces to the ordinary blend.
 //!
 //! Whether two places are one is asked to a millionth of the gap ([`allowance`]). How deep a slot
 //! is, whether the blend passes below its floor, and whether a face stops the opening or is one it
@@ -453,7 +454,7 @@ fn pairs<'e, 'a>(
             }
         }
         if let Some((_, j, b, way)) = next
-            && b.edge != a.edge
+            && (b.edge != a.edge || matches!(way, Way::Turn { .. }))
             && b.wall != a.wall
             && alike(a.ask, b.ask)
             && seen.insert([i.min(j), i.max(j)])
@@ -684,8 +685,12 @@ impl Reader<'_> {
         let (mut from, mut e) = (a.wall, e);
         while out.len() <= FLOORS {
             let next = faces_of(self.body, e).into_iter().find(|f| *f != from);
-            let Some(next) = next.filter(|f| *f != a.wall && out.iter().all(|(g, ..)| g != f))
-            else {
+            let Some(next) = next.filter(|f| {
+                *f != a.wall
+                    && !a.faces.contains(f)
+                    && !b.faces.contains(f)
+                    && out.iter().all(|(g, ..)| g != f)
+            }) else {
                 return Ok(None);
             };
             let on = self.points(e);
@@ -852,21 +857,29 @@ impl Reader<'_> {
         }
         self.under |= below;
         // the opening's faces against the edge's two: under both of a convex edge, whose material
-        // it is cut from, or under one of a concave edge and on the other
+        // it is cut from; at a concave edge, under or crossing into at least one of them (a window
+        // at a foot may cut into both wall and floor)
         let mut all = border;
         for (f, ..) in chain {
             all.extend(self.border(*f));
         }
         let (mut low, mut high) = (Stop::default(), Stop::default());
         let mut behind: Vec<(FaceId, Point3)> = Vec::new();
-        let mut lid = None;
+        let mut behind_planes: Vec<(Point3, Vec3)> = Vec::new();
+        let mut mouth_lids: Vec<(FaceId, Point3)> = Vec::new();
+        let mut lid: Option<(Point3, Vec3)> = None;
         let mut under = 0;
+        let mut straddles = 0;
         // an opening low over the face is on it, not under it
         let wholly_under = |[lo, hi]: [f64; 2]| hi <= near && hi <= fine.max(-lo);
         for (q, n) in faces {
             let [lo, hi] = out_of(q, (o, *n), &all);
             if wholly_under([lo, hi]) {
                 under += 1;
+                continue;
+            }
+            if bend == Bend::Concave && lo < -fine {
+                straddles += 1;
                 continue;
             }
             let Quadric::Plane { .. } = q else {
@@ -883,12 +896,17 @@ impl Reader<'_> {
                 };
                 end.closed.push(0.0);
             } else if n.dot(run).abs() <= FIND && lid.is_none() {
-                lid = Some(*n);
+                lid = Some((o, *n));
             } else {
                 return Ok(None);
             }
         }
-        if under != if bend == Bend::Convex { 2 } else { 1 } {
+        let fits_faces = if bend == Bend::Convex {
+            under == 2
+        } else {
+            under + straddles >= 1
+        };
+        if !fits_faces {
             return Ok(None);
         }
         // where it ends along the run
@@ -946,6 +964,9 @@ impl Reader<'_> {
                         &mut low
                     };
                     end.out.push((g, middle));
+                } else if hi <= fine && n.dot(up) > FIND {
+                    // the opening comes out through a face at the mouth of the section
+                    mouth_lids.push((g, middle));
                 } else if lo >= -fine && matches!(q, Quadric::Plane { .. }) {
                     // one that leans by what is seen over the opening bounds the filling as it is
                     if n.cross(run).length() > FIND || n.cross(run).length() * size > fine {
@@ -958,7 +979,23 @@ impl Reader<'_> {
                                 below |= (way.point(p, t) - middle).dot(n) < -fine;
                             }
                         }
-                        behind.push((g, middle));
+                        let closes_mouth =
+                            lid.is_none() && n.dot(run).abs() <= FIND && n.dot(up) < -FIND && {
+                                let on = (flat(middle), n.dot(u), n.dot(up));
+                                let wall =
+                                    |(wn, wp): Flat| meet((flat(wp), wn.dot(u), wn.dot(up)), on);
+                                matches!(
+                                    (wall(walls[1]), wall(walls[0])),
+                                    (Some(p), Some(q))
+                                        if p.y > last.y + fine && q.y > first.y + fine
+                                )
+                            };
+                        if closes_mouth {
+                            lid = Some((middle, n));
+                        } else {
+                            behind.push((g, middle));
+                            behind_planes.push((middle, n));
+                        }
                         continue;
                     }
                     let end = if n.dot(run) < 0.0 {
@@ -974,7 +1011,7 @@ impl Reader<'_> {
         }
         let margin = MARGIN * corners.iter().map(|c| c.length()).fold(reach, f64::max);
         let mut levels = [0.0; 2];
-        let mut lids: Vec<(FaceId, Point3)> = Vec::new();
+        let mut lids: Vec<(FaceId, Point3)> = mouth_lids;
         let mut caps: Vec<f64> = Vec::new();
         let ends = [(-1.0, low), (1.0, high)];
         for ((end, need), (way, stop)) in levels.iter_mut().zip(need).zip(&ends) {
@@ -1006,8 +1043,8 @@ impl Reader<'_> {
             Point2::new(from.x + d[0] * (y - from.y) / d[1], y)
         };
         let mouth = all.iter().map(|p| flat(*p).y).fold(top, f64::max);
-        let tops = if let Some(n) = lid {
-            let on = (flat(o), n.dot(u), n.dot(up));
+        let tops = if let Some((at, n)) = lid {
+            let on = (flat(at), n.dot(u), n.dot(up));
             let wall = |(n, p): Flat| meet((flat(p), n.dot(u), n.dot(up)), on);
             let (Some(p), Some(q)) = (wall(walls[1]), wall(walls[0])) else {
                 return Ok(None);
@@ -1068,35 +1105,56 @@ impl Reader<'_> {
         let beyond = if bend == Bend::Convex {
             middle
         } else {
+            let normal_at = |(q, n): &Sided| -> Vec3 {
+                match *q {
+                    Quadric::Plane { .. } => *n,
+                    Quadric::Cone { origin, axis, .. } => {
+                        let off = |p: Point3| {
+                            let v = p - origin;
+                            v - axis * v.dot(axis)
+                        };
+                        let way = if off(o).dot(*n) < 0.0 { -1.0 } else { 1.0 };
+                        off(middle).normalized().map_or(*n, |r| Vec3::from(r) * way)
+                    }
+                }
+            };
             let mut by = (flat(middle).y - deep)
                 .min(levels[1] - levels[0])
                 .min(reach);
-            for (_, n) in faces {
-                // under the other face: by no more than the opening is deep there
-                let to = all
-                    .iter()
-                    .map(|p| -(*p - o).dot(*n))
-                    .fold(0.0_f64, f64::max);
-                if to > fine {
-                    by = by.min(to);
+            if let Some((at, n)) = lid {
+                let d = (middle - at).dot(n);
+                if d > fine {
+                    by = by.min(d);
                 }
             }
-            let off = faces.iter().fold(Vec3::ZERO, |s, (_, n)| {
-                let heights = out_of(
-                    &Quadric::Plane {
-                        origin: o,
-                        normal: *n,
-                    },
-                    (o, *n),
-                    &all,
-                );
-                if wholly_under(heights) {
-                    s - *n
-                } else {
-                    s + *n
+            for &(at, n) in &behind_planes {
+                let d = (middle - at).dot(n);
+                if d > fine {
+                    by = by.min(d);
                 }
-            });
-            middle + off * (0.25 * by)
+            }
+            let h_mid = height(middle);
+            for end_gap in [h_mid - levels[0], levels[1] - h_mid] {
+                if end_gap > fine {
+                    by = by.min(end_gap);
+                }
+            }
+            let mut off = Vec3::ZERO;
+            for side in faces {
+                let [lo, hi] = out_of(&side.0, (o, side.1), &all);
+                let nm = normal_at(side);
+                if lo < -fine {
+                    by = by.min(-lo);
+                    off -= nm;
+                } else {
+                    if hi > fine {
+                        by = by.min(hi);
+                    }
+                    off += nm;
+                }
+            }
+            let scale = off.length().max(1.0);
+            middle + off * (0.25 * by / scale)
         };
         Ok(Some(Slot {
             edge: a.edge,
@@ -1153,17 +1211,16 @@ impl Slot {
             frame: self.frame,
             profile: self.section.clone(),
             levels: self.levels,
-            stands: None,
+            stands: self
+                .behind
+                .iter()
+                .map(|(f, p)| Some(of(*f, *p)?.turned_over()))
+                .collect::<Option<Vec<_>>>()?,
             supports: [of(s0, self.at)?, of(s1, self.at)?],
             lids: self
                 .lids
                 .iter()
                 .map(|(f, p)| of(*f, *p))
-                .chain(
-                    self.behind
-                        .iter()
-                        .map(|(f, p)| Some(of(*f, *p)?.turned_over())),
-                )
                 .collect::<Option<Vec<_>>>()?,
             beyond: self.beyond,
             tolerance: self.fine,

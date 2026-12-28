@@ -787,3 +787,368 @@ fn a_very_wide_opening_beside_a_shallow_slot_is_near_by_its_own_size() {
         }
     }
 }
+
+/// Disc of radius 40 and height 12 with a coaxial boss of radius 20 and height 30 (#909),
+/// whose disc and boss seams lie at `disc_deg` and `boss_deg`.
+fn boss_on_disc(disc_deg: f64, boss_deg: f64) -> Brep {
+    let cyl = |z: f64, r: f64, h: f64, deg: f64| {
+        let a = deg.to_radians();
+        let f = frame(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(a), fmath::sin(a), 0.0],
+        );
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+    };
+    union(
+        &cyl(0.0, 40.0, 12.0, disc_deg),
+        &cyl(12.0, 20.0, 30.0, boss_deg),
+    )
+}
+
+/// All edges of `b` lying on the boss's foot circle (`r = 20, z = 12`).
+fn boss_foot_edges(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let m = curve.point(interval.evaluate(0.5));
+            (fmath::hypot(m.x, m.y) - 20.0).abs() < 1e-4 && (m.z - 12.0).abs() < 1e-4
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Issue #909: a round (or chamfer) at a cylindrical boss's foot higher than a window beside it
+/// matches making the blend first and cutting the window after, in both `Prove` and `Sample`.
+#[test]
+fn a_boss_foot_blend_higher_than_a_window_matches_blend_first() {
+    let whole = boss_on_disc(0.0, 0.0);
+    for (h, cases) in [
+        (
+            3.0,
+            &[(true, 2.99), (true, 3.5), (true, 6.0), (false, 6.0)][..],
+        ),
+        (5.0, &[(true, 6.0)][..]),
+    ] {
+        let win = block([0.0, -3.0, 7.0], [50.0, 6.0, 5.0 + h]);
+        let body = cut(&whole, &win);
+        let cut_edges = boss_foot_edges(&body);
+        assert_eq!(cut_edges.len(), 1, "h={h}: single open arc expected");
+        for &(round, size) in cases {
+            let rf = blended(
+                &whole,
+                &[asked(boss_foot_edges(&whole), round, size)],
+                &Settings::new(),
+            )
+            .unwrap();
+            let truth = vol(&cut(&rf.done.body, &win));
+            for proofs in MODES {
+                let done = blended(
+                    &body,
+                    &[asked(cut_edges.clone(), round, size)],
+                    &Settings::new().with_proofs(proofs),
+                )
+                .unwrap_or_else(|e| panic!("boss h={h} round={round} r={size} {proofs:?}: {e:?}"));
+                sound(
+                    &format!("boss h={h} round={round} r={size} {proofs:?}"),
+                    &done.done.body,
+                );
+                let v = vol(&done.done.body);
+                assert!(
+                    (v - truth).abs() < 1e-5,
+                    "boss h={h} round={round} r={size} {proofs:?}: {v} vs {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// Issue #909 with the boss and disc seams placed inside the window, near its wall, and away from
+/// it, and with the whole body rotated and shifted far from the origin.
+#[test]
+fn a_boss_foot_window_holds_for_every_seam_and_far_from_origin() {
+    let win = block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]);
+    let base_whole = boss_on_disc(0.0, 0.0);
+    let rf = blended(
+        &base_whole,
+        &[round_ask(boss_foot_edges(&base_whole), 6.0)],
+        &Settings::new(),
+    )
+    .unwrap();
+    let truth = vol(&cut(&rf.done.body, &win));
+    // seams inside the window (0, 5 deg), near the window wall (8.6 deg), and away (35, 90, 180 deg)
+    for (disc_deg, boss_deg) in [
+        (0.0, 0.0),
+        (0.0, 5.0),
+        (35.0, 8.6),
+        (90.0, 35.0),
+        (180.0, 90.0),
+        (45.0, 180.0),
+    ] {
+        let body = cut(&boss_on_disc(disc_deg, boss_deg), &win);
+        let edges = boss_foot_edges(&body);
+        assert!(!edges.is_empty());
+        for proofs in MODES {
+            let done = blended(
+                &body,
+                &[round_ask(edges.clone(), 6.0)],
+                &Settings::new().with_proofs(proofs),
+            )
+            .unwrap_or_else(|e| panic!("seams ({disc_deg}, {boss_deg}) {proofs:?}: {e:?}"));
+            sound(
+                &format!("seams ({disc_deg}, {boss_deg}) {proofs:?}"),
+                &done.done.body,
+            );
+            let v = vol(&done.done.body);
+            assert!(
+                (v - truth).abs() < 1e-5,
+                "seams ({disc_deg}, {boss_deg}) {proofs:?}: {v} vs {truth}"
+            );
+        }
+    }
+    // rotated and shifted far from the origin
+    let turn = scx_num::math::Affine::rotation(
+        scx_num::vector3d::Point3::ORIGIN,
+        scx_num::vector3d::Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap();
+    let xf =
+        scx_num::math::Affine::translation(scx_num::vector3d::Vec3::new(1000.0, -2000.0, 500.0))
+            * turn;
+    let body = scx_testkit::relations::moved(
+        &cut(&boss_on_disc(35.0, 180.0), &win),
+        &scx_testkit::relations::Map {
+            name: "far",
+            affine: xf,
+            scale: 1.0,
+        },
+    )
+    .unwrap();
+    let inv = xf.inverse().unwrap();
+    let edges: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let m = inv.apply(curve.point(interval.evaluate(0.5)));
+            (fmath::hypot(m.x, m.y) - 20.0).abs() < 1e-4 && (m.z - 12.0).abs() < 1e-4
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!edges.is_empty());
+    for proofs in MODES {
+        let done = blended(
+            &body,
+            &[round_ask(edges.clone(), 6.0)],
+            &Settings::new().with_proofs(proofs),
+        )
+        .unwrap_or_else(|e| panic!("far {proofs:?}: {e:?}"));
+        sound(&format!("far {proofs:?}"), &done.done.body);
+        let v = vol(&done.done.body);
+        assert!((v - truth).abs() < 1e-4, "far {proofs:?}: {v} vs {truth}");
+    }
+}
+
+/// Issue #909 flat-wall counterpart: a round higher than a window in a flat wall matches making
+/// the round first and cutting the window after (including the strip above the window ceiling),
+/// and its all-spline twin obeys geometry promotion.
+#[test]
+fn a_flat_wall_foot_round_higher_than_a_window_matches_round_first() {
+    let plate = block([-40.0, -40.0, 0.0], [80.0, 80.0, 12.0]);
+    let wall = block([-40.0, -20.0, 12.0], [60.0, 40.0, 30.0]);
+    let whole = union(&plate, &wall);
+    let whole_edge = [20.0, 0.0, 12.0];
+    let picks = [[20.0, -10.0, 12.0], [20.0, 10.0, 12.0]];
+    for (h, radii) in [(3.0, &[2.99, 3.5, 6.0][..]), (5.0, &[6.0][..])] {
+        let win = block([0.0, -3.0, 7.0], [50.0, 6.0, 5.0 + h]);
+        let body = cut(&whole, &win);
+        for &r in radii {
+            let rf = built("flat rf", &whole, &[whole_edge], true, r);
+            let truth = vol(&cut(&rf[0].done.body, &win));
+            for done in built(&format!("flat h={h} r={r}"), &body, &picks, true, r) {
+                let v = vol(&done.done.body);
+                assert!((v - truth).abs() < 1e-5, "flat h={h} r={r}: {v} vs {truth}");
+            }
+        }
+    }
+    // all-spline twin: promotion on builds the same round; promotion off refuses by name
+    let win = block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]);
+    let twin = scx_bodyq::nurbs_twin(&cut(&whole, &win), &[]).unwrap().body;
+    let rf = built("flat twin rf", &whole, &[whole_edge], true, 6.0);
+    let truth = vol(&cut(&rf[0].done.body, &win));
+    let ask = [round_ask(edges_at(&twin, &picks), 6.0)];
+    let done = blended(&twin, &ask, &Settings::new()).unwrap();
+    sound("flat twin", &done.done.body);
+    assert!((vol(&done.done.body) - truth).abs() < 1e-4);
+    let off = Settings::new().with_geometry_promotion_disabled(true);
+    assert!(matches!(
+        blended(&twin, &ask, &off),
+        Err(InsertError::BesideOpening {
+            why: BesideWhy::FreeForm,
+            ..
+        })
+    ));
+}
+
+/// Window variants at a boss foot: floor flush with disc top, through-window cutting the disc
+/// bottom, sloped window ceiling, two windows on the same boss, and a chip standing in the window.
+#[test]
+fn boss_foot_window_variants_and_negative_controls() {
+    let whole = boss_on_disc(0.0, 0.0);
+    let rf = blended(
+        &whole,
+        &[round_ask(boss_foot_edges(&whole), 6.0)],
+        &Settings::new(),
+    )
+    .unwrap();
+    // 1. Flush with disc top (cuts boss only, z = 12..15)
+    // 2. Through-window (cuts disc bottom, z = -1..15)
+    // 3. Sloped ceiling (rising from z = 14 at x = 0 to z = 16 at x = 40)
+    let sloped = with_cx(|cx| {
+        let side = polygon(&[[0.0, 7.0], [45.0, 7.0], [45.0, 16.25], [0.0, 14.0]]);
+        let region = Region::new(side, Vec::new(), cx.doc.resolution()).unwrap();
+        let f = frame([0.0, -3.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(6.0)), cx)
+            .unwrap()
+            .body
+    });
+    for (name, win) in [
+        ("flush", block([0.0, -3.0, 12.0], [50.0, 6.0, 3.0])),
+        ("through", block([0.0, -3.0, -1.0], [50.0, 6.0, 16.0])),
+        ("sloped", sloped),
+    ] {
+        let body = cut(&whole, &win);
+        let edges = boss_foot_edges(&body);
+        let truth = vol(&cut(&rf.done.body, &win));
+        for proofs in MODES {
+            let done = blended(
+                &body,
+                &[round_ask(edges.clone(), 6.0)],
+                &Settings::new().with_proofs(proofs),
+            )
+            .unwrap_or_else(|e| panic!("{name} {proofs:?}: {e:?}"));
+            sound(&format!("{name} {proofs:?}"), &done.done.body);
+            let v = vol(&done.done.body);
+            assert!(
+                (v - truth).abs() < 1e-4,
+                "{name} {proofs:?}: {v} vs {truth}"
+            );
+        }
+    }
+    // 4. Two windows on opposite sides of the boss: both arcs picked -> matches round-first
+    let two_wins = union(
+        &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
+        &block([-50.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
+    );
+    let body = cut(&whole, &two_wins);
+    let edges = boss_foot_edges(&body);
+    assert_eq!(edges.len(), 2);
+    let truth = vol(&cut(&rf.done.body, &two_wins));
+    for proofs in MODES {
+        let done = blended(
+            &body,
+            &[round_ask(edges.clone(), 6.0)],
+            &Settings::new().with_proofs(proofs),
+        )
+        .unwrap_or_else(|e| panic!("two windows {proofs:?}: {e:?}"));
+        sound(&format!("two windows {proofs:?}"), &done.done.body);
+        let v = vol(&done.done.body);
+        assert!(
+            (v - truth).abs() < 1e-4,
+            "two windows {proofs:?}: {v} vs {truth}"
+        );
+    }
+    // 5. Negative control: a chip standing in the window prevents filling across it
+    let chipped = cut(
+        &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
+        &block([19.0, -0.5, 9.0], [3.0, 1.0, 4.0]),
+    );
+    let body = cut(&whole, &chipped);
+    let edges = boss_foot_edges(&body);
+    assert!(blended(&body, &[round_ask(edges, 6.0)], &Settings::new()).is_err());
+}
+
+/// A single shallow slot on a circular rim leaves one open circular arc whose two ends face each
+/// other across the slot; blending past the slot's floor matches blending the closed rim first.
+#[test]
+fn a_single_shallow_slot_on_a_circular_rim_is_one_blend() {
+    let slot = block([12.0, -1.0, 9.0], [20.0, 2.0, 5.0]);
+    for deg in [0.0_f64, 35.0, 180.0] {
+        let a = deg.to_radians();
+        let disc = with_cx(|cx| {
+            let f = frame(
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [fmath::cos(a), fmath::sin(a), 0.0],
+            );
+            scx_make::cylinder(&f, mm(20.0), mm(10.0), cx).unwrap().body
+        });
+        let body = cut(&disc, &slot);
+        let rim = |b: &Brep| -> Vec<EdgeId> {
+            b.edges()
+                .filter(|e| {
+                    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let m = curve.point(interval.evaluate(0.5));
+                    (fmath::hypot(m.x, m.y) - 20.0).abs() < 1e-4 && (m.z - 10.0).abs() < 1e-4
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let cut_rim = rim(&body);
+        for &(round, r) in &[(true, 0.9), (true, 2.0), (false, 2.0)] {
+            let rf = blended(&disc, &[asked(rim(&disc), round, r)], &Settings::new()).unwrap();
+            let truth = vol(&cut(&rf.done.body, &slot));
+            for proofs in MODES {
+                let done = blended(
+                    &body,
+                    &[asked(cut_rim.clone(), round, r)],
+                    &Settings::new().with_proofs(proofs),
+                )
+                .unwrap_or_else(|e| {
+                    panic!("single slot deg={deg} round={round} r={r} {proofs:?}: {e:?}")
+                });
+                sound(
+                    &format!("single slot deg={deg} round={round} r={r} {proofs:?}"),
+                    &done.done.body,
+                );
+                let v = vol(&done.done.body);
+                assert!(
+                    (v - truth).abs() < 1e-5,
+                    "single slot deg={deg} round={round} r={r} {proofs:?}: {v} vs {truth}"
+                );
+            }
+        }
+    }
+    // Negative control: two slots on a disc rim with only ONE arc picked must not cross the
+    // unpicked arc; it stops cleanly at its own walls for r = 0.9.
+    let disc = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        scx_make::cylinder(&f, mm(20.0), mm(10.0), cx).unwrap().body
+    });
+    let two_slots = union(
+        &block([12.0, -1.0, 9.0], [20.0, 2.0, 5.0]),
+        &block([-32.0, -1.0, 9.0], [20.0, 2.0, 5.0]),
+    );
+    let body = cut(&disc, &two_slots);
+    let one_arc = vec![edge_at(&body, [0.0, 20.0, 10.0])];
+    let done = blended(&body, &[round_ask(one_arc, 0.9)], &Settings::new()).unwrap();
+    sound("one of two arcs", &done.done.body);
+    let full = blended(
+        &disc,
+        &[round_ask(edges_at(&disc, &[[20.0, 0.0, 10.0]]), 0.9)],
+        &Settings::new(),
+    )
+    .unwrap();
+    let half_taken = 0.5 * (vol(&body) - vol(&cut(&full.done.body, &two_slots)));
+    let got_taken = vol(&body) - vol(&done.done.body);
+    assert!(
+        (got_taken - half_taken).abs() < 1e-4,
+        "one of two arcs: {got_taken} vs {half_taken}"
+    );
+}

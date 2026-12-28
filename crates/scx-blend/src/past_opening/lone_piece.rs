@@ -1862,7 +1862,7 @@ impl LoneEnd {
             frame,
             profile,
             levels,
-            stands,
+            stands: stands.into_iter().collect(),
             supports,
             lids,
             beyond,

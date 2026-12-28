@@ -347,9 +347,10 @@ struct PastOpening {
     profile: Region,
     /// The column's extent along the direction from the frame's origin.
     levels: [f64; 2],
-    /// The part of the column taken, where that is not all of it: past the NURBS face it
-    /// stands through (row `PF7262`).
-    stands: Option<Support>,
+    /// The parts of the column taken, where that is not all of it: past a NURBS face it
+    /// stands through (row `PF7262`), a cone's turned solid, or an opening's own flat faces
+    /// across from its floors or leaning to its run.
+    stands: Vec<Support>,
     /// The material of the round's two faces at its end, carried on.
     supports: [Support; 2],
     /// The material of the faces the walls rise to over the floor.
@@ -1024,7 +1025,7 @@ fn plan_at(
             frame,
             profile,
             levels,
-            stands: None,
+            stands: Vec::new(),
             supports: [a, c],
             lids,
             beyond,
@@ -1481,7 +1482,7 @@ fn plan_over_at(
         frame,
         profile,
         levels,
-        stands: None,
+        stands: Vec::new(),
         supports: [sa, sc],
         lids,
         beyond,
@@ -1888,13 +1889,16 @@ fn column(p: &PastOpening, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
         .iter()
         .map(|h| h.segments().to_vec())
         .collect();
-    let Some(col) = m.prism(&p.frame, outer, holes, p.levels, cx)? else {
+    let Some(mut col) = m.prism(&p.frame, outer, holes, p.levels, cx)? else {
         return Ok(None);
     };
-    match &p.stands {
-        Some(past) => within(&col, past, m, cx),
-        None => Ok(Some(col)),
+    for past in &p.stands {
+        let Some(cut) = within(&col, past, m, cx)? else {
+            return Ok(None);
+        };
+        col = cut;
     }
+    Ok(Some(col))
 }
 
 /// The material of `s` within `within`: `None` where a step gives nothing.
