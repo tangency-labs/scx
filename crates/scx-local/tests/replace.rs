@@ -2086,6 +2086,11 @@ fn post_with_bevel() -> Brep {
 #[test]
 fn a_translated_seam_leaves_a_divider_on_the_bevel() {
     use scx_num::math::Affine;
+    let check = |b: &Brep| {
+        let result = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+        assert_eq!(result.class, Class::Solid);
+        assert!(result.is_clean(), "{result:?}");
+    };
     let body = post_with_bevel();
     let bevel = body
         .faces()
@@ -2113,7 +2118,7 @@ fn a_translated_seam_leaves_a_divider_on_the_bevel() {
         };
         let reference = shifted(&body, dy);
         let moved = shifted(&cut, dy);
-        assert_eq!(class(&moved.body), Class::Solid);
+        check(&moved.body);
         close(vol(&moved.body), vol(&reference.body));
         assert_eq!(moved.body.faces().len(), cut.faces().len());
         assert_eq!(moved.body.edges().len(), cut.edges().len() + 1);
@@ -2121,7 +2126,7 @@ fn a_translated_seam_leaves_a_divider_on_the_bevel() {
         // The bounded trace between the two corners shrinks to a point
         // when the intersection becomes a circle again.
         let back = shifted(&moved.body, -dy);
-        assert_eq!(class(&back.body), Class::Solid);
+        check(&back.body);
         close(vol(&back.body), vol(&cut));
         assert_eq!(back.body.faces().len(), cut.faces().len());
         assert_eq!(back.body.edges().len(), cut.edges().len());
