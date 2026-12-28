@@ -6956,7 +6956,7 @@ fn run_on_read<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RunOnRead<'a>>, PlanError> {
-    let read_err = |edge: EdgeId| move |cause: TraceError| PlanError::Read { edge, cause };
+    let read_err = |edge| move |cause| plan_read(edge, cause);
     let Some(a) = run_on_face(body, e, o)? else {
         return Ok(None);
     };
@@ -9252,6 +9252,37 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// The two edges share one face. Reading the first edge spends
+    /// one unit per side, even before comparing their heights.
+    #[test]
+    fn a_short_run_on_read_reports_its_budget() {
+        let body = made::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let edge = body.faces().next().unwrap().uses().next().unwrap();
+        let read = |budget: &mut Budget| {
+            super::run_on_read(
+                &body,
+                edge.end().id(),
+                edge.edge().id(),
+                edge.next().edge().id(),
+                budget,
+                &Stop::new(),
+            )
+        };
+        assert!(read(&mut Budget::unlimited()).is_ok());
+        for limit in [0, 1] {
+            assert!(matches!(
+                read(&mut Budget::new(limit)),
+                Err(super::PlanError::Exhausted(_))
+            ));
+        }
+    }
 
     /// Row PF7913 (review 1259Y): a rail's leave is read onto the end face only over the one edge
     /// that face shares with the rail's own. A bow's flat wall and its curved one meet along both

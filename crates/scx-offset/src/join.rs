@@ -969,7 +969,9 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    if matches!(offsetting, Offsetting::Faces) {
+    let faces = matches!(offsetting, Offsetting::Faces);
+    let planar = faces && crate::planar::takes(body, asks);
+    if faces && !planar {
         let swept = counted(
             &mut budget,
             cx,
@@ -980,6 +982,20 @@ fn gated(
             cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
             return settled(done, &mut budget).map(Gated::passed);
         }
+    }
+    // A finite sloping shelf cuts the floor's rim. Extending its
+    // old neighbours first may intersect nearly parallel supports
+    // arbitrarily far outside the solid. Use the same planar winding
+    // rule as for other known changes of topology, before building.
+    if planar
+        && asks.len() == 1
+        && let Some(id) = crate::direct::shoulder::at_shelf(body, asks, cx, &mut budget)?
+    {
+        let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: vec![id],
+            cause: None,
+        });
+        return resolve(body, asks, changes, &mut budget, cx).map(Gated::unpassed);
     }
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
@@ -1088,18 +1104,15 @@ pub(crate) fn settled(
 /// The body less the space the flat faces `asks` sweep into it, where one passes through or
 /// onto a face it is not beside: a pocket's floor past a bore, which would leave the bore
 /// whole inside the pocket (the pin's `swept_face::settled`, #36456,
-/// [`scx_local::moved_through`]). `None` where none does, where a body of planes alone is the
-/// planar route's ([`crate::planar`]), and where the space would part the
-/// body or leave it touching itself, which the join names or resolves.
+/// [`scx_local::moved_through`]). Called outside the planar route ([`crate::planar`]).
+/// `None` where none does or the space would part the body or leave it
+/// touching itself, which the join names or resolves.
 fn swept(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     use scx_boolean::BooleanError;
-    if crate::planar::takes(body, asks) {
-        return Ok(None);
-    }
     let Some(with) = moved_planes(body, asks) else {
         return Ok(None);
     };

@@ -457,5 +457,18 @@ fn no_offset_reports_more_work_than_its_limit() {
         ("slot", "offset", 428, 0),
         ("slot", "move", 98, 0),
     ];
+    // Add the shelf searches to the pinned construction costs.
+    // The slot has 24 wall uses and the pocket 16, plus four rim
+    // uses each. A move reads that rim again to find a split shelf.
+    // A bore excludes the planar join.
+    let pinned = pinned.map(|(name, entry, work, extra)| {
+        let shelf = match (name, entry) {
+            ("slot", "offset") => 4 + 24,
+            ("pocket past a bore", "move") => 4 + 16 + 4,
+            (_, "move") => 4 + 24 + 4,
+            _ => 0,
+        };
+        (name, entry, work + shelf, extra)
+    });
     assert_eq!(costs, pinned);
 }

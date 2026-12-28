@@ -4276,6 +4276,19 @@ fn return_a_distant_floor_to_a_sloping_shelf() {
             assert!((valid(&r.body, cx) - want).abs() < 1e-6);
             (r.body, kept[0])
         };
+        // Past the far end of the slope the original floor walls
+        // cannot all be extended to meet. Cross in a single move,
+        // then pick the floor again and come back to the far end.
+        let far = depth + (2. + 6. * c - 10.5 * s) * s / c;
+        let at_far = volume - 22. * 23.25 * (far - depth);
+        let (past, kept) = moved(&body, floor, -far - 0.0001, at_far - 22. * 23.25 * 0.0001);
+        let (back, end) = moved(&past, kept, 0.0001, at_far);
+        assert!(
+            back.face(end)
+                .unwrap()
+                .uses()
+                .all(|u| (u.start().point().z - o.z + 9. - far).abs() < 1e-8)
+        );
         let (before, id) = moved(&body, floor, -depth, volume);
         let (cut, next) = moved(&before, id, -0.0002, volume - 22. * 23.25 * 0.0002);
         let (after, _) = moved(&cut, next, 0.0002, volume);

@@ -48,7 +48,20 @@ pub(super) type Piece = (Curve, Extent1d);
 /// Read the finite edges on the stationary wall. In the wall's plane,
 /// project the nearer end of the shelf edge onto the picked rim. Only
 /// an interior point witnesses contact, never an infinite extension.
-pub(crate) fn at_shelf(b: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
+pub(crate) fn at_shelf(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<FaceId>, OffsetError> {
+    super::end::scan(cx, budget, |tick| reached(b, asks, tick))
+}
+
+fn reached(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<FaceId> {
     let zone = b.resolution().zone().mm();
     let eps = 64. * f64::EPSILON;
     if !matches!(asks.len(), 1 | 2)
@@ -72,6 +85,7 @@ pub(crate) fn at_shelf(b: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
         };
         let mut met = false;
         for rim in end.uses() {
+            tick()?;
             let wall = b.face(other(rim)?)?;
             let (_, normal) = outward_plane(wall)?;
             if normal.dot(out).abs() > eps {
@@ -84,6 +98,7 @@ pub(crate) fn at_shelf(b: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
             let span = rim.end().point() - a;
             let along = span.normalized()?.as_vec();
             for side in wall.uses() {
+                tick()?;
                 let left = side.start().point();
                 let right = side.end().point();
                 let h = (a - left).dot(out);
@@ -147,11 +162,13 @@ pub(crate) fn pull_pair(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<crate::Offset>>, OffsetError> {
     let [a, z] = asks else { return Ok(None) };
-    let Some(id) = at_shelf(b, asks) else {
+    let mut budget = cx.budget();
+    let Some(id) = at_shelf(b, asks, cx, &mut budget)? else {
+        cx.scratch.note_unreported(budget.used());
         return Ok(None);
     };
+    let read = budget.used();
     let (end, wall) = if id == a.0 { (a, z) } else { (z, a) };
-    let mut budget = cx.budget();
     let mut pull = |body: &Brep, ask| {
         super::stage(
             cx,
@@ -166,7 +183,9 @@ pub(crate) fn pull_pair(
         return Err(super::topology(&[a.0, z.0]));
     };
     let last = pull(&first.body, (*carried, end.1))?;
-    Ok(Some(first.then(last)))
+    let mut done = first.then(last);
+    done.report = done.report.plus_work(read);
+    Ok(Some(done))
 }
 
 /// The parallel ends across the walls beside a support, ahead of it.
@@ -1065,7 +1084,12 @@ pub(super) fn move_end(
 /// Look for a sloping face at the joint. At the far limit the slope
 /// itself borders the end, at the other tip of one of those spans.
 /// A bevel elsewhere on the rim must keep its own construction.
-fn split_shelf(b: &Brep, end: Face<'_>, out: Vec3) -> Option<()> {
+fn split_shelf(
+    b: &Brep,
+    end: Face<'_>,
+    out: Vec3,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
     let eps = 64. * f64::EPSILON;
     let other = |u: Use<'_>| {
         let f = u.edge().fins().find(|f| f.face != u.face().id())?;
@@ -1075,6 +1099,7 @@ fn split_shelf(b: &Brep, end: Face<'_>, out: Vec3) -> Option<()> {
     let mut along = None;
     let mut tips = BTreeSet::new();
     for rim in end.uses() {
+        tick()?;
         let wall = other(rim)?;
         let (_, n) = outward_plane(wall)?;
         if n.dot(out).abs() > eps {
@@ -1090,6 +1115,7 @@ fn split_shelf(b: &Brep, end: Face<'_>, out: Vec3) -> Option<()> {
         let joint = rim.end().id();
         for (part, tip) in [(wall, rim.start().id()), (next, rim.next().end().id())] {
             for edge in part.uses() {
+                tick()?;
                 let slant = other(edge)?;
                 if slant.id() == end.id() {
                     continue;
@@ -1125,14 +1151,17 @@ pub(super) fn across_shelf(
     };
     let zone = b.resolution().zone().mm();
     let distance = d.mm();
-    if !distance.is_finite()
-        || distance.abs() <= zone
-        || end.loops().count() != 1
-        || split_shelf(b, end, out).is_none()
-    {
+    if !distance.is_finite() || distance.abs() <= zone || end.loops().count() != 1 {
         return Ok(None);
     }
     let mut budget = cx.budget();
+    // An unfinished probe picked no construction. Leave the spent
+    // work on the caller's meter, and always propagate a stop.
+    match super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, tick)) {
+        Ok(Some(())) => {}
+        Ok(None) | Err(OffsetError::Exhausted) => return Ok(None),
+        Err(e) => return Err(e),
+    }
     for _ in b.faces() {
         super::tick(cx, &mut budget)?;
     }
@@ -1225,4 +1254,56 @@ fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
         drawn: Frame::new(Point3::new(0., 0., 0.), z, x)?,
         placed: Frame::new(here, z, x)?,
     })
+}
+
+/// A box has no shelf. Both probes must still count the edges they
+/// read, and a stopped probe must not select the next construction.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Stop;
+    let doc = Document::default();
+    let frame = Frame::new(Point3::new(0., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+    let body = scx_make::block(
+        &frame,
+        [Length::from_mm(10.); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let asks = [(body.faces().next().unwrap().id(), Length::from_mm(-1.))];
+    let mut pc = PlainCx::new();
+    let mut budget = Budget::unlimited();
+    assert!(
+        at_shelf(&body, &asks, &mut pc.cx(&doc), &mut budget)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(budget.used(), 4 + 4 * 4);
+    assert_eq!(pc.charged(), budget.used());
+    assert!(
+        across_shelf(&body, &asks, &mut pc.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(pc.charged(), budget.used() + 4);
+    let mut limited = PlainCx::with_budget(1);
+    assert!(
+        across_shelf(&body, &asks, &mut limited.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(limited.charged(), 2);
+    let stop = Stop::new();
+    stop.set();
+    let cx = &mut pc.cx_stopping(&doc, &stop);
+    assert!(matches!(
+        across_shelf(&body, &asks, cx),
+        Err(OffsetError::Stopped)
+    ));
+    assert!(matches!(
+        at_shelf(&body, &asks, cx, &mut budget),
+        Err(OffsetError::Stopped)
+    ));
 }
