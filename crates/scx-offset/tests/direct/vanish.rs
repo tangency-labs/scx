@@ -4221,3 +4221,73 @@ fn pull_a_floor_past_a_sloping_shelf() {
         }
     }
 }
+
+/// A small cut just past first contact leaves a joint in the long
+/// straight side. The floor must be able to return to contact, with
+/// the same corners and the same stock to either side of the joint.
+#[test]
+fn return_a_distant_floor_to_a_sloping_shelf() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (sn, cs) = scx_num::fmath::sin_cos(30_f64.to_radians());
+    let x = Vec3::new(cs, sn, 0.);
+    let y = Vec3::new(-sn, cs, 0.);
+    let (s, c) = scx_num::fmath::sin_cos(0.03);
+    let along = x * c + Vec3::Z * s;
+    let up = Vec3::Z * c - x * s;
+    let depth = 11. - s * 6. - c * 10.5;
+    for distance in [0., 10_000., 630_000.] {
+        let o = Point3::new(distance, -0.35 * distance, 1.1 * distance);
+        let at = o + (x * 9. + y * 6. + Vec3::Z * 2. - along * 6. - y * 7. - up * 10.5);
+        let tool = scx_make::block(
+            &Frame::new(at, up, along).unwrap(),
+            [mm(12.), mm(14.), mm(21.)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let base = o + (x * -11. + y * -11.625 - Vec3::Z * 9.);
+        let block = scx_make::block(
+            &Frame::new(base, Vec3::Z, x).unwrap(),
+            [mm(22.), mm(23.25), mm(18.)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let body = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+            .compact()
+            .0;
+        let floor = body
+            .faces()
+            .find(
+                |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99999),
+            )
+            .unwrap()
+            .id();
+        let volume = valid(&body, cx) - 22. * 23.25 * depth;
+        let mut moved = |b: &Brep, id: FaceId, by: f64, want: f64| {
+            let r = direct::move_faces(b, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            no_tool(&r.changes);
+            let kept = r.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            assert!((valid(&r.body, cx) - want).abs() < 1e-6);
+            (r.body, kept[0])
+        };
+        let (before, id) = moved(&body, floor, -depth, volume);
+        let (cut, next) = moved(&before, id, -0.0002, volume - 22. * 23.25 * 0.0002);
+        let (after, _) = moved(&cut, next, 0.0002, volume);
+        assert_eq!(before.faces().len(), after.faces().len());
+        assert_eq!(before.edges().len(), after.edges().len());
+        assert_eq!(before.vertices().len(), after.vertices().len());
+        for v in before.vertices() {
+            assert!(
+                after
+                    .vertices()
+                    .any(|w| (w.point() - v.point()).length() < 1e-8)
+            );
+        }
+    }
+}

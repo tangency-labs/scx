@@ -397,7 +397,17 @@ pub(super) fn prism(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Prism, OffsetError> {
-    let CurveRegion { region, joins } = profile(b, id, outline, frame, cx, budget)?;
+    let shape = profile(b, id, outline, frame, cx, budget)?;
+    sweep_profile(shape, frame, span, cx, budget)
+}
+
+fn sweep_profile(
+    CurveRegion { region, joins }: CurveRegion,
+    frame: &Frame,
+    span: scx_make::Span,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Prism, OffsetError> {
     let made = cx
         .metered(budget, |cx| {
             scx_make::extrude_joined(&region, &joins, frame, span, cx)
@@ -878,12 +888,24 @@ pub(super) fn advance_over(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
+    advance_in(b, (id, own), (outline, spared), None, distance, cx, budget)
+}
+
+fn advance_in(
+    b: &Brep,
+    (id, own): (FaceId, &BTreeSet<FaceId>),
+    (outline, spared): (&[Piece], &[Point3]),
+    frames: Option<(&Frame, &Frame)>,
+    distance: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
     let invalid = || super::topology(&[id]);
     let face = b.face(id).ok_or_else(invalid)?;
     let Surface::Plane(s) = face.surface() else {
         return Err(invalid());
     };
-    let frame = s.frame();
+    let (drawn, frame) = frames.unwrap_or_else(|| (s.frame(), s.frame()));
     let (_, out) = outward_plane(face).ok_or_else(invalid)?;
     let rise = distance * frame.z().as_vec().dot(out);
     let span = scx_make::Span::new(Length::from_mm(rise.min(0.)), Length::from_mm(rise.max(0.)));
@@ -892,7 +914,8 @@ pub(super) fn advance_over(
         .transformed(&Affine::translation(out * distance))
         .map_err(|_| invalid())?
         .0;
-    let tool = prism(b, id, outline, frame, span, cx, budget)?;
+    let shape = profile(b, id, outline, drawn, cx, budget)?;
+    let tool = sweep_profile(shape, frame, span, cx, budget)?;
     // The cap the end becomes, by its place in the span.
     let [start, stop] = tool.caps;
     let ahead = if rise > 0. { stop } else { start };
@@ -1120,10 +1143,11 @@ pub(super) fn across_shelf(
         return Ok(None);
     }
     let outline = straight_spans(b, end, out).ok_or_else(|| super::topology(&[id]))?;
-    let mut made = advance_over(
+    let mut made = advance_in(
         b,
         (id, &own_faces(b, end)),
-        (&outline, &[]),
+        (&outline.pieces, &[]),
+        Some((&outline.drawn, &outline.placed)),
         distance,
         cx,
         &mut budget,
@@ -1135,32 +1159,70 @@ pub(super) fn across_shelf(
     Ok(Some(made))
 }
 
+/// The same axes near zero for drawing and on the end for sweeping.
+/// Keep the region in the placed frame for subsequent contact tests.
+struct Shelf {
+    pieces: Vec<Piece>,
+    drawn: Frame,
+    placed: Frame,
+}
+
 /// A joint marks a change of neighbour on the stock, not a corner of
 /// the tool. Extruding it as a corner would leave a strip and two new
 /// seams at the old location of the joint. Intersect each wall normal
 /// with the end plane to read the direction even on very short spans.
 /// Only the tool is drawn anew. The stock retains its complete history.
-fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Vec<Piece>> {
+fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Shelf> {
+    let Surface::Plane(plane) = end.surface() else {
+        return None;
+    };
+    let frame = plane.frame();
+    let z = frame.z().as_vec();
+    let x = frame.x().as_vec();
+    let first = end.uses().next()?.start().point();
+    let here = first - out * (first - frame.origin()).dot(out);
     let line = |rim: Use<'_>| {
         let side = rim.edge().fins().find(|f| f.face != end.id())?;
         let (_, n) = outward_plane(b.face(side.face)?)?;
         Some(n.cross(out).normalized()?.as_vec())
     };
-    let mut corners = Vec::new();
+    // Two distant rounded vertices give a poor direction for a
+    // short side. Meet the supporting lines in local coordinates so
+    // the next edit still sees a straight run at a change of wall.
+    let mut sides = Vec::new();
     for rim in end.uses() {
-        if line(rim)?.cross(line(rim.next())?).length() > 64. * f64::EPSILON {
-            corners.push(rim.end().point());
+        let next = line(rim.next())?;
+        if line(rim)?.cross(next).length() > 64. * f64::EPSILON {
+            sides.push((rim.end().point() - here, next));
         }
     }
-    if corners.len() < 3 {
+    if sides.len() < 3 {
         return None;
+    }
+    let mut corners = Vec::with_capacity(sides.len());
+    for (&(p, u), &(q, v)) in sides.iter().zip(sides.iter().cycle().skip(1)) {
+        let det = u.cross(v).dot(out);
+        if det.abs() <= 64. * f64::EPSILON {
+            return None;
+        }
+        let a = p + u * ((q - p).cross(v).dot(out) / det);
+        let corner = a - out * a.dot(out);
+        if (corner - q).length() > b.resolution().zone().mm() {
+            return None;
+        }
+        corners.push(corner.to_point());
     }
     let unit = Extent1d::new(0., 1.)?;
     let pairs = corners.iter().zip(corners.iter().cycle().skip(1));
-    pairs
+    let pieces = pairs
         .map(|(&p, &q)| {
             let segment = scx_curve::Line::new(p, q - p).ok()?;
             Some((Curve::Line(segment), unit))
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some(Shelf {
+        pieces,
+        drawn: Frame::new(Point3::new(0., 0., 0.), z, x)?,
+        placed: Frame::new(here, z, x)?,
+    })
 }
