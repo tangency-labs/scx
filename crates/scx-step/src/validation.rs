@@ -12,7 +12,8 @@
 //! a part has through two representations is one figure for [`read`] and [`check`], in the first
 //! context that gives it a size, and one for each representation in [`compare`].
 //!
-//! A property is a `PROPERTY_DEFINITION` named `geometric validation property`, whose
+//! A property is a `PROPERTY_DEFINITION` named `geometric validation property`, or described as one
+//! where its name is another (`volume of #4613`), and so for the kinds below. Its
 //! `PROPERTY_DEFINITION_REPRESENTATION` gives a representation of its values:
 //! - `MEASURE_REPRESENTATION_ITEM`s named `volume measure` (a `VOLUME_MEASURE`), and
 //!   `surface area measure`, `wetted area measure` (the outer shells' area) and
@@ -57,6 +58,7 @@ mod attributes;
 mod compare;
 mod group_range;
 mod items;
+mod known;
 mod limits;
 mod meshes;
 mod numbers;
@@ -68,6 +70,7 @@ pub use attributes::AttributeCount;
 pub use compare::{Found, compare, needed, unit_name};
 pub use items::measure_items;
 pub(crate) use items::within;
+pub(crate) use known::kind;
 pub use limits::{Limits, Near};
 pub use outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 
@@ -219,10 +222,10 @@ fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
     lengths.all(|other| other == Some(mm)).then_some(mm)
 }
 
-/// The file's properties named `wanted`, in the order of their
+/// The file's validation properties of the kind `wanted` ([`kind`]), in the order of their
 /// `PROPERTY_DEFINITION_REPRESENTATION`s.
 fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
-    properties_that(ex, |_, p| named(p.first(), wanted))
+    properties_that(ex, |_, p| kind(p) == Some(wanted))
 }
 
 /// The file's properties that `wanted` picks by id and parameters, in the order of their

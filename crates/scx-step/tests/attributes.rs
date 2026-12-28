@@ -841,7 +841,8 @@ fn what_is_read_elsewhere_is_not_an_attribute() {
     assert_eq!(read.attributes, []);
 }
 
-/// The other readers know a property by its own whole name. One that only ends like theirs is an
+/// The other readers know a property by its own whole name, or a validation property by its whole
+/// description where the name is of none. One that only ends like theirs is an
 /// attribute, with an association or alone, and so is one whose general property has the name of
 /// theirs. A property of their name is theirs whatever its general property is called, but not
 /// where it has no value of its own, which they do not look for in the general one.
@@ -851,6 +852,11 @@ fn only_a_name_another_reader_takes_is_left_to_it() {
     let renamed = |at, general: &str, name: &str| {
         attribute(at, general, PART, &text("blue")).replace(&own(general), &own(name))
     };
+    let described = |at, name: &str, description: &str| {
+        let was = format!("{},''", own(name));
+        attribute(at, name, PART, &text("blue"))
+            .replace(&was, &format!("{},'{description}'", own(name)))
+    };
     let entities = attribute(100, "supplier validation property", PART, &text("blue"))
         + &renamed(110, "geometric validation property", "colour")
         + &renamed(120, "semantic text", "colour")
@@ -858,7 +864,12 @@ fn only_a_name_another_reader_takes_is_left_to_it() {
         + &attribute(140, "attribute validation property", PART, &text("blue"))
         + &renamed(150, "colour", " PMI Validation Property ")
         + &renamed(160, "colour", "geometric validation property")
-            .replace("REPRESENTATION(#161,", "REPRESENTATION(#160,");
+            .replace("REPRESENTATION(#161,", "REPRESENTATION(#160,")
+        // Said in the description to be theirs, and to be one that is an attribute too.
+        + &described(170, "volume of #20", "Geometric Validation Property")
+        + &described(180, "views", "pmi validation property")
+        + &described(190, "facets", "tessellated validation property")
+        + &described(200, "attribute validation property", "geometric validation property");
     let read = all(&file(MM, &entities));
     let found: Vec<(u64, &str)> = read
         .attributes
@@ -875,9 +886,12 @@ fn only_a_name_another_reader_takes_is_left_to_it() {
             (130, "supplier validation property"),
             (145, "attribute validation property"),
             (165, "colour"),
+            (195, "facets"),
+            (205, "attribute validation property"),
         ]
     );
-    assert_eq!(reasons(&read.left_out), [(155, Reason::Validation)]);
+    let theirs = [155, 175, 185].map(|entity| (entity, Reason::Validation));
+    assert_eq!(reasons(&read.left_out), theirs);
 }
 
 /// A value whose unit is an entity of another kind is listed with that entity, not returned under

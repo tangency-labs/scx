@@ -4,21 +4,18 @@
 
 use scx_p21::exchange::{Exchange, Instance, Param};
 
+use crate::validation::kind;
+
 /// The name every PMI validation property carries.
 pub(crate) const PROPERTY: &str = "pmi validation property";
 
 /// Most items the properties of one file have together, one shared by several once for each.
 const MAX_LISTED: usize = 1_000_000;
 
-/// The attributes of `e` if it is a PMI validation property: by its name, or by its description
-/// where the name is the figure's (NIST `stc_09`).
+/// The attributes of `e` if it is a PMI validation property ([`kind`]).
 pub(crate) fn property(e: &Instance) -> Option<&[Param]> {
     let p = e.record("PROPERTY_DEFINITION")?;
-    let is = |k: usize| {
-        let word = p.get(k).and_then(Param::as_str).unwrap_or("");
-        word.trim().eq_ignore_ascii_case(PROPERTY)
-    };
-    (is(0) || is(1)).then_some(p)
+    (kind(p) == Some(PROPERTY)).then_some(p)
 }
 
 /// What PMI validation property `#id` is of; `None` for any other entity.

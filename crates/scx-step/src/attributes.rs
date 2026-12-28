@@ -43,7 +43,7 @@ use crate::composite;
 use crate::material;
 use crate::pmi::generals::{CLASS, DEFAULTS};
 use crate::pmi::property::PROPERTY as PMI_VALIDATION;
-use crate::validation::{Gathered, Numbers, Says, decomposition};
+use crate::validation::{self, Gathered, Numbers, Says, decomposition};
 
 mod aspect;
 mod measured;
@@ -69,13 +69,6 @@ const VALIDATION: [&str; 2] = ["geometric validation property", PMI_VALIDATION];
 const CHECKS: [&str; 2] = [
     "attribute validation property",
     "tessellated validation property",
-];
-
-/// The names of the other validation properties of the practices: alone, such a property is no
-/// attribute.
-const ALONE: [&str; 2] = [
-    "assembly validation property",
-    "composite validation property",
 ];
 
 /// The name of what a document says of itself, which is no attribute alone.
@@ -358,12 +351,6 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     known.any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Whether `name` is that of a validation property of the recommended practices.
-fn is_check(name: &str) -> bool {
-    let mut names = VALIDATION.iter().chain(&CHECKS).chain(&ALONE);
-    names.any(|n| name.eq_ignore_ascii_case(n))
-}
-
 /// What a representation says.
 #[derive(Clone, Copy, Default)]
 struct Said {
@@ -485,11 +472,9 @@ impl<'a> Reader<'a> {
             general: None,
         };
         let trimmed = self.trimmed(id, name);
-        // Some writers name each check as they like and say in the description that it is one.
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case(OF_DOCUMENT)
-            || is_check(trimmed)
-            || is_check(text(p, 1).trim())
+            || validation::kind(p).is_some()
         {
             return;
         }
@@ -628,8 +613,9 @@ impl<'a> Reader<'a> {
         if name.eq_ignore_ascii_case("semantic text") {
             return Some(Reason::Note);
         }
+        let p = self.ex.get(property)?.record("PROPERTY_DEFINITION")?;
         // Those readers go by a property's own representations.
-        (VALIDATION.iter().any(|n| name.eq_ignore_ascii_case(n))
+        (validation::kind(p).is_some_and(|kind| VALIDATION.contains(&kind))
             && self.links.values.contains_key(&property))
         .then_some(Reason::Validation)
     }

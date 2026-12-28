@@ -19,7 +19,7 @@ use scx_step::write::{Attribute, Body, Child, Part, WriteOptions};
 
 mod validation_files;
 
-use validation_files::{at, block, file};
+use validation_files::{at, block, described, file};
 
 /// The file `ex` against the attributes read within `limits` and the PMI read, with no body.
 fn within(ex: &Exchange, limits: &Limits) -> Report {
@@ -1594,4 +1594,46 @@ fn many_groups_may_share_a_long_name_of_a_number() {
     let answers = said(&report(&ex));
     let of_groups = answers.iter().filter(|a| a.1 == Of::InGroup).count();
     assert_eq!(u64::try_from(of_groups).unwrap(), groups);
+}
+
+/// The numbers of attributes and of PMI records are found by the description of their property too,
+/// and are no attributes themselves there: right ones match and wrong ones differ, as with the
+/// kind in the name. A group's own number is not taken from such a property.
+#[test]
+fn numbers_described_as_checks_are_compared() {
+    let on = On::Part(PART);
+    let both = |entities: &str, kind: &str| {
+        let (other, n) = described(entities, kind);
+        assert_eq!(n, 1, "{kind}");
+        [exchange(entities), exchange(&other)]
+    };
+    for n in [1, 2] {
+        let is = if n == 1 { Outcome::Matches } else { off(n, 1) };
+        let number = format!("{n}.");
+        let counts = [
+            ("part user attributes", number.as_str()),
+            ("group user attributes", "3."),
+        ];
+        let entities = text(100, PART) + &stated(PART, &counts);
+        let [named, other] = both(&entities, "attribute");
+        let answers = report(&other);
+        assert_eq!(answers, report(&named), "{n}");
+        assert_eq!(said(&answers)[0], (on, Of::Part, is));
+        assert!(!said(&answers).iter().any(|a| matches!(a.0, On::Group(_))));
+        for ex in [&named, &other] {
+            let read = attributes::read(ex, &Limits::default());
+            assert_eq!(read.attributes.len(), 1);
+        }
+
+        let note = "DESCRIPTIVE_REPRESENTATION_ITEM('','B')";
+        let notes = [(Count::Notes.name(), number.as_str())];
+        let entities = attribute(100, "semantic text", 13, note)
+            + &property(400, "pmi validation property", 13, &notes);
+        let [named, other] = both(&entities, "pmi");
+        let answers = report(&other);
+        assert_eq!(answers, report(&named), "{n}");
+        let of = Kind::Pmi(Count::Notes);
+        let first = &answers.answers[0];
+        assert_eq!((first.on, first.kind, first.outcome), (on, of, is));
+    }
 }

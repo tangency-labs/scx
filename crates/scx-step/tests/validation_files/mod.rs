@@ -259,6 +259,26 @@ pub fn file(parts: &[Part<'_>], opts: &WriteOptions) -> String {
         .text
 }
 
+/// `text` with each `kind` validation property said to be one in its description, under a name of its
+/// own, as NIST `stc_09` has them (`volume of #4613`), and how many there are.
+pub fn described(text: &str, kind: &str) -> (String, usize) {
+    let head = "PROPERTY_DEFINITION('";
+    let named = format!("{head}{kind} validation property',");
+    let mut parts = text.split(named.as_str());
+    let mut out = parts.next().unwrap().to_owned();
+    let mut n = 0;
+    for rest in parts {
+        // The description there was goes: a string without a quote in it, or none.
+        let rest = match rest.strip_prefix('\'') {
+            Some(said) => said.split_once('\'').unwrap().1,
+            None => rest.strip_prefix('$').unwrap(),
+        };
+        out += &format!("{head}value of #{n}','{kind} validation property'{rest}");
+        n += 1;
+    }
+    (out, n)
+}
+
 /// A file read, its parts, and its bodies measured in their part's coordinates.
 pub struct Opened {
     pub ex: Exchange,
