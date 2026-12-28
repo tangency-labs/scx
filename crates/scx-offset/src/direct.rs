@@ -1581,6 +1581,26 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
+    if faces.len() == 1
+        && matches!(
+            request,
+            Request::Motion(Motion::Translate(_) | Motion::Offset(_))
+        )
+        && let Some(asks) = levels(body, faces, request)
+    {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(remaining, |cx| shoulder::across_shelf(body, &asks, cx))? {
+            if asks.iter().any(|(_, d)| d.mm() < 0.) {
+                let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+                if !parted.is_empty() {
+                    return Err(OffsetError::Local(
+                        LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+                    ));
+                }
+            }
+            return Ok(include(made, prior));
+        }
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.

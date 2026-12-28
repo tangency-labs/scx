@@ -4168,7 +4168,7 @@ fn pull_a_floor_past_a_sloping_shelf() {
     };
     let b = stock(20., cx);
     let [bottom,right] = [-Vec3::Z, Vec3::X].map(|n| b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99999)).unwrap().id());
-    for depth in [0.9, 1., 2., 4.] {
+    for depth in [0.9, 1., 2., 52. / 17., 4., 13. / 3.] {
         for ids in [vec![bottom], vec![bottom, right], vec![right, bottom]] {
             let width = if ids.len() == 1 { 20. } else { 20. - depth };
             let want = valid(&stock(width, cx), cx) - width * 20. * depth;
@@ -4182,6 +4182,42 @@ fn pull_a_floor_past_a_sloping_shelf() {
                 face.uses()
                     .all(|u| (u.start().point().z + 10. - depth).abs() < 1e-8)
             );
+            // Start a fresh edit at the contact and on either side of it.
+            // Only the floor is picked again. The right wall stands.
+            for delta in [-0.025, 0.025] {
+                let next =
+                    direct::move_faces(&out.body, kept.as_slice(), Motion::Offset(mm(-delta)), cx)
+                        .unwrap();
+                no_tool(&next.changes);
+                assert!((valid(&next.body, cx) - (want - width * 20. * delta)).abs() < 1e-6);
+                assert_eq!(next.changes.faces.kept(kept[0]).len(), 1);
+                // A fresh cut to the same level leaves no seams where
+                // the previous split used to be.
+                let slab = scx_make::block(
+                    &frame(-10., -10., -11.),
+                    [mm(width), mm(20.), mm(1. + depth + delta)],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let reference = scx_boolean::boolean(
+                    &stock(width, cx),
+                    &slab,
+                    scx_boolean::BooleanOp::Subtract,
+                    cx,
+                )
+                .unwrap()
+                .body;
+                assert_eq!(next.body.faces().len(), reference.faces().len());
+                assert_eq!(next.body.vertices().len(), reference.vertices().len());
+                for p in reference.vertices() {
+                    assert!(
+                        next.body
+                            .vertices()
+                            .any(|q| (q.point() - p.point()).length() < 1e-8)
+                    );
+                }
+            }
         }
     }
 }

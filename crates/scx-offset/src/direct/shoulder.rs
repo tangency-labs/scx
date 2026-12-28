@@ -1033,3 +1033,134 @@ pub(super) fn move_end(
     })?;
     Ok(Some(made))
 }
+
+/// A straight span can be split where a shelf cuts across the moving
+/// face. The two walls beside the split lie on the same plane but
+/// need not face the same way. Extending their trims independently
+/// cannot put the split back together as the end moves.
+///
+/// Look for a sloping face at the joint. At the far limit the slope
+/// itself borders the end, at the other tip of one of those spans.
+/// A bevel elsewhere on the rim must keep its own construction.
+fn split_shelf(b: &Brep, end: Face<'_>, out: Vec3) -> Option<()> {
+    let eps = 64. * f64::EPSILON;
+    let other = |u: Use<'_>| {
+        let f = u.edge().fins().find(|f| f.face != u.face().id())?;
+        b.face(f.face)
+    };
+    let mut at_joint = false;
+    let mut along = None;
+    let mut tips = BTreeSet::new();
+    for rim in end.uses() {
+        let wall = other(rim)?;
+        let (_, n) = outward_plane(wall)?;
+        if n.dot(out).abs() > eps {
+            if along.replace(wall.id()).is_some() {
+                return None;
+            }
+            continue;
+        }
+        let next = other(rim.next())?;
+        if wall.id() == next.id() || n.cross(outward_plane(next)?.1).length() > eps {
+            continue;
+        }
+        let joint = rim.end().id();
+        for (part, tip) in [(wall, rim.start().id()), (next, rim.next().end().id())] {
+            for edge in part.uses() {
+                let slant = other(edge)?;
+                if slant.id() == end.id() {
+                    continue;
+                }
+                let (_, slope) = outward_plane(slant)?;
+                if slope.dot(out) <= eps || slope.cross(out).length() <= eps {
+                    continue;
+                }
+                let ends = edge.edge().ends();
+                at_joint |= ends.contains(&joint);
+                if ends.contains(&tip) {
+                    tips.insert(slant.id());
+                }
+            }
+        }
+    }
+    along.map_or(at_joint, |f| tips.contains(&f)).then_some(())
+}
+
+/// Resume the sweep of a split rim in either direction, up to the
+/// next parallel level. The ordinary step rules own that level.
+pub(super) fn across_shelf(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let &[(id, d)] = asks else { return Ok(None) };
+    let Some(end) = b.face(id) else {
+        return Ok(None);
+    };
+    let Some((_, out)) = outward_plane(end) else {
+        return Ok(None);
+    };
+    let zone = b.resolution().zone().mm();
+    let distance = d.mm();
+    if !distance.is_finite()
+        || distance.abs() <= zone
+        || end.loops().count() != 1
+        || split_shelf(b, end, out).is_none()
+    {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    for _ in b.faces() {
+        super::tick(cx, &mut budget)?;
+    }
+    if !crate::planar::takes(b, asks)
+        || level(end, b, distance.signum())
+            .is_some_and(|levels| levels.next <= distance.abs() + zone)
+    {
+        return Ok(None);
+    }
+    let outline = straight_spans(b, end, out).ok_or_else(|| super::topology(&[id]))?;
+    let mut made = advance_over(
+        b,
+        (id, &own_faces(b, end)),
+        (&outline, &[]),
+        distance,
+        cx,
+        &mut budget,
+    )?;
+    made.report.closed = passed(b, &[(id, distance)], &made);
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut made.body, cx)
+    })?;
+    Ok(Some(made))
+}
+
+/// A joint marks a change of neighbour on the stock, not a corner of
+/// the tool. Extruding it as a corner would leave a strip and two new
+/// seams at the old location of the joint. Intersect each wall normal
+/// with the end plane to read the direction even on very short spans.
+/// Only the tool is drawn anew. The stock retains its complete history.
+fn straight_spans(b: &Brep, end: Face<'_>, out: Vec3) -> Option<Vec<Piece>> {
+    let line = |rim: Use<'_>| {
+        let side = rim.edge().fins().find(|f| f.face != end.id())?;
+        let (_, n) = outward_plane(b.face(side.face)?)?;
+        Some(n.cross(out).normalized()?.as_vec())
+    };
+    let mut corners = Vec::new();
+    for rim in end.uses() {
+        if line(rim)?.cross(line(rim.next())?).length() > 64. * f64::EPSILON {
+            corners.push(rim.end().point());
+        }
+    }
+    if corners.len() < 3 {
+        return None;
+    }
+    let unit = Extent1d::new(0., 1.)?;
+    let pairs = corners.iter().zip(corners.iter().cycle().skip(1));
+    pairs
+        .map(|(&p, &q)| {
+            let segment = scx_curve::Line::new(p, q - p).ok()?;
+            Some((Curve::Line(segment), unit))
+        })
+        .collect()
+}
