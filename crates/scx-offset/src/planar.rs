@@ -2204,15 +2204,15 @@ fn wind(poly: &[Point2], q: Point2) -> i32 {
 }
 
 fn signed_area(l: &[Point2]) -> f64 {
-    let k = l.len();
-    (0..k)
-        .map(|i| {
-            let (a, b) = (
-                get(l, i, Point2::new(0.0, 0.0)),
-                get(l, (i + 1) % k, Point2::new(0.0, 0.0)),
-            );
-            a.x * b.y - a.y * b.x
-        })
+    // At a distant origin the two products in a shoelace term can each
+    // be larger than the entire loop area by more than a mantissa.
+    // Fan from a loop vertex so only differences enter the products.
+    let Some((&p, rest)) = l.split_first() else {
+        return 0.0;
+    };
+    rest.iter()
+        .zip(rest.iter().skip(1))
+        .map(|(&a, &b)| cross2(a - p, b - p))
         .sum::<f64>()
         * 0.5
 }
@@ -2717,6 +2717,28 @@ fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small triangular patch of wall left by an offset still closes
+    /// far from the origin. All coordinates and the area are dyadic.
+    #[test]
+    fn a_small_loop_keeps_its_area_and_winding_after_translation() {
+        let w = 1.0 / 1024.0;
+        let h = 1.0 / 4096.0;
+        let area = w * h * 0.5;
+        for t in [0.0, 524_288.0, -524_288.0] {
+            let a = Point2::new(t, t);
+            let b = Point2::new(t + w, t);
+            let c = Point2::new(t, t + h);
+            assert!((signed_area(&[a, b, c]) - area).abs() < area * f64::EPSILON);
+            assert!((signed_area(&[a, c, b]) + area).abs() < area * f64::EPSILON);
+            let inside = Point2::new(t + w * 0.25, t + h * 0.25);
+            let kept = [(a, b, inside), (b, c, inside), (c, a, inside)];
+            let faces = chain(&kept, 1e-9, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert_eq!(faces.len(), 1);
+        }
+    }
 
     /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.
     fn grid(n: usize) -> Vec<[Point2; 2]> {
