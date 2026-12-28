@@ -667,21 +667,9 @@ fn point_of(p: H2) -> Point2 {
 
 /// A span split in half (de Casteljau at 1/2): the left and the right halves.
 fn halves(c: &[H2]) -> (Vec<H2>, Vec<H2>) {
-    let mut q = c.to_vec();
-    let mut left: Vec<H2> = q.first().copied().into_iter().collect();
-    let mut right: Vec<H2> = q.last().copied().into_iter().collect();
-    while q.len() > 1 {
-        q = q
-            .iter()
-            .zip(q.iter().skip(1))
-            .map(|(&[ax, ay, aw], &[bx, by, bw])| {
-                [(ax + bx) * 0.5, (ay + by) * 0.5, (aw + bw) * 0.5]
-            })
-            .collect();
-        left.extend(q.first().copied());
-        right.extend(q.last().copied());
-    }
-    right.reverse();
+    let [left, right] = scx_num::de_casteljau::split_by(c, |&[ax, ay, aw], &[bx, by, bw]| {
+        [(ax + bx) * 0.5, (ay + by) * 0.5, (aw + bw) * 0.5]
+    });
     (left, right)
 }
 

@@ -283,27 +283,7 @@ fn eval(values: &[f64], t: f64) -> f64 {
 /// The Bernstein values of `values` at `t` split in two (de Casteljau): over `[0, t]` and
 /// `[t, 1]`, sharing the value at `t`.
 fn split(values: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let n = values.len();
-    let mut v = values.to_vec();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    for k in 0..n {
-        if let Some(&x) = v.first() {
-            left.push(x);
-        }
-        if let Some(&x) = v.get(n - 1 - k) {
-            right.push(x);
-        }
-        for i in 0..n.saturating_sub(k + 1) {
-            let (Some(&x), Some(&y)) = (v.get(i), v.get(i + 1)) else {
-                continue;
-            };
-            if let Some(slot) = v.get_mut(i) {
-                *slot = (1.0 - t) * x + t * y;
-            }
-        }
-    }
-    right.reverse();
+    let [left, right] = scx_num::de_casteljau::split_by(values, |&x, &y| (1.0 - t) * x + t * y);
     (left, right)
 }
 

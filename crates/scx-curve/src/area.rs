@@ -426,19 +426,7 @@ fn series(p: &[Vec3<Ivl>], about: &Middle, terms: usize) -> Option<Vec3<Ivl>> {
 
 /// A Bezier piece's control points cut at its middle, `half` the middle of two points.
 fn halves<T: Copy>(points: &[T], half: impl Fn(T, T) -> T) -> [Vec<T>; 2] {
-    let mut row = points.to_vec();
-    let (mut left, mut right) = (Vec::new(), Vec::new());
-    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
-        left.push(a);
-        right.push(b);
-        row = row
-            .iter()
-            .zip(row.iter().skip(1))
-            .map(|(&a, &b)| half(a, b))
-            .collect();
-    }
-    right.reverse();
-    [left, right]
+    scx_num::de_casteljau::split_by(points, |&a, &b| half(a, b))
 }
 
 #[cfg(test)]

@@ -175,17 +175,8 @@ fn components(points: impl Iterator<Item = Vec3>) -> Poly3 {
 
 /// The two halves of a polynomial in Bernstein form (de Casteljau).
 fn halved(c: &[f64]) -> (Vec<f64>, Vec<f64>) {
-    let mut work = c.to_vec();
-    let (mut left, mut right) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
-    while let (Some(&a), Some(&b)) = (work.first(), work.last()) {
-        left.push(a);
-        right.push(b);
-        work = work
-            .windows(2)
-            .map(|w| w.iter().sum::<f64>() * 0.5)
-            .collect();
-    }
-    right.reverse();
+    let [left, right] =
+        scx_num::de_casteljau::split_by(c, |&a, &b| [a, b].into_iter().sum::<f64>() * 0.5);
     (left, right)
 }
 

@@ -207,18 +207,7 @@ fn converged(c: &[H], tol: f64) -> Option<bool> {
 
 /// `c` split at its middle: the half before and the half after (homogeneous de Casteljau).
 fn halves(c: &[H]) -> (Vec<H>, Vec<H>) {
-    let mut w = c.to_vec();
-    let (mut before, mut after) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
-    while let (Some(&f), Some(&l)) = (w.first(), w.last()) {
-        before.push(f);
-        after.push(l);
-        w = w
-            .iter()
-            .zip(w.iter().skip(1))
-            .map(|(&p, &q)| lerp(p, q, 0.5))
-            .collect();
-    }
-    after.reverse();
+    let [before, after] = scx_num::de_casteljau::split_by(c, |&p, &q| lerp(p, q, 0.5));
     (before, after)
 }
 

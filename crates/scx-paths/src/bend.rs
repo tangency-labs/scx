@@ -198,27 +198,15 @@ fn stretches(ctrl: &[[f64; 4]], reach: Reach) -> Vec<(Vec<[f64; 4]>, f64, f64, f
 
 /// The two halves of a Bezier span (de Casteljau at a half, homogeneous).
 fn halved(ctrl: &[[f64; 4]]) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
-    let mut row = ctrl.to_vec();
-    let (mut left, mut right) = (Vec::new(), Vec::new());
-    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
-        left.push(a);
-        right.push(b);
-        row = row
-            .windows(2)
-            .filter_map(|w| match *w {
-                [p, q] => Some(core::array::from_fn(|i| {
-                    let (x, y): (f64, f64) = (p.get(i).copied()?, q.get(i).copied()?);
-                    Some(0.5 * (x + y))
-                })),
-                _ => None,
-            })
-            .filter_map(|p: [Option<f64>; 4]| {
-                let [x, y, z, w] = p;
-                Some([x?, y?, z?, w?])
-            })
-            .collect();
-    }
-    right.reverse();
+    let [left, right] =
+        scx_num::de_casteljau::split_by(ctrl, |&[px, py, pz, pw], &[qx, qy, qz, qw]| {
+            [
+                0.5 * (px + qx),
+                0.5 * (py + qy),
+                0.5 * (pz + qz),
+                0.5 * (pw + qw),
+            ]
+        });
     (left, right)
 }
 

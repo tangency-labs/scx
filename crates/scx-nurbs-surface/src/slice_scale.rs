@@ -298,17 +298,7 @@ fn bernstein(knots: &KnotVector, points: &[Ivl], [from, to]: [f64; 2]) -> Option
 
 /// The Bernstein coefficients of the two halves of the span of `points`.
 fn halves(points: &[Ivl]) -> [Vec<Ivl>; 2] {
-    let (mut work, mut left, mut right) = (points.to_vec(), Vec::new(), Vec::new());
-    while let (Some(&a), Some(&b)) = (work.first(), work.last()) {
-        left.push(a);
-        right.push(b);
-        work = work
-            .windows(2)
-            .filter_map(|w| Some(w.first()?.add_ulp(*w.last()?).mul_ulp(Ivl::from(0.5))))
-            .collect();
-    }
-    right.reverse();
-    [left, right]
+    scx_num::de_casteljau::split_by(points, |&a, &b| a.add_ulp(b).mul_ulp(Ivl::from(0.5)))
 }
 
 /// The signs of the scale over `ends`, added to `cells`. `less` and `more` are the Bernstein

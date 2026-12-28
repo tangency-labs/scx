@@ -772,24 +772,7 @@ fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>)
 
 /// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
 fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut w = c.to_vec();
-    let n = w.len();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    left.extend(w.first().copied());
-    right.extend(w.last().copied());
-    for level in 1..n {
-        for k in 0..n - level {
-            if let (Some(&a), Some(&b)) = (w.get(k), w.get(k + 1))
-                && let Some(x) = w.get_mut(k)
-            {
-                *x = (1.0 - t) * a + t * b;
-            }
-        }
-        left.extend(w.first().copied());
-        right.extend(w.get(n - level - 1).copied());
-    }
-    right.reverse();
+    let [left, right] = scx_num::de_casteljau::split_by(c, |&a, &b| (1.0 - t) * a + t * b);
     (left, right)
 }
 

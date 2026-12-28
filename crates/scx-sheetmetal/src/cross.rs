@@ -299,18 +299,7 @@ fn span_point(c: &[H], x: f64) -> Option<Point2> {
 /// A Bézier's control points (or a Bernstein polynomial's coefficients) split by de Casteljau,
 /// `lerp(p, q)` the point the split's way from `p` to `q`: the part before and the part after.
 fn split<T: Copy>(c: &[T], lerp: impl Fn(T, T) -> T) -> (Vec<T>, Vec<T>) {
-    let mut q = c.to_vec();
-    let (mut before, mut after) = (Vec::new(), Vec::new());
-    while let (Some(&first), Some(&last)) = (q.first(), q.last()) {
-        before.push(first);
-        after.push(last);
-        q = q
-            .iter()
-            .zip(q.iter().skip(1))
-            .map(|(p, r)| lerp(*p, *r))
-            .collect();
-    }
-    after.reverse();
+    let [before, after] = scx_num::de_casteljau::split_by(c, |&p, &r| lerp(p, r));
     (before, after)
 }
 

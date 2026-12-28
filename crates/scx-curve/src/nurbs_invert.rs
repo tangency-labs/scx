@@ -163,23 +163,7 @@ impl Piece {
 /// The two halves of a Bezier curve's coefficients, by de Casteljau at 1/2.
 fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
     let half = Ivl::from(0.5);
-    // Each row leaves its first control in place for the left half.
-    // The remaining slots hold the next row. Keep the old value of
-    // each slot until its right neighbour has been read.
-    let mut lower = c.to_vec();
-    let mut upper = Vec::with_capacity(c.len());
-    let mut row = lower.as_mut_slice();
-    while let Some((first, rest)) = row.split_first_mut() {
-        let mut prev = *first;
-        for cell in rest.iter_mut() {
-            let next = *cell;
-            *cell = (prev + next) * half;
-            prev = next;
-        }
-        upper.push(prev);
-        row = rest;
-    }
-    upper.reverse();
+    let [lower, upper] = scx_num::de_casteljau::split_by(c, |&a, &b| (a + b) * half);
     (lower, upper)
 }
 

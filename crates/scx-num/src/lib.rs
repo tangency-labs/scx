@@ -13,7 +13,7 @@
 //! as doubles ([`binomial`]).
 //! Depends on nothing.
 //!
-//! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`dense`], [`eft`],
+//! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`de_casteljau`], [`dense`], [`eft`],
 //! [`exact_sum`], [`fmath`], [`invert`], [`jet`], [`trig`], [`units`], [`error`] and the
 //! crate's own `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
@@ -38,6 +38,7 @@ pub mod budget;
 pub mod cert;
 pub mod certified;
 pub mod consts;
+pub mod de_casteljau;
 pub mod dense;
 pub mod domain;
 pub mod eft;
