@@ -3805,33 +3805,41 @@ impl Blend {
         if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
             return Err(RailError::Branch { t });
         }
-        let c =
-            feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1).map_err(|why| {
-                let past = match why {
-                    Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
-                        let r = |k: usize| at4i(ov.region, 2 * i + k);
-                        breaks::past_domain(sup.surface(), r(0), r(1))
-                    }),
-                    Unenclosed::Other => false,
-                };
-                RailError::NoSeries { t, past }
-            })?;
-        if let Some(j) = joint {
-            let rate = c
-                .get(j.index)
-                .and_then(|r| r.get(1))
-                .copied()
-                .unwrap_or_else(Ivl::whole);
-            if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
-                return Err(RailError::KnotLine { t });
+        let residual = if joint.is_none() {
+            super::net::residual_fourth(self, ts, mid, &ov, exact, hi)
+        } else {
+            None
+        };
+        let fourth = if let Some(v) = residual {
+            v
+        } else {
+            let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1).map_err(
+                |why| {
+                    let past = match why {
+                        Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
+                            let r = |k: usize| at4i(ov.region, 2 * i + k);
+                            breaks::past_domain(sup.surface(), r(0), r(1))
+                        }),
+                        Unenclosed::Other => false,
+                    };
+                    RailError::NoSeries { t, past }
+                },
+            )?;
+            if let Some(j) = joint {
+                let rate = c
+                    .get(j.index)
+                    .and_then(|r| r.get(1))
+                    .copied()
+                    .unwrap_or_else(Ivl::whole);
+                if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
+                    return Err(RailError::KnotLine { t });
+                }
             }
-        }
+            c.map(|r| r.get(FOURTH).map_or(f64::INFINITY, |v| v.mag()))
+        };
         let h4 = (hi.sqr().sqr() / Ivl::from(16.0)).hi;
         let deviation: [f64; 4] = core::array::from_fn(|i| {
-            let x4 = c
-                .get(i)
-                .and_then(|r| r.get(FOURTH))
-                .map_or(f64::INFINITY, |v| v.mag());
+            let x4 = at4(fourth, i);
             let series = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
             // the exact foot stays in the box proved over the span, and the stored cubic among
             // its coefficients, so neither leaves the box that holds both (row PF10326). Between

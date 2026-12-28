@@ -4275,6 +4275,113 @@ pub(super) fn over_box_met(
     box_and_centre(blend, ts, x, radius, held).map(|(ov, _)| ov)
 }
 
+/// A smooth, uncorrected spline against a plane, at constant offsets.
+/// Linear and conic pieces retain their usual elementary span selection.
+pub(super) fn spline_offset(blend: &Blend) -> bool {
+    if !matches!(blend.size(), Size::Constant(_) | Size::Offsets(_))
+        || blend.supports().iter().any(|s| s.corrected().is_some())
+    {
+        return false;
+    }
+    let [a, b] = blend.supports();
+    let ((Surface::Nurbs(n), Surface::Plane(_)) | (Surface::Plane(_), Surface::Nurbs(n))) =
+        (a.surface(), b.surface())
+    else {
+        return false;
+    };
+    n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3
+}
+
+/// For an inward offset close to the curvature radius, `S_i` and `r m_i`
+/// can nearly cancel. Enclose their *sum* at x and bound its change
+/// over the segment to y with the Hessian of S + r m. Both boxes have
+/// already passed the same piece test. Only intersect an independent
+/// enclosure with the ordinary columns, never replace a failed test.
+fn centred_columns(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    y: [Ivl; 4],
+    at: &Value<Ivl>,
+    v: &mut Value<Ivl>,
+) -> Option<()> {
+    if !spline_offset(blend) {
+        return None;
+    }
+    let homes = homes_on(x, OFF_LINES);
+    let [a, b] = blend.supports();
+    let [u, vv, w, q] = y;
+    let [h, k] = homes;
+    let [r, s] = at.radii;
+    let (surf, home, u, vv, r, first) = match (a.surface(), b.surface()) {
+        (Surface::Nurbs(_), Surface::Plane(_)) => (a, h, u, vv, r, true),
+        (Surface::Plane(_), Surface::Nurbs(_)) => (b, k, w, q, s, false),
+        _ => return None,
+    };
+
+    let patch = Patch::at_from(surf.surface(), home.at, home.sides)?;
+    let (du, dv) = (u - Ivl::from(home.at.x), vv - Ivl::from(home.at.y));
+    let t = patch.spline_jet3(u.hull(Ivl::from(home.at.x)), vv.hull(Ivl::from(home.at.y)))?;
+    let read = |i, j| t.get(i, j).map(Vec3::from);
+    let (a, b) = (read(1, 0)?, read(0, 1)?);
+    let (aa, ab, bb) = (read(2, 0)?, read(1, 1)?, read(0, 2)?);
+    let (aaa, aab, abb, bbb) = (read(3, 0)?, read(2, 1)?, read(1, 2)?, read(0, 3)?);
+    let n = a.cross(b);
+    let len = n.norm();
+    if len.lo <= 0. || !len.is_finite() {
+        return None;
+    }
+    let inv = Ivl::from(1.) / len;
+    let m = n * inv;
+    let nu = aa.cross(b) + a.cross(ab);
+    let nv = ab.cross(b) + a.cross(bb);
+    let (lu, lv) = (m.dot(nu), m.dot(nv));
+    let mu = (nu - m * lu) * inv;
+    let mv = (nv - m * lv) * inv;
+    let two = Ivl::from(2.);
+    let nuu = aaa.cross(b) + aa.cross(ab) * two + a.cross(aab);
+    let nuv = aab.cross(b) + aa.cross(bb) + a.cross(abb);
+    let nvv = abb.cross(b) + ab.cross(bb) * two + a.cross(bbb);
+    let reach = r * Ivl::from(surf.side().sign());
+    // n = len m and m.m = 1. Project n_ij onto the tangent plane,
+    // subtract len_i m_j + len_j m_i, and use m.m_ij = -m_i.m_j.
+    let offset = |d: Vec3<Ivl>, nij: Vec3<Ivl>, mi: Vec3<Ivl>, mj: Vec3<Ivl>, li: Ivl, lj: Ivl| {
+        d + ((nij - m * nij.dot(m) - mi * lj - mj * li) * inv - m * mi.dot(mj)) * reach
+    };
+    let uu = offset(aa, nuu, mu, mu, lu, lu);
+    let uv = offset(ab, nuv, mu, mv, lu, lv);
+    let v2 = offset(bb, nvv, mv, mv, lv, lv);
+    // Hold the spine parameter fixed for the parameter-space difference.
+    let (_, d) = heading_over(blend, ts, Approach::Above);
+    let dir = if first { Ivl::from(1.) } else { Ivl::from(-1.) };
+    for (i, dv) in [uu * du + uv * dv, uv * du + v2 * dv]
+        .into_iter()
+        .enumerate()
+    {
+        let j = if first { i } else { i + 2 };
+        let off = dv * dir;
+        let change = [
+            off.x,
+            off.y,
+            off.z,
+            if first { dv.dot(d) } else { Ivl::from(0.) },
+        ];
+        for ((wide, &base), e) in v
+            .columns
+            .get_mut(j)?
+            .iter_mut()
+            .zip(at.columns.get(j)?)
+            .zip(change)
+        {
+            let t = base + e;
+            if t.lo <= wide.hi && t.hi >= wide.lo {
+                *wide = Ivl::new(t.lo.max(wide.lo), t.hi.min(wide.hi));
+            }
+        }
+    }
+    Some(())
+}
+
 /// The final system evaluation at the enclosed root gives both the
 /// Jacobian and the first support's offset point. Keep the point for
 /// [`centre_over`] so it need not build and evaluate the same system again.
@@ -4297,7 +4404,9 @@ fn box_and_centre(
             return Err(Miss::NoBox);
         }
         let y = boxed(x, radius);
-        let rows = rows_of(&value(y)?.ok_or(Miss::NoBox)?.columns);
+        let mut wide = value(y)?.ok_or(Miss::NoBox)?;
+        let _ = centred_columns(blend, ts, x, y, &at_x, &mut wide);
+        let rows = rows_of(&wide.columns);
         let (cm, _) = contraction(&c_inv, &rows);
         let delta: [Ivl; 4] = core::array::from_fn(|i| {
             y.get(i).copied().unwrap_or_else(Ivl::whole) - Ivl::from(at(x, i))
@@ -4312,7 +4421,8 @@ fn box_and_centre(
                 (Some(a), Some(b)) => Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)),
                 _ => Ivl::whole(),
             });
-            let v = value(root)?.ok_or(Miss::NoBox)?;
+            let mut v = value(root)?.ok_or(Miss::NoBox)?;
+            let _ = centred_columns(blend, ts, x, root, &at_x, &mut v);
             let [centre, _] = v.centres;
             let ov = Over {
                 root,
@@ -4428,7 +4538,17 @@ pub(super) fn contraction_over(
     let c_inv = point_columns(at_x.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let rows = rows_of(&value(boxed(x, radius))?.ok_or(Miss::NoBox)?.columns);
+    let y = boxed(x, radius);
+    let mut wide = value(y)?.ok_or(Miss::NoBox)?;
+    let _ = centred_columns(
+        blend,
+        ts,
+        x,
+        y,
+        at_x.as_ref().ok_or(Miss::NoBox)?,
+        &mut wide,
+    );
+    let rows = rows_of(&wide.columns);
     let (cm, plain) = contraction(&c_inv, &rows);
     let q = scales.map_or(plain, |d| plain.min(scaled_contraction(&cm, &d)));
     if q.is_finite() {

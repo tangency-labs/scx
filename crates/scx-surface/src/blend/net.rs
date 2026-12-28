@@ -2337,16 +2337,12 @@ pub(super) fn system_slope(
     Some(f.map(|s| s.at(1)))
 }
 
-/// The feet's parameters as series (module docs, step 2).
-fn feet_series<'a>(
-    blend: &'a Blend,
-    pieces: &[PieceCache<'a>; 2],
-    homes: [Home; 2],
-    spine: &SpineSer,
+/// Enclose the solution of J x = -c with the same preconditioner
+/// for all coefficients over this station box.
+fn linear_solver(
     ov: &Over,
-    order: usize,
-    centres: Centres,
-) -> Result<[Ser; 4], Unenclosed> {
+    refine: bool,
+) -> Result<impl Fn([Ivl; 4]) -> Result<[Ivl; 4], Unenclosed>, Unenclosed> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))
@@ -2376,22 +2372,7 @@ fn feet_series<'a>(
     if !(norm < 1.0) && scaled.is_none() {
         return Err(Unenclosed::Other);
     }
-    // On cubic and higher patches the varying basis contributes
-    // through the third derivative and beyond. Width lost in the
-    // first corrections propagates to all those coefficients. Pay
-    // for a second inclusion there. Keep the existing subdivision
-    // on elementary walls and their linear or conic spline forms:
-    // a different end span can change the rib at a shallow joint.
-    let refine = blend.supports().iter().any(|s| {
-        matches!(s.surface(), Surface::Nurbs(n) if n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3)
-    });
-    let order = order.clamp(1, K);
-    let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
-    for k in 1..order {
-        // the coefficient `k` reads the series to `sigma^k` only
-        let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, pieces, homes, &held, spine, ov.held, centres)?;
-        let ck = f.map(|s| s.at(k));
+    Ok(move |ck| {
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
         let radius = |d: Option<&[f64; 4]>, norm: f64| -> [f64; 4] {
@@ -2424,7 +2405,8 @@ fn feet_series<'a>(
                 return Err(Unenclosed::Other);
             }
         }
-        for (((xi, old), er), yci) in x.iter_mut().zip(first).zip(e).zip(yc) {
+        let mut answer = first;
+        for (((xi, old), er), yci) in answer.iter_mut().zip(first).zip(e).zip(yc) {
             let v = if refine {
                 let next = image(er, first, yci);
                 if !next.is_finite() {
@@ -2439,6 +2421,95 @@ fn feet_series<'a>(
             } else {
                 old
             };
+            *xi = v;
+        }
+        Ok(answer)
+    })
+}
+
+/// A cubic H interpolates the exact feet and their first derivatives.
+/// F(t,H(t)) and its first derivative therefore vanish at both ends.
+/// Apply the Hermite bound to that residual (one series evaluation)
+/// and pull it back with the interval Jacobian, instead of recursively
+/// solving for four derivatives of the implicit feet. The mean-value
+/// matrix integrates J along the segment from H to the solution, so
+/// this needs every control point inside the same proved root box.
+pub(super) fn residual_fourth(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ov: &Over,
+    exact: [[Ivl; 4]; 4],
+    h: Ivl,
+) -> Option<[f64; 4]> {
+    if !(h.lo > 0.) || !station::spline_offset(blend) {
+        return None;
+    }
+    if !exact.iter().all(|c| {
+        c.iter()
+            .zip(ov.root)
+            .all(|(p, r)| p.lo >= r.lo && p.hi <= r.hi)
+    }) {
+        return None;
+    }
+    let solve = linear_solver(ov, true).ok()?;
+    let x = core::array::from_fn(|i| {
+        let [a, b, c, d] = exact.map(|p| p.get(i).copied().unwrap_or_else(Ivl::whole));
+        // Derivative control polygons, divided by the factorial.
+        let first = |p: Ivl, q: Ivl| Ivl::from(3.) * (q - p) / h;
+        let (e, f, g) = (first(a, b), first(b, c), first(c, d));
+        let (l, r) = ((f - e) / h, (g - f) / h);
+        let mut s = Ser::constant(a.hull(b).hull(c).hull(d)).to_order(FOURTH + 1);
+        let [_, one, two, three, ..] = &mut s.c;
+        *one = e.hull(f).hull(g);
+        *two = l.hull(r);
+        *three = (r - l) / (Ivl::from(3.) * h);
+        s
+    });
+    let homes = station::homes_on(mid, OFF_LINES);
+    let spine = spine_series(blend, ts, Approach::Above);
+    let (f, _) = system_series(
+        blend,
+        &Default::default(),
+        homes,
+        &x,
+        &spine,
+        ov.held,
+        Centres::Apart,
+    )
+    .ok()?;
+    let v = solve(f.map(|s| s.at(FOURTH))).ok()?.map(Ivl::mag);
+    v.iter().all(|x| x.is_finite()).then_some(v)
+}
+
+/// The feet's parameters as series (module docs, step 2).
+fn feet_series<'a>(
+    blend: &'a Blend,
+    pieces: &[PieceCache<'a>; 2],
+    homes: [Home; 2],
+    spine: &SpineSer,
+    ov: &Over,
+    order: usize,
+    centres: Centres,
+) -> Result<[Ser; 4], Unenclosed> {
+    // On cubic and higher patches the varying basis contributes
+    // through the third derivative and beyond. Width lost in the
+    // first corrections propagates to all those coefficients. Pay
+    // for a second inclusion there. Keep the existing subdivision
+    // on elementary walls and their linear or conic spline forms:
+    // a different end span can change the rib at a shallow joint.
+    let refine = blend.supports().iter().any(|s| {
+        matches!(s.surface(), Surface::Nurbs(n) if n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3)
+    });
+    let solve = linear_solver(ov, refine)?;
+    let order = order.clamp(1, K);
+    let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
+    for k in 1..order {
+        // the coefficient `k` reads the series to `sigma^k` only
+        let held = x.map(|s| s.to_order(k + 1));
+        let (f, _) = system_series(blend, pieces, homes, &held, spine, ov.held, centres)?;
+        let ck = f.map(|s| s.at(k));
+        for (xi, v) in x.iter_mut().zip(solve(ck)?) {
             if let Some(slot) = xi.c.get_mut(k) {
                 *slot = v;
             }

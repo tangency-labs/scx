@@ -17615,6 +17615,22 @@ impl<'a> Tracer<'a> {
                         cause: RailError::NoSeries { past, .. },
                         ..
                     }) if *past || first => 0.5,
+                    // The local contraction rate predicts only the linear
+                    // part of the box growth. Near a focal radius it can
+                    // be small while the curvature of the offset changes
+                    // rapidly. With no proved span to keep, bisect inside
+                    // the edge and require the complete proof again.
+                    Err(TraceError::Rail {
+                        cause: RailError::NoBox { .. },
+                        ..
+                    }) if wide.is_none()
+                        && !self.sampled()
+                        && !vanishes
+                        && self.inside_edge(cur.t())
+                        && self.inside_edge(t1) =>
+                    {
+                        0.5
+                    }
                     // no proof at this length: a wider span kept stands, being proved
                     Err(
                         TraceError::Station {
