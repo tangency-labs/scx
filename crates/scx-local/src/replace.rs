@@ -5019,7 +5019,7 @@ impl Work<'_, '_> {
             // farther off than a trace may be, is traced: a crossing's edges here record only
             // what is traced.
             Closed::Solved(Intersection::Pieces { curves, points })
-                if touch || curves.iter().all(|c| c.near == Length::ZERO) =>
+                if touch || curves.iter().all(|c| self.direct_section(c, [&sa, &sb])) =>
             {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
@@ -5027,6 +5027,28 @@ impl Work<'_, '_> {
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose, of),
         }
+    }
+
+    /// Two surfaces of revolution can count as coaxial for the section
+    /// but not for lifting its circle onto both walls. A crossing that
+    /// misses either wall must be traced, just like a declared near pair.
+    /// Leave touches and chart cuts to their usual readers.
+    fn direct_section(&self, piece: &IntersectionCurve, walls: [&Surface; 2]) -> bool {
+        if piece.near != Length::ZERO {
+            return false;
+        }
+        if piece.contact != analytic::Contact::Transversal
+            || !matches!(piece.curve, Curve::Circle(_))
+            || walls.iter().any(|s| matches!(s, Surface::Plane(_)))
+        {
+            return true;
+        }
+        !walls.into_iter().any(|s| {
+            matches!(
+                pcurve_standing(&piece.curve, s, piece.span, self.res),
+                Err(PcurveError::Inexact { .. } | PcurveError::NotOnSurface { .. })
+            )
+        })
     }
 
     /// Whether a closed form's curve is a touch read no farther off its walls than a fitted

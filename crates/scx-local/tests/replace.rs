@@ -2453,3 +2453,85 @@ fn a_split_section_keeps_the_same_arc_as_the_body_turns() {
         }
     }
 }
+
+/// A post with a 45 degree bevel. Two axes within the section's
+/// coincidence distance can still be too far apart for a level rim.
+#[test]
+fn the_bevel_meets_a_slightly_eccentric_post_at_both_heights() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(10., 0.),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    for (normal, radial) in [(-Vec3::Y, Vec3::X), (Vec3::X, Vec3::Y)] {
+        let body = with_cx(|cx| {
+            let sides = profile
+                .iter()
+                .zip(profile.iter().cycle().skip(1))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, normal, radial).unwrap();
+            scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+                .unwrap()
+                .body
+        });
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let cone = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        for dy in [-9e-6, 9e-6] {
+            let shift = Affine::translation(Vec3::Y * dy);
+            let target = wall.surface().transformed(&shift).unwrap().0;
+            let done = replace(&body, &[(wall.id(), target)]).unwrap();
+            let b = &done.body;
+            assert!(
+                body.faces()
+                    .all(|f| done.changes.faces.kept(f.id()) == [f.id()])
+            );
+            let rim = b
+                .edges()
+                .find(|e| {
+                    [wall.id(), cone.id()]
+                        .iter()
+                        .all(|id| e.fins().any(|f| f.face == *id))
+                })
+                .unwrap();
+            let EdgeShape::Curve { curve, interval } = rim.shape() else {
+                unreachable!()
+            };
+            // The post is ten from its moved axis. On the fixed bevel
+            // the radius from the old axis plus the height is 26.25.
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for i in 0..=64 {
+                let p = curve.point(interval.min() + interval.length() * f64::from(i) / 64.);
+                let radius = |y| Vec3::new(p.x, p.y - y, 0.).length();
+                assert!((radius(dy) - 10.).abs() < 1e-7);
+                assert!((radius(0.) + p.z - 26.25).abs() < 1e-7);
+                lo = lo.min(p.z);
+                hi = hi.max(p.z);
+            }
+            assert!((lo - (16.25 - dy.abs())).abs() < 1e-7);
+            assert!((hi - (16.25 + dy.abs())).abs() < 1e-7);
+            let back = replace(b, &[(wall.id(), wall.surface().clone())]).unwrap();
+            close(vol(&back.body), vol(&body));
+            for solid in [b, &back.body] {
+                let report = with_cx(|cx| scx_check::check(solid, cx, Scope::Full).unwrap());
+                assert_eq!(report.class, Class::Solid);
+                assert!(report.is_clean(), "{report:?}");
+            }
+        }
+    }
+}
