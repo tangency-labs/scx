@@ -820,6 +820,44 @@ fn boss_foot_edges(b: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
+/// The window from y -3 to 3 whose outline is `points` in world x and z.
+fn window_from_side(points: &[[f64; 2]]) -> Brep {
+    // the plane's y is its normal crossed with its x: up for a normal along -y
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    crate::sc::extrude_in(&f, polygon(points), vec![], -3.0, 3.0)
+}
+
+/// The window from x 0 to 50 whose outline is `points` in world y and z.
+fn window_from_front(points: &[[f64; 2]]) -> Brep {
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    crate::sc::extrude_in(&f, polygon(points), vec![], 0.0, 50.0)
+}
+
+/// Windows 5 into the disc or plate under a foot at z 12, whose ceilings lie within a round of 6
+/// there: sloped up and down away from the wall, and leaning and gabled from side to side.
+fn windows_with_sloped_ceilings() -> [(&'static str, Brep); 4] {
+    let side =
+        |z0: f64, z1: f64| window_from_side(&[[0.0, 7.0], [45.0, 7.0], [45.0, z1], [0.0, z0]]);
+    let front = |top: &[[f64; 2]]| window_from_front(&[&[[-3.0, 7.0], [3.0, 7.0]], top].concat());
+    [
+        ("rising", side(14.0, 16.25)),
+        ("falling", side(16.25, 14.0)),
+        ("leaning", front(&[[3.0, 16.0], [-3.0, 14.0]])),
+        ("gabled", front(&[[3.0, 14.0], [0.0, 16.0], [-3.0, 14.0]])),
+    ]
+}
+
+/// The volume of the blended `first` with `win` cut from it, which must cut something from the
+/// `whole` body and more from the blended one: a window beside the blend would test nothing.
+fn cut_after(case: &str, (whole, first): (&Brep, &Brep), win: &Brep) -> f64 {
+    let truth = vol(&cut(first, win));
+    let from_whole = vol(whole) - vol(&cut(whole, win));
+    let from_blend = vol(first) - truth - from_whole;
+    assert!(from_whole > 1.0, "{case}: takes {from_whole} of the body");
+    assert!(from_blend > 0.1, "{case}: takes {from_blend} of the blend");
+    truth
+}
+
 /// Issue #909: a round (or chamfer) at a cylindrical boss's foot higher than a window beside it
 /// matches making the blend first and cutting the window after, in both `Prove` and `Sample`.
 #[test]
@@ -975,6 +1013,18 @@ fn a_flat_wall_foot_round_higher_than_a_window_matches_round_first() {
             }
         }
     }
+    // ceilings that slope, with the pieces picked in either order
+    let rf = built("flat rf", &whole, &[whole_edge], true, 6.0);
+    for (name, win) in windows_with_sloped_ceilings() {
+        let body = cut(&whole, &win);
+        let truth = cut_after(name, (&whole, &rf[0].done.body), &win);
+        for order in [picks, [picks[1], picks[0]]] {
+            for done in built(&format!("flat {name}"), &body, &order, true, 6.0) {
+                let v = vol(&done.done.body);
+                assert!((v - truth).abs() < 1e-5, "flat {name}: {v} vs {truth}");
+            }
+        }
+    }
     // all-spline twin: promotion on builds the same round; promotion off refuses by name
     let win = block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]);
     let twin = scx_bodyq::nurbs_twin(&cut(&whole, &win), &[]).unwrap().body;
@@ -995,7 +1045,7 @@ fn a_flat_wall_foot_round_higher_than_a_window_matches_round_first() {
 }
 
 /// Window variants at a boss foot: floor flush with disc top, through-window cutting the disc
-/// bottom, sloped window ceiling, two windows on the same boss, and a chip standing in the window.
+/// bottom, sloped window ceilings, two windows on the same boss, and a chip standing in the window.
 #[test]
 fn boss_foot_window_variants_and_negative_controls() {
     let whole = boss_on_disc(0.0, 0.0);
@@ -1005,25 +1055,16 @@ fn boss_foot_window_variants_and_negative_controls() {
         &Settings::new(),
     )
     .unwrap();
-    // 1. Flush with disc top (cuts boss only, z = 12..15)
-    // 2. Through-window (cuts disc bottom, z = -1..15)
-    // 3. Sloped ceiling (rising from z = 14 at x = 0 to z = 16 at x = 40)
-    let sloped = with_cx(|cx| {
-        let side = polygon(&[[0.0, 7.0], [45.0, 7.0], [45.0, 16.25], [0.0, 14.0]]);
-        let region = Region::new(side, Vec::new(), cx.doc.resolution()).unwrap();
-        let f = frame([0.0, -3.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
-        scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(6.0)), cx)
-            .unwrap()
-            .body
-    });
-    for (name, win) in [
+    // flush with the disc's top (z 12 to 15), through the disc's bottom, and sloped ceilings
+    let square = [
         ("flush", block([0.0, -3.0, 12.0], [50.0, 6.0, 3.0])),
         ("through", block([0.0, -3.0, -1.0], [50.0, 6.0, 16.0])),
-        ("sloped", sloped),
-    ] {
+    ];
+    for (name, win) in square.into_iter().chain(windows_with_sloped_ceilings()) {
         let body = cut(&whole, &win);
         let edges = boss_foot_edges(&body);
-        let truth = vol(&cut(&rf.done.body, &win));
+        assert_eq!(edges.len(), 1, "{name}");
+        let truth = cut_after(name, (&whole, &rf.done.body), &win);
         for proofs in MODES {
             let done = blended(
                 &body,
@@ -1039,7 +1080,7 @@ fn boss_foot_window_variants_and_negative_controls() {
             );
         }
     }
-    // 4. Two windows on opposite sides of the boss: both arcs picked -> matches round-first
+    // two windows on opposite sides of the boss: both arcs picked -> matches round-first
     let two_wins = union(
         &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
         &block([-50.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
@@ -1047,7 +1088,7 @@ fn boss_foot_window_variants_and_negative_controls() {
     let body = cut(&whole, &two_wins);
     let edges = boss_foot_edges(&body);
     assert_eq!(edges.len(), 2);
-    let truth = vol(&cut(&rf.done.body, &two_wins));
+    let truth = cut_after("two windows", (&whole, &rf.done.body), &two_wins);
     for proofs in MODES {
         let done = blended(
             &body,
@@ -1062,14 +1103,26 @@ fn boss_foot_window_variants_and_negative_controls() {
             "two windows {proofs:?}: {v} vs {truth}"
         );
     }
-    // 5. Negative control: a chip standing in the window prevents filling across it
+    // a chip on the window's floor, clear of the picked edge: nothing is filled across it, and the
+    // round is refused as higher than the window, by the window's own height
     let chipped = cut(
         &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
-        &block([19.0, -0.5, 9.0], [3.0, 1.0, 4.0]),
+        &block([22.0, -0.5, 6.0], [2.0, 1.0, 4.0]),
     );
     let body = cut(&whole, &chipped);
     let edges = boss_foot_edges(&body);
-    assert!(blended(&body, &[round_ask(edges, 6.0)], &Settings::new()).is_err());
+    assert_eq!(edges.len(), 1);
+    for proofs in MODES {
+        let settings = Settings::new().with_proofs(proofs);
+        match blended(&body, &[round_ask(edges.clone(), 6.0)], &settings) {
+            Err(InsertError::Geom {
+                cause: scx_blend::GeomError::OverflowsSideEdge { fits, .. },
+                ..
+            }) => assert!((fits - 3.0).abs() < 1e-3, "{proofs:?}: {fits:?}"),
+            Err(e) => panic!("chip {proofs:?}: {e:?}"),
+            Ok(d) => panic!("chip {proofs:?}: volume {}", vol(&d.done.body)),
+        }
+    }
 }
 
 /// A single shallow slot on a circular rim leaves one open circular arc whose two ends face each
