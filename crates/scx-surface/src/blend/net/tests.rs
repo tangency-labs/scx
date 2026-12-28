@@ -1206,6 +1206,34 @@ fn bent_wall() -> NurbsSurface<3> {
     NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
 }
 
+#[test]
+fn station_cache_keeps_orders_independent_on_either_side_of_a_knot() {
+    use super::{Home, K, PieceCache, Ser, foot_series, foot_series_on};
+
+    let wall = Surface::Nurbs(Arc::new(bent_wall()));
+    let support = Support::new(Arc::new(wall), Side::Front, edge_rail());
+    for side in [Approach::Below, Approach::Above] {
+        let home = Home {
+            at: Point2::new(0.5, 0.25),
+            sides: [side, Approach::Above],
+            on_line: [true, false],
+        };
+        let cache = PieceCache::new();
+        for order in (1..=K).chain((1..=K).rev()) {
+            let mut u = [Ivl::from(0.015 * order as f64); K];
+            let mut v = [Ivl::from(-0.02); K];
+            u[0] = Ivl::from(home.at.x);
+            v[0] = Ivl::from(home.at.y);
+            let u = Ser::of(u).to_order(order);
+            let v = Ser::of(v).to_order(order);
+            let expected = foot_series(&support, home, u, v).unwrap();
+            let found = foot_series_on(&support, home, u, v, &cache).unwrap();
+            assert!(matches!(cache.get(), Some(Some(_))));
+            assert_eq!(found, expected);
+        }
+    }
+}
+
 /// A ball of `r` on [`bent_wall`] and against the upright plane square to `n`, its centre at
 /// `(1/2, r, r)`, over the wall's knot line, at 0 of its spine along `way`.
 fn over_the_bend(wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {

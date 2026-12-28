@@ -1777,7 +1777,20 @@ fn section_controls(
 
 /// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
 /// The box must stay in the home piece, also on a corrected wall.
+#[cfg(test)]
 fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+    foot_series_on(s, home, u, v, &PieceCache::new())
+}
+
+type PieceCache<'a> = core::cell::OnceCell<Option<taylor::Piece<'a>>>;
+
+fn foot_series_on<'a>(
+    s: &'a super::Support,
+    home: Home,
+    u: Ser,
+    v: Ser,
+    cache: &PieceCache<'a>,
+) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
     let sign = s.side().sign();
     let (corrected, s) = (s.corrected(), s.surface());
     if !home.holds(s, u.value(), v.value()) {
@@ -1809,10 +1822,13 @@ fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<S
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => {
-            let off = Off::of(s, corrected, near, home.sides).ok()?;
-            taylor::point(n, near, home.sides, off.as_ref(), u, v)?
-        }
+        Surface::Nurbs(n) => cache
+            .get_or_init(|| {
+                let off = Off::of(s, corrected, near, home.sides).ok()?;
+                taylor::Piece::new(n, near, home.sides, off.as_ref())
+            })
+            .as_ref()?
+            .point(u, v)?,
         Surface::Procedural(p) => return Some(oriented(procedural_series(p, near, u, v))),
     };
     let [x, y, z] = p;
@@ -1971,8 +1987,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
 
 /// The station's system at the feet's series `x`: its value and the feet;
 /// [`Unenclosed`] where a series is not finite.
-fn system_series(
-    blend: &Blend,
+fn system_series<'a>(
+    blend: &'a Blend,
+    pieces: &[PieceCache<'a>; 2],
     homes: [Home; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
@@ -1982,8 +1999,9 @@ fn system_series(
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
-    let (p1, m1) = foot_series(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
-    let (p2, m2) = foot_series(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
+    let [a, b] = pieces;
+    let (p1, m1) = foot_series_on(s1, h1, u1, v1, a).ok_or(Unenclosed::Other)?;
+    let (p2, m2) = foot_series_on(s2, h2, u2, v2, b).ok_or(Unenclosed::Other)?;
     // the spine's series to the feet's order: no coefficient past it is read
     let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;
@@ -2239,8 +2257,9 @@ fn station_solved_on(
 ) -> Option<Solved> {
     let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    let x = feet_series(blend, on, &spine, ov, order, Centres::Joined).ok()?;
-    system_series(blend, on, &x, &spine, ov.held, Centres::Joined)
+    let pieces = Default::default();
+    let x = feet_series(blend, &pieces, on, &spine, ov, order, Centres::Joined).ok()?;
+    system_series(blend, &pieces, on, &x, &spine, ov.held, Centres::Joined)
         .ok()
         .map(|(_, feet)| Solved {
             x,
@@ -2280,8 +2299,16 @@ pub(super) fn feet_coefficients_on(
 ) -> Result<[[Ivl; K]; 4], Unenclosed> {
     let homes = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    feet_series(blend, homes, &spine, ov, order, Centres::Apart)
-        .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
+    feet_series(
+        blend,
+        &Default::default(),
+        homes,
+        &spine,
+        ov,
+        order,
+        Centres::Apart,
+    )
+    .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
@@ -2297,13 +2324,23 @@ pub(super) fn system_slope(
     let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine, held, Centres::Joined).ok()?;
+    let (f, _) = system_series(
+        blend,
+        &Default::default(),
+        homes,
+        &xs,
+        &spine,
+        held,
+        Centres::Joined,
+    )
+    .ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
 /// The feet's parameters as series (module docs, step 2).
-fn feet_series(
-    blend: &Blend,
+fn feet_series<'a>(
+    blend: &'a Blend,
+    pieces: &[PieceCache<'a>; 2],
     homes: [Home; 2],
     spine: &SpineSer,
     ov: &Over,
@@ -2344,7 +2381,7 @@ fn feet_series(
     for k in 1..order {
         // the coefficient `k` reads the series to `sigma^k` only
         let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, homes, &held, spine, ov.held, centres)?;
+        let (f, _) = system_series(blend, pieces, homes, &held, spine, ov.held, centres)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
@@ -2706,7 +2743,16 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             let ov = point_over(blend, t, approach, x, on)?;
             let homes = station::homes_on(x, on);
             let spine = spine_series(blend, Ivl::from(t), approach);
-            let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
+            let rate = feet_series(
+                blend,
+                &Default::default(),
+                homes,
+                &spine,
+                &ov,
+                2,
+                Centres::Joined,
+            )
+            .ok()?;
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));

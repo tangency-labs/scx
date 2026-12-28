@@ -763,6 +763,47 @@ fn held_lengths(
     ])
 }
 
+/// One Newton solve, at a single spine station. A held distance and
+/// its slope read only their own foot. In particular one side often
+/// settles before the other, and the wedge asks again at the accepted
+/// root. Keep the last successful quadrature per side, with exact keys.
+#[derive(Default)]
+struct SectionReads {
+    last: [Option<SectionRead>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct SectionRead {
+    key: [u64; 2],
+    value: (f64, Vec3),
+}
+
+impl SectionReads {
+    fn lengths(
+        &mut self,
+        blend: &Blend,
+        t: f64,
+        (c, d): (Vec3, Vec3),
+        uv: [Point2; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[(f64, Vec3); 2], usize> {
+        let mut read = |k, slot: &mut Option<SectionRead>, p: Point2| {
+            let key = [p.x.to_bits(), p.y.to_bits()];
+            if let Some(old) = slot
+                && old.key == key
+                && !work.ended()
+            {
+                return Ok::<_, usize>(old.value);
+            }
+            let value = held_length(blend, k, t, c, d, uv, work)?;
+            *slot = Some(SectionRead { key, value });
+            Ok(value)
+        };
+        let [a, b] = &mut self.last;
+        Ok([read(0, a, uv[0])?, read(1, b, uv[1])?])
+    }
+}
+
 /// [`held_lengths`] of support `k` alone.
 fn held_length(
     blend: &Blend,
@@ -2374,13 +2415,14 @@ fn root_near(
     // why the iterate read last has no value: a step's end that had none, and was then halved into
     // one that has, says nothing of why Newton ended (t2 1245A)
     let mut missing = None;
+    let mut reads = SectionReads::default();
     // row PF5703 (t2 1218zzHD): Newton settles within a system ([`linearised_with`] names each
     // iterate's): at a switch the taper's first correction can exceed the distances' last step,
     // and a settling test across the switch returned the iterate before taking it
     let Ok(root) = newton_in_systems(start, settle, |x| {
         missing = None;
         Ok::<_, Infallible>(
-            match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work) {
+            match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work, &mut reads) {
                 Ok(((f, columns), system, _)) => Some((f, columns, system)),
                 Err(m) => {
                     missing = m;
@@ -2405,7 +2447,8 @@ fn root_near(
     // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
     // chosen system's
     if size.from_edge() {
-        let held = held_lengths(blend, t, c, d, uvs(root), work)
+        let held = reads
+            .lengths(blend, t, (c, d), uvs(root), work)
             .map_err(|support| unread(t, support, work))?;
         let accepted = wedge_accepts(blend, t, c, d, uvs(root), held, work);
         if work.ended() {
@@ -2460,6 +2503,7 @@ fn linearised_with(
     (c, d): (Vec3, Vec3),
     pieces: [[Approach; 2]; 2],
     work: &mut Work<'_>,
+    reads: &mut SectionReads,
 ) -> Result<(System, u8, [Vec3; 2]), Option<Missing>> {
     let [a, b] = feet_on(blend, x, pieces)?;
     let at = size_at(blend.size(), t);
@@ -2498,7 +2542,9 @@ fn linearised_with(
     let SizeAt::Chords(d1, d2) = at else {
         return read(system(&a, &b, at, c, d), 0);
     };
-    let held = held_lengths(blend, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+    let held = reads
+        .lengths(blend, t, (c, d), uvs(x), work)
+        .map_err(|k| Some(Missing::Section(k)))?;
     let [(short1, g1), (short2, g2)] = held;
     // row PF5703: where the wedge limits the chord the iterate solves the taper's
     // equations ([`taper_bind`], as [`held_at`] picks them)
@@ -2534,7 +2580,17 @@ pub(super) fn linearised(
     }
     let [a, b, c, d] = pieces;
     let at = heading_from(blend, t, side);
-    let read = alone(|work| linearised_with(blend, t, x, at, [[a, b], [c, d]], work));
+    let read = alone(|work| {
+        linearised_with(
+            blend,
+            t,
+            x,
+            at,
+            [[a, b], [c, d]],
+            work,
+            &mut SectionReads::default(),
+        )
+    });
     read.ok().map(|(system, ..)| system)
 }
 
@@ -2565,7 +2621,17 @@ pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4
         _ => return (Held::Read, [0.0; 4]),
     };
     let (c, d) = heading(blend, t);
-    let read = alone(|work| linearised_with(blend, t, x, (c, d), [ABOVE; 2], work));
+    let read = alone(|work| {
+        linearised_with(
+            blend,
+            t,
+            x,
+            (c, d),
+            [ABOVE; 2],
+            work,
+            &mut SectionReads::default(),
+        )
+    });
     let Ok(((_, columns), system, [p1, p2])) = read else {
         return (held_picked(blend, t, x), [0.0; 4]);
     };
