@@ -348,9 +348,9 @@ fn stands_and_told(body: &Brep) -> (f64, Option<Recorded>) {
     (far[0].max(far[1]), e.accuracy().copied())
 }
 
-/// The block with its [`front_edge`] turned about the origin to a slope of `slope` along y, and
+/// The block with its [`front_edge`] turned about x = at to a slope of `slope` along y, and
 /// recorded `r`.
-fn sloped_front(body: &Brep, slope: f64, r: Option<Recorded>, doc: Document) -> Brep {
+fn sloped_front(body: &Brep, at: f64, slope: f64, r: Option<Recorded>, doc: Document) -> Brep {
     let e = front_edge(body).id();
     let mut d = body.edit();
     let g = d.edge_mut(e).unwrap();
@@ -362,7 +362,7 @@ fn sloped_front(body: &Brep, slope: f64, r: Option<Recorded>, doc: Document) -> 
         panic!("a block's edge is a line");
     };
     let way = l.direction();
-    let lift = Vec3::Y * (slope * l.origin().x);
+    let lift = Vec3::Y * (slope * (l.origin().x - at));
     let line = Line::new(l.origin() + lift, way + Vec3::Y * (slope * way.x)).unwrap();
     // the stored direction may be made of unit length: the same ends along x
     let stretch = way.x / line.direction().x;
@@ -398,7 +398,7 @@ fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() 
         } else {
             long.clone()
         };
-        let short = sloped_front(&short, slope, None, doc);
+        let short = sloped_front(&short, 0.0, slope, None, doc);
         let long = recorded_front(&long, 0.0, Some(says), doc);
         for (order, [a, b]) in [[&short, &long], [&long, &short]].into_iter().enumerate() {
             let d = checked(a, b, UNION, doc);
@@ -741,6 +741,36 @@ fn a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding() {
             }
             let bore = std::f64::consts::PI * r * r * 4.0;
             near(volume(&body), 400.0 - bore, 1e-7);
+        }
+    }
+}
+
+/// A slope negligible on a short edge matters over the whole join.
+/// In one case its line passes coincidence but a face cannot write
+/// the pcurve. In the other the continuation misses coincidence,
+/// while the long line fits both pieces to the rounding of copies.
+#[test]
+fn the_long_line_joins_a_short_piece_whose_continuation_a_face_refuses() {
+    let doc = Document::default();
+    for (at, slope) in [(0.0, 3.5e-7), (524_288.0, 8e-7)] {
+        let short = cuboid([at - 0.0002, 0.0, 0.0], [at, 10.0, 10.0], doc);
+        let short = sloped_front(&short, at, slope, None, doc);
+        let long = cuboid([at, 0.0, 0.0], [at + 18.0, 10.0, 10.0], doc);
+        for a in [&short, &turned(&short, doc)] {
+            for b in [&long, &turned(&long, doc)] {
+                for [first, second] in [[a, b], [b, a]] {
+                    let d = checked(first, second, UNION, doc);
+                    assert_eq!(
+                        (
+                            d.body.faces().count(),
+                            d.body.edges().count(),
+                            d.body.vertices().count()
+                        ),
+                        (6, 12, 8)
+                    );
+                    near(volume(&d.body), 1800.02, 1e-10);
+                }
+            }
         }
     }
 }
