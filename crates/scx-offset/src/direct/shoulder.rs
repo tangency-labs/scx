@@ -40,6 +40,135 @@ type Walled<'b> = (Use<'b>, &'b Surface);
 /// A curve and the stretch of it used.
 pub(super) type Piece = (Curve, Extent1d);
 
+/// A pull can reach a shelf at one end of a sloping edge before it
+/// reaches any parallel plane. The wall of the cut then starts to
+/// stand beside the new end. This is the outer outline (D129), not a
+/// hole whose floor must follow the end.
+///
+/// Read the finite edges on the stationary wall. In the wall's plane,
+/// project the nearer end of the shelf edge onto the picked rim. Only
+/// an interior point witnesses contact, never an infinite extension.
+pub(crate) fn at_shelf(b: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    if !matches!(asks.len(), 1 | 2)
+        || !asks
+            .iter()
+            .all(|(_, d)| d.mm().is_finite() && d.mm() < -zone)
+    {
+        return None;
+    }
+    let reaches = |&(id, d): &(FaceId, Length)| -> Option<FaceId> {
+        let end = b.face(id)?;
+        let (_, out) = outward_plane(end)?;
+        if end.loops().count() != 1 {
+            return None;
+        }
+        let other = |u: Use<'_>| {
+            u.edge()
+                .fins()
+                .find(|f| f.face != u.face().id())
+                .map(|f| f.face)
+        };
+        let mut met = false;
+        for rim in end.uses() {
+            let wall = b.face(other(rim)?)?;
+            let (_, normal) = outward_plane(wall)?;
+            if normal.dot(out).abs() > eps {
+                return None;
+            }
+            if met || asks.iter().any(|a| a.0 == wall.id()) {
+                continue;
+            }
+            let a = rim.start().point();
+            let span = rim.end().point() - a;
+            let along = span.normalized()?.as_vec();
+            for side in wall.uses() {
+                let left = side.start().point();
+                let right = side.end().point();
+                let h = (a - left).dot(out);
+                let k = (a - right).dot(out);
+                let first = h.min(k);
+                if first <= zone || first > -d.mm() + zone || (h - k).abs() <= zone {
+                    continue;
+                }
+                let near = if h < k { left } else { right };
+                let station = (near - a).dot(along);
+                if station <= zone || station >= span.length() - zone {
+                    continue;
+                }
+                let next = other(side)?;
+                if asks.iter().any(|f| f.0 == next) {
+                    continue;
+                }
+                // Where the other pick is the wall at the far end of this
+                // edge, the end runs to that wall at its new position.
+                if asks.len() == 2 {
+                    let foot = if h < k { side.next() } else { side.prev() };
+                    let at = other(foot)?;
+                    let Some(&(_, shift)) = asks.iter().find(|ask| ask.0 == at && at != id) else {
+                        continue;
+                    };
+                    let (p, n) = outward_plane(b.face(at)?)?;
+                    if (p - near).dot(n) + shift.mm() <= zone
+                        || !rim
+                            .edge()
+                            .ends()
+                            .iter()
+                            .any(|v| foot.edge().ends().contains(v))
+                    {
+                        continue;
+                    }
+                }
+                let (_, n) = outward_plane(b.face(next)?)?;
+                if n.dot(out) > eps
+                    && n.cross(out).length() > eps
+                    && side.lp().record().is_outer(wall.surface()) == Some(true)
+                {
+                    met = true;
+                    break;
+                }
+            }
+        }
+        met.then_some(id)
+    };
+    let mut ends = asks.iter().filter_map(reaches);
+    let id = ends.next()?;
+    (ends.next().is_none() && crate::planar::takes(b, asks)).then_some(id)
+}
+
+/// Where one pick is the end and the other the wall that bounds both
+/// it and the shelf, trim the wall to its new support before sweeping
+/// the end. Otherwise the sweep cuts stock beyond the new outline.
+/// The two single-face joins cannot enter this two-pick rule again.
+pub(crate) fn pull_pair(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<crate::Offset>>, OffsetError> {
+    let [a, z] = asks else { return Ok(None) };
+    let Some(id) = at_shelf(b, asks) else {
+        return Ok(None);
+    };
+    let (end, wall) = if id == a.0 { (a, z) } else { (z, a) };
+    let mut budget = cx.budget();
+    let mut pull = |body: &Brep, ask| {
+        super::stage(
+            cx,
+            &mut budget,
+            |cx| crate::join::offset_faces_by(body, &[ask], crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )
+    };
+    let first = pull(b, *wall)?;
+    let kept = first.changes.faces.kept(end.0);
+    let [carried] = kept.as_slice() else {
+        return Err(super::topology(&[a.0, z.0]));
+    };
+    let last = pull(&first.body, (*carried, end.1))?;
+    Ok(Some(first.then(last)))
+}
+
 /// The parallel ends across the walls beside a support, ahead of it.
 pub(super) struct Levels {
     /// Positive distance to the next one, on either side of the material.

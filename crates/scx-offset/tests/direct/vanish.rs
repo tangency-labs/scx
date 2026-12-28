@@ -4140,3 +4140,48 @@ fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
         assert!(edge.fins().any(|u| u.face == wall));
     }
 }
+
+/// The bottom reaches the sloping underside of the overhang first at
+/// (2, 10, -9). Lifting it cuts its footprint, not the overhang beyond
+/// y = 10. A picked right wall bounds that footprint at its new x.
+#[test]
+fn pull_a_floor_past_a_sloping_shelf() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(
+        Point3::new(2., -1., -9.),
+        Vec3::new(-5., 0., 12.),
+        Vec3::new(12., 0., 5.),
+    )
+    .unwrap();
+    let bar = scx_make::block(&at, [mm(18.), mm(15.), mm(22.)], cx)
+        .unwrap()
+        .body;
+    let stock = |width, cx: &mut Cx<'_>| {
+        let block = scx_make::block(&frame(-10., -10., -10.), [mm(width), mm(20.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    };
+    let b = stock(20., cx);
+    let [bottom,right] = [-Vec3::Z, Vec3::X].map(|n| b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99999)).unwrap().id());
+    for depth in [0.9, 1., 2., 4.] {
+        for ids in [vec![bottom], vec![bottom, right], vec![right, bottom]] {
+            let width = if ids.len() == 1 { 20. } else { 20. - depth };
+            let want = valid(&stock(width, cx), cx) - width * 20. * depth;
+            let out = direct::move_faces(&b, &ids, Motion::Offset(mm(-depth)), cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6);
+            let kept = out.changes.faces.kept(bottom);
+            assert_eq!(kept.len(), 1);
+            let face = out.body.face(kept[0]).unwrap();
+            assert!(
+                face.uses()
+                    .all(|u| (u.start().point().z + 10. - depth).abs() < 1e-8)
+            );
+        }
+    }
+}

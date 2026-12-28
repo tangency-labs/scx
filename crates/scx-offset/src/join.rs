@@ -821,6 +821,12 @@ fn resolved(
     // The work noted from here that no report carries is the join's ([`gated`]).
     let since = cx.scratch.unreported();
     kinds(body, asks, rounds)?;
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::shoulder::pull_pair(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
     // What closes by its own walls on a body of planes is taken out first, and the rest makes its
     // move without it (row `PF9262`, `crate::gone`). A move that grows or shrinks the whole body is
     // the winding route's, in stages (row `PF8509`). Chosen from the input.
