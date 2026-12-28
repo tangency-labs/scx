@@ -2495,6 +2495,36 @@ enum MitreRoute {
     March,
 }
 
+/// Plane across a shallow join, midway between the two edge tangents.
+/// Only a search boundary: neither the tangents nor the supports are
+/// identified. The rib and both of its pcurves must still be proved.
+pub(crate) fn transverse(body: &Brep, edges: [EdgeId; 2], v: VertexId) -> Option<Frame> {
+    if !edges.iter().any(|e| {
+        body.edge(*e).is_some_and(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(_),
+                    ..
+                }
+            )
+        })
+    }) {
+        return None;
+    }
+    let [Some(a), Some(b)] = edges.map(|e| crate::runout::leaving(body, e, v)) else {
+        return None;
+    };
+    joint_plane(body.vertex(v)?.point(), a, b)
+}
+
+fn joint_plane(at: Point3, a: Vec3, b: Vec3) -> Option<Frame> {
+    if !crate::chain::within_tangency(a, -b) || a.cross(b).length() <= crate::crease::SMOOTH {
+        return None;
+    }
+    Frame::toward_first(at, a - b, &[Vec3::X, Vec3::Y, Vec3::Z])
+}
+
 /// Whether the two shared rails of a mitre of chamfers are taken to run on into each other along
 /// one curve (row `PF8080`): the two edges leave the turn's vertex opposite each other, beside one
 /// support, and the blends do not both touch it. It chooses the route and proves nothing: opposed
@@ -2594,6 +2624,19 @@ fn certified_first(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
+    // Where two rims continue at a small angle on a shared face,
+    // a search over both extended surfaces has to separate a nearly
+    // tangent branch far beyond the two rail crossings. First follow
+    // just the arc between the crossings. Only a full interval proof
+    // on both surfaces can replace the general search here.
+    let [[a, _], [b, _]] = n.rails;
+    if n.proofs == Proofs::Prove && a.face == b.face && transverse(n.body, n.edges, n.v).is_some() {
+        match marched_mitre(n, reach, res, budget, stop, true) {
+            Ok(Some(m)) if off_its_turn(n, &m.value, res).is_none() => return Ok(m),
+            Err(e @ (CornerError::Exhausted(_) | CornerError::Stopped)) => return Err(e),
+            _ => {}
+        }
+    }
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
             let marched = two_point_or_marched(n, reach, res, budget, stop)?
@@ -2624,7 +2667,10 @@ fn two_point_or_marched(
             DecisionSite::MitreTwoPointTrace,
             &mut (budget, stop),
             n,
-            |run, n| Ok(marched_mitre(n, reach, res, run.0, run.1)),
+            |run, n| {
+                Ok(marched_mitre(n, reach, res, run.0, run.1, false)
+                    .map(|got| got.map(|m| m.value)))
+            },
             |run, lic, n| sampled::two_point_mitre(lic, n, reach, res, run.0, run.1),
         )
         .unwrap_or_else(|never: core::convert::Infallible| match never {})
@@ -3058,7 +3104,7 @@ fn rail_x(
 /// A mitre rib's two ends, each a point and its feet on the two nets.
 type MitreEnds = [(Point3, [Point2; 2]); 2];
 
-/// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
+/// [`net_mitre`]'s rib, either as a proved local search or where the intersector declines: the pin's march of the two surfaces
 /// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
 /// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
 /// `fillet_geom`); where the crossing is a tangent end, as [`crate::rib_march`] closes on it,
@@ -3071,7 +3117,8 @@ fn marched_mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Mitre>, CornerError> {
+    certify: bool,
+) -> Result<Option<Retried<Mitre, Vec<Owed>>>, CornerError> {
     let [[a0, a1], [b0, b1]] = n.rails;
     let Some((c, ends)) = mitre_ends(n, reach, budget, stop)? else {
         return Ok(None);
@@ -3097,8 +3144,19 @@ fn marched_mitre(
     let (tb, _) = rail_foot(b0, c, budget, stop)?;
     let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
     let (sb, _) = rail_foot(b1, n.x, budget, stop)?;
-    // a tangent end's rib is proved on both nets as an end face's is (row PF1001)
-    let proved = if m.tangent_end && m.owed.is_none() {
+    // A hook can stay close to both surfaces at a grazing crossing.
+    // Send it to the full intersector even if its gap could be proved.
+    if certify
+        && (m.standoff.is_some()
+            || matches!(&m.curve, Curve::Nurbs(c) if scx_curve::turns_sharp(c, &m.over)))
+    {
+        return Ok(None);
+    }
+    // On the local route the whole rib must be within tolerance on both
+    // supports. This additional acceptance test proves proximity, not the
+    // choice of branch at a retried tangent end. Keep the march's original
+    // accuracy and retry basis there, just as on the intersector fallback.
+    let proved = if certify || (m.tangent_end && m.owed.is_none()) {
         let [on_a, on_b] = &m.on;
         crate::geom::rib_on_both(
             n.proofs,
@@ -3117,8 +3175,9 @@ fn marched_mitre(
         None
     };
     let record = match proved {
-        Some(rec) => rec,
-        None => Arc::new(Recorded {
+        None if certify => return Ok(None),
+        Some(rec) if m.owed.is_none() => rec,
+        _ => Arc::new(Recorded {
             acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
             basis: Basis::Sampled {
                 owed: m.owed.unwrap_or(if m.tangent_end {
@@ -3129,13 +3188,22 @@ fn marched_mitre(
             },
         }),
     };
-    Ok(Some(Mitre {
-        curve: m.curve,
-        over: m.over,
-        on: m.on,
-        ts: [[ta, sa], [tb, sb]],
-        sampled: Some(record),
-        stands: None,
+    // A proof of proximity does not discharge a retry at a tangent end.
+    // Report it on the operation. In the fallback it lives on the rib.
+    Ok(Some(Retried {
+        retried: if certify {
+            m.owed.into_iter().collect()
+        } else {
+            Vec::new()
+        },
+        value: Mitre {
+            curve: m.curve,
+            over: m.over,
+            on: m.on,
+            ts: [[ta, sa], [tb, sb]],
+            sampled: Some(record),
+            stands: None,
+        },
     }))
 }
 
@@ -7762,6 +7830,27 @@ mod tests {
     use scx_surface::{Cylinder, Plane, Surface, Torus};
 
     use super::Spines;
+
+    #[test]
+    fn the_search_plane_splits_a_shallow_turn_in_either_order() {
+        let v = Point3::new(120.0, -6.0, 0.8);
+        for a in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let other = if a == Vec3::X { Vec3::Z } else { Vec3::X };
+            assert!(super::joint_plane(v, a, -a).is_none());
+            assert!(super::joint_plane(v, a, a).is_none());
+            assert!(super::joint_plane(v, a, other).is_none());
+            for angle in [-0.08_f64, 0.02, 0.13] {
+                let b = other * fmath::sin(angle) - a * fmath::cos(angle);
+                let plane = super::joint_plane(v, a, b).unwrap();
+                let reverse = super::joint_plane(v, b, a).unwrap();
+                let z = plane.z().as_vec();
+                assert_eq!(plane.origin(), v);
+                assert!(z.dot(a) > 0.0 && z.dot(b) < 0.0);
+                assert!(z.dot(a + b).abs() < 1e-14);
+                assert!((z + reverse.z().as_vec()).length() < 1e-14);
+            }
+        }
+    }
 
     const R: f64 = 0.5;
 
