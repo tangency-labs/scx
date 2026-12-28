@@ -316,8 +316,13 @@ impl Leg<'_> {
         let first = read.last().map_or(1.0, |&(tau, ..)| tau);
         let e = last_point - self.from;
         let leaving = self.leaving(d, e, (last, first), tol, budget, stop)?;
-        let own = || self.own_start((c, d), e, (last, first), tol);
-        let Some((start, leaving)) = leaving.map(|v| (self.from, v)).or_else(own) else {
+        let mut proof = Work::new(budget, stop);
+        let own = || self.own_start((c, d), e, (last, first), tol, &mut proof);
+        let result = leaving.map(|v| (self.from, v)).or_else(own);
+        if let Some(end) = proof.why() {
+            return Err(end);
+        }
+        let Some((start, leaving)) = result else {
             return Ok(None);
         };
         // the edge's point and the face's beside it: the one nearer the chord counts
@@ -338,22 +343,30 @@ impl Leg<'_> {
     /// (report 25210: 6.8e-6 mm for a `tol` of 5e-6), and that says nothing of the chord. By the walk's
     /// two equations from the nearest place read, `last` at `first`, so no tolerance picks it. `None`
     /// at a pole, which [`Self::leaving`] alone reads, and where the point is farther from the start
-    /// than that place is along the chord: another part of the surface.
+    /// than that place is along the chord unless a single branch is certified.
     fn own_start(
         &self,
         at: (Vec3, Vec3),
         e: Vec3,
         (last, first): (Point2, f64),
         tol: f64,
+        work: &mut Work<'_>,
     ) -> Option<(Vec3, Vec3)> {
         if self.pole(last, tol).is_some() {
             return None;
         }
         let graph = Graph::new(self.surface, at, self.from, self.uv)?;
         let near = (first, last, graph.read(last, first, ABOVE)?);
-        let (_, _, own) = graph.settled(graph.ahead(&near, 0.0), 0.0)?;
-        let beside = (own.p - self.from).length() <= first * e.length();
-        beside.then(|| (own.p, graph.along(&own)))
+        let start = graph.settled(graph.ahead(&near, 0.0), 0.0)?;
+        let own = start.2;
+        let miss = (own.p - self.from).length();
+        if miss > first * e.length() {
+            if !miss.is_finite() || miss >= e.length() {
+                return None;
+            }
+            graph.one_branch(&start, last, self.uv, work)?;
+        }
+        Some((own.p, graph.along(&own)))
     }
 
     /// `dP/dtau` at the start of the section the plane square to `d` cuts, `tau` along `e` as
@@ -830,6 +843,37 @@ mod tests {
         blend
             .chord_crosses(T, feet(first), 1e-6, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
+    }
+
+    #[test]
+    fn a_short_leg_needs_a_unique_section_when_its_edge_misses_the_first_node() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let cylinder = Surface::Cylinder(
+            crate::Cylinder::new(frame, Length::from_mm(10.), Sense::Forward).unwrap(),
+        );
+        let stop = Stop::new();
+        let try_start = |miss: f64, limit: u64| {
+            let mut budget = Budget::new(limit);
+            let mut work = Work::new(&mut budget, &stop);
+            let leg = Leg {
+                off: 0,
+                surface: &cylinder,
+                from: Vec3::new(10. + miss, 0., 0.),
+                uv: Point2::new(0., 0.01),
+            };
+            let at = (leg.from, Vec3::Y);
+            let graph = Graph::new(leg.surface, at, leg.from, leg.uv).unwrap();
+            let e = leg.surface.jet::<0>(leg.uv, ABOVE).get(0, 0).unwrap() - leg.from;
+            let (_, near, _) = graph.settled(leg.uv, 0.02).unwrap();
+            assert!(miss > 0.02 * e.length());
+            let found = leg.own_start(at, e, (near, 0.02), 5e-6, &mut work);
+            (found, work.ended())
+        };
+        let (p, ended) = try_start(0.0005, 100);
+        assert!(!ended);
+        let (p, _) = p.unwrap();
+        assert!((p.x - 10.).abs() < 1e-12 && p.y.abs() < 1e-12);
+        assert!(try_start(0.0005, 0).1);
     }
 
     /// Report 25210: a wall the edge stands a few thousandths or hundredths of a micron off, as a

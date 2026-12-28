@@ -199,6 +199,68 @@ impl<'a> Graph<'a> {
         (off <= WALKED + 64.0 * f64::EPSILON * at.p.length()).then_some((node, x, at))
     }
 
+    /// One solution branch throughout the chord. When the edge itself
+    /// is fitted, its miss can exceed the distance to the first node.
+    /// Enclose the fixed-point map x - B F(x,tau) for *all* tau in [0,1],
+    /// preconditioning with the inverse at the start. Strict inclusion
+    /// and contraction on the same closed box give existence, uniqueness
+    /// and continuous dependence on tau. A periodic jump is not smooth.
+    pub(super) fn one_branch(
+        &self,
+        start: &Place,
+        near: Point2,
+        foot: Point2,
+        work: &mut Work<'_>,
+    ) -> Option<()> {
+        let (_, a, read) = *start;
+        let width = (a.x - foot.x).abs().max((a.y - foot.y).abs());
+        if !(width.is_finite() && width > 0.) {
+            return None;
+        }
+        let ends = |p: f64, q: f64| {
+            let room = (p - q).abs() * 0.5 + width * 0.125;
+            Ivl::new(p.min(q) - room, p.max(q) + room)
+        };
+        let (u, v) = (ends(a.x, foot.x), ends(a.y, foot.y));
+        if !((u.lo..u.hi).contains(&near.x) && (v.lo..v.hi).contains(&near.y)) {
+            return None;
+        }
+        let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        work.charge(1)?;
+        // A continuous net has the same mean-value bound across
+        // internal knot lines (piecewise derivatives). Never use a
+        // periodic net here: its two ends can have a recorded gap.
+        match self.s {
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {}
+            Surface::Nurbs(n) => {
+                for axis in [ParamAxis::U, ParamAxis::V] {
+                    let k = n.knot_vector(axis);
+                    work.charge(k.knots().len() as u64)?;
+                    if n.period(axis).is_some() || k.check_continuous().is_err() {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let j = self.s.jet1_over(over)?;
+        let p = Patch::at(self.s, a)?
+            .jet1(Ivl::from(a.x), Ivl::from(a.y))?
+            .p;
+        let [c, d, from, e] = [self.c, self.d, self.from, self.e].map(|w| w.map(Ivl::from));
+        let f = (p - c).dot(d);
+        let g = (p - from).dot(e) - Ivl::new(0., self.ee);
+        let [xx, xy, yx, yy] = read.inv.map(Ivl::from);
+        let [x, y] = [a.x, a.y].map(Ivl::from);
+        let row = |b: Ivl, h: Ivl, diag: [f64; 2], z: Ivl, range: Ivl| {
+            let r = Ivl::from(diag[0]) - (b * j.su.dot(d) + h * j.su.dot(e));
+            let s = Ivl::from(diag[1]) - (b * j.sv.dot(d) + h * j.sv.dot(e));
+            let image = z - (b * f + h * g) + r * (u - x) + s * (v - y);
+            r.mag() + s.mag() < 1. && range.lo < image.lo && image.hi < range.hi
+        };
+        (row(xx, xy, [1., 0.], x, u) && row(yx, yy, [0., 1.], y, v)).then_some(())
+    }
+
     /// The parameters the tangent at `now` runs to at the node `to`.
     pub(super) fn ahead(&self, (tau, x, at): &Place, to: f64) -> Point2 {
         let step = to - tau;
