@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn finds_old_error_imports_and_inline_paths() {
-        let src = r#"
+        let src = r"
 // scx_num::error::ErrorKind in a comment is ignored.
 use scx_base::error::{ErrorKind, chain};
 use scx_num::error::{Invalid, Limit, NumError, NumFailure};
@@ -163,7 +163,7 @@ fn f(e: &dyn std::error::Error) -> scx_num::error::ErrorKind {
     let _ = scx_num::error::chain(e);
     scx_num::error::ErrorKind::Refused
 }
-"#;
+";
         let hits = old_error_paths(src).expect("valid rust");
         assert_eq!(
             hits,
@@ -181,7 +181,7 @@ fn f(e: &dyn std::error::Error) -> scx_num::error::ErrorKind {
 
     #[test]
     fn allows_scx_base_and_remaining_scx_num_error_items() {
-        let src = r#"
+        let src = r"
 use scx_base::error::{ErrorKind, chain};
 use scx_num::error::{Invalid, Limit, NumError, NumFailure, Result};
 
@@ -189,7 +189,7 @@ fn g(e: &NumError) -> ErrorKind {
     let _ = chain(e);
     e.kind()
 }
-"#;
+";
         assert!(old_error_paths(src).expect("valid rust").is_empty());
     }
 }
