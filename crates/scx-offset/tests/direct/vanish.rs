@@ -4201,3 +4201,48 @@ fn tilt_a_wall_past_a_spherical_notch_and_back() {
         assert_eq!(back.body.face(next[0]).unwrap().loops().count(), 1);
     }
 }
+
+/// The side starts inclined, so it can turn through a right angle without
+/// losing any stock corner. Compare with cutting the ball after the turn.
+#[test]
+fn turn_a_notched_side_through_a_right_angle() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(-10., -30., -10.), [mm(20.), mm(40.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(0., -1., 6.), mm(5.5), cx)
+        .unwrap()
+        .body;
+    let side = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y > 0.6))
+            .unwrap()
+            .id()
+    };
+    let turn = |angle| Motion::Rotate {
+        point: Point3::new(0., 10., 0.),
+        axis: Vec3::X.normalized().unwrap(),
+        angle,
+    };
+    let notch = |angle, cx: &mut Cx<'_>| {
+        let tilted = direct::move_faces(&block, &[side(&block)], turn(angle), cx).unwrap();
+        scx_boolean::boolean(&tilted.body, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    for angle in [std::f64::consts::FRAC_PI_4, 0.81] {
+        let b = notch(angle, cx);
+        let reference = notch(-angle, cx);
+        let id = side(&b);
+        let out = direct::move_faces(&b, &[id], turn(-2. * angle), cx).unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-6);
+        let kept = out.changes.faces.kept(id);
+        assert_eq!(kept.len(), 1);
+        let back = direct::move_faces(&out.body, &kept, turn(2. * angle), cx).unwrap();
+        no_tool(&back.changes);
+        assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
+    }
+}
