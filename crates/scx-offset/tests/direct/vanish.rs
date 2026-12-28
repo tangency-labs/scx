@@ -4370,6 +4370,18 @@ fn shelf_at_the_modelling_zone_matches_a_fresh_cut() {
             if scale < 2. && first <= zone { 5 } else { 4 }
         );
         let id = floor.id();
+        if scale > 1. {
+            // The travel itself can also be exactly one zone. The
+            // floor reaches the tip without crossing the overhang.
+            let expected = valid(&b, cx) - 400. * zone;
+            let at = direct::move_faces(&b, &[id], Motion::Offset(mm(-zone)), cx).unwrap();
+            let by = scx_offset::offset_faces(&b, &[(id, mm(-zone))], scx_offset::Join::Extend, cx)
+                .unwrap();
+            for body in [&at.body, &by.body] {
+                assert!((valid(body, cx) - expected).abs() < 1e-7);
+                assert_eq!(body.faces().len(), by.body.faces().len());
+            }
+        }
         let reference = scx_boolean::boolean(&b, &slab, scx_boolean::BooleanOp::Subtract, cx)
             .unwrap()
             .body;

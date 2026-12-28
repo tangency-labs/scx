@@ -67,7 +67,7 @@ fn reached(
     if !matches!(asks.len(), 1 | 2)
         || !asks
             .iter()
-            .all(|(_, d)| d.mm().is_finite() && d.mm() < -zone)
+            .all(|(_, d)| d.mm().is_finite() && d.mm() <= -zone)
     {
         return None;
     }
