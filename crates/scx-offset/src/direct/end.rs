@@ -634,7 +634,10 @@ pub(super) fn paired(
             None => shift_kept(&healed.body, pick, cx, &mut budget)?,
         };
         let mut done = healed.then(next);
-        done.report.work = budget.used();
+        done.report = Report {
+            work: budget.used(),
+            ..done.report
+        };
         return Ok(Some(done));
     }
     Ok(None)

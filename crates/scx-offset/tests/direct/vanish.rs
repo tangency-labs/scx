@@ -662,7 +662,10 @@ fn separate_flats_can_leave_the_same_wall_together() {
     for d in [0.99, 1., 1.01, 2., 2.5] {
         let v = 20. * (100. * std::f64::consts::PI - segment(8. + d) - segment(9. + d));
         for ids in [[x, y], [y, x]] {
-            let out = direct::move_faces(&b, &ids, Motion::Offset(mm(d)), cx).unwrap();
+            let mut call = PlainCx::new();
+            let out =
+                direct::move_faces(&b, &ids, Motion::Offset(mm(d)), &mut call.cx(&doc)).unwrap();
+            assert_eq!(out.report.work, call.charged());
             no_tool(&out.changes);
             assert!((valid(&out.body, cx) - v).abs() < 1e-6);
             assert_eq!(out.changes.faces.kept(x).len(), usize::from(d < 2.));
