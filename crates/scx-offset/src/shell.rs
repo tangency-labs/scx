@@ -124,7 +124,7 @@ use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
 use crate::landing::{Choose, landed};
 use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
-use crate::terms::by_terms;
+use crate::terms::{by_more_terms, by_terms};
 use crate::thin::shell_without_pins;
 
 mod band;
@@ -1637,7 +1637,21 @@ pub(crate) fn hollow_choosing(
                             Some(done) => Ok(done),
                             // A pocket whose grown walls break through the body's own
                             // offset (`crate::features`, PF1277).
-                            None => by_features(body, &opened, outer, thickness, join, e, cx),
+                            None => {
+                                match by_features(body, &opened, outer, thickness, join, e, cx) {
+                                    // Last, so that it changes nothing another route builds:
+                                    // bars whose open ends overlap (#905).
+                                    Err(e)
+                                        if !matches!(
+                                            e,
+                                            OffsetError::Stopped | OffsetError::Exhausted
+                                        ) =>
+                                    {
+                                        by_more_terms(body, &opened, outer, t, cx)?.ok_or(e)
+                                    }
+                                    made => made,
+                                }
+                            }
                         },
                     },
                 },

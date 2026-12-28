@@ -31,9 +31,14 @@
 //! A body that needs a side no face lies on (a cylinder face that is half a turn, its ends
 //! tangent to planes) fails the certificate, and the caller keeps its refusal: never a
 //! wrong body. Every side is a plane, cylinder, cone, sphere or ring torus; at most
-//! [`MAX_TERMS`] minimal vertex covers of the concave side pairs are enumerated. A Boolean
-//! failure in the reading or the shell's cavity gives `None` (the stop and the budget are
-//! passed on); after a proved reading, [`inset`]'s failures are errors.
+//! [`MAX_CONCAVE`] concave edge pairs (so at most 16 terms). A Boolean failure in the reading or
+//! the shell's cavity gives `None` (the stop and the budget are passed on); after a proved
+//! reading, [`inset`]'s failures are errors.
+//!
+//! **More terms.** A shell every other route refused is read once more ([`by_more_terms`],
+//! [`Reach::More`]): with more concave pairs, whose terms are then those of the at most
+//! [`MAX_TERMS`] minimal vertex covers, and with open planes in concave pairs. No other caller
+//! reads so far, so what they build does not depend on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,11 +61,40 @@ use crate::shell::{Outer, Shelled, solid_boolean as boolean};
 /// The angle below which two faces are tangent (no convexity).
 const SMOOTH: f64 = 1e-4;
 
-/// The most minimal vertex covers (terms) enumerated for concave side pairs.
+/// The most concave side pairs of which every choice is a term (`2^4` terms at most).
+const MAX_CONCAVE: usize = 4;
+
+/// The most minimal vertex covers (terms) enumerated for more concave side pairs than that.
 const MAX_TERMS: usize = 16;
 
 /// The most recursive search steps allowed while enumerating minimal vertex covers.
 const MAX_STEPS: usize = 256;
+
+/// How far [`read`] goes (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// At most [`MAX_CONCAVE`] concave pairs, no open side in one.
+    Few,
+    /// Only a body past that: more pairs, or open planes in them.
+    More,
+}
+
+/// The sides each term drops: one of every concave pair, chosen in every way.
+///
+/// Not only the least such sets: a set that drops more leaves a larger term, and a body may need
+/// it. In a U section the floor's side alone leaves the overlap of the two arms' sides, which is
+/// empty; the floor's and one arm's leave the other arm.
+fn choices(pairs: &[(usize, usize)]) -> BTreeSet<BTreeSet<usize>> {
+    (0..1_u32 << pairs.len())
+        .map(|mask| {
+            pairs
+                .iter()
+                .enumerate()
+                .map(|(i, &(a, b))| if mask >> i & 1 == 1 { b } else { a })
+                .collect()
+        })
+        .collect()
+}
 
 /// All minimal vertex covers of `pairs` (each a set of sides whose removal leaves no concave
 /// pair), or `None` if the search exceeds `limit` covers or [`MAX_STEPS`] steps.
@@ -133,7 +167,8 @@ fn along(a: Vec3, b: Vec3) -> bool {
 /// sections are circles: they cross when the axes are at least `|r1 - r2|` and at most
 /// `r1 + r2` apart) and for a plane along a cylinder's axis (it crosses the cylinder when the
 /// axis is at most `r` from it); every other pair, and a side the wall takes whole (radius
-/// not above zero), is not decided here (`false`). `tol` is the body's coincidence.
+/// not above zero), is not decided here (`false`). `tol` is the body's coincidence: how far past a
+/// touch they lie; below zero, a touch that near has parted.
 fn parted(a: Side, b: Side, tol: f64) -> bool {
     let cylinder = |s: Side| match s {
         Side::Round { o, z, r0, k, .. } if k == 0.0 && r0 > 0.0 => Some((o, z, r0)),
@@ -149,8 +184,7 @@ fn parted(a: Side, b: Side, tol: f64) -> bool {
         (Some((o1, z1, r1)), Some((o2, z2, r2))) if along(z1, z2) => {
             let d = o2 - o1;
             let apart = (d - z1 * d.dot(z1)).length();
-            // Parallel cylinder insets that miss or only touch within `tol` have parted.
-            apart >= r1 + r2 - tol || apart <= (r1 - r2).abs() + tol
+            apart > r1 + r2 + tol || apart < (r1 - r2).abs() - tol
         }
         (Some(_), Some(_)) => false,
         _ => plane_and_cylinder(a, b) || plane_and_cylinder(b, a),
@@ -748,7 +782,23 @@ pub(crate) fn by_terms(
     t: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    sampled(body, opened, outer, t, Samples::of, cx)
+    sampled(body, opened, outer, (t, Reach::Few), Samples::of, cx)
+}
+
+/// [`by_terms`] of a body it does not read: with more concave pairs, or with open planes in them
+/// (module docs). For a shell every other route refused.
+///
+/// # Errors
+///
+/// As [`by_terms`].
+pub(crate) fn by_more_terms(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
+    t: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    sampled(body, opened, outer, (t, Reach::More), Samples::of, cx)
 }
 
 /// `body` read as the union of the kept terms of its faces' sides (module docs) with `opened`
@@ -781,7 +831,7 @@ pub(crate) fn plane_pieces(
         pairs,
         kept,
         ..
-    }) = read(body, opened, t, Samples::of, cx)?
+    }) = read(body, opened, (t, Reach::Few), Samples::of, cx)?
     else {
         return Ok(None);
     };
@@ -843,7 +893,7 @@ fn sampled(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     outer: Outer<'_>,
-    t: f64,
+    (t, reach): (f64, Reach),
     samples: fn(&Brep) -> Samples,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -856,7 +906,7 @@ fn sampled(
         big,
         work,
         ..
-    }) = read(body, opened, t, samples, cx)?
+    }) = read(body, opened, (t, reach), samples, cx)?
     else {
         return Ok(None);
     };
@@ -940,7 +990,7 @@ pub(crate) fn inset(
         big,
         work,
         ..
-    }) = read(body, &BTreeSet::new(), d, Samples::of, cx)?
+    }) = read(body, &BTreeSet::new(), (d, Reach::Few), Samples::of, cx)?
     else {
         return Ok(None);
     };
@@ -1029,7 +1079,7 @@ pub(crate) fn cavity(
         big,
         work,
         ..
-    }) = read(body, opened, d, Samples::of, cx)?
+    }) = read(body, opened, (d, Reach::Few), Samples::of, cx)?
     else {
         return Ok(None);
     };
@@ -1059,7 +1109,7 @@ pub(crate) fn cavity(
 fn read(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
-    t: f64,
+    (t, reach): (f64, Reach),
     samples: fn(&Brep) -> Samples,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Reading>, OffsetError> {
@@ -1114,7 +1164,7 @@ fn read(
     // With no concave join the body is one term, the overlap of its sides. The sphere gets
     // that reading (a hole right through a cut ball); every other such body is the offset's.
     let balls = sides.iter().any(|s| matches!(s, Side::Ball { .. }));
-    if pairs.is_empty() && !balls {
+    if (pairs.is_empty() && !balls) || (reach == Reach::Few && pairs.len() > MAX_CONCAVE) {
         return Ok(None);
     }
     if !balls {
@@ -1125,17 +1175,18 @@ fn read(
     // sharp wall: the cavities would stand apart with a fin between them that is thicker
     // than the wall, so the offset's change of topology stands (PF1700; the pin refuses it
     // too). Decided before any Boolean runs.
+    // Read for more terms, faces that only touch have parted too: the cavities would meet in a line.
     let at = |i: usize| sides.get(i).map(|s| s.moved(-t));
+    let touch = if reach == Reach::Few { tol } else { -tol };
     if pairs.iter().any(|&(a, b)| match (at(a), at(b)) {
-        (Some(a), Some(b)) => parted(a, b, tol),
+        (Some(a), Some(b)) => parted(a, b, touch),
         _ => false,
     }) {
         return Ok(None);
     }
-    // An open face's side must not be shared with a closed face. An open side in no concave
-    // pair holds the whole body and is dropped from the cavity; one that participates in a
-    // concave pair is kept un-moved in the terms that hold it so its term's cavity opens
-    // cleanly through it without crossing into another term's wall.
+    // An open face's side must not be a closed face's too. In no concave pair it holds the whole
+    // body. In one, it is read only for more terms, and only a plane: it stays where it is in the
+    // terms that hold it, so each one's cavity ends in it and does not enter another's wall.
     let open: BTreeSet<usize> = opened
         .iter()
         .filter_map(|f| of_face.get(f).copied())
@@ -1151,14 +1202,18 @@ fn read(
         .flat_map(|&(a, b)| [a, b])
         .filter(|i| open.contains(i))
         .collect();
-    if concave_open
-        .iter()
-        .any(|&i| !matches!(sides.get(i), Some(Side::Plane { .. })))
-    {
+    let plane = |i: &usize| matches!(sides.get(*i), Some(Side::Plane { .. }));
+    let more = pairs.len() > MAX_CONCAVE || !concave_open.is_empty();
+    if more != (reach == Reach::More) || !concave_open.iter().all(plane) {
         return Ok(None);
     }
-    let Some(drops) = covers(&pairs, MAX_TERMS) else {
-        return Ok(None);
+    let drops = if pairs.len() <= MAX_CONCAVE {
+        choices(&pairs)
+    } else {
+        match covers(&pairs, MAX_TERMS) {
+            Some(least) => least.into_iter().collect(),
+            None => return Ok(None),
+        }
     };
     let samples = samples(body);
     let terms: Vec<(Vec<usize>, Vec<Side>)> = drops
@@ -1357,7 +1412,7 @@ mod tests {
                 &covered,
                 &shut,
                 Outer::own(&covered, &shut),
-                -0.1,
+                (-0.1, Reach::Few),
                 none,
                 &mut cx,
             )
@@ -1366,8 +1421,15 @@ mod tests {
                 made.is_some(),
                 "the hole right through reads without points"
             );
-            let made =
-                sampled(&body, &shut, Outer::own(&body, &shut), -0.1, none, &mut cx).unwrap();
+            let made = sampled(
+                &body,
+                &shut,
+                Outer::own(&body, &shut),
+                (-0.1, Reach::Few),
+                none,
+                &mut cx,
+            )
+            .unwrap();
             assert!(made.is_none(), "gap {gap} without points");
         }
     }
@@ -1424,6 +1486,47 @@ mod tests {
         );
     }
 
+    /// A U section 10 wide and high, 2 thick, extruded by 5: one floor concave with both arms. Each
+    /// arm is a term only where the floor's side and the other arm's are dropped together, which no
+    /// least choice does; without those the reading, by terms or by pieces, is lost.
+    #[test]
+    fn a_u_section_is_read_by_its_arms() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let whole = block(&at(0.0, 0.0, 0.0), [10.0, 10.0, 5.0].map(mm), &mut cx).unwrap();
+        let slot = block(&at(2.0, 2.0, -1.0), [6.0, 9.0, 7.0].map(mm), &mut cx).unwrap();
+        let body = boolean(&whole.body, &slot.body, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let shut = BTreeSet::new();
+        let read = read(&body, &shut, (-0.5, Reach::Few), Samples::of, &mut cx)
+            .unwrap()
+            .unwrap();
+        assert_eq!((read.pairs.len(), read.kept.len()), (2, 3));
+        assert_eq!(
+            (
+                choices(&read.pairs).len(),
+                covers(&read.pairs, MAX_TERMS).unwrap().len()
+            ),
+            (4, 2)
+        );
+        assert!(plane_pieces(&body, &shut, -0.5, &mut cx).unwrap().is_some());
+        let made = by_terms(&body, &shut, Outer::own(&body, &shut), -0.5, &mut cx)
+            .unwrap()
+            .unwrap();
+        // the section less the U 1 thick inside it, 4 long
+        let want = (100.0 - 48.0) * 5.0 - (9.0 * 9.0 - 7.0 * 8.0) * 4.0;
+        assert!(
+            (vol(&made.body) - want).abs() < 1e-9 * want,
+            "{}",
+            vol(&made.body)
+        );
+        // and only a body it does not read is read for more
+        let more = by_more_terms(&body, &shut, Outer::own(&body, &shut), -0.5, &mut cx);
+        assert!(more.unwrap().is_none());
+    }
+
     #[test]
     fn minimal_vertex_covers_collapse_bipartite_and_respect_limit() {
         // Empty graph -> single empty cover.
@@ -1458,5 +1561,8 @@ mod tests {
         // Exceeding limit returns None.
         let five_disjoint = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)];
         assert!(covers(&five_disjoint, MAX_TERMS).is_none());
+        // So does running out of steps, however many covers are allowed.
+        let many: Vec<(usize, usize)> = (0..20).map(|i| (2 * i, 2 * i + 1)).collect();
+        assert!(covers(&many, usize::MAX).is_none());
     }
 }
