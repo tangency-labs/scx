@@ -1211,6 +1211,76 @@ fn clear_of(
     (reach((plane.frame().origin(), m))?.hi < -zone).then_some(moved)
 }
 
+/// The two cuts stay on separate parts of the wall, and the first
+/// flat leaves it altogether. Test the deepest cut of each stroke
+/// on both end disks. A common separating direction then works at
+/// every height, regardless of which flat moves first.
+pub(super) fn apart(
+    b: &Brep,
+    first: &(FaceId, Surface),
+    second: &(FaceId, Surface),
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let read = |(id, plane): &(FaceId, Surface)| {
+        let (p, n) = outward_plane(b.face(*id)?)?;
+        let Surface::Plane(t) = plane else {
+            return None;
+        };
+        let m = t.frame().z().as_vec();
+        let q = t.frame().origin();
+        Some((
+            (p, n),
+            (q, if m.dot(n) > 0. { m } else { -m }),
+            travel(q, p, n),
+        ))
+    };
+    let (from, to, d) = read(first)?;
+    let (other, target, _) = read(second)?;
+    let mut wall = None;
+    for u in b.face(first.0)?.uses() {
+        tick()?;
+        let g = b.face(u.edge().fins().find(|f| f.face != first.0)?.face)?;
+        if let Surface::Cylinder(c) = g.surface() {
+            wall = Some(c);
+            break;
+        }
+    }
+    let c = wall?;
+    let axis = c.frame().z().as_vec();
+    if other.1.cross(axis).length() <= EPS || from.1.cross(axis).length() <= EPS {
+        return None;
+    }
+    let mut ends = [None; 2];
+    for g in b.faces() {
+        tick()?;
+        if let Some((p, m)) = outward_plane(g)
+            && m.cross(axis).length() <= EPS
+            && ends
+                .get_mut(usize::from(m.dot(axis) > 0.))?
+                .replace((p, m))
+                .is_some()
+        {
+            return None;
+        }
+    }
+    let [Some(a), Some(z)] = ends else {
+        return None;
+    };
+    let wall = Wall::new(c.frame(), c.radius().mm());
+    let zone = b.resolution().zone().mm();
+    let disks = [a, z].into_iter().map(|end| (&wall, end));
+    if [a, z]
+        .into_iter()
+        .any(|end| wall.height(end, to)[0].hi > zone)
+        || !support::separated(disks, axis, from, target, zone)
+    {
+        return None;
+    }
+    // The single-flat plan also proves clearance from the original
+    // cut and every fixed flat, and checks the rest of the cylinder.
+    matches!(event(b, first.0, from, to, d, None, tick)?, Event::Gone(_)).then_some(())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

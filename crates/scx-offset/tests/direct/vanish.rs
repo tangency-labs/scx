@@ -627,6 +627,50 @@ fn polygonal_caps_converge_without_a_diagonal() {
     }
 }
 
+/// Two disjoint cuts of the same cylinder. At the first contact one
+/// flat goes and the other still carries a chord. At the next both
+/// are gone. The missing areas are separate circular segments.
+#[test]
+fn separate_flats_can_leave_the_same_wall_together() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let bar = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let block = scx_make::block(&frame(-20., -20., -20.), [mm(28.), mm(29.), mm(40.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &block, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let [x, y] = [Vec3::X, Vec3::Y].map(|n| {
+        b.faces()
+            .find(
+                |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99),
+            )
+            .unwrap()
+            .id()
+    });
+    let segment = |h: f64| {
+        if h >= 10. {
+            return 0.;
+        }
+        let w = ((10. - h) * (10. + h)).sqrt();
+        100. * scx_num::fmath::atan2(w, h) - h * w
+    };
+    for d in [0.99, 1., 1.01, 2., 2.5] {
+        let v = 20. * (100. * std::f64::consts::PI - segment(8. + d) - segment(9. + d));
+        for ids in [[x, y], [y, x]] {
+            let out = direct::move_faces(&b, &ids, Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - v).abs() < 1e-6);
+            assert_eq!(out.changes.faces.kept(x).len(), usize::from(d < 2.));
+            assert_eq!(out.changes.faces.kept(y).len(), usize::from(d < 1.));
+        }
+    }
+}
+
 #[test]
 fn the_rail_can_run_along_a_cylinder() {
     let d = Document::default();

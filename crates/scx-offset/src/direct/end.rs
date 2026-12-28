@@ -523,6 +523,27 @@ pub(super) fn scan<T>(
     Ok(out)
 }
 
+fn shift_kept(
+    body: &Brep,
+    pick: (FaceId, Surface),
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    super::stage(
+        cx,
+        budget,
+        |cx| {
+            scx_local::replace_faces(body, &[pick], cx)
+                .map(Done::kind)
+                .map_err(|e| match e {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    other => OffsetError::Local(other),
+                })
+        },
+        |done| Some(&done.report),
+    )
+}
+
 // A cap and a side flat can cross their common chord in a single
 // edit. Keep the target planes together, including their chart frames.
 // Do not infer a flat from which of the two faces was picked first.
@@ -588,6 +609,33 @@ pub(super) fn paired(
         })? {
             return Ok(Some(done));
         }
+    }
+    // Two side flats can also be independent. Close a disappearing
+    // one first. The other can itself run off the wall, so give it
+    // the same single-flat plan on the rejoined cylinder.
+    for ((side, _, d), (other, _, _)) in [(&left, &right), (&right, &left)] {
+        if *d <= 0. || scan(cx, &mut budget, |tick| flat::apart(b, side, other, tick))?.is_none() {
+            continue;
+        }
+        let single = |body: &Brep, pick: &(FaceId, Surface), cx: &mut Cx<'_>| {
+            let one = super::Request::Supports(std::slice::from_ref(pick));
+            recess(body, pick.0, one, Some(&pick.1), cx)
+        };
+        let Some(healed) = cx.metered(&mut budget, |cx| single(b, side, cx))? else {
+            return Ok(None);
+        };
+        let kept = healed.changes.faces.kept(other.0);
+        let [id] = kept.as_slice() else {
+            return Err(super::topology(&ids));
+        };
+        let pick = (*id, other.1.clone());
+        let next = match cx.metered(&mut budget, |cx| single(&healed.body, &pick, cx))? {
+            Some(moved) => moved,
+            None => shift_kept(&healed.body, pick, cx, &mut budget)?,
+        };
+        let mut done = healed.then(next);
+        done.report.work = budget.used();
+        return Ok(Some(done));
     }
     Ok(None)
 }
@@ -872,19 +920,7 @@ fn with_cap(
             let [e] = kept.as_slice() else {
                 return Err(super::topology(&[id, *end]));
             };
-            let shifted = super::stage(
-                cx,
-                &mut budget,
-                |cx| {
-                    scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
-                        .map(Done::kind)
-                        .map_err(|e| match e {
-                            scx_local::LocalError::Stopped => OffsetError::Stopped,
-                            other => OffsetError::Local(other),
-                        })
-                },
-                |done| Some(&done.report),
-            )?;
+            let shifted = shift_kept(&healed.body, (*e, target.clone()), cx, &mut budget)?;
             healed = healed.then(shifted);
         }
         if let Some(flat::Event::Gone(left)) = event {
