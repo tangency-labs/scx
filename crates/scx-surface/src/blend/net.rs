@@ -639,6 +639,8 @@ struct Enclosed {
     origin: Vec3,
     /// The box the feet's parameters were proved in, with the arcs about them.
     root: [Ivl; 4],
+    /// Rates in the same home as root, for the residual certificate.
+    slope: Option<[Ivl; 4]>,
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
     /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
@@ -2442,14 +2444,24 @@ pub(super) fn residual_fourth(
     exact: [[Ivl; 4]; 4],
     h: Ivl,
 ) -> Option<[f64; 4]> {
-    if !(h.lo > 0.) || !station::spline_offset(blend) {
-        return None;
-    }
-    if !exact.iter().all(|c| {
-        c.iter()
-            .zip(ov.root)
-            .all(|(p, r)| p.lo >= r.lo && p.hi <= r.hi)
-    }) {
+    residual_system(blend, ts, mid, ov, exact, h).map(|(_, v)| v)
+}
+
+/// The same residual also supplies the feet along H, for the section
+/// controls. Both uses are restricted to ordinary spline/plane offsets
+/// where Joined and Apart are the same system.
+fn residual_system(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ov: &Over,
+    exact: [[Ivl; 4]; 4],
+    h: Ivl,
+) -> Option<(Feet<Ser>, [f64; 4])> {
+    if !(h.lo > 0.)
+        || !station::spline_offset(blend)
+        || !exact.iter().all(|&row| breaks::within(row, ov.root))
+    {
         return None;
     }
     let solve = linear_solver(ov, true).ok()?;
@@ -2468,7 +2480,7 @@ pub(super) fn residual_fourth(
     });
     let homes = station::homes_on(mid, OFF_LINES);
     let spine = spine_series(blend, ts, Approach::Above);
-    let (f, _) = system_series(
+    let (f, feet) = system_series(
         blend,
         &Default::default(),
         homes,
@@ -2479,7 +2491,80 @@ pub(super) fn residual_fourth(
     )
     .ok()?;
     let v = solve(f.map(|s| s.at(FOURTH))).ok()?.map(Ivl::mag);
-    v.iter().all(|x| x.is_finite()).then_some(v)
+    v.iter().all(|x| x.is_finite()).then_some((feet, v))
+}
+
+/// Values on the true root box and bounds on the Hermite error
+/// divided by h^4/16, one homogeneous coordinate at a time.
+struct ResidualControls {
+    values: Vec<Hom<Ser>>,
+    error: Vec<Hom<Ivl>>,
+}
+
+/// C(t,H(t)) matches the exact controls and their first derivatives
+/// at the ends. Add its Hermite error to the change from H to the true
+/// feet. The latter is bounded by the directional derivative of C on
+/// the root box with time held fixed, in every displacement direction
+/// enclosed by `residual_system`. Both terms carry the same `h^4/16`.
+fn residual_controls(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ends: [(&Knot, &Enclosed); 2],
+    ov: &Over,
+    o: Vec3,
+) -> Option<ResidualControls> {
+    let [(a, ea), (b, eb)] = ends;
+    let h = Ivl::from(b.t) - Ivl::from(a.t);
+    let homes = breaks::homes(blend, mid);
+    let at = |k: &Knot, e: &Enclosed| {
+        breaks::carried(homes, breaks::homes(blend, k.x), e.root, e.slope?)
+    };
+    let (a, da) = at(a, ea)?;
+    let (b, db) = at(b, eb)?;
+    let add = |mut p: [Ivl; 4], d: [Ivl; 4], step: Ivl| {
+        for (x, v) in p.iter_mut().zip(d) {
+            *x = *x + step * v;
+        }
+        p
+    };
+    let step = h / Ivl::from(3.);
+    let exact = [a, add(a, da, step), add(b, db, -step), b];
+    let (feet, err) = residual_system(blend, ts, mid, ov, exact, h)?;
+    let cubic = controls(Layout::Arc, &feet, o)?;
+    let mut path = ov.root.map(|v| Ser::constant(v).to_order(2));
+    for (s, r) in path.iter_mut().zip(err) {
+        let [_, one, ..] = &mut s.c;
+        *one = Ivl::new(-r, r);
+    }
+    let spine = spine_series(blend, ts, Approach::Above);
+    let fix = |s: Ser| Ser::constant(s.value()).to_order(2);
+    let fixed = (spine.0.map(fix), spine.1.map(fix), fix(spine.2));
+    let on = station::homes_on(mid, OFF_LINES);
+    let (_, segment) = system_series(
+        blend,
+        &Default::default(),
+        on,
+        &path,
+        &fixed,
+        ov.held,
+        Centres::Apart,
+    )
+    .ok()?;
+    let values = controls(Layout::Arc, &segment, o)?;
+    let error = cubic
+        .into_iter()
+        .zip(&values)
+        .map(|(h, s)| {
+            let mut row = h.map(|v| v.at(FOURTH));
+            for (c, v) in row.iter_mut().zip(s) {
+                let r = (Ivl::from(c.mag()) + Ivl::from(v.at(1).mag())).hi;
+                *c = Ivl::new(-r, r);
+            }
+            row
+        })
+        .collect();
+    Some(ResidualControls { values, error })
 }
 
 /// The feet's parameters as series (module docs, step 2).
@@ -2777,6 +2862,7 @@ fn series_side(
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
+    let mut slope = None;
     let c = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ov.root, x, t); 2], ts, origin) else {
             return Ok(None);
@@ -2791,6 +2877,7 @@ fn series_side(
         let Some(sol) = station_solved_on(blend, ts, approach, x, lines, &ov, order) else {
             return Ok(None);
         };
+        slope = Some(sol.x.map(|t| t.at(1)));
         match exact_controls(blend, layout, &sol, origin, radii, memo) {
             Ok(c) => c,
             Err(smooth::Fail::Apart) => return Err(NetError::EnclosuresApart { t: [t, t] }),
@@ -2800,6 +2887,7 @@ fn series_side(
     let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
         root: ov.root,
+        slope,
         q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
         dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
         high: c
@@ -3576,17 +3664,16 @@ fn closed_controls(
     agree.then(|| sq.controls_over(blend, ts, corner, o))
 }
 
-/// The station's series over the span `a..b` (`ts`), about the home `x` of its middle
+/// The station's enclosure over the span `a..b` (`ts`), about the home `x` of its middle
 /// station, on the branch of the ends' sections `ea` and `eb`; else the certificate's answer
-/// for the span: a break where the span crosses one, else over. With it, how far its balls
-/// stand on the corrected wall from the stored one's ([`station::beside`]).
-fn span_solved(
+/// for the span: a break where the span crosses one, else over.
+fn span_box(
     blend: &Blend,
     [a, b]: [&Knot; 2],
     [ea, eb]: [&Enclosed; 2],
     x: [f64; 4],
     ts: Ivl,
-) -> Result<(Solved, f64), Cert> {
+) -> Result<Over, Cert> {
     let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
         return Err(if crosses(blend, a, b, x) {
             Cert::Failed(Undecided::Break)
@@ -3605,6 +3692,17 @@ fn span_solved(
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
     }
+    Ok(ov)
+}
+
+fn span_solved(
+    blend: &Blend,
+    [a, b]: [&Knot; 2],
+    [ea, eb]: [&Enclosed; 2],
+    x: [f64; 4],
+    ts: Ivl,
+) -> Result<(Solved, f64), Cert> {
+    let ov = span_box(blend, [a, b], [ea, eb], x, ts)?;
     let solved = || {
         let sol = station_solved(blend, ts, Approach::Above, x, &ov, K)?;
         let beside = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov)?;
@@ -3690,6 +3788,7 @@ fn certify_with(
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
     let mut beside = 0.0;
+    let mut residual = None;
     let exact = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
             return Cert::Over(f64::INFINITY);
@@ -3698,18 +3797,32 @@ fn certify_with(
     } else if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
     } else {
-        let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {
-            Ok((sol, off)) => {
-                beside = off;
-                sol
-            }
-            Err(cert) => return cert,
+        let ov = match span_box(blend, [a, b], [ea, eb], x, ts) {
+            Ok(ov) => ov,
+            Err(e) => return e,
         };
-        match exact_controls(blend, layout, &sol, o, radii, memo) {
-            Ok(c) => c,
-            Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
-            Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
-            Err(smooth::Fail::Apart) => return Cert::Apart,
+        let Some(off) = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov) else {
+            return Cert::Over(f64::INFINITY);
+        };
+        beside = off;
+        if layout == Layout::Arc
+            && matches!(blend.size(), Size::Constant(_))
+            && !blend.touches()
+            && station::spline_offset(blend)
+            && let Some(bound) = residual_controls(blend, ts, x, [(a, ea), (b, eb)], &ov, o)
+        {
+            residual = Some(bound.error);
+            bound.values
+        } else {
+            let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
+                return Cert::Over(f64::INFINITY);
+            };
+            match exact_controls(blend, layout, &sol, o, radii, memo) {
+                Ok(c) => c,
+                Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
+                Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+                Err(smooth::Fail::Apart) => return Cert::Apart,
+            }
         }
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
@@ -3763,7 +3876,14 @@ fn certify_with(
         ) else {
             return Cert::Failed(Undecided::Break);
         };
-        let [x4, y4, z4, w4] = fourth_over(q, &a4.map(sa), &b4.map(sb), half);
+        let [x4, y4, z4, w4] = if let Some(err) = &residual {
+            let Some(&v) = err.get(j) else {
+                return Cert::Over(f64::INFINITY);
+            };
+            v
+        } else {
+            fourth_over(q, &a4.map(sa), &b4.map(sb), half)
+        };
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
         interp_x = interp_x.max(e4x.hi);

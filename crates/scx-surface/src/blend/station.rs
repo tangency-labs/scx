@@ -3458,15 +3458,29 @@ pub(super) fn over_met_on(
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
     let start = centred_value(blend, ts, x, lines, at_x.f, held);
+    // Over a spline span a ball near the curvature radius can leave
+    // almost no travel in its offset. Use the same intersection as
+    // box_and_centre, including on the final root box. Its formula
+    // uses the ordinary home and the spine's right-hand heading.
+    let sharpen =
+        ts.lo < ts.hi && side == Approach::Above && lines == OFF_LINES && spline_offset(blend);
+    let read = |y| -> Result<_, Miss> {
+        Ok(value(y)?.map(|mut v| {
+            if sharpen {
+                let _ = centred_columns(blend, ts, x, y, &at_x, &mut v);
+            }
+            v.columns
+        }))
+    };
     let proof = krawczyk_region_refined(
         x,
         c_inv,
         |_| Ok(Some(start)),
-        |y| Ok(value(y)?.map(|v| v.columns)),
+        read,
         |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
     )?
     .ok_or(Miss::NoBox)?;
-    let mut columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    let mut columns = read(proof.root)?.ok_or(Miss::NoBox)?;
     if ts.lo < ts.hi {
         station_columns(blend, ts, side, lines, x, proof.root, &mut columns);
     }

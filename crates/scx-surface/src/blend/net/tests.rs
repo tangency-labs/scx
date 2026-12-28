@@ -6593,3 +6593,79 @@ fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
     let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
     assert!(matches!(ended, Err(NetError::Exhausted(_))));
 }
+
+/// A cubic representation of z = 0.8 (x - 1/2)^2 extruded along y.
+/// The offset's transverse speed at the middle is only 1 - 1.6 r.
+/// Check the residual proof on a whole run, including its slowest point.
+#[test]
+fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
+    let ku = KnotVector::new(3, [vec![0.0; 4], vec![1.0; 4]].concat()).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [0.2, -0.2 / 3., -0.2 / 3., 0.2]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, z)| [-1., 2.].map(|y| [i as f64 / 3., y, z]))
+        .collect();
+    let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(
+            wall.clone(),
+            r,
+            Vec3::new(0., 1., 0.),
+            Vec3::new(1., 0., 0.),
+        );
+        let n = net(&b, run(-0.04, 0.04), 1e-6);
+        let mut memo = super::SectionMemo::new();
+        let mut used = 0;
+        for span in n.spans() {
+            let SpanProof::Certified { bound } = span.proof() else {
+                panic!("unproven {span:?}")
+            };
+            let [lo, hi] = [span.along().min(), span.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            assert!(bound <= 1e-6);
+            // Independent oracle. For a contact at x = 1/2 + u the
+            // ball centre is r up the parabola's unit normal. Its x
+            // increases strictly in u, so invert it by bisection and
+            // check the net against that sphere throughout the span.
+            for i in 0..=6 {
+                let t = lo.t + (hi.t - lo.t) * f64::from(i) / 6.;
+                let rise = |u: f64| r / (1. + (1.6 * u) * (1.6 * u)).sqrt();
+                let (mut l, mut h) = (-0.5, 0.5);
+                for _ in 0..60 {
+                    let u = 0.5 * (l + h);
+                    if u - 1.6 * u * rise(u) < t {
+                        l = u;
+                    } else {
+                        h = u;
+                    }
+                }
+                let centre = Point3::new(t + 0.5, r, 0.8 * l * l + rise(l));
+                for j in 0..=6 {
+                    let p = Point3::from(n.net().point([t, f64::from(j) / 6.], ABOVE).unwrap());
+                    let seen = ((p - centre).length() - r).abs();
+                    assert!(seen <= bound, "{seen} > {bound}");
+                }
+            }
+            let a = lo.after.exact.as_ref().unwrap();
+            let z = hi.below().exact.as_ref().unwrap();
+            let ts = Ivl::new(lo.t, hi.t);
+            let sm = super::station::solve(&b, ts.mid()).unwrap();
+            let x = super::station_x(&sm);
+            if let Ok(ov) = super::span_box(&b, [&lo, &hi], [a, z], x, ts)
+                && super::residual_controls(
+                    &b,
+                    ts,
+                    x,
+                    [(&lo, a), (&hi, z)],
+                    &ov,
+                    sm.centre() - Point3::ORIGIN,
+                )
+                .is_some()
+            {
+                used += 1;
+            }
+        }
+        assert!(used > 0, "no residual certificate at {r}");
+    }
+}
