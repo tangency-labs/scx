@@ -22,17 +22,18 @@
 //! face's side moved by the wall into the material: a moved side meets its neighbours by
 //! extension (∩ at a convex edge, ∪ at a concave one), and a face whose moved side no
 //! longer reaches the body's moved boundary drops out (a step face that vanishes). An open
-//! face's side is dropped from the cavity (a plane, with a sphere or ring torus in the body, is moved out
-//! instead), so the cavity runs out through it; it must hold
-//! the whole body (in no concave edge, so in every term). The shell is the body less the
-//! cavity.
+//! face's side that holds the whole body (in no concave edge, so in every term) is dropped
+//! from the cavity (a plane, with a sphere or ring torus in the body, is moved out instead),
+//! so the cavity runs out through it; an open plane that meets another side in a concave
+//! edge is kept un-moved in the terms that hold it so its term's cavity opens cleanly through
+//! it without crossing into another term's wall. The shell is the body less the cavity.
 //!
 //! A body that needs a side no face lies on (a cylinder face that is half a turn, its ends
 //! tangent to planes) fails the certificate, and the caller keeps its refusal: never a
-//! wrong body. Every side is a plane, cylinder, cone, sphere or ring torus; at most [`MAX_CONCAVE`] concave
-//! edge pairs (so at most 16 terms). A Boolean failure in the reading or the shell's cavity
-//! gives `None` (the stop and the budget are passed on); after a proved reading, [`inset`]'s
-//! failures are errors.
+//! wrong body. Every side is a plane, cylinder, cone, sphere or ring torus; at most
+//! [`MAX_TERMS`] minimal vertex covers of the concave side pairs are enumerated. A Boolean
+//! failure in the reading or the shell's cavity gives `None` (the stop and the budget are
+//! passed on); after a proved reading, [`inset`]'s failures are errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,8 +56,71 @@ use crate::shell::{Outer, Shelled, solid_boolean as boolean};
 /// The angle below which two faces are tangent (no convexity).
 const SMOOTH: f64 = 1e-4;
 
-/// The most concave side pairs read (`2^4` terms at most).
-const MAX_CONCAVE: usize = 4;
+/// The most minimal vertex covers (terms) enumerated for concave side pairs.
+const MAX_TERMS: usize = 16;
+
+/// The most recursive search steps allowed while enumerating minimal vertex covers.
+const MAX_STEPS: usize = 256;
+
+/// All minimal vertex covers of `pairs` (each a set of sides whose removal leaves no concave
+/// pair), or `None` if the search exceeds `limit` covers or [`MAX_STEPS`] steps.
+fn covers(pairs: &[(usize, usize)], limit: usize) -> Option<Vec<BTreeSet<usize>>> {
+    fn go(
+        pairs: &[(usize, usize)],
+        cur: &mut BTreeSet<usize>,
+        out: &mut Vec<BTreeSet<usize>>,
+        limit: usize,
+        steps: &mut usize,
+    ) -> bool {
+        if out.iter().any(|prev| prev.is_subset(cur)) {
+            return true;
+        }
+        if *steps >= MAX_STEPS {
+            return false;
+        }
+        *steps += 1;
+        // Pick the highest-degree vertex among uncovered edges (ties broken by smallest id) so
+        // bipartite and multi-edge joins collapse in a few branches.
+        let mut degrees: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(a, b) in pairs {
+            if !cur.contains(&a) && !cur.contains(&b) {
+                degrees.entry(a).or_default().push(b);
+                degrees.entry(b).or_default().push(a);
+            }
+        }
+        let Some((v, nbrs)) = degrees
+            .into_iter()
+            .max_by(|(va, na), (vb, nb)| na.len().cmp(&nb.len()).then_with(|| vb.cmp(va)))
+        else {
+            out.retain(|prev| !cur.is_subset(prev));
+            if out.len() >= limit {
+                return false;
+            }
+            out.push(cur.clone());
+            return true;
+        };
+        // Branch 1: exclude `v`, forcing all uncovered neighbours of `v` into the cover.
+        for &u in &nbrs {
+            cur.insert(u);
+        }
+        let ok = go(pairs, cur, out, limit, steps);
+        for &u in &nbrs {
+            cur.remove(&u);
+        }
+        if !ok {
+            return false;
+        }
+        // Branch 2: include `v` in the cover.
+        cur.insert(v);
+        let ok = go(pairs, cur, out, limit, steps);
+        cur.remove(&v);
+        ok
+    }
+    let mut out: Vec<BTreeSet<usize>> = Vec::new();
+    let mut cur = BTreeSet::new();
+    let mut steps = 0usize;
+    go(pairs, &mut cur, &mut out, limit, &mut steps).then_some(out)
+}
 
 /// Whether the unit directions `a` and `b` lie along one line (either way).
 fn along(a: Vec3, b: Vec3) -> bool {
@@ -85,7 +149,8 @@ fn parted(a: Side, b: Side, tol: f64) -> bool {
         (Some((o1, z1, r1)), Some((o2, z2, r2))) if along(z1, z2) => {
             let d = o2 - o1;
             let apart = (d - z1 * d.dot(z1)).length();
-            apart > r1 + r2 + tol || apart < (r1 - r2).abs() - tol
+            // Parallel cylinder insets that miss or only touch within `tol` have parted.
+            apart >= r1 + r2 - tol || apart <= (r1 - r2).abs() + tol
         }
         (Some(_), Some(_)) => false,
         _ => plane_and_cylinder(a, b) || plane_and_cylinder(b, a),
@@ -752,8 +817,11 @@ struct Reading {
     sides: Vec<Side>,
     /// Each face's side.
     of_face: BTreeMap<FaceId, usize>,
-    /// The open faces' sides.
+    /// The open faces' sides, and those among them that meet another open side in a concave edge
+    /// (kept un-moved in each term that holds them, rather than dropped, so one term's cavity
+    /// cannot reach past its opening into another term's wall).
     open: BTreeSet<usize>,
+    concave_open: BTreeSet<usize>,
     /// The concave side pairs: none for a body that is the intersection of its sides.
     joins: usize,
     /// The concave side pairs, by side.
@@ -782,6 +850,7 @@ fn sampled(
     let Some(Reading {
         sides,
         open,
+        concave_open,
         kept,
         bx,
         big,
@@ -792,16 +861,26 @@ fn sampled(
         return Ok(None);
     };
     let mut report = Report::<NoItems>::empty(work);
-    // The cavity: the kept terms with the closed sides moved by the wall, the open dropped.
-    // With a sphere the cavity then runs on over the ball's far side past the opening; it is
-    // the same in the body (every term, so the body, is inside the open plane). The open
+    // The cavity: the kept terms with the closed sides moved by the wall, an open side that
+    // holds the whole body dropped, and an open side meeting another open side in a concave edge
+    // kept un-moved so its term's cavity opens cleanly through it without entering another term's
+    // wall. With a sphere the cavity then runs on over the ball's far side past the opening; it
+    // is the same in the body (every term, so the body, is inside the open plane). The open
     // plane was moved out by the wall here while the Boolean refused that union (PF763).
     let moved: Vec<Vec<Side>> = kept
         .iter()
         .map(|ids| {
             ids.iter()
-                .filter(|i| !open.contains(i))
-                .filter_map(|i| sides.get(*i).map(|s| s.moved(-t)))
+                .filter_map(|i| {
+                    let s = *sides.get(*i)?;
+                    if concave_open.contains(i) {
+                        Some(s)
+                    } else if open.contains(i) {
+                        None
+                    } else {
+                        Some(s.moved(-t))
+                    }
+                })
                 .collect()
         })
         .collect();
@@ -1035,7 +1114,7 @@ fn read(
     // With no concave join the body is one term, the overlap of its sides. The sphere gets
     // that reading (a hole right through a cut ball); every other such body is the offset's.
     let balls = sides.iter().any(|s| matches!(s, Side::Ball { .. }));
-    if (pairs.is_empty() && !balls) || pairs.len() > MAX_CONCAVE {
+    if pairs.is_empty() && !balls {
         return Ok(None);
     }
     if !balls {
@@ -1053,7 +1132,10 @@ fn read(
     }) {
         return Ok(None);
     }
-    // An open face's side must hold the whole body: in no concave pair, so in every term.
+    // An open face's side must not be shared with a closed face. An open side in no concave
+    // pair holds the whole body and is dropped from the cavity; one that participates in a
+    // concave pair is kept un-moved in the terms that hold it so its term's cavity opens
+    // cleanly through it without crossing into another term's wall.
     let open: BTreeSet<usize> = opened
         .iter()
         .filter_map(|f| of_face.get(f).copied())
@@ -1061,22 +1143,23 @@ fn read(
     let shared = of_face
         .iter()
         .any(|(f, i)| !opened.contains(f) && open.contains(i));
-    if shared
-        || pairs
-            .iter()
-            .any(|&(a, b)| open.contains(&a) || open.contains(&b))
+    if shared {
+        return Ok(None);
+    }
+    let concave_open: BTreeSet<usize> = pairs
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .filter(|i| open.contains(i))
+        .collect();
+    if concave_open
+        .iter()
+        .any(|&i| !matches!(sides.get(i), Some(Side::Plane { .. })))
     {
         return Ok(None);
     }
-    let drops: BTreeSet<BTreeSet<usize>> = (0..1_u32 << pairs.len())
-        .map(|mask| {
-            pairs
-                .iter()
-                .enumerate()
-                .map(|(i, &(a, b))| if mask >> i & 1 == 1 { b } else { a })
-                .collect()
-        })
-        .collect();
+    let Some(drops) = covers(&pairs, MAX_TERMS) else {
+        return Ok(None);
+    };
     let samples = samples(body);
     let terms: Vec<(Vec<usize>, Vec<Side>)> = drops
         .iter()
@@ -1141,6 +1224,7 @@ fn read(
         sides,
         of_face,
         open,
+        concave_open,
         joins: pairs.len(),
         pairs,
         kept,
@@ -1338,5 +1422,41 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn minimal_vertex_covers_collapse_bipartite_and_respect_limit() {
+        // Empty graph -> single empty cover.
+        assert_eq!(covers(&[], MAX_TERMS), Some(vec![BTreeSet::new()]));
+        // Single edge -> two singleton covers.
+        let one = covers(&[(0, 1)], MAX_TERMS).unwrap();
+        assert_eq!(one.len(), 2);
+        assert!(one.contains(&BTreeSet::from([0])));
+        assert!(one.contains(&BTreeSet::from([1])));
+        // Two joined bars: 7 concave pairs across {0,2,4} and {1,3,5}.
+        let two_bars = [(0, 1), (2, 3), (4, 5), (0, 5), (1, 4), (0, 3), (1, 2)];
+        let got = covers(&two_bars, MAX_TERMS).unwrap();
+        assert!(got.contains(&BTreeSet::from([0, 2, 4])));
+        assert!(got.contains(&BTreeSet::from([1, 3, 5])));
+        for c in &got {
+            assert!(
+                two_bars
+                    .iter()
+                    .all(|&(a, b)| c.contains(&a) || c.contains(&b))
+            );
+            for &x in c {
+                let mut smaller = c.clone();
+                smaller.remove(&x);
+                assert!(
+                    two_bars
+                        .iter()
+                        .any(|&(a, b)| !smaller.contains(&a) && !smaller.contains(&b)),
+                    "non-minimal cover {c:?}"
+                );
+            }
+        }
+        // Exceeding limit returns None.
+        let five_disjoint = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)];
+        assert!(covers(&five_disjoint, MAX_TERMS).is_none());
     }
 }

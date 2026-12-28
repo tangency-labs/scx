@@ -1360,3 +1360,263 @@ fn a_dumbbell_whose_neck_the_wall_fills() {
         80.0 * 6.0 - 2.0 * (9.0 + bulge) * 4.5,
     );
 }
+
+/// Two bars of radius 13 and length 80 starting at the origin, one along +Z and the other
+/// tilted by `deg` degrees in the XZ plane, with cylinder seams turned by `seam0` and `seam1`
+/// degrees, plus the analytical hollow-Y volume for an inward wall `wall` with all far ends open.
+fn overlapping_bars(
+    deg: f64,
+    seam0: f64,
+    seam1: f64,
+    wall: f64,
+    cx: &mut Cx<'_>,
+) -> (Brep, Vec<FaceId>, f64) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::fmath;
+    let rad = deg.to_radians();
+    let (s, c) = fmath::sin_cos(rad);
+    let a1 = Vec3::new(s, 0.0, c);
+    let u1 = Vec3::new(c, 0.0, -s);
+    let v1 = Vec3::Y;
+    let turned = |axis: Vec3, x: Vec3, y: Vec3, at: Point3, turn_deg: f64| {
+        let (ts, tc) = fmath::sin_cos(turn_deg.to_radians());
+        Frame::new(at, axis, x * tc + y * ts).unwrap()
+    };
+    let f0 = turned(Vec3::Z, Vec3::X, Vec3::Y, Point3::ORIGIN, seam0);
+    let f1 = turned(a1, u1, v1, Point3::ORIGIN, seam1);
+    let b0 = scx_make::cylinder(&f0, mm(13.0), mm(80.0), cx)
+        .unwrap()
+        .body;
+    let b1 = scx_make::cylinder(&f1, mm(13.0), mm(80.0), cx)
+        .unwrap()
+        .body;
+    let joined = boolean(&b0, &b1, BooleanOp::Union, cx).unwrap().body;
+
+    let r_in = 13.0 - wall;
+    let len_in = 80.0 - wall;
+    let c0 = scx_make::cylinder(
+        &turned(Vec3::Z, Vec3::X, Vec3::Y, Point3::new(0.0, 0.0, wall), 0.0),
+        mm(r_in),
+        mm(len_in),
+        cx,
+    )
+    .unwrap()
+    .body;
+    let c1 = scx_make::cylinder(
+        &turned(a1, u1, v1, Point3::new(wall * s, 0.0, wall * c), 0.0),
+        mm(r_in),
+        mm(len_in),
+        cx,
+    )
+    .unwrap()
+    .body;
+    let cavity = boolean(&c0, &c1, BooleanOp::Union, cx).unwrap().body;
+    let truth = vol(&boolean(&joined, &cavity, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body);
+
+    let mut far = Vec::new();
+    for f in joined.faces() {
+        if let scx_surface::Surface::Plane(p) = f.surface() {
+            let n = Vec3::from(p.frame().z());
+            let o = p.frame().origin();
+            let end0 = n.cross(Vec3::Z).length() < 1e-6 && (o.z - 80.0).abs() < 1e-4;
+            let end1 = n.cross(a1).length() < 1e-6 && (o.to_vec().dot(a1) - 80.0).abs() < 1e-4;
+            if end0 || end1 {
+                far.push(f.id());
+            }
+        }
+    }
+    (joined, far, truth)
+}
+
+/// Issue #905: two joined bars shelled inward with all far-end faces open build across the
+/// full overlap range including 16°–18.4°, where the outer bars still overlap at the far end
+/// while the inner offset bores separate below it.
+#[test]
+fn overlapping_bars_shell_inward_across_overlap_angles() {
+    use scx_brep::op::Proofs;
+    for &(deg, wall, expect_sealed) in &[
+        (5.0, 2.0, false),
+        (12.7, 0.5, false),
+        (12.7, 2.0, false),
+        (15.0, 2.0, false),
+        (15.6, 2.0, false),
+        (15.7, 2.0, true),
+        (16.0, 2.0, true),
+        (17.0, 2.0, true),
+        (18.0, 0.5, true),
+        (18.0, 2.0, true),
+        (18.4, 2.0, true),
+        (18.5, 2.0, false),
+        (20.0, 2.0, false),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let (body, far, truth) = overlapping_bars(deg, 0.0, 0.0, wall, cx);
+            let done = shell(&body, &far, mm(-wall), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("deg={deg} wall={wall} {proofs:?}: {e:?}"));
+            let chk = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+            assert_eq!(
+                chk.class,
+                Class::Solid,
+                "deg={deg} wall={wall} {proofs:?}: {chk:?}"
+            );
+            assert!(
+                chk.is_clean(),
+                "deg={deg} wall={wall} {proofs:?}: {:?}",
+                chk.list
+            );
+            let got = vol(&done.body);
+            assert!(
+                (got - truth).abs() <= 1e-5 * truth.abs().max(1.0),
+                "deg={deg} wall={wall} {proofs:?}: {got} vs {truth}"
+            );
+            let sealed = done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::PickNotHonoured {
+                            why: NotHonoured::ShellSealed
+                        }
+                    )
+                })
+                .count();
+            if expect_sealed {
+                assert_eq!(
+                    sealed, 2,
+                    "deg={deg} wall={wall} {proofs:?}: expected 2 sealed V-segments, got {:?}",
+                    done.report.warnings
+                );
+            } else {
+                assert_eq!(
+                    sealed, 0,
+                    "deg={deg} wall={wall} {proofs:?}: unexpected sealed warnings {:?}",
+                    done.report.warnings
+                );
+            }
+        }
+    }
+    // Negative control: wall thicker than the bar radius is refused.
+    with_cx(|cx| {
+        let (body, far, _) = overlapping_bars(17.0, 0.0, 0.0, 2.0, cx);
+        assert!(shell(&body, &far, mm(-14.0), Join::Extend, cx).is_err());
+    });
+}
+
+/// Issue #905 seam invariance and rigid-motion invariance at 17° (inside the 16°–18.4° range)
+/// plus a three-bar overlapping join exercising multi-term minimal vertex covers.
+#[test]
+fn overlapping_bars_shell_inward_for_seams_far_from_origin_and_three_bars() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::fmath;
+    // Seam placements on both cylinders at 17°.
+    let truth = with_cx(|cx| overlapping_bars(17.0, 0.0, 0.0, 2.0, cx).2);
+    for (s0, s1) in [(0.0, 0.0), (35.0, 0.0), (90.0, 45.0), (180.0, 180.0)] {
+        with_cx(|cx| {
+            let (body, far, _) = overlapping_bars(17.0, s0, s1, 2.0, cx);
+            let done = shell(&body, &far, mm(-2.0), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("seams ({s0},{s1}): {e:?}"));
+            let chk = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+            assert_eq!(chk.class, Class::Solid);
+            assert!(chk.is_clean(), "seams ({s0},{s1}): {:?}", chk.list);
+            let got = vol(&done.body);
+            assert!(
+                (got - truth).abs() <= 1e-5 * truth,
+                "seams ({s0},{s1}): {got} vs {truth}"
+            );
+        });
+    }
+    // Rotated and translated far from the origin.
+    with_cx(|cx| {
+        let (body, far, _) = overlapping_bars(17.0, 35.0, 90.0, 2.0, cx);
+        let turn =
+            scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        let xf = scx_num::math::Affine::translation(Vec3::new(1000.0, -2000.0, 500.0)) * turn;
+        let moved = scx_testkit::relations::moved(
+            &body,
+            &scx_testkit::relations::Map {
+                name: "far",
+                affine: xf,
+                scale: 1.0,
+            },
+        )
+        .unwrap();
+        let inv = xf.inverse().unwrap();
+        let (s, c) = fmath::sin_cos(17.0_f64.to_radians());
+        let a1 = Vec3::new(s, 0.0, c);
+        let moved_far: Vec<FaceId> = moved
+            .faces()
+            .filter(|f| {
+                let scx_surface::Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let o = inv.apply(p.frame().origin());
+                let n = inv.apply_vec(Vec3::from(p.frame().z()));
+                (n.cross(Vec3::Z).length() < 1e-5 && (o.z - 80.0).abs() < 1e-3)
+                    || (n.cross(a1).length() < 1e-5 && (o.to_vec().dot(a1) - 80.0).abs() < 1e-3)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(moved_far.len(), far.len());
+        let done = shell(&moved, &moved_far, mm(-2.0), Join::Extend, cx).unwrap();
+        let chk = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+        assert_eq!(chk.class, Class::Solid);
+        assert!(chk.is_clean(), "far: {:?}", chk.list);
+        assert!((vol(&done.body) - truth).abs() <= 1e-4 * truth);
+    });
+    // Three overlapping bars meeting at the origin (17° tilt in XZ and YZ).
+    with_cx(|cx| {
+        let (s, c) = fmath::sin_cos(17.0_f64.to_radians());
+        let axes = [
+            (Vec3::Z, Vec3::X),
+            (Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s)),
+            (Vec3::new(0.0, s, c), Vec3::new(1.0, 0.0, 0.0)),
+        ];
+        let bar = |r: f64, start: f64, len: f64, (a, x): (Vec3, Vec3), cx: &mut Cx<'_>| {
+            let f = Frame::new(Point3::ORIGIN + a * start, a, x).unwrap();
+            scx_make::cylinder(&f, mm(r), mm(len), cx).unwrap().body
+        };
+        let b0 = bar(13.0, 0.0, 80.0, axes[0], cx);
+        let b1 = bar(13.0, 0.0, 80.0, axes[1], cx);
+        let b2 = bar(13.0, 0.0, 80.0, axes[2], cx);
+        let j01 = boolean(&b0, &b1, BooleanOp::Union, cx).unwrap().body;
+        let joined = boolean(&j01, &b2, BooleanOp::Union, cx).unwrap().body;
+        let c0 = bar(11.0, 2.0, 78.0, axes[0], cx);
+        let c1 = bar(11.0, 2.0, 78.0, axes[1], cx);
+        let c2 = bar(11.0, 2.0, 78.0, axes[2], cx);
+        let c01 = boolean(&c0, &c1, BooleanOp::Union, cx).unwrap().body;
+        let cavity = boolean(&c01, &c2, BooleanOp::Union, cx).unwrap().body;
+        let truth3 = vol(&boolean(&joined, &cavity, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body);
+        let far3: Vec<FaceId> = joined
+            .faces()
+            .filter(|f| {
+                let scx_surface::Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let n = Vec3::from(p.frame().z());
+                let o = p.frame().origin().to_vec();
+                axes.iter()
+                    .any(|&(a, _)| n.cross(a).length() < 1e-6 && (o.dot(a) - 80.0).abs() < 1e-4)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        let done = shell(&joined, &far3, mm(-2.0), Join::Extend, cx).unwrap();
+        let chk = scx_check::check(&done.body, cx, Scope::Full).unwrap();
+        assert_eq!(chk.class, Class::Solid);
+        assert!(chk.is_clean(), "three bars: {:?}", chk.list);
+        let got = vol(&done.body);
+        assert!(
+            (got - truth3).abs() <= 1e-5 * truth3,
+            "three bars: {got} vs {truth3}"
+        );
+    });
+}
