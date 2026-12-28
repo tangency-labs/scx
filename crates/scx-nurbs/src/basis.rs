@@ -87,6 +87,7 @@ fn values_with<const M: usize, const N: usize>(
 ///
 /// The values and the derivatives are separate so that a caller can hold `D` derivative rows
 /// beside the values, which stable Rust cannot size as one `[_; D + 1]`.
+#[inline]
 pub(crate) fn derivs_into<const N: usize>(
     window: (&[f64], &[f64]),
     u: f64,
@@ -118,6 +119,7 @@ pub(crate) fn derivs_into<const N: usize>(
 /// Last step of A2.3 for a first derivative. Its two contributions
 /// come from adjacent values in the penultimate column. Accumulate in
 /// the order of `first_derivs`, including the leading positive zero.
+#[inline]
 fn first_column<const P: usize>(
     (below, above): (&[f64], &[f64]),
     u: f64,
@@ -491,6 +493,31 @@ impl KnotVector {
     /// inclusive (A2.3): [`KnotVector::basis_derivs`]`::<{ D + 1 }>`. Errors as it does.
     pub fn basis_jet<const D: usize>(&self, u: f64, side: Approach) -> Result<BasisJet<D>> {
         BasisJet::at(self, u, side)
+    }
+
+    /// The first active index, values and first derivatives in two rows
+    /// of exactly `M` entries. Returns `None` if `M` is not the span width
+    /// (degree plus one), or if [`Self::basis_jet`] would fail.
+    /// This keeps the short rows on the stack in tensor product evaluation.
+    #[inline]
+    #[must_use]
+    pub fn first_rows<const M: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+    ) -> Option<(usize, [f64; M], [f64; M])> {
+        if self.degree() + 1 != M {
+            return None;
+        }
+        let span = self.span(u, side).ok()?;
+        let mut v = [0.; M];
+        let mut d = [0.; M];
+        let window = self.window(span)?;
+        derivs_into(window, u, &mut v, core::slice::from_mut(&mut d))?;
+        v.iter()
+            .chain(&d)
+            .all(|x| x.is_finite())
+            .then_some((span - self.degree(), v, d))
     }
 
     /// [`KnotVector::basis_jet`] with `near`, a span read before ([`BasisJet::span`]),
