@@ -806,7 +806,9 @@ fn gap_at(surface: &Surface, ray: &Ray, t: f64) -> Option<Ivl> {
         Surface::Cone(s) => {
             let (sin, cos) = scx_num::fmath::sin_cos(s.half_angle());
             let (sin, cos) = (enclosed_unit(sin), enclosed_unit(cos));
-            let (radius, rho, z) = (Ivl::from(s.radius().mm()), from_axis(), height());
+            // The cone's own axis is its frame's z in its sense: a mirrored cone's runs down it.
+            let z = height() * Ivl::from(s.sense().sign());
+            let (radius, rho) = (Ivl::from(s.radius().mm()), from_axis());
             let side = (rho - radius) * cos - z * sin;
             // The axis radius of the foot on the side: past the tip the tip is the foot.
             let foot = ((rho - radius) * sin + z * cos) * sin + radius;
@@ -1819,6 +1821,70 @@ mod tests {
                 assert!(g.hi - g.lo < 1e-13, "{g:?}");
             }
         }
+    }
+
+    /// The enclosed distance holds the one to the surface's own nearest point ([`Cone::closest`] and
+    /// its like) for every kind in either sense (a mirrored body's are reversed), on a frame turned
+    /// or not, a cone that narrows along its axis and a torus whose tube reaches it among them; and
+    /// it is no wider than rounding.
+    #[test]
+    fn the_distance_is_that_to_the_surfaces_own_nearest_point() {
+        use scx_surface::Closest;
+        type Nearest = Box<dyn Fn(Point3) -> Closest>;
+        let off = |c: Closest| match c {
+            Closest::One(foot) => foot.distance,
+            Closest::AlongU { distance, .. }
+            | Closest::AlongV { distance, .. }
+            | Closest::Every { distance } => distance,
+        };
+        let mm = Length::from_mm;
+        let turned = Vec3::new(0.3, -0.5, 0.81);
+        let o = Point3::new(3.1, -2.7, 1.9);
+        let frames = [
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            Frame::new(o, turned, Vec3::new(1.0, 0.2, 0.0)).unwrap(),
+        ];
+        let mut judged = 0;
+        for frame in frames {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let mut all: Vec<(Surface, Nearest)> = Vec::new();
+                let s = Plane::new(frame);
+                all.push((Surface::Plane(s), Box::new(move |p| s.closest(p))));
+                let s = Sphere::new(frame, mm(2.0), sense).unwrap();
+                all.push((Surface::Sphere(s), Box::new(move |p| s.closest(p))));
+                let s = Cylinder::new(frame, mm(2.0), sense).unwrap();
+                all.push((Surface::Cylinder(s), Box::new(move |p| s.closest(p))));
+                for (radius, angle) in [(2.0, 0.3), (2.0, -0.3), (1.0, 1.2), (0.0, 0.5)] {
+                    let s = Cone::new(frame, mm(radius), angle, sense).unwrap();
+                    all.push((Surface::Cone(s), Box::new(move |p| s.closest(p))));
+                }
+                let s = Torus::new(frame, mm(3.0), mm(1.0), sense).unwrap();
+                all.push((Surface::Torus(s), Box::new(move |p| s.closest(p))));
+                let s = Torus::horn(frame, mm(2.0), sense).unwrap();
+                all.push((Surface::Torus(s), Box::new(move |p| s.closest(p))));
+                for (surface, closest) in all {
+                    for k in 0..343_i32 {
+                        let at = |k: i32| 1.7 * f64::from(k % 7 - 3) + 0.1;
+                        let to = Vec3::new(at(k), at(k / 7), at(k / 49));
+                        let ray = Ray {
+                            p: frame.origin() + to,
+                            d: Vec3::X,
+                            len: 1.0,
+                        };
+                        for t in [0.0, ray.len] {
+                            let want = off(closest(ray.at(t)));
+                            let g = gap_at(&surface, &ray, t).unwrap();
+                            assert!(
+                                g.lo - 1e-13 <= want && want <= g.hi + 1e-13 && g.hi - g.lo < 1e-12,
+                                "{surface:?} from {to:?} at {t}: {g:?}, not {want}"
+                            );
+                            judged += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(judged, 2 * 2 * 9 * 343 * 2);
     }
 
     /// Past a cone's tip the distance is to the tip, not to its side drawn on. A cone of 45 degrees
