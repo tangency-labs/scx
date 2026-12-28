@@ -3250,6 +3250,7 @@ fn pair<'n, 'b: 'n>(
     let by_distance = check_contact && corners_of().is_empty();
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
+            .or_else(|| ruling::radial_trim(a, b, &shared, allowed, zone, share, stop))
     }) {
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
