@@ -135,7 +135,8 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, replace_faces_unread,
+    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with_clips,
+    replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{

@@ -992,6 +992,28 @@ pub(super) fn local(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
+    local_clipped(
+        body,
+        ids,
+        request,
+        windows,
+        &mut BTreeMap::new(),
+        cx,
+        budget,
+    )
+}
+
+/// A window that is filled then opened again is not a restriction
+/// of the original faces. Retain clips only for a direct motion.
+pub(super) fn local_clipped(
+    body: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    windows: bool,
+    clips: &mut BTreeMap<FaceId, FaceId>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
     // perf: a body with no sphere has no window. Most have none, and the search for one
     // builds a face tree the local edit does not need.
     let mut ball = false;
@@ -1003,6 +1025,17 @@ pub(super) fn local(
         }
     }
     if !ball {
+        if let Request::Motion(by) = request {
+            return super::stage(
+                cx,
+                budget,
+                |cx| {
+                    scx_local::move_faces_with_clips(body, ids, by, clips, cx)
+                        .map_err(OffsetError::of_move)
+                },
+                |done| Some(&done.report),
+            );
+        }
         return supports(body, ids, request, Sweep::Taken, cx, budget);
     }
     if let Some(done) = super::feature::ridge::recut(body, ids, request, cx, budget)? {

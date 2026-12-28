@@ -80,7 +80,7 @@ pub use cap::clip_end;
 pub(crate) use cap::closing_end;
 pub use unread::replace_faces_unread;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_boolean::{BooleanError, with_analytics};
@@ -341,7 +341,7 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    let done = moved(body, faces, by, Sweep::Asked, cx)?
+    let done = moved(body, faces, by, Sweep::Asked, None, cx)?
         .ok_or_else(|| LocalError::from(LocalDefect::Boundary))?
         .say_used_up(body, faces, || {
             cx.stop.check().map_err(|_| LocalError::Stopped)
@@ -367,7 +367,29 @@ pub fn move_faces_unread(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Unread, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Unread, None, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+}
+
+/// [`move_faces_unread`], also reporting faces restricted by a Boolean cut.
+/// Each entry maps one resulting face to the original face it is a subset
+/// of. An absent entry says nothing. A caller checking for new crossings
+/// may use this to distinguish an old contact from a new one.
+///
+/// # Errors
+///
+/// As [`move_faces_unread`].
+pub fn move_faces_with_clips(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    clips: &mut BTreeMap<FaceId, FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let mut pieces = BTreeMap::new();
+    let done = moved(body, faces, by, Sweep::Unread, Some(&mut pieces), cx)?
+        .ok_or(LocalDefect::Boundary)?;
+    *clips = pieces;
+    Ok(done)
 }
 
 /// [`move_faces_unread`], each face only moved and the faces beside it met: no space a flat face
@@ -384,7 +406,7 @@ pub fn move_faces_alone(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Alone, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Alone, None, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces_unread`] where what the faces pass is known: taken with the space, or nothing but
@@ -401,7 +423,7 @@ pub fn move_faces_through(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    moved(body, faces, by, Sweep::Known, cx)
+    moved(body, faces, by, Sweep::Known, None, cx)
 }
 
 /// What becomes of the space a flat face sweeps through faces it is not beside, and of a face
@@ -427,9 +449,10 @@ fn moved(
     faces: &[FaceId],
     by: Motion,
     sweep: Sweep,
+    clips: Option<&mut BTreeMap<FaceId, FaceId>>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    let mut done = moved_by_route(body, faces, by, sweep, cx)?;
+    let mut done = moved_by_route(body, faces, by, sweep, clips, cx)?;
     if let Some(done) = &mut done {
         something_left(&done.body, faces)?;
         // a spline face's offset is given as the net fitted to it, which says nothing of its base
@@ -446,6 +469,7 @@ fn moved_by_route(
     faces: &[FaceId],
     by: Motion,
     sweep: Sweep,
+    clips: Option<&mut BTreeMap<FaceId, FaceId>>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
@@ -514,13 +538,13 @@ fn moved_by_route(
                 if rest.is_empty() {
                     return Ok(Some(pre));
                 }
-                let done = moved_as_given(&pre.body, &rest, (by, map), sweep, cx)?;
+                let done = moved_as_given(&pre.body, &rest, (by, map), sweep, None, cx)?;
                 return Ok(done.map(|done| pre.then(done)));
             }
             None => {}
         }
     }
-    moved_as_given(body, faces, (by, map), sweep, cx)
+    moved_as_given(body, faces, (by, map), sweep, clips, cx)
 }
 
 /// [`MoveRefusal::NoSolid`] naming `faces` where `made` has no face left.
@@ -654,8 +678,12 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
-    if matches!(done, Swept::Made(_)) && !cx.promotes() {
+    let mut done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
+    if let Swept::Made(_, clips) = &mut done {
+        // These are pieces of promoted faces, not necessarily of the input.
+        clips.clear();
+    }
+    if matches!(done, Swept::Made(..)) && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
         }
@@ -731,6 +759,7 @@ fn moved_as_given(
     faces: &[FaceId],
     (by, map): (Motion, Option<Affine>),
     sweep: Sweep,
+    clips: Option<&mut BTreeMap<FaceId, FaceId>>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     let mut budget = cx.budget();
@@ -854,11 +883,11 @@ fn moved_as_given(
     }
     let read = budget.used() - before;
     if read == 0 {
-        return met_around(body, rest, (by, map), sweep, cx);
+        return met_around(body, rest, (by, map), sweep, clips, cx);
     }
     // What the reading cost comes off the next method's budget and goes into its report.
     let mut made = cx.metered(&mut budget, |cx| {
-        met_around(body, rest, (by, map), sweep, cx)
+        met_around(body, rest, (by, map), sweep, clips, cx)
     });
     if let Ok(Some(done)) = &mut made {
         done.report.work = done.report.work.saturating_add(read);
@@ -875,6 +904,7 @@ fn met_around(
     (faces, with, changed): (&[FaceId], Vec<(FaceId, Surface)>, BTreeSet<FaceId>),
     (by, map): (Motion, Option<Affine>),
     sweep: Sweep,
+    clips: Option<&mut BTreeMap<FaceId, FaceId>>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -892,7 +922,12 @@ fn met_around(
     let clear = sweep == Sweep::Alone
         || rigid && with.len() == body.faces().len()
         || match swept(body, &sweeps, by, map.as_ref(), cx)? {
-            Swept::Made(done) => return Ok(Some(*done)),
+            Swept::Made(done, pieces) => {
+                if let Some(clips) = clips {
+                    *clips = pieces;
+                }
+                return Ok(Some(*done));
+            }
             Swept::Clear => true,
             Swept::Unread if sweep == Sweep::Known => return Ok(None),
             Swept::Unread => false,

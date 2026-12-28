@@ -6619,6 +6619,23 @@ fn an_end_passes_both_lips_of_a_side_window() {
         .unwrap()
         .body;
     let id = top(&cut);
+    // A cut may inherit pieces of input walls, but the new moving end
+    // is a face of the tool, even after its history names the old end.
+    let mut clips = std::collections::BTreeMap::new();
+    let result =
+        scx_local::move_faces_with_clips(&cut, &[id], Motion::Offset(mm(-8.)), &mut clips, cx)
+            .unwrap();
+    assert!(!clips.is_empty());
+    for (&part, &old) in &clips {
+        assert_ne!(old, id);
+        assert!(
+            cut.face(old)
+                .unwrap()
+                .same_surface(result.body.face(part).unwrap())
+        );
+    }
+    scx_local::move_faces_with_clips(&cut, &[id], Motion::Offset(mm(1.)), &mut clips, cx).unwrap();
+    assert!(clips.is_empty());
     for travel in [5.9, 6., 6.01, 8., 13.99, 14., 15.] {
         let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(-travel)), cx).unwrap();
         let left = (14. - travel).clamp(0., 8.);

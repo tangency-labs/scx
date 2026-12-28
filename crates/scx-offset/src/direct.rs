@@ -1995,6 +1995,59 @@ fn without_corners(
     trim(body, faces, request, cx, remaining, true)
 }
 
+/// Both faces are known restrictions from the same subtraction.
+/// An inherited joint has only old shared edges or pieces of those
+/// edges. An intersection edge or a new meeting must be checked.
+fn inherited_joint(
+    before: &Brep,
+    made: &Done<Moved>,
+    [a, b]: [FaceId; 2],
+    [x, y]: [FaceId; 2],
+) -> bool {
+    let Some(face) = made.body.face(a) else {
+        return false;
+    };
+    let mut shares = false;
+    for u in face.uses() {
+        let edge = u.edge();
+        if !edge.fins().any(|fin| fin.face == b) {
+            continue;
+        }
+        let old = match made.changes.edges.origins(edge.id()).map(Origins::as_slice) {
+            None => edge.id(),
+            Some([Origin::Edge(id)]) => *id,
+            _ => return false,
+        };
+        let Some(e) = before.edge(old) else {
+            return false;
+        };
+        if ![x, y]
+            .into_iter()
+            .all(|f| e.fins().any(|fin| fin.face == f))
+        {
+            return false;
+        }
+        let (
+            scx_brep::EdgeShape::Curve {
+                curve: original,
+                interval: full,
+            },
+            scx_brep::EdgeShape::Curve {
+                curve: current,
+                interval: part,
+            },
+        ) = (e.shape(), edge.shape())
+        else {
+            return false;
+        };
+        if original != current || part.min() < full.min() || part.max() > full.max() {
+            return false;
+        }
+        shares = true;
+    }
+    shares
+}
+
 fn trim(
     body: &Brep,
     faces: &[FaceId],
@@ -2008,8 +2061,9 @@ fn trim(
         done
     };
     let prior = remaining.used();
+    let mut clips = BTreeMap::new();
     let mut made = if volume {
-        window::local(body, faces, request, false, cx, remaining)?
+        window::local_clipped(body, faces, request, false, &mut clips, cx, remaining)?
     } else {
         window::sheet_supports(body, faces, request, cx, remaining)?
     };
@@ -2046,6 +2100,20 @@ fn trim(
                     |d| Some(&d.report),
                 )?;
                 return Ok(include(followed(opened.kind()), prior));
+            }
+        }
+    }
+    // perf: cutting back two input faces cannot produce a crossing
+    // of their interiors. Retain only proven old adjacencies. New
+    // cap contacts, the loop checks and the cavity gate still run.
+    if !clips.is_empty() {
+        for &(a, b) in &pairs {
+            tick(cx, remaining)?;
+            if let (Some(&x), Some(&y)) = (clips.get(&a), clips.get(&b))
+                && x != y
+                && inherited_joint(body, &made, [a, b], [x, y])
+            {
+                clear.insert((a, b));
             }
         }
     }
