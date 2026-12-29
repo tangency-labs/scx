@@ -347,7 +347,12 @@ mod tests {
         }
         // The finest place counts, as a writer may leave out zeros, and with an exponent too:
         // 1.E-7 has seven.
-        for (written, last) in [([0.6, 0.8, 0.01], 1e-2), ([1e-7, 0.0, 1.0], 1e-7)] {
+        // And next to an axis the 1 says no less than the others do.
+        for (written, last) in [
+            ([0.6, 0.801, 0.0], 1e-3),
+            ([1e-7, 0.0, 1.0], 1e-7),
+            ([1e-4, 0.0, 1.0], 1e-4),
+        ] {
             let said = rounded(written) / (0.75_f64.sqrt() * last);
             assert!((said - 1.0).abs() < 1e-12, "{written:?} {said}");
         }
@@ -357,8 +362,41 @@ mod tests {
             [0.6, 0.8, 0.0],
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 2.5],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.5, 0.0],
         ] {
             assert!(rounded(as_it_says) <= 0.0, "{as_it_says:?}");
+        }
+    }
+
+    /// Written with seven significant digits each, the smallest of the three has the finest decimal,
+    /// and the others are off by more than that: by half of their own seventh digit.
+    #[test]
+    fn a_direction_is_rounded_by_the_significant_digits_it_has() {
+        // Z of a turn by 1 radian about (1, 2, 3), and 50 degrees from Y to Z with what is left of a
+        // zero, worked out with 50 digits.
+        for (written, exact, said) in [
+            (
+                [0.548_291_8, -0.027_879_28, 0.835_822_3],
+                [
+                    0.548_291_809_608_599_9,
+                    -0.027_879_282_947_946_23,
+                    0.835_822_252_095_764_2,
+                ],
+                // The root of 0.5² + 0.05² + 0.5², in units of 1e-7.
+                7.088_723e-8,
+            ),
+            (
+                [6.1e-17, 0.642_787_6, 0.766_044_4],
+                [0.0, 0.642_787_609_686_539_3, 0.766_044_443_118_978],
+                7.071_068e-8,
+            ),
+        ] {
+            let off = norm([0, 1, 2].map(|i: usize| written[i] - exact[i]));
+            let by = rounded(written);
+            assert!(off <= by, "{off:e} {by:e}");
+            assert!((by / said - 1.0).abs() < 1e-6, "{by:e} {said:e}");
         }
     }
 

@@ -1776,10 +1776,32 @@ const TURN: [[f64; 3]; 2] = [
     ],
 ];
 
+/// The digits a file writes the axes of a placement with.
+#[derive(Clone, Copy)]
+enum Digits {
+    All,
+    Decimals(usize),
+    Significant(usize),
+}
+
+impl Digits {
+    /// `x` as such a file has it, or `None` for one that has it all.
+    fn of(self, x: f64) -> Option<String> {
+        match self {
+            Self::All => None,
+            Self::Decimals(n) => Some(format!("{x:.n$}")),
+            Self::Significant(n) => {
+                let read: f64 = format!("{x:.*e}", n - 1).parse().unwrap();
+                Some(format!("{read:?}"))
+            }
+        }
+    }
+}
+
 /// A cube of 10 mm with its least corner at `corner` of its part, in an assembly turned to the axes
 /// `[z, x]`, and that in a root, turned so once more where `twice`. The file states the centres
-/// these axes give, and writes the axes with `places` decimals, or all there are.
-fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], places: Option<usize>, twice: bool) -> String {
+/// these axes give, and writes the axes with `digits`.
+fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], digits: Digits, twice: bool) -> String {
     let cube = block_at(corner, [10.0; 3]);
     let turned = frame([0.0; 3], z, x);
     let assembly = |name, part, placement| Part {
@@ -1797,7 +1819,9 @@ fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], places: Option<usize>, twic
         assembly("root", 1, if twice { turned } else { at([0.0; 3]) }),
     ];
     let text = file(&parts, &WriteOptions::default());
-    let Some(places) = places else { return text };
+    if matches!(digits, Digits::All) {
+        return text;
+    }
     let mut shortened = 0;
     let lines = text.lines().map(|line| {
         let written = line.split_once("=DIRECTION('',(").and_then(|(id, rest)| {
@@ -1806,7 +1830,7 @@ fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], places: Option<usize>, twic
             let read = [read[0], read[1], read[2]];
             let of = [z, x].into_iter().find(|v| near(read, *v, 1e-9))?;
             shortened += 1;
-            let [a, b, c] = of.map(|c| format!("{c:.places$}"));
+            let [a, b, c] = of.map(|c| digits.of(c).unwrap());
             Some(format!("{id}=DIRECTION('',({a},{b},{c}));"))
         });
         written.unwrap_or_else(|| line.to_owned()) + "\n"
@@ -1865,17 +1889,53 @@ fn the_digits_of_a_placements_axes_make_no_difference() {
         740_355.761_031_090,
         -351_273.979_875_427,
     ]; 2];
-    let cube = |far, places| far_cube(TURN, [far, 0.0, 0.0], places, false);
+    let cube = |far, digits| far_cube(TURN, [far, 0.0, 0.0], digits, false);
     assert_eq!(
-        stated_off(&cube(1e5, Some(7)), near_by, 0.0),
+        stated_off(&cube(1e5, Digits::Decimals(7)), near_by, 0.0),
         [Outcome::Matches; 2]
     );
     assert_eq!(
-        stated_off(&cube(1e6, Some(7)), far_out, 0.0),
+        stated_off(&cube(1e6, Digits::Decimals(7)), far_out, 0.0),
         [Outcome::Matches; 2]
     );
-    assert!(differ(stated_off(&cube(1e6, Some(7)), far_out, 1.0)));
-    assert!(differ(stated_off(&cube(1e6, None), far_out, 0.06)));
+    assert!(differ(stated_off(
+        &cube(1e6, Digits::Decimals(7)),
+        far_out,
+        1.0
+    )));
+    assert!(differ(stated_off(&cube(1e6, Digits::All), far_out, 0.06)));
+}
+
+/// The same with seven significant digits, which give a small component more decimals than the
+/// others. Turned by 1 radian about (-1, -1, 5) a cube at (5, 1000005, 5) is 0.059 mm off, past the
+/// 0.046 mm that the finest decimal of each axis allows with the 0.037 mm of the cube. The centre is
+/// worked out with 50 digits; a millimetre off both differ, and so do they 0.059 mm off where the
+/// axes have all their digits.
+#[test]
+fn the_significant_digits_of_a_placements_axes_make_no_difference() {
+    let turn = [
+        [
+            -0.247_070_369_148_377_34,
+            0.076_811_963_914_355_02,
+            0.965_948_318_953_195_5,
+        ],
+        [
+            0.557_328_146_391_541_9,
+            0.826_731_673_180_233_1,
+            0.076_811_963_914_355_02,
+        ],
+    ];
+    let centre = [[
+        -792_682.404_244_503,
+        557_335.450_750_459,
+        -247_066.390_698_809,
+    ]; 2];
+    let cube = |digits| far_cube(turn, [0.0, 1e6, 0.0], digits, false);
+    let short = cube(Digits::Significant(7));
+    assert!(short.contains("(-0.2470704,0.07681196,0.9659483)"));
+    assert_eq!(stated_off(&short, centre, 0.0), [Outcome::Matches; 2]);
+    assert!(differ(stated_off(&short, centre, 1.0)));
+    assert!(differ(stated_off(&cube(Digits::All), centre, 0.059)));
 }
 
 /// What the digits allow adds up from one assembly to the next. Turned by 1 radian about (1, 0, 1)
@@ -1906,7 +1966,7 @@ fn the_digits_of_an_assembly_in_an_assembly_add_up() {
         -416_148.917_281_325,
         642_978.591_475_801,
     ];
-    let text = far_cube(turn, [0.0, 1e6, 0.0], Some(7), true);
+    let text = far_cube(turn, [0.0, 1e6, 0.0], Digits::Decimals(7), true);
     assert_eq!(stated_off(&text, [once, twice], 0.0), [Outcome::Matches; 2]);
     assert!(differ(stated_off(&text, [once, twice], 1.0)));
 }
@@ -1920,7 +1980,7 @@ fn the_digits_of_an_assembly_in_an_assembly_add_up() {
 fn a_centre_that_a_few_digits_leave_open_is_not_compared() {
     let r = std::f64::consts::FRAC_1_SQRT_2;
     let eighth = [[0.0, 0.0, 1.0], [r, r, 0.0]];
-    let cube = |far| far_cube(eighth, [far, 0.0, 0.0], Some(1), false);
+    let cube = |far| far_cube(eighth, [far, 0.0, 0.0], Digits::Decimals(1), false);
     let far_out = [[1000.0 * r, 1010.0 * r, 5.0]; 2];
     let why = Why::FewDigits;
     let text = cube(1000.0);
