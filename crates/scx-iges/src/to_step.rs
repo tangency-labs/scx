@@ -179,7 +179,9 @@ impl Xf {
         let n = unit(n)?;
         let p = perp(n);
         let side = if self.det() < 0.0 { -1.0 } else { 1.0 };
-        unit(mul(cross(self.dir(p), self.dir(cross(n, p))), side))
+        // each to length one first: the square of a product of two may be past every number
+        let [a, b] = [unit(self.dir(p))?, unit(self.dir(cross(n, p)))?];
+        unit(mul(cross(a, b), side))
     }
     fn key(&self) -> [u64; 12] {
         let [a, b, c] = &self.0;
@@ -690,7 +692,7 @@ impl<'f> Tr<'f> {
 
     /// A surface of revolution (120) whose generatrix is the circular arc `seq`, about the axis
     /// through `o` along `d`: an arc in a plane through the axis is a sphere or a torus; any
-    /// other arc turns as an exact rational B-spline of just the arc (a STEP surface of
+    /// other arc, one its own placement stretches among them, turns as an exact rational B-spline of just the arc (a STEP surface of
     /// revolution turns the whole circle).
     fn revolved_arc(&self, seq: i64, xf: &Xf, o: V3, d: V3) -> R<Surface> {
         let x = xf.then(&self.own_xf(seq)?);
@@ -701,7 +703,8 @@ impl<'f> Tr<'f> {
         let h = dot(off, d);
         let rho = norm(sub(off, mul(d, h)));
         let tol = self.tol.max(rad * 1e-9);
-        if dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
+        let round = x.distortion() <= MAX_DISTORTION;
+        if round && dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
             let position = placement(add(o, mul(d, h)), d, perp(d));
             if rho <= tol {
                 return Ok(Surface::Sphere {
@@ -1481,20 +1484,21 @@ enum Item {
     Sheet(u64),
 }
 
-/// A manifold solid B-rep (186) with its voids.
+/// A manifold solid B-rep (186) with its voids. One with a void that is not read whole is not
+/// read: without it, it would be a solid of more than the file's.
 fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
     let shell = t.i(seq, 1)?;
     let sof = t.i(seq, 2)? != 0;
     let nv = t.i(seq, 3)?.clamp(0, 10_000) as usize;
-    let (s0, _closed) = brep_shell(t, w, shell, sof, &xf)?;
+    let (s0, _) = brep_shell(t, w, shell, sof, &xf)?;
     let mut voids = Vec::new();
     for k in 0..nv {
         let v = t.i(seq, 4 + 2 * k)?;
         let vof = t.i(seq, 5 + 2 * k)? != 0;
-        match brep_shell(t, w, v, vof, &xf) {
-            Ok((s, _)) => voids.push(s),
-            Err(e) => t.skip(e),
+        match brep_shell(t, w, v, vof, &xf)? {
+            (s, None) => voids.push(s),
+            (_, Some(e)) => return Err(e),
         }
     }
     let id = if voids.is_empty() {
@@ -1536,7 +1540,7 @@ fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
 /// it encloses). Its name and colour are the entity's, as a solid's are.
 fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
-    let (shell, _closed) = brep_shell(t, w, seq, true, &xf)?;
+    let (shell, _) = brep_shell(t, w, seq, true, &xf)?;
     let id = w.add_distinct(Instance::simple(
         "SHELL_BASED_SURFACE_MODEL",
         vec![s(name), refs(&[shell])],
@@ -1547,8 +1551,15 @@ fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     Ok(Item::Sheet(id))
 }
 
-/// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510).
-fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) -> R<(u64, bool)> {
+/// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510), and
+/// why the first of its faces that is left out was not read.
+fn brep_shell(
+    t: &mut Tr<'_>,
+    w: &mut Writer,
+    seq: i64,
+    outward: bool,
+    xf: &Xf,
+) -> R<(u64, Option<IgesError>)> {
     if t.de(seq)?.typ != 514 {
         return Err(t.bad(seq, Malformed::WrongType));
     }
@@ -1557,6 +1568,7 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
     // Edge-list edges already turned into sewn edges.
     let mut done: BTreeMap<(i64, i64), (usize, bool)> = BTreeMap::new();
     let mut faces = Vec::new();
+    let mut left_out = None;
     for k in 0..nf {
         let fseq = t.i(seq, 2 + 2 * k)?;
         let of = t.i(seq, 3 + 2 * k)? != 0;
@@ -1569,14 +1581,18 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
                 }
                 faces.push(fb);
             }
-            Err(e) => t.skip(e),
+            Err(e) => {
+                left_out.get_or_insert_with(|| e.clone());
+                t.skip(e);
+            }
         }
     }
     if faces.is_empty() {
-        return Err(t.bad(seq, Malformed::Degenerate));
+        return Err(left_out.unwrap_or_else(|| t.bad(seq, Malformed::Degenerate)));
     }
     orient(&mut faces);
-    Ok(write_shell(w, &sw, &faces, &mut t.styles)?)
+    let (id, _closed) = write_shell(w, &sw, &faces, &mut t.styles)?;
+    Ok((id, left_out))
 }
 
 fn brep_face(

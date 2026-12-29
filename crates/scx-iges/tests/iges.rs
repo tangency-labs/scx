@@ -2121,3 +2121,159 @@ fn a_round_surface_placed_by_a_stretch_is_refused() {
         }
     }
 }
+
+/// A solid with a void keeps it under a placement or is refused: a round void that is stretched
+/// has no form here, and the solid without it would hold more than the file's.
+#[test]
+fn a_solid_is_not_read_without_its_void() {
+    let made = |void: &Brep| {
+        let cube = run(|cx| scx_make::block(&at([-5.0; 3]), [mm(10.0); 3], cx))
+            .unwrap()
+            .body;
+        run(|cx| scx_boolean::boolean(&cube, void, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let ball = run(|cx| scx_make::sphere(&at([0.0; 3]), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let can = run(|cx| scx_make::cylinder(&at([0.0; 3]), mm(2.0), mm(3.0), cx))
+        .unwrap()
+        .body;
+    let cell = run(|cx| scx_make::block(&at([-1.0; 3]), [mm(2.0); 3], cx))
+        .unwrap()
+        .body;
+    let one_scale = [2., 0., 0., 1., 0., 2., 0., 0., 0., 0., 2., 0.];
+    let mirror = [-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    for (name, void, holds) in [
+        ("ball", ball, 32.0 * PI / 3.0),
+        ("can", can, 12.0 * PI),
+        ("cell", cell, 8.0),
+    ] {
+        let text = write(&made(&void), "Hollow");
+        for (m, grows) in [(one_scale, 8.0), (mirror, 1.0), (stretch, 2.0)] {
+            let what = format!("{name} {m:?}");
+            let mut f = entities_of(&text);
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+            assert_eq!(solid.2, 0, "{what}");
+            solid.2 = xf;
+            if grows == 2.0 && name != "cell" {
+                let said = match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+                    Ok(tr) => {
+                        let text = scx_p21::write(&tr.exchange).unwrap();
+                        assert!(!text.contains("SOLID_BREP"), "{what}: a solid is left");
+                        tr.skipped
+                    }
+                    Err(e) => vec![e],
+                };
+                let named = said.iter().any(|e| e.name() == "iges_degenerate");
+                assert!(named, "{what}: {said:?}");
+            } else {
+                let (imp, tr) = import_all(&f.text());
+                assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+                assert_eq!(imp.built.len(), 1, "{what}");
+                close(vol(&imp.built[0].body), grows * (1000.0 - holds), 1e-9);
+            }
+        }
+    }
+}
+
+/// An arc stretched by its own placement turns to the surface its ellipse sweeps, not to the
+/// torus or sphere of a circle: a quarter turn of it has the area `PI / 2` times its distance
+/// from the axis taken along it.
+#[test]
+fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
+    for (stretch, middle, [from, to]) in [
+        (1.0, 4.0, [-0.5, 1.0]),
+        (1.0, 0.0, [0.2, 1.0]),
+        (2.0, 4.0, [-0.5, 1.0]),
+        (0.5, 4.0, [-0.5, 1.0]),
+        (2.0, 0.0, [0.2, 1.0]),
+    ] {
+        let what = format!("{stretch} {middle} {from} {to}");
+        let mut f = Iges::default();
+        // the definition plane's u goes out from the axis, its v up; a quarter turn further
+        let first = [stretch, 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0.];
+        let last = [0., 0., 1., 0., stretch, 0., 0., 0., 0., 1., 0., 0.];
+        let arc = {
+            let (a, b) = (fmath::sin_cos(from), fmath::sin_cos(to));
+            Iges::reals(&[0.0, middle, 0.0, middle + a.1, a.0, middle + b.1, b.0])
+        };
+        let [near, far] = [first, last].map(|m| {
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            f.add(100, 0, xf, &arc)
+        });
+        let [low, high] = [from, to].map(|t| {
+            let (s, c) = fmath::sin_cos(t);
+            let r = stretch * (middle + c);
+            f.add(100, 0, 0, &Iges::reals(&[s, 0.0, 0.0, r, 0.0, 0.0, r]))
+        });
+        let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]);
+        let mut turned = vec![axis.to_string(), near.to_string()];
+        turned.extend(Iges::reals(&[0.0, 0.5 * PI]));
+        let surface = f.add(120, 0, 0, &turned).to_string();
+        let ring = [
+            "4".into(),
+            near.to_string(),
+            high.to_string(),
+            far.to_string(),
+            low.to_string(),
+        ];
+        let ring = f.add(102, 0, 0, &ring).to_string();
+        let on = ["1", &surface, "0", &ring, "2"].map(String::from);
+        let outer = f.add(142, 0, 0, &on).to_string();
+        f.add(144, 0, 0, &[&surface, "1", "0", &outer].map(String::from));
+
+        let n = 4000;
+        let step = (to - from) / f64::from(n);
+        let along: f64 = (0..n)
+            .map(|k| {
+                let (s, c) = fmath::sin_cos(from + (f64::from(k) + 0.5) * step);
+                stretch * (middle + c) * (stretch * stretch * s * s + c * c).sqrt() * step
+            })
+            .sum();
+        let (imp, tr) = import_all(&f.text());
+        assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+        let got: f64 = imp.built.iter().map(|b| surface_area(&b.body)).sum();
+        let want = 0.5 * PI * along;
+        assert!(
+            (got - want).abs() < 1e-6 * want,
+            "{what}: {got}, not {want}"
+        );
+        let step = scx_p21::write(&tr.exchange).unwrap();
+        let round = step.contains("TOROIDAL_SURFACE") || step.contains("SPHERICAL_SURFACE");
+        assert_eq!(round, stretch == 1.0, "{what}");
+    }
+}
+
+/// A plane is placed by a scale of any size: the square of the scale's square need not be a
+/// number.
+#[test]
+fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
+    for scale in [1e80, 1e-90, -1e80, -1e-90] {
+        for typ in [108, 190] {
+            let mut f = Iges::default();
+            let m = [scale, 0., 0., 0., 0., scale, 0., 0., 0., 0., scale, 0.];
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let plane = if typ == 108 {
+                f.add(
+                    108,
+                    0,
+                    xf,
+                    &Iges::reals(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                )
+            } else {
+                let o = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0]));
+                let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0]));
+                f.add(190, 0, xf, &[o.to_string(), up.to_string()])
+            };
+            let unplaced = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+            let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            placed_face(&mut f, plane, &unplaced, corners);
+            let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
+            assert!(tr.skipped.is_empty(), "{typ} {scale}: {:?}", tr.skipped);
+        }
+    }
+}
