@@ -39,7 +39,7 @@ use scx_num::fmath::{atan2, cos, sin};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Vec2;
 
-use super::{Cone, Corner, arc_box, sq};
+use super::{Cone, Corner, arc_box, linear_term, sq};
 
 /// How finely the arcs beyond `far` are spaced: each radius is this times the last.
 const ARC_STEP: f64 = 1.189_207_115_002_721; // 2^(1/4)
@@ -115,8 +115,7 @@ impl Corner<'_> {
         let mut hmag = 0.0_f64;
         for (ia, ha) in &qa {
             for (ib, hb) in &qb {
-                let g = na.quads.get(*ia)?.grad - nb.quads.get(*ib)?.grad;
-                let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
+                let l = linear_term(na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad, x);
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
                 let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
                 pairs.push((l, q));
@@ -381,5 +380,34 @@ mod tests {
         assert_eq!(s.unproved.len(), 1);
         // + ? + ? -: the proved signs change inside the lobe.
         assert!(runs(&[p, None, p, None, m]).lobe_changes);
+    }
+
+    /// Two gradients that agree to within their rounding margin (`64 * EPSILON * (|ga| + |gb|)`)
+    /// must not prove a sign in [`Piece::sign`], while well-separated gradients still do.
+    #[test]
+    fn nearly_tangent_gradients_within_rounding_margin_do_not_prove_sign() {
+        use super::{Piece, arc_box, linear_term};
+        use scx_num::interval::Ivl;
+        use scx_num::vector2d::Vec2;
+
+        let x = arc_box(-0.01, 0.01);
+        let ga = Vec2::new(1.0 + 32.0 * f64::EPSILON, 0.0);
+        let gb = Vec2::new(1.0, 0.0);
+        let p = Piece {
+            t0: -0.01,
+            t1: 0.01,
+            pairs: vec![(linear_term(ga, gb, x), Ivl::from(0.0))],
+            c: 0.0,
+        };
+        assert_eq!(p.sign(0.1, 1.0), None);
+
+        let ga_far = Vec2::new(1.0 + 1e-6, 0.0);
+        let p_far = Piece {
+            t0: -0.01,
+            t1: 0.01,
+            pairs: vec![(linear_term(ga_far, gb, x), Ivl::from(0.0))],
+            c: 0.0,
+        };
+        assert_eq!(p_far.sign(0.1, 1.0), Some(1.0));
     }
 }

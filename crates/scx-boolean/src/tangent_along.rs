@@ -198,11 +198,20 @@ impl<'a> NetRead<'a> {
         if estimated {
             return None;
         }
-        // The box `read_as` read: one period of it, less the strip past the net's end, which
-        // `gap` holds.
+        // The box `read_as` read: one period of it, less the strip past an end of a net that does
+        // not repeat, which `gap` holds.
         let (window, have) = (one_period(surface, *uv), n.domain());
-        let u = window.x_interval().intersect(have.x_interval())?;
-        let v = window.y_interval().intersect(have.y_interval())?;
+        // Where the net repeats the box is kept as it is: what lies past the seam is on the net's
+        // copies, and the proofs read it there (row PF11101).
+        let on_net = |axis: ParamAxis, e: Extent1d, knots: Extent1d| {
+            if n.period(axis).is_some() {
+                Some(e)
+            } else {
+                e.intersect(knots)
+            }
+        };
+        let u = on_net(ParamAxis::U, window.x_interval(), have.x_interval())?;
+        let v = on_net(ParamAxis::V, window.y_interval(), have.y_interval())?;
         let uv = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?;
         // `read_as` adds the strip to the bound in one rounded sum
         let gap = if gap > 0.0 { gap.next_up() } else { gap };

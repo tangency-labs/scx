@@ -27,6 +27,8 @@
 //! changed whether a surface was closed); and in [`periodic`] a partial with no direction on
 //! one side of the seam is not periodic (the pin answered `true` when `Unitize` failed).
 
+use core::convert::Infallible;
+use core::ops::Range;
 use std::sync::Arc;
 
 use scx_algo::geom::line::line_point_distance;
@@ -535,9 +537,8 @@ fn mirrored_knots(knots: &[f64]) -> bool {
     ends.is_some() && twins.all(|(&a, &b)| sum(a, b) == ends)
 }
 
-/// How far apart the rational curves on one knot vector with points `p`, weights `w` and points
-/// `q`, weights `v` are at most, at every parameter; `None` where the weights are not all
-/// positive, or one is apart from its twin by its whole size.
+/// How far apart the rational curves on one knot vector with points `P`, weights `w` and points
+/// `Q`, weights `v` are at most, at every parameter; `None` where that is not finite.
 ///
 /// At a parameter the curves are `C = sum a_i P_i` and `D = sum b_i Q_i`, `a_i = N_i w_i / sum
 /// N_j w_j` and `b_i` the same with `v`, both convex weights (all positive). With `v_i = w_i
@@ -547,17 +548,13 @@ fn mirrored_knots(knots: &[f64]) -> bool {
 /// `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|`. Every step is rounded outward.
 ///
 /// Past an open end the shares `a_i` still add up to 1, but some are negative: with `sum |a_i|` at
-/// most `held` ([`shares_held`]; 1 over the domain), `|E| <= held e`, and the bound is `held` times
+/// most `held` ([`held_by`]; 1 over the domain), `|E| <= held e`, and the bound is `held` times
 /// that with `(held + 1) e / (1 - held e)` in the place of `2 e / (1 - e)`.
-fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64], held: f64) -> Option<f64> {
-    if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
-        return None;
-    }
-    let f = share_moved(w, v, held)?;
-    let q0 = q.first()?;
-    let gap = most_apart(p, q);
-    let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
-    let bound = Ivl::from(times(gap, held)) + Ivl::from(f) * Ivl::from(reach);
+///
+/// Given the three, each at least what it is: `gap` for `max |P_i - Q_i|`, `share` for `2 e /
+/// (1 - e)` ([`share_moved`]) and `reach` for `max |Q_i - Q_0|`.
+fn weights_apart(gap: f64, share: f64, reach: f64, held: f64) -> Option<f64> {
+    let bound = Ivl::from(times(gap, held)) + Ivl::from(share) * Ivl::from(reach);
     bound.is_finite().then_some(bound.hi)
 }
 
@@ -568,30 +565,6 @@ fn times(x: f64, held: f64) -> f64 {
     } else {
         (Ivl::from(x) * Ivl::from(held)).hi
     }
-}
-
-/// The most `sum |a_i|` is of the shares `a_i = N_i w_i / sum N_j w_j` that the poles have of a
-/// curve on `knots`, over the parameters `(lo, hi)`: exactly 1 inside the domain, where none is
-/// negative. Past an open end the curve is its end span continued. That span's `N_i` are
-/// combinations of its Bernstein polynomials with parts from 0 to 1 that add up to 1 for each, so at
-/// `r` times the span's length past it `sum |N_i| <= K = (1 + 2 r)^p`, the negative ones at most
-/// `(K - 1) / 2` of it. With the greatest weight `m` times the least, `sum N_j w_j` is at least
-/// `((K + 1) - m (K - 1)) / 2` of the least, and `sum |a_i| <= 1 + 2 m (K - 1) / ((K + 1) -
-/// m (K - 1))`: `K` for equal weights. `None` where that has no bound, the weights being too far
-/// apart for it, and where the weights are not all positive. Rounded up.
-fn shares_held(knots: &KnotVector, w: Option<&[f64]>, over: (f64, f64)) -> Option<f64> {
-    let k = bases_held(knots, over)?;
-    if is_one(k) {
-        return Some(1.0);
-    }
-    let ends = match w {
-        None => None,
-        Some(w) => Some(
-            w.iter()
-                .try_fold(NO_WEIGHT, |ends, &x| with_weight(ends, x))?,
-        ),
-    };
-    held_by(k, ends)
 }
 
 fn is_one(k: Ivl) -> bool {
@@ -607,7 +580,7 @@ fn with_weight((least, most): (f64, f64), x: f64) -> Option<(f64, f64)> {
     (x > 0.0 && x.is_finite()).then(|| (least.min(x), most.max(x)))
 }
 
-/// `K` of [`shares_held`], the most `sum |N_i|` is over the parameters `(lo, hi)`; exactly 1 inside
+/// `K` of [`held_by`], the most `sum |N_i|` is over the parameters `(lo, hi)`; exactly 1 inside
 /// the domain.
 fn bases_held(knots: &KnotVector, (lo, hi): (f64, f64)) -> Option<Ivl> {
     let (first, last) = knots.ends();
@@ -631,9 +604,18 @@ fn bases_held(knots: &KnotVector, (lo, hi): (f64, f64)) -> Option<Ivl> {
     Some((0..knots.degree()).fold(one, |k, _| k * step))
 }
 
-/// [`shares_held`] of functions whose `sum |N_i|` is at most `k`, with weights from the least to the
-/// greatest of `w`: of a net too, whose functions are the products of its two directions' and `k` the
-/// product of theirs.
+/// The most `sum |a_i|` is of the shares `a_i = N_i w_i / sum N_j w_j` that the poles have of a
+/// curve on `knots`, with `k` the most `sum |N_i|` is
+/// ([`bases_held`]) and weights from the least to the greatest of `w`: exactly 1 inside the domain,
+/// where none is negative. Past an open end the curve is its end span continued. That span's `N_i` are
+/// combinations of its Bernstein polynomials with parts from 0 to 1 that add up to 1 for each, so at
+/// `r` times the span's length past it `sum |N_i| <= K = (1 + 2 r)^p`, the negative ones at most
+/// `(K - 1) / 2` of it. With the greatest weight `m` times the least, `sum N_j w_j` is at least
+/// `((K + 1) - m (K - 1)) / 2` of the least, and `sum |a_i| <= 1 + 2 m (K - 1) / ((K + 1) -
+/// m (K - 1))`: `K` for equal weights. `None` where that has no bound, the weights being too far
+/// apart for it, and where the weights are not all positive. Rounded up.
+/// The same of a net, whose functions are the products of its two directions' and `k` the product of
+/// theirs.
 fn held_by(k: Ivl, w: Option<(f64, f64)>) -> Option<f64> {
     let one = Ivl::from(1.0);
     if is_one(k) {
@@ -654,7 +636,11 @@ fn held_by(k: Ivl, w: Option<(f64, f64)>) -> Option<f64> {
 /// what all the shares move by. Zero for equal weights; `None`
 /// where they are not all positive, or one is apart from its twin by its whole size.
 fn share_moved(w: &[f64], v: &[f64], held: f64) -> Option<f64> {
-    let e = weight_moved(w, v)?;
+    share_of(weight_moved(w, v)?, held)
+}
+
+/// [`share_moved`] of rows whose weights are `e` of themselves apart at most ([`weight_moved`]).
+fn share_of(e: f64, held: f64) -> Option<f64> {
     if e == 0.0 {
         return Some(0.0);
     }
@@ -693,28 +679,6 @@ fn weight_moved(w: &[f64], v: &[f64]) -> Option<f64> {
         e = e.max(r.mag());
     }
     Some(e)
-}
-
-/// [`weights_apart`] of the curves as evaluation reads them, the poles the quotients `x_i / w_i`
-/// and `y_i / v_i` of the stored homogeneous points, each enclosed: a stored point is its
-/// quotient rounded, and two quotients may round to one point. Zero for equal rows.
-fn quotients_apart(x: &[[f64; 3]], w: &[f64], y: &[[f64; 3]], v: &[f64], held: f64) -> Option<f64> {
-    if w.len() != x.len() || v.len() != y.len() || x.len() != y.len() {
-        return None;
-    }
-    let f = share_moved(w, v, held)?;
-    let (y0, v0) = (y.first()?, *v.first()?);
-    let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
-    for ((a, &wa), (b, &wb)) in x.iter().zip(w).zip(y.iter().zip(v)) {
-        gap = gap.max(quotient_apart(a, wa, b, wb));
-        reach = reach.max(quotient_apart(b, wb, y0, v0));
-    }
-    let bound = Ivl::from(times(gap, held)) + Ivl::from(f) * Ivl::from(reach);
-    bound.is_finite().then_some(if gap == 0.0 && f == 0.0 {
-        0.0
-    } else {
-        bound.hi
-    })
 }
 
 /// The distance between the points `a / w` and `b / v`, rounded up: the numerators' difference
@@ -766,20 +730,113 @@ fn most_apart(p: &[[f64; 3]], q: &[[f64; 3]]) -> f64 {
 
 /// The first and the last row of `net` across `axis`.
 fn end_rows<P: Copy>(net: &Net<P>, axis: ParamAxis) -> Option<[Vec<P>; 2]> {
-    let (rows, cols) = (net.nrows(), net.ncols());
-    let row = |last: bool| -> Option<Vec<P>> {
-        match axis {
-            ParamAxis::U => {
-                let i = if last { rows.checked_sub(1)? } else { 0 };
-                (0..cols).map(|j| net.get(i, j).copied()).collect()
-            }
-            ParamAxis::V => {
-                let j = if last { cols.checked_sub(1)? } else { 0 };
-                (0..rows).map(|i| net.get(i, j).copied()).collect()
-            }
-        }
+    end_rows_over(net, axis, 0..row_len(net, axis))
+}
+
+/// How many points a row of `net` across `axis` has.
+fn row_len<P>(net: &Net<P>, axis: ParamAxis) -> usize {
+    match axis {
+        ParamAxis::U => net.ncols(),
+        ParamAxis::V => net.nrows(),
+    }
+}
+
+/// [`end_rows`], the points `over` of each alone.
+fn end_rows_over<P: Copy>(
+    net: &Net<P>,
+    axis: ParamAxis,
+    over: Range<usize>,
+) -> Option<[Vec<P>; 2]> {
+    let last = match axis {
+        ParamAxis::U => net.nrows(),
+        ParamAxis::V => net.ncols(),
+    }
+    .checked_sub(1)?;
+    let row = |i: usize| -> Option<Vec<P>> {
+        let at = |j: usize| match axis {
+            ParamAxis::U => net.get(i, j),
+            ParamAxis::V => net.get(j, i),
+        };
+        over.clone().map(|j| at(j).copied()).collect()
     };
-    Some([row(false)?, row(true)?])
+    Some([row(0)?, row(last)?])
+}
+
+/// The points of a cut's two rows read between two looks at the caller's limits
+/// ([`NurbsSurface::cut_gap_paid`]): a bound on the work done unasked, not a tolerance.
+const ROW: usize = 64;
+
+/// A row of `n` points in blocks of [`ROW`].
+fn blocks(n: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..n).step_by(ROW).map(move |i| i..(i + ROW).min(n))
+}
+
+/// What a walk over a net's two end rows has found so far, each rounded up: how far a point of the
+/// first is from its twin in the last at most, and how far one of the last is from the last's own
+/// first, of the control points and of the quotients of the homogeneous points.
+#[derive(Default)]
+struct RowsApart {
+    points: [f64; 2],
+    quotients: [f64; 2],
+}
+
+impl RowsApart {
+    /// Reads the points `over` of the end rows of `n` across `axis`; the points' own reach only
+    /// where the weights have `moved`, and nothing for it is counted elsewhere. `None` where a row
+    /// has no such points.
+    fn read(
+        &mut self,
+        n: &NurbsSurface<3>,
+        axis: ParamAxis,
+        over: Range<usize>,
+        moved: bool,
+    ) -> Option<()> {
+        let last_first = |net: &Net<[f64; 3]>| {
+            Some(match axis {
+                ParamAxis::U => *net.get(net.nrows().checked_sub(1)?, 0)?,
+                ParamAxis::V => *net.get(0, net.ncols().checked_sub(1)?)?,
+            })
+        };
+        let [p, q] = end_rows_over(n.points(), axis, over.clone())?;
+        let [gap, reach] = &mut self.points;
+        *gap = gap.max(most_apart(&p, &q));
+        if moved {
+            let q0 = last_first(n.points())?;
+            *reach = q.iter().fold(*reach, |m, b| m.max(apart(b, &q0)));
+        }
+        let Some((w, weighted)) = n.weights().zip(n.weighted_points()) else {
+            return Some(());
+        };
+        let v0 = match axis {
+            ParamAxis::U => *w.get(w.nrows().checked_sub(1)?, 0)?,
+            ParamAxis::V => *w.get(0, w.ncols().checked_sub(1)?)?,
+        };
+        let y0 = last_first(weighted)?;
+        let [w, v] = end_rows_over(w, axis, over.clone())?;
+        let [x, y] = end_rows_over(weighted, axis, over)?;
+        let [gap, reach] = &mut self.quotients;
+        for ((a, &wa), (b, &wb)) in x.iter().zip(&w).zip(y.iter().zip(&v)) {
+            *gap = gap.max(quotient_apart(a, wa, b, wb));
+            *reach = reach.max(quotient_apart(b, wb, &y0, v0));
+        }
+        Some(())
+    }
+
+    /// The larger bound of the two readings ([`weights_apart`]), the weights' share moved by
+    /// `share`; nothing for rows equal to the bit.
+    fn bound(&self, share: f64, held: f64) -> Option<f64> {
+        let [points, quotients] = [self.points, self.quotients]
+            .map(|[gap, reach]| Some((gap, weights_apart(gap, share, reach, held)?)));
+        let ((p, of_points), (q, of_quotients)) = (points?, quotients?);
+        // no share moved: without the sum's outward rounding, which is no part of the points' own
+        let of_points = if share == 0.0 {
+            times(p, held)
+        } else {
+            of_points
+        };
+        let same = share == 0.0 && q == 0.0;
+        Some(of_points.max(if same { 0.0 } else { of_quotients }))
+    }
 }
 
 /// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
@@ -1565,8 +1622,8 @@ impl NurbsSurface<3> {
     /// for end rows equal to the bit.
     ///
     /// The larger of two readings of a rational net's end rows: its control points, and the
-    /// quotients of the homogeneous points it stores, which evaluation reads
-    /// ([`quotients_apart`]).
+    /// quotients of the homogeneous points it stores, which evaluation reads: a stored point is
+    /// its quotient rounded, and two quotients may round to one point.
     ///
     /// `None` where the knots are not clamped (the rows are not the ends then) or the weights
     /// are too far apart for a bound ([`ends_within`]'s, with the weights in it).
@@ -1575,8 +1632,25 @@ impl NurbsSurface<3> {
     /// for [`NurbsSurface::cut_gap_over`].
     #[must_use]
     pub fn cut_gap(&self, axis: ParamAxis) -> Option<f64> {
+        let Ok(gap) = self.cut_gap_paid(axis, |_| Ok::<_, Infallible>(()));
+        gap
+    }
+
+    /// [`NurbsSurface::cut_gap`] for a caller with a limit on its work: a row may be hundreds of
+    /// thousands of points long. The rows are read in blocks of 64 points, and `pay` is asked before
+    /// each: for one unit the first time a block is read, and for none where a rational net's is
+    /// read again, its weights known.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`; nothing more is read then.
+    pub fn cut_gap_paid<E>(
+        &self,
+        axis: ParamAxis,
+        pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<f64>, E> {
         let (lo, hi) = self.knot_vector(axis.opposite()).ends();
-        self.cut_gap_over(axis, (lo, hi))
+        self.cut_gap_over_paid(axis, (lo, hi), pay)
     }
 
     /// The box of all the net's poles and the range of its weights, which
@@ -1630,7 +1704,7 @@ impl NurbsSurface<3> {
     /// The corners of a box that holds the net over `u` and `v`, past an open end too, from the box
     /// of all its `poles` ([`NurbsSurface::pole_box`]), however many spans that is. The point there
     /// is the poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of
-    /// it ([`shares_held`]), so it is at most that part of the poles' box past the box. A direction
+    /// it ([`held_by`]), so it is at most that part of the poles' box past the box. A direction
     /// that repeats is read on its copies. `None` where the weights leave no bound so far out, and
     /// where it is not finite. `poles` must be this very net's: another net's box bounds nothing here,
     /// and is not told.
@@ -1657,38 +1731,67 @@ impl NurbsSurface<3> {
 
     /// [`NurbsSurface::cut_gap`] with the other parameter over `along`: past an open end of that
     /// direction the net's end span runs on, and there the two ends of `axis` part from each other by
-    /// more than their rows do ([`shares_held`]). On a last span of the length `2^-30` whose rows are
+    /// more than their rows do ([`held_by`]). On a last span of the length `2^-30` whose rows are
     /// `g` apart at its end, they are `2 g` apart as far again. `None` where
     /// [`NurbsSurface::cut_gap`] is, and where the end rows' weights leave no bound so far out.
     #[must_use]
     pub fn cut_gap_over(&self, axis: ParamAxis, along: (f64, f64)) -> Option<f64> {
+        let Ok(gap) = self.cut_gap_over_paid(axis, along, |_| Ok::<_, Infallible>(()));
+        gap
+    }
+
+    /// [`NurbsSurface::cut_gap_over`], paid for as [`NurbsSurface::cut_gap_paid`] says.
+    fn cut_gap_over_paid<E>(
+        &self,
+        axis: ParamAxis,
+        along: (f64, f64),
+        mut pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<f64>, E> {
         if !self.knot_vector(axis).is_clamped() {
-            return None;
+            return Ok(None);
         }
         let across = axis.opposite();
-        let held = |w: Option<&[f64]>| {
-            if self.period(across).is_some() {
-                Some(1.0)
-            } else {
-                shares_held(self.knot_vector(across), w, along)
-            }
+        let k = if self.period(across).is_some() {
+            Some(Ivl::from(1.0))
+        } else {
+            bases_held(self.knot_vector(across), along)
         };
-        let [p, q] = end_rows(self.points(), axis)?;
-        let gap = match self.weights().zip(self.weighted_points()) {
-            None => times(most_apart(&p, &q), held(None)?),
-            Some((w, weighted)) => {
-                let [w, v] = end_rows(w, axis)?;
-                let [x, y] = end_rows(weighted, axis)?;
-                let held = held(Some(&w))?;
-                let of_points = if w == v {
-                    times(most_apart(&p, &q), held)
-                } else {
-                    weights_apart(&p, &w, &q, &v, held)?
+        let Some(k) = k else {
+            return Ok(None);
+        };
+        let n = row_len(self.points(), axis);
+        // how far the weights are apart first: every point's part of the bound turns on it, and on
+        // the range of the first row's
+        let (mut moved, mut ends) = (0.0_f64, None);
+        if let Some(w) = self.weights() {
+            let mut range = NO_WEIGHT;
+            for over in blocks(n) {
+                pay(1)?;
+                let read = end_rows_over(w, axis, over).and_then(|[w, v]| {
+                    let range = w.iter().try_fold(range, |ends, &x| with_weight(ends, x))?;
+                    Some((weight_moved(&w, &v)?, range))
+                });
+                let Some((e, held)) = read else {
+                    return Ok(None);
                 };
-                of_points.max(quotients_apart(&x, &w, &y, &v, held)?)
+                (moved, range) = (moved.max(e), held);
             }
+            ends = Some(range);
+        }
+        let Some(held) = held_by(k, ends) else {
+            return Ok(None);
         };
-        gap.is_finite().then_some(gap)
+        let Some(share) = share_of(moved, held) else {
+            return Ok(None);
+        };
+        let mut rows = RowsApart::default();
+        for over in blocks(n) {
+            pay(u64::from(self.weights().is_none()))?;
+            if rows.read(self, axis, over, share > 0.0).is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(rows.bound(share, held))
     }
 
     /// How far the image of the surface under `map` is at most from the surface itself, read

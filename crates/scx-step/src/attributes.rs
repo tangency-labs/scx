@@ -42,7 +42,8 @@ use scx_p21::product::representation_params;
 use crate::composite;
 use crate::material;
 use crate::pmi::generals::{CLASS, DEFAULTS};
-use crate::validation::{Gathered, Numbers, Says, decomposition};
+use crate::pmi::property::PROPERTY as PMI_VALIDATION;
+use crate::validation::{self, Gathered, Numbers, Says, decomposition};
 
 mod aspect;
 mod measured;
@@ -60,7 +61,7 @@ pub use value::{Measure, Quantity, Unit, Value};
 const MAX_KNOWN_NAME: usize = 128;
 
 /// The names of the validation properties that [`crate::validation`] and [`crate::pmi`] read.
-const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation property"];
+const VALIDATION: [&str; 2] = ["geometric validation property", PMI_VALIDATION];
 
 /// The names of the validation properties of the recommended practices of which no reader takes
 /// all. With an association such a property is an attribute like any other, but for the numbers
@@ -68,13 +69,6 @@ const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation 
 const CHECKS: [&str; 2] = [
     "attribute validation property",
     "tessellated validation property",
-];
-
-/// The names of the other validation properties of the practices: alone, such a property is no
-/// attribute.
-const ALONE: [&str; 2] = [
-    "assembly validation property",
-    "composite validation property",
 ];
 
 /// The name of what a document says of itself, which is no attribute alone.
@@ -357,12 +351,6 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     known.any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Whether `name` is that of a validation property of the recommended practices.
-fn is_check(name: &str) -> bool {
-    let mut names = VALIDATION.iter().chain(&CHECKS).chain(&ALONE);
-    names.any(|n| name.eq_ignore_ascii_case(n))
-}
-
 /// What a representation says.
 #[derive(Clone, Copy, Default)]
 struct Said {
@@ -370,6 +358,8 @@ struct Said {
     value: bool,
     /// Whether it is one of a part's general tolerances.
     general: bool,
+    /// The representation holds typed surface PMI.
+    surface: bool,
 }
 
 /// An attribute on its way to its values.
@@ -484,11 +474,9 @@ impl<'a> Reader<'a> {
             general: None,
         };
         let trimmed = self.trimmed(id, name);
-        // Some writers name each check as they like and say in the description that it is one.
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case(OF_DOCUMENT)
-            || is_check(trimmed)
-            || is_check(text(p, 1).trim())
+            || validation::kind(p).is_some()
         {
             return;
         }
@@ -534,7 +522,9 @@ impl<'a> Reader<'a> {
         }
         let ex = self.ex;
         let mut said = Said::default();
-        if let Some(p) = ex.get(rep).and_then(representation_params) {
+        if ex.get(rep).is_some_and(crate::pmi::surface::is_surface) {
+            said.surface = true;
+        } else if let Some(p) = ex.get(rep).and_then(representation_params) {
             said.general = text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS);
             let items = p.get(1).and_then(Param::as_list).unwrap_or(&[]);
             said.value = items.iter().filter_map(Param::as_ref_id).any(|item| {
@@ -602,7 +592,8 @@ impl<'a> Reader<'a> {
     /// its layers, or the class of a part's general tolerances.
     fn is_given(&mut self, property: u64, rep: u64, item: u64) -> bool {
         let ex = self.ex;
-        if self.said(rep).general && self.is_class(item) {
+        let said = self.said(rep);
+        if said.surface || (said.general && self.is_class(item)) {
             return true;
         }
         let laminates = self
@@ -627,7 +618,9 @@ impl<'a> Reader<'a> {
         if name.eq_ignore_ascii_case("semantic text") {
             return Some(Reason::Note);
         }
-        // Those readers go by a property's own representations.
+        // Those readers go by a property's own representations. One that only its description makes
+        // theirs is still what its association says, an attribute of its own name: they check what
+        // they know of it, and any other value would be lost there.
         (VALIDATION.iter().any(|n| name.eq_ignore_ascii_case(n))
             && self.links.values.contains_key(&property))
         .then_some(Reason::Validation)

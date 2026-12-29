@@ -39,7 +39,8 @@
 //! - [`move_face_cvs`] and [`move_face_net`] (PT22): an untrimmed NURBS face's control
 //!   points moved, its net neighbours' seams kept shut and its planar neighbours following,
 //!   exactly; [`face_net`] and [`tied_points`] read the nets and their ties;
-//!   [`face_net_check`] finds a net's near points, uneven creases and removable knots.
+//!   [`face_net_check`] finds a net's near points, uneven creases and removable knots;
+//!   [`convert_faces`] puts faces on NURBS surfaces, each on its own net where it has one.
 //!
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
@@ -98,10 +99,11 @@ pub use crossing::{
 };
 pub use cut_open::without_cut_open;
 pub use cvs::{
-    EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited, FaceNet,
-    FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape, NetUnsupported, REBUILD_MAX_SAMPLES,
-    Rebuilt, SurfaceNet, TiedEdge, edit_faces, face_net, field_face, field_of_moves, move_face_cvs,
-    move_face_net, rebuild_face, surface_net, tied_points,
+    Converted, EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited,
+    FaceConverted, FaceEdited, FaceNet, FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape,
+    NetUnsupported, NurbsForm, REBUILD_MAX_SAMPLES, Rebuilt, SurfaceNet, TiedEdge, convert_faces,
+    edit_faces, face_net, field_face, field_of_moves, move_face_cvs, move_face_net, rebuild_face,
+    surface_net, tied_points,
 };
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{

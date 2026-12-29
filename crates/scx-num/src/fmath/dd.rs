@@ -269,42 +269,10 @@ fn round_ball_far(hi: f64, lo: f64, err: f64) -> Option<f64> {
     round_ball(hi, lo, err)
 }
 
-/// [`round_ball`], else `accurate()`, for an error stated absolutely (`err` as [`round_ball`]
-/// needs it).
-#[inline]
-pub(super) fn round_ball_or(hi: f64, lo: f64, err: f64, accurate: impl FnOnce() -> f64) -> f64 {
-    match round_ball(hi, lo, err) {
-        Some(v) => v,
-        None => cold(accurate),
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn cold(accurate: impl FnOnce() -> f64) -> f64 {
-    accurate()
-}
-
-/// [`round_or`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
+/// [`round_if`] for `(hi + lo) 2^k`, any `k`, also when the result is subnormal or
 /// overflows (the test is on the unscaled pair; [`round_ball_scaled`] then rounds the
 /// ends as scaled reals).
 #[allow(clippy::inline_always)] // `#[inline]` left it out of line in `powf` (7 instructions a call)
-#[inline(always)]
-pub(super) fn round_scaled_or(
-    hi: f64,
-    lo: f64,
-    r: f64,
-    k: i32,
-    accurate: impl FnOnce() -> f64,
-) -> f64 {
-    match round_scaled_if(hi, lo, r, k) {
-        Some(v) => v,
-        None => accurate(),
-    }
-}
-
-/// [`round_scaled_or`], with `None` where it needs `accurate()`.
-#[allow(clippy::inline_always)] // As `round_scaled_or`.
 #[inline(always)]
 pub(super) fn round_scaled_if(hi: f64, lo: f64, r: f64, k: i32) -> Option<f64> {
     if rounds_to_hi(hi, lo, 1.0 + r * TWO_54)

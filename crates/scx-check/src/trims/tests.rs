@@ -7,7 +7,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -47,8 +47,9 @@ fn run(trim: &NurbsCurve<2>, s: &Surface) -> Vec<Fault> {
         trim,
         s,
         |_| true,
-        |_, _| false,
+        |_, _, _| Ok(false),
         &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap()
 }
@@ -317,7 +318,16 @@ fn a_stretch_needs_a_vertex_where_the_faces_are_tangent() {
 fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
     let c = zero_speed_end_curve(false);
     let s = patch(1.0, 1.0);
-    let at_tangent = faults(&c, &c, &s, |_| true, |_, _| false, &mut Budget::unlimited()).unwrap();
+    let at_tangent = faults(
+        &c,
+        &c,
+        &s,
+        |_| true,
+        |_, _, _| Ok(false),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(
         at_tangent.iter().all(|f| f.kind != TrimFault::Sharp),
         "{at_tangent:?}"
@@ -327,8 +337,9 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
         &c,
         &s,
         |_| false,
-        |_, _| false,
+        |_, _, _| Ok(false),
         &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap();
     assert!(off.iter().any(|f| f.kind == TrimFault::Sharp), "{off:?}");

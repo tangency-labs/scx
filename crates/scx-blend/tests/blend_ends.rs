@@ -1786,3 +1786,46 @@ fn a_run_on_past_a_square_end_s_sliver_leaves_nothing_behind() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// PF11373: a bump on the run whose wall is a closed net and whose top is a corner of it, on each line round
+/// the turn it can be built on, is refused as any wall there is. Its box ended at the plate, and the chamfer
+/// took the bump away without a word.
+#[test]
+fn a_run_on_into_a_bump_with_a_closed_wall_is_refused_by_name() {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let doc = Document::default();
+    let plain = plate(false, 5.0, 60.0);
+    for at in 1..4_usize {
+        let mut rows = Vec::new();
+        for i in 0..5_usize {
+            let k = (i + 4 - at) % 4;
+            let (x, y) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][k];
+            let mid = if k == 0 { 22.0 } else { 19.2 };
+            for (r, z) in [(2.0, 19.0), (1.8, mid), (1.0, 19.5)] {
+                rows.push([2.25 + r * x, 30.0 + r * y, z]);
+            }
+        }
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(5, 3, rows).unwrap(), None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let caps = [
+            Frame::new(Point3::new(2.25, 30.0, 19.0), -Vec3::Z, Vec3::X).unwrap(),
+            Frame::new(Point3::new(2.25, 30.0, 19.5), Vec3::Z, Vec3::X).unwrap(),
+        ];
+        let bump = scx_testkit::bodies::net_tube(&net, caps, &doc).unwrap();
+        let b = union(&plain, &bump.finish(&doc).unwrap().0);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            match blended(&b, (false, 5.0), &on(), proofs) {
+                Err(InsertError::RunOn { why, .. }) => assert_eq!(why, RunOnWhy::NoOuterSide),
+                other => panic!(
+                    "{at}, {proofs:?}: {:?}",
+                    other.map(|m| vol(&b) - vol(&m.done.body))
+                ),
+            }
+        }
+    }
+}

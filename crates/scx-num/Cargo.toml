@@ -1,19 +1,21 @@
 # Written for solidcorex.
 [package]
 name = "scx-num"
-description = "solidcorex layer 0: scalars, vectors, small matrices, transforms, extents, scalar tolerances and interval arithmetic"
+description = "The numbers under scx: vectors, transforms, extents, interval arithmetic, exact predicates, certified elementary functions, tolerances and work budgets"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
-# No dependencies: the bottom layer depends on nothing in the workspace and nothing outside it.
+# Layer 0 depends only on the base layer (`scx-base`) and nothing outside the workspace.
 [dependencies]
+scx-base = { path = "../scx-base", version = "=0.1.0" }
 
 # The test kit's references (layers.txt [testkit]: a dev-dependency only, never published).
 [dev-dependencies]
-scx-base = { path = "../scx-base" }
 scx-testkit = { path = "../scx-testkit" }
 
 [lints]

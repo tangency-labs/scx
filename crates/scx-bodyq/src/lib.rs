@@ -291,8 +291,8 @@ pub use joint::{
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
     SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
-    face_normal_at, face_plane_normal, face_plane_within, face_sketch_plane, face_square_level,
-    levels_along, material_sides_at,
+    face_normal_at, face_normal_at_corner, face_plane_normal, face_plane_within, face_sketch_plane,
+    face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{
     JointLine, Line3, Meeting, MoveLimits, MoveWithin, Moved, PlanesAngle, SheetOnPlane,
@@ -373,7 +373,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
-pub use twin::{Kept, Twin, TwinError, nurbs_twin, nurbs_twin_of};
+pub use twin::{Kept, Twin, TwinError, nurbs_image, nurbs_twin, nurbs_twin_of};
 pub use wall_read::{
     Ball, CLEAR_BALLS, COARSE, EDGE_POINTS, GRID, MAX_BALL_STEPS, MAX_EDGE_POINTS, MAX_FIELD,
     OffsetWall, Relation, SQUARE_SINE, Side, SideReading, WallLimits, WallReading,

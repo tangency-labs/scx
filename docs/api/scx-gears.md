@@ -5,7 +5,7 @@
 
 **Purpose:** Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89).
 
-**Layer:** 7 · **Path:** `scx_gears` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 78 (78 with a doc comment)
+**Layer:** 6 · **Path:** `scx_gears` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 78 (78 with a doc comment)
 
 ### Entry-point functions
 

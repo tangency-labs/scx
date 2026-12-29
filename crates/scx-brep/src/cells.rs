@@ -109,6 +109,11 @@ impl FaceCells {
         self.boundary.get().is_some() || self.seed.is_some()
     }
 
+    /// What an edit left for the first reads.
+    pub(crate) fn seed(&self) -> Option<&Seed> {
+        self.seed.as_deref()
+    }
+
     /// Whether an edit left a seed.
     #[cfg(test)]
     pub(crate) const fn is_seeded(&self) -> bool {
@@ -222,7 +227,7 @@ impl FaceCell for Boundary {
     }
 
     fn fill(rec: &FaceRecord) -> Self {
-        Self::made(rec, rec.cells.seed.as_deref())
+        Self::made(rec, rec.cells.seed())
     }
 }
 

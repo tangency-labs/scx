@@ -91,8 +91,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{Aim, Bracket, Definition, Motion, RadialLaw, Short, Surface};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Aim, Bracket, Definition, Motion, PastSteps, RadialLaw, Short, Surface};
 
 use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -1705,14 +1705,14 @@ fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
     let s = c.face.surface();
     let over = past_steps(c);
     let (Some(x), Some(y), Some(z)) = (
-        s.along(Vec3::X, over),
-        s.along(Vec3::Y, over),
-        s.along(Vec3::Z, over),
+        s.along(Vec3::X, over.uv),
+        s.along(Vec3::Y, over.uv),
+        s.along(Vec3::Z, over.uv),
     ) else {
         return false;
     };
-    let du = [x.du, y.du, z.du];
-    let dv = [x.dv, y.dv, z.dv];
+    let du = [x.du, y.du, z.du].map(|d| over.told(ParamAxis::U, d));
+    let dv = [x.dv, y.dv, z.dv].map(|d| over.told(ParamAxis::V, d));
     let (p, q) = ((c.bx.min(), c.bx.max()), (other.min(), other.max()));
     let d = [
         Ivl::new(p.0.x, p.1.x) - Ivl::new(q.0.x, q.1.x),
@@ -1737,13 +1737,13 @@ fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
     };
     let (a, b) = (part(du), part(dv));
     let mix = |u: Ivl, v: Ivl| a * u + b * v;
-    sign(g([mix(x.du, x.dv), mix(y.du, y.dv), mix(z.du, z.dv)]))
+    let ([ux, uy, uz], [vx, vy, vz]) = (du, dv);
+    sign(g([mix(ux, vx), mix(uy, vy), mix(uz, vz)]))
 }
 
 /// The box a cell's partials are read over: past a side on a line where one may step
 /// ([`Surface::past_steps`]), so that of the cells meeting there one holds both sides' partials.
-/// Not in a direction with a period, whose sides stay.
-fn past_steps(c: &Cell<'_>) -> Extent2d {
+fn past_steps(c: &Cell<'_>) -> PastSteps {
     let region = c.face.uv_box().unwrap_or(c.uv);
     c.face.surface().past_steps(c.uv, region)
 }

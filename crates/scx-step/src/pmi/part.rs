@@ -9,6 +9,7 @@ use super::dimension::{Dimension, Measured};
 use super::general::General;
 use super::note::{Note, NoteOn};
 use super::standard::Standard;
+use super::surface::Surface;
 use super::target::{Target, TargetKind};
 use super::tolerance::{Tolerance, ToleranceKind};
 
@@ -27,6 +28,8 @@ pub struct Pmi<I> {
     pub targets: Vec<Target<I>>,
     /// Its text notes.
     pub notes: Vec<Note<I>>,
+    /// Surface texture and hardness on the faces the file names. Read only.
+    pub surfaces: Vec<Surface<I>>,
     /// The general tolerances of its dimensions.
     pub general: Vec<General>,
     /// The geometric tolerances of the whole part (all over): as [`Self::tolerances`], but with
@@ -49,6 +52,7 @@ impl<I> Default for Pmi<I> {
             tolerances: Vec::new(),
             targets: Vec::new(),
             notes: Vec::new(),
+            surfaces: Vec::new(),
             general: Vec::new(),
             overall: Vec::new(),
             unspecified: Vec::new(),
@@ -75,6 +79,8 @@ pub enum Record {
     Overall(usize),
     /// A geometric tolerance of the faces without one of their own.
     Unspecified(usize),
+    /// A surface texture or hardness requirement.
+    Surface(usize),
 }
 
 impl<I> Pmi<I> {
@@ -86,6 +92,7 @@ impl<I> Pmi<I> {
             && self.tolerances.is_empty()
             && self.targets.is_empty()
             && self.notes.is_empty()
+            && self.surfaces.is_empty()
             && self.general.is_empty()
             && self.overall.is_empty()
             && self.unspecified.is_empty()
@@ -205,6 +212,15 @@ impl<I> Pmi<I> {
             match t.map(&mut all) {
                 Ok(t) => out.unspecified.push(t),
                 Err(x) => left.push((Record::Unspecified(k), x)),
+            }
+        }
+        for (k, surface) in self.surfaces.iter().enumerate() {
+            match all(&surface.faces) {
+                Ok(faces) => out.surfaces.push(Surface {
+                    faces,
+                    requirement: surface.requirement.clone(),
+                }),
+                Err(x) => left.push((Record::Surface(k), x)),
             }
         }
         let moved = Moved::new(&left);
@@ -331,6 +347,7 @@ impl<X: Clone> Moved<X> {
             Record::Target(k) => Record::Target(k - gone(Record::Target(0))),
             Record::Overall(k) => Record::Overall(k - gone(Record::Overall(0))),
             Record::Unspecified(k) => Record::Unspecified(k - gone(Record::Unspecified(0))),
+            Record::Surface(k) => Record::Surface(k - gone(Record::Surface(0))),
             Record::Note(_) | Record::General(_) => record,
         })
     }

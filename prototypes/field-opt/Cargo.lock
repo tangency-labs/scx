@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-base"
+version = "0.1.0"
+
+[[package]]
 name = "scx-field"
 version = "0.1.0"
 dependencies = [
@@ -29,3 +33,6 @@ dependencies = [
 [[package]]
 name = "scx-num"
 version = "0.1.0"
+dependencies = [
+ "scx-base",
+]

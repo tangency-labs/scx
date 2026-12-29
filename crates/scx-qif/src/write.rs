@@ -203,6 +203,7 @@ impl Requirements {
                 general: Vec::new(),
                 overall: Vec::new(),
                 unspecified: Vec::new(),
+                surfaces: Vec::new(),
             },
             marks: Vec::new(),
         }

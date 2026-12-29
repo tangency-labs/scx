@@ -26,8 +26,10 @@ use scx_fates::{Conflict, Fate, FateError, History, Source, Step};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_record::Limits;
 
 fn blk(o: [f64; 3], s: [f64; 3]) -> Brep {
     let f = Frame::new(
@@ -146,6 +148,47 @@ fn edges(b: &Brep) -> Vec<EdgeId> {
 
 fn vertices(b: &Brep) -> Vec<VertexId> {
     b.vertices().map(scx_brep::Vertex::id).collect()
+}
+
+#[test]
+fn a_matching_head_cannot_identify_the_body_or_detect_an_omitted_move() {
+    let short = blk([0.0; 3], [20.0, 10.0, 5.0]);
+    let tall = blk([0.0; 3], [20.0, 10.0, 8.0]);
+    let top = |b: &Brep| b.vertices().map(|v| v.point().z).reduce(f64::max).unwrap();
+    assert_eq!((top(&short), top(&tall)), (5.0, 8.0));
+    assert_eq!(faces(&short), faces(&tall));
+    assert_eq!(edges(&short), edges(&tall));
+    assert_eq!(vertices(&short), vertices(&tall));
+
+    let h = History::new(&short);
+    let mut d = short.edit();
+    d.transform(
+        &Affine::translation(Vec3::new(0.0, 0.0, 1.0)),
+        &Document::default(),
+    )
+    .unwrap();
+    let (moved, _) = d.finish(&Document::default()).unwrap();
+    assert_eq!(top(&moved), 6.0);
+
+    // A through hole changes the live set, unlike the move we did not push.
+    let tool = blk([8.0, 3.0, -1.0], [4.0, 4.0, 7.0]);
+    let (drilled, _) = op(&short, &tool, BooleanOp::Subtract);
+    assert_ne!(faces(&short), faces(&drilled));
+    let bytes = h.to_bytes().unwrap();
+    let text = h.to_text().unwrap();
+    for history in [
+        h,
+        History::from_bytes(&bytes, Limits::DEFAULT).unwrap(),
+        History::from_text(&text, Limits::DEFAULT).unwrap(),
+    ] {
+        history.check_head(&short).unwrap();
+        history.check_head(&tall).unwrap();
+        history.check_head(&moved).unwrap();
+        assert!(matches!(
+            history.check_head(&drilled),
+            Err(FateError::Head { .. })
+        ));
+    }
 }
 
 /// Each step accounts for every entity of kind `I` once: its fate agrees with where

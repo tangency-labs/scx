@@ -9,14 +9,15 @@ use scx_step::ProductTree;
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{Hole, plate};
 
-fn save(parts: &[Part<'_>], root: usize) -> String {
-    let options = WriteOptions::default().in_edition(Ap242Edition::Third);
+fn save(parts: &[Part<'_>], root: usize, edition: Ap242Edition) -> String {
+    let options = WriteOptions::default().in_edition(edition);
     let file = run(|cx| write(parts, root, &options, cx)).unwrap();
+    assert_eq!(file.edition, edition);
     assert_eq!(file.omitted, []);
     file.into_parts().0.text
 }
 
-fn input() -> String {
+fn input(edition: Ap242Edition) -> String {
     let hole = Hole {
         centre: [15.0, 10.0],
         radius: 4.0,
@@ -41,21 +42,42 @@ fn input() -> String {
             ..Part::default()
         },
     ];
-    save(&parts, 0)
+    save(&parts, 0, edition)
+}
+
+/// Check the file's two declarations independently of the writer's choice of edition.
+fn check_edition(ex: &Exchange, edition: Ap242Edition) {
+    let (version, year) = match edition {
+        Ap242Edition::First => (1, 2014),
+        Ap242Edition::Second => (3, 2020),
+        Ap242Edition::Third => (4, 2022),
+        Ap242Edition::Fourth => (7, 2025),
+    };
+    let schema = format!(
+        "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 {version} 1 4 }}"
+    );
+    assert_eq!(ex.header.schemas(), [schema]);
+    let years: Vec<_> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "APPLICATION_PROTOCOL_DEFINITION")
+        .map(|(_, e)| e.params()[2].as_i64())
+        .collect();
+    assert_eq!(years, [Some(year)]);
+    let declared = of_exchange(ex);
+    assert_eq!(declared.protocol, Protocol::Ap242(Some(edition)));
+    assert_eq!(declared.doubt, None);
 }
 
 /// Check each path from the assembly to the one built body. Only the typed tree and
 /// geometry leave this function, never the Part 21 text or its exchange.
 fn checked(
     text: String,
+    edition: Ap242Edition,
     expected: [(&str, f64, f64); 2],
     volume: f64,
 ) -> (ProductTree, Brep, FaceId) {
     let (ex, imp) = read_back(&text);
-    assert_eq!(
-        of_exchange(&ex).protocol,
-        Protocol::Ap242(Some(Ap242Edition::Third))
-    );
+    check_edition(&ex, edition);
     let report = &imp.read.report;
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert!(report.raised.is_empty(), "{:?}", report.raised);
@@ -153,10 +175,9 @@ fn parts<'a>(tree: &'a ProductTree, body: &'a Brep) -> (Vec<Part<'a>>, usize) {
     (parts, root)
 }
 
-#[test]
-fn move_one_use_then_widen_the_shared_bore_in_e3() {
+fn move_one_use_then_widen_the_shared_bore(edition: Ap242Edition) {
     let original = 3000.0 - 80.0 * PI;
-    let text = input();
+    let text = input(edition);
     let ex = parse(&text).unwrap().exchange;
     let uses: Vec<_> = ex
         .instances()
@@ -164,7 +185,12 @@ fn move_one_use_then_widen_the_shared_bore_in_e3() {
         .map(|(_, e)| e.params()[1].as_str())
         .collect();
     assert_eq!(uses, [Some("B"), Some("A")], "the file's own order");
-    let (tree, body, _) = checked(text, [("A", 20.0, 8.0), ("B", 80.0, 8.0)], original);
+    let (tree, body, _) = checked(
+        text,
+        edition,
+        [("A", 20.0, 8.0), ("B", 80.0, 8.0)],
+        original,
+    );
     let (mut pair, root) = parts(&tree, &body);
     let second = pair[root]
         .children
@@ -175,7 +201,8 @@ fn move_one_use_then_widen_the_shared_bore_in_e3() {
     second.placement = second.placement.transformed(&shift).unwrap().0;
 
     let (tree, body, wall) = checked(
-        save(&pair, root),
+        save(&pair, root, edition),
+        edition,
         [("A", 20.0, 8.0), ("B", 85.0, 8.0)],
         original,
     );
@@ -185,8 +212,29 @@ fn move_one_use_then_widen_the_shared_bore_in_e3() {
     assert!(found.is_clean(), "{found:?}");
     let (pair, root) = parts(&tree, &wider.body);
     checked(
-        save(&pair, root),
+        save(&pair, root, edition),
+        edition,
         [("A", 20.0, 8.1), ("B", 85.0, 8.1)],
         3000.0 - 82.0125 * PI,
     );
+}
+
+#[test]
+fn move_one_use_then_widen_the_shared_bore_in_e1() {
+    move_one_use_then_widen_the_shared_bore(Ap242Edition::First);
+}
+
+#[test]
+fn move_one_use_then_widen_the_shared_bore_in_e2() {
+    move_one_use_then_widen_the_shared_bore(Ap242Edition::Second);
+}
+
+#[test]
+fn move_one_use_then_widen_the_shared_bore_in_e3() {
+    move_one_use_then_widen_the_shared_bore(Ap242Edition::Third);
+}
+
+#[test]
+fn move_one_use_then_widen_the_shared_bore_in_e4() {
+    move_one_use_then_widen_the_shared_bore(Ap242Edition::Fourth);
 }

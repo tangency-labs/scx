@@ -5,13 +5,15 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 226 (226 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 242 (242 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_p21::check_memory` | `fn check_memory(len: usize, memory: usize) -> Result<(), P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Whether reading a text of `len` bytes fits in `memory` bytes; `Limit::NeedsMemory`, naming `PEAK_PER_BYTE` times `len`, when it does not. A caller can ask before it reads the file. |
+| `scx_p21::links::anchors` | `fn anchors(exchange: &Exchange) -> impl Iterator<Item = Anchor<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Named anchors in file order, including repeated names. |
+| `scx_p21::links::references` | `fn references(exchange: &Exchange) -> impl Iterator<Item = Reference<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Entity references in file order, before any lookup. |
 | `scx_p21::parse` | `fn parse(text: &str) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under the default `Limits`. |
 | `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
@@ -121,6 +123,19 @@
 | `scx_p21::error::Counted` | `enum Counted` | [error.rs](../../crates/scx-p21/src/error.rs) | What a limit counts. |
 | `scx_p21::error::InvalidValue` | `enum InvalidValue` | [error.rs](../../crates/scx-p21/src/error.rs) | A value of an instance that is out of its range or inconsistent with another (`EntityCause::Invalid`). |
 | `InvalidValue::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-p21/src/error.rs) | The cause's stable name, unique in the crate (research 62 D6). |
+| `scx_p21::links::Anchor` | `struct Anchor<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A name exported by an ANCHOR section. |
+| `scx_p21::links::Finding` | `struct Finding<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | Why one reference could not be bound. Other references can still be resolved. |
+| `scx_p21::links::Problem` | `enum Problem<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A failure to resolve an entity link. |
+| `scx_p21::links::Reference` | `struct Reference<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity name supplied by a REFERENCE section. |
+| `scx_p21::links::Resolver` | `struct Resolver<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchanges supplied by the caller, their references bound. Build once for any number of lookups (the module's Work). |
+| `Resolver::new` | `fn new(exchanges: BTreeMap<&'a str, &'a Exchange>) -> Self` | [links.rs](../../crates/scx-p21/src/links.rs) | Index the names within each exchange separately, and bind each reference. |
+| `Resolver::into_root` | `fn into_root(self, document: &str) -> Option<Root<'a>>` | [links.rs](../../crates/scx-p21/src/links.rs) | This with `document` found once, for any number of lookups that start there; `None` for a key not supplied. |
+| `Resolver::resolve` | `fn resolve<'s>(&'s self, document: &'s str, source: u64) -> Result<Target<'a>, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Look up an entity by its local id. Follow references iteratively, including an anchor that names another reference. A DATA id is local to its exchange. |
+| `scx_p21::links::Root` | `struct Root<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A `Resolver` and the one document that lookups start in, found once by its key (`Resolver::into_root`). A lookup compares no names. |
+| `Root::ids` | `fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
+| `Root::gives` | `fn gives(&self, id: u64) -> bool` | [links.rs](../../crates/scx-p21/src/links.rs) | Whether its REFERENCE section gives `id`: one search among the ids. |
+| `Root::resolve` | `fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Resolver::resolve` from this document. |
+| `scx_p21::links::Target` | `struct Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchange and local DATA instance at the end of a reference chain. |
 | `scx_p21::part42::geom::Associated` | `enum Associated` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | An item of a `SURFACE_CURVE`'s `associated_geometry`. |
 | `scx_p21::part42::geom::Axis1` | `struct Axis1` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS1_PLACEMENT`: an origin and a direction, as the file writes them. |
 | `scx_p21::part42::geom::BSplineCurve` | `struct BSplineCurve` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A B-spline curve (ISO 10303-42 `b_spline_curve_with_knots`): distinct knots with their multiplicities, as STEP writes them. |
@@ -248,6 +263,7 @@
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_p21::exchange::ORIENTED_FACE_DEPTH` | `const ORIENTED_FACE_DEPTH: usize` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its topology reader keeps. |
+| `scx_p21::links::MAX_HOPS` | `const MAX_HOPS: usize` | [links.rs](../../crates/scx-p21/src/links.rs) | Maximum number of REFERENCE entries followed by one `Resolver::resolve`. |
 | `scx_p21::parse::MAX_BYTES` | `const MAX_BYTES: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | The longest text read by default, in bytes. |
 | `scx_p21::parse::PEAK_PER_BYTE` | `const PEAK_PER_BYTE: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | What a parse's memory is estimated at before it starts, per byte of text: at its peak, for the data. No limit an allocator is held to. |
 | `scx_p21::part42::read::MAX_COORD` | `const MAX_COORD: f64` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Largest coordinate or length, in file units (exclusive). |
@@ -264,6 +280,7 @@
 |---|---|---|
 | `scx_p21::error` | [error.rs](../../crates/scx-p21/src/error.rs) | The crate's one error type, `P21Error`, its typed causes, and the warnings of a read that succeeded. |
 | `scx_p21::exchange` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The exchange structure as plain data (ISO 10303-21:2016 §5.5): the HEADER records, the DATA sections and their instances, and the sections this crate carries as text. |
+| `scx_p21::links` | [links.rs](../../crates/scx-p21/src/links.rs) | Entity links across Part 21 exchanges (§9 ANCHOR and §10 REFERENCE). |
 | `scx_p21::parse` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Reading an exchange structure (ISO 10303-21:2016 §5 to §11). |
 | `scx_p21::part42` | [mod.rs](../../crates/scx-p21/src/part42/mod.rs) | ISO 10303-42 ("Part 42") geometry: the curves and surfaces of a STEP file as plain data (`geom`), read from an exchange structure (`read`) and written into one (`write`). |
 | `scx_p21::part42::geom` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | ISO 10303-42 geometry as plain data: the curves and surfaces a file defines, exactly as it defines them, with lengths in millimetres and angles in radians. |

@@ -459,7 +459,7 @@ fn checked(w: &Written) -> Vec<Vec<String>> {
             .map(|r| r.name.clone())
             .collect()
     };
-    let all = elements::stated(&ex);
+    let all = elements::stated(&ex).stated;
     all.iter().map(|s| on(s.entity)).collect()
 }
 
@@ -551,6 +551,7 @@ fn a_check_on_a_tolerance_or_an_ordinary_size_needs_edition_2() {
     let figures = |w: &Written| {
         let ex = w.clone().into_parts().0.exchange;
         let counts: Vec<_> = counts::stated(&ex)
+            .stated
             .iter()
             .map(|s| (s.count, s.value))
             .collect();

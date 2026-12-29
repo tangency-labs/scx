@@ -824,6 +824,7 @@ fn anchor_params(anchor: &Anchor) -> Vec<Param> {
                 pmi::Record::General(k) => ("GENERAL", k),
                 pmi::Record::Overall(k) => ("OVERALL", k),
                 pmi::Record::Unspecified(k) => ("UNSPECIFIED", k),
+                pmi::Record::Surface(k) => ("SURFACE", k),
             };
             let entity = match entity {
                 PmiEntity::Own => word("OWN"),
@@ -886,6 +887,7 @@ fn anchor_of(params: &[Param]) -> Option<Anchor> {
                 ("GENERAL", k) => pmi::Record::General(k),
                 ("OVERALL", k) => pmi::Record::Overall(k),
                 ("UNSPECIFIED", k) => pmi::Record::Unspecified(k),
+                ("SURFACE", k) => pmi::Record::Surface(k),
                 _ => return None,
             },
             entity: match entity {

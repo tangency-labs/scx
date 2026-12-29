@@ -55,7 +55,8 @@
 //!
 //! **The memo (row `PF4571`).** The readings and bounds read the trim and its face's surface
 //! and nothing else; of the use they ask only whether an end may have a zero-speed stretch
-//! ([`tangent_end`]) and whether a sharp reading is a true knee ([`knee::true_knee`]). So
+//! ([`tangent_end`]) and whether a sharp reading is a true knee ([`knee::true_knee`])
+//! or a crease's corner (`crate::crease_turn`), each asked with all it reads of the trim. So
 //! [`run`] keeps each use's reading in the caller's [`Scratch`] (the pin's incremental check,
 //! solidcore `geom/check_memo.rs`, whose face digest holds each use's trim and its face's
 //! surface), keyed by the surface's bits (the health memo's, [`crate::health`]), written and
@@ -63,12 +64,16 @@
 //! of the piece read, compared in full. The kept reading holds its faults,
 //! its least true knee and each question asked with its answer; it is read only where each
 //! question asked again of this use answers as it did, else the trim is read afresh, so a
-//! use whose edge or neighbours changed is read as cold. A hit charges the recorded work,
-//! the same count a recompute charges (the readings, charged before any is taken), so a warm
-//! check spends and stops as a cold one. A trim or surface with no record is read without
-//! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
+//! use whose edge or neighbours changed is read as cold. A hit whose answers
+//! hold charges the recorded work at once, the total a recompute charges, so a warm check that
+//! ends has spent what a cold one has. It asks its questions before that charge, and polls the
+//! stop only between uses, so where a budget or a stop ends it part-way can differ. A trim or
+//! surface with no record is read without the memo, as is a pcurve offered in place of a use's
+//! ([`crate::trim_shape`]). A reading that asked at a cost after a crease (`crate::crease_turn`)
+//! is not kept: that answer hangs on both faces.
 
 use core::convert::Infallible;
+use core::ops::ControlFlow;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -86,8 +91,10 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
+use scx_surface::one_to_one::Halted;
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
+use crate::crease_turn::{self, Reading};
 use crate::curves::spans_over;
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
@@ -105,16 +112,24 @@ fn scale_tol(size: f64, len: f64) -> f64 {
     (size / len) / 10_000.0
 }
 
-/// The diagonal of the box round `pts`; `None` for no points or a non-finite one.
-fn box_diagonal(pts: impl Iterator<Item = [f64; 2]>) -> Option<f64> {
+/// The diagonal of the box round `pts`, mapped by `l` where given; `None` for no points or a
+/// non-finite one.
+fn box_diagonal(
+    pts: &[[f64; 2]],
+    l: Option<Metric>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CheckError> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
-    for [x, y] in pts {
+    let hold = |p| {
+        let [x, y] = l.map_or(p, |l| map(l, p));
         lo = [lo[0].min(x), lo[1].min(y)];
         hi = [hi[0].max(x), hi[1].max(y)];
-    }
+    };
+    over_points(pts, hold, budget, stop)?;
     let d = hypot(hi[0] - lo[0], hi[1] - lo[1]);
-    d.is_finite().then_some(d)
+    Ok(d.is_finite().then_some(d))
 }
 
 fn map(l: Metric, [x, y]: [f64; 2]) -> [f64; 2] {
@@ -153,20 +168,61 @@ fn metric(trim: &NurbsCurve<2>, surface: &Surface, mid: f64) -> Option<Metric> {
     ])
 }
 
-/// The parameters read on `trim`: each knot from both sides and [`SAMPLES`] points inside
-/// each span between.
-fn readings<const D: usize>(trim: &NurbsCurve<D>) -> Vec<(f64, Approach)> {
-    let knots: Vec<f64> = trim.knot_vector().breakpoints().map(|(k, _)| k).collect();
-    let mut out = Vec::with_capacity(knots.len() * (SAMPLES + 2));
-    for (&a, &b) in knots.iter().zip(knots.iter().skip(1)) {
-        out.push((a, Approach::Above));
-        out.extend((0..SAMPLES).map(|j| {
+/// The control points passed over for one unit of work, which is one reading of a curve; the
+/// stop is polled as often.
+pub(crate) const BLOCK: usize = 1024;
+
+/// `units` of `budget` charged and `stop` polled.
+pub(crate) fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    (budget.charge(units)).map_err(|e| CheckError::Exhausted { limit: e.limit })
+}
+
+/// `each` asked of every point in turn, a unit paid for each whole [`BLOCK`] of them, so a
+/// curve of fewer costs its readings alone.
+fn over_points<const D: usize>(
+    points: &[[f64; D]],
+    mut each: impl FnMut([f64; D]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CheckError> {
+    for block in points.chunks(BLOCK) {
+        pay(u64::from(block.len() == BLOCK), budget, stop)?;
+        block.iter().copied().for_each(&mut each);
+    }
+    Ok(())
+}
+
+/// The parameters read on `curve`, in order: each knot from both sides and [`SAMPLES`] points
+/// inside each span between. Each span's are paid for before `read` is asked of them, a unit a
+/// reading; what `read` does besides it charges itself. `false` where `read` ended the walk.
+fn over_readings<const D: usize>(
+    curve: &NurbsCurve<D>,
+    mut read: impl FnMut(f64, Approach, &mut Budget) -> Result<ControlFlow<()>, CheckError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let mut knots = curve.knot_vector().breakpoints().map(|(k, _)| k);
+    let Some(mut a) = knots.next() else {
+        return Ok(true);
+    };
+    for b in knots {
+        pay(SAMPLES as u64 + 2, budget, stop)?;
+        let inside = (0..SAMPLES).map(|j| {
             let f = (j as f64 + 0.5) / SAMPLES as f64;
             (a + f * (b - a), Approach::Above)
-        }));
-        out.push((b, Approach::Below));
+        });
+        for (t, side) in core::iter::once((a, Approach::Above))
+            .chain(inside)
+            .chain(core::iter::once((b, Approach::Below)))
+        {
+            if read(t, side, budget)?.is_break() {
+                return Ok(false);
+            }
+        }
+        a = b;
     }
-    out
+    Ok(true)
 }
 
 /// The parameters, in order, at which an edge on `curve` reads a radius below the check's
@@ -180,45 +236,77 @@ fn readings<const D: usize>(trim: &NurbsCurve<D>) -> Vec<(f64, Approach)> {
 ///
 /// # Errors
 ///
-/// [`CheckError::Exhausted`]: the budget, charged a unit for each reading.
+/// [`CheckError::Exhausted`]: the budget, charged a unit for each reading and for each 1,024
+/// control points; [`CheckError::Cancelled`] when `stop` is set, polled at each charge.
 pub fn sharp_places(
     curve: &NurbsCurve<3>,
     trims: &[(&Surface, &NurbsCurve<2>)],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<f64>, CheckError> {
     let mut out = Vec::new();
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in curve.points() {
-        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+    let hold = |p: [f64; 3]| {
+        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
             *l = l.min(x);
             *h = h.max(x);
         }
-    }
+    };
+    over_points(curve.points(), hold, budget, stop)?;
     let v = |[x, y, z]: [f64; 3]| scx_num::vector3d::Vec3::new(x, y, z);
     let dom = curve.domain();
     let tol = bounded_radius_tol((v(hi) - v(lo)).length(), dom.max() - dom.min());
-    let at = readings(curve);
-    budget
-        .charge(at.len() as u64)
-        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-    for (t, side) in at {
+    let read = |t, side, _: &mut Budget| {
         if let Ok([_, d1, d2]) = curve.derivs::<3>(t, side)
             && knee::radius3(v(d1), v(d2)) < tol
         {
             out.push(t);
         }
-    }
+        Ok(ControlFlow::Continue(()))
+    };
+    over_readings(curve, read, budget, stop)?;
     for (surface, trim) in trims {
         // asked of each reading below the tolerance, `faults` lists none of them
-        let place = |t, _| {
+        let place = |t, _: Approach, _: &mut Budget| {
             out.push(t);
-            true
+            Ok(true)
         };
-        faults(trim, trim, surface, |_| true, place, budget)?;
+        faults(trim, trim, surface, |_| true, place, budget, stop)?;
     }
     out.sort_by(f64::total_cmp);
     out.dedup();
     Ok(out)
+}
+
+/// Whether `passes` answers for every reading below test 13's radius tolerance that the check
+/// makes of the recorded trim `scale` for a use over `interval` ([`piece`]), asked of each at its
+/// parameter and side with the piece read, up to the first it does not. Where it does, the check
+/// has no [`TrimFault::Sharp`] of the trim. Where it does not, the check may still clear the
+/// reading by the trim's image or its end's stretch, which are not asked here.
+pub(crate) fn sharp_pass(
+    scale: &NurbsCurve<2>,
+    interval: Extent1d,
+    surface: &Surface,
+    mut passes: impl FnMut(&NurbsCurve<2>, f64, Approach) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    // the piece's copy of the trim
+    pay((scale.points().len() / BLOCK) as u64, budget, stop)?;
+    let trim = &*piece(scale, interval);
+    let Some(scales) = Scales::of(scale, surface, budget, stop)? else {
+        return Ok(true);
+    };
+    let read = |t, side, _: &mut Budget| {
+        let sharp =
+            (trim.derivs::<3>(t, side)).is_ok_and(|[_, d1, d2]| scales.sharp(d1, d2).is_some());
+        Ok(if sharp && !passes(trim, t, side) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    };
+    over_readings(trim, read, budget, stop)
 }
 
 /// The radius of curvature of a plane curve with derivatives `d1`, `d2`; infinite where it
@@ -418,6 +506,70 @@ fn limit_normal(
     scx_num::vector3d::Vec3::new(x, y, z).normalized()
 }
 
+/// What tests 11 and 13 read a trim against: the recorded trim's, not the piece's that is read
+/// (module docs, whole spans).
+struct Scales {
+    /// The length of its domain.
+    len: f64,
+    /// Test 11's tolerance in `(u, v)`.
+    speed: f64,
+    /// The metric at its middle.
+    metric: Option<Metric>,
+    /// Test 11's tolerance on the surface; `None` for a mapped trim that cannot be sized.
+    mapped_speed: Option<f64>,
+    /// Test 13's tolerance; `None` where the mapped trim cannot be sized.
+    radius: Option<f64>,
+}
+
+impl Scales {
+    /// The recorded trim `scale`'s on `surface`; `None` for a trim with no size or length.
+    fn of(
+        scale: &NurbsCurve<2>,
+        surface: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, CheckError> {
+        let dom = scale.domain();
+        let len = dom.max() - dom.min();
+        // An unsized trim (the pin fails test 11) is a degenerate edge's concern.
+        let Some(size) = box_diagonal(scale.points(), None, budget, stop)?.filter(|&d| d > 0.0)
+        else {
+            return Ok(None);
+        };
+        if !(len > 0.0 && len.is_finite()) {
+            return Ok(None);
+        }
+        let l = metric(scale, surface, 0.5 * (dom.min() + dom.max()));
+        // The mapped box's diagonal; `None` for a mapped trim that cannot be sized.
+        let mapped = match l {
+            Some(_) => box_diagonal(scale.points(), l, budget, stop)?.filter(|&d| d > 0.0),
+            None => None,
+        };
+        // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most one
+        // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
+        // the speed's box over the parameter length.
+        let radius = match l {
+            Some(_) => mapped.map(|d| bounded_radius_tol(d, len)),
+            None => Some(bounded_radius_tol(size, len)),
+        };
+        Ok(Some(Self {
+            len,
+            speed: scale_tol(size, len),
+            metric: l,
+            mapped_speed: mapped.map(|d| scale_tol(d, len)),
+            radius,
+        }))
+    }
+
+    /// The radius of a trim's image with derivatives `d1`, `d2` in `(u, v)`, by the metric, where
+    /// it is below test 13's tolerance.
+    fn sharp(&self, d1: [f64; 2], d2: [f64; 2]) -> Option<f64> {
+        let r =
+            (self.metric).map_or_else(|| radius_of(d1, d2), |l| radius_of(map(l, d1), map(l, d2)));
+        self.radius.is_some_and(|tol| r < tol).then_some(r)
+    }
+}
+
 /// Tests 11 and 13 on the UV trim `trim` on `surface`; `tangent(end)` says whether its end
 /// `end` may have a zero-speed stretch ([`tangent_end`]), asked only of an end that has one;
 /// `knee(t, side)` says whether a radius reading below the tolerance at `t` is the definition's
@@ -427,57 +579,39 @@ fn faults(
     trim: &NurbsCurve<2>,
     surface: &Surface,
     mut tangent: impl FnMut(usize) -> bool,
-    mut knee: impl FnMut(f64, Approach) -> bool,
+    mut knee: impl FnMut(f64, Approach, &mut Budget) -> Result<bool, CheckError>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Fault>, CheckError> {
     let (lo, hi) = (trim.domain().min(), trim.domain().max());
-    // The tolerances and the metric are the recorded trim's, `scale` (module docs, whole
-    // spans): the piece only says where to read.
-    let dom = scale.domain();
-    let len = dom.max() - dom.min();
-    // An unsized trim (the pin fails test 11) is a degenerate edge's concern.
-    let Some(size) = box_diagonal(scale.points().iter().copied()).filter(|&d| d > 0.0) else {
+    let Some(scales) = Scales::of(scale, surface, budget, stop)? else {
         return Ok(Vec::new());
     };
-    if !(len > 0.0 && len.is_finite()) {
-        return Ok(Vec::new());
-    }
-    let tol = scale_tol(size, len);
-    let l = metric(scale, surface, 0.5 * (dom.min() + dom.max()));
-    // The mapped box's diagonal; `None` for a mapped trim that cannot be sized.
-    let mapped_size = l
-        .and_then(|l| box_diagonal(scale.points().iter().map(|&p| map(l, p))))
-        .filter(|&d| d > 0.0);
-    let mapped_tol = mapped_size.map(|d| scale_tol(d, len));
-    // Row PF4510: a radius is a length, so test 14's tolerance is the box over at most one
-    // parameter unit (the pin's `bounded_radius_tol`; on the surface, the mapped box's), not
-    // the speed's box over the parameter length.
-    let radius_tol = match l {
-        Some(_) => mapped_size.map(|d| bounded_radius_tol(d, len)),
-        None => Some(bounded_radius_tol(size, len)),
-    };
-    let ts = readings(trim);
-    budget
-        .charge(ts.len() as u64)
-        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+    let Scales {
+        len,
+        speed: tol,
+        metric: l,
+        mapped_speed: mapped_tol,
+        radius: radius_tol,
+    } = scales;
     let at_end = EFF_ZERO * (1.0 + len);
     let mut slow = Vec::new();
     let mut sharp = Vec::new();
-    for (t, side) in ts {
-        let Ok([_, d1, d2]) = trim.derivs::<3>(t, side) else {
-            continue;
-        };
-        let speed = hypot(d1[0], d1[1]);
-        if speed < tol && t - lo > at_end && hi - t > at_end {
-            slow.push((t, speed));
-        }
-        if let Some(rt) = radius_tol {
-            let r = l.map_or_else(|| radius_of(d1, d2), |l| radius_of(map(l, d1), map(l, d2)));
-            if r < rt && !knee(t, side) {
+    let read = |t, side, budget: &mut Budget| {
+        if let Ok([_, d1, d2]) = trim.derivs::<3>(t, side) {
+            let speed = hypot(d1[0], d1[1]);
+            if speed < tol && t - lo > at_end && hi - t > at_end {
+                slow.push((t, speed));
+            }
+            if let Some(r) = scales.sharp(d1, d2)
+                && !knee(t, side, budget)?
+            {
                 sharp.push((t, r));
             }
         }
-    }
+        Ok(ControlFlow::Continue(()))
+    };
+    over_readings(trim, read, budget, stop)?;
     let mut out = Vec::new();
     let finding = |kind, (at, value), tol| Fault {
         kind,
@@ -518,7 +652,8 @@ fn faults(
 
 /// The trim faults of the body's NURBS UV trims, by face and use order, each use's reading
 /// taken from `scratch` where it was read before (module docs, the memo), else read and kept.
-/// Each radius reading passed over as a true knee is pushed to `knees` ([`crate::knee`]).
+/// Each radius reading passed over as a true knee or as a crease's corner is pushed to `knees`
+/// ([`crate::knee`], `crate::crease_turn`).
 pub(crate) fn run(
     body: &Brep,
     scratch: &mut Scratch,
@@ -526,14 +661,21 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    run_on(body, scratch, None, knees, budget, stop)
+    let creases = Some(Creases {
+        res: body.resolution().zone().mm(),
+        stop,
+    });
+    run_on(body, scratch, None, creases, knees, budget, stop)
 }
 
-/// [`run`] on the uses of the edges `only` (all where `None`).
+/// [`run`] on the uses of the edges `only` (all where `None`); a sharp reading where the crossing
+/// turns a corner on a crease (`crate::crease_turn`) is passed over with the body's resolution
+/// in `creases`, and is a fault without.
 pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
+    creases: Option<Creases<'_>>,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
@@ -568,10 +710,10 @@ pub(crate) fn run_on(
                     .as_ref()
                     .and_then(|(bits, word)| kept_key(bits, *word, scale, trim.domain()));
                 let read = match key {
-                    Some((word, key)) => {
-                        kept_read(u, scale, trim, *interval, word, key, scratch, budget)?
-                    }
-                    None => read(u, scale, trim, *interval, budget)?,
+                    Some((word, key)) => kept_read(
+                        u, scale, trim, *interval, word, key, creases, scratch, budget, stop,
+                    )?,
+                    None => read(u, scale, trim, *interval, creases, budget, stop)?,
                 };
                 out.extend(found(u, read, knees));
             }
@@ -591,8 +733,17 @@ pub(crate) fn on_use(
     interval: Extent1d,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    let read = read(u, trim, &piece(trim, interval), interval, budget)?;
+    let read = read(
+        u,
+        trim,
+        &piece(trim, interval),
+        interval,
+        None,
+        budget,
+        stop,
+    )?;
     Ok(found(u, read, knees))
 }
 
@@ -618,29 +769,39 @@ struct Read {
     least_knee: Option<[f64; 3]>,
     /// [`tangent_end`] asked of an end.
     tangent: Vec<(usize, bool)>,
-    /// [`knee::true_knee`] asked at a parameter with a reading.
-    knees: Vec<(f64, f64, Option<f64>)>,
+    /// [`passed`] asked at a parameter, from a side, with a reading.
+    knees: Vec<(f64, Approach, f64, Option<f64>)>,
+    /// Whether a crease was asked at a cost: its answer hangs on both faces, and is not kept.
+    paid: bool,
 }
 
 impl Weigh for Read {
     fn heap_bytes(&self) -> usize {
         self.faults.capacity() * size_of::<Fault>()
             + self.tangent.capacity() * size_of::<(usize, bool)>()
-            + self.knees.capacity() * size_of::<(f64, f64, Option<f64>)>()
+            + self.knees.capacity() * size_of::<(f64, Approach, f64, Option<f64>)>()
     }
 }
 
 impl Read {
     /// Whether each question, asked again of `u` reading `trim` over `interval`, answers as
     /// it did.
-    fn holds(&self, u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d) -> bool {
+    fn holds(
+        &self,
+        u: Use<'_>,
+        trim: &NurbsCurve<2>,
+        interval: Extent1d,
+        creases: Option<Creases<'_>>,
+    ) -> bool {
+        // a kept reading was asked nothing that costs work: with none to spend, an answer that now
+        // would is no answer of the kept one's
+        let mut none = Budget::new(0);
         self.tangent
             .iter()
             .all(|&(end, was)| tangent_end(u, trim, interval, end) == was)
-            && self
-                .knees
-                .iter()
-                .all(|&(t, r, was)| knee::true_knee(u.edge(), t, r) == was)
+            && self.knees.iter().all(|&(t, side, r, was)| {
+                passed(u, trim, (t, side), r, creases, &mut none).is_ok_and(|now| now == was)
+            })
     }
 }
 
@@ -651,45 +812,95 @@ fn read(
     scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     interval: Extent1d,
+    creases: Option<Creases<'_>>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Read, CheckError> {
     let surface = u.face().surface();
     let mut tangent = Vec::new();
     let mut knees = Vec::new();
     // the least true knee passed over on this trim (PF2147)
     let mut least_knee: Option<[f64; 3]> = None;
+    let mut paid = false;
     let tangent_asked = |end| {
         let was = tangent_end(u, trim, interval, end);
         tangent.push((end, was));
         was
     };
-    let knee = |t: f64, side: Approach| {
+    let knee = |t: f64, side: Approach, budget: &mut Budget| {
         let Ok([[pu, pv], d1, d2]) = trim.derivs::<3>(t, side) else {
-            return false;
+            return Ok(false);
         };
         let Some(r) = knee::image_radius(surface, [pu, pv], d1, d2) else {
-            return false;
+            return Ok(false);
         };
-        let radius = knee::true_knee(u.edge(), t, r);
-        knees.push((t, r, radius));
+        let before = budget.used();
+        let radius = passed(u, trim, (t, side), r, creases, budget)?;
+        paid |= budget.used() != before;
+        knees.push((t, side, r, radius));
         let Some(radius) = radius else {
-            return false;
+            return Ok(false);
         };
         if least_knee.is_none_or(|[_, k, _]| r < k) {
             least_knee = Some([t, r, radius]);
         }
-        true
+        Ok(true)
     };
-    let faults = faults(scale, trim, surface, tangent_asked, knee, budget)?;
+    let faults = faults(scale, trim, surface, tangent_asked, knee, budget, stop)?;
     Ok(Read {
         faults,
         least_knee,
         tangent,
         knees,
+        paid,
     })
 }
 
+/// With what a reading asks after a crease: the body's resolution, mm, and the caller's stop.
+#[derive(Clone, Copy)]
+pub(crate) struct Creases<'a> {
+    pub(crate) res: f64,
+    pub(crate) stop: &'a Stop,
+}
+
+/// The radius the crossing has at `t` where a reading `r` there of `trim`'s image, the pcurve of
+/// `u`, from the side `side` is the definition's own: a true knee's ([`knee::true_knee`]), or 0
+/// where the crossing turns a corner on a crease (`crate::crease_turn`), asked only with the
+/// body's resolution in `creases`, its work charged to `budget`.
+fn passed(
+    u: Use<'_>,
+    trim: &NurbsCurve<2>,
+    (t, side): (f64, Approach),
+    r: f64,
+    creases: Option<Creases<'_>>,
+    budget: &mut Budget,
+) -> Result<Option<f64>, CheckError> {
+    if let Some(radius) = knee::true_knee(u.edge(), t, r) {
+        return Ok(Some(radius));
+    }
+    let (Some(creases), Ok([x, y])) = (creases, trim.point(t, side)) else {
+        return Ok(None);
+    };
+    let (surface, uv) = (u.face().surface(), Point2::new(x, y));
+    let reading = Reading {
+        at: t,
+        place: surface.point(uv),
+        trim: Some((trim, surface)),
+        slack: u.bound().map_or(0.0, |b| b.acc.length().mm()),
+    };
+    let round = crease_turn::round(u.edge(), &reading, creases.res, budget, creases.stop);
+    match round {
+        Ok(round) => Ok(round.map(|_| 0.0)),
+        Err(Halted::Exhausted(e)) => Err(CheckError::Exhausted { limit: e.limit }),
+        Err(Halted::Stopped) => Err(CheckError::Cancelled),
+    }
+}
+
 /// [`read`] through `scratch` under `key`, found by its word (module docs, the memo).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the reading's inputs and its memo's"
+)]
 fn kept_read(
     u: Use<'_>,
     scale: &NurbsCurve<2>,
@@ -697,17 +908,19 @@ fn kept_read(
     interval: Extent1d,
     word: u64,
     key: Key,
+    creases: Option<Creases<'_>>,
     scratch: &mut Scratch,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Read, CheckError> {
     match scratch.memo::<Key, Read>(word, key) {
         Memo::Hit(hit) => {
             let work = hit.work();
             let Ok(kept) = hit.charge(|_| Ok::<(), Infallible>(()));
-            if !kept.holds(u, trim, interval) {
-                return read(u, scale, trim, interval, budget);
+            if !kept.holds(u, trim, interval, creases) {
+                return read(u, scale, trim, interval, creases, budget, stop);
             }
-            // the readings' one charge, as the recompute makes it
+            // the charges the recompute makes
             budget
                 .charge(work)
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
@@ -715,9 +928,11 @@ fn kept_read(
         }
         Memo::Miss(miss) => {
             let before = budget.used();
-            let read = read(u, scale, trim, interval, budget)?;
+            let read = read(u, scale, trim, interval, creases, budget, stop)?;
             let work = budget.used() - before;
-            miss.keep(scratch, read.clone(), work);
+            if !read.paid {
+                miss.keep(scratch, read.clone(), work);
+            }
             Ok(read)
         }
     }

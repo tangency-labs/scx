@@ -98,10 +98,11 @@ pub(super) fn across(body: &Brep, face: Face<'_>, side: &Side) -> Result<Vec<Fac
 /// `sides_offset_apart`). Two faces' offsets part at the vertex by at most
 /// `|n_a - n_b| reach`; the normals are the same where that is within the coincidence reach of
 /// the vertex's accuracy (the pin's "within the vertex's tolerance", PF1179). The normals are
-/// of the faces' exact surfaces at the vertex's foot, so the pin's proved normal bounds are
-/// none here. A side with no face across it parts, as the pin's; so does a face whose outward
-/// normal at `v` is not defined (a cone's apex, a face with material or void on both sides),
-/// which the pin cannot read either.
+/// of the faces' exact surfaces at its foot on the part their own corners lie on, so the pin's
+/// proved normal bounds are none here. A side with no face across it parts, as the pin's; so does a
+/// face whose outward normal at `v` is not defined (a cone's apex, a face with material or void on
+/// both sides), which the pin cannot read either, and a net not proved to pass `v` on the part its
+/// corner lies on.
 pub(super) fn sides_offset_apart(
     body: &Brep,
     face: Face<'_>,
@@ -119,10 +120,15 @@ pub(super) fn sides_offset_apart(
     let mut normals: [Vec<Vec3>; 2] = [Vec::new(), Vec::new()];
     for (side, into) in sides.iter().zip(&mut normals) {
         for g in across(body, face, side)? {
-            let s = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
-            let uv = s.invert(at, None, None, budget, stop)?.foot().at;
-            let (Some(n), Some(out)) = (s.normal(uv, [Approach::Above; 2]), out_side(body, g)?)
-            else {
+            let across = body.face(g).ok_or_else(|| absent(g.into()))?;
+            let s = across.surface();
+            let own = across.uv_at_corner(v).ok_or_else(|| absent(v.into()))?;
+            let near = (own, body.resolution().zone().max(acc.length()));
+            let Some(uv) = s.foot_by(at, near, budget, stop)? else {
+                return Ok(true);
+            };
+            let n = s.normal(uv, [Approach::Above; 2]);
+            let (Some(n), Some(out)) = (n, out_side(body, g)?) else {
                 return Ok(true);
             };
             into.push(n.as_vec() * out);

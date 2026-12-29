@@ -78,6 +78,8 @@
 //!   `tests/` directory (`test_programs.rs`); `lint` fails on a test file it does not list.
 //! - `located`: the `lint` rule alone that an error naming a place implements
 //!   `scx_brep::Located` (PF5415, `located_lint.rs`).
+//! - `publish-manifests`: write what the manifests of the published crates have to say, and their
+//!   licence copies; `lint` checks it. `release VERSION`: prepare a release commit (`publish.rs`).
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
@@ -90,6 +92,7 @@
 //! as `layers.txt` `[tool-external]` allows.
 
 mod api;
+mod base_lint;
 mod bugs;
 mod corpus;
 mod display_lint;
@@ -100,6 +103,7 @@ mod located_lint;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
+mod publish;
 mod sc_calls;
 mod site_lint;
 mod test_programs;
@@ -144,12 +148,14 @@ fn main() -> ExitCode {
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        Some("publish-manifests") => publish::write(&root),
+        Some("release") => publish::release(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
         Some("located") => located_lint::check(&root),
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | sync-sc-calls <dir | --check> | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | lint-static | diff [--changed-since rev] | tests [--no-run | --list FILE | --doc] [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | publish-manifests | release <version> | solidcore-bugs | located | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -1228,77 +1234,6 @@ fn headers(root: &Path) -> Result<String, String> {
     }
 }
 
-/// The crates that may be published, to crates.io alone, each packed with copies of the root's
-/// licence and notice.
-const PUBLISHED: [&str; 1] = ["scx-cadir-model"];
-
-/// The workspace's default is `publish = false`; every crate in `crates/` says that or takes it,
-/// but [`PUBLISHED`], each there with `publish = ["crates-io"]` and the root's `LICENSE` and
-/// `NOTICE`.
-fn published(root: &Path) -> Result<String, String> {
-    let mut bad = String::new();
-    if publish_in(&read(&root.join("Cargo.toml"))?, "[workspace.package]") != ["publish=false"] {
-        bad.push_str("Cargo.toml: `[workspace.package]` does not say `publish = false`\n");
-    }
-    for name in PUBLISHED {
-        if !root.join("crates").join(name).join("Cargo.toml").is_file() {
-            let _ = writeln!(bad, "crates/{name}: PUBLISHED names it and it is not there");
-        }
-    }
-    let dirs = fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
-    for dir in dirs {
-        let dir = dir.map_err(|e| format!("crates: {e}"))?.path();
-        let manifest = dir.join("Cargo.toml");
-        if !manifest.is_file() {
-            continue;
-        }
-        let name = dir
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
-        let text = read(&manifest)?;
-        let allowed = PUBLISHED.contains(&name.as_str());
-        let says = publish_in(&text, "[package]");
-        let says: Vec<_> = says.iter().map(String::as_str).collect();
-        let right = match says.as_slice() {
-            ["publish=[\"crates-io\"]"] => allowed,
-            ["publish=false" | "publish.workspace=true"] => !allowed,
-            _ => false,
-        };
-        if !right {
-            let _ = writeln!(
-                bad,
-                "crates/{name}/Cargo.toml: `publish` is not as PUBLISHED says"
-            );
-        }
-        if allowed {
-            for file in ["LICENSE", "NOTICE"] {
-                if read(&dir.join(file))? != read(&root.join(file))? {
-                    let _ = writeln!(bad, "crates/{name}/{file} is not the root's");
-                }
-            }
-        }
-    }
-    if bad.is_empty() {
-        Ok(format!("published crates: {}", PUBLISHED.join(", ")))
-    } else {
-        Err(format!("published crates:\n{bad}"))
-    }
-}
-
-/// What `table` of a manifest says of `publish`, each line without its spaces.
-fn publish_in(manifest: &str, table: &str) -> Vec<String> {
-    let mut here = false;
-    let mut out = Vec::new();
-    for line in manifest.lines().map(|l| strip_comment(l).trim()) {
-        if line.starts_with('[') {
-            here = line == table;
-        } else if here && line.starts_with("publish") {
-            out.push(line.split_whitespace().collect());
-        }
-    }
-    out
-}
-
 // ---- standing steps of a move ------------------------------------------------------
 
 fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -1850,16 +1785,17 @@ fn lint_static(root: &Path) -> Result<String, String> {
 fn static_checks(root: &Path) -> Result<(), String> {
     let width = lint_width();
     let reports = syntax::checks(root, width)?;
-    let checks: [(&str, Check); 10] = [
+    let checks: [(&str, Check); 11] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
         ("display", display_lint::check),
         ("headers", headers),
-        ("published crates", published),
+        ("published crates", publish::check),
         ("own workspaces' lints", own_workspace_lints),
         ("composed reports", composed_reports),
         ("values", value_lint::check),
+        ("base imports", base_lint::check),
         ("test programs", test_programs::check),
     ];
     run_checks(root, &checks, width, reports)
@@ -2416,24 +2352,6 @@ mod tests {
             "crates/scx-difftest/tests/diff/t_slice.rs"
         ])));
         assert!(!slow_diff_due(&[]));
-    }
-
-    #[test]
-    fn what_a_manifest_says_of_being_published_is_read_from_its_table() {
-        let of = |text: &str| publish_in(text, "[package]");
-        assert_eq!(
-            of("[package]\npublish = false # never\n"),
-            ["publish=false"]
-        );
-        assert_eq!(
-            of("[package]\npublish.workspace = true\n[lints]\npublish = false\n"),
-            ["publish.workspace=true"]
-        );
-        assert_eq!(
-            of("[package]\npublish = [\"crates-io\"]\n"),
-            ["publish=[\"crates-io\"]"]
-        );
-        assert!(of("[package]\n# publish = false\n").is_empty());
     }
 
     #[test]

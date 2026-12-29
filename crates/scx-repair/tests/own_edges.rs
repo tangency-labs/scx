@@ -361,14 +361,18 @@ enum Placed {
 /// A shape filled, and the pairs of faces the full check cannot decide there.
 type Open = (&'static str, Placed, Continuity, &'static [[usize; 2]]);
 
-/// The face pairs the full check leaves undecided on these bodies, every one the same (cause,
-/// place and work) on the main before the rims were kept, cb69f90c48 (PF6799): a pair here may come to be decided, no other may
-/// come to be undecided.
+/// The face pairs the full check leaves undecided on these bodies: a pair here may come to be
+/// decided, no other may come to be undecided.
 const UNDECIDED: &[Open] = &[
-    // The ball and the patch matched to it: 1.6e-5 off it at the rim and near tangent there.
-    ("ball", Placed::Made, Continuity::G1, &[[1, 9]]),
-    ("ball", Placed::Twin, Continuity::G1, &[[1, 9]]),
-    ("ball", Placed::TwinMoved, Continuity::G1, &[[1, 9]]),
+    // The turned ball and the ring's four patches round its rim, near tangent there (row
+    // PF3321). With the one height field main had, the other three placements were undecided
+    // and this one was not.
+    (
+        "ball",
+        Placed::Moved,
+        Continuity::G1,
+        &[[1, 9], [1, 10], [1, 11], [1, 12]],
+    ),
 ];
 
 impl Placed {
@@ -469,7 +473,7 @@ fn ball(at: Placed) {
     let c = at.of(made, &d);
     let p = filled(("ball", at), &c, Continuity::G1, &[], &d);
     let h = &p.holes[0];
-    assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{name}");
+    assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 5), "{name}");
     for j in &h.joins {
         // Proved on the ball's twin. On the ball itself the proof gives up and the angle is
         // measured, 2.5e-5 and 3.1e-5 rad, as on the main before the rims were kept.

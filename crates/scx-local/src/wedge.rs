@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin, Origins};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -396,49 +396,7 @@ pub(crate) fn operand_as(
     changes: &mut Changes,
     map: impl Fn(scx_brep::Operand, Entity) -> Vec<Origin>,
 ) {
-    let map = |o: &Origin| match *o {
-        Origin::Operand(op, x) => {
-            let named = map(op, x);
-            if named.is_empty() {
-                vec![Origin::Free]
-            } else {
-                named
-            }
-        }
-        o => vec![o],
-    };
-    let fix = |os: &mut Origins| *os = Origins::new(os.iter().flat_map(map).collect());
-    let taken = |t: &mut Vec<Origin>| {
-        let mut out: Vec<Origin> = t.iter().flat_map(map).collect();
-        out.sort_unstable();
-        out.dedup();
-        *t = out;
-    };
-    changes.faces.created.iter_mut().for_each(|(_, os)| fix(os));
-    changes.edges.created.iter_mut().for_each(|(_, os)| fix(os));
-    changes
-        .vertices
-        .created
-        .iter_mut()
-        .for_each(|(_, os)| fix(os));
-    changes
-        .faces
-        .merged
-        .iter_mut()
-        .for_each(|m| taken(&mut m.taken));
-    changes
-        .edges
-        .merged
-        .iter_mut()
-        .for_each(|m| taken(&mut m.taken));
-    changes
-        .vertices
-        .merged
-        .iter_mut()
-        .for_each(|m| taken(&mut m.taken));
-    changes.faces.coincident.clear();
-    changes.edges.coincident.clear();
-    changes.vertices.coincident.clear();
+    changes.map_operand_origins(map);
 }
 
 #[cfg(test)]

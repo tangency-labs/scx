@@ -3889,10 +3889,18 @@ fn ready(
     let (curve, tv) = along.curve(body).map_err(empty)?;
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
         for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
+            let traced_to = *t;
             if let Some(l) = leave(j, end) {
                 *t = rail_end(run, own, l);
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
+            }
+            // a rail that ends at its exit's inside parameter (row PF9858) has no curve past it
+            if let TraceEnd::Boundary { bracket: [on, off] } = at
+                && traced_to == on
+                && (*t - on) * (off - on) > 0.0
+            {
+                *t = traced_to;
             }
         }
     }

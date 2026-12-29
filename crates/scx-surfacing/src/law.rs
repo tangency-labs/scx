@@ -436,13 +436,16 @@ const fn folds(e: &LawError) -> bool {
     matches!(
         e,
         LawError::Strip(
-            StripError::Refused(StripRefusal::Folds { .. } | StripRefusal::CutAway { .. })
-                | StripError::Make(MakeError::Refused(Refusal::Profile(
-                    PlanarError::Degenerate {
-                        why: Degenerate::Short,
-                        ..
-                    }
-                )))
+            StripError::Refused(
+                StripRefusal::Folds { .. }
+                    | StripRefusal::CrossesItself { .. }
+                    | StripRefusal::CutAway { .. },
+            ) | StripError::Make(MakeError::Refused(Refusal::Profile(
+                PlanarError::Degenerate {
+                    why: Degenerate::Short,
+                    ..
+                }
+            )))
         )
     )
 }

@@ -107,7 +107,7 @@ impl<const W: usize> BoxJet<W> {
     }
 
     /// The coefficient `(i, j)`: zero past the array, where `i + j > ORDER` holds too.
-    fn at(&self, i: usize, j: usize) -> Ivl {
+    pub(crate) fn at(&self, i: usize, j: usize) -> Ivl {
         self.c
             .get(i)
             .and_then(|row| row.get(j))
@@ -239,7 +239,7 @@ impl<const W: usize> BoxJet<W> {
 }
 
 /// `k!` for `k` up to 18, exact.
-fn factorial(k: usize) -> f64 {
+pub(crate) fn factorial(k: usize) -> f64 {
     (1..=k).fold(1.0, |acc, i| acc * i as f64)
 }
 

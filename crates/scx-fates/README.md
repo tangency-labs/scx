@@ -19,6 +19,17 @@ application keep hold of "that face" while a part changes.
 - `History::to_bytes`, `History::from_bytes`, `History::to_text`, `History::from_text`.
 - `FateError`, `LoadError`.
 
+## Loading a body and its history
+
+Save the same document, body and revision with each record. For example, when
+loading body 7 of document A at revision 12, require both records to carry
+`(A, 7, 12)`. If the history says `(A, 7, 11)`, stop before following a reference
+and fetch the matching history.
+
+Once the pair matches, use `History::check_head` to compare the live face, edge
+and vertex IDs. Two unrelated blocks can have the same IDs. So can a block
+before and after a move missing from the history.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-brep](../scx-brep/README.md) and

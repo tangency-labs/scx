@@ -20,8 +20,8 @@
 | `History::len` | `fn len(&self) -> usize` | [history.rs](../../crates/scx-fates/src/history.rs) | How many steps it holds. |
 | `History::is_empty` | `fn is_empty(&self) -> bool` | [history.rs](../../crates/scx-fates/src/history.rs) | Whether it holds no steps. |
 | `History::steps` | `fn steps(&self) -> &[Step]` | [history.rs](../../crates/scx-fates/src/history.rs) | The steps, in order. |
-| `History::push` | `fn push(&mut self, step: Step) -> Result<(), FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | `step` appended, an edit of the last body. |
-| `History::check_head` | `fn check_head(&self, body: &Brep) -> Result<(), FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | Checks that `body` holds exactly the faces, edges and vertices the history's last body does: the certificate that the steps pushed are the edits that made `body`. |
+| `History::push` | `fn push(&mut self, step: Step) -> Result<(), FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | Appends `step` to the history. The last body must hold everything the step changes, removes, merges, splits or names as an origin. |
+| `History::check_head` | `fn check_head(&self, body: &Brep) -> Result<(), FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | Checks that `body` and the history's last body have the same live face, edge and vertex IDs. |
 | `History::roles` | `fn roles(&self, step: usize) -> Result<Option<&Roles>, FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | The roles step `step` recorded for the faces of the body it made (body `step + 1`), if it recorded any. |
 | `History::role` | `fn role(&self, face: FaceId, step: usize) -> Result<Option<Role>, FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | The role step `step` recorded for `face`, if it recorded one. A later step may since have changed the face; `follow` says where it went. |
 | `History::holds` | `fn holds<I: Tracked>(&self, id: I, at: usize) -> Result<bool, FateError>` | [history.rs](../../crates/scx-fates/src/history.rs) | Whether body `at` holds `id`. |
@@ -34,7 +34,7 @@
 | `History::to_bytes` | `fn to_bytes(&self) -> Result<Vec<u8>, WriteError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history as a binary record. |
 | `History::to_text` | `fn to_text(&self) -> Result<String, WriteError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history as a text record: the binary record's fields, one word each. |
 | `History::from_bytes` | `fn from_bytes(bytes: &[u8], limits: Limits) -> Result<Self, LoadError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history a binary record holds. A start table over `limits` is refused before anything is allocated. |
-| `History::from_text` | `fn from_text(text: &str, limits: Limits) -> Result<Self, LoadError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history a text record holds. |
+| `History::from_text` | `fn from_text(text: &str, limits: Limits) -> Result<Self, LoadError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history a text record holds. As with `History::from_bytes`, the caller must pair the records. `History::check_head` compares only live IDs. |
 | `scx_fates::Part` | `enum Part` | [role.rs](../../crates/scx-fates/src/role.rs) | Which face of a wall that one profile segment made. |
 | `scx_fates::Role` | `enum Role` | [role.rs](../../crates/scx-fates/src/role.rs) | The part a face plays. Names are by role, never by position in a body. |
 | `scx_fates::Roles` | `struct Roles` | [role.rs](../../crates/scx-fates/src/role.rs) | The roles of a maker's faces: each face at most one role, each role at most one face except a cap's, which holds every face of the cap (a lone bend's cap has one face per side, a union can split a cap: PF3238). |

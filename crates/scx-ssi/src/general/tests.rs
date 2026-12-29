@@ -409,8 +409,8 @@ fn the_answer_is_the_same_bits_every_run_and_under_any_budget_that_suffices() {
 }
 
 /// The kept cells give the bits, the work and the cut of the cells worked out again (row
-/// PF3428), and so do the kept planes: each marched pair, also moved far off (into a local frame), asked with one store
-/// in both orders, against [`intersect`] each time.
+/// PF3428), and so do the kept planes: each marched pair, also moved far off (into a local
+/// frame), asked with one store in both orders, against [`intersect`] each time.
 #[test]
 fn kept_cells_give_the_same_answer_work_and_cut() {
     let far = scx_num::math::Affine::translation(Vec3::new(4.0e5, -3.0e5, 2.5e5));
@@ -478,6 +478,59 @@ fn kept_cells_give_the_same_answer_work_and_cut() {
         // Likewise whether each is flat (row PF7284), asked once for every order and cut.
         assert_eq!(kept.store.planes(), (2, flat));
     }
+}
+
+/// PF7284: one surface asked with one store against two partners that put the pair in different
+/// frames, over two extents, and the first ask again: each answer has the bits and the work of
+/// [`intersect`]'s, and the surface keeps a plane test for each frame and extent.
+#[test]
+fn a_store_keeps_a_surface_apart_by_frame_and_extent() {
+    let far = scx_num::math::Affine::translation(Vec3::new(4.0e5, -3.0e5, 2.5e5));
+    let moved = |s: &Surface| s.transformed(&far).unwrap().0;
+    let [(ball, whole), (sheet, se)] = as_nurbs(nurbs_sphere_and_plane());
+    // The same plane, a thousand long to one side: the pair's middle is far from the ball's.
+    let [_, (plane, _)] = nurbs_sphere_and_plane();
+    let we = Extent2d::from_bounds(-5.0, -5.0, 1005.0, 5.0).unwrap();
+    let wide = Surface::Nurbs(Arc::new(plane.to_nurbs(&we).unwrap()));
+    let half = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
+    let [ball, sheet, wide] = [&ball, &sheet, &wide].map(moved);
+    let mut kept = super::KeptCells::new();
+    for (e, (b, be)) in [
+        (&whole, (&sheet, &se)),
+        (&whole, (&wide, &we)),
+        (&half, (&sheet, &se)),
+        (&half, (&wide, &we)),
+        (&whole, (&sheet, &se)),
+    ] {
+        let stop = Stop::new();
+        let mut plain = Budget::unlimited();
+        let want = intersect(&ball, e, b, be, acc(), res(), zone(), &mut plain, &stop).unwrap();
+        let mut used = Budget::unlimited();
+        let got = super::intersect_kept(
+            &ball,
+            e,
+            b,
+            be,
+            acc(),
+            res(),
+            zone(),
+            &mut kept,
+            &mut used,
+            &stop,
+        )
+        .unwrap();
+        assert!(!want.branches.is_empty());
+        let bits = |t: &Traced| {
+            points(t)
+                .iter()
+                .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&got), bits(&want));
+        assert_eq!(used.used(), plain.used());
+    }
+    // The ball in two frames over two extents, and each sheet, which is flat, in its own.
+    assert_eq!(kept.store.planes(), (6, 2));
 }
 
 /// PF4814: the Boolean's crossing ask with kept cells ([`super::intersect_crossing_kept`])

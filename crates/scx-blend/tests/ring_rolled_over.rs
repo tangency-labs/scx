@@ -9,7 +9,8 @@
 //! - The drum: radius 10, 20 high, its top rim rounded 4, turned down to radius 9: the same
 //!   section on the outside.
 //! - The ridge: two rounds of 4, one ending on the plate and one on the wall, meeting in a circle:
-//!   a round of more than 3 leaves a ring on each side.
+//!   a round of more than 3 leaves a ring on each side, and so does a chamfer of more than 2.43
+//!   (row `PF11352`).
 //!
 //! The volumes are closed form, by Pappus: the section between the walls and the blend, times the
 //! circle its centroid runs. A chamfer's distance is measured along the faces (research 88), so
@@ -324,4 +325,60 @@ fn a_round_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
         }
     }
     none_wrong(&bad);
+}
+
+fn bytes(b: &Brep) -> Vec<u8> {
+    scx_record::encode(b).unwrap()
+}
+
+/// `b` written and read back.
+fn saved(b: &Brep) -> Brep {
+    scx_record::decode(
+        &bytes(b),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
+/// Row PF11352: a chamfer of the ridge, its distance measured down each ring's arc and on along the
+/// wall or the plate, as far on both. The rim's own vertex is beside each ring's: the section there
+/// passes through the ends of both far edges.
+#[test]
+fn a_chamfer_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
+    let mut bad = Vec::new();
+    for turn in [0.0, 35.0, 180.0] {
+        let (b, [one, other]) = ridge(turn);
+        // both arcs end at 2.43
+        for d in [2.45, 5.0] {
+            let far = 3.0 + d - 4.0 * fmath::asin(0.25 * (3.0 - ridge_at()));
+            let want = boss_volume((0.5 * far * far, far / 3.0));
+            for proofs in MODES {
+                for picks in [vec![one], vec![other, one]] {
+                    let mut picks = picks;
+                    picks.dedup();
+                    let what = format!("seam {turn} d {d} {picks:?} {proofs:?}");
+                    let got = blended_all(&b, picks, chamfer(d), proofs);
+                    if let Ok(body) = &got {
+                        let back = saved(body);
+                        assert!(bytes(&back) == bytes(body), "{what}");
+                        bad.extend(wrong(&format!("{what} saved"), Ok(back), want, 6));
+                    }
+                    bad.extend(wrong(&what, got, want, 6));
+                }
+            }
+        }
+    }
+    none_wrong(&bad);
+}
+
+/// Row PF11352: a chamfer of 20 on the ridge reaches 20.57 from the corner, past the wall's top (20 up)
+/// and the plate's edge (15 out): refused as too large, in both modes, and nothing is built.
+#[test]
+fn a_chamfer_past_both_walls_ends_is_too_large() {
+    let (b, [one, _]) = ridge(0.0);
+    for proofs in MODES {
+        let refused = blended(&b, one, chamfer(20.0), proofs).unwrap_err();
+        assert!(refused.contains("TooLarge"), "{proofs:?}: {refused}");
+    }
 }

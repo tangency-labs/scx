@@ -122,9 +122,9 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 // The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
 // it); the inversion, the certificates and the hulls here read it.
-pub(crate) use scx_nurbs_surface::bezier::{
-    Hb, Patch, SMALL_SHARE, at, lerp, mid, patch_on, patches, spans, up,
-};
+use scx_nurbs::bezier_net::halved_by;
+pub(crate) use scx_nurbs::bezier_net::{halved, split_at};
+pub(crate) use scx_nurbs_surface::bezier::{Hb, Patch, SMALL_SHARE, at, patch_on, patches, up};
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1364,11 +1364,6 @@ fn near_mid(a: &Hb, b: &Hb, off: f64) -> Hb {
     out
 }
 
-/// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
-pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
-    halved_by(net, degrees, along_u, mid)
-}
-
 /// [`halved`], but `off` past the middle ([`off_half`]): where the piece's `uv` is halved, so
 /// that each part's net is the surface over the part's own `lo` and `hi`, its error included.
 pub(crate) fn halved_at(
@@ -1383,126 +1378,6 @@ pub(crate) fn halved_at(
     }
     // perf: dearer than a plain midpoint; 5% on 2000 searches of a bicubic net of 81 patches.
     halved_by(net, degrees, along_u, |a, b| near_mid(a, b, off))
-}
-
-/// A net split in `u` (`along_u`) or in `v`, `step` making each level's points.
-fn halved_by(
-    net: &[Hb],
-    degrees: (usize, usize),
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    if degrees == (3, 3)
-        && let Ok(net) = <&[Hb; 16]>::try_from(net)
-    {
-        return halved_bicubic(net, along_u, step);
-    }
-    split_net(net, degrees, along_u, step)
-}
-
-/// [`halved_by`] of a bicubic net: each line's de Casteljau levels written out, the same
-/// points as [`split_net`] makes, so the same parts bit for bit
-/// (row SD157: the patches a NURBS inversion halves are bicubic, and the general levels'
-/// buffer and lookups were most of a halving's work).
-fn halved_bicubic(
-    net: &[Hb; 16],
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    let (mut lower, mut upper) = (*net, *net);
-    let put = |part: &mut [Hb; 16], k: usize, x: Hb| {
-        if let Some(slot) = part.get_mut(k) {
-            *slot = x;
-        }
-    };
-    for line in 0..4 {
-        let idx = |t: usize| if along_u { t * 4 + line } else { line * 4 + t };
-        let p = |t: usize| {
-            net.get(idx(t))
-                .copied()
-                .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-        };
-        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
-        let (a, b, c) = (step(&p0, &p1), step(&p1, &p2), step(&p2, &p3));
-        let (d, e) = (step(&a, &b), step(&b, &c));
-        let f = step(&d, &e);
-        for (k, x) in [(0, p0), (1, a), (2, d), (3, f)] {
-            put(&mut lower, idx(k), x);
-        }
-        for (k, x) in [(3, p3), (2, c), (1, e), (0, f)] {
-            put(&mut upper, idx(k), x);
-        }
-    }
-    (lower.to_vec(), upper.to_vec())
-}
-
-/// A net of degrees `(du, dv)` over `lo..hi` in `u` (`along_u`) or in `v`, split there at the
-/// parameter `t` between them: each part's net is the surface over the exact `lo..t` and
-/// `t..hi`, its error included. The step takes its fraction from the parameters ([`lerp`]),
-/// so the fraction's rounding is charged; a fraction rounded before it is not, where the
-/// step is taken from the far end (row PF8274).
-pub(crate) fn split_at(
-    net: &[Hb],
-    degrees: (usize, usize),
-    along_u: bool,
-    t: f64,
-    (lo, hi): (f64, f64),
-) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |a, b| lerp(a, b, t, lo, hi))
-}
-
-/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de
-/// Casteljau's levels, each level's points made by `step` from the level before. The levels
-/// are made in place in one buffer for every line (row SD157: a vector per level and per
-/// line was a tenth of a NURBS inversion's work); the parts are the first and the last point
-/// of each level, the same points as a level made whole.
-fn split_net(
-    net: &[Hb],
-    (du, dv): (usize, usize),
-    along_u: bool,
-    step: impl Fn(&Hb, &Hb) -> Hb,
-) -> (Vec<Hb>, Vec<Hb>) {
-    let (mut lower, mut upper) = (net.to_vec(), net.to_vec());
-    let (lines, len) = if along_u {
-        (dv + 1, du + 1)
-    } else {
-        (du + 1, dv + 1)
-    };
-    let mut level: Vec<Hb> = Vec::with_capacity(len);
-    for line in 0..lines {
-        let idx = |t: usize| {
-            if along_u {
-                t * (dv + 1) + line
-            } else {
-                line * (dv + 1) + t
-            }
-        };
-        level.clear();
-        level.extend((0..len).filter_map(|t| net.get(idx(t)).copied()));
-        let n = level.len();
-        for r in 0..n {
-            if r > 0 {
-                for j in 0..n - r {
-                    if let (Some(a), Some(b)) = (level.get(j), level.get(j + 1)) {
-                        let m = step(a, b);
-                        if let Some(slot) = level.get_mut(j) {
-                            *slot = m;
-                        }
-                    }
-                }
-            }
-            // Level `r` holds `n - r` points: its first is the lower part's point `r`, its
-            // last the upper part's point `n - 1 - r`.
-            let last = n - 1 - r;
-            if let (Some(&x), Some(l)) = (level.first(), lower.get_mut(idx(r))) {
-                *l = x;
-            }
-            if let (Some(&y), Some(u)) = (level.get(last), upper.get_mut(idx(last))) {
-                *u = y;
-            }
-        }
-    }
-    (lower, upper)
 }
 
 /// `min_k N_k / W_k` of `N = D . D`, `W = w^2`, each coefficient taken at the side of its

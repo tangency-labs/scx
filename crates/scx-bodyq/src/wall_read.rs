@@ -1497,9 +1497,13 @@ const SAMPLED: Basis = Basis::Sampled {
 
 /// Whether no point of `b`'s surface over its uv box comes nearer `ball`'s centre than its
 /// radius less `margin`: a certified lower bound of the distance
-/// ([`Surface::distance_floor`]). `false` where the bound falls short or none is proved.
+/// ([`Surface::distance_floor`]). `false` where the bound falls short, none is proved, or
+/// `ball.radius` or `margin` is not finite (or `margin` is negative).
 #[must_use]
 pub fn ball_clear_of(ball: &Ball, b: &Side<'_>, margin: f64) -> bool {
+    if !(ball.radius.is_finite() && margin.is_finite() && margin >= 0.0) {
+        return false;
+    }
     let want = (ball.radius - margin).max(0.0);
     b.surface
         .distance_floor(ball.centre, Some(&b.domain), want)
@@ -1605,7 +1609,8 @@ fn near_boundary(
 ///
 /// # Errors
 ///
-/// Those of the face's foot and of its edges' nearest points.
+/// Refused for a `tolerance` not finite or negative; those of the face's foot and of its
+/// edges' nearest points.
 pub fn on_face_within(
     body: &Brep,
     face: FaceId,
@@ -1614,6 +1619,11 @@ pub fn on_face_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, BodyqError> {
+    if !(tolerance.is_finite() && tolerance >= 0.0) {
+        return Err(BodyqError::Refused(BodyqRefusal::BadOption {
+            name: "tolerance",
+        }));
+    }
     let foot = face_uv(body, face, p, budget, stop)?;
     if foot.gap.mm() > tolerance {
         return Ok(None);
@@ -2242,6 +2252,11 @@ pub fn sheet_offset_bound(
     work: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, BodyqError> {
+    for (x, name) in [(depth, "depth"), (budget, "budget")] {
+        if !(x.is_finite() && x > 0.0) {
+            return Err(BodyqError::Refused(BodyqRefusal::BadOption { name }));
+        }
+    }
     let made = face_of(sheet, fs)?;
     let made = Side {
         face: fs,

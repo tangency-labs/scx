@@ -1529,6 +1529,16 @@ pub enum WarningKind {
         /// The two segments as given, the lesser first; the same twice for one against itself.
         segments: [usize; 2],
     },
+    /// A section of a loft along one rail may stand across a corner of the rail, and the loft ran through
+    /// it smooth: the rail turns on both sides of the section, between two straight stretches too long to be
+    /// part of an even bend, as estimated from the turn and chord lengths, and the sections go round with
+    /// it. The same rail may be drawn for a bend in a few chords or for a corner cut off or rounded, where a smooth loft
+    /// gives the wrong size beside it (row `PF11526`). A section where the rail starts to turn and one where
+    /// it has turned settle it. On the outside region, the body as a whole; one a section.
+    SectionMayStraddleCorner {
+        /// The section, in loft order.
+        section: usize,
+    },
     /// Whether two segments of a loft's closed section cross was not decided: the search did not
     /// finish, and found no place where they may
     /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if
@@ -2955,6 +2965,33 @@ pub struct Done<C> {
     pub report: Report<C>,
 }
 
+/// A place on the finished body, with the vertex there or the first of the edge's.
+type Met = ([Mm; 3], Option<VertexId>);
+
+/// A caller's stop, asked now and once in each block of a search that has no other end.
+struct Blocks<'a, E> {
+    ask: &'a mut dyn FnMut() -> Result<(), E>,
+    left: usize,
+}
+
+impl<E> Blocks<'_, E> {
+    /// The steps of a search between two polls: tens of microseconds.
+    const LONG: usize = 256;
+
+    fn ask(&mut self) -> Result<(), E> {
+        self.left = Self::LONG;
+        (self.ask)()
+    }
+
+    fn step(&mut self) -> Result<(), E> {
+        if self.left == 0 {
+            self.ask()?;
+        }
+        self.left -= 1;
+        Ok(())
+    }
+}
+
 impl<C> Done<C> {
     /// A finished operation. Its report's Sampled and Decided warnings on edges and vertices
     /// are made the ones `body`'s records give ([`marked`]): every Sampled or Decided record
@@ -3025,15 +3062,21 @@ impl<C> Done<C> {
     /// Says each separate piece of `body`, the operand, that went whole with a face of
     /// `picked` moved ([`PieceGone`](WarningKind::PieceGone)), and strikes its faces from what
     /// was used up.
-    fn say_pieces_gone(&mut self, body: &Brep, picked: &[FaceId]) {
+    fn say_pieces_gone<E>(
+        &mut self,
+        body: &Brep,
+        picked: &[FaceId],
+        poll: &mut Blocks<'_, E>,
+    ) -> Result<(), E> {
         if body.lumps().nth(1).is_none() {
-            return;
+            return Ok(());
         }
         for lump in body.lumps().filter_map(|l| body.region(l)) {
-            let faces: BTreeSet<FaceId> = lump
-                .shells()
-                .flat_map(|s| s.faces().map(|(f, _)| f.id()))
-                .collect();
+            let mut faces = BTreeSet::new();
+            for (f, _) in lump.shells().flat_map(super::Shell::faces) {
+                poll.step()?;
+                faces.insert(f.id());
+            }
             let Some(&first) = picked.iter().filter(|f| faces.contains(f)).min() else {
                 continue;
             };
@@ -3057,6 +3100,7 @@ impl<C> Done<C> {
                 c.faces.retain(|u| !faces.contains(&u.face));
             }
         }
+        Ok(())
     }
 
     /// Says the faces used up on the way from `body`, the operand ([`Report::closed`]), and
@@ -3070,20 +3114,46 @@ impl<C> Done<C> {
     /// [`FaceUsedUp`](WarningKind::FaceUsedUp), naming its first face. A face that is none of
     /// `body`'s is not named. A separate piece of `body` that went whole with one of the faces
     /// `picked` is [`PieceGone`](WarningKind::PieceGone), and none of its faces is said.
-    #[must_use]
-    pub fn say_used_up(mut self, body: &Brep, picked: &[FaceId]) -> Self {
-        self.say_pieces_gone(body, picked);
+    ///
+    /// Each event looks through the finished body's edges. `poll`, the caller's stop, is asked at
+    /// each event and at every [`Blocks::LONG`] steps of a search.
+    ///
+    /// # Errors
+    ///
+    /// What `poll` answers.
+    pub fn say_used_up<E>(
+        mut self,
+        body: &Brep,
+        picked: &[FaceId],
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let poll = &mut Blocks {
+            ask: &mut poll,
+            left: 0,
+        };
+        self.say_pieces_gone(body, picked, poll)?;
         let zone = self.body.resolution().zone().mm();
         for c in core::mem::take(&mut self.report.closed) {
+            poll.ask()?;
             let faces: Vec<&UsedUp> = c
                 .faces
                 .iter()
                 .filter(|u| body.face(u.face).is_some())
                 .collect();
-            let short = faces.iter().find_map(|u| self.ended_short(u, body, zone));
+            let mut short = None;
+            for u in &faces {
+                short = self.ended_short(u, body, zone, poll)?;
+                if short.is_some() {
+                    break;
+                }
+            }
             let Some(first) = faces.first() else { continue };
-            let warning = short.unwrap_or_else(|| {
-                let at = self.meet(first).map_or(first.at, |(at, _)| at);
+            let warning = if let Some(short) = short {
+                short
+            } else {
+                let at = self
+                    .meet_polled(first, poll)?
+                    .map_or(first.at, |(at, _)| at);
                 let clear = outward(body, first.face).map(|(o, n)| {
                     let asked = first.asked.map_or(0.0, Mm::mm);
                     Mm::new((over(at, o, n) - asked).abs())
@@ -3097,22 +3167,32 @@ impl<C> Done<C> {
                         others: faces.len() - 1,
                     },
                 }
-            });
+            };
             self.report.warnings.push(warning);
         }
         self.report.warnings.sort();
-        self
+        Ok(self)
     }
 
     /// The warning that the end asked of `u` is not reached: `None` where nothing was asked of
     /// it, or the faces that met over it meet on the plane asked for.
-    fn ended_short(&self, u: &UsedUp, body: &Brep, zone: f64) -> Option<Warning> {
-        let asked = u.asked?.mm();
-        let (o, n) = outward(body, u.face)?;
-        let (at, vertex) = self.meet(u).unwrap_or((u.at, None));
+    fn ended_short<E>(
+        &self,
+        u: &UsedUp,
+        body: &Brep,
+        zone: f64,
+        poll: &mut Blocks<'_, E>,
+    ) -> Result<Option<Warning>, E> {
+        let Some(asked) = u.asked.map(Mm::mm) else {
+            return Ok(None);
+        };
+        let Some((o, n)) = outward(body, u.face) else {
+            return Ok(None);
+        };
+        let (at, vertex) = self.meet_polled(u, poll)?.unwrap_or((u.at, None));
         let went = over(at, o, n);
         if (went - asked).abs() <= zone {
-            return None;
+            return Ok(None);
         }
         // Past the plane asked for, the material goes on and what closed is an opening in it.
         let what = if went > asked {
@@ -3129,7 +3209,7 @@ impl<C> Done<C> {
         // then no length along the ask says how far it came.
         let reached = went * asked.signum();
         let within = (0.0..asked.abs()).contains(&reached);
-        Some(Warning {
+        Ok(Some(Warning {
             entity: vertex.map_or(Entity::Region(RegionId::OUTSIDE), Entity::Vertex),
             kind: WarningKind::EndedShort {
                 at,
@@ -3138,7 +3218,7 @@ impl<C> Done<C> {
                 lost: Some(u.face),
                 what,
             },
-        })
+        }))
     }
 
     /// Where the faces that met over `u` meet in the result, nearest to where it closed: a
@@ -3146,7 +3226,17 @@ impl<C> Done<C> {
     /// with the first by id of its ends. The first by id of several as near. `None` where they
     /// no longer meet.
     #[must_use]
-    pub fn meet(&self, u: &UsedUp) -> Option<([Mm; 3], Option<VertexId>)> {
+    pub fn meet(&self, u: &UsedUp) -> Option<Met> {
+        let mut never = || Ok::<(), core::convert::Infallible>(());
+        let poll = &mut Blocks {
+            ask: &mut never,
+            left: 0,
+        };
+        self.meet_polled(u, poll).unwrap_or_else(|e| match e {})
+    }
+
+    /// [`Self::meet`], asking `poll` in each block of edges.
+    fn meet_polled<E>(&self, u: &UsedUp, poll: &mut Blocks<'_, E>) -> Result<Option<Met>, E> {
         let met: Vec<Vec<FaceId>> = u.met.iter().map(|&f| self.changes.faces.kept(f)).collect();
         // How many of `met` come together in `on`: those that went into one face are one, and
         // so are the pieces of one.
@@ -3167,6 +3257,7 @@ impl<C> Done<C> {
         let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
         let mut along = Vec::new();
         for e in self.body.edges() {
+            poll.step()?;
             let on: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
             let ends = [e.start().id(), e.end().id()];
             for v in ends.into_iter().filter(|_| met.len() > 2) {
@@ -3188,10 +3279,10 @@ impl<C> Done<C> {
         let nearest = |a: (f64, [Mm; 3], VertexId), b: (f64, [Mm; 3], VertexId)| {
             if b.0 < a.0 { b } else { a }
         };
-        corners
+        Ok(corners
             .reduce(nearest)
             .or_else(|| along.into_iter().reduce(nearest))
-            .map(|(_, p, v)| (p, Some(v)))
+            .map(|(_, p, v)| (p, Some(v))))
     }
 
     /// Settles the notes made since `mark` ([`Scratch::owe`]) on the finished body, as

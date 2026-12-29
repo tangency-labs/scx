@@ -9,7 +9,7 @@ use scx_p21::exchange::{Instance, Param};
 
 use super::attributes::{AttributeCount, NAME};
 use super::outcome::Kind;
-use super::{Unread, count, item_name, named};
+use super::{Unread, count, item_name, kind, named};
 use crate::attributes::filled;
 
 /// What an item of a property is.
@@ -87,7 +87,7 @@ impl Gathered {
         } else if let Some(p) = e.record("GENERAL_PROPERTY") {
             p.get(1)
         } else if let Some(p) = filled(e, ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"]) {
-            if named(p.first(), NAME) {
+            if kind(p) == Some(NAME) {
                 self.out.checks.insert(id);
             }
             p.first()
