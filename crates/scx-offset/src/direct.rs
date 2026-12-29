@@ -1629,7 +1629,7 @@ fn bare(
     // A rigid change of a through section must be recognized before
     // treating its wall displacements as independent offsets. At a
     // crossing those can close one another or discard a clipped side.
-    if !faces.is_empty()
+    if faces.len() > 1
         && matches!(
             request,
             Request::Supports(_)
@@ -1637,9 +1637,6 @@ fn bare(
                     Motion::Rotate { .. } | Motion::TurnThenShift { .. } | Motion::Translate(_)
                 )
         )
-        // A lone tilted plane has no parallel displacement to close.
-        // Let the end clip classify it before looking for a channel.
-        && (faces.len() > 1 || levels(body, faces, request).is_some())
         && let Some(mut made) = cx.metered(&mut budget, |cx| {
             feature::polygon::turn(body, faces, request, cx)
         })?
@@ -2014,7 +2011,8 @@ fn without_corners(
             return Ok(include(own(made), prior));
         }
         // A turn of an open channel can name just its terminal.
-        // Parallel changes were already considered before closure.
+        // Parallel changes belong to the end and lip tests above. A lone
+        // wall cannot have competing displacements in the early group search.
         if matches!(target, Some(Surface::Plane(_))) && levels(body, faces, request).is_none() {
             let prior = remaining.used();
             if let Some(made) = cx.metered(remaining, |cx| {
