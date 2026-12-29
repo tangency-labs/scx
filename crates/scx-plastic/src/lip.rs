@@ -14,7 +14,8 @@
 //! - **The band's far edge** is the loop moved `width` into the face (to its left, the face
 //!   being on the left of its boundary), each line and arc moved and the corners of lines
 //!   extended or cut back to their crossing (a mitre). An arc moves along its radius; an arc
-//!   meeting another edge at a corner, or one whose offset closes it, is refused.
+//!   meeting another edge at a corner, and an arc or a line that the offset closes, are refused,
+//!   and so is a far edge that crosses itself.
 //! - **Where the far edge lies** against the face's other loop is decided by
 //!   [`scx_planar::placement`]: clear of it on the face's side (the rest of the face is the
 //!   strip between), or past it (the band overhangs and the rest is the underside of the
@@ -111,6 +112,9 @@ pub enum LipCause {
     ZeroEdge,
     /// The offset closes an arc of the loop: the band is wider than its radius.
     OffsetClosesArc,
+    /// The offset closes an edge of the loop: the corners at its ends take more than its length,
+    /// so what the offset gives runs back against it.
+    OffsetClosesEdge,
     /// Two edges at a corner are parallel, so their offsets have no crossing.
     ParallelEdges,
     /// An arc meets another edge at a corner that is not tangent (pin: unsupported).
@@ -142,6 +146,7 @@ impl Caused for LipCause {
             | Self::NotARim
             | Self::ZeroEdge
             | Self::OffsetClosesArc
+            | Self::OffsetClosesEdge
             | Self::ParallelEdges
             | Self::ArcOffPlane
             | Self::BandFillsRim
@@ -160,6 +165,7 @@ impl Caused for LipCause {
             Self::NotARim => "not_a_rim",
             Self::ZeroEdge => "zero_edge",
             Self::OffsetClosesArc => "offset_closes_arc",
+            Self::OffsetClosesEdge => "offset_closes_edge",
             Self::ParallelEdges => "parallel_edges",
             Self::ArcAtCorner => "arc_at_corner",
             Self::ArcOffPlane => "arc_off_plane",
@@ -287,6 +293,11 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
             }
             _ => return Err(LipCause::ArcAtCorner),
         }
+    }
+    let turned =
+        |(was, is): (&Piece, &Piece)| was.arc.is_none() && (is.b - is.a).dot(was.b - was.a) <= 0.0;
+    if pieces.iter().zip(&out).any(turned) {
+        return Err(LipCause::OffsetClosesEdge);
     }
     Ok(out)
 }
@@ -720,7 +731,8 @@ fn plane_loops(
 /// [`FeatureError::Op`] with a [`LipCause`]: a width or height that is not above `1e-6` mm and
 /// finite at [`Stage::Params`]; a body that is not one shell, no planar face at the point, a
 /// face that is no rim, or a rim or offset the band cannot follow at [`Stage::Select`]; a band
-/// as wide as the rim or crossing its other loop in part at [`Stage::Select`]; the draft's
+/// whose far edge crosses itself, as wide as the rim or crossing its other loop in part at
+/// [`Stage::Select`]; the draft's
 /// refusals at [`Stage::Make`]. [`FeatureError::Contract`] when the result fails the contract.
 pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Failure> {
     let (width, height) = (lip.width, lip.height);
@@ -747,6 +759,9 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
     // lines and arcs, loops within `tol` (from the body's size) meeting.
     let plane = Frame::new(lip.at, n, r.x).ok_or_else(|| sel(LipCause::NoFace))?;
     let (far, other_loop) = (profile(&plane, &moved), profile(&plane, &other_pieces));
+    // A far edge that crosses or touches itself bounds no band (across a neck, say).
+    Region::new(far.clone(), Vec::new(), cx.doc.resolution())
+        .map_err(|_| sel(LipCause::Profile))?;
     let placed = placement(&far, &other_loop, tol).map_err(|e| sel(LipCause::Placement(e)))?;
     // The band's edge follows the outer loop (the other is the hole) or the hole (the other is
     // the outer loop): it clears the other loop on the face's side, or reaches past it.

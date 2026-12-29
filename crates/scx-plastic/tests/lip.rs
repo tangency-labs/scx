@@ -227,6 +227,184 @@ fn a_reflex_corner_is_extended_to_the_crossing() {
     );
 }
 
+/// The rectangle `2 x` by `2 y` about the origin, its corners cut at 45 degrees `c` along each side.
+fn chamfered(x: f64, y: f64, c: f64) -> Vec<(f64, f64)> {
+    vec![
+        (-x + c, -y),
+        (x - c, -y),
+        (x, -y + c),
+        (x, y - c),
+        (x - c, y),
+        (-x + c, y),
+        (-x, y - c),
+        (-x, -y + c),
+    ]
+}
+
+/// What the lip `w` wide and 3 high on `body`'s rim at `at` adds for each millimetre of its
+/// height, and the area of the band's footprint: one number, or one cause.
+fn both(body: &Brep, at: (f64, f64, f64), w: f64, rim: Rim) -> Result<f64, String> {
+    let up = raised(body, &lip(at, w, 3.0, rim))
+        .map(|b| (volume(&b) - volume(body)) / 3.0)
+        .map_err(|e| cause(e).name().to_owned());
+    let at = Point3::new(at.0, at.1, at.2);
+    let band = rim_band(body, at, w, 0.0, rim, &doc())
+        .map(|b| b.region.area())
+        .map_err(|e| e.name().to_owned());
+    match (up, band) {
+        (Ok(a), Ok(b)) => {
+            near(a, b, &format!("{w} wide, raised and drawn"));
+            Ok(a)
+        }
+        (a, b) => {
+            assert_eq!(a, b, "{w} wide, raised and drawn");
+            a
+        }
+    }
+}
+
+/// A rim's edge shorter than the lip's corners take from it: the band is the closed form's while
+/// something of the edge is left, and past that it is refused by name, not made with a far edge
+/// that crosses itself. A side of 1 mm at each corner, cut at 45 degrees, is gone at `1.707`; a rib
+/// 1 mm wide that stands into the opening at half a millimetre.
+#[test]
+fn a_band_that_closes_an_edge_is_refused() {
+    let opening = polygon(&[(-16.0, -11.0), (-16.0, 11.0), (16.0, 11.0), (16.0, -11.0)]);
+    let body = rim(polygon(&chamfered(20.0, 15.0, 1.0)), opening, 4.0);
+    let gone = 1.0 / (2.0 - 2.0_f64.sqrt());
+    for w in [0.1, 0.5, 1.0, 1.5, 1.7, 1.75, 2.0, 2.5, 3.0, 3.9, 4.5] {
+        let got = both(&body, (18.0, 0.0, 4.0), w, Rim::Outer);
+        if w < gone {
+            // the corners the far edge has still cut, each a right triangle of this side
+            let left = 1.0 - w / gone;
+            let far = (40.0 - 2.0 * w) * (30.0 - 2.0 * w) - 2.0 * left * left;
+            near(
+                got.unwrap(),
+                1200.0 - 2.0 - far,
+                &format!("cut corners, {w} wide"),
+            );
+        } else {
+            assert_eq!(got, Err("offset_closes_edge".to_owned()), "{w} wide");
+        }
+    }
+    let ribbed = polygon(&[
+        (-6.0, -6.0),
+        (-6.0, 6.0),
+        (6.0, 6.0),
+        (6.0, 0.5),
+        (3.0, 0.5),
+        (3.0, -0.5),
+        (6.0, -0.5),
+        (6.0, -6.0),
+    ]);
+    let body = rim(polygon(&chamfered(20.0, 15.0, 1.0)), ribbed, 4.0);
+    for w in [0.1, 0.4, 0.6, 2.0] {
+        let got = both(&body, (-10.0, 0.0, 4.0), w, Rim::Inner);
+        if w < 0.5 {
+            let far = (12.0 + 2.0 * w) * (12.0 + 2.0 * w) - 3.0 * (1.0 - 2.0 * w);
+            near(got.unwrap(), far - (144.0 - 3.0), &format!("rib, {w} wide"));
+        } else {
+            assert_eq!(got, Err("offset_closes_edge".to_owned()), "{w} wide");
+        }
+    }
+}
+
+/// A lip wider than half its rim's outline has its far edge turned inside out, a sound rectangle
+/// again but the wrong one: refused.
+#[test]
+fn a_band_past_the_middle_of_its_rim_is_refused() {
+    let body = rim(
+        polygon(&[(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)]),
+        polygon(&[(-8.0, -8.0), (-8.0, 8.0), (8.0, 8.0), (8.0, -8.0)]),
+        4.0,
+    );
+    for (w, far) in [(1.0, 18.0), (5.0, 10.0), (9.9, 0.2)] {
+        let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer).unwrap();
+        near(got, 400.0 - far * far, &format!("{w} wide"));
+    }
+    for w in [10.1, 12.0, 25.0] {
+        let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer);
+        assert_eq!(got, Err("offset_closes_edge".to_owned()), "{w} wide");
+    }
+}
+
+/// Two broad parts of a rim joined by a neck: a lip wider than half the neck closes no edge, but
+/// its far edges pass each other there. The neck is 4 mm wide.
+#[test]
+fn a_band_that_closes_a_neck_is_refused() {
+    let outer = polygon(&[
+        (0.0, -15.0),
+        (30.0, -15.0),
+        (30.0, -2.0),
+        (50.0, -2.0),
+        (50.0, -15.0),
+        (80.0, -15.0),
+        (80.0, 15.0),
+        (50.0, 15.0),
+        (50.0, 2.0),
+        (30.0, 2.0),
+        (30.0, 15.0),
+        (0.0, 15.0),
+    ]);
+    let hole = polygon(&[(11.0, -4.0), (11.0, 4.0), (19.0, 4.0), (19.0, -4.0)]);
+    let body = rim(outer, hole, 4.0);
+    for w in [0.5, 1.5, 1.9, 2.1, 3.0] {
+        let got = both(&body, (5.0, 0.0, 4.0), w, Rim::Outer);
+        if w < 2.0 {
+            let side = 30.0 - 2.0 * w;
+            let far = 2.0 * side * side + (20.0 + 2.0 * w) * (4.0 - 2.0 * w);
+            near(got.unwrap(), 1880.0 - far, &format!("neck, {w} wide"));
+        } else {
+            assert_eq!(got, Err("profile".to_owned()), "{w} wide");
+        }
+    }
+}
+
+/// Rounded corners: the band is the closed form's while the lip is narrower than their radius, and
+/// refused by name past it. Round the opening the corners grow, and any width does.
+#[test]
+fn a_band_round_rounded_corners_is_refused_past_their_radius() {
+    // the rectangle `2 x` by `2 y`, its corners rounded by `r`
+    let rounded = |x: f64, y: f64, r: f64| -> Vec<Segment> {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let corner =
+            |cx: f64, cy: f64, a: Point2, b: Point2| Segment::arc(p(cx, cy), a, b, Sense::Forward);
+        let (i, j) = (x - r, y - r);
+        vec![
+            Segment::line(p(-i, -y), p(i, -y)),
+            corner(i, -j, p(i, -y), p(x, -j)),
+            Segment::line(p(x, -j), p(x, j)),
+            corner(i, j, p(x, j), p(i, y)),
+            Segment::line(p(i, y), p(-i, y)),
+            corner(-i, j, p(-i, y), p(-x, j)),
+            Segment::line(p(-x, j), p(-x, -j)),
+            corner(-i, -j, p(-x, -j), p(-i, -y)),
+        ]
+    };
+    let area = |x: f64, y: f64, r: f64| 4.0 * x * y - (4.0 - PI) * r * r;
+    let body = rim(rounded(20.0, 15.0, 1.0), rounded(14.0, 9.0, 1.0), 4.0);
+    for w in [0.5, 0.9, 1.1, 1.5, 3.0] {
+        let got = both(&body, (17.0, 0.0, 4.0), w, Rim::Outer);
+        if w < 1.0 {
+            let far = area(20.0 - w, 15.0 - w, 1.0 - w);
+            near(
+                got.unwrap(),
+                area(20.0, 15.0, 1.0) - far,
+                &format!("{w} wide"),
+            );
+        } else {
+            assert_eq!(got, Err("offset_closes_arc".to_owned()), "{w} wide");
+        }
+        let got = both(&body, (17.0, 0.0, 4.0), w, Rim::Inner).unwrap();
+        let far = area(14.0 + w, 9.0 + w, 1.0 + w);
+        near(
+            got,
+            far - area(14.0, 9.0, 1.0),
+            &format!("opening, {w} wide"),
+        );
+    }
+}
+
 #[test]
 fn an_arc_meeting_a_line_at_a_corner_is_refused_by_name() {
     // A half disc: the arc meets the diameter at right angles.
