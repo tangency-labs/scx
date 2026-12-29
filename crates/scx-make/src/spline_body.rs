@@ -194,7 +194,7 @@ pub enum SplineBodyFault {
 pub enum CavityCause {
     /// It lies outside every solid piece, or its corners are not all in one.
     Outside,
-    /// A corner of it lies on a solid piece, or all of them do: it touches one.
+    /// A corner of it lies on a solid piece, or is one of its corners: it touches one.
     Touching,
     /// Where a point of it lies was not answered.
     Query(scx_bodyq::BodyqError),
@@ -324,20 +324,20 @@ fn nest_cavities(
             continue;
         };
         let place = |cause| refuse(SplineBodyFault::Cavity { face, cause });
-        // The lining's points on no solid piece: a point on one touches it there.
-        let free: Vec<Point3> = own
-            .difference(&on_solid)
-            .filter_map(|&v| body.points.get(v).copied())
-            .collect();
-        if free.is_empty() {
+        // A corner that is a solid piece's own as well is not asked about: it touches there.
+        if !own.is_disjoint(&on_solid) {
             return Err(place(CavityCause::Touching));
         }
+        let corners: Vec<Point3> = own
+            .iter()
+            .filter_map(|&v| body.points.get(v).copied())
+            .collect();
         // The smallest solid piece all of them are in: of two around the lining, one is in a
         // cavity of the other. A lining partly in a piece bounds no cavity.
         let mut around: Option<(f64, RegionId)> = None;
         for (_, region, alone) in &solids {
             let mut inside = 0;
-            for &at in &free {
+            for &at in &corners {
                 match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
                     Ok(PointClass::In(r)) => inside += usize::from(r == *region),
                     // On the boundary (or any later answer): no region to put it in.
@@ -351,7 +351,7 @@ fn nest_cavities(
             if inside == 0 {
                 continue;
             }
-            if inside < free.len() {
+            if inside < corners.len() {
                 return Err(place(CavityCause::Outside));
             }
             let across = alone

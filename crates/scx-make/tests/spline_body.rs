@@ -22,7 +22,8 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_make::{
-    BodyKind, MakeError, SplineBody, SplineBodyFault, SplineEdge, SplineFace, spline_body,
+    BodyKind, CavityCause, MakeError, SplineBody, SplineBodyFault, SplineEdge, SplineFace,
+    spline_body,
 };
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -476,5 +477,59 @@ fn a_wall_over_its_nets_cut_reads_back() {
         assert_eq!(scx_record::encode(&back).unwrap(), bytes);
         assert_eq!(class(&back), Class::Solid, "start {start}");
         close(volume(&back), 100.0 * PI);
+    }
+}
+
+/// A skewed cell of volume 4 in the corner of a box, bounding a cavity: clear of the box's own
+/// corner it is one; at that corner it touches, whether it has a point of its own there or the
+/// box's, and is refused as that.
+#[test]
+fn a_cavity_at_a_corner_of_its_solid_touches_it() {
+    let cell = |at: f64, shared: bool| {
+        let mut p = Patches::new(BodyKind::Solid);
+        p.cube([0.0; 3], [10.0; 3]);
+        // the cell's points but its first, which is the box's or is put last
+        let base = p.body.points.len();
+        let sides = [[2.0, 1.0, 1.0], [1.0, 2.0, 1.0], [1.0, 1.0, 2.0]];
+        for i in 1..8 {
+            let to = |x: usize| {
+                at + (0..3)
+                    .map(|k| ((i >> k) & 1) as f64 * sides[k][x])
+                    .sum::<f64>()
+            };
+            p.body.points.push(Point3::new(to(0), to(1), to(2)));
+        }
+        if !shared {
+            p.body.points.push(Point3::new(at, at, at));
+        }
+        let first = if shared { 0 } else { base + 7 };
+        // the faces of `cube`, each the other way round
+        for q in [
+            [1, 3, 2, 0],
+            [6, 7, 5, 4],
+            [4, 5, 1, 0],
+            [3, 7, 6, 2],
+            [2, 6, 4, 0],
+            [5, 7, 3, 1],
+        ] {
+            p.quad(q.map(|i: usize| if i == 0 { first } else { base + i - 1 }));
+        }
+        make(&p.body)
+    };
+    let clear = cell(1.0, false).unwrap();
+    assert_eq!(class(&clear), Class::Solid);
+    close(volume(&clear), 1000.0 - 4.0);
+    for shared in [false, true] {
+        let got = fault(cell(0.0, shared));
+        assert!(
+            matches!(
+                got,
+                SplineBodyFault::Cavity {
+                    cause: CavityCause::Touching,
+                    ..
+                }
+            ),
+            "{shared}: {got:?}"
+        );
     }
 }
