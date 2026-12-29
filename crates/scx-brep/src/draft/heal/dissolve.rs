@@ -102,13 +102,23 @@ pub enum DissolveError {
 impl std::fmt::Display for DissolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Absent(e) => write!(f, "absent element {e:?}"),
+            Self::Absent(_) => f.write_str("an element requested for cleanup is missing"),
             Self::Resolution => f.write_str("different body and document resolutions"),
             Self::Finish(_) => f.write_str("cleanup did not pass finish"),
         }
     }
 }
 impl std::error::Error for DissolveError {}
+
+impl crate::Located for DissolveError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Absent(entity) => entity.loci(),
+            Self::Resolution => Vec::new(),
+            Self::Finish(unfinished) => unfinished.loci(),
+        }
+    }
+}
 
 impl Dissolve<'_> {
     fn validate(&self, b: &Brep) -> Result<(), DissolveError> {
