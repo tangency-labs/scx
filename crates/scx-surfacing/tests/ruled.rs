@@ -31,8 +31,8 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::ruled_strip::{STRAY_SAMPLES, far_tolerance, ruling_angle};
 use scx_surfacing::ruled::{
-    Corners, Piece, RuledStrip, Rulings, StripError, StripRefusal, far_handles, ruled_strip,
-    ruled_strip_close,
+    Corners, Piece, RuledStrip, Rulings, StripError, StripRefusal, StripUnsupported, far_handles,
+    ruled_strip, ruled_strip_close,
 };
 use scx_testkit::bodies::made::{Span, block, cylinder, extrude};
 
@@ -1025,4 +1025,231 @@ fn a_close_strip_off_a_rim_folds_past_its_axis() {
         with_cx(|cx| ruled_strip(&c, &rim, &law(-60.0, 15.0), cx)).unwrap_err(),
         StripError::Refused(StripRefusal::Folds { strip: 0 })
     );
+}
+
+/// The prism 10 high on the piece of a disc of radius `r` about the origin above `y = c`, and
+/// the two edges round its top: the chord and the arc.
+fn cap_prism(r: f64, c: f64) -> (Brep, FaceId, [EdgeId; 2]) {
+    let d = doc();
+    let x = (r * r - c * c).sqrt();
+    let segs = vec![
+        Segment::Line {
+            start: Point2::new(-x, c),
+            end: Point2::new(x, c),
+        },
+        Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: Point2::new(x, c),
+            end: Point2::new(-x, c),
+            sense: scx_num::frame::Sense::Forward,
+        },
+    ];
+    let region = Region::new(segs, Vec::new(), d.resolution()).unwrap();
+    let made = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &d).unwrap();
+    let rim = [p(0.0, c, 10.0), p(0.0, r, 10.0)].map(|q| edge_at(&made.body, q));
+    (made.body, made.faces.end, rim)
+}
+
+/// Every edge of a finished strip has two faces but the ones round its outside, and the check
+/// finds nothing.
+#[track_caller]
+fn sound(b: &Brep, what: &str) {
+    let bad = scx_testkit::bodies::check::violations(
+        &b.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+}
+
+/// A chord and an arc round one top, whose outside corners turn by `t = pi - acos(c / R)`: a
+/// strip `d` wide off both, for a small, a half and a large piece of the disc.
+///
+/// Across the top, mitred, each strip is its own plane, carried on by `d tan(t / 2)` at each
+/// end: `d L` and the ring `((R + d)^2 - R^2) f / 2` over the arc's angle `f = 2 (pi - t)`, and
+/// four triangles `d^2 tan(t / 2) / 2`. Rounded, two sectors `t d^2 / 2` in their place.
+///
+/// At `a` from the normal the chord's strip stays a plane and the arc's is a cone, that keeps
+/// its own sides, so that each corner has a triangle of its own from the cone's side to the
+/// mitre: with `g = d sin a` the reach outward, `d` high seen square to its base
+/// `g tan(t / 2)`. The cone is `d f (R + g / 2)`. Rounded, two pieces `t d g / 2` of cones.
+#[test]
+fn a_chord_and_its_arc_meet_at_their_corners() {
+    let (r, d) = (5.0_f64, 2.0_f64);
+    for c in [3.0_f64, 0.0, -3.0] {
+        let (b, top, rim) = cap_prism(r, c);
+        let half = (c / r).acos();
+        let (f, t, chord) = (2.0 * half, PI - half, 2.0 * (r * r - c * c).sqrt());
+        let k = (0.5 * t).tan();
+        for a in [30f64.to_radians(), PI / 4.0, PI / 2.0] {
+            let g = d * a.sin();
+            let flat = (a - PI / 2.0).abs() < 1e-12;
+            let modes: &[Rulings] = if flat {
+                &[
+                    Rulings::Tangent,
+                    Rulings::Angle {
+                        angle: PI / 2.0,
+                        reference: None,
+                    },
+                ]
+            } else {
+                &[Rulings::Angle {
+                    angle: a,
+                    reference: None,
+                }]
+            };
+            let strips = d * chord + d * f * (r + 0.5 * g);
+            // the chord's two triangles, and the arc's two
+            let (mitred, rounded) = (strips + 2.0 * d * g * k, strips + t * d * g);
+            for &m in modes {
+                let what = format!("c {c}, {m:?}");
+                let s = with_cx(|cx| ruled_strip(&b, &rim, &strip(m, d, top), cx)).unwrap();
+                let body = &s.done.body;
+                assert!(
+                    rel(area_of(body), mitred) < 1e-6,
+                    "{what}: {} vs {mitred}",
+                    area_of(body)
+                );
+                let corners = s
+                    .pieces
+                    .iter()
+                    .filter(|q| matches!(q, Piece::Corner(_)))
+                    .count();
+                assert_eq!(corners, if flat { 0 } else { 2 }, "{what}");
+                assert_eq!(body.faces().len(), 2 + corners, "{what}");
+                assert_eq!(shared(body), 2 + corners, "{what}");
+                sound(body, &what);
+                let round = RuledStrip {
+                    corners: Corners::Round,
+                    ..strip(m, d, top)
+                };
+                let s = with_cx(|cx| ruled_strip(&b, &rim, &round, cx)).unwrap();
+                let body = &s.done.body;
+                assert!(
+                    rel(area_of(body), rounded) < 1e-6,
+                    "{what}: {} vs {rounded}",
+                    area_of(body)
+                );
+                assert_eq!((body.faces().len(), shared(body)), (4, 4), "{what}");
+                sound(body, &what);
+            }
+        }
+    }
+}
+
+/// Two edges at a cube's corner whose strips leave them along the normals of two different
+/// faces, in one plane: at the corner the strips stand a quarter turn apart. Rounded, a
+/// quarter disc joins them (area `2 (10 2) + pi`), mitred, a square (`2 (10 2) + 4`). Every
+/// such pair of edges, each strip in the plane of the face between the two edges.
+#[test]
+fn strips_along_two_faces_normals_are_joined_by_a_quarter_disc() {
+    let b = cube();
+    let mut joined = 0;
+    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    for (i, &e) in edges.iter().enumerate() {
+        for &g in &edges[i + 1..] {
+            for &f in &faces {
+                let asked = strip(Rulings::Normal, 2.0, f);
+                let Ok(mitre) = with_cx(|cx| ruled_strip(&b, &[e, g], &asked, cx)) else {
+                    continue;
+                };
+                // one normal for both: one side between them, and nothing to join
+                if (area_of(&mitre.done.body) - 40.0).abs() < 1e-6 {
+                    continue;
+                }
+                assert!((area_of(&mitre.done.body) - 44.0).abs() < 1e-6);
+                let round = RuledStrip {
+                    corners: Corners::Round,
+                    ..asked
+                };
+                let s = with_cx(|cx| ruled_strip(&b, &[e, g], &round, cx)).unwrap();
+                let body = &s.done.body;
+                assert!(rel(area_of(body), 40.0 + PI) < 1e-6, "{}", area_of(body));
+                assert_eq!((body.faces().len(), shared(body)), (3, 2));
+                sound(body, "rounded");
+                joined += 1;
+            }
+        }
+    }
+    assert!(joined >= 24, "{joined}");
+}
+
+/// The corners no strip is made for, each named at its vertex.
+#[test]
+fn a_corner_its_strips_cannot_meet_at_is_named() {
+    // a half disc on a wider block: the arc meets the block's top in an inside corner
+    let d = doc();
+    let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
+        start: Point2::new(a.0, a.1),
+        end: Point2::new(b.0, b.1),
+    };
+    let segs = vec![
+        line((-10.0, -4.0), (10.0, -4.0)),
+        line((10.0, -4.0), (10.0, 0.0)),
+        line((10.0, 0.0), (5.0, 0.0)),
+        Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: Point2::new(5.0, 0.0),
+            end: Point2::new(-5.0, 0.0),
+            sense: scx_num::frame::Sense::Forward,
+        },
+        line((-5.0, 0.0), (-10.0, 0.0)),
+        line((-10.0, 0.0), (-10.0, -4.0)),
+    ];
+    let region = Region::new(segs, Vec::new(), d.resolution()).unwrap();
+    let made = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &d).unwrap();
+    let pair = [p(7.5, 0.0, 10.0), p(0.0, 5.0, 10.0)].map(|q| edge_at(&made.body, q));
+    let is = |at: Point3, want: Point3| at.distance(want) < 1e-9;
+    for corners in [Corners::Mitre, Corners::Round] {
+        let asked = RuledStrip {
+            corners,
+            ..strip(Rulings::Tangent, 2.0, made.faces.end)
+        };
+        let got = with_cx(|cx| ruled_strip(&made.body, &pair, &asked, cx)).unwrap_err();
+        assert!(
+            matches!(got, StripError::Unsupported(StripUnsupported::CutBackCurved(at)) if is(at, p(5.0, 0.0, 10.0))),
+            "{corners:?}: {got:?}"
+        );
+    }
+    // an angle from one fixed direction leaves the two edges at different heights: the far
+    // edges pass each other
+    let b = cube();
+    let pair = [p(5.0, 0.0, 10.0), p(10.0, 5.0, 10.0)].map(|q| edge_at(&b, q));
+    let top = face_through(&b, p(5.0, 5.0, 10.0));
+    let askew = Rulings::Angle {
+        angle: PI / 4.0,
+        reference: Some(v(1.0, 0.3, 0.2)),
+    };
+    let got = with_cx(|cx| ruled_strip(&b, &pair, &strip(askew, 2.0, top), cx)).unwrap_err();
+    assert!(
+        matches!(got, StripError::Refused(StripRefusal::FarEdgesApart(at)) if is(at, p(10.0, 0.0, 10.0))),
+        "{got:?}"
+    );
+    // angles from a direction in the top itself, to one side of it: the chord's strip leaves
+    // toward its own end, the arc's away from its, and the far edges carried on cross
+    let (cap, _, rim) = cap_prism(5.0, 1.5);
+    let wall = face_through(&cap, p(0.0, 1.5, 5.0));
+    for a in [-120.0_f64, -45.0, 0.0, 45.0, 180.0] {
+        let mut asked = strip(
+            Rulings::Angle {
+                angle: a.to_radians(),
+                reference: Some(Vec3::Y),
+            },
+            2.0,
+            wall,
+        );
+        let got = with_cx(|cx| ruled_strip(&cap, &rim, &asked, cx)).unwrap_err();
+        assert!(
+            matches!(got, StripError::Refused(StripRefusal::StripsCross(at)) if is(at, p(22.75_f64.sqrt(), 1.5, 10.0))),
+            "{a}: {got:?}"
+        );
+        // rounded, a sector joins them all the same
+        asked.corners = Corners::Round;
+        let s = with_cx(|cx| ruled_strip(&cap, &rim, &asked, cx)).unwrap();
+        assert_eq!(
+            (s.done.body.faces().len(), shared(&s.done.body)),
+            (4, 4),
+            "{a}"
+        );
+    }
 }

@@ -1179,8 +1179,16 @@ fn joint(
     {
         axes.extend(unit(*r));
     }
-    axes.extend(unit(ea.normal + eb.normal));
     let flat = |x: Vec3, ax: Vec3| x - ax * x.dot(ax);
+    let turn_about = |ax: Vec3| {
+        let (pa, pb) = (flat(ea.ruling, ax), flat(eb.ruling, ax));
+        fmath::atan2(pa.cross(pb).dot(ax), pa.dot(pb))
+    };
+    // most a corner turns: past it the strips turn back on each other
+    let most = core::f64::consts::PI - 1e-6;
+    // the line halfway between the two normals takes rulings along them into each other by
+    // half a turn, the long way: the flat sector between them is meant there
+    axes.extend(unit(ea.normal + eb.normal).filter(|ax| turn_about(*ax).abs() < most));
     let axis = axes
         .into_iter()
         .find(|ax| {
@@ -1190,14 +1198,13 @@ fn joint(
         })
         .or_else(|| unit(ea.ruling.cross(eb.ruling)))
         .ok_or(StripError::Refused(StripRefusal::TurnBack(vertex)))?;
-    let (pa, pb) = (flat(ea.ruling, axis), flat(eb.ruling, axis));
-    let turn = fmath::atan2(pa.cross(pb).dot(axis), pa.dot(pb));
+    let turn = turn_about(axis);
     let (axis, turn) = if turn < 0.0 {
         (-axis, -turn)
     } else {
         (axis, turn)
     };
-    if !(turn > 1e-9 && turn < core::f64::consts::PI - 1e-6) {
+    if !(turn > 1e-9 && turn < most) {
         return refused(StripRefusal::TurnBack(vertex));
     }
     Ok(Joint::Round {
