@@ -6,12 +6,13 @@ use std::fmt::Write as _;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::error::{Counted, Limit};
 use scx_p21::{Exchange, P21Error};
 
-use super::{ANY_BODY, TIMES_LISTED, bounded};
+use super::{ANY_BODY, TIMES_LISTED, bounded, count};
+use crate::build::voids::Voids;
 use crate::build::{MAX_BOUNDS, build, build_as_surfaces, build_closing_gaps, faces_of};
 use crate::import::{BuildError, Built, Waits};
 use crate::{ImportedBody, ReadOptions};
@@ -283,6 +284,41 @@ fn flat_voids_times_edges_are_refused() {
         assert_eq!(made.unwrap_err(), why, "way {k}");
         assert!(work <= 5 * limit as u64, "way {k}: {work}");
     }
+}
+
+/// Voids on one loop are found flat for work that grows with the faces and the edges of the file,
+/// not with their product: twice of both is twice the work.
+#[test]
+fn twice_the_flat_voids_on_one_loop_are_twice_the_work() {
+    let work = |voids: usize, edges: usize| {
+        let ex = solid_on_one_rim(1, voids, edges, First::Rim);
+        let body = body_of(&ex);
+        let (mut work, stop) = (Budget::unlimited(), Stop::new());
+        let uses = count(&ex, faces_of(&body));
+        let flat = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop)).flat(&body);
+        assert_eq!(flat.unwrap().len(), voids);
+        work.used()
+    };
+    let once = work(500, 1_000);
+    assert!(once < 10_000, "{once}");
+    assert!(work(1_000, 1_000) <= 2 * once);
+    assert!(work(500, 2_000) <= 2 * once);
+    let both = work(1_000, 2_000);
+    assert!(
+        (once + 1..=2 * once).contains(&both),
+        "{both} against {once}"
+    );
+
+    // A budget that runs out ends it, and so does a stop.
+    let ex = solid_on_one_rim(1, 500, 1_000, First::Rim);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let (mut work, stop) = (Budget::new(once - 1), Stop::new());
+    let flat = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop)).flat(&body);
+    assert!(matches!(flat, Err(BuildError::Exhausted(_))), "{flat:?}");
+    stop.set();
+    let flat = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop)).flat(&body);
+    assert_eq!(flat, Err(BuildError::Cancelled));
 }
 
 /// Four million uses out of a file of 2,000 edges are refused with no work by every way a body is

@@ -114,14 +114,24 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     if solids::is_constructed(ex, body.entity) {
         return constructed(ex, body, built, cx, work);
     }
-    uses::bounded(ex, body.entity, faces_of(body))?;
-    if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
-        return exterior(ex, body, keep, cx, work);
+    let mut uses = uses::count(ex, faces_of(body));
+    let mut left = None;
+    if has_voids(body) {
+        let join = allowance_of(*cx.doc, body);
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        if let Some(keep) = voids.exterior_facets(body)? {
+            return exterior(ex, body, keep, cx, work);
+        }
+        left = without_flat_voids(body, &mut voids)?;
     }
-    let left = without_flat_voids(ex, body, *cx.doc);
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+    if !flat.is_empty() {
+        // A void left out becomes no face, so its uses do not count.
+        uses = uses::count(ex, faces_of(body));
+    }
+    uses.within(body.entity)?;
     let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
@@ -186,16 +196,12 @@ fn on_one_budget(
     }
 }
 
-/// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
-/// sheet ([`Voids::exterior_facets`]); `None` for any other body.
-fn exterior_facets(ex: &Exchange, body: &ImportedBody, doc: Document) -> Option<BTreeSet<u64>> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    Voids::new(ex, body, allowance_of(doc, body)).exterior_facets(body)
+/// Whether `body` is a solid with voids, some of which may bound no material ([`Voids`]).
+fn has_voids(body: &ImportedBody) -> bool {
+    body.kind == SolidOrSheet::Solid && body.shells.len() > 1
 }
 
-/// The faces `keep` of `body` ([`exterior_facets`]) as a sheet, each face on edges and
+/// The faces `keep` of `body` ([`Voids::exterior_facets`]) as a sheet, each face on edges and
 /// vertices of its own: the file does not say how its triangles join, and a side may have
 /// more than two uses (the pin's `finish_exterior_facets`).
 fn exterior(
@@ -220,16 +226,12 @@ fn exterior(
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
 /// `None` where it has none.
 fn without_flat_voids(
-    ex: &Exchange,
     body: &ImportedBody,
-    doc: Document,
-) -> Option<(ImportedBody, Vec<Note>)> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    let flat = Voids::new(ex, body, allowance_of(doc, body)).flat(body);
+    voids: &mut Voids<'_>,
+) -> Result<Option<(ImportedBody, Vec<Note>)>> {
+    let flat = voids.flat(body)?;
     if flat.is_empty() {
-        return None;
+        return Ok(None);
     }
     let notes = flat
         .iter()
@@ -243,13 +245,11 @@ fn without_flat_voids(
         .filter(|(k, _)| !flat.contains(k))
         .map(|(_, s)| s.clone())
         .collect();
-    Some((
-        ImportedBody {
-            shells,
-            ..body.clone()
-        },
-        notes,
-    ))
+    let kept = ImportedBody {
+        shells,
+        ..body.clone()
+    };
+    Ok(Some((kept, notes)))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -323,7 +323,12 @@ fn closing(
 /// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
-    let left = without_flat_voids(ex, body, *cx.doc);
+    let mut left = None;
+    if has_voids(body) {
+        let uses = uses::count(ex, faces_of(body));
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        left = without_flat_voids(body, &mut voids)?;
+    }
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));

@@ -167495,7 +167495,7 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 - **Beside #529's walks.** `body_edges` reads a loop once; the search for edges of no length reads it for two faces that stay, so a loop
   whose first face is left out is still asked of the others (`a_loop_is_asked_of_the_faces_that_stay`).
 - **Refused now, built before.** An open sheet of 256 faces on one loop of 256 edges, and a block with 60 flat cavities on one polygon of
-  100 points. Both are made files. In every STEP file at hand not made for such a test, each loop bounds one face: uses made and uses
+  100 points (that block opens again since #1837: a flat void becomes no face, so its uses do not count). Both are made files. In every STEP file at hand not made for such a test, each loop bounds one face: uses made and uses
   listed are equal, against a limit past four.
 - **Open.** Within the limit a body may still have 10,000 uses in one place, and sewing those as surfaces takes over a minute and gigabytes, as
   before. A shell listed many times is planned once for each, and every face copies its spline surface.

@@ -27,23 +27,62 @@ const TIMES_LISTED: usize = 4;
 /// faces may share a loop as often as one face may list it.
 const ANY_BODY: usize = MAX_BOUNDS;
 
+/// The uses of some of a body's faces ([`count`]).
+pub(super) struct Uses {
+    /// Those the file lists: of each loop, once.
+    listed: usize,
+    /// Those the faces have.
+    used: usize,
+    /// The first face with more than [`MAX_BOUNDS`] bounds, and how many it lists.
+    crowded: Option<(u64, usize)>,
+}
+
+impl Uses {
+    /// The most the faces may have.
+    pub(super) const fn limit(&self) -> usize {
+        self.listed
+            .saturating_mul(TIMES_LISTED)
+            .saturating_add(ANY_BODY)
+    }
+
+    /// Whether the faces, of the body `body`, have few enough uses to be built.
+    ///
+    /// # Errors
+    ///
+    /// [`Limit::TooManyItems`]: of the body's [`Counted::Uses`], or of the [`Counted::Bounds`] of
+    /// its first face with more than [`MAX_BOUNDS`], which the build refuses the body for.
+    pub(super) fn within(&self, body: u64) -> Result<()> {
+        if self.used <= self.limit() {
+            return Ok(());
+        }
+        Err(match self.crowded {
+            Some((face, count)) => too_many_bounds(face, count),
+            None => too_many(body, Counted::Uses, self.used, self.limit()),
+        })
+    }
+}
+
 /// Whether `faces`, those of the body `body` in the order it lists them, have few enough uses to
 /// be built.
 ///
-/// Every face and every loop is read once, however often it is listed. A loop of no use, or a
-/// bound the walk cannot follow, counts as one: the build refuses it, but only after its searches
-/// have passed it once for each time it is listed. It is also one the file lists, so a body whose
-/// every bound is such a one is refused by the first of them, as any other.
-///
 /// # Errors
 ///
-/// [`Limit::TooManyItems`]: of the body's [`Counted::Uses`], or of the [`Counted::Bounds`] of its
-/// first face with more than [`MAX_BOUNDS`], which the build refuses the body for.
+/// As [`Uses::within`].
 pub(super) fn bounded<'a>(
     ex: &Exchange,
     body: u64,
     faces: impl IntoIterator<Item = &'a FacePlan>,
 ) -> Result<()> {
+    count(ex, faces).within(body)
+}
+
+/// Counts the uses of `faces`, in the order their body lists them.
+///
+/// Every face and every loop is read once, however often it is listed. A loop of no use, or a
+/// bound the walk cannot follow, counts as one: the build refuses it, but only after its searches
+/// have passed it once for each time it is listed. It is also one the file lists, so a body whose
+/// every bound is such a one is refused by the first of them, as any other.
+pub(super) fn count<'a>(ex: &Exchange, faces: impl IntoIterator<Item = &'a FacePlan>) -> Uses {
     let mut read: BTreeMap<u64, usize> = BTreeMap::new();
     let mut loops: BTreeMap<u64, usize> = BTreeMap::new();
     let (mut listed, mut used) = (0_usize, 0_usize);
@@ -72,14 +111,11 @@ pub(super) fn bounded<'a>(
         };
         used = used.saturating_add(uses);
     }
-    let limit = listed.saturating_mul(TIMES_LISTED).saturating_add(ANY_BODY);
-    if used <= limit {
-        return Ok(());
+    Uses {
+        listed,
+        used,
+        crowded,
     }
-    Err(match crowded {
-        Some((face, count)) => too_many_bounds(face, count),
-        None => too_many(body, Counted::Uses, used, limit),
-    })
 }
 
 /// Whether `face` may be built by itself, of the body `body`.
@@ -123,7 +159,7 @@ fn bounds(ex: &Exchange, face: u64) -> &[Param] {
 }
 
 /// The loop of bound `bound`.
-fn loop_of(ex: &Exchange, bound: u64) -> Option<u64> {
+pub(super) fn loop_of(ex: &Exchange, bound: u64) -> Option<u64> {
     let b = ex.get(bound)?;
     b.record("FACE_OUTER_BOUND")
         .or_else(|| b.record("FACE_BOUND"))?
