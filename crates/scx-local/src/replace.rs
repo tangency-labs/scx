@@ -1906,6 +1906,7 @@ fn replace_once(
         }
     }
     flip::build(&mut draft, &plan.reshape)?;
+    flip::fold_strips(&mut draft, &plan.reshape, &mut faces, res.zone().mm())?;
     seam_end::build(&mut draft, &plan.seam_ends)?;
     capping.extend(step::build(&mut draft, &plan.steps)?);
     // A curved face whose one loop crosses itself (a band the move turns over, #25013)

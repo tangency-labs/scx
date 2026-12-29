@@ -202,6 +202,27 @@ fn one_end_of_a_smooth_prism_steps_only_when_it_parts() {
                         .is_clean()
                 );
             }
+            if d < 0. {
+                // Both sides of each riser disappear in a single move.
+                // The two remaining rails must become the same edge.
+                let saved = scx_record::write_text(&c).unwrap();
+                let again =
+                    scx_record::read_text(&saved, &doc(), scx_record::Limits::default()).unwrap();
+                let back =
+                    with_cx(|cx| direct::move_faces(&again, &[end], Motion::Offset(mm(-d)), cx))
+                        .unwrap_or_else(|e| panic!("landing {scale:?} {d} {e:?}"));
+                assert_eq!(back.body.faces().len(), b.faces().len());
+                assert_eq!(back.body.edges().len(), b.edges().len());
+                assert_eq!(back.body.vertices().len(), b.vertices().len());
+                assert_eq!(back.changes.faces.kept(end), [end]);
+                assert_eq!(back.changes.faces.removed.len(), 2);
+                assert_eq!(back.changes.edges.merged.len(), 2);
+                assert!(
+                    with_cx(|cx| scx_check::check(&back.body, cx, scx_check::Scope::Full))
+                        .unwrap()
+                        .is_clean()
+                );
+            }
             let steps = if d < 0. { 2 } else { 0 };
             assert_eq!(c.faces().len(), b.faces().len() + steps);
             assert_eq!(c.vertices().len(), b.vertices().len() + 2 * steps);
