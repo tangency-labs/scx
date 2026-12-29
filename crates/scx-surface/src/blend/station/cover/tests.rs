@@ -459,3 +459,38 @@ fn a_crossing_whose_reach_passes_a_start_on_a_pole_is_not_read() {
     let alone = super::super::alone(|w| ended(&g, &cut, vec![foot], pole, w));
     assert_eq!(alone, Some(vec![foot, pole]));
 }
+
+/// Two ends inside one rectangle do not prove the section stays on that piece.
+/// On z = 1/4 the v parameter is 1/4 + 2 h u (1-u). The second arc crosses
+/// the line v = 1/2 twice, though its chord stays entirely below that line.
+#[test]
+fn the_whole_parameter_path_must_stay_inside_the_knot_rectangle() {
+    for (h, count) in [(0.0625, 2), (0.75, 4)] {
+        let us = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let vs = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+        let points = [(0., 0.), (0.5, h), (1., 0.)]
+            .into_iter()
+            .flat_map(|(u, z)| [0., 0.5, 1.].map(|v| [u, v, v - z]));
+        let net = Net::new(3, 3, points.collect()).unwrap();
+        let s = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+        let v = 0.25 + 7. * h / 32.;
+        let start = Point2::new(0.125, v);
+        let end = Point2::new(0.875, v);
+        let cut = Cut::of(&s).unwrap();
+        assert!(cut.rectangle(start, end).is_some());
+        for line in [0., 0.5, 1.] {
+            let at = Point2::new(0.5, line);
+            assert!(cut.rectangle(start, at).is_none());
+            assert!(cut.rectangle(at, end).is_none());
+        }
+        let from = Vec3::new(start.x, v, 0.25);
+        let graph = Graph::new(&s, (from, Vec3::Z), from, end).unwrap();
+        let places = super::super::alone(|w| cover(&graph, end, w)).unwrap();
+        assert_eq!(places.len(), count);
+        for place in &places[1..count - 1] {
+            let p = place.at.unwrap();
+            assert!((p.y - 0.5).abs() <= WALKED);
+            assert!((0.25 - 2. * h * p.x * (1. - p.x)).abs() <= WALKED);
+        }
+    }
+}

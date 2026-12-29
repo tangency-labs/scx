@@ -342,13 +342,18 @@ impl<'a> Graph<'a> {
     ) -> Option<[Ivl; 2]> {
         let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
         let [d, e] = [self.d, self.e].map(|w| w.map(Ivl::from));
-        let ee = Ivl::from(self.ee);
         let slopes = match by {
             Slopes::Boxed => (cut.partials(self.s, over, work)?.into_iter())
                 .map(|(su, sv)| [su.dot(d), sv.dot(d), su.dot(e), sv.dot(e)])
                 .collect(),
             Slopes::Centred => cut.centred(self.s, over, [d, e], work)?,
         };
+        self.rates_on(slopes)
+    }
+
+    /// Enclose the speed on each piece before taking their hull.
+    fn rates_on(&self, slopes: impl IntoIterator<Item = [Ivl; 4]>) -> Option<[Ivl; 2]> {
+        let ee = Ivl::from(self.ee);
         let (mut out, mut sign): (Option<[Ivl; 2]>, Option<bool>) = (None, None);
         // span by span, and their hull last: the speeds of a thin span and of the wide one beside it
         // have no quotient worth reading once they are one interval (t2 1246W)
@@ -694,6 +699,22 @@ pub(super) struct Cut {
 }
 
 impl Cut {
+    /// The open knot rectangle containing both ends on a non-repeating net.
+    /// A point on a line or an extension past the end needs the usual line tests.
+    fn rectangle(&self, a: Point2, b: Point2) -> Option<[Ivl; 2]> {
+        if self.period != [None; 2] {
+            return None;
+        }
+        let span = |lines: &[(f64, f64)], p: f64, q: f64| {
+            let at = lines.partition_point(|(k, _)| *k < p);
+            let lo = lines.get(at.checked_sub(1)?)?.0;
+            let hi = lines.get(at)?.0;
+            (lo < p && p < hi && lo < q && q < hi).then_some(Ivl::new(lo, hi))
+        };
+        let [u, v] = &self.lines;
+        Some([span(u, a.x, b.x)?, span(v, a.y, b.y)?])
+    }
+
     /// Of `s`; `None` where it is one span.
     pub(super) fn of(s: &Surface) -> Option<Self> {
         let lines = |kv: &KnotVector| {
@@ -1181,6 +1202,27 @@ fn stretch(
     });
     let back = Ivl::new(-step, 0.0);
     let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
+    // A whole knot rectangle has the same enclosure from one station to the next.
+    // If even those rates keep the graph strictly inside it, no line can be met.
+    // A wide bound, a possible turn or a weight not proved positive on that rectangle
+    // says nothing about the smaller box: try it as usual.
+    if matches!(g.s, Surface::Nurbs(_))
+        && let Some(rect @ [u, v]) = cut.rectangle(a.1, b.1)
+    {
+        work.charge(1)?;
+        if let Some(j) = Patch::at(g.s, a.1).and_then(|p| p.jet1(u, v)) {
+            let [d, e] = [g.d, g.e].map(|w| w.map(Ivl::from));
+            let slopes = [j.su.dot(d), j.sv.dot(d), j.su.dot(e), j.sv.dot(e)];
+            if let Some(rates) = g.rates_on([slopes])
+                && reached(rates)
+                    .iter()
+                    .zip(rect)
+                    .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
+            {
+                return Some(Vec::new());
+            }
+        }
+    }
     let mut run = None;
     for _ in 0..2 {
         let rates = g.rates(cut, held, Slopes::Boxed, work)?;
