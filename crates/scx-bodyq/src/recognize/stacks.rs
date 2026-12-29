@@ -16,8 +16,8 @@
 //!
 //! **The work is the budget's.** The pin refused past 4,000,000 comparisons and 20,000
 //! faces; here each comparison charges one unit of the caller's budget, and running out is
-//! [`BodyqError::Exhausted`]. A grid of cells the width of `axis_tolerance` keeps a design of
-//! many parallel holes to comparing neighbours.
+//! [`BodyqError::Exhausted`]. A grid of cells about as wide as two axes on one line can part
+//! keeps a design of many parallel holes to comparing neighbours.
 //!
 //! **Deterministic.** Bores are visited in `(body, bore)` order, cells in key order, groups
 //! in root order; stacks are sorted by their start points.
@@ -248,50 +248,34 @@ pub fn stack_bores(
     let mut parent: Vec<usize> = (0..refs.len()).collect();
     let (rounds, slots): (Vec<usize>, Vec<usize>) =
         (0..refs.len()).partition(|&i| bore(i).is_some_and(|b| b.slot.is_none()));
-    // Round holes join through buckets of their lines' feet (each line's nearest point to the
-    // origin): lines within `axis_tolerance` have feet in the same or a neighbouring bucket,
-    // so only those are compared, exactly.
-    let cell = o.axis_tolerance;
-    let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+    // Round holes join through buckets of their lines' feet ([`Foot`]): two on one line have
+    // feet no farther apart than the lesser of their drifts, so in the buckets as wide as the
+    // greater one's they are the same or neighbours, and only those are compared, exactly.
+    let centre = middle(rounds.iter().filter_map(|&r| bore(r)));
+    let mut cells: BTreeMap<(u32, [i64; 3]), Vec<usize>> = BTreeMap::new();
+    let mut widths: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut feet: Vec<(usize, Foot)> = Vec::new();
     for &r in &rounds {
         meter.tick()?;
-        if let Some(b) = bore(r)
-            && let Some(c) = foot(b, cell)
-        {
-            cells.entry(c).or_default().push(r);
+        if let Some(f) = bore(r).and_then(|b| Foot::of(b, centre, o.axis_tolerance)) {
+            cells.entry((f.level, f.cell(f.width))).or_default().push(r);
+            widths.insert(f.level, f.width);
+            feet.push((r, f));
         }
     }
-    for (here, members) in &cells {
-        for dx in -1i64..=1 {
-            for dy in -1i64..=1 {
-                for dz in -1i64..=1 {
-                    // A bore far enough out to saturate its bucket has no representable
-                    // neighbour past the edge: checked adds skip that cell.
-                    let (Some(nx), Some(ny), Some(nz)) = (
-                        here[0].checked_add(dx),
-                        here[1].checked_add(dy),
-                        here[2].checked_add(dz),
-                    ) else {
+    for &(i, foot) in &feet {
+        for (&level, &width) in widths.range(foot.level..) {
+            for near in around(foot.cell(width)) {
+                for &j in cells.get(&(level, near)).into_iter().flatten() {
+                    if level == foot.level && i >= j {
+                        continue; // each pair once, over both buckets
+                    }
+                    meter.tick()?;
+                    let (Some(a), Some(b)) = (bore(i), bore(j)) else {
                         continue;
                     };
-                    let Some(others) = cells.get(&[nx, ny, nz]) else {
-                        continue;
-                    };
-                    for &i in members {
-                        for &j in others {
-                            if i >= j {
-                                continue; // each pair once, over both buckets
-                            }
-                            meter.tick()?;
-                            let (Some(a), Some(b)) = (bore(i), bore(j)) else {
-                                continue;
-                            };
-                            if axes_parallel(a, b, o.axis_tolerance)
-                                && apart(a, b) <= o.axis_tolerance
-                            {
-                                union_find::join(&mut parent, i, j);
-                            }
-                        }
+                    if axes_parallel(a, b, o.axis_tolerance) && apart(a, b) <= o.axis_tolerance {
+                        union_find::join(&mut parent, i, j);
                     }
                 }
             }
@@ -540,12 +524,70 @@ fn axes_parallel(a: &Bore, b: &Bore, tol: f64) -> bool {
     parallel(*a.axis, *b.axis, reach(a).max(reach(b)), tol)
 }
 
-/// A line's foot: its nearest point to the origin, as bucket indices of side `cell`.
-fn foot(b: &Bore, cell: f64) -> Option<[i64; 3]> {
-    let q = b.point.to_vec();
-    let p = q - *b.axis * q.dot(*b.axis);
-    p.is_finite()
-        .then(|| [bucket(p.x, cell), bucket(p.y, cell), bucket(p.z, cell)])
+/// Where a round bore's line is looked for: its nearest point to the middle of all the bores,
+/// and the buckets it falls in.
+///
+/// Two bores on one line need not be parallel to the last digit, and the feet of lines at a small
+/// angle part by that angle times the bores' distance from the middle. A bore's `drift` bounds
+/// that. With `p` an end of the bore and `q` the other line's nearest point to it, no farther off
+/// than `axis_tolerance`, the feet differ by the difference of `p` and `q` across one line, and by
+/// the sine of the angle times `q`'s distance from the middle; over the longer bore's extent the
+/// sine takes no more than `axis_tolerance` ([`parallel`]), so over this one's neither.
+#[derive(Clone, Copy)]
+struct Foot {
+    at: Vec3,
+    /// The least of `axis_tolerance` times a power of two, `2^level`, that the drift is within.
+    width: f64,
+    level: u32,
+}
+
+impl Foot {
+    /// `None` for a line that is not finite.
+    fn of(b: &Bore, centre: Vec3, tol: f64) -> Option<Self> {
+        let q = b.point.to_vec() - centre;
+        let at = q - *b.axis * q.dot(*b.axis);
+        let end = q + *b.axis * b.t[0];
+        // Past a right angle there is no more to part by; the last term is for rounding.
+        let sine = (tol / reach(b)).min(1.0);
+        let drift = tol + sine * (end.length() + tol) + 1e-12 * (q.length() + centre.length());
+        if !(at.is_finite() && drift.is_finite()) {
+            return None;
+        }
+        let (mut width, mut level) = (tol, 0);
+        while width < drift {
+            width *= 2.0;
+            level += 1;
+        }
+        Some(Self { at, width, level })
+    }
+
+    /// Its bucket among those `width` wide.
+    fn cell(&self, width: f64) -> [i64; 3] {
+        let Vec3 { x, y, z } = self.at;
+        [bucket(x, width), bucket(y, width), bucket(z, width)]
+    }
+}
+
+/// The middle of the box of the bores' finite points; the origin where there is none.
+fn middle<'a>(bores: impl Iterator<Item = &'a Bore>) -> Vec3 {
+    bores
+        .map(|b| b.point.to_vec())
+        .filter(|p| p.is_finite())
+        .map(|p| (p, p))
+        .reduce(|(lo, hi), (p, _)| {
+            (
+                Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+            )
+        })
+        .map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| lo * 0.5 + hi * 0.5)
+}
+
+/// A bucket and its neighbours. One far enough out to saturate has no representable neighbour
+/// past the edge, and none is named.
+fn around([x, y, z]: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
+    let near = |c: i64| (-1..=1).filter_map(move |d| c.checked_add(d));
+    near(x).flat_map(move |x| near(y).flat_map(move |y| near(z).map(move |z| [x, y, z])))
 }
 
 /// The bucket a coordinate falls in. The cast saturates, so a coordinate beyond any bucket

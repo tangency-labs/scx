@@ -14,6 +14,8 @@
 
 use core::f64::consts::{PI, TAU};
 
+use std::collections::BTreeSet;
+
 use scx_bodyq::{
     BodyqError, BodyqRefusal, Bore, Equivalence, NotPrism, Piece, Recognition, Slot, StackOptions,
     Why, bores, classify_point, hole_stacks, prism_equivalent, prism_section, stack_bores,
@@ -1090,6 +1092,122 @@ fn a_bore_far_along_the_axis_holds_no_slot() {
     assert_eq!(s.stacks.len(), 1, "{s:?}");
     assert_eq!(s.stacks[0].layers.len(), 2, "{s:?}");
     assert_eq!(s.lone.len(), 1, "{s:?}");
+}
+
+/// [`hole`], its axis tilted by `tilt` (the tangent) towards x and y.
+fn tilted(point: [f64; 3], t: [f64; 2], tilt: [f64; 2]) -> Bore {
+    Bore {
+        axis: Vec3::new(tilt[0], tilt[1], 1.0).normalized().unwrap(),
+        ..hole(point, t, 5.0)
+    }
+}
+
+/// Two holes whose axes part by a tenth of the tolerance over their depth are one line wherever
+/// they lie: beside the origin, half a metre and ten metres off it, and beside or far from the
+/// other holes of the design. Past the tolerance they are none, there as here.
+#[test]
+fn a_slight_tilt_is_one_line_wherever_the_holes_lie() {
+    for x in [0.0, 500.0, -500.0, 10_000.0] {
+        for far in [None, Some(0.0), Some(-3000.0)] {
+            for (tilt, one) in [(0.0, true), (0.001, true), (0.009, true), (0.011, false)] {
+                for toward in [[tilt, 0.0], [0.0, -tilt]] {
+                    let a = hole([x, 40.0, 0.0], [0.0, 10.0], 5.0);
+                    let b = tilted([x, 40.0, 10.0], [0.0, 10.0], toward);
+                    let mut first = vec![a];
+                    first.extend(far.map(|f| hole([f, 900.0, 70.0], [0.0, 3.0], 4.0)));
+                    let s = stacks(&[&first, &[b]], &opts());
+                    let what = format!("x {x}, another at {far:?}, tilt {toward:?}");
+                    assert_eq!(s.stacks.len(), usize::from(one), "{what}: {s:?}");
+                    if let [st] = s.stacks.as_slice() {
+                        assert!(close(st.grip, 20.0, 1e-2), "{what}: {st:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stacks of a design don't depend on where it lies: columns of holes, some off their line by
+/// a little or tilted a little, about as much as the tolerance or a tenth of it, have the same
+/// layers after a move, and those that comparing every two holes gives.
+#[test]
+fn stacks_do_not_change_when_the_design_moves() {
+    let mut rng = scx_base::hash::Rng::new(11);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    for round in 0..40 {
+        let off = [0.02, 0.1][round % 2];
+        let columns: Vec<[f64; 2]> = (0..12).map(|_| [some(200.0), some(200.0)]).collect();
+        let mut bodies: Vec<Vec<Bore>> = Vec::new();
+        for layer in 0..3 {
+            let z = 8.0 * f64::from(layer);
+            bodies.push(
+                columns
+                    .iter()
+                    .map(|c| {
+                        let at = [c[0] + some(off), c[1] + some(off), z];
+                        tilted(at, [0.0, 8.0], [some(off / 8.0), some(off / 8.0)])
+                    })
+                    .collect(),
+            );
+        }
+        let layers = |by: [f64; 3]| -> BTreeSet<Vec<(usize, usize)>> {
+            let moved: Vec<Vec<Bore>> = bodies
+                .iter()
+                .map(|bs| {
+                    let by = Vec3::new(by[0], by[1], by[2]);
+                    let one = |b: &Bore| Bore {
+                        point: b.point + by,
+                        ..*b
+                    };
+                    bs.iter().map(one).collect()
+                })
+                .collect();
+            let of: Vec<&[Bore]> = moved.iter().map(Vec::as_slice).collect();
+            let all = stacks(&of, &opts()).stacks;
+            all.iter()
+                .map(|s| s.layers.iter().map(|l| (l.body, l.bore)).collect())
+                .collect()
+        };
+        // Each column by itself, about the origin, where its few holes are all compared.
+        let mut want = BTreeSet::new();
+        for (k, c) in columns.iter().enumerate() {
+            let back = Vec3::new(-c[0], -c[1], 0.0);
+            let alone: Vec<Bore> = bodies
+                .iter()
+                .map(|bs| Bore {
+                    point: bs[k].point + back,
+                    ..bs[k]
+                })
+                .collect();
+            let of: Vec<&[Bore]> = alone.iter().map(std::slice::from_ref).collect();
+            for s in stacks(&of, &opts()).stacks {
+                want.insert(s.layers.iter().map(|l| (l.body, k)).collect::<Vec<_>>());
+            }
+        }
+        for by in [[0.0; 3], [500.0, -300.0, 800.0], [-20_000.0, 7.0, 90_000.0]] {
+            assert_eq!(layers(by), want, "round {round}, moved by {by:?}");
+        }
+    }
+}
+
+/// A plate of many holes over another takes about as many comparisons as it has holes, far from
+/// the origin as well.
+#[test]
+fn many_parallel_holes_are_compared_with_their_neighbours_only() {
+    for x in [0.0, 5000.0] {
+        let plate = |z: f64| -> Vec<Bore> {
+            (0..2500)
+                .map(|i| {
+                    let at = [x + 10.0 * f64::from(i % 50), 10.0 * f64::from(i / 50), z];
+                    hole(at, [0.0, 5.0], 4.0)
+                })
+                .collect()
+        };
+        let (a, b) = (plate(0.0), plate(5.0));
+        let mut budget = Budget::new(30_000);
+        let s = stack_bores(&[&a, &b], &opts(), &mut budget, &Stop::new()).unwrap();
+        assert_eq!((s.stacks.len(), s.lone.len()), (2500, 0), "at {x}");
+    }
 }
 
 /// `too_many_nearly_coaxial_holes_refuse`: the pin refused past 4,000,000 comparisons; here the
