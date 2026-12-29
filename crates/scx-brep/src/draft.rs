@@ -56,7 +56,10 @@ use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
-pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
+pub use heal::{
+    Dissolve, DissolveError, DissolveScope, DissolveSkip, Dissolved, EdgeJoin, FaceMerge, Healed,
+    Left, Refusal, Why,
+};
 pub use open::{JoinedRegions, OpenError, Voids};
 pub use radial::{Coincident, FinOrderError, RadialOrder};
 pub use reverse::ReverseError;

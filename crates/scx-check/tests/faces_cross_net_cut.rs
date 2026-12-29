@@ -59,11 +59,16 @@ const N: usize = 5;
 /// the net is cut along the ridge, `first` alone where it is cut at the next corner (`moved`).
 /// `swap` turns the net's directions over.
 fn ridge([first, last]: [f64; 2], moved: bool, swap: bool) -> Brep {
+    ridge_from([first, last], moved, swap, -2.)
+}
+
+/// Move the plane's lower edge next to the end of the ridge.
+fn ridge_from([first, last]: [f64; 2], moved: bool, swap: bool, bottom: f64) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let [under, over] = [0; 2].map(|_| d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap());
 
-    let corners = [[-3.0, -2.0], [3.0, -2.0], [3.0, 2.0], [-3.0, 2.0]];
+    let corners = [[-3.0, bottom], [3.0, bottom], [3.0, 2.0], [-3.0, 2.0]];
     let v = corners.map(|[x, y]| {
         d.add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
             .unwrap()
@@ -206,4 +211,15 @@ fn a_ridge_above_the_floor_is_clean_wherever_its_net_is_cut() {
     let rows = [[1e-12, 1e-6], [1e-6, 1e-12], [1e-3, 1e-3]];
     let wrong = others(&rows, 0);
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_ridge_meeting_only_the_plane_rim_still_crosses_if_the_plane_extends() {
+    for swap in [false, true] {
+        for moved in [false, true] {
+            let at = |bottom| ridge_from([-1e-3; 2], moved, swap, bottom);
+            assert_eq!(crossings(&at(1.)), 0);
+            assert_eq!(crossings(&at(1. - 1e-4)), 1);
+        }
+    }
 }

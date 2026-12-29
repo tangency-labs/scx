@@ -84,12 +84,12 @@ fn on_budget(
                 crate::swept::read_through(body, with, Apart::Left, &mut search, cx)
             },
             |swept| match swept {
-                Swept::Made(done) => done.report.work,
+                Swept::Made(done, _) => done.report.work,
                 Swept::Clear | Swept::Unread => 0,
             },
         );
         match swept {
-            Ok(Swept::Made(done)) => {
+            Ok(Swept::Made(done, _)) => {
                 something_left(&done.body, &faces)?;
                 return Ok(*done);
             }

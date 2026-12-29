@@ -86,25 +86,12 @@ fn crossed(a: f64, b: f64, zone: f64) -> bool {
 // check the finite edges on both actual stocks below.
 fn candidate(
     body: &Brep,
+    ball: (FaceId, Sphere),
     walls: &Walls,
     motion: Option<&Affine>,
     pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<(FaceId, Sphere)> {
-    let mut ball = None;
-    for f in body.faces() {
-        pay()?;
-        match f.surface() {
-            Surface::Plane(_) => {}
-            Surface::Sphere(s)
-                if ball.is_none()
-                    && f.shell(FaceSide::Front).region().is_solid() == (s.sense().sign() > 0.) =>
-            {
-                ball = Some((f.id(), *s));
-            }
-            _ => return None,
-        }
-    }
-    let (id, s) = ball?;
+    let (id, s) = ball;
     let z = body.resolution().zone().mm();
     let o = s.frame().origin();
     let r = s.radius().mm();
@@ -193,92 +180,6 @@ fn event(
         changed |= crossed(a, b, z);
     }
     changed.then_some(())
-}
-
-// A scale can turn the implicit resolution of every straight trim
-// into an explicit measured allowance. A widened record is no proof
-// for continuing a ridge. Only use the resolution after checking the
-// actual curve against both walls and both vertices. Nothing is fitted.
-// Keep every certificate and debt, and every vertex on a curved edge.
-fn measured_lines(
-    body: &Brep,
-    cx: &mut Cx<'_>,
-    budget: &mut Budget,
-) -> Result<Option<Done<Moved>>, OffsetError> {
-    use scx_brep::{
-        EdgeShape,
-        need::{Unsettled, edge_need},
-        op::{Report, rewrite},
-    };
-    use scx_curve::Curve;
-    use scx_num::Basis;
-
-    let res = body.resolution();
-    let z = res.zone().mm();
-    let mut draft = body.edit();
-    let mut corners = std::collections::BTreeSet::new();
-    let mut other = std::collections::BTreeSet::new();
-    let mut any = false;
-    for e in body.edges() {
-        super::tick(cx, budget)?;
-        let EdgeShape::Curve {
-            curve: c @ Curve::Line(_),
-            interval,
-        } = e.shape()
-        else {
-            other.extend(e.ends());
-            continue;
-        };
-        if !e
-            .accuracy()
-            .is_some_and(|r| matches!(r.basis, Basis::Measured))
-        {
-            other.extend(e.ends());
-            continue;
-        }
-        for (v, t) in [(e.start(), interval.min()), (e.end(), interval.max())] {
-            if !scx_surface::vertex_curve_gap(v.point(), c, t).is_ok_and(|g| g.upper() <= z) {
-                return Ok(None);
-            }
-            if v.accuracy()
-                .is_some_and(|r| matches!(r.basis, Basis::Measured))
-            {
-                corners.insert(v.id());
-            }
-        }
-        let prior = budget.used();
-        let need = edge_need(e, res, z, budget, cx.stop);
-        cx.scratch.note_charged(budget.used() - prior);
-        match need {
-            Err(Unsettled::Stopped) => return Err(OffsetError::Stopped),
-            Err(Unsettled::Exhausted(_)) => return Err(OffsetError::Exhausted),
-            Ok(Some(n)) if n <= z => {}
-            _ => return Ok(None),
-        }
-        let Some(g) = draft.edge_mut(e.id()) else {
-            return Ok(None);
-        };
-        rewrite(&mut g.accuracy, None);
-        any = true;
-    }
-    if !any {
-        return Ok(Some(Done::new(
-            body.clone(),
-            scx_brep::Changes::default(),
-            Report::empty(0),
-        )));
-    }
-    for &id in corners.difference(&other) {
-        super::tick(cx, budget)?;
-        let Some(v) = draft.vertex_mut(id) else {
-            return Ok(None);
-        };
-        rewrite(&mut v.accuracy, None);
-    }
-    Ok(draft
-        .finish(cx.doc)
-        .ok()
-        .map(|(b, c)| Done::new(b, c, Report::empty(0))))
 }
 
 /// The walls to move on the healed stock. The ball may have parted a wall
@@ -384,16 +285,27 @@ pub(super) fn recut(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // No target construction or body-wide sphere search on an ordinary
+    // plane edit. The same index also rules out multiple curved features.
+    let Some(f) = body.single_nonplanar_face() else {
+        return Ok(None);
+    };
+    let Surface::Sphere(s) = f.surface() else {
+        return Ok(None);
+    };
+    if f.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+        return Ok(None);
+    }
     let doc = *cx.doc;
     let Some((id, ball, walls, motion)) = scan(cx, budget, |pay| {
         let (walls, motion) = targets(body, ids, request, pay)?;
-        let (id, ball) = candidate(body, &walls, motion.as_ref(), pay)?;
+        let (id, ball) = candidate(body, (f.id(), *s), &walls, motion.as_ref(), pay)?;
         Some((id, ball, walls, motion))
     })?
     else {
         return Ok(None);
     };
-    let Some(checked) = measured_lines(body, cx, budget)? else {
+    let Some(checked) = super::super::measured::lines(body, cx, budget)? else {
         return Ok(None);
     };
     let Some((base, with, charts)) = scan(cx, budget, |pay| {

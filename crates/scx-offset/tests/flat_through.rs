@@ -448,15 +448,19 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Both read what the move closes on the way: 85, and 53 for a pocket.
     // And it reads the walls beside the floor for one passed whole (row PF11257), each up to its first edge
     // that is not: 17 to 67 units.
+    // The move scans four adjacent walls for side windows and pays for each trim use,
+    // 24 uses for a slot or 16 for a pocket.
+    // The axial rim certificate saves four units past the bore and two on the
+    // offset over it. The least successful limit still depends on pair shares.
     let pinned = [
-        ("slot past a bore", "offset", 860, 0),
-        ("slot past a bore", "move", 1199, 0),
-        ("pocket past a bore", "offset", 609, 2),
-        ("pocket past a bore", "move", 905, 0),
-        ("slot over a bore", "offset", 562, 0),
-        ("slot over a bore", "move", 730, 0),
+        ("slot past a bore", "offset", 856, 0),
+        ("slot past a bore", "move", 1223, 0),
+        ("pocket past a bore", "offset", 605, 6),
+        ("pocket past a bore", "move", 921, 0),
+        ("slot over a bore", "offset", 560, 0),
+        ("slot over a bore", "move", 758, 0),
         ("slot", "offset", 643, 0),
-        ("slot", "move", 426, 0),
+        ("slot", "move", 454, 0),
     ];
     assert_eq!(costs, pinned);
 }

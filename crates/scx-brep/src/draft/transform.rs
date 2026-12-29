@@ -87,6 +87,7 @@
 //!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
 //!   pcurves' certified enclosures, padded by 1/64 of the width where the domain has
 //!   room, at most a period in a turn, inside a half turn and on the apex's side of a cone),
+//!   shared across connected trims of an identical surface when the combined box fits,
 //!   with the identity `UvMap`: the image keeps the kind's uv (63 D13). So a pcurve whose
 //!   edge's parameter is unshifted is kept, `S'(p(t)) = A S(p(t)) = A C(t) = C'(t)`, and no
 //!   pcurve is fitted for it. A shifted one (a circle become an ellipse on its principal
@@ -1274,6 +1275,7 @@ impl Draft {
         };
         // The least gap of a use's lift from an open edge's image, on each face.
         let mut lifts = BTreeMap::<(EdgeId, FaceId), f64>::new();
+        let mut refits = BTreeMap::new();
         let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
                 // A surface of revolution under a map that is not a similarity: its exact
@@ -1281,7 +1283,8 @@ impl Draft {
                 let (surface, uv, refit) = match f.surface.transformed(a) {
                     Ok((s, uv)) => (s, uv, false),
                     Err(SurfaceError::NotSimilar) => {
-                        (refit_image(id, f, a)?, UvMap::IDENTITY, true)
+                        let image = self.shared_refit(id, f, a, patch, &mut refits)?;
+                        (image, UvMap::IDENTITY, true)
                     }
                     Err(cause) => return Err(TransformError::Surface { face: id, cause }),
                 };
@@ -1665,6 +1668,18 @@ pub(super) fn use_image(
     if unshifted && near_identity(uv) {
         return Ok((u.geom.clone(), Carried::Exact));
     }
+    // A net keeps its chart even when an affine map turns the
+    // principal axes of a conic. Carry its trim onto the new edge
+    // parameter just as for a refit. The new coefficients are rounded,
+    // so the original gap certificate cannot be reused.
+    if !unshifted
+        && matches!(surface, Surface::Nurbs(_))
+        && uv.matrix() == [[1., 0.], [0., 1.]]
+        && uv.offset() == [0., 0.]
+        && let Ok(geom) = refit_use(face, u, edge)
+    {
+        return Ok((geom, Carried::Rounded));
+    }
     if unshifted && let Curve2::Line(l) = curve {
         let [[p, q], [r, s]] = uv.matrix();
         let d = l.direction();
@@ -1987,10 +2002,68 @@ const PIECES: [u32; 3] = [8, 64, 512];
 /// The relative rounding past a period a box may have and still be one turn.
 const TURN_SLACK: f64 = 1e-12;
 
+impl Draft {
+    // Keep a connected set of trims on one carrier when the original
+    // parameterization is identical. Producing a separate padded net
+    // per trim would lose that identity and place unrelated end knots
+    // at a cut. Never move a seam or change a use to force a common
+    // window. If none exists, retain the per-face construction.
+    fn shared_refit(
+        &self,
+        id: FaceId,
+        f: &FaceRecord,
+        a: &Affine,
+        patch: Option<&Patch>,
+        cache: &mut BTreeMap<FaceId, Option<Surface>>,
+    ) -> Result<Surface> {
+        if let Some(done) = cache.get(&id) {
+            return match done {
+                Some(s) => Ok(s.clone()),
+                None => refit_image(id, f, a, &[f]),
+            };
+        }
+        let mut group = vec![(id, f)];
+        cache.insert(id, None);
+        let mut i = 0;
+        while let Some(&(_, r)) = group.get(i) {
+            i += 1;
+            for u in r.loops.iter().flat_map(|lp| &lp.uses) {
+                let Some(adj) = self.t.adjacency.get(u.edge) else {
+                    continue;
+                };
+                for fin in &adj.fins {
+                    let other = fin.face;
+                    if cache.contains_key(&other)
+                        || patch.is_some_and(|p| !p.faces.contains(&other))
+                    {
+                        continue;
+                    }
+                    if let Some(rec) = self.t.faces.get(other)
+                        && rec.surface == f.surface
+                    {
+                        group.push((other, rec));
+                        cache.insert(other, None);
+                    }
+                }
+            }
+        }
+        if group.len() > 1
+            && let Ok(shared) =
+                refit_image(id, f, a, &group.iter().map(|&(_, r)| r).collect::<Vec<_>>())
+        {
+            for (other, _) in group {
+                cache.insert(other, Some(shared.clone()));
+            }
+            return Ok(shared);
+        }
+        refit_image(id, f, a, &[f])
+    }
+}
+
 /// The NURBS image under `a` of a face's cylinder, cone, sphere or torus (module docs,
 /// Refit): `to_nurbs` over [`image_box`], in the kind's own uv, then the NURBS surface's
 /// own transform. Any other kind keeps `NotSimilar` (a procedural revolution, PK1).
-fn refit_image(face: FaceId, f: &FaceRecord, a: &Affine) -> Result<Surface> {
+fn refit_image(face: FaceId, f: &FaceRecord, a: &Affine, group: &[&FaceRecord]) -> Result<Surface> {
     let refuse = |cause| TransformError::Surface { face, cause };
     let analytic = matches!(
         f.surface,
@@ -1999,7 +2072,7 @@ fn refit_image(face: FaceId, f: &FaceRecord, a: &Affine) -> Result<Surface> {
     if !analytic {
         return Err(refuse(SurfaceError::NotSimilar));
     }
-    let over = image_box(f).ok_or_else(|| refuse(SurfaceError::NotSimilar))?;
+    let over = image_box(f, group).ok_or_else(|| refuse(SurfaceError::NotSimilar))?;
     let n = f.surface.to_nurbs(&over).map_err(refuse)?;
     let (image, _) = Surface::Nurbs(Arc::new(n)).transformed(a).map_err(refuse)?;
     Ok(image)
@@ -2010,7 +2083,7 @@ fn refit_image(face: FaceId, f: &FaceRecord, a: &Affine) -> Result<Surface> {
 /// one period, centred on the uses), and clamped to the domain's ends (a half turn's, a
 /// cone's apex). A face with no loops covers its domain where that is bounded or periodic
 /// in both directions; `None` where it is not (an unbounded face has no finite image).
-fn image_box(f: &FaceRecord) -> Option<Extent2d> {
+fn image_box(f: &FaceRecord, group: &[&FaceRecord]) -> Option<Extent2d> {
     let domain = f.surface.domain();
     let over_turn = |d: &ParamDomain, e: Ivl| match *d {
         ParamDomain::Periodic { period, .. } => e.hi - e.lo > period * (1.0 + TURN_SLACK),
@@ -2020,13 +2093,20 @@ fn image_box(f: &FaceRecord) -> Option<Extent2d> {
     // direction comes out wider than a turn, cut finer (a face's true uv is at most one).
     let mut hull = None;
     for pieces in PIECES {
-        hull = uses_hull(f, pieces);
+        hull = group.iter().map(|r| uses_hull(r, pieces)).reduce(|a, b| {
+            let [x, y] = a?;
+            let [u, v] = b?;
+            Some([x.hull(u), y.hull(v)])
+        })?;
         match hull {
             Some([x, y]) if over_turn(&domain.u, x) || over_turn(&domain.v, y) => {}
             _ => break,
         }
     }
     let Some([x, y]) = hull else {
+        if group.len() > 1 {
+            return None;
+        }
         let whole = |d: &ParamDomain| match *d {
             ParamDomain::Bounded(e) => Some(e),
             ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
@@ -2040,6 +2120,9 @@ fn image_box(f: &FaceRecord) -> Option<Extent2d> {
     // Still wider than a turn: a loop that winds a whole turn (a cap's pole segment, a
     // seam's two uses) has its ends a period apart, and they are exact; the face's uv is
     // that turn.
+    if group.len() > 1 && (over_turn(&domain.u, x) || over_turn(&domain.v, y)) {
+        return None;
+    }
     let ends = ends_hull(f);
     let turn = |d: &ParamDomain, e: Ivl, w: Option<Ivl>| match (*d, w) {
         (ParamDomain::Periodic { period, .. }, Some(w)) if over_turn(d, e) => {

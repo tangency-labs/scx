@@ -39,6 +39,7 @@ mod parting;
 mod post;
 mod radial;
 mod reclip;
+mod reopened;
 mod resize;
 mod ridge_arc;
 mod rim;
@@ -6604,4 +6605,736 @@ fn bevel_ridge_exchanges_with_round_arc_in_both_directions() {
             agrees(&back.body, &body, cx);
         }
     }
+}
+
+#[test]
+fn an_end_passes_both_lips_of_a_side_window() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = cube(cx);
+    let tool = scx_make::block(&frame(-15., -3., -4.), [mm(30.), mm(6.), mm(8.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let id = top(&cut);
+    // A cut may inherit pieces of input walls, but the new moving end
+    // is a face of the tool, even after its history names the old end.
+    let mut clips = std::collections::BTreeMap::new();
+    let result =
+        scx_local::move_faces_with_clips(&cut, &[id], Motion::Offset(mm(-8.)), &mut clips, cx)
+            .unwrap();
+    assert!(!clips.is_empty());
+    for (&part, &old) in &clips {
+        assert_ne!(old, id);
+        assert!(
+            cut.face(old)
+                .unwrap()
+                .same_surface(result.body.face(part).unwrap())
+        );
+    }
+    scx_local::move_faces_with_clips(&cut, &[id], Motion::Offset(mm(1.)), &mut clips, cx).unwrap();
+    assert!(clips.is_empty());
+    for travel in [5.9, 6., 6.01, 8., 13.99, 14., 15.] {
+        let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(-travel)), cx).unwrap();
+        let left = (14. - travel).clamp(0., 8.);
+        let expected = 400. * (20. - travel) - 120. * left;
+        assert!((valid(&made.body, cx) - expected).abs() < 1e-6);
+        assert!(!made.changes.faces.kept(id).is_empty());
+    }
+}
+
+/// The upper lip of a side cut is almost tangent to the lid, but
+/// the material normals there point away from one another. The
+/// lower lip really does continue the floor. Neither is a blend to
+/// carry with the lid.
+#[test]
+fn a_cap_at_a_returning_spline_lip_can_grow_again() {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let p = Point2::new;
+    let a = p(0., 10.);
+    let b = p(0., 2.);
+    let sides = vec![
+        Segment::line(p(-5., 0.), p(20., 0.)),
+        Segment::line(p(20., 0.), p(20., 10.)),
+        Segment::line(p(20., 10.), a),
+        Segment::arc(p(-0.1, 6.), a, b, Sense::Reversed),
+        Segment::line(b, p(-5., 2.)),
+        Segment::line(p(-5., 2.), p(-5., 0.)),
+    ];
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let shape = scx_make::extrude(&region, &at, scx_make::Span::new(mm(0.), mm(5.)), cx)
+        .unwrap()
+        .body;
+    let keep: Vec<_> = shape
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let wall = scx_bodyq::nurbs_twin(&shape, &keep).unwrap().body;
+    let lid = top(&wall);
+    let volume = valid(&wall, cx);
+    let made = direct::move_faces(&wall, &[lid], Motion::Offset(mm(1.)), cx).unwrap();
+    assert!(!made.changes.faces.kept(lid).is_empty());
+    assert!((valid(&made.body, cx) - volume - 100.).abs() < 1e-6);
+
+    let cut = direct::move_faces(&wall, &[lid], Motion::Offset(mm(-1.)), cx).unwrap();
+    assert!(!cut.changes.faces.kept(lid).is_empty());
+    // Integrate the circular section over the top millimetre.
+    let r2 = 16.01;
+    let integral =
+        |h: f64| 0.5 * (h * (r2 - h * h).sqrt() + r2 * scx_num::fmath::asin(h / r2.sqrt()));
+    let removed = 5. * (20.1 - (integral(4.) - integral(3.)));
+    assert!((valid(&cut.body, cx) - (volume - removed)).abs() < 1e-6);
+}
+
+/// A second opening or an outer edge can divide the moved profile.
+/// Start each drag on the same pair of through holes. A component along
+/// all selected rulings cannot change the removed material.
+#[test]
+fn free_drags_and_turns_cut_a_plate_with_a_second_opening() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -1.), [20., 20., 2.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, -4., cx);
+    let tool = scx_make::block(&frame(4., -7., -2.), [2., 14., 4.].map(mm), cx)
+        .unwrap()
+        .body;
+    let b = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let rectangle: Vec<_> = b
+        .faces()
+        .filter(|f| {
+            f.uses().all(|u| {
+                let v = u.start().point();
+                v.x >= 4. && v.x <= 6. && v.y.abs() <= 7.
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(rectangle.len(), 4);
+    // Sliding supports can be omitted by a caller. A lone face is
+    // instead a resize, even when the other sides are stationary.
+    let pair: Vec<_> = rectangle.iter().copied().filter(|&id| {
+        matches!(b.face(id).unwrap().surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() == 1.)
+    }).collect();
+    assert_eq!(pair.len(), 2);
+    for dx in [-8., 5.5] {
+        let [all, two] = [rectangle.as_slice(), pair.as_slice()].map(|ids| {
+            let got = direct::move_faces(&b, ids, Motion::Translate(Vec3::X * dx), cx).unwrap();
+            no_tool(&got.changes);
+            valid(&got.body, cx)
+        });
+        assert!((all - two).abs() < 1e-7);
+    }
+    let right = pair.into_iter().find(|&id| {
+        matches!(b.face(id).unwrap().surface(), Surface::Plane(p) if p.frame().origin().x == 6.)
+    }).unwrap();
+    let wider = direct::move_faces(&b, &[right], Motion::Translate(Vec3::X), cx).unwrap();
+    assert!((valid(&wider.body, cx) - valid(&b, cx) + 28.).abs() < 1e-7);
+
+    let round = [wall(&b)];
+    for (selected, v) in [
+        (rectangle.as_slice(), Vec3::new(-8., 1., 0.)),
+        (&round, Vec3::new(8., 6., 0.)),
+        (&rectangle, Vec3::new(5., 6., 0.)),
+        (&round, Vec3::new(-5., 9., 0.)),
+    ] {
+        let [flat, low, high] = [0., -13., 2.].map(|dz| {
+            let got =
+                direct::move_faces(&b, selected, Motion::Translate(v + Vec3::Z * dz), cx).unwrap();
+            no_tool(&got.changes);
+            valid(&got.body, cx)
+        });
+        assert!((flat - low).abs() < 1e-7 && (flat - high).abs() < 1e-7);
+    }
+    let long = scx_make::block(&frame(4., -7., -50.), [2., 14., 100.].map(mm), cx)
+        .unwrap()
+        .body;
+    for axis in [Vec3::Z, Vec3::new(1., -0.8, 1.1)] {
+        let motion = Motion::TurnThenShift {
+            point: Point3::new(5., 0., 0.),
+            axis: axis.length_and_unit().unwrap().1,
+            angle: 1.2,
+            shift: Vec3::X * 0.1,
+        };
+        let got = direct::move_faces(&b, &rectangle, motion, cx).unwrap();
+        no_tool(&got.changes);
+        let mut cut = long.edit();
+        cut.transform(&motion.rigid().unwrap(), &d).unwrap();
+        let other = cut.finish(&d).unwrap().0;
+        let reference = boolean(&stock, &other, BooleanOp::Subtract, cx).unwrap();
+        assert!((valid(&got.body, cx) - valid(&reference.body, cx)).abs() < 1e-7);
+    }
+}
+
+/// Extending a cutter over all stock would also drill the lower plate
+/// or deepen a blind pocket. A bridge makes the two plates one solid.
+#[test]
+fn another_storey_is_not_a_second_exit() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut p = PlainCx::new();
+    let cx = &mut p.cx(&d);
+    let stock = |z, cx: &mut Cx<'_>| {
+        scx_make::block(&frame(-10., -10., z), [20., 20., 2.].map(mm), cx)
+            .unwrap()
+            .body
+    };
+    let cut = |z, cx: &mut Cx<'_>| {
+        scx_make::block(&frame(4., -7., z), [2., 14., 4.].map(mm), cx)
+            .unwrap()
+            .body
+    };
+    let upper = stock(0., cx);
+    let lower = stock(-7., cx);
+    let joined = scx_brep::compound(&[&upper, &lower], &d).unwrap().0;
+    let rib = scx_make::block(&frame(-10., -10., -5.), [2., 20., 5.].map(mm), cx)
+        .unwrap()
+        .body;
+    let bridge = boolean(&upper, &rib, BooleanOp::Union, cx).unwrap().body;
+    let pair = boolean(&bridge, &lower, BooleanOp::Union, cx).unwrap().body;
+    for (stock, z, expected) in [(joined, -1., 1544.), (pair, -1., 1744.), (upper, 1., 772.)] {
+        let tool = cut(z, cx);
+        let b = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let ids: Vec<_> = b
+            .faces()
+            .filter(|f| {
+                f.uses().all(|u| {
+                    let v = u.start().point();
+                    v.x >= 4. && v.x <= 6. && v.y.abs() <= 7.
+                }) && matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z == 0.)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ids.len(), 4);
+
+        for by in [
+            Motion::Translate(Vec3::new(2., 0., 5.)),
+            Motion::Rotate {
+                point: Point3::new(5., 0., 1.),
+                axis: Vec3::Z.length_and_unit().unwrap().1,
+                angle: 0.23,
+            },
+        ] {
+            let moved = direct::move_faces(&b, &ids, by, cx).unwrap();
+            assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
+        }
+    }
+}
+
+/// The section route for round openings must accept the same drags,
+/// including a corner crossing on a plate without a slot.
+#[test]
+fn the_axial_part_of_a_bore_drag_does_not_change_the_section() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -1.), [20., 20., 2.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, -4., cx);
+    let pick = [wall(&stock)];
+    for v in [Vec3::new(-5., 9., 0.), Vec3::new(-10., 9., 0.)] {
+        let [flat, free] = [0., 4.].map(|dz| {
+            let got =
+                direct::move_faces(&stock, &pick, Motion::Translate(v + Vec3::Z * dz), cx).unwrap();
+            no_tool(&got.changes);
+            valid(&got.body, cx)
+        });
+        assert!((flat - free).abs() < 1e-7);
+    }
+    let turn = Motion::Rotate {
+        point: Point3::new(-4., 0., 0.),
+        axis: Vec3::Z.length_and_unit().unwrap().1,
+        angle: 0.51,
+    };
+    let got = direct::move_faces(&stock, &pick, turn, cx).unwrap();
+    assert_eq!(wall(&got.body), wall(&stock));
+    assert!((valid(&got.body, cx) - valid(&stock, cx)).abs() < 1e-7);
+}
+
+/// Independent support replacements do not share a surface frame.
+/// The section must agree with the rigidly moved tool, even when some
+/// walls have no requested change or the opening is already oblique.
+#[test]
+fn replacing_a_polygon_by_its_turned_planes_keeps_the_normal_section() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::math::Affine;
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -1.), [20., 20., 2.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, -4., cx);
+    let tool = scx_make::block(&frame(4., -7., -60.), [2., 14., 120.].map(mm), cx)
+        .unwrap()
+        .body;
+    let initial = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let picks: Vec<_> = initial
+        .faces()
+        .filter(|f| {
+            f.uses().all(|u| {
+                let v = u.start().point();
+                v.x >= 4. && v.x <= 6. && v.y.abs() <= 7.
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(picks.len(), 4);
+    let pivot = Point3::new(5., 0., 0.);
+    for axis in [Vec3::new(0.7, -0.5, 1.1), Vec3::X, Vec3::Y, Vec3::Z] {
+        let mut b = initial.clone();
+        let mut ids = picks.clone();
+        for (i, angle) in [0.09, 1.15].into_iter().enumerate() {
+            let rot = Affine::rotation(pivot, axis, angle).unwrap();
+            let with: Vec<_> = ids
+                .iter()
+                .rev()
+                .filter_map(|&id| {
+                    let old = b.face(id).unwrap().surface();
+                    let new = old.transformed(&rot).unwrap().0;
+                    (!scx_surface::same_surface(
+                        old,
+                        &new,
+                        &b.bounding_box().unwrap(),
+                        b.resolution(),
+                    ))
+                    .then_some((id, new))
+                })
+                .collect();
+            let got = direct::replace_faces(&b, &with, cx).unwrap();
+            no_tool(&got.changes);
+            let (compact, map) = got.body.compact_preserving_ids();
+            ids = ids
+                .iter()
+                .flat_map(|&f| got.changes.faces.kept(f))
+                .map(|f| map.face(f).unwrap())
+                .collect();
+            assert!(!ids.is_empty());
+            let mut placed = tool.edit();
+            let whole = Affine::rotation(pivot, axis, if i == 0 { 0.09 } else { 1.24 }).unwrap();
+            placed.transform(&whole, &d).unwrap();
+            let expected = boolean(
+                &stock,
+                &placed.finish(&d).unwrap().0,
+                BooleanOp::Subtract,
+                cx,
+            )
+            .unwrap();
+            assert!((valid(&expected.body, cx) - valid(&compact, cx)).abs() < 1e-7);
+            b = compact;
+        }
+    }
+}
+
+/// The selection includes both pieces when a bore has split
+/// one wall. Turning back must recover the missing material exactly.
+#[test]
+fn interrupted_turn_can_return_after_compacting_both_halves_of_a_wall() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -2.), [20., 20., 4.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, 0., cx);
+    let prism = scx_make::block(&frame(-3., 3.5, -50.), [10., 4., 100.].map(mm), cx)
+        .unwrap()
+        .body;
+    let first = boolean(&stock, &prism, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let pick: Vec<_> = first
+        .faces()
+        .filter(|f| {
+            f.uses().all(|u| {
+                let v = u.start().point();
+                v.x >= -3. && v.x <= 7. && v.y >= 3.5 && v.y <= 7.5
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(pick.len(), 4);
+    let pivot = Point3::new(2., 5.5, 0.);
+    for (axis, angle) in [(Vec3::Z, 0.38), (Vec3::new(1., -0.8, 1.1), 0.65)] {
+        let mut b = first.clone();
+        let mut ids = pick.clone();
+        for step in [angle, -angle] {
+            let rot = Affine::rotation(pivot, axis, step).unwrap();
+            let with: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    (
+                        id,
+                        b.face(id).unwrap().surface().transformed(&rot).unwrap().0,
+                    )
+                })
+                .collect();
+            let got = direct::replace_faces(&b, &with, cx).unwrap();
+            no_tool(&got.changes);
+            if step < 0. {
+                // The four outer edges and corners along the far side of the
+                // plate survive the whole cut, including the return turn.
+                let stable: Vec<_> = b
+                    .edges()
+                    .filter(|e| {
+                        e.ends()
+                            .into_iter()
+                            .all(|id| b.vertex(id).unwrap().point().y == -10.)
+                    })
+                    .collect();
+                assert_eq!(stable.len(), 4);
+                for e in stable {
+                    assert!(!got.changes.edges.kept(e.id()).is_empty(), "{:?}", e.id());
+                    for v in e.ends() {
+                        assert!(!got.changes.vertices.kept(v).is_empty(), "{v:?}");
+                    }
+                }
+            }
+            let (compact, map) = got.body.compact_preserving_ids();
+            ids = ids
+                .iter()
+                .flat_map(|&f| got.changes.faces.kept(f))
+                .map(|f| map.face(f).unwrap())
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert!(ids.len() >= 4);
+            valid(&compact, cx);
+            b = compact;
+        }
+        assert_eq!(ids.len(), 4);
+        assert_eq!(b.faces().len(), first.faces().len());
+        assert!((valid(&b, cx) - valid(&first, cx)).abs() < 1e-7);
+    }
+}
+
+/// Scaling a straight wall can widen every measured edge, endpoint
+/// and pcurve record at once. A cut just beyond tangency then needs
+/// the actual accuracy of the stock, including both lifts per line.
+#[test]
+fn a_turn_near_contact_on_scaled_stock_matches_a_fresh_cut() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::math::Affine;
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let small = scx_make::block(&frame(-5., -5., -1.), [10., 10., 2.].map(mm), cx)
+        .unwrap()
+        .body;
+    let mut scaled = small.edit();
+    scaled
+        .transform(&Affine::uniform_scaling(Point3::ORIGIN, 8.).unwrap(), &d)
+        .unwrap();
+    let blank = scaled.finish(&d).unwrap().0;
+    let stock = bore(&blank, 0., cx);
+    let fresh = scx_make::block(&frame(-40., -40., -8.), [80., 80., 16.].map(mm), cx)
+        .unwrap()
+        .body;
+    let reference = bore(&fresh, 0., cx);
+    let tool = scx_make::block(&frame(-16., 8., -200.), [32., 16., 400.].map(mm), cx)
+        .unwrap()
+        .body;
+    let initial = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    assert!(initial.edges().any(|e| {
+        e.accuracy()
+            .is_some_and(|r| r.acc.length().mm() > initial.resolution().zone().mm())
+    }));
+    let picks: Vec<_> = initial
+        .faces()
+        .filter(|f| {
+            f.uses().all(|u| {
+                let v = u.start().point();
+                v.x.abs() <= 16. && (8. ..=24.).contains(&v.y)
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(picks.len(), 4);
+    let pivot = Point3::new(0., 16., 0.);
+    for gap in [13_f64, 24.] {
+        let touch = 2. * scx_num::fmath::atan(gap / 8.) - std::f64::consts::FRAC_PI_2;
+        for delta in [-3e-6, -1e-6, 0., 1e-6, 3e-6] {
+            let rot = Affine::rotation(pivot, Vec3::X, touch + delta).unwrap();
+            let with: Vec<_> = picks
+                .iter()
+                .filter_map(|&id| {
+                    let surface = initial.face(id).unwrap().surface();
+                    let new = surface.transformed(&rot).unwrap().0;
+                    (!scx_surface::same_surface(
+                        surface,
+                        &new,
+                        &initial.bounding_box().unwrap(),
+                        initial.resolution(),
+                    ))
+                    .then_some((id, new))
+                })
+                .collect();
+            let got = direct::replace_faces(&initial, &with, cx).unwrap();
+            no_tool(&got.changes);
+            let mut placed = tool.edit();
+            placed.transform(&rot, &d).unwrap();
+            let expected = boolean(
+                &reference,
+                &placed.finish(&d).unwrap().0,
+                BooleanOp::Subtract,
+                cx,
+            )
+            .unwrap();
+            assert!((valid(&expected.body, cx) - valid(&got.body, cx)).abs() < 1e-7);
+        }
+    }
+}
+
+/// Only the end plane actually changes when a channel is tipped
+/// about the common normal of its sides. On contact the end leaves
+/// the stock, while the two side walls and their lineage survive.
+#[test]
+fn tilting_the_end_of_an_open_slot_can_part_the_stock() {
+    use scx_boolean::{BooleanOp, boolean};
+
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -2.), [20., 20., 4.].map(mm), cx)
+        .unwrap()
+        .body;
+    let tool = scx_make::block(&frame(0., -3., -50.), [100., 6., 100.].map(mm), cx)
+        .unwrap()
+        .body;
+    let slot = boolean(&plate, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let sides: Vec<_> = slot
+        .faces()
+        .filter(|f| f.uses().all(|u| u.start().point().y.abs() == 3.))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 3);
+    let end = sides
+        .iter()
+        .copied()
+        .find(|&id| {
+            slot.face(id)
+                .unwrap()
+                .uses()
+                .all(|u| u.start().point().x == 0.)
+        })
+        .unwrap();
+    let plane = slot.face(end).unwrap().surface();
+    let pivot = Point3::new(0., 0., -12.);
+    for slope in [0.2_f64, 0.999, 1., 1.001, 1.3] {
+        let map = Affine::rotation(pivot, Vec3::Y, -scx_num::fmath::atan(slope)).unwrap();
+        let target = plane.transformed(&map).unwrap().0;
+        let got = direct::replace_faces(&slot, &[(end, target)], cx).unwrap();
+        no_tool(&got.changes);
+        let mut draft = tool.edit();
+        draft.transform(&map, &d).unwrap();
+        let expected = boolean(
+            &plate,
+            &draft.finish(&d).unwrap().0,
+            BooleanOp::Subtract,
+            cx,
+        )
+        .unwrap()
+        .body;
+        assert!((valid(&expected, cx) - valid(&got.body, cx)).abs() < 1e-7);
+        let split = slope >= 1.;
+        assert_eq!(got.body.lumps().count(), if split { 2 } else { 1 });
+        for &id in &sides {
+            let count = got.changes.faces.kept(id).len();
+            assert_eq!(count, usize::from(id != end || !split));
+        }
+    }
+    let centre = Point3::new(1.7, -0.6, 0.12);
+    for angle in [0.2, 1.8, 2.2, -2.35] {
+        let map = Affine::rotation(centre, Vec3::new(0.1, 0.3, 1.), angle).unwrap();
+        let with = sides
+            .iter()
+            .map(|&id| {
+                let surface = slot.face(id).unwrap().surface();
+                (id, surface.transformed(&map).unwrap().0)
+            })
+            .collect::<Vec<_>>();
+        let got = direct::replace_faces(&slot, &with, cx).unwrap();
+        no_tool(&got.changes);
+        let mut draft = tool.edit();
+        draft.transform(&map, &d).unwrap();
+        let expected = boolean(
+            &plate,
+            &draft.finish(&d).unwrap().0,
+            BooleanOp::Subtract,
+            cx,
+        )
+        .unwrap()
+        .body;
+        assert!(
+            (valid(&expected, cx) - valid(&got.body, cx)).abs() < 1e-7,
+            "{angle}"
+        );
+    }
+}
+
+#[test]
+fn translating_a_tilted_opening_after_contact_matches_a_fresh_cut() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -2.), [20., 20., 4.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, 0., cx);
+    let prism = scx_make::block(&frame(-3., 3.5, -50.), [10., 4., 100.].map(mm), cx)
+        .unwrap()
+        .body;
+    let first = boolean(&stock, &prism, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let pick: Vec<_> = first
+        .faces()
+        .filter(|f| {
+            f.uses().all(|u| {
+                let v = u.start().point();
+                v.x >= -3. && v.x <= 7. && v.y >= 3.5 && v.y <= 7.5
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(pick.len(), 4);
+    let pivot = Point3::new(2., 5.5, 0.);
+    for (axis, angle) in [
+        (Vec3::X, 0.52),
+        (Vec3::Z, 0.9),
+        (Vec3::new(1., -0.8, 1.1), 0.65),
+    ] {
+        let rot = Affine::rotation(pivot, axis, angle).unwrap();
+        let with: Vec<_> = pick
+            .iter()
+            .map(|&id| {
+                (
+                    id,
+                    first
+                        .face(id)
+                        .unwrap()
+                        .surface()
+                        .transformed(&rot)
+                        .unwrap()
+                        .0,
+                )
+            })
+            .collect();
+        let tilted = direct::replace_faces(&first, &with, cx).unwrap();
+        let (body, map) = tilted.body.compact_preserving_ids();
+        let mut walls: Vec<_> = pick
+            .iter()
+            .flat_map(|&f| tilted.changes.faces.kept(f))
+            .map(|f| map.face(f).unwrap())
+            .collect();
+        walls.sort_unstable();
+        walls.dedup();
+        assert!(walls.len() >= 4);
+        for v in [Vec3::X * 6., Vec3::Y * 5., Vec3::new(-2., -3., 1.)] {
+            let shift = Affine::translation(v);
+            let mut draft = prism.edit();
+            draft.transform(&(shift * rot), &d).unwrap();
+            let tool = draft.finish(&d).unwrap().0;
+            let expected = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let volume = valid(&expected, cx);
+            // A support left in place need not appear in the request.
+            let bounds = body.bounding_box().unwrap();
+            let moved: Vec<_> = walls
+                .iter()
+                .filter_map(|&id| {
+                    let s = body.face(id).unwrap().surface();
+                    let t = s.transformed(&shift).unwrap().0;
+                    (!scx_surface::same_surface(s, &t, &bounds, body.resolution()))
+                        .then_some((id, t))
+                })
+                .collect();
+            let ids: Vec<_> = moved.iter().map(|m| m.0).collect();
+            for out in [
+                direct::move_faces(&body, &ids, Motion::Translate(v), cx),
+                direct::replace_faces(&body, &moved, cx),
+            ] {
+                let done = out.unwrap();
+                no_tool(&done.changes);
+                assert!(
+                    (valid(&done.body, cx) - volume).abs() < 1e-7,
+                    "{axis:?} {v:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A closed diagonal cut can separate a corner while leaving all four
+/// wall planes identifiable on the resulting two pieces.
+#[test]
+fn a_translation_moves_both_parts_of_a_cut_separating_a_corner() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let plate = scx_make::block(&frame(-10., -10., -2.), [20., 20., 4.].map(mm), cx)
+        .unwrap()
+        .body;
+    let stock = bore(&plate, 0., cx);
+    let delta = Vec3::new(0.4, 1.6, 0.2);
+    let prism = |shift: Vec3, cx: &mut Cx<'_>| {
+        let rot = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 3., -2.), 1.22).unwrap();
+        let org = Point3::new(3.4, 6.6, -0.2) + shift + rot.apply_vec(Vec3::new(-5.2, -2., -50.));
+        let frame = Frame::new(org, rot.apply_vec(Vec3::Z), rot.apply_vec(Vec3::X)).unwrap();
+        scx_make::block(&frame, [10.4, 4., 100.].map(mm), cx)
+            .unwrap()
+            .body
+    };
+    let slot = prism(Vec3::ZERO, cx);
+    let split = boolean(&stock, &slot, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    assert_eq!(split.lumps().count(), 2);
+    let bounds = split.bounding_box().unwrap();
+    let ids: Vec<_> = split
+        .faces()
+        .filter(|f| {
+            slot.faces().any(|g| {
+                scx_surface::same_surface(f.surface(), g.surface(), &bounds, split.resolution())
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let tool = prism(delta, cx);
+    let expected = boolean(&stock, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let got = direct::move_faces(&split, &ids, Motion::Translate(delta), cx).unwrap();
+    no_tool(&got.changes);
+    assert_eq!(got.body.lumps().count(), expected.lumps().count());
+    assert!((valid(&expected, cx) - valid(&got.body, cx)).abs() < 1e-7);
 }

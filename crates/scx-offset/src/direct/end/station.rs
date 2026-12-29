@@ -263,7 +263,7 @@ pub(super) fn recut(
             id,
             target,
             behind,
-            request.map(|r| (r, None)),
+            request.map(|r| (r, super::Stock::Rebuilt)),
             cx,
             budget,
         );

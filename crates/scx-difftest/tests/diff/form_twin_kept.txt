@@ -1,7 +1,7 @@
 # The form twins every run judges (row PF8248), as `pass key outcome`; one that is not `held` names its
 # row, and its cure makes the line `held`.
-# `pt-e38c67c35421a03d#0`: right to its closed form (row PF8584); a ball's net against the three round faces
-# tangent to it stays undecided.
+# `pt-e38c67c35421a03d#0`: right to its closed form (row PF8584); one pair at the ball's net remains
+# undecided after checking the common trims.
 booleans booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 held
@@ -46,5 +46,5 @@ fillets pt/pt-1eb2438bd17c225e#0 held
 fillets pt/pt-52942b8decc258f8#0 held
 fillets pt/pt-67d07a1d031156d0#0 held
 fillets pt/pt-a0512a39dbdc302e#0 held
-fillets pt/pt-e38c67c35421a03d#0 invalid 3 undecided, first SsiRefused PF8610
+fillets pt/pt-e38c67c35421a03d#0 invalid 1 undecided, first SsiRefused PF8610
 fillets pt/pt-e6c65d5958312ddd#0 held

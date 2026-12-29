@@ -6857,12 +6857,10 @@ fn bend_of_sides(body: &Brep, e: EdgeId, side: [Side; 2]) -> Result<Bend, PlanEr
     })?;
     let mut inside = [false; 2];
     for ((slot, fin), s) in inside.iter_mut().zip(edge.fins()).zip(side) {
-        let face = body.face(fin.face).ok_or(PlanError::Read {
-            edge: e,
-            cause: TraceError::NotTwoFaces { edge: e },
-        })?;
-        let solid_front = face.shell(FaceSide::Front).region().is_solid();
-        *slot = (s == Side::Front) == solid_front;
+        let front = body
+            .oriented_front(fin.face)
+            .ok_or(PlanError::NoBend { edge: e })?;
+        *slot = (s == Side::Front) == (front == FaceSide::Back);
     }
     match inside {
         [true, true] => Ok(Bend::Convex),
