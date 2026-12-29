@@ -361,27 +361,28 @@ fn a_band_that_closes_a_neck_is_refused() {
     }
 }
 
+/// The rectangle `2 x` by `2 y`, its corners rounded by `r`.
+fn rounded(x: f64, y: f64, r: f64) -> Vec<Segment> {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corner =
+        |cx: f64, cy: f64, a: Point2, b: Point2| Segment::arc(p(cx, cy), a, b, Sense::Forward);
+    let (i, j) = (x - r, y - r);
+    vec![
+        Segment::line(p(-i, -y), p(i, -y)),
+        corner(i, -j, p(i, -y), p(x, -j)),
+        Segment::line(p(x, -j), p(x, j)),
+        corner(i, j, p(x, j), p(i, y)),
+        Segment::line(p(i, y), p(-i, y)),
+        corner(-i, j, p(-i, y), p(-x, j)),
+        Segment::line(p(-x, j), p(-x, -j)),
+        corner(-i, -j, p(-x, -j), p(-i, -y)),
+    ]
+}
+
 /// Rounded corners: the band is the closed form's while the lip is narrower than their radius, and
 /// refused by name past it. Round the opening the corners grow, and any width does.
 #[test]
 fn a_band_round_rounded_corners_is_refused_past_their_radius() {
-    // the rectangle `2 x` by `2 y`, its corners rounded by `r`
-    let rounded = |x: f64, y: f64, r: f64| -> Vec<Segment> {
-        let p = |x: f64, y: f64| Point2::new(x, y);
-        let corner =
-            |cx: f64, cy: f64, a: Point2, b: Point2| Segment::arc(p(cx, cy), a, b, Sense::Forward);
-        let (i, j) = (x - r, y - r);
-        vec![
-            Segment::line(p(-i, -y), p(i, -y)),
-            corner(i, -j, p(i, -y), p(x, -j)),
-            Segment::line(p(x, -j), p(x, j)),
-            corner(i, j, p(x, j), p(i, y)),
-            Segment::line(p(i, y), p(-i, y)),
-            corner(-i, j, p(-i, y), p(-x, j)),
-            Segment::line(p(-x, j), p(-x, -j)),
-            corner(-i, -j, p(-x, -j), p(-i, -y)),
-        ]
-    };
     let area = |x: f64, y: f64, r: f64| 4.0 * x * y - (4.0 - PI) * r * r;
     let body = rim(rounded(20.0, 15.0, 1.0), rounded(14.0, 9.0, 1.0), 4.0);
     for w in [0.5, 0.9, 1.1, 1.5, 3.0] {
@@ -526,4 +527,21 @@ fn a_band_up_to_the_rim_keeps_its_short_sides() {
     );
     // moved out by more than the short side holds, that side is closed
     assert_eq!(band(1.0).unwrap_err(), LipCause::OffsetClosesEdge);
+}
+
+/// A short side between two round corners is moved as a whole: a band goes round it at any width
+/// under their radius, whether the side can be told from nothing at the body's size or not.
+#[test]
+fn a_band_keeps_a_short_side_between_round_corners() {
+    let area = |x: f64, y: f64, r: f64| 4.0 * x * y - (4.0 - PI) * r * r;
+    let opening = polygon(&[(-5.0, -0.2), (5.0, -0.2), (5.0, 0.2), (-5.0, 0.2)]);
+    for y in [1.001, 1.000_05] {
+        let body = rim(rounded(20.0, y, 1.0), opening.clone(), 4.0);
+        for w in [0.1, 0.5] {
+            let at = Point3::new(-10.0, 0.0, 4.0);
+            let band = rim_band(&body, at, w, 0.0, Rim::Outer, &doc()).unwrap();
+            let want = area(20.0, y, 1.0) - area(20.0 - w, y - w, 1.0 - w);
+            near(band.region.area(), want, &format!("{y}, {w} wide"));
+        }
+    }
 }
