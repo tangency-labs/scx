@@ -10714,6 +10714,13 @@ fn a_cap_between_the_arcs_of_one_closed_curve_is_kept() {
     for joint in [None, Some(0), Some(1), Some(2), Some(3)] {
         let b = try_built(&rod_with_split_rims(joint)).unwrap_or_else(|e| panic!("{joint:?}: {e}"));
         assert_eq!(hairpins_of(&b), 0, "{joint:?}: {:?}", b.notes);
+        let found = &b.findings;
+        assert!(found.list.is_empty(), "{joint:?}: {:?}", found.list);
+        assert!(
+            found.undecided.is_empty(),
+            "{joint:?}: {:?}",
+            found.undecided
+        );
         assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{joint:?}");
         near(vol(&b), 45.0 * PI);
     }
