@@ -7113,7 +7113,52 @@ fn blend_turning(
 ) -> Result<Blended, InsertError> {
     // looking for the turns is part of the operation's work, whether or not one is found
     let mut budget = cx.budget();
-    let cut = crate::rail_split::cut(body, asks, &mut budget, cx);
+    // perf: a closed ring can cost as much to trace edge by edge
+    // as to plan the whole ring. Prepare the real plan only if a
+    // support actually has curvature jumps. Credit its work here.
+    let prepared = std::cell::OnceCell::new();
+    let cut = crate::rail_split::cut(body, asks, &mut budget, cx, |work, cx| {
+        prepared
+            .get_or_init(|| {
+                let [ask] = asks else {
+                    return None;
+                };
+                if ask.edges.len() < 2 || !earlier.faces.is_empty() || !earlier.ends.is_empty() {
+                    return None;
+                }
+                let mut degree = BTreeMap::new();
+                for &e in &ask.edges {
+                    for v in body.edge(e)?.ends() {
+                        *degree.entry(v).or_insert(0usize) += 1;
+                    }
+                }
+                if degree.values().any(|&count| count != 2) {
+                    return None;
+                }
+                let reads = opts.reads(cx.settings.proofs);
+                let promotes = cx.promotes();
+                let plan = crate::plan::plan_after(
+                    body,
+                    asks,
+                    earlier,
+                    cx.doc.resolution().approx(),
+                    work,
+                    cx.stop,
+                    reads,
+                    promotes,
+                )
+                .ok()?;
+                Some(crate::plan::Prepared {
+                    body,
+                    asks,
+                    reads,
+                    promotes,
+                    plan,
+                })
+            })
+            .as_ref()
+            .map(|p| &p.plan)
+    });
     let spent = budget.used();
     let cut = match cut {
         Ok(cut) => cut,
@@ -7123,6 +7168,10 @@ fn blend_turning(
         }
     };
     let Some(cut) = cut else {
+        let earlier = Earlier {
+            prepared: prepared.get().and_then(Option::as_ref),
+            ..earlier
+        };
         return after_spending(spent, cx, |cx| blend_uncut(body, asks, opts, earlier, cx));
     };
     let made = after_spending(spent, cx, |cx| {
@@ -9353,7 +9402,12 @@ fn blend_meeting(
     // the rule before D166 meets the chamfers of the other passes alone
     let stops = opts.ends.stops();
     let faces = if stops { faces } else { &[] };
-    let earlier = Earlier { faces, ends, stops };
+    let earlier = Earlier {
+        faces,
+        ends,
+        stops,
+        prepared: None,
+    };
     blend_turned(body, asks, opts, earlier, cx)
 }
 
@@ -14424,17 +14478,31 @@ pub(crate) fn checked_plan(
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Plan, InsertError> {
-    let plan = crate::plan::plan_after(
-        body,
-        asks,
-        earlier,
-        tolerance,
-        budget,
-        cx.stop,
-        opts.reads(cx.settings.proofs),
-        cx.promotes(),
-    )
-    .map_err(InsertError::Plan)?;
+    // Other routes can replace the body, the asks or the end rules.
+    // References to the original immutable inputs stay live through this call.
+    let plan = if let Some(p) = earlier.prepared
+        && core::ptr::eq(p.body, body)
+        && core::ptr::eq(p.asks, asks)
+        && earlier.faces.is_empty()
+        && earlier.ends.is_empty()
+        && p.reads == opts.reads(cx.settings.proofs)
+        && p.promotes == cx.promotes()
+    {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        p.plan.clone()
+    } else {
+        crate::plan::plan_after(
+            body,
+            asks,
+            earlier,
+            tolerance,
+            budget,
+            cx.stop,
+            opts.reads(cx.settings.proofs),
+            cx.promotes(),
+        )
+        .map_err(InsertError::Plan)?
+    };
     let plan = across_seams(
         body,
         asks,
@@ -15157,6 +15225,7 @@ pub(crate) fn after_lead(
         };
         let earlier = Earlier {
             faces: &earlier,
+            prepared: None,
             ends: &[],
             stops: opts.ends.stops(),
         };
@@ -49740,6 +49809,53 @@ mod turning_tests {
         }]
     }
 
+    #[test]
+    fn a_closed_end_uses_its_own_complete_trace_to_check_for_turns() {
+        let (body, end) = bar(0.0);
+        let [mut ask] = asked(end, 1.0);
+        ask.edges = body
+            .edges()
+            .filter_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .all(|t| curve.point(t).x.abs() < 1e-4)
+                    .then_some(e.id())
+            })
+            .collect();
+        assert!(ask.edges.contains(&end) && ask.edges.len() >= 3);
+        let asks = [ask];
+        let opts = BlendOptions::default();
+        with_cx(Proofs::Prove, |cx| {
+            let mut plain = cx.budget();
+            let cut = crate::rail_split::cut(&body, &asks, &mut plain, cx, |_, _| None).unwrap();
+            assert!(cut.is_none());
+            let plan = crate::plan::plan_after(
+                &body,
+                &asks,
+                Earlier::default(),
+                cx.doc.resolution().approx(),
+                &mut cx.budget(),
+                cx.stop,
+                opts.reads(cx.settings.proofs),
+                cx.promotes(),
+            )
+            .unwrap();
+            let mut reused = cx.budget();
+            let cut =
+                crate::rail_split::cut(&body, &asks, &mut reused, cx, |_, _| Some(&plan)).unwrap();
+            assert!(cut.is_none());
+            assert!(
+                reused.used() < plain.used(),
+                "{} vs {}",
+                reused.used(),
+                plain.used()
+            );
+        });
+    }
+
     /// Row PF9437: a bar whose top's curvature jumps, its square end's edge rounded: the rail does
     /// not turn, no edge is cut, and the blend carries what looking for the turn took.
     #[test]
@@ -49748,7 +49864,7 @@ mod turning_tests {
         let (asks, opts) = (asked(end, 1.0), BlendOptions::default());
         with_cx(Proofs::Prove, |cx| {
             let mut budget = cx.budget();
-            let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx).unwrap();
+            let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx, |_, _| None).unwrap();
             let spent = budget.used();
             assert!(cut.is_none() && spent > 100, "{spent}");
             let whole = blend_turning(&body, &asks, &opts, Earlier::default(), cx).unwrap();

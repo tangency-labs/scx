@@ -49,11 +49,12 @@ use crate::{BlendAsk, Chamfer, InsertError, Size};
 /// [`InsertError::Finish`] for the draft.
 // perf: PF9437: a read of each edge's faces' knots; an edge with a face that may turn a rail is
 // traced alone once more
-pub(crate) fn cut(
+pub(crate) fn cut<'a>(
     body: &Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
+    mut planned: impl FnMut(&mut Budget, &Cx<'_>) -> Option<&'a crate::Plan>,
 ) -> Result<Option<Cut>, InsertError> {
     let mut at = Vec::new();
     for (i, ask) in asks.iter().enumerate() {
@@ -70,7 +71,8 @@ pub(crate) fn cut(
             if !may_turn(body, e, reach.mm(), budget, cx.stop)? {
                 continue;
             }
-            let turns = turns(body, ask, e, budget, cx.stop)?;
+            let plan = planned(budget, cx);
+            let turns = turns(body, ask, e, plan, budget, cx.stop)?;
             if !turns.is_empty() {
                 at.push((i, n, e, turns));
             }
@@ -177,6 +179,7 @@ fn turns(
     body: &Brep,
     ask: &BlendAsk,
     e: EdgeId,
+    plan: Option<&crate::Plan>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<f64>, InsertError> {
@@ -184,6 +187,69 @@ fn turns(
         return Ok(Vec::new());
     };
     let tolerance = body.resolution().approx();
+    // A closed chain has no free ends. Use its actual rails only for
+    // a single complete mapping of this edge, on its own parameter.
+    // Extensions beyond either end do not change the spine on
+    // the open interval. An interior join still needs a separate trace.
+    if let Some(plan) = plan {
+        let mut runs = plan
+            .chains()
+            .iter()
+            .filter_map(crate::plan::Planned::trace)
+            .flat_map(crate::trace::Trace::runs)
+            .filter(|r| r.covers(e));
+        if let Some(r) = runs.next()
+            && runs.next().is_none()
+            && r.pieces().single() == Some(e)
+        {
+            let blend = r.blend();
+            let spine = blend.spine();
+            let rails = r.rails();
+            if spine.own() == curve
+                && spine.before().iter().all(|p| p.joint <= ta)
+                && spine.after().iter().all(|p| p.joint >= tb)
+                && rails.iter().all(|&[a, b]| a <= ta && b >= tb)
+            {
+                return Ok(blend
+                    .rail_corners([ta, tb], TURN, tolerance.mm(), budget, stop)
+                    .map_err(halted)?
+                    .into_iter()
+                    .filter(|&t| ta < t && t < tb)
+                    .collect());
+            }
+            // On a centre curve the edge parameters are not the rail
+            // parameters. A rail bounded on both sides by its support,
+            // with the other rail running beyond both limits, gives the
+            // entire common interval exactly as for a separate trace.
+            // Only reuse a negative result. Locating any turn on the
+            // original edge still takes the ordinary inversion below.
+            if spine.is_single() && spine.own() != curve {
+                use crate::TraceEnd::{Boundary, RunsOut};
+                let full = match r.ends() {
+                    [
+                        [Boundary { .. }, Boundary { .. }],
+                        [RunsOut { .. }, RunsOut { .. }],
+                    ] => Some(rails),
+                    [
+                        [RunsOut { .. }, RunsOut { .. }],
+                        [Boundary { .. }, Boundary { .. }],
+                    ] => Some([rails[1], rails[0]]),
+                    _ => None,
+                };
+                if let Some([span @ [a, b], [lo, hi]]) = full
+                    && lo <= a
+                    && a < b
+                    && b <= hi
+                    && blend
+                        .rail_corners(span, TURN, tolerance.mm(), budget, stop)
+                        .map_err(halted)?
+                        .is_empty()
+                {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+    }
     let traced = Chain::new(body, &[e]).and_then(|chain| {
         let (size, section) = (&ask.size, ask.section);
         crate::trace::trace(body, &chain, size, section, tolerance, budget, stop)
