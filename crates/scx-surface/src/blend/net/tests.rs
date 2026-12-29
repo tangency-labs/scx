@@ -6731,3 +6731,24 @@ fn reusing_a_chamfer_station_keeps_the_bend_and_its_bounds() {
         }
     }
 }
+
+/// For a straight unit spine and a fixed radius both offset points stay
+/// fixed when the feet are held. Only the section plane advances.
+#[test]
+fn the_station_slope_encloses_the_moving_plane_on_a_spline_support() {
+    use super::{
+        station::{Held, OFF_LINES},
+        system_slope,
+    };
+    let b = over_the_bend(bent_wall(), 0.2, Vec3::Y, Vec3::X);
+    for u in [0.25, 0.5, 0.75] {
+        let x = [u, 0.4, u - 0.5, 0.];
+        for ts in [Ivl::new(-0.3, 0.2), Ivl::from(0.)] {
+            let slope = system_slope(&b, ts, x, OFF_LINES, Held::Read).unwrap();
+            for (bound, expected) in slope.into_iter().zip([0., 0., 0., -1.]) {
+                assert!(bound.lo <= expected && expected <= bound.hi);
+                assert!(bound.hi - bound.lo < 1e-10);
+            }
+        }
+    }
+}

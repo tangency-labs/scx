@@ -2325,7 +2325,10 @@ pub(super) fn system_slope(
 ) -> Option<[Ivl; 4]> {
     let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
-    let xs = x.map(|v| Ser::constant(Ivl::from(v)));
+    // Only the coefficient of sigma in the system is requested. Products and
+    // compositions through first order depend only on the first two coefficients.
+    // The derivative of the circle centre is in the discarded feet, not the system.
+    let xs = x.map(|v| Ser::constant(Ivl::from(v)).to_order(2));
     let (f, _) = system_series(
         blend,
         &Default::default(),
