@@ -2901,3 +2901,922 @@ fn a_joined_edge_owes_what_every_use_of_its_pieces_owes() {
         }
     }
 }
+
+mod freeform;
+
+mod dissolve {
+    use super::*;
+    use scx_brep::{Brep, Dissolve, DissolveScope, DissolveSkip, FaceId};
+
+    fn run(b: &Brep, ask: &Dissolve<'_>) -> Brep {
+        let done = b.dissolve(ask, &doc()).unwrap();
+        let (result, changes) = done
+            .result
+            .unwrap_or_else(|| panic!("no merge: {:?}", done.skipped));
+        checked(&result.edit());
+        for merge in done.healed.faces {
+            for id in [merge.absorbed, merge.survivor] {
+                assert!(
+                    changes
+                        .faces
+                        .kept(id)
+                        .into_iter()
+                        .any(|f| result.face(f).is_some())
+                );
+            }
+            for e in merge.removed {
+                assert!(result.edge(e).is_none());
+            }
+        }
+        for join in done.healed.edges {
+            assert!(
+                changes
+                    .edges
+                    .kept(join.absorbed)
+                    .into_iter()
+                    .any(|e| result.edge(e).is_some())
+            );
+            assert!(result.vertex(join.vertex).is_none());
+        }
+        result
+    }
+
+    fn reframe(d: &mut Draft, id: FaceId, to: Surface, flip: bool) {
+        let f = d.face(id).unwrap();
+        let seq = f
+            .record()
+            .loops
+            .iter()
+            .map(|l| {
+                let mut uses = l
+                    .uses
+                    .iter()
+                    .map(|u| (u.edge, if flip { u.sense.reversed() } else { u.sense }))
+                    .collect::<Vec<_>>();
+                if flip {
+                    uses.reverse();
+                }
+                uses
+            })
+            .collect::<Vec<_>>();
+        let loops = d.exact_loops(&to, &seq, &doc()).unwrap();
+        d.edit_face(id, |r| {
+            r.surface = to;
+            r.loops = loops;
+            if flip {
+                r.sides.reverse();
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reoriented_grids_keep_history_and_respect_selection() {
+        for n in [2, 3, 4, 8, 16, 100] {
+            let mut d = lattice([20., 10., 5.], [n, 1, 1]).draft;
+            let patches = d
+                .faces()
+                .filter_map(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return None;
+                    };
+                    let h = p.frame();
+                    (h.z().z > 0.9).then_some((f.id(), *h))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(patches.len(), n);
+            for (i, &(id, frame)) in patches.iter().enumerate().skip(1) {
+                let flip = i % 2 == 1;
+                let h = frame.turned(i as f64 * 0.413).unwrap();
+                let o = h.origin() + *h.x() * 2.75;
+                let h = Frame::new(o, if flip { -*h.z() } else { *h.z() }, *h.x()).unwrap();
+                reframe(&mut d, id, Surface::Plane(Plane::new(h)), flip);
+            }
+            let b = d.finish(&doc()).unwrap().0;
+            let pair = [patches[0].0, patches[1].0];
+            let subset = BTreeSet::from(pair);
+            let mut ask = Dissolve {
+                scope: DissolveScope::Faces(&subset),
+                curves: false,
+                ..Default::default()
+            };
+            let one = run(&b, &ask);
+            assert_eq!(one.faces().len() + 1, b.faces().len());
+            assert_eq!(one.vertices().len(), b.vertices().len());
+            ask.separate.insert((pair[1], pair[0]));
+            assert!(b.dissolve(&ask, &doc()).unwrap().result.is_none());
+            let all = run(&b, &Dissolve::default());
+            assert_eq!(counts(&all.edit()), (6, 12, 8));
+            assert!(
+                all.dissolve(&Dissolve::default(), &doc())
+                    .unwrap()
+                    .result
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn either_generator_may_be_the_kept_seam() {
+        let b = generate(Kind::Cylinder, 3, 2)
+            .unwrap()
+            .draft
+            .finish(&doc())
+            .unwrap()
+            .0;
+        let lines = b.splits().into_iter().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        for (gone, kept) in [(lines[0], lines[1]), (lines[1], lines[0])] {
+            let selection = BTreeSet::from([gone]);
+            let ask = Dissolve {
+                scope: DissolveScope::Edges(&selection),
+                protected: BTreeSet::from([kept]),
+                ..Default::default()
+            };
+            let c = run(&b, &ask);
+            assert!(c.edge(gone).is_none());
+            let [f, g] = c.edge_face_pair(kept).unwrap();
+            assert_eq!(f, g);
+            assert_eq!(c.faces().len(), 3);
+        }
+    }
+
+    #[test]
+    fn displaced_and_reversed_cylinder_frames() {
+        for flip in [false, true] {
+            let mut d = generate(Kind::Cylinder, 3, 2).unwrap().draft;
+            let (id, c) = d
+                .faces()
+                .find_map(|f| match f.surface() {
+                    Surface::Cylinder(c) => Some((f.id(), *c)),
+                    _ => None,
+                })
+                .unwrap();
+            let h = c.frame().offset(5.).unwrap().turned(0.7).unwrap();
+            let h = if flip { h.half_turn_about_x() } else { h };
+            let s = scx_surface::Cylinder::new(h, c.radius(), c.sense()).unwrap();
+            reframe(&mut d, id, Surface::Cylinder(s), false);
+            let b = d.finish(&doc()).unwrap().0;
+            let c = run(&b, &Dissolve::default());
+            assert_eq!(counts(&c.edit()), (3, 3, 2));
+        }
+    }
+
+    #[test]
+    fn guards_and_vertex_requests_are_local() {
+        let l = lattice([10.; 3], [2, 1, 1]);
+        let divider = l.edges[&(1, [1, 0, 1])];
+        let b = l.draft.finish(&doc()).unwrap().0;
+        let sel = BTreeSet::from([divider]);
+        let ask = Dissolve {
+            scope: DissolveScope::Edges(&sel),
+            protected: sel.clone(),
+            ..Default::default()
+        };
+        let noop = b.dissolve(&ask, &doc()).unwrap();
+        assert!(noop.result.is_none());
+        assert_eq!(
+            noop.skipped.get(&divider.into()),
+            Some(&DissolveSkip::Protected)
+        );
+        let ends = b.edge(divider).unwrap().ends();
+        let c = run(
+            &b,
+            &Dissolve {
+                curves: false,
+                ..Default::default()
+            },
+        );
+        let chosen = BTreeSet::from([ends[0]]);
+        let d = run(
+            &c,
+            &Dissolve {
+                scope: DissolveScope::Vertices(&chosen),
+                ..Default::default()
+            },
+        );
+        assert!(d.vertex(ends[0]).is_none() && d.vertex(ends[1]).is_some());
+        assert_eq!(d.edges().len() + 1, c.edges().len());
+    }
+
+    #[test]
+    fn cleanup_preserves_open_shells_cavities_and_periodic_bodies() {
+        for kind in [
+            Kind::QuadSheet,
+            Kind::TriSheet,
+            Kind::Holed,
+            Kind::Cavity,
+            Kind::Cylinder,
+            Kind::Sphere,
+            Kind::Cone,
+            Kind::Torus,
+        ] {
+            for n in [2, 3, 4, 8] {
+                let mut d = generate(kind, 0, n).unwrap().draft;
+                if matches!(kind, Kind::Sphere) {
+                    share_poles(&mut d);
+                }
+                let b = d.finish(&doc()).unwrap().0;
+                let out = b.dissolve(&Dissolve::default(), &doc()).unwrap();
+                let Some((c, _)) = out.result else {
+                    assert!(matches!(kind, Kind::Cavity | Kind::Holed));
+                    continue;
+                };
+                checked(&c.edit());
+                assert_eq!(c.lumps().count(), b.lumps().count());
+                assert_eq!(c.shells().len(), b.shells().len());
+                assert!(
+                    c.dissolve(&Dissolve::default(), &doc())
+                        .unwrap()
+                        .result
+                        .is_none(),
+                    "{kind:?} {n}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn different_nets_and_analytic_plane() {
+        use scx_num::extent2d::Extent2d;
+        use scx_nurbs_surface::ParamAxis::{U, V};
+        for mixed in [true, false] {
+            let mut d = lattice([8.; 3], [2, 1, 1]).draft;
+            let patches = d
+                .faces()
+                .filter_map(|f| match f.surface() {
+                    Surface::Plane(p) if p.frame().z().z > 0.9 => Some((f.id(), *p)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for (i, (id, p)) in patches.into_iter().enumerate() {
+                if mixed && i == 0 {
+                    continue;
+                }
+                let net = p
+                    .to_nurbs(&Extent2d::from_bounds(-16., -16., 16., 16.).unwrap())
+                    .unwrap();
+                let net = if i == 0 {
+                    net
+                } else {
+                    net.elevate(U, 1).unwrap().insert_knot(V, -8., 1).unwrap()
+                };
+                d.edit_face(id, |r| r.surface = Surface::Nurbs(net.into()))
+                    .unwrap();
+            }
+            let b = d.finish(&doc()).unwrap().0;
+            let c = run(&b, &Dissolve::default());
+            assert_eq!(c.faces().len(), 6, "mixed={mixed}");
+        }
+    }
+
+    #[test]
+    fn tiny_offsets_and_turns_are_not_redundant() {
+        let gap = doc().resolution().zone().mm() / 128.;
+        for tilt in [true, false] {
+            let mut d = lattice([8.; 3], [2, 1, 1]).draft;
+            let patches = d
+                .faces()
+                .filter_map(|f| match f.surface() {
+                    Surface::Plane(p) if p.frame().z().z > 0.9 => Some((f.id(), *p.frame())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let (id, h) = patches[0];
+            let h = if tilt {
+                Frame::new(h.origin(), *h.z() + *h.x() * (gap / 16.), *h.x()).unwrap()
+            } else {
+                h.offset(gap).unwrap()
+            };
+            d.edit_face(id, |r| r.surface = Surface::Plane(Plane::new(h)))
+                .unwrap();
+            let b = d.finish(&doc()).unwrap().0;
+            let set = patches.iter().map(|p| p.0).collect();
+            let q = Dissolve {
+                scope: DissolveScope::Faces(&set),
+                curves: false,
+                ..Default::default()
+            };
+            assert!(b.dissolve(&q, &doc()).unwrap().result.is_none());
+        }
+        for radial in [true, false] {
+            let mut d = generate(Kind::Cylinder, 3, 2).unwrap().draft;
+            let (id, c) = d
+                .faces()
+                .find_map(|f| match f.surface() {
+                    Surface::Cylinder(c) => Some((f.id(), *c)),
+                    _ => None,
+                })
+                .unwrap();
+            let h = c.frame();
+            let h = if radial {
+                *h
+            } else {
+                Frame::new(h.origin() + *h.x() * gap, *h.z(), *h.x()).unwrap()
+            };
+            let r = if radial {
+                Length::from_mm(c.radius().mm() + gap)
+            } else {
+                c.radius()
+            };
+            let changed = scx_surface::Cylinder::new(h, r, c.sense()).unwrap();
+            d.edit_face(id, |r| r.surface = Surface::Cylinder(changed))
+                .unwrap();
+            let b = d.finish(&doc()).unwrap().0;
+            assert!(
+                b.dissolve(&Dissolve::default(), &doc())
+                    .unwrap()
+                    .result
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn rotated_periodic_frames() {
+        for kind in [Kind::Cone, Kind::Torus, Kind::Sphere] {
+            let mut d = generate(kind, 3, 4).unwrap().draft;
+            if matches!(kind, Kind::Sphere) {
+                share_poles(&mut d);
+            }
+            let (id, s) = d
+                .faces()
+                .find_map(|f| {
+                    Some((
+                        f.id(),
+                        match f.surface() {
+                            Surface::Sphere(s) => Surface::Sphere(
+                                scx_surface::Sphere::new(
+                                    s.frame().turned(0.325).unwrap(),
+                                    s.radius(),
+                                    s.sense(),
+                                )
+                                .unwrap(),
+                            ),
+                            Surface::Torus(t) => Surface::Torus(
+                                scx_surface::Torus::new(
+                                    t.frame().turned(0.325).unwrap(),
+                                    t.major(),
+                                    t.minor(),
+                                    t.sense(),
+                                )
+                                .unwrap(),
+                            ),
+                            Surface::Cone(c) => Surface::Cone(
+                                scx_surface::Cone::new(
+                                    c.frame().turned(0.325).unwrap(),
+                                    c.radius(),
+                                    c.half_angle(),
+                                    c.sense(),
+                                )
+                                .unwrap(),
+                            ),
+                            _ => return None,
+                        },
+                    ))
+                })
+                .unwrap();
+            reframe(&mut d, id, s, false);
+            let b = d.finish(&doc()).unwrap().0;
+            let c = run(&b, &Dissolve::default());
+            assert_eq!(
+                c.faces().len(),
+                if matches!(kind, Kind::Cone) { 2 } else { 1 },
+                "{kind:?}"
+            );
+        }
+    }
+    #[test]
+    fn individual_pole_runs_keep_their_vertices_and_ancestry() {
+        for kind in [Kind::Sphere, Kind::Cone] {
+            for scaled in [true, false] {
+                let mut d = generate(kind, if scaled { 3 } else { 0 }, 100)
+                    .unwrap()
+                    .draft;
+                if scaled {
+                    stretch(&mut d);
+                }
+                let b = d.finish(&doc()).unwrap().0;
+                let poles = b
+                    .edges()
+                    .filter(|e| e.shape() == &EdgeShape::Collapsed)
+                    .map(|e| (e.id(), e.start().id()))
+                    .collect::<Vec<_>>();
+                let (c, history) = b
+                    .dissolve(&Dissolve::default(), &doc())
+                    .unwrap()
+                    .result
+                    .unwrap();
+                checked(&c.edit());
+                assert_eq!((c.edges().len(), c.vertices().len()), (3, 2));
+                for &(id, v) in &poles {
+                    let ids = history.edges.kept(id);
+                    assert_eq!(ids.len(), 1);
+                    let e = c.edge(ids[0]).unwrap();
+                    assert_eq!(e.shape(), &EdgeShape::Collapsed);
+                    assert_eq!((e.start().id(), e.end().id()), (v, v));
+                }
+                assert!(
+                    c.dissolve(&Dissolve::default(), &doc())
+                        .unwrap()
+                        .result
+                        .is_none()
+                );
+                let (id, vertex) = poles[10];
+                let ask = Dissolve {
+                    protected: BTreeSet::from([id]),
+                    ..Default::default()
+                };
+                let c = run(&b, &ask);
+                assert_eq!(c.edge(id).unwrap().start().id(), vertex);
+                assert!(c.dissolve(&ask, &doc()).unwrap().result.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_lunes_with_independent_polar_axes() {
+        // A new pole must not fall on an unsplit meridian or inside
+        // the recharted patch. Use unequal lunes for the two-face case.
+        for n in [2, 3, 4] {
+            let mut d = generate(Kind::Sphere, 0, n.max(3)).unwrap().draft;
+            if n == 2 {
+                let b = d.finish(&doc()).unwrap().0;
+                let ids = b.faces().take(2).map(scx_brep::Face::id).collect();
+                d = run(
+                    &b,
+                    &Dissolve {
+                        scope: DissolveScope::Faces(&ids),
+                        ..Default::default()
+                    },
+                )
+                .edit();
+            }
+            let f = d.faces().nth(1).unwrap();
+            let id = f.id();
+            let Surface::Sphere(s) = f.surface() else {
+                panic!()
+            };
+            let h = s.frame();
+            let angle = if n == 3 { PI / 2. } else { PI / 4. };
+            let frame = Frame::new(h.origin(), *h.turned(angle).unwrap().x(), *h.z()).unwrap();
+            let sphere = scx_surface::Sphere::new(frame, s.radius(), s.sense()).unwrap();
+            reframe(&mut d, id, Surface::Sphere(sphere), false);
+            let b = d.finish_checking_all(&doc()).unwrap().0;
+            assert_eq!(b.faces().len(), n);
+            let c = run(&b, &Dissolve::default());
+            assert_eq!(
+                (c.faces().len(), c.edges().len(), c.vertices().len()),
+                (1, 3, 2)
+            );
+        }
+    }
+    fn stretch(d: &mut Draft) {
+        let map =
+            scx_num::math::Affine::from_axes(Vec3::X * 2., Vec3::Y * 3., Vec3::Z, Point3::ORIGIN);
+        d.transform(&map, &doc()).unwrap();
+    }
+
+    #[test]
+    fn affine_cylinder_across_the_unmarked_cut() {
+        use scx_nurbs_surface::ParamAxis::U;
+        // The two end strips share the very same closed rational net.
+        // Select each ruling in turn, including the one crossing the cut.
+        for n in [3, 4, 8] {
+            let mut d = generate(Kind::Cylinder, 0, n).unwrap().draft;
+            stretch(&mut d);
+            let b = d.finish(&doc()).unwrap().0;
+            let dividers = b.splits();
+            assert_eq!(dividers.len(), n);
+            for e in dividers {
+                let [a, z] = b.edge_face_pair(e).unwrap();
+                let wall = b.face(a).unwrap().surface();
+                assert_eq!(wall, b.face(z).unwrap().surface());
+                assert_eq!(wall.exact_net().unwrap().period(U), None);
+                let selection = BTreeSet::from([e]);
+                let ask = Dissolve {
+                    scope: DissolveScope::Edges(&selection),
+                    ..Default::default()
+                };
+                let c = run(&b, &ask);
+                assert_eq!(counts(&c.edit()), (n + 1, 3 * (n - 1), 2 * (n - 1)));
+                assert!(c.edge(e).is_none());
+                // Across the cut only the period flag may change. In
+                // particular the joint must not be hidden by moving
+                // the seam or inserting knots in the returned net.
+                let net = wall.exact_net().unwrap();
+                let result = c.face(a.min(z)).unwrap().surface().exact_net().unwrap();
+                let [left, right] =
+                    [a, z].map(|id| b.face(id).unwrap().uv_box().unwrap().x_interval().mid());
+                if (left - right).abs() > PI {
+                    assert_eq!(&net.clone().with_period(U).unwrap(), result);
+                } else {
+                    assert_eq!(net, result);
+                }
+                let full = run(&c, &Dissolve::default());
+                assert_eq!(counts(&full.edit()), (3, 3, 2));
+                assert!(
+                    full.dissolve(&Dissolve::default(), &doc())
+                        .unwrap()
+                        .result
+                        .is_none()
+                );
+                for blocked in [
+                    Dissolve {
+                        protected: selection.clone(),
+                        ..ask.clone()
+                    },
+                    Dissolve {
+                        separate: BTreeSet::from([(z, a)]),
+                        ..ask.clone()
+                    },
+                ] {
+                    let result = b.dissolve(&blocked, &doc()).unwrap();
+                    assert!(result.result.is_none());
+                    assert_eq!(
+                        result.skipped.get(&e.into()),
+                        Some(&DissolveSkip::Protected)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn translating_a_rational_wall_keeps_its_interior_joins() {
+        for (segments, sx, sy, sz) in [(8, 8., 12., 10.), (4, 2., 3., 1.), (10, 2., 3., 1.)] {
+            for origin in [
+                Point3::ORIGIN,
+                Point3::new(100., 300., -20.),
+                Point3::new(1e6, 3e6, -2e5),
+                Point3::new(-1e5, -3e5, 2e4),
+            ] {
+                let mut d = generate(Kind::Cylinder, 0, segments).unwrap().draft;
+                let map = scx_num::math::Affine::from_axes(
+                    Vec3::X * sx,
+                    Vec3::Y * sy,
+                    Vec3::Z * sz,
+                    origin,
+                );
+                d.transform(&map, &doc()).unwrap();
+                let b = d.finish(&doc()).unwrap().0;
+                let c = run(&b, &Dissolve::default());
+                assert_eq!(counts(&c.edit()), (3, 3, 2));
+            }
+        }
+    }
+
+    #[test]
+    fn a_smooth_cut_alone_does_not_prove_continuation() {
+        use scx_nurbs_surface::ParamAxis::U;
+        let mut d = generate(Kind::Cylinder, 0, 4).unwrap().draft;
+        stretch(&mut d);
+        for t in [0., 1e6] {
+            let mut d = d.clone();
+            d.transform(
+                &scx_num::math::Affine::translation(Vec3::new(t, 3. * t, -t * 0.2)),
+                &doc(),
+            )
+            .unwrap();
+            let b = d.finish(&doc()).unwrap().0;
+            let e = b
+                .splits()
+                .into_iter()
+                .find(|&e| {
+                    let [a, z] = b
+                        .edge_face_pair(e)
+                        .unwrap()
+                        .map(|id| b.face(id).unwrap().uv_box().unwrap().x_interval().mid());
+                    (a - z).abs() > PI
+                })
+                .unwrap();
+            let mut changed = b.edit();
+            for id in b.edge_face_pair(e).unwrap() {
+                let net = b.face(id).unwrap().surface().exact_net().unwrap();
+                let mut points = net.points().clone();
+                // The first derivative is unchanged. The second row
+                // beyond the cut makes the continuation a different conic.
+                points.row_mut(2).unwrap()[0][0] += doc().resolution().zone().mm() / 128.;
+                let modified = net.with_points(points).unwrap();
+                assert!(modified.closes_smoothly(U));
+                changed
+                    .edit_face(id, |r| r.surface = Surface::Nurbs(modified.into()))
+                    .unwrap();
+            }
+            let c = changed.finish(&doc()).unwrap().0;
+            let selection = BTreeSet::from([e]);
+            let ask = Dissolve {
+                scope: DissolveScope::Edges(&selection),
+                ..Default::default()
+            };
+            assert!(c.dissolve(&ask, &doc()).unwrap().result.is_none());
+        }
+    }
+
+    #[test]
+    fn affine_trims_share_a_carrier_without_moving_the_seam() {
+        for (kind, faces) in [
+            (Kind::Sphere, 1),
+            (Kind::Cylinder, 3),
+            (Kind::Cone, 2),
+            (Kind::Torus, 1),
+        ] {
+            for n in [2, 3, 4, 16] {
+                let mut d = generate(kind, 0, n).unwrap().draft;
+                if matches!(kind, Kind::Sphere) {
+                    share_poles(&mut d);
+                }
+                stretch(&mut d);
+                let b = d.finish(&doc()).unwrap().0;
+                let c = run(&b, &Dissolve::default());
+                assert_eq!(c.faces().len(), faces, "{kind:?} n={n}");
+                assert!(
+                    c.dissolve(&Dissolve::default(), &doc())
+                        .unwrap()
+                        .result
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn independent_ellipsoid_strips_and_curvature_break() {
+        use scx_nurbs_surface::ParamAxis::U;
+        for split in [true, false] {
+            for change in [None, Some(1), Some(2)] {
+                let mut d = generate(Kind::Sphere, 0, 2).unwrap().draft;
+                share_poles(&mut d);
+                stretch(&mut d);
+                let pieces = d
+                    .faces()
+                    .map(|f| {
+                        (
+                            f.id(),
+                            f.surface().exact_net().unwrap().clone(),
+                            f.uv_box().unwrap().x_interval().mid(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                for (id, mut n, mid) in pieces {
+                    if let Some(step) = change {
+                        // Move one control point on just one row; a
+                        // second-row change preserves the first jet.
+                        let i = n.knots(U).partition_point(|&x| x < 0.) - 1;
+                        let mut points = n.points().clone();
+                        points.row_mut(i + step).unwrap()[2][2] +=
+                            doc().resolution().zone().mm() / 128.;
+                        n = n.with_points(points).unwrap();
+                    }
+                    if split {
+                        let (lo, hi) = n.split(U, 0.).unwrap();
+                        n = if mid < 0. { lo } else { hi };
+                    }
+                    d.edit_face(id, |r| r.surface = Surface::Nurbs(n.into()))
+                        .unwrap();
+                }
+                let b = d.finish(&doc()).unwrap().0;
+                if change.is_some() {
+                    let result = b.dissolve(&Dissolve::default(), &doc()).unwrap();
+                    assert!(result.result.is_none(), "split={split} change={change:?}");
+                } else {
+                    let c = run(&b, &Dissolve::default());
+                    assert_eq!(
+                        (c.faces().len(), c.edges().len(), c.vertices().len()),
+                        (1, 3, 2)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uncertain_joint_does_not_block_a_separate_exact_cut() {
+        let mut d = lattice([12., 8., 8.], [3, 1, 1]).draft;
+        let mut patches = d
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Plane(p) if p.frame().z().z > 0.9 => {
+                    Some((f.id(), *p.frame(), f.uv_box()?.min().x))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        patches.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let (id, h, _) = patches[0];
+        let h = h.turned(0.31).unwrap();
+        reframe(&mut d, id, Surface::Plane(Plane::new(h)), false);
+        let (last, h, _) = patches[2];
+        let h = h.offset(doc().resolution().zone().mm() / 128.).unwrap();
+        d.edit_face(last, |r| r.surface = Surface::Plane(Plane::new(h)))
+            .unwrap();
+        let b = d.finish(&doc()).unwrap().0;
+        let set = patches.iter().map(|t| t.0).collect();
+        let ask = Dissolve {
+            scope: DissolveScope::Faces(&set),
+            curves: false,
+            ..Default::default()
+        };
+        let result = b.dissolve(&ask, &doc()).unwrap();
+        assert_eq!(result.healed.faces.len(), 1);
+        let c = result.result.unwrap().0;
+        assert_eq!(
+            c.face(last).unwrap().surface(),
+            b.face(last).unwrap().surface()
+        );
+    }
+
+    #[test]
+    fn ambiguous_plane_groups_do_not_depend_on_face_numbers() {
+        for kind in [Kind::TriSheet, Kind::QuadSheet] {
+            let mut reference = None;
+            for mode in 0..3 {
+                let mut d = generate(kind, 1, 8).unwrap().draft;
+                let original = d
+                    .faces()
+                    .map(|f| (f.id(), f.record().clone()))
+                    .collect::<Vec<_>>();
+                let mut ids = original.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+                match mode {
+                    1 => ids.reverse(),
+                    2 => ids.rotate_left(original.len() / 3),
+                    _ => (),
+                }
+                for (&id, (_, record)) in ids.iter().zip(original) {
+                    d.edit_face(id, |r| *r = record).unwrap();
+                }
+                let b = d.finish_checking_all(&doc()).unwrap().0;
+                let done = b.dissolve(&Dissolve::default(), &doc()).unwrap();
+                let mut groups = BTreeMap::new();
+                for (i, &id) in ids.iter().enumerate() {
+                    let kept = done
+                        .result
+                        .as_ref()
+                        .map_or(id, |(_, changes)| changes.faces.kept(id)[0]);
+                    groups.entry(kept).or_insert_with(Vec::new).push(i);
+                }
+                let mut partition = groups.into_values().collect::<Vec<_>>();
+                partition.sort();
+                if let Some(expected) = &reference {
+                    assert_eq!(expected, &partition);
+                } else {
+                    reference = Some(partition);
+                }
+                if let Some((c, _)) = done.result {
+                    c.edit().finish_checking_all(&doc()).unwrap();
+                    assert!(
+                        c.dissolve(&Dissolve::default(), &doc())
+                            .unwrap()
+                            .result
+                            .is_none()
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn noisy_grids_do_not_walk_between_almost_parallel_planes() {
+        for kind in [Kind::QuadSheet, Kind::TriSheet, Kind::Cavity] {
+            for n in [4, 8, 16] {
+                let b = generate(kind, 3, n)
+                    .unwrap()
+                    .draft
+                    .finish(&doc())
+                    .unwrap()
+                    .0;
+                let first = b.dissolve(&Dissolve::default(), &doc()).unwrap();
+                if let Some((c, _)) = first.result {
+                    checked(&c.edit());
+                    assert_eq!(b.shells().len(), c.shells().len());
+                    assert!(
+                        c.dissolve(&Dissolve::default(), &doc())
+                            .unwrap()
+                            .result
+                            .is_none()
+                    );
+                } else {
+                    assert!(
+                        first
+                            .skipped
+                            .values()
+                            .any(|&why| why == DissolveSkip::Ambiguous)
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn round_and_spline_rims_keep_their_support() {
+        let (d, _, _, _) = disc_of_two_arcs(0., None);
+        let b = d.finish(&doc()).unwrap().0;
+        let c = run(&b, &Dissolve::default());
+        assert_eq!(c.edges().len(), 1);
+        for separate in [false, true] {
+            let (mut d, _, ids) = line_and_arc_plate(true);
+            let EdgeShape::Curve { interval, .. } =
+                d.edge(ids[1]).unwrap().shape().unwrap().clone()
+            else {
+                panic!("missing curve");
+            };
+            let (v, b) = d.split_edge(ids[1], interval.mid()).unwrap();
+            if separate {
+                let g = d.edge_mut(b).unwrap();
+                let EdgeShape::Curve { curve, interval } = &mut g.shape else {
+                    panic!("missing arc");
+                };
+                *curve = Curve::Nurbs(curve.nurbs_over(*interval).unwrap().into());
+            }
+            let b = d.finish(&doc()).unwrap().0;
+            let chosen = BTreeSet::from([v]);
+            let c = run(
+                &b,
+                &Dissolve {
+                    scope: DissolveScope::Vertices(&chosen),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(c.edges().len() + 1, b.edges().len());
+        }
+    }
+    #[test]
+    fn profiles_and_their_analytic_neighbours() {
+        use scx_num::extent2d::Extent2d;
+        use scx_surface::{Extrusion, Procedural, Revolution};
+        let range = Extent1d::new(-16., 16.).unwrap();
+        for offset in [false, true] {
+            let mut d = lattice([8.; 3], [2, 1, 1]).draft;
+            let (id, mut h) = d
+                .faces()
+                .find_map(|f| match f.surface() {
+                    Surface::Plane(p) if p.frame().z().z > 0.9 => Some((f.id(), *p.frame())),
+                    _ => None,
+                })
+                .unwrap();
+            if offset {
+                h = h.offset(-0.25).unwrap();
+            }
+            let g = Curve::Line(Line::new(h.origin(), *h.x()).unwrap());
+            let strip = Extrusion::new(&g, range, *h.y(), range).unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(strip).unwrap()));
+            let s = if offset {
+                s.offset(
+                    Length::from_mm(0.25),
+                    Extent2d::from_intervals(range, range),
+                    1e-8,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .0
+            } else {
+                s
+            };
+            d.edit_face(id, |r| r.surface = s).unwrap();
+            let b = d.finish(&doc()).unwrap().0;
+            assert_eq!(run(&b, &Dissolve::default()).faces().len(), 6);
+        }
+        let mut d = generate(Kind::Cylinder, 0, 4).unwrap().draft;
+        let (id, h) = d
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Cylinder(c) => Some((f.id(), *c.frame())),
+                _ => None,
+            })
+            .unwrap();
+        let g = Curve::Line(Line::new(h.origin() + *h.x(), *h.z()).unwrap());
+        let wall = Revolution::new(&g, Extent1d::new(0., 2.).unwrap(), h.origin(), *h.z()).unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(wall).unwrap()));
+        reframe(&mut d, id, s, false);
+        let b = d.finish(&doc()).unwrap().0;
+        assert_eq!(run(&b, &Dissolve::default()).faces().len(), 3);
+    }
+    #[test]
+    fn reversed_segments_of_an_ellipse() {
+        use scx_num::math::Affine;
+        let (mut d, _, edges) = line_and_arc_plate(false);
+        let EdgeShape::Curve { interval, .. } = d.edge(edges[1]).unwrap().shape().unwrap().clone()
+        else {
+            panic!("missing curve");
+        };
+        let (v, b) = d.split_edge(edges[1], interval.mid()).unwrap();
+        let t = Affine::from_axes(Vec3::X * 2., Vec3::Y * 3., Vec3::Z, Point3::ORIGIN);
+        d.transform(&t, &doc()).unwrap();
+        d.turn_edge(b);
+        let b = d.finish(&doc()).unwrap().0;
+        let chosen = BTreeSet::from([v]);
+        let c = run(
+            &b,
+            &Dissolve {
+                scope: DissolveScope::Vertices(&chosen),
+                ..Default::default()
+            },
+        );
+        assert_eq!(c.edges().len(), 4);
+        assert!(c.edges().any(|e| matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Ellipse(_),
+                ..
+            }
+        )));
+    }
+}
