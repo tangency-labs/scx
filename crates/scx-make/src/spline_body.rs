@@ -302,76 +302,116 @@ fn nest_cavities(
             own.extend(ends.flat_map(|&(e, _)| edge_ends(body, e).into_iter().flatten()));
         }
     }
-    // Each solid piece by itself: one standing in another's cavity lies over it until the
-    // cavity is cut, and a point asked of both would be told by whichever a ray meets first.
-    let mut solids = Vec::new();
-    for (o, side) in laid.sides.iter().enumerate() {
-        if !in_cavity(o) {
-            solids.push((o, side.region, piece_alone(draft, body, laid, o, cx)?));
-        }
-    }
-    let on_solid: BTreeSet<usize> = solids
+    let on_solid: BTreeSet<usize> = points
         .iter()
-        .filter_map(|(o, ..)| points.get(*o))
-        .flatten()
-        .copied()
+        .enumerate()
+        .filter(|(o, _)| !in_cavity(*o))
+        .flat_map(|(_, own)| own.iter().copied())
         .collect();
-    for (p, side) in laid.sides.iter().enumerate() {
+    let mut linings = Vec::new();
+    for (p, &side) in laid.sides.iter().enumerate() {
         if !in_cavity(p) {
             continue;
         }
         let (Some(face), Some(own)) = (first_face.get(p).copied().flatten(), points.get(p)) else {
             continue;
         };
-        let place = |cause| refuse(SplineBodyFault::Cavity { face, cause });
         // A corner that is a solid piece's own as well is not asked about: it touches there.
         if !own.is_disjoint(&on_solid) {
-            return Err(place(CavityCause::Touching));
+            return Err(refuse(SplineBodyFault::Cavity {
+                face,
+                cause: CavityCause::Touching,
+            }));
         }
-        let corners: Vec<Point3> = own
-            .iter()
-            .filter_map(|&v| body.points.get(v).copied())
-            .collect();
-        // The smallest solid piece all of them are in: of two around the lining, one is in a
-        // cavity of the other. A lining partly in a piece bounds no cavity.
-        let mut around: Option<(f64, RegionId)> = None;
-        for (_, region, alone) in &solids {
-            let mut inside = 0;
-            for &at in &corners {
-                match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
-                    Ok(PointClass::In(r)) => inside += usize::from(r == *region),
-                    // On the boundary (or any later answer): no region to put it in.
-                    Ok(_) => return Err(place(CavityCause::Touching)),
-                    Err(e) => {
-                        cx.stop.check()?;
-                        return Err(place(CavityCause::Query(e)));
-                    }
-                }
-            }
-            if inside == 0 {
-                continue;
-            }
-            if inside < corners.len() {
-                return Err(place(CavityCause::Outside));
-            }
-            let across = alone
-                .bounding_box()
-                .map_or(f64::INFINITY, |b| (b.max() - b.min()).length());
-            if around.is_none_or(|(least, _)| across < least) {
-                around = Some((across, *region));
+        let corners = own.iter().filter_map(|&v| body.points.get(v).copied());
+        linings.push(Lining {
+            face,
+            side,
+            corners: corners.collect(),
+            around: None,
+        });
+    }
+    // Each solid piece by itself: one standing in another's cavity lies over it until the
+    // cavity is cut, and a point asked of both would be told by whichever a ray meets first.
+    // One at a time: each is as large as the draft, whose tables keep the places of what is
+    // taken away.
+    for (o, side) in laid.sides.iter().enumerate() {
+        if in_cavity(o) || linings.is_empty() {
+            continue;
+        }
+        let alone = piece_alone(draft, body, laid, o, cx)?;
+        let across = alone
+            .bounding_box()
+            .map_or(f64::INFINITY, |b| (b.max() - b.min()).length());
+        for lining in &mut linings {
+            if lining.within(&alone, side.region, budget, cx)?
+                && lining.around.is_none_or(|(least, _)| across < least)
+            {
+                lining.around = Some((across, side.region));
             }
         }
-        let (_, region) = around.ok_or_else(|| place(CavityCause::Outside))?;
+    }
+    for lining in linings {
+        let (_, region) = lining
+            .around
+            .ok_or_else(|| lining.refused(CavityCause::Outside))?;
         let void = draft.add_region(false)?;
-        if let Some(shell) = draft.shell_mut(side.inside) {
+        if let Some(shell) = draft.shell_mut(lining.side.inside) {
             shell.region = region;
         }
-        if let Some(shell) = draft.shell_mut(side.out) {
+        if let Some(shell) = draft.shell_mut(lining.side.out) {
             shell.region = void;
         }
-        draft.remove_region(side.region);
+        draft.remove_region(lining.side.region);
     }
     Ok(())
+}
+
+/// A cavity's lining to be put in a solid piece ([`nest_cavities`]).
+struct Lining {
+    /// Its first face, by which it is refused.
+    face: usize,
+    side: Side,
+    corners: Vec<Point3>,
+    /// The smallest solid piece so far that all its corners are in, by the diagonal of its box: of
+    /// two around the lining, one is in a cavity of the other.
+    around: Option<(f64, RegionId)>,
+}
+
+impl Lining {
+    fn refused(&self, cause: CavityCause) -> MakeError {
+        refuse(SplineBodyFault::Cavity {
+            face: self.face,
+            cause,
+        })
+    }
+
+    /// Whether all its corners are in `alone`, a solid piece whose inside is `region`, and not
+    /// none of them. A lining partly in a piece bounds no cavity.
+    fn within(
+        &self,
+        alone: &Brep,
+        region: RegionId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, MakeError> {
+        let mut inside = 0;
+        for &at in &self.corners {
+            match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
+                Ok(PointClass::In(r)) => inside += usize::from(r == region),
+                // On the boundary (or any later answer): no region to put it in.
+                Ok(_) => return Err(self.refused(CavityCause::Touching)),
+                Err(e) => {
+                    cx.stop.check()?;
+                    return Err(self.refused(CavityCause::Query(e)));
+                }
+            }
+        }
+        if inside > 0 && inside < self.corners.len() {
+            return Err(self.refused(CavityCause::Outside));
+        }
+        Ok(inside > 0)
+    }
 }
 
 /// Piece `o` of `draft` finished by itself: every face, edge and point of the others taken away.
