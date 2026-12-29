@@ -299,12 +299,13 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
             _ => return Err(LipCause::ArcAtCorner),
         }
     }
-    // A line of which nothing is left, or that runs the other way.
+    // A line of which nothing is left, or that runs the other way. One that is not moved is as it
+    // was, however short.
     let closed = |(was, is): (&Piece, &Piece)| {
         let d = was.b - was.a;
         was.arc.is_none() && (is.b - is.a).dot(d) <= tol * d.length()
     };
-    if pieces.iter().zip(&out).any(closed) {
+    if w != 0.0 && pieces.iter().zip(&out).any(closed) {
         return Err(LipCause::OffsetClosesEdge);
     }
     Ok(out)

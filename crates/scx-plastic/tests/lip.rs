@@ -495,3 +495,35 @@ fn a_rim_band_is_the_exact_footprint() {
         LipCause::Size
     );
 }
+
+/// A side of the rim too short to be told from nothing at the body's size is not closed by an
+/// offset that does not move it: the band drawn up to the rim itself is there, with the short
+/// side in a corner that stands into the face or out of it.
+#[test]
+fn a_band_up_to_the_rim_keeps_its_short_sides() {
+    let c = 1e-4;
+    let opening = polygon(&[(-5.0, -5.0), (-5.0, 0.0), (0.0, 0.0), (0.0, -5.0)]);
+    // an L, the corner at (5, 5) cut across by 0.00014
+    let outer = polygon(&[
+        (-20.0, -20.0),
+        (20.0, -20.0),
+        (20.0, 5.0),
+        (5.0 + c, 5.0),
+        (5.0, 5.0 + c),
+        (5.0, 20.0),
+        (-20.0, 20.0),
+    ]);
+    let body = rim(outer, opening, 4.0);
+    let at = Point3::new(-10.0, -10.0, 4.0);
+    let band = |free| rim_band(&body, at, 1.0, free, Rim::Outer, &doc());
+    // its length along the rim, five corners it is mitred at, and the two half ones it goes round
+    let round = 160.0 - 2.0 * c + c * 2.0_f64.sqrt();
+    let area = round - 5.0 + 2.0 * (2.0_f64.sqrt() - 1.0);
+    near(
+        band(0.0).unwrap().region.area(),
+        area,
+        "the band up to the rim",
+    );
+    // moved out by more than the short side holds, that side is closed
+    assert_eq!(band(1.0).unwrap_err(), LipCause::OffsetClosesEdge);
+}
