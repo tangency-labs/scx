@@ -266,6 +266,8 @@ pub fn stack_bores(
     }
     for &(i, foot) in &feet {
         for (&level, &width) in widths.range(foot.level..) {
+            // the buckets looked in, a fixed number at each width, whether they hold any or not
+            meter.tick()?;
             for near in around(foot.cell(width)) {
                 for &j in cells.get(&(level, near)).into_iter().flatten() {
                     if level == foot.level && i >= j {
@@ -551,8 +553,10 @@ impl Foot {
         let end = q + *b.axis * b.t[0];
         // Past a right angle there is no more to part by; the last term is for rounding.
         let sine = (tol / reach(b)).min(1.0);
-        let drift = tol + sine * (norm(end) + tol) + 1e-12 * (norm(q) + norm(centre));
-        if !(at.is_finite() && drift.is_finite()) {
+        // Each share is taken before the lengths are, which may be past the largest number where
+        // the shares are not. A drift that is still past it has one bucket for all.
+        let drift = tol + norm(end * sine) + sine * tol + norm(q * 1e-12) + norm(centre * 1e-12);
+        if !at.is_finite() || drift.is_nan() {
             return None;
         }
         let (mut width, mut level) = (tol, 0);
@@ -575,19 +579,23 @@ fn norm(v: Vec3) -> f64 {
     fmath::hypot(fmath::hypot(v.x, v.y), v.z)
 }
 
-/// The middle of the box of the bores' finite points; the origin where there is none.
+/// The middle of the bores' finite points, the median of each coordinate; the origin where there
+/// is none. A few bores far from the rest leave it among the rest, whose drifts then stay small
+/// (the middle of their box would be drawn half way to the farthest).
 fn middle<'a>(bores: impl Iterator<Item = &'a Bore>) -> Vec3 {
-    bores
+    let points: Vec<Vec3> = bores
         .map(|b| b.point.to_vec())
         .filter(|p| p.is_finite())
-        .map(|p| (p, p))
-        .reduce(|(lo, hi), (p, _)| {
-            (
-                Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
-                Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
-            )
-        })
-        .map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| lo * 0.5 + hi * 0.5)
+        .collect();
+    let median = |along: fn(&Vec3) -> f64| {
+        let mut at: Vec<f64> = points.iter().map(along).collect();
+        let half = at.len() / 2;
+        (half < at.len()).then(|| *at.select_nth_unstable_by(half, f64::total_cmp).1)
+    };
+    match (median(|p| p.x), median(|p| p.y), median(|p| p.z)) {
+        (Some(x), Some(y), Some(z)) => Vec3::new(x, y, z),
+        _ => Vec3::new(0.0, 0.0, 0.0),
+    }
 }
 
 /// A bucket and its neighbours. One far enough out to saturate has no representable neighbour

@@ -1224,13 +1224,23 @@ fn a_hole_elsewhere_changes_no_stack() {
 /// Holes so far out that the square of their distance is no number are looked for as well.
 #[test]
 fn holes_past_the_square_root_of_the_largest_number_stack() {
-    for x in [1e150, 1e155, 1e300] {
-        let (a, b) = (
-            hole([x, 0.0, 0.0], [0.0, 5.0], 5.0),
-            hole([x, 0.0, 5.0], [0.0, 5.0], 5.0),
-        );
-        let s = stacks(&[&[a], &[b]], &opts());
-        assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "at {x}");
+    // the last with a distance past the largest number, though each coordinate is one
+    for (x, y) in [(1e150, 0.0), (1e155, 0.0), (1e300, 0.0), (1.3e308, 1.3e308)] {
+        for z in [0.0, 5.0] {
+            let (a, b) = (
+                hole([x, y, 0.0], [0.0, 5.0], 5.0),
+                hole([x, y, 5.0], [0.0, 5.0], 5.0),
+            );
+            let near = hole([0.0, 0.0, z], [0.0, 5.0], 5.0);
+            let s = stacks(&[&[a], &[b]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "at {x} {y}");
+            let s = stacks(&[&[a], &[near], &[b]], &opts());
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (1, 1),
+                "at {x} {y}, one near"
+            );
+        }
     }
 }
 
@@ -1238,7 +1248,10 @@ fn holes_past_the_square_root_of_the_largest_number_stack() {
 /// the origin as well.
 #[test]
 fn many_parallel_holes_are_compared_with_their_neighbours_only() {
-    for x in [0.0, 5000.0] {
+    // alone, and with holes elsewhere
+    let far = |i: i32| hole([1000.0, 1000.0 + 10.0 * f64::from(i), 1e4], [0.0, 5.0], 4.0);
+    for (x, others) in [(0.0, 0), (5000.0, 0), (0.0, 1), (5000.0, 1), (0.0, 100)] {
+        let others: Vec<Bore> = (0..others).map(far).collect();
         let plate = |z: f64| -> Vec<Bore> {
             (0..2500)
                 .map(|i| {
@@ -1248,9 +1261,13 @@ fn many_parallel_holes_are_compared_with_their_neighbours_only() {
                 .collect()
         };
         let (a, b) = (plate(0.0), plate(5.0));
-        let mut budget = Budget::new(30_000);
-        let s = stack_bores(&[&a, &b], &opts(), &mut budget, &Stop::new()).unwrap();
-        assert_eq!((s.stacks.len(), s.lone.len()), (2500, 0), "at {x}");
+        let mut budget = Budget::new(40_000);
+        let s = stack_bores(&[&a, &b, &others], &opts(), &mut budget, &Stop::new()).unwrap();
+        assert_eq!(
+            (s.stacks.len(), s.lone.len()),
+            (2500, others.len()),
+            "at {x}"
+        );
     }
 }
 
