@@ -59,6 +59,7 @@ use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use scx_base::union_find::Sets;
 use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
@@ -271,7 +272,7 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
     }
     // 2. Proof, pair by pair, then 3. groups by union-find on the proved pairs.
     let mut boxes: BTreeMap<FaceId, Option<Extent3d>> = BTreeMap::new();
-    let mut parent: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    let mut sets: Sets<FaceId> = Sets::default();
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
@@ -283,20 +284,15 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
         };
         match proved {
             Ok(()) => {
-                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-                if ra != rb {
-                    parent.insert(ra.max(rb), ra.min(rb));
-                }
+                sets.join(a, b);
             }
             Err(NotOneSurface::Kind) => {}
             Err(why) => report.left.push(MergeLeft::Surfaces { edge, why }),
         }
     }
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    let members: Vec<FaceId> = parent.keys().copied().collect();
-    for f in members {
-        let r = root(&mut parent, f);
-        groups.entry(r).or_default().push(f);
+    for f in sets.keys() {
+        groups.entry(sets.root(f)).or_default().push(f);
     }
     // Snap each member onto its group's plane: the group's least by geometry (not by id,
     // so the result does not depend on the order the body was built in).
@@ -424,18 +420,6 @@ pub fn join_lines(body: &Brep, cx: &mut Cx<'_>) -> Result<Merged, StitchError> {
         done: Done::new(body, changes, Report::empty(budget.used())),
         report,
     })
-}
-
-fn root(parent: &mut BTreeMap<FaceId, FaceId>, f: FaceId) -> FaceId {
-    let mut r = f;
-    while let Some(&p) = parent.get(&r) {
-        if p == r {
-            break;
-        }
-        r = p;
-    }
-    parent.insert(f, r);
-    r
 }
 
 /// The face's box, once.

@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, ShellId, VertexId};
 use scx_num::frame::Sense;
 use scx_surface::Surface;
@@ -43,38 +44,6 @@ pub struct Betti {
     pub b1: u32,
     /// Independent 2-cycles (voids): one per closed lump.
     pub b2: u32,
-}
-
-/// A union-find over indices; a missing index is its own root.
-#[derive(Default)]
-struct Sets(BTreeMap<usize, usize>);
-
-impl Sets {
-    fn find(&mut self, i: usize) -> usize {
-        let mut root = i;
-        while let Some(&p) = self.0.get(&root) {
-            if p == root {
-                break;
-            }
-            root = p;
-        }
-        let mut at = i;
-        while let Some(&p) = self.0.get(&at) {
-            if p == root {
-                break;
-            }
-            self.0.insert(at, root);
-            at = p;
-        }
-        root
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        self.0.insert(hi, lo);
-        self.0.entry(lo).or_insert(lo);
-    }
 }
 
 fn gcd(a: i128, b: i128) -> i128 {
@@ -201,18 +170,20 @@ pub fn betti(body: &Brep, shell: ShellId) -> Result<Betti, BodyqError> {
     let vi: BTreeMap<VertexId, usize> = vertices.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let fi: BTreeMap<FaceId, usize> = faces.keys().enumerate().map(|(i, &f)| (f, i)).collect();
     // Components: vertices, then faces.
-    let mut sets = Sets::default();
+    let mut sets: Vec<usize> = (0..vi.len() + fi.len()).collect();
     for (f, v) in &joins {
         if let (Some(&a), Some(&b)) = (fi.get(f), vi.get(v)) {
-            sets.join(vi.len() + a, b);
+            union_find::join(&mut sets, vi.len() + a, b);
         }
     }
     for [a, b] in &wires {
         if let (Some(&a), Some(&b)) = (vi.get(a), vi.get(b)) {
-            sets.join(a, b);
+            union_find::join(&mut sets, a, b);
         }
     }
-    let roots: BTreeSet<usize> = (0..vi.len() + fi.len()).map(|i| sets.find(i)).collect();
+    let roots: BTreeSet<usize> = (0..sets.len())
+        .map(|i| union_find::root(&mut sets, i))
+        .collect();
     let rows: Vec<BTreeMap<usize, i128>> = cols
         .values()
         .map(|c| {

@@ -45,6 +45,7 @@ use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use scx_base::union_find::Sets;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
@@ -306,19 +307,6 @@ impl Stars {
             }
         }
     }
-}
-
-/// The root of `f`'s set in a union-find over faces, compressing the path.
-fn find(parent: &mut BTreeMap<FaceId, FaceId>, f: FaceId) -> FaceId {
-    let mut r = f;
-    while let Some(&p) = parent.get(&r) {
-        if p == r {
-            break;
-        }
-        r = p;
-    }
-    parent.insert(f, r);
-    r
 }
 
 /// A use, by face, loop and position.
@@ -949,31 +937,24 @@ impl Draft {
             }
         }
         cands.retain(|c| !blocked.contains_key(&(c.1, c.2)));
-        // Union-find over the faces the candidates join.
-        let mut parent: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        // The faces in sets the candidates join.
+        let mut sets: Sets<FaceId> = Sets::default();
         for &(_, a, b) in &cands {
-            parent.entry(a).or_insert(a);
-            parent.entry(b).or_insert(b);
-            let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-            if ra != rb {
-                parent.insert(ra.max(rb), ra.min(rb));
-            }
+            sets.join(a, b);
         }
-        let faces_of: Vec<FaceId> = parent.keys().copied().collect();
         let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in faces_of {
-            let r = find(&mut parent, f);
-            groups.entry(r).or_default().push(f);
+        for f in sets.keys() {
+            groups.entry(sets.root(f)).or_default().push(f);
         }
         let mut twins_of: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
         for &(e, a, _) in &cands {
-            let r = find(&mut parent, a);
+            let r = sets.root(a);
             twins_of.entry(r).or_default().insert(e);
         }
         let mut dirty: BTreeSet<FaceId> = BTreeSet::new();
         for pair in blocked.keys() {
-            if parent.contains_key(&pair.0) && parent.contains_key(&pair.1) {
-                let (ra, rb) = (find(&mut parent, pair.0), find(&mut parent, pair.1));
+            if sets.contains(pair.0) && sets.contains(pair.1) {
+                let (ra, rb) = (sets.root(pair.0), sets.root(pair.1));
                 if ra == rb {
                     dirty.insert(ra);
                 }
@@ -1000,15 +981,15 @@ impl Draft {
         // What a group cannot take goes pair by pair.
         let mut fallback: Vec<EdgeId> = Vec::new();
         for &(e, a, _) in &cands {
-            if dirty.contains(&find(&mut parent, a)) {
+            if dirty.contains(&sets.root(a)) {
                 fallback.push(e);
             }
         }
         for &(e, pair, _) in &blocked_edges {
-            let inside = parent.contains_key(&pair.0)
-                && parent.contains_key(&pair.1)
-                && dirty.contains(&find(&mut parent, pair.0))
-                && find(&mut parent, pair.0) == find(&mut parent, pair.1);
+            let inside = sets.contains(pair.0)
+                && sets.contains(pair.1)
+                && dirty.contains(&sets.root(pair.0))
+                && sets.root(pair.0) == sets.root(pair.1);
             if inside {
                 fallback.push(e);
             }
@@ -1027,10 +1008,10 @@ impl Draft {
         // Pairs a protected, other-shell or one-sense edge holds apart, and not in a group
         // that went pair by pair (which listed them itself).
         for &(e, pair, why) in &blocked_edges {
-            let held = parent.contains_key(&pair.0)
-                && parent.contains_key(&pair.1)
-                && dirty.contains(&find(&mut parent, pair.0))
-                && find(&mut parent, pair.0) == find(&mut parent, pair.1);
+            let held = sets.contains(pair.0)
+                && sets.contains(pair.1)
+                && dirty.contains(&sets.root(pair.0))
+                && sets.root(pair.0) == sets.root(pair.1);
             if !held && self.t.edges.get(e).is_some() {
                 out.left.push(Left { at: e.into(), why });
             }

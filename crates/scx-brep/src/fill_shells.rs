@@ -23,6 +23,7 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_num::error::ErrorKind;
 
 use crate::brep::Brep;
@@ -95,21 +96,7 @@ impl crate::Located for FillShellsError {
 }
 
 /// Faces in groups, each named by one of its faces.
-struct Groups(BTreeMap<FaceId, FaceId>);
-
-impl Groups {
-    fn of(&self, mut f: FaceId) -> FaceId {
-        while let Some(&up) = self.0.get(&f).filter(|&&up| up != f) {
-            f = up;
-        }
-        f
-    }
-
-    fn join(&mut self, a: FaceId, b: FaceId) {
-        let (a, b) = (self.of(a), self.of(b));
-        self.0.insert(a.max(b), a.min(b));
-    }
-}
+type Groups = Sets<FaceId>;
 
 impl Brep {
     /// The body with the space inside each closed shell material, or empty where it lies in a
@@ -145,7 +132,7 @@ impl Brep {
         let mut around: BTreeMap<RegionId, BTreeSet<FaceId>> = BTreeMap::new();
         let (between, boundary) = self.boundaries();
         for (&f, &[a, b]) in &between {
-            let of = boundary.of(f);
+            let of = boundary.root(f);
             pairs.entry(of).or_default().extend([[a, b], [b, a]]);
             around.entry(a).or_default().insert(of);
             around.entry(b).or_default().insert(of);
@@ -188,7 +175,7 @@ impl Brep {
             })
             .filter(|(_, [a, b])| a != b)
             .collect();
-        let mut groups = Groups(between.keys().map(|&f| (f, f)).collect());
+        let mut groups = between.keys().copied().collect::<Groups>();
         let mut crowded: Vec<Vec<FaceId>> = Vec::new();
         for e in self.edges() {
             let faces: Vec<FaceId> = e
@@ -197,7 +184,9 @@ impl Brep {
                 .filter(|f| between.contains_key(f))
                 .collect();
             match faces.as_slice() {
-                [a, b] => groups.join(*a, *b),
+                [a, b] => {
+                    groups.join(*a, *b);
+                }
                 [] | [_] => {}
                 _ => crowded.push(faces),
             }
@@ -208,7 +197,7 @@ impl Brep {
             .map(|faces| {
                 let mut uses: BTreeMap<FaceId, u32> = BTreeMap::new();
                 for f in faces {
-                    *uses.entry(groups.of(f)).or_default() += 1;
+                    *uses.entry(groups.root(f)).or_default() += 1;
                 }
                 uses.retain(|_, n| *n % 2 == 1);
                 uses.into_keys().collect()
