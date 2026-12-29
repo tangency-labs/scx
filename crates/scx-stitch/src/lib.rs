@@ -62,5 +62,5 @@ pub use preview::{RebasePreview, rebase_preview};
 pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
 pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};
 pub use single::{Sewn, gather, open_edges, sew, sew_within};
-pub use stitch::{Seam, stitch, stitch_along, stitch_within};
+pub use stitch::{Seam, ends_off, stitch, stitch_along, stitch_within};
 pub use touch::{Touching, join_touching};

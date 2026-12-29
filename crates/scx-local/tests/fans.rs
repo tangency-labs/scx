@@ -10,6 +10,7 @@
 //! - two blocks laid side by side as one body, each with its own copy of the corner, join
 //!   at that corner;
 //! - a block's corner is one fan and is left;
+//! - a vertex that takes on edges it does not reach has its accuracy raised to their ends;
 //! - the join refuses the same vertex twice, vertices apart, and a vertex not in the body.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -19,21 +20,21 @@ use crate::common;
 use common::{doc, mm, rel, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Contact, VertexId, compound};
+use scx_brep::{Brep, Contact, EdgeShape, Entity, VertexId, compound};
 use scx_check::Contacts;
 use scx_local::{FanRefusal, LocalError, LocalRefusal, join_vertex_fans, split_vertex_fans};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
 fn cube(lo: f64) -> Brep {
-    let at = Frame::new(
-        Point3::new(lo, lo, lo),
-        Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(1.0, 0.0, 0.0),
-    )
-    .unwrap();
+    cube_at(Point3::new(lo, lo, lo))
+}
+
+fn cube_at(lo: Point3) -> Brep {
+    let at = Frame::new(lo, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     scx_make::block(&at, [mm(1.0); 3], &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
@@ -124,6 +125,52 @@ fn blocks_side_by_side_join_at_their_copies_of_the_corner() {
     assert_eq!(contacts.len(), 1);
     assert_eq!(contacts[0].contact, Contact::Vertex);
     assert!(contract(&joined.body, Contacts::Radial));
+}
+
+/// A vertex 0.008 from an exact one reaches its own edges by an accuracy of 0.01, on its far side:
+/// they end 0.016 from the exact one. Kept, that one is raised to 0.016 and the report says so;
+/// the other way round the wider vertex reaches all edges as it is.
+#[test]
+fn a_kept_vertex_reaches_the_edges_it_takes_on() {
+    let (corner, wide) = (Point3::new(1.0, 1.0, 1.0), Point3::new(1.008, 1.0, 1.0));
+    let beside = cube_at(Point3::new(1.016, 1.0, 1.0));
+    let (body, _) = compound(&[&cube(0.0), &beside], &doc()).unwrap();
+    let at = |b: &Brep, p: Point3| -> VertexId {
+        let near = |v: &scx_brep::Vertex<'_>| v.point().distance(p) < 1e-9;
+        b.vertices().find(near).unwrap().id()
+    };
+    let (a, b) = (at(&body, corner), at(&body, Point3::new(1.016, 1.0, 1.0)));
+    let mut draft = body.edit();
+    let moved = draft.vertex_mut(b).unwrap();
+    moved.point = wide;
+    moved.accuracy = Recorded::measured(mm(0.01)).map(std::sync::Arc::new);
+    let body = draft.finish(&doc()).unwrap().0;
+
+    for (kept, gone, reach, raised) in [(a, b, 0.016, true), (b, a, 0.01, false)] {
+        let joined = with_cx(|cx| join_vertex_fans(&body, kept, gone, cx)).unwrap();
+        assert_eq!(joined.body.vertices().count(), 15);
+        let v = joined.body.vertex(kept).unwrap();
+        assert_eq!(v.edges().count(), 6);
+        let has = v.accuracy().unwrap().acc.length().mm();
+        assert!((has - reach).abs() < 1e-12, "{has}, not {reach}");
+        for e in v.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("a collapsed edge")
+            };
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let off = ends.map(|p| p.distance(v.point()));
+            assert!(off[0].min(off[1]) <= has + 1e-12, "{off:?} past {has}");
+        }
+        let said: Vec<Entity> = joined.report.raised.iter().map(|r| r.entity).collect();
+        let want = if raised {
+            vec![Entity::Vertex(kept)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(said, want);
+        assert_eq!(joined.report.warnings.len(), want.len());
+        assert!(rel(vol(&joined.body), 2.0) < 1e-9);
+    }
 }
 
 #[test]

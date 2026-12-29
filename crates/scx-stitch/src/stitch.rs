@@ -1169,7 +1169,11 @@ impl Build<'_> {
 
 /// How far from `p` the edges and pcurves of `vertex` end at it: each edge curve's end there,
 /// and each use's surface point there. A vertex at `p` that takes its edges on must reach it.
-pub(crate) fn ends_off(
+///
+/// # Errors
+///
+/// [`Exhausted`] past `budget`, a fixed charge for each use.
+pub fn ends_off(
     vertex: scx_brep::Vertex<'_>,
     p: Point3,
     budget: &mut Budget,

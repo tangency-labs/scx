@@ -12,6 +12,7 @@
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_stitch::alongside` | `fn alongside(a: &Run, b: &Run, against: bool, tol: f64, budget: &mut Budget, stop: &Stop) -> bool` | [alongside.rs](../../crates/scx-stitch/src/alongside.rs) | Whether `a` and `b`, between the same two vertices (`b` running from `a`'s end where `against`), run alongside each other within `tol` (the pin's `edges_alongside`): not only does each lie within `tol` of the other as a set (two halves of one small circle do), but the two are matched in order. |
+| `scx_stitch::ends_off` | `fn ends_off(vertex: scx_brep::Vertex<'_>, p: Point3, budget: &mut Budget) -> Result<f64, Exhausted>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | How far from `p` the edges and pcurves of `vertex` end at it: each edge curve's end there, and each use's surface point there. A vertex at `p` that takes its edges on must reach it. |
 | `scx_stitch::gather` | `fn gather(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems>, StitchError>` | [single.rs](../../crates/scx-stitch/src/single.rs) | The bodies gathered into one, unsewn: body 0 edited in place, every other body copied in beside it, so that nothing is identified or joined (use `stitch` to gather and join, or `sew` on the result). |
 | `scx_stitch::join_lines` | `fn join_lines(body: &Brep, cx: &mut Cx<'_>) -> Result<Merged, StitchError>` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | The edges of `body` joined where they meet at a vertex nothing else ends at: step 5 of `merge_faces` alone, on every edge, with no face merged. |
 | `scx_stitch::join_touching` | `fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, StitchError>` | [touch.rs](../../crates/scx-stitch/src/touch.rs) | The body's copies of one edge joined where it touches itself along a line (see the module); `None`, with nothing built, where there is no such pair or the join cannot be made whole. |
@@ -115,6 +116,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_stitch::Touching` | `Touching` | [touch.rs](../../crates/scx-stitch/src/touch.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::Want` | `Want` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::alongside` | `alongside` | [alongside.rs](../../crates/scx-stitch/src/alongside.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
+| `scx_stitch::ends_off` | `ends_off` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::gather` | `gather` | [single.rs](../../crates/scx-stitch/src/single.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::join_lines` | `join_lines` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::join_touching` | `join_touching` | [touch.rs](../../crates/scx-stitch/src/touch.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |

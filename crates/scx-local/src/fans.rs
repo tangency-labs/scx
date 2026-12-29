@@ -11,7 +11,9 @@
 //!   edge (a closed edge's two ends in two fans) is left as it is, as the pin leaves it.
 //! - [`join_vertex_fans`]: the inverse. The other vertex's edge ends move to the survivor and
 //!   the other vertex is merged into it. The two must be within the larger of their reaches
-//!   (the zone, or a recorded accuracy past it) and share no edge.
+//!   (the zone, or a recorded accuracy past it) and share no edge. Where the survivor does not
+//!   reach the edge ends it takes on, which the other may have reached by its accuracy alone, its
+//!   own is raised to what they measure, and the report says so.
 //!
 //! The split changes no geometry, so the body's volume and area are as they were.
 //!
@@ -32,10 +34,13 @@ use core::fmt;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Warning, WarningKind, rewrite};
 use scx_brep::{Absent, Brep, Changes, Entity, VertexId};
 use scx_num::cert::Recorded;
+use scx_num::units::{Accuracy, Length};
+use scx_stitch::{StitchError, ends_off};
 
 use crate::error::{LocalDefect, LocalError};
 use crate::part::{Ring, fans, split_ends, write_ends};
@@ -103,7 +108,7 @@ impl Outcome for FansSplit {
         Cow::Borrowed(&self.done.changes)
     }
 
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+    fn warnings(&self) -> Cow<'_, [Warning]> {
         Cow::Borrowed(&self.done.report.warnings)
     }
 
@@ -190,6 +195,7 @@ pub fn split_vertex_fans(
 ///
 /// - [`FanRefusal`] (as [`LocalRefusal::Fans`]): a vertex not in the body, the same vertex
 ///   twice, vertices apart or bounding one edge.
+/// - [`LocalError::Stitch`]: `cx`'s budget ran out measuring `other`'s edge ends.
 /// - [`LocalDefect::Finish`]: the joined body did not finish.
 pub fn join_vertex_fans(
     body: &Brep,
@@ -212,7 +218,27 @@ pub fn join_vertex_fans(
     if b.edges().any(|e| e.geometry().ends.contains(&survivor)) {
         return Err(FanRefusal::ShareEdge.into());
     }
+    let mut budget = cx.budget();
+    let far = ends_off(b, a.point(), &mut budget)
+        .map_err(|e| LocalError::Stitch(StitchError::from(e)))?;
+    let mut report = Report::empty(budget.used());
     let mut draft = body.edit();
+    if far > reach(a.accuracy())
+        && let Some(after) = Recorded::measured(Length::from_mm(far))
+        && let Some(kept) = draft.vertex_mut(survivor)
+    {
+        let entity = Entity::Vertex(survivor);
+        report.raised.push(Raise {
+            entity,
+            before: a.accuracy().map_or(Accuracy::ZERO, |r| r.acc),
+            after: after.acc,
+        });
+        report.warnings.push(Warning {
+            entity,
+            kind: WarningKind::AccuracyRaised,
+        });
+        rewrite(&mut kept.accuracy, Some(Arc::new(after)));
+    }
     for e in b.edges() {
         let mut to = e.geometry().ends;
         for end in &mut to {
@@ -230,7 +256,7 @@ pub fn join_vertex_fans(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
-    Ok(Done::new(out, changes, Report::empty(0)))
+    Ok(Done::new(out, changes, report))
 }
 
 /// The entity a draft or body read does not hold.
