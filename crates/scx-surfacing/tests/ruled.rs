@@ -1079,7 +1079,6 @@ fn sound(b: &Brep, what: &str) -> usize {
 #[test]
 fn a_chord_and_its_arc_meet_at_their_corners() {
     let (r, d) = (5.0_f64, 2.0_f64);
-    let mut open = 0;
     for c in [3.0_f64, 0.0, -3.0] {
         let (b, top, rim) = cap_prism(r, c);
         let half = (c / r).acos();
@@ -1122,7 +1121,7 @@ fn a_chord_and_its_arc_meet_at_their_corners() {
                 assert_eq!(corners, if flat { 0 } else { 2 }, "{what}");
                 assert_eq!(body.faces().len(), 2 + corners, "{what}");
                 assert_eq!(shared(body), 2 + corners, "{what}");
-                open += sound(body, &what);
+                assert_eq!(sound(body, &what), 0, "{what}, mitred: left open");
                 let round = RuledStrip {
                     corners: Corners::Round,
                     ..strip(m, d, top)
@@ -1135,13 +1134,13 @@ fn a_chord_and_its_arc_meet_at_their_corners() {
                     area_of(body)
                 );
                 assert_eq!((body.faces().len(), shared(body)), (4, 4), "{what}");
-                open += sound(body, &what);
+                // at 30 degrees round the large piece the check leaves one question open
+                let allowed = usize::from(c < 0.0 && a < 0.6);
+                let open = sound(body, &what);
+                assert!(open <= allowed, "{what}, rounded: {open} left open");
             }
         }
     }
-    // a corner's triangle and the cone beside it, at 30 degrees round the large piece: the check
-    // does not decide whether they cross apart from their edge
-    assert!(open <= 1, "{open} left open");
 }
 
 /// Two edges at a cube's corner whose strips leave them along the normals of two different
