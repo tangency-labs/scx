@@ -20,6 +20,7 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, Chart, FlushContact, FlushDoubt, flush_contact};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -548,4 +549,180 @@ fn faces_on_one_plane_are_flush_only_over_a_positive_area() {
         4.0 * PI / 3.0 - 3.0_f64.sqrt(),
     );
     assert!(run(&a, &post([12.0, 5.0, 10.0], 2.0, 5.0)).flush.is_empty());
+}
+
+/// The frames a body about the vertical through the origin can be built on: as the world's,
+/// turned about z, upside down, and both.
+fn upright() -> [Frame; 4] {
+    let (o, up) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let turned = Vec3::new(fmath::cosd(100.0), fmath::sind(100.0), 0.0);
+    [
+        (up, Vec3::new(1.0, 0.0, 0.0)),
+        (up, turned),
+        (-up, Vec3::new(1.0, 0.0, 0.0)),
+        (-up, turned),
+    ]
+    .map(|(z, x)| Frame::new(o, z, x).unwrap())
+}
+
+/// The part of a ring of radii `r` from the angle `from` to `to` (degrees, about the world's z
+/// from its x) and the height `h` up from the ground, built on `f` (one of [`upright`]).
+fn sector(f: &Frame, r: [f64; 2], [from, to]: [f64; 2], h: f64) -> Brep {
+    let x = f.x().as_vec();
+    let first = fmath::atan2(x.y, x.x);
+    let down = f.z().as_vec().z < 0.0;
+    let own = |a: f64| {
+        let a = a.to_radians() - first;
+        if down { -a } else { a }
+    };
+    let [a, b] = if down {
+        [own(to), own(from)]
+    } else {
+        [own(from), own(to)]
+    };
+    let on = |r: f64, t: f64| Point2::new(r * fmath::cos(t), r * fmath::sin(t));
+    let c = Point2::new(0.0, 0.0);
+    let ring = vec![
+        Segment::line(on(r[0], a), on(r[1], a)),
+        Segment::arc(c, on(r[1], a), on(r[1], b), Sense::Forward),
+        Segment::line(on(r[1], b), on(r[0], b)),
+        Segment::arc(c, on(r[0], b), on(r[0], a), Sense::Reversed),
+    ];
+    let region = Region::new(ring, Vec::new(), doc().resolution()).unwrap();
+    let span = if down { [-h, 0.0] } else { [0.0, h] };
+    extrude(&region, f, Span::new(mm(span[0]), mm(span[1])), &doc())
+        .unwrap()
+        .body
+}
+
+/// Parts of a ring inside parts of a wider one: their round walls are flush over the angles
+/// both have, one patch for each stretch of them, where it lies on the wall, whichever frames
+/// the two are built on, across the frames' first angles and half turns, and either way round.
+#[test]
+fn partial_walls_are_flush_over_the_angles_both_have() {
+    let (r, h) = (3.0, 2.0);
+    for (inner, outer, shared) in [
+        ([0.0_f64, 90.0], [45.0, 135.0], vec![[45.0_f64, 90.0]]),
+        ([135.0, 225.0], [170.0, 260.0], vec![[170.0, 225.0]]),
+        ([-30.0, 40.0], [10.0, 100.0], vec![[10.0, 40.0]]),
+        ([5.0, 300.0], [100.0, 140.0], vec![[100.0, 140.0]]),
+        (
+            [0.0, 270.0],
+            [180.0, 450.0],
+            vec![[0.0, 90.0], [180.0, 270.0]],
+        ),
+        ([0.0, 90.0], [100.0, 170.0], vec![]),
+    ] {
+        for fa in upright() {
+            for fb in upright() {
+                let a = sector(&fa, [2.0, r], inner, h);
+                let b = sector(&fb, [r, 4.0], outer, h);
+                for f in [run(&a, &b), run(&b, &a)] {
+                    let what = format!("{inner:?} in {outer:?}, {fa:?}, {fb:?}: {f:?}");
+                    if shared.is_empty() {
+                        assert!(f.flush.is_empty(), "{what}");
+                        continue;
+                    }
+                    assert_eq!(f.flush.len(), 1, "{what}");
+                    let x = &f.flush[0];
+                    let sweep: f64 = shared.iter().map(|[a, b]| (b - a).to_radians()).sum();
+                    assert!((x.area - r * h * sweep).abs() < 1e-9, "{what}");
+                    // Each patch's middle, by its angle.
+                    let mut mids: Vec<f64> = x
+                        .overlap
+                        .iter()
+                        .map(|o| {
+                            let s = o.outer().segments();
+                            let n = s.len() as f64;
+                            let (u, v) = s.iter().fold((0.0, 0.0), |(u, v), s| {
+                                (u + s.start().x / n, v + s.start().y / n)
+                            });
+                            let p = x.chart.place(Point2::new(u, v));
+                            assert!((p.z - 0.5 * h).abs() < 1e-9, "{what}");
+                            assert!((fmath::hypot(p.x, p.y) - r).abs() < 1e-9, "{what}");
+                            fmath::atan2(p.y, p.x).to_degrees().rem_euclid(360.0)
+                        })
+                        .collect();
+                    mids.sort_by(f64::total_cmp);
+                    assert_eq!(mids.len(), shared.len(), "{what}");
+                    for (got, [a, b]) in mids.iter().zip(&shared) {
+                        assert!((got - 0.5 * (a + b)).abs() < 1e-7, "{got}, {what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A frustum, a ring and a ball in seats of their own shape are flush over the seat whichever
+/// way their frames are turned about the axis or stood on their head.
+#[test]
+fn turned_and_flipped_round_bodies_are_flush_in_their_seats() {
+    let sink = countersink(&Frame::WORLD, [mm(1.0), mm(2.0)], mm(2.0), mm(4.0), &doc()).unwrap();
+    let ring = torus_seat(&Frame::WORLD, mm(4.0), [mm(1.0), mm(2.0)], &doc()).unwrap();
+    let cup = bowl(&Frame::WORLD, mm(5.0), mm(8.0), &doc()).unwrap();
+    for f in upright() {
+        let up = f.z().as_vec().z > 0.0;
+        // Its smaller end on the ground: on its head, the frame's origin is at the top.
+        let foot = Point3::new(0.0, 0.0, if up { 0.0 } else { 2.0 });
+        let raised = Frame::new(foot, f.z().as_vec(), f.x().as_vec()).unwrap();
+        let radii = if up { [1.0, 2.0] } else { [2.0, 1.0] };
+        for (seat, body, area) in [
+            (
+                &sink.body,
+                cone(&raised, radii.map(mm), mm(2.0), &doc()).unwrap().body,
+                3.0 * PI * 5.0_f64.sqrt(),
+            ),
+            (
+                &ring.body,
+                torus(&f, mm(4.0), mm(1.0), &doc()).unwrap().body,
+                8.0 * PI * PI,
+            ),
+            (
+                &cup.body,
+                sphere(&f, mm(5.0), &doc()).unwrap().body,
+                50.0 * PI,
+            ),
+        ] {
+            one(&run(seat, &body), area);
+            one(&run(&body, seat), area);
+        }
+    }
+}
+
+/// Two parts of one sphere have a chart in common only about one axis. A cup in a bowl of its
+/// outer radius, turned about the bowl's axis, is flush over the whole hemisphere; tilted, its
+/// rim is no line of latitude of the bowl's, and the pair is unsettled, never flush over
+/// another area. A whole ball has no edge of its own and is flush over the bowl however its
+/// axis lies.
+#[test]
+fn parts_of_a_sphere_about_two_axes_are_unsettled() {
+    let (o, r) = (Point3::new(0.0, 0.0, 0.0), 5.0);
+    let seat = bowl(&Frame::WORLD, mm(r), mm(8.0), &doc()).unwrap();
+    let cup = |f: &Frame| bowl(f, mm(4.0), mm(r), &doc()).unwrap();
+    for f in upright().iter().take(2) {
+        let cup = cup(f);
+        one(&run(&seat.body, &cup.body), 2.0 * PI * r * r);
+        one(&run(&cup.body, &seat.body), 2.0 * PI * r * r);
+    }
+    for tilt in [90.0_f64, 60.0, 5.0, 0.01] {
+        for x in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.6, 0.8, 0.0)] {
+            let (s, c) = fmath::sin_cos(tilt.to_radians());
+            let z = Vec3::new(-0.8 * s, 0.6 * s, c);
+            let f = Frame::new(o, z, x).unwrap();
+            let cup = cup(&f);
+            for (a, b, pair) in [
+                (&seat.body, &cup.body, (seat.faces.seat, cup.faces.outside)),
+                (&cup.body, &seat.body, (cup.faces.outside, seat.faces.seat)),
+            ] {
+                let got = flush_contact(a, b, &mut budget(), &Stop::new()).unwrap();
+                assert!(got.flush.is_empty(), "tilted by {tilt}: {got:?}");
+                let doubts: Vec<_> = got.unsettled.iter().map(|u| ((u.a, u.b), u.why)).collect();
+                assert_eq!(doubts, [(pair, FlushDoubt::Edge)], "tilted by {tilt}");
+            }
+            let ball = sphere(&f, mm(r), &doc()).unwrap().body;
+            one(&run(&seat.body, &ball), 2.0 * PI * r * r);
+            one(&run(&ball, &seat.body), 2.0 * PI * r * r);
+        }
+    }
 }

@@ -67,7 +67,8 @@ pub struct Flush {
     pub a: FaceId,
     /// The face of the second body.
     pub b: FaceId,
-    /// The chart the overlap is drawn in: of `a`'s surface.
+    /// The chart the overlap is drawn in: of `a`'s surface (about `b`'s axis where `a` is a whole
+    /// sphere and `b` a part of it about another).
     pub chart: Chart,
     /// The overlap's regions in the chart, at the coarser of the bodies' resolutions.
     pub overlap: Vec<Region>,
@@ -204,7 +205,8 @@ pub enum FlushDoubt {
     Surface,
     /// A face's boundary has an edge the chart does not take to a line or an arc: on a
     /// plane, an edge that is neither a line nor a circle; on a round face, a pcurve that
-    /// does not run along one uv direction.
+    /// does not run along one uv direction, or on parts of one sphere about two axes, whose
+    /// edges no one chart takes to lines.
     Edge,
     /// A face's loops are no region in the chart (a round face bounded by two whole
     /// circles with no seam between them, say).
@@ -425,12 +427,21 @@ fn one_surface(
             let gap = (frb.origin() - fra.origin()).length() + (ra - rb).abs();
             let convex = |p: Point3, n: Vec3, f: &Frame| n.dot(p - f.origin()) > 0.0;
             if gap > within || convex(pa, na, fra) == convex(pb, nb, frb) {
-                Same::No
+                return Ok(Same::No);
+            }
+            let own = |frame: &Frame, radius| Chart::Sphere {
+                frame: *frame,
+                radius,
+            };
+            // Only about one axis do both faces' edges run along the chart's lines. A whole
+            // sphere has no edge but its seam, and its rectangle is the same about any axis.
+            let sin = fra.z().as_vec().cross(frb.z().as_vec()).length();
+            if (sin <= CREASE && sin * ra <= within) || whole(&own(frb, rb), fb, within) {
+                Same::Yes(own(fra, ra))
+            } else if whole(&own(fra, ra), fa, within) {
+                Same::Yes(own(frb, ra))
             } else {
-                Same::Yes(Chart::Sphere {
-                    frame: *fra,
-                    radius: ra,
-                })
+                Same::Doubt(FlushDoubt::Edge)
             }
         }
         (Surface::Cone(ka), Surface::Cone(kb)) => {
@@ -501,6 +512,26 @@ fn one_surface(
         }
         _ => Same::No,
     })
+}
+
+/// Whether `face` covers the whole of its sphere, `chart` its own: one loop round the chart's
+/// whole rectangle, a turn by half a turn.
+fn whole(chart: &Chart, face: Face<'_>, within: f64) -> bool {
+    let Chart::Sphere { radius, .. } = *chart else {
+        return false;
+    };
+    let Ok(loops) = round_loops(chart, face, within) else {
+        return false;
+    };
+    let [ring] = loops.as_slice() else {
+        return false;
+    };
+    let twice: f64 = ring
+        .iter()
+        .map(|s| s.start().x * s.end().y - s.end().x * s.start().y)
+        .sum();
+    let (wide, high) = (TAU * radius, PI * radius);
+    0.5 * twice.abs() >= wide * high - within * (wide + high)
 }
 
 /// A cone's apex frame (its z along the axis into the nappe, its x the cone's) and its
