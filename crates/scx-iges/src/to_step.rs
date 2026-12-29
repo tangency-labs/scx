@@ -372,7 +372,7 @@ struct Tr<'f> {
     composites: Vec<i64>,
     /// The B-splines of segments ([`Shape::Spline`]).
     splines: Vec<Nurbs>,
-    /// Trim gaps left open (past [`MAX_TRIM_GAP`]).
+    /// Trim gaps left open ([`Translated::open_gaps`]).
     open_gaps: usize,
     /// The colours of restated faces and solids, by STEP entity.
     styles: Vec<(u64, Colour)>,
@@ -1730,7 +1730,7 @@ fn boundary_141(t: &mut Tr<'_>, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
 /// few micrometres to a tenth of a millimetre. Each meeting point of two pieces is still one
 /// vertex unless the gap is wider than [`MAX_TRIM_GAP`] or not small next to its pieces; the
 /// vertex goes where most of the piece ends meeting there agree, and a piece that misses it is
-/// made to end there ([`Tr::closed`]).
+/// made to end there ([`Tr::closed`]). A gap left open is counted.
 fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
     let ends: Vec<Vec<Vec<[usize; 2]>>> = faces
         .iter()
@@ -1742,6 +1742,7 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
         })
         .collect();
     let mut same: Vec<usize> = (0..sw.verts.len()).collect();
+    let mut wide: Vec<[usize; 2]> = Vec::new();
     for (f, fe) in faces.iter().zip(&ends) {
         for (l, le) in f.loops.iter().zip(fe) {
             for (k, (prev, e)) in l.iter().zip(le).enumerate() {
@@ -1753,10 +1754,17 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
                 let gap = norm(sub(next.a, prev.b));
                 if gap > MAX_TRIM_GAP || gap > MAX_TRIM_GAP_SHARE * prev.length().min(next.length())
                 {
+                    wide.push([e[1], next_ends[0]]);
                     continue;
                 }
                 union_find::join(&mut same, e[1], next_ends[0]);
             }
+        }
+    }
+    // Counted once all are joined: two ends can still be one vertex by way of the other faces.
+    for [a, b] in wide {
+        if union_find::root(&mut same, a) != union_find::root(&mut same, b) {
+            t.open_gaps += 1;
         }
     }
     // The piece ends at each joined vertex, and the vertex where most of them are.
@@ -1907,8 +1915,8 @@ pub struct Translated {
     pub items: usize,
     /// What was not read: each entity skipped and why (at most 200).
     pub skipped: Vec<IgesError>,
-    /// Trim loop gaps left open (wider than [`MAX_TRIM_GAP`], or on a curve that cannot be
-    /// moved onto its vertex).
+    /// Trim loop gaps left open, in each face by itself: wider than [`MAX_TRIM_GAP`] or than a
+    /// twentieth of a piece beside it, or on a curve that cannot be moved onto its vertex.
     pub open_gaps: usize,
     /// Millimetres per unit of the file, as used: the file's own, or the caller's.
     pub unit_mm: f64,

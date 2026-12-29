@@ -747,14 +747,25 @@ fn trimmed_box_with(
     gap: f64,
     short_edge: &mut dyn FnMut(&mut Iges, V, V) -> i64,
 ) {
+    trimmed_box_sized(f, 1.0, x, gap, short_edge);
+}
+
+/// [`trimmed_box_with`], the box `k` times the size.
+fn trimmed_box_sized(
+    f: &mut Iges,
+    k: f64,
+    x: f64,
+    gap: f64,
+    short_edge: &mut dyn FnMut(&mut Iges, V, V) -> i64,
+) {
     let c = |i: usize| -> V {
         [
-            x + if i & 1 != 0 { 10.0 } else { 0.0 },
-            if i & 2 != 0 { 20.0 } else { 0.0 },
-            if i & 4 != 0 { 30.0 } else { 0.0 },
+            x + if i & 1 != 0 { 10.0 * k } else { 0.0 },
+            if i & 2 != 0 { 20.0 * k } else { 0.0 },
+            if i & 4 != 0 { 30.0 * k } else { 0.0 },
         ]
     };
-    let short = [x, 20.0 - gap, 0.0];
+    let short = [x, 20.0 * k - gap, 0.0];
     let quads = [
         [0, 2, 3, 1],
         [4, 5, 7, 6],
@@ -1842,8 +1853,37 @@ fn a_spline_trim_piece_is_closed_onto_its_corner() {
             } else {
                 let text = scx_p21::write(&tr.exchange).unwrap();
                 assert!(!text.contains("CLOSED_SHELL"), "{what}: the gap was closed");
+                assert_eq!(tr.open_gaps, 2, "{what}: once in each face");
             }
         }
+    }
+}
+
+/// A gap the reader leaves open is counted in each face it is in, by the two limits: a tenth of a
+/// millimetre, and a twentieth of the shorter piece beside it.
+#[test]
+fn a_gap_left_open_is_counted() {
+    for (gap, open) in [
+        (0.0, 0),
+        (1e-7, 0),
+        (0.05, 0),
+        (0.099, 0),
+        (0.101, 2),
+        (0.5, 2),
+        (5.0, 2),
+    ] {
+        let mut f = Iges::default();
+        trimmed_box(&mut f, 0.0, gap);
+        let (_, tr) = import_all(&f.text());
+        assert_eq!(tr.open_gaps, open, "{gap} short");
+    }
+    // The same box a hundredth the size. A twentieth is 0.005 beside the side of 0.1 in one face,
+    // and just under 0.01 in the other, which up to there still makes the ends one vertex for both.
+    for (gap, open) in [(0.004, 0), (0.006, 0), (0.01, 2), (0.05, 2)] {
+        let mut f = Iges::default();
+        trimmed_box_sized(&mut f, 0.01, 0.0, gap, &mut |f, a, b| f.line(a, b));
+        let (_, tr) = import_all(&f.text());
+        assert_eq!(tr.open_gaps, open, "{gap} short, small");
     }
 }
 
