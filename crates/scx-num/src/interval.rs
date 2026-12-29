@@ -235,11 +235,15 @@ impl Ivl {
         Self::checked_slow(a, b)
     }
 
-    /// At least one end is tiny, zero or NaN. Widen the two ends independently.
+    /// At least one end is tiny, zero or NaN. Equal magnitudes owe the
+    /// same widening, including a point or a symmetric error interval.
     #[inline(never)]
     fn checked_slow(a: f64, b: f64) -> Self {
         if a.is_nan() || b.is_nan() {
             Self::whole()
+        } else if a.abs() == b.abs() {
+            let w = widening(a);
+            Self::new(a - w, b + w)
         } else {
             Self::new(round_down(a), round_up(b))
         }
@@ -565,6 +569,14 @@ impl Mul for Ivl {
 impl Ivl {
     #[inline(never)]
     fn slow_product(self, b: Self) -> Self {
+        // If either factor is symmetric, the two extrema have equal
+        // magnitude. The larger absolute endpoint of the other factor gives
+        // both, with one product and one outward rounding. This also covers
+        // signed zeros and a product overflowing to infinity. Nonfinite
+        // inputs retain the four-product semantics below.
+        if (self.lo == -self.hi || b.lo == -b.hi) && self.is_finite() && b.is_finite() {
+            return symmetric_product(self.lo.abs().max(self.hi.abs()), b.lo.abs().max(b.hi.abs()));
+        }
         // A point factor (an exact net coordinate, a weight): the four products are two,
         // each twice. The min and max, the NaN test and the signed zeros come out as the four
         // give them, bit for bit (`point_times` the order argument).
@@ -687,8 +699,19 @@ fn point_times(x: Ivl, c: f64) -> Ivl {
     slow_point_product(x, c)
 }
 
+/// Outward rounding commutes with reflection: even if the product
+/// underflows to zero, the widened endpoints are opposite and nonzero.
+#[inline]
+fn symmetric_product(a: f64, b: f64) -> Ivl {
+    let r = round_up(product(a, b));
+    Ivl::new(-r, r)
+}
+
 #[inline(never)]
 fn slow_point_product(x: Ivl, c: f64) -> Ivl {
+    if x.lo == -x.hi && x.hi.is_finite() && c.is_finite() {
+        return symmetric_product(x.hi.abs(), c.abs());
+    }
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
     // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
     // it the whole line there; one test for both says the same.
@@ -777,7 +800,16 @@ mod tests {
             f64::NEG_INFINITY,
             f64::NAN,
         ];
-        for p in [pow2(-480), pow2(-256), pow2(256), pow2(480)] {
+        for p in [
+            f64::from_bits(1),
+            WIDEN_ABS,
+            WIDEN_TINY,
+            pow2(-480),
+            pow2(-256),
+            pow2(256),
+            pow2(480),
+            f64::MAX,
+        ] {
             for x in [p.next_down(), p, p.next_up()] {
                 ends.extend([x, -x]);
             }
