@@ -16,6 +16,7 @@ mod interval_foot;
 mod kinds_tp;
 mod linear_foot;
 mod meetings;
+mod moved_end;
 mod nurbs_form;
 mod one_run_truth;
 mod pair_extremes_truth;

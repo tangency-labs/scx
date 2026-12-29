@@ -111,7 +111,7 @@ pub enum Leg {
 }
 
 /// The most instances a layout has, its seed included, in all of its directions together: more are
-/// refused ([`PatternCause::Count`]) before any is laid out, since a map takes memory for each and
+/// refused ([`PatternCause::TooMany`]) before any is laid out, since a map takes memory for each and
 /// a count is only a number.
 pub const MOST_INSTANCES: u32 = 1 << 20;
 
@@ -202,8 +202,14 @@ impl LegFault {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum PatternCause {
-    /// A count of zero, or more than [`MOST_INSTANCES`] in all. [`ErrorKind::Refused`].
+    /// A count of zero. [`ErrorKind::Refused`].
     Count,
+    /// More than [`MOST_INSTANCES`] in all. [`ErrorKind::Exhausted`], as every fixed limit on
+    /// the size of an input is.
+    TooMany {
+        /// How many the layout asks for, its seed included.
+        count: u64,
+    },
     /// A linear or grid step not finite or no longer than the resolution.
     /// [`ErrorKind::Refused`].
     Step,
@@ -262,6 +268,7 @@ impl Caused for PatternCause {
             Self::Instance { cause, .. } => cause.kind(),
             Self::Transform { cause, .. } => cause.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::TooMany { .. } => ErrorKind::Exhausted,
             _ => ErrorKind::Refused,
         }
     }
@@ -269,6 +276,7 @@ impl Caused for PatternCause {
     fn name(&self) -> &'static str {
         match self {
             Self::Count => "count",
+            Self::TooMany { .. } => "too_many",
             Self::Step => "step",
             Self::Axis => "axis",
             Self::Spacing => "spacing",
@@ -314,8 +322,8 @@ impl Layout<'_> {
     ///
     /// # Errors
     ///
-    /// The layout's own [`PatternCause`]s: `Count`, `Step`, `Axis`, `Spacing`, `Leg`,
-    /// `PastEnd`, `Map`.
+    /// The layout's own [`PatternCause`]s: `Count`, `TooMany`, `Step`, `Axis`, `Spacing`,
+    /// `Leg`, `PastEnd`, `Map`.
     pub fn maps(&self, zone: f64) -> Result<Vec<Affine>, PatternCause> {
         let maps = match *self {
             Self::Linear { step, count } => {
@@ -329,7 +337,7 @@ impl Layout<'_> {
                     check_step(s, zone)?;
                 }
                 let [n, m] = counts;
-                counted(n.checked_mul(m).ok_or(PatternCause::Count)?)?;
+                counted(u64::from(n) * u64::from(m))?;
                 (0..m)
                     .flat_map(|j| {
                         (0..n).map(move |i| {
@@ -384,11 +392,12 @@ impl Layout<'_> {
 }
 
 /// `count`, from one to [`MOST_INSTANCES`].
-fn counted(count: u32) -> Result<u32, PatternCause> {
-    if count == 0 || count > MOST_INSTANCES {
-        Err(PatternCause::Count)
-    } else {
-        Ok(count)
+fn counted(count: impl Into<u64>) -> Result<u32, PatternCause> {
+    let count = count.into();
+    match u32::try_from(count) {
+        Ok(0) => Err(PatternCause::Count),
+        Ok(n) if n <= MOST_INSTANCES => Ok(n),
+        _ => Err(PatternCause::TooMany { count }),
     }
 }
 

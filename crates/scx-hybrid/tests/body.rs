@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Independent volume, sign, topology and allowance checks.
 use scx_brep::{Brep, Document, op::PlainCx};
-use scx_field::{Aabb, Error, Field, Graph, Node, Sphere, Vec3};
+use scx_field::{Aabb, Error, Field, Graph, GraphBuilder, Id, Node, Sphere, Vec3};
 use scx_field_mesh::{Settings, mesh_with_bounds_and_budget};
 use scx_hybrid::{
     Registry, Solid,
@@ -325,7 +325,7 @@ fn a_closed_cube_can_fit_the_triangles_of_a_coarse_sphere() -> Result<(), BodyEr
 }
 
 fn cylinder(radius: f64, half: f64) -> Result<Solid, Error> {
-    let mut b = scx_field::GraphBuilder::new();
+    let mut b = GraphBuilder::new();
     let [x, y, z] = b.coordinates()?;
     let rho = b.radial(x, y)?;
     let r = b.constant(radius)?;
@@ -340,7 +340,7 @@ fn recognize_builder_formulas_without_sampling() -> Result<(), BodyError> {
     let doc = Document::default();
     let stop = Stop::new();
     let mut budget = Budget::new(1_000_000);
-    let mut b = scx_field::GraphBuilder::new();
+    let mut b = GraphBuilder::new();
     let xyz = b.coordinates()?;
     let ring = b.torus(xyz, 3., 1.)?;
     let torus = Solid::from_graph(b.finish(ring)?)?;
@@ -369,6 +369,214 @@ fn recognize_builder_formulas_without_sampling() -> Result<(), BodyError> {
     Ok(())
 }
 
+/// `sqrt(a a + b b) - size` over the nodes `a` and `b`.
+fn ring(b: &mut GraphBuilder, [p, q]: [Id; 2], size: f64) -> Result<Id, Error> {
+    let (p, q) = (b.mul(p, p)?, b.mul(q, q)?);
+    let sum = b.add(p, q)?;
+    let (root, size) = (b.sqrt(sum)?, b.constant(size)?);
+    b.sub(root, size)
+}
+
+/// `|k| - half`.
+fn slab(b: &mut GraphBuilder, k: Id, half: f64) -> Result<Id, Error> {
+    let (abs, half) = (b.abs(k)?, b.constant(half)?);
+    b.sub(abs, half)
+}
+
+/// A formula one step off a cylinder's or a torus' is another shape, or none: it is refused,
+/// alone and as an operand, and never made as the shape it is near. Each case is the accepted
+/// formula with one thing changed.
+#[test]
+fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
+    type Make = fn(&mut GraphBuilder) -> Result<Id, Error>;
+    fn drum(b: &mut GraphBuilder, p: Id, q: Id, k: Id, r: f64, h: f64) -> Result<Id, Error> {
+        let (disk, slab) = (ring(b, [p, q], r)?, slab(b, k, h)?);
+        b.intersection(disk, slab)
+    }
+    fn tube(b: &mut GraphBuilder, p: Id, q: Id, k: Id, r: f64, s: f64) -> Result<Id, Error> {
+        let circle = ring(b, [p, q], r)?;
+        ring(b, [circle, k], s)
+    }
+    let made: [(&str, usize, Make); 3] = [
+        ("cylinder", 3, |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, x, y, z, 1., 2.)
+        }),
+        ("torus", 1, |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, 3., 1.)
+        }),
+        ("torus, all but closed at its axis", 1, |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, 1., 0.99)
+        }),
+    ];
+    let refused: [(&str, Make); 26] = [
+        ("cylinder: slab on x", |b| {
+            let [x, y, _] = b.coordinates()?;
+            drum(b, x, y, x, 1., 2.)
+        }),
+        ("cylinder: slab on y", |b| {
+            let [x, y, _] = b.coordinates()?;
+            drum(b, x, y, y, 1., 2.)
+        }),
+        ("cylinder: about x", |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, y, z, x, 1., 2.)
+        }),
+        ("cylinder: circle in x and z", |b| {
+            let [x, _, z] = b.coordinates()?;
+            drum(b, x, z, z, 1., 2.)
+        }),
+        ("cylinder: one coordinate twice", |b| {
+            let [_, y, z] = b.coordinates()?;
+            drum(b, y, y, z, 1., 2.)
+        }),
+        ("cylinder: x stretched", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let two = b.constant(2.)?;
+            let wide = b.mul(x, two)?;
+            drum(b, wide, y, z, 1., 2.)
+        }),
+        ("cylinder: x moved", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let one = b.constant(1.)?;
+            let moved = b.sub(x, one)?;
+            drum(b, moved, y, z, 1., 2.)
+        }),
+        ("cylinder: z moved", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let one = b.constant(1.)?;
+            let moved = b.sub(z, one)?;
+            drum(b, x, y, moved, 1., 2.)
+        }),
+        ("cylinder: radius below nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, x, y, z, -1., 2.)
+        }),
+        ("cylinder: radius nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, x, y, z, 0., 2.)
+        }),
+        ("cylinder: height below nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, x, y, z, 1., -2.)
+        }),
+        ("cylinder: height nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            drum(b, x, y, z, 1., 0.)
+        }),
+        ("cylinder: a product for a square", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (xy, yy) = (b.mul(x, y)?, b.mul(y, y)?);
+            let sum = b.add(xy, yy)?;
+            let (root, one) = (b.sqrt(sum)?, b.constant(1.)?);
+            let (disk, slab) = (b.sub(root, one)?, slab(b, z, 2.)?);
+            b.intersection(disk, slab)
+        }),
+        ("cylinder: a product for a square, turned", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (xy, yy) = (b.mul(y, x)?, b.mul(y, y)?);
+            let sum = b.add(xy, yy)?;
+            let (root, one) = (b.sqrt(sum)?, b.constant(1.)?);
+            let (disk, slab) = (b.sub(root, one)?, slab(b, z, 2.)?);
+            b.intersection(disk, slab)
+        }),
+        ("cylinder: a difference of squares", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (xx, yy) = (b.mul(x, x)?, b.mul(y, y)?);
+            let sum = b.sub(xx, yy)?;
+            let (root, one) = (b.sqrt(sum)?, b.constant(1.)?);
+            let (disk, slab) = (b.sub(root, one)?, slab(b, z, 2.)?);
+            b.intersection(disk, slab)
+        }),
+        ("cylinder: no root", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (xx, yy) = (b.mul(x, x)?, b.mul(y, y)?);
+            let (sum, one) = (b.add(xx, yy)?, b.constant(1.)?);
+            let (disk, slab) = (b.sub(sum, one)?, slab(b, z, 2.)?);
+            b.intersection(disk, slab)
+        }),
+        ("cylinder: a half space for a slab", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (disk, two) = (ring(b, [x, y], 1.)?, b.constant(2.)?);
+            let below = b.sub(z, two)?;
+            b.intersection(disk, below)
+        }),
+        ("cylinder: joined to its slab", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let (disk, slab) = (ring(b, [x, y], 1.)?, slab(b, z, 2.)?);
+            b.union(disk, slab)
+        }),
+        ("a circle without a slab", |b| {
+            let [x, y, _] = b.coordinates()?;
+            ring(b, [x, y], 1.)
+        }),
+        ("torus: as wide as its ring", |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, 3., 3.)
+        }),
+        ("torus: wider than its ring", |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, 1., 3.)
+        }),
+        ("torus: ring below nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, -3., 1.)
+        }),
+        ("torus: tube below nought", |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, x, y, z, 3., -1.)
+        }),
+        ("torus: x for z", |b| {
+            let [x, y, _] = b.coordinates()?;
+            tube(b, x, y, x, 3., 1.)
+        }),
+        ("torus: about y", |b| {
+            let [x, y, z] = b.coordinates()?;
+            tube(b, z, x, y, 3., 1.)
+        }),
+        ("torus: z moved", |b| {
+            let [x, y, z] = b.coordinates()?;
+            let one = b.constant(1.)?;
+            let moved = b.add(z, one)?;
+            tube(b, x, y, moved, 3., 1.)
+        }),
+    ];
+    let (reg, doc, stop) = (Registry::new(), Document::default(), Stop::new());
+    let mut budget = Budget::new(10_000_000);
+    let build = |make: Make| -> Result<Solid, Error> {
+        let mut b = GraphBuilder::new();
+        let root = make(&mut b)?;
+        Solid::from_graph(b.finish(root)?)
+    };
+    for (name, faces, make) in made {
+        let body = build(make)?.native_body(&reg, &doc, &mut budget, &stop)?;
+        assert_eq!(body.checked.body().faces().len(), faces, "{name}");
+    }
+    for (name, make) in refused {
+        let near = build(make)?;
+        // far from the bounded shapes (an endless cylinder along x still meets it), so that the formula
+        // is what is left to refuse
+        let far = leaf(Node::Sphere {
+            center: [20., 0., 0.],
+            radius: 1.,
+        })?;
+        for design in [
+            near.clone(),
+            far.clone().union(near.clone())?,
+            near.union(far)?,
+        ] {
+            let got = design.native_body(&reg, &doc, &mut budget, &stop);
+            assert!(
+                matches!(got, Err(BodyError::Field(Error::Unsupported))),
+                "{name}: {got:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn drill_a_fitted_scalar_field_with_an_analytic_tool() -> Result<(), BodyError> {
     let mut reg = Registry::new();
@@ -376,7 +584,7 @@ fn drill_a_fitted_scalar_field_with_an_analytic_tool() -> Result<(), BodyError> 
     let stop = Stop::new();
     let mut budget = Budget::new(1_000_000);
     // max(|x|-1, |y|-0.8, |z|-0.6) uses only scalar nodes.
-    let mut b = scx_field::GraphBuilder::new();
+    let mut b = GraphBuilder::new();
     let [x, y, z] = b.coordinates()?;
     let ax = b.abs(x)?;
     let width = b.constant(1.)?;

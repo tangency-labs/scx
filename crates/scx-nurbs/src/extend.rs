@@ -397,6 +397,51 @@ impl<const D: usize> CompatibleCurves<D> {
         Ok(self.extended_bounded(to, 0.0)?.0)
     }
 
+    /// Every curve with its end spans lengthened over `to`, no joint left:
+    /// [`NurbsCurve::lengthened`] of each, with the same conditions and errors (a weight's index is
+    /// within its curve).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::extended`].
+    pub fn lengthened(&self, to: Extent1d) -> Result<Self> {
+        let (high, low) = ends(self.knot_vector().domain(), to);
+        let mut curves = match high {
+            Some(e) => self.lengthened_to(e)?,
+            None => self.clone(),
+        };
+        if let Some(e) = low {
+            curves = curves.reversed().lengthened_to(e)?.reversed();
+        }
+        Ok(curves)
+    }
+
+    /// Every curve's last span lengthened to `end`, past the high end.
+    fn lengthened_to(&self, end: f64) -> Result<Self> {
+        let plan = Continuation::new(self.knot_vector(), end);
+        let knots = plan.lengthened_knots()?;
+        let (n, m) = (self.knot_vector().point_count(), knots.point_count());
+        match self.weights().zip(self.weighted_points()) {
+            None => Self::new(
+                knots,
+                self.count(),
+                lengthen_each(&plan, self.points(), n)?,
+                None,
+            ),
+            Some((w, wp)) => {
+                let h: Vec<Weighted<D>> = wp
+                    .iter()
+                    .zip(w)
+                    .map(|(&point, &weight)| Weighted { point, weight })
+                    .collect();
+                let points = lengthen_each(&plan, &h, n)?;
+                check_positive(&points, m)?;
+                let (weighted, weights) = split_weights(points);
+                Self::from_homogeneous(knots, self.count(), weighted, weights)
+            }
+        }
+    }
+
     /// [`Self::extended`], and a certified bound on how far each control coordinate of the
     /// result (homogeneous on rational curves, the weights counted) is from the exact
     /// continuation's of curves whose coordinates are each within `err` of these (module
@@ -447,6 +492,15 @@ impl<const D: usize> CompatibleCurves<D> {
             }
         }
     }
+}
+
+/// Each run of `n` points on the knots with the last span lengthened, one after another.
+fn lengthen_each<P: Control>(plan: &Continuation<'_>, polygons: &[P], n: usize) -> Result<Vec<P>> {
+    let mut out = Vec::with_capacity(polygons.len());
+    for polygon in polygons.chunks_exact(n.max(1)) {
+        out.extend(plan.lengthened(polygon).ok_or(SHORT)?);
+    }
+    Ok(out)
 }
 
 /// The continuation of each run of `n` points, `m` points each, one after another, and the

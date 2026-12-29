@@ -836,7 +836,15 @@ impl End<'_> {
         let reach = Reach::of_ask(self.ask);
         let mut leaves = true;
         for &o in goes_on {
-            leaves &= crate::plan::run_on_leaves(body, v, e, o, reach, budget, stop)?;
+            leaves &= crate::plan::run_on_leaves(
+                body,
+                v,
+                e,
+                o,
+                (reach, crate::earlier_cut::CutEdges::none()),
+                budget,
+                stop,
+            )?;
         }
         let style = |on: bool| {
             if on {

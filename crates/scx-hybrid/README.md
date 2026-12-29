@@ -707,6 +707,31 @@ STEP saddle regression checks two balls independently. The first is
 outside the body box. The second lies wholly in material between two
 rational caps and proves overlap even though no boundary crosses it.
 
+### Moving rotor after a revision change
+
+The [CPU regression](tests/motion_rebind.rs) uses a synthetic lower saddle
+at y = −2.7 mm. The synthetic housing stays fixed. A cylinder of radius 4.25 mm
+turns about a Y axis 0.20 mm below the centre of a 4.50 mm opening. The
+test reads the offset and radius from the registered cylinder. Its inscribed
+ball has the same disk at the section plane. The saddle has constant cross
+section through that plane, so this disk decides contact for this fixture.
+
+With 0.10 mm eccentricity, the gap at 0, π and 2π is about 0.026393 mm.
+A single time span leaves the turn unresolved. Subdivision finds a strict
+overlap at π/2, where the bottom of the rotor reaches z = −4.55 mm.
+The test checks a point from the witness against both solids and brackets
+the rotor boundary within 0.0005 mm on each side.
+
+Keep the source graph with a cached motion report. Check that it still
+binds before using the report. Rebinding to a centred rotor invalidates
+the old hit and leaves 0.05 mm clearance throughout the turn. Restoring
+the eccentric rotor as a third revision invalidates the clearance. The
+first revision stays stale even though its geometry matches the third.
+
+```sh
+cargo test -p scx-hybrid --test motion_rebind
+```
+
 ## From a field back to a body
 
 Use `solid.native_body(&registry, &doc, &mut budget, &stop)` to replay material

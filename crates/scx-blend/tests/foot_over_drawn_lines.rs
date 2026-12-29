@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, Cut, boolean, imprint_curves};
@@ -20,10 +21,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper};
 use scx_testkit::bodies::made;
@@ -897,4 +900,124 @@ fn a_line_out_of_reach_keeps_its_edge_unless_it_parts_the_faces_a_near_one_does(
             }
         }
     }
+}
+
+/// The edges of the foot of the boss on the cube's top: beside one top face, off its rim.
+fn foot_of(body: &Brep) -> Vec<EdgeId> {
+    let on_top = tops(body);
+    body.edges()
+        .filter(|e| {
+            let level = e.ends().iter().all(|&v| {
+                let p = body.vertex(v).unwrap().point();
+                (p.z - 20.0).abs() < 1e-9 && p.x.abs().max(p.y.abs()) < 9.9
+            });
+            level && e.fins().filter(|x| on_top.contains(&x.face)).count() == 1
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Rows PF10769, PF10854: the floor of a foot held as nets. The twin of the parted cube writes each
+/// piece of its top as a net over its own box, so a drawn line stands between two nets of one plane,
+/// no two of them equal. The square foot of 12 in the square of 17 at 0.5, 1 (its rounds run on over
+/// the line) and 3 (they cross it), and the round foot, one closed edge, in the squares of 13 and 17 at
+/// 1 and 3. As
+/// built, and turned about a skew axis 100 off the origin, where the nets' points are rounded: the
+/// solid is the uncut cube's and the top is parted as with planes. The round one's fill is traced on
+/// nets and 3.1e-5 short of the closed form at 1, 1.1e-4 at 3, lines or none.
+#[test]
+fn a_foot_on_a_floor_of_nets_goes_over_drawn_lines_as_over_planes() {
+    let square = polygon(&[[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]]);
+    let parts = [
+        (
+            "square",
+            cube_with(square.clone()),
+            rectangles(&cube_with(square), &[[8.5, 8.5]]),
+            [144.0, 48.0],
+            vec![(0.5, 2), (1.0, 2), (3.0, 5)],
+        ),
+        (
+            "round",
+            cube(),
+            drawn(&cube(), &[6.5, 8.5]),
+            [PI * 36.0, 12.0 * PI],
+            vec![(1.0, 6), (3.0, 9)],
+        ),
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let turn = Affine::rotation(Point3::new(100.0, -40.0, 7.0), axis, 0.7).unwrap();
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for (name, uncut, flat, [area, length], sizes) in parts {
+        let on_top = tops(&flat);
+        let foot = foot_of(&flat);
+        // the uncut cube's twin at each size
+        let bare = scx_bodyq::nurbs_twin(&uncut, &[]).unwrap().body;
+        let rounded = |body: &Brep, foot: Vec<EdgeId>, proofs, r| {
+            let ask = BlendAsk {
+                edges: foot,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            with_cx(proofs, |cx| {
+                blend_with(body, &[ask], &BlendOptions::default(), cx)
+            })
+        };
+        let mut draft = flat.edit();
+        draft.transform(&turn, &doc).unwrap();
+        let turned = draft.finish(&doc).unwrap().0;
+        for (place, body) in [("as built", &flat), ("turned", &turned)] {
+            let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+            let nets: Vec<_> = on_top
+                .iter()
+                .map(|&f| twin.face(f).unwrap().surface())
+                .collect();
+            assert!(nets.iter().all(|s| matches!(s, Surface::Nurbs(_))));
+            assert!(nets.windows(2).all(|s| s[0] != s[1]), "{name}: one net");
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for &(r, pieces) in &sizes {
+                    let what = format!("{name} {place} {proofs:?} {r}");
+                    let made = match rounded(&twin, foot.clone(), proofs, r) {
+                        Ok(b) => b.done,
+                        Err(e) => {
+                            failed.push(format!("{what}: {e}"));
+                            continue;
+                        }
+                    };
+                    let class = with_cx(Proofs::Prove, |cx| {
+                        scx_check::check(&made.body, cx, Scope::Full).unwrap().class
+                    });
+                    let centroid = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+                    let adds = (length + 2.0 * PI * centroid) * r * r * (1.0 - PI / 4.0);
+                    let (v, want) = (vol(&made.body), 8000.0 + 10.0 * area + adds);
+                    // what each piece became, once: merged ones became the same faces
+                    let left: BTreeSet<FaceId> = on_top
+                        .iter()
+                        .flat_map(|&f| match made.changes.faces.split_of(f) {
+                            Some(s) => s.pieces.clone(),
+                            None => made
+                                .body
+                                .face(f)
+                                .map(scx_brep::Face::id)
+                                .into_iter()
+                                .collect(),
+                        })
+                        .collect();
+                    let found = left.len();
+                    let bare = vol(&rounded(&bare, foot_of(&uncut), proofs, r)
+                        .unwrap()
+                        .done
+                        .body);
+                    let near = if name == "round" { 4e-5 } else { 2e-6 } * r;
+                    let off = (v - want).abs() > near || (v - bare).abs() > 1e-8;
+                    if class != Class::Solid || off || found != pieces {
+                        failed.push(format!(
+                            "{what}: {class:?}, {v} for {want} and {bare} with no lines, {found} top faces for {pieces}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

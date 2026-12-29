@@ -18,12 +18,12 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, Tool, boolean, split};
+use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_local::{DomeShape, Profile, dome};
-use scx_make::{Turn, cylinder, revolve};
+use scx_make::{Turn, block, cylinder, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -164,13 +164,18 @@ fn volume(b: &Brep) -> f64 {
 
 /// The two pieces, which share a side, under each of `ops` in both orders and both modes.
 fn beside(what: &str, a: &(Brep, f64), b: &(Brep, f64), ops: &[BooleanOp]) {
+    over(what, a, b, 0.0, ops);
+}
+
+/// As [`beside`], of two bodies with `common` of their volume in both.
+fn over(what: &str, a: &(Brep, f64), b: &(Brep, f64), common: f64, ops: &[BooleanOp]) {
     for proofs in BOTH {
         for (order, (x, vx), (y, vy)) in [("a, b", a, b), ("b, a", b, a)] {
             for &op in ops {
                 let want = match op {
-                    BooleanOp::Union => vx + vy,
-                    BooleanOp::Subtract => *vx,
-                    BooleanOp::Intersect => 0.0,
+                    BooleanOp::Union => vx + vy - common,
+                    BooleanOp::Subtract => vx - common,
+                    BooleanOp::Intersect => common,
                 };
                 let told = format!("{what}, {order}, {op:?}, {proofs:?}");
                 let got = with(proofs, |cx| boolean(x, y, op, cx));
@@ -206,35 +211,30 @@ fn sectors_with_a_spindle_groove_join_wherever_its_seam_lies() {
     }
 }
 
+/// Two sectors 20 degrees apart that overlap by 10. With the seam on the first one's side, its face's
+/// box ends a rounding past the seam, and the part behind it told the end of an edge's run along the
+/// wall as a touch beside it (row `PF11683`).
+#[test]
+fn sectors_that_overlap_at_a_groove_s_seam_join() {
+    let cut = groove(3.0);
+    for from in [-30.0, -20.0, -5.0] {
+        let (a, b) = (sector(&cut, from, 30.0), sector(&cut, from + 20.0, 30.0));
+        let common = sector(&cut, from + 20.0, 10.0).1;
+        over(&format!("30 from {from}"), &a, &b, common, &ALL);
+    }
+}
+
 /// A sector of 350 degrees over the seam and the 10 degrees left, the seam in the first, on the
 /// side between them, and in the second.
 ///
-/// With the seam opposite the side between them the certified search for the edges on the wall ends
-/// without an answer, and under [`Proofs::Prove`] the union may be refused as an edge not intersected
-/// with a net ([`NurbsSite::EdgeSurface`], row `PF11683`), in either order. Sample builds it, and what is
-/// built has the volume of both and no finding in a Full check.
+/// An edge of the second along the wall touches the face of the first at both its ends and runs beside
+/// it between them, on the wall all the way (row `PF11683`).
 #[test]
 fn a_groove_s_nearly_whole_turn_takes_the_rest() {
     let cut = groove(3.0);
-    let pieces = |from: f64| (sector(&cut, from, 350.0), sector(&cut, from + 350.0, 10.0));
-    for from in [0.0, 5.0] {
-        let (a, b) = pieces(from);
+    for from in [0.0, 5.0, -180.0, -345.0] {
+        let (a, b) = (sector(&cut, from, 350.0), sector(&cut, from + 350.0, 10.0));
         beside(&format!("350 from {from}"), &a, &b, &[BooleanOp::Union]);
-    }
-    let (a, b) = pieces(-180.0);
-    for (x, y) in [(&a, &b), (&b, &a)] {
-        for proofs in BOTH {
-            let made = match with(proofs, |cx| boolean(&x.0, &y.0, BooleanOp::Union, cx)) {
-                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                    site: NurbsSite::EdgeSurface,
-                    ..
-                })) if proofs == Proofs::Prove => continue,
-                made => made.unwrap().body,
-            };
-            let found = with(proofs, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-            assert!(found.list.is_empty(), "{proofs:?}: {:?}", found.list);
-            assert!((volume(&made) - a.1 - b.1).abs() <= 1e-8 * (a.1 + b.1));
-        }
     }
 }
 
@@ -305,6 +305,7 @@ fn a_domed_rod_s_halves_join_wherever_its_seam_lies() {
         (Top::Dome(Profile::Spherical), 35.128),
         (Top::Turned, 0.0),
         (Top::Turned, 91.0),
+        (Top::Turned, 35.128),
     ] {
         let (whole, volume) = rod(top, seam);
         let cut = with(Proofs::Prove, |cx| {
@@ -320,4 +321,33 @@ fn a_domed_rod_s_halves_join_wherever_its_seam_lies() {
         };
         beside(&format!("{top:?}, seam at {seam}"), a, b, &ALL);
     }
+}
+
+/// A block's worth taken out of a turned rod's shoulder over its seam goes back. The seam is an edge of
+/// the rest, which lies along the seam of the piece's own wall, on the piece's face for 0.15 mm: the parts on both sides of the seam each told one end of that (row `PF11683`).
+#[test]
+fn a_piece_cut_out_over_a_rod_s_seam_goes_back() {
+    let (whole, volume_of) = rod(Top::Turned, 10.0);
+    let frame = Frame::new(Point3::new(8.0, 0.0, 18.0), Vec3::Z, Vec3::X).unwrap();
+    let size = [6.0, 6.0, 20.0].map(Length::from_mm);
+    let tool = with(Proofs::Prove, |cx| block(&frame, size, cx))
+        .unwrap()
+        .body;
+    let part = |op| {
+        with(Proofs::Sample, |cx| boolean(&whole, &tool, op, cx))
+            .unwrap()
+            .body
+    };
+    let (rest, piece) = (part(BooleanOp::Subtract), part(BooleanOp::Intersect));
+    assert!((volume(&rest) + volume(&piece) - volume_of).abs() < 1e-8 * volume_of);
+    let made = with(Proofs::Sample, |cx| {
+        boolean(&rest, &piece, BooleanOp::Union, cx)
+    });
+    let made = made.unwrap().body;
+    let found = with(Proofs::Sample, |cx| {
+        scx_check::check(&made, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!((volume(&made) - volume_of).abs() < 1e-8 * volume_of);
 }

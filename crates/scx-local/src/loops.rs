@@ -144,27 +144,50 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
 /// rounding of a net made flat, which one offset far from the origin and run on may pass.
 #[must_use]
 pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
-    let (o, n) = match f.surface() {
-        Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
-        s @ Surface::Nurbs(net) => {
-            let trim = f.uv_box()?;
-            let mid = Point2::new(trim.x_interval().mid(), trim.y_interval().mid());
-            let n = s.normal(mid, [Approach::Above; 2])?.as_vec();
-            let &[x, y, z] = net.points().points().first()?;
-            let o = Point3::new(x, y, z);
-            if net_height(net, trim, o, n).is_none_or(|h| h > tol) {
-                return None;
-            }
-            (o, n)
-        }
-        _ => return None,
-    };
+    let Ok(flat) = flat_face_by(f, tol, |_| Ok::<(), std::convert::Infallible>(()));
+    flat
+}
+
+/// [`flat_face`], with `charge` told before each part of the read how much it is: nothing for a plane; for
+/// a net 1 for each use of the face and the stored points of its pcurve, what [`Face::uv_box_by`] tells, the
+/// net's points once more where the trim runs on past it, and every point that is held to the plane, a few
+/// at a time.
+///
+/// # Errors
+///
+/// The one `charge` gives, which ends the read: it says nothing of whether the face is flat.
+pub(crate) fn flat_face_by<E>(
+    f: Face<'_>,
+    tol: f64,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
     let solid = |side| f.shell(side).region().is_solid();
-    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (false, true) => Some((o, n)),
-        (true, false) => Some((o, -n)),
-        _ => None,
+    let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => 1.0,
+        (true, false) => -1.0,
+        _ => return Ok(None),
+    };
+    let net = match f.surface() {
+        Surface::Plane(p) => {
+            return Ok(Some((p.frame().origin(), p.frame().z().as_vec() * sign)));
+        }
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
+    for u in f.uses() {
+        charge(1 + u.geom().stored_points())?;
     }
+    let Some(trim) = f.uv_box_by(&mut charge)? else {
+        return Ok(None);
+    };
+    let mid = Point2::new(trim.x_interval().mid(), trim.y_interval().mid());
+    let normal = f.surface().normal(mid, [Approach::Above; 2]);
+    let Some((n, &[x, y, z])) = normal.zip(net.points().points().first()) else {
+        return Ok(None);
+    };
+    let (o, n) = (Point3::new(x, y, z), n.as_vec());
+    let height = net_height(net, trim, o, n, &mut charge)?;
+    Ok(height.is_some_and(|h| h <= tol).then_some((o, n * sign)))
 }
 
 /// A bound on how far `net` stands from the plane through `o` square to the unit vector `n`, over
@@ -176,7 +199,16 @@ pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
 /// off the points of the net continued over the trim, with the bound on their rounding. Along a
 /// period nothing is continued. The points are the homogeneous ones of a rational net, by
 /// which it is evaluated.
-fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Option<f64> {
+///
+/// `charge` is told of the points before they are read, [`READ_AT_ONCE`] of them at a time, and of the
+/// net's own once before it is continued; its error ends the read.
+fn net_height<E>(
+    net: &NurbsSurface<3>,
+    trim: Extent2d,
+    o: Point3,
+    n: Vec3,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<f64>, E> {
     let own = net.domain();
     let along = |axis, own: Extent1d, trim: Extent1d| match net.period(axis) {
         Some(_) => own,
@@ -189,7 +221,10 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
     let (longer, off) = if over == own {
         (None, 0.0)
     } else {
-        let (longer, off) = net.extended_bounded(over).ok()?;
+        charge(net.points().points().len() as u64)?;
+        let Ok((longer, off)) = net.extended_bounded(over) else {
+            return Ok(None);
+        };
         (Some(longer), off)
     };
     let net = longer.as_ref().unwrap_or(net);
@@ -203,9 +238,15 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
     let lengths = point(n.x.abs()) + point(n.y.abs()) + point(n.z.abs());
     let off_height = point(off) * (lengths + point(foot));
     let mut most = 0.0_f64;
-    for &[x, y, z] in points.points() {
+    for (i, &[x, y, z]) in points.points().iter().enumerate() {
+        if i % READ_AT_ONCE == 0 {
+            charge(READ_AT_ONCE.min(points.points().len() - i) as u64)?;
+        }
         let w = if net.is_rational() {
-            weights.next()?
+            let Some(w) = weights.next() else {
+                return Ok(None);
+            };
+            w
         } else {
             1.0
         };
@@ -217,17 +258,20 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
         };
         let least = Ivl::difference(w, off);
         if !least.is_positive() {
-            return None;
+            return Ok(None);
         }
         let height = along([from(x, o.x), from(y, o.y), from(z, o.z)]).mag();
         let h = ((point(height) + off_height) / least).mag();
         if !h.is_finite() {
-            return None;
+            return Ok(None);
         }
         most = most.max(h);
     }
-    Some(most)
+    Ok(Some(most))
 }
+
+/// How many of a net's points are read between two charges ([`flat_face_by`]).
+const READ_AT_ONCE: usize = 256;
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
 /// to their records as [`plane_region_loops`] reads them, so an arc whose end vertex stands
@@ -4251,6 +4295,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// [`net_height`] along z, with nothing charged.
+    fn unpaid(net: &NurbsSurface<3>, trim: Extent2d, o: Point3) -> Option<f64> {
+        let mut free = |_| Ok::<(), std::convert::Infallible>(());
+        let Ok(height) = net_height(net, trim, o, Vec3::Z, &mut free);
+        height
+    }
+
     /// The parabola of heights 0, 0.9, 0 over u from 0 to 1, in units of the tolerance, is flat to it
     /// there with a level middle. Half as far again on it stands at -1.35, which its own points do
     /// not say; so a trim that runs there is not flat. Weights that are one number change
@@ -4270,7 +4321,7 @@ pub(crate) mod tests {
         };
         let height = |net: &NurbsSurface<3>, u: f64| {
             let trim = Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
-            net_height(net, trim, Point3::ORIGIN, Vec3::Z)
+            unpaid(net, trim, Point3::ORIGIN)
         };
         // The figures' own roundings, the enclosure's among them: under ten operations, each two
         // roundings wide at most.
@@ -4303,7 +4354,7 @@ pub(crate) mod tests {
         let weights = Net::new(3, 2, vec![1.1, 1.1, 1.4, 1.4, 1.1, 1.1]).unwrap();
         let net = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
         let trim = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-        let height = net_height(&net, trim, Point3::new(0.0, 0.0, far), Vec3::Z).unwrap();
+        let height = unpaid(&net, trim, Point3::new(0.0, 0.0, far)).unwrap();
         // The stored numerator at u = 0 less the exact 1.1 far, over 1.1, in whole numbers.
         let want = 2.219_460_227_280_801_6e-5;
         assert!(

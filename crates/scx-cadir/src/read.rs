@@ -751,7 +751,7 @@ impl<'m> Reader<'m> {
         let close = gaps == Gaps::Closing
             && match &built {
                 Err(
-                    BuildError::Unfinished(_)
+                    BuildError::Unfinished { .. }
                     | BuildError::NotOrientable { .. }
                     | BuildError::Unfitted { .. }
                     | BuildError::Pending {

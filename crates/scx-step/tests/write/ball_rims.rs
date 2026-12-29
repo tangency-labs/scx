@@ -12,6 +12,7 @@ use scx_surface::Surface;
 
 #[path = "ball_bodies.rs"]
 mod ball_bodies;
+pub(crate) use ball_bodies::in_inches;
 
 const X: V = [1.0, 0.0, 0.0];
 

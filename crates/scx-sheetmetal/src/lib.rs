@@ -53,6 +53,8 @@
 //!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
 //! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
 //!   circles are one hole.
+//! - [`drill_path`] is what a drill along a panel meets, and how far it has to go to come out of a
+//!   slanted or a round rim with its whole width.
 //! - [`hole_masses`] and [`flat_hole_masses`] are what a perforation field's holes take out of
 //!   the part, bent with its bends; [`cut_holes`] which holes go through the solid.
 //! - [`overlap_across`], [`shared_edge_ways`], [`zones_cross`] and [`zone_middle`] are how a
@@ -102,6 +104,7 @@ mod junction;
 mod laid;
 mod meet;
 mod outline;
+mod panel_drill;
 mod perforation;
 mod plane_cut;
 mod refusal;
@@ -162,6 +165,9 @@ pub use meet::{
     MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,
 };
 pub use outline::{Outline, OutlineError, OutlineFault};
+pub use panel_drill::{
+    DrillEnd, DrillMeets, DrillPath, DrillStretch, NoDrillPath, PanelDrill, drill_path,
+};
 pub use perforation::{
     CutHole, FieldCut, FieldHole, HOLE_WORK, HoleBend, HoleMass, HoleRefusal, TOUCH, Tensor3,
     cut_holes, flat_hole_masses, hole_masses,

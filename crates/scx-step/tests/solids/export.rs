@@ -238,6 +238,15 @@ fn left(body: usize, cause: PrimitiveCause) -> Omitted {
 #[test]
 fn the_looks_the_material_and_the_measures_of_a_primitive_come_back() {
     let (body, solid) = block();
+    looks_and_measures(&body, &|o| o.with_primitive(0, 0, solid), "CSG_SOLID");
+}
+
+/// Those of `body`, a block 10 x 20 x 30 from the origin, which `ask` asks for as one `kind`.
+pub(super) fn looks_and_measures(
+    body: &Brep,
+    ask: &dyn Fn(WriteOptions) -> WriteOptions,
+    solid_kind: &str,
+) {
     let (ball, _) = imported(TURNED, "SPHERE('',2.,#32)");
     let [red, blue] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(|c| Colour::opaque(c).unwrap());
     let material = |name: &str, density| Material {
@@ -250,7 +259,7 @@ fn the_looks_the_material_and_the_measures_of_a_primitive_come_back() {
             colour: Some(&red),
             layer: "blocks",
             material: Some(&steel),
-            ..Body::new("block", &body)
+            ..Body::new("block", body)
         },
         Body {
             colour: Some(&blue),
@@ -259,7 +268,7 @@ fn the_looks_the_material_and_the_measures_of_a_primitive_come_back() {
             ..Body::new("ball", &ball)
         },
     ];
-    let opts = WriteOptions::default().with_primitive(0, 0, solid);
+    let opts = ask(WriteOptions::default());
     let out = run(|cx| write_bodies("part", &bodies, &opts, cx)).unwrap();
     assert_eq!(out.omitted, []);
     let text = out.into_parts().0.text;
@@ -270,7 +279,7 @@ fn the_looks_the_material_and_the_measures_of_a_primitive_come_back() {
     let materials = material::read(&ex);
     assert_eq!(got.built.len(), 2);
     for (name, kind, colour, layer, of) in [
-        ("block", "CSG_SOLID", [1.0, 0.0, 0.0], "blocks", "steel"),
+        ("block", solid_kind, [1.0, 0.0, 0.0], "blocks", "steel"),
         (
             "ball",
             "MANIFOLD_SOLID_BREP",
@@ -326,6 +335,17 @@ fn the_looks_the_material_and_the_measures_of_a_primitive_come_back() {
 #[test]
 fn a_scaled_a_mirrored_a_nudged_and_a_looser_block_keep_their_faces() {
     let (body, solid) = block();
+    let mismatch = left(0, PrimitiveCause::Mismatch);
+    changed_bodies(&body, &|o| o.with_primitive(0, 0, solid), &mismatch);
+}
+
+/// Those of `body`, a block 10 x 20 x 30 from the origin, which `ask` asks for by the construction
+/// it had before: each is left out as `mismatch`.
+pub(super) fn changed_bodies(
+    body: &Brep,
+    ask: &dyn Fn(WriteOptions) -> WriteOptions,
+    mismatch: &Omitted,
+) {
     let doc = Document::default();
     let moved = |by: &Affine| {
         let mut edit = body.edit();
@@ -340,7 +360,12 @@ fn a_scaled_a_mirrored_a_nudged_and_a_looser_block_keep_their_faces() {
         basis: Basis::Measured,
     }));
     let looser = looser.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let at = Frame::new(Point3::new(5., 10., -1.), Vec3::Z, Vec3::X).unwrap();
+    let [radius, height] = [2., 32.].map(Length::from_mm);
+    let tool = run(|cx| scx_make::cylinder(&at, radius, height, cx)).unwrap();
+    let drilled = run(|cx| boolean(body, &tool.body, BooleanOp::Subtract, cx)).unwrap();
     let rows = [
+        ("drilled", drilled.body, 6000.0 - 120.0 * PI),
         (
             "scaled",
             moved(&Affine::uniform_scaling(Point3::ORIGIN, 2.0).unwrap()),
@@ -362,10 +387,10 @@ fn a_scaled_a_mirrored_a_nudged_and_a_looser_block_keep_their_faces() {
     for (what, body, volume) in &rows {
         let bodies = [Body::new(NAME, body)];
         let to = |opts: &WriteOptions| run(|cx| write_bodies("part", &bodies, opts, cx)).unwrap();
-        let out = to(&WriteOptions::default().with_primitive(0, 0, solid));
+        let out = to(&ask(WriteOptions::default()));
         let without = to(&WriteOptions::default());
         // What is said of the body itself stays, as that the box of a loose edge is not exact.
-        let mismatch = (0, left(0, PrimitiveCause::Mismatch));
+        let mismatch = (0, mismatch.clone());
         assert_eq!(
             out.omitted,
             [vec![mismatch], without.omitted.clone()].concat(),
@@ -418,6 +443,16 @@ fn a_block_read_in_inches_is_written_in_millimetres() {
 #[test]
 fn what_stands_on_the_boundary_keeps_it() {
     let (body, solid) = block();
+    let needed = left(0, PrimitiveCause::BoundaryNeeded);
+    boundary_kept(&body, &|o| o.with_primitive(0, 0, solid), &needed);
+}
+
+/// That of `body`, which `ask` asks for by its construction: left out as `needed`.
+pub(super) fn boundary_kept(
+    body: &Brep,
+    ask: &dyn Fn(WriteOptions) -> WriteOptions,
+    needed: &Omitted,
+) {
     let face = body.faces().next().unwrap().id();
     let red = [(face, Colour::opaque([1.0, 0.0, 0.0]).unwrap())];
     let said = [(
@@ -433,7 +468,7 @@ fn what_stands_on_the_boundary_keeps_it() {
         bodies: vec![Body {
             faces,
             face_attributes,
-            ..Body::new(NAME, &body)
+            ..Body::new(NAME, body)
         }],
         pmi,
         ..Part::default()
@@ -496,8 +531,8 @@ fn what_stands_on_the_boundary_keeps_it() {
             (out.omitted.clone(), out.into_parts().0.text)
         };
         let (said, plain) = to(&opts);
-        let (omitted, text) = to(&opts.with_primitive(0, 0, solid));
-        let needed = (0, left(0, PrimitiveCause::BoundaryNeeded));
+        let (omitted, text) = to(&ask(opts));
+        let needed = (0, needed.clone());
         assert_eq!(omitted, [vec![needed], said].concat(), "{what}");
         assert_eq!(text, plain, "{what}");
     }

@@ -14,6 +14,7 @@ use scx_qif::read::{
 use crate::model::{kept, uuid};
 
 mod choices;
+mod devices;
 mod items;
 mod plan;
 

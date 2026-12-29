@@ -68,21 +68,23 @@ pub(super) fn straight_tube(
     Ok(false)
 }
 
-/// Whether the curve is proved within [`end_reach`] of the face `se` of `n` at every parameter of
-/// `run`. `s` is `n`, `parts` the parts of `se` between the net's seams.
+/// Whether the curve is proved within `reach` of the face `se` of `n` at every parameter of `run`.
+/// `s` is `n`, `parts` the parts of `se` between the net's seams. [`end_reach`] of a tolerance is for
+/// a run a search told, whose ends may stand so far; a run told by its ends alone has to lie within
+/// the tolerance itself all the way.
 ///
 /// The run is cut into stretches, each with a straight path on `se` between feet of its two ends.
 /// The curve less the surface along that path is enclosed by its value at the middle and its
 /// derivative over the stretch, on every piece of the net the path's box meets, so a crease or a
 /// bent join counts as it stands. The feet, in floating point, only say where to measure. A path
-/// over a seam counts the step the net has there as well. `false` is no proof that the curve
+/// over a seam counts the step the net has there as well, read once for the run. `false` is no proof that the curve
 /// leaves the face.
 ///
 /// # Errors
 ///
 /// [`SurfaceError::Exhausted`], [`SurfaceError::Stopped`], and those of the feet of the run's ends.
 // perf: only for a run the coincidence check refused before: a foot at each end on each part, then
-// two evaluations a stretch.
+// two evaluations a stretch, paid for by the curve's knots it spans; the rows at a cut once.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_holds(
     c: &Curve,
@@ -91,11 +93,12 @@ pub(super) fn run_holds(
     se: &Extent2d,
     parts: &[Extent2d],
     run: Extent1d,
-    tol: f64,
+    reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SurfaceError> {
-    let reach = Ivl::from(end_reach(tol));
+    let reach = Ivl::from(reach);
+    let mut steps = [None; 2];
     let mut ends = [Point2::new(0.0, 0.0); 2];
     for (end, t) in ends.iter_mut().zip([run.min(), run.max()]) {
         let mut least = f64::INFINITY;
@@ -127,7 +130,17 @@ pub(super) fn run_holds(
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         let tm = 0.5 * (t0 + t1);
         let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-        if stretch_holds(c, s, n, [t0, tm, t1], [a, b], reach, budget)? {
+        if stretch_holds(
+            c,
+            s,
+            n,
+            [t0, tm, t1],
+            [a, b],
+            reach,
+            &mut steps,
+            budget,
+            stop,
+        )? {
             continue;
         }
         if cut == HALVINGS || !(t0 < tm && tm < t1) {
@@ -224,7 +237,7 @@ fn tail_held(
     let Some(tail) = Extent1d::new(lo, hi) else {
         return Ok(false);
     };
-    run_holds(c, s, n, se, parts, tail, tol, budget, stop)
+    run_holds(c, s, n, se, parts, tail, end_reach(tol), budget, stop)
 }
 
 /// Whether the curve over `[t0, t1]` is proved within `reach` of the surface along the straight
@@ -232,6 +245,16 @@ fn tail_held(
 ///
 /// The path is the segment itself, `a + (b - a) (t - t0) / (t1 - t0)`: its slope and its place at
 /// `tm` are enclosed, and it never leaves the box of `a` and `b`, so never the face they are on.
+///
+/// `steps` keeps the step at the net's cut along each axis once it is read, infinite where it has no
+/// bound: one of `n` alone.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] where `budget` does not hold a unit for each piece of the net past the
+/// first, each knot of the curve inside the stretch and each block of a cut's rows
+/// ([`NurbsSurface::cut_gap_paid`]), asked before they are read; [`SurfaceError::Stopped`].
+#[allow(clippy::too_many_arguments)]
 fn stretch_holds(
     c: &Curve,
     s: &Surface,
@@ -239,7 +262,9 @@ fn stretch_holds(
     [t0, tm, t1]: [f64; 3],
     [a, b]: [[f64; 2]; 2],
     reach: Ivl,
+    steps: &mut [Option<f64>; 2],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, SurfaceError> {
     if !(t0 <= tm && tm <= t1) {
         return Ok(false);
@@ -268,6 +293,15 @@ fn stretch_holds(
     let (Some(over), Some(at)) = (over(u, v)?, over(um, vm)?) else {
         return Ok(false);
     };
+    if let Curve::Nurbs(c) = c {
+        let k = c.knots();
+        let past = k.partition_point(|&k| k <= t0);
+        let inside = k.partition_point(|&k| k < t1).saturating_sub(past);
+        budget
+            .charge(inside as u64)
+            .map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+    }
     let point = c.point_over(Ivl::from(tm));
     let [way] = c.enclose_derivs_over::<1>(t).d;
     let step = t - Ivl::from(tm);
@@ -279,7 +313,10 @@ fn stretch_holds(
         gap(point.z, at.p.z, way.z, over.su.z, over.sv.z),
     ];
     let mut most = reach;
-    for (axis, x) in [(ParamAxis::U, u), (ParamAxis::V, v)] {
+    for ((axis, x), step) in [(ParamAxis::U, u), (ParamAxis::V, v)]
+        .into_iter()
+        .zip(steps)
+    {
         let Some(period) = n.period(axis) else {
             continue;
         };
@@ -287,14 +324,37 @@ fn stretch_holds(
         // the copies' ends the box may hold, one of them at least where it holds any
         let turns = |x: f64| (x - d.min()) / period;
         if turns(x.lo).floor() != turns(x.hi).floor() || turns(x.lo).fract() == 0.0 {
-            let Some(jump) = n.cut_gap(axis) else {
+            let jump = cut_step(n, axis, step, |units| {
+                stop.check().map_err(|_| SurfaceError::Stopped)?;
+                budget.charge(units).map_err(SurfaceError::Exhausted)
+            })?;
+            if !jump.is_finite() {
                 return Ok(false);
-            };
+            }
             most = most - Ivl::from(jump);
         }
     }
     let far = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
     Ok(most.lo > 0.0 && far.hi <= (most * most).lo)
+}
+
+/// The step at the net's cut along `axis`, read where `kept` has none yet and kept there; infinite
+/// where it has no bound. One that `pay` ends is not kept.
+///
+/// # Errors
+///
+/// The first error of `pay` ([`NurbsSurface::cut_gap_paid`]); nothing more is read then.
+fn cut_step<E>(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    kept: &mut Option<f64>,
+    pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<f64, E> {
+    if let Some(step) = *kept {
+        return Ok(step);
+    }
+    let step = n.cut_gap_paid(axis, pay)?;
+    Ok(*kept.insert(step.unwrap_or(f64::INFINITY)))
 }
 
 #[cfg(test)]
@@ -403,8 +463,18 @@ mod tests {
                     let (c, run) = up_the_seam(ulps, past, cubic);
                     let mut room = Budget::new(400_000);
                     let stop = Stop::new();
-                    let got =
-                        run_holds(&c, &s, &n, &se, &parts, run, TOL, &mut room, &stop).unwrap();
+                    let got = run_holds(
+                        &c,
+                        &s,
+                        &n,
+                        &se,
+                        &parts,
+                        run,
+                        end_reach(TOL),
+                        &mut room,
+                        &stop,
+                    )
+                    .unwrap();
                     assert_eq!(got, on, "{ulps} steps, cubic {cubic}, {past} past");
                 }
             }
@@ -419,7 +489,8 @@ mod tests {
         let s = Surface::from(n.clone());
         let reach = Ivl::from(end_reach(TOL));
         let holds = |c: &Curve, t: [f64; 3], feet: [[f64; 2]; 2]| {
-            stretch_holds(c, &s, &n, t, feet, reach, &mut Budget::new(1_000)).unwrap()
+            let (mut room, stop) = (Budget::new(1_000), Stop::new());
+            stretch_holds(c, &s, &n, t, feet, reach, &mut [None; 2], &mut room, &stop).unwrap()
         };
         for (past, on) in [(1.3, false), (0.9, true)] {
             let (c, run) = up_the_seam(5, past, false);
@@ -435,6 +506,86 @@ mod tests {
             let end = [run.max(); 3];
             assert_eq!(holds(&c, end, [[0.0, 1.0]; 2]), on, "{past}, no width");
         }
+    }
+
+    /// A square prism about the z axis of `rows` rows of points a unit apart, repeating, and the edge
+    /// up its seam over the first row's height in `pieces` equal lines.
+    fn tall(rows: usize, pieces: usize) -> (NurbsSurface<3>, Curve) {
+        let even = |count: usize| {
+            let last = (count - 1) as f64;
+            let at = (0..count).map(|i| i as f64 / last);
+            let knots = [0.0].into_iter().chain(at).chain([1.0]);
+            KnotVector::new(1, knots.collect()).unwrap()
+        };
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| (0..rows).map(move |z| [x, y, z as f64]));
+        let net = Net::new(5, rows, points.collect()).unwrap();
+        let n = NurbsSurface::new(even(5), even(rows), net, None).unwrap();
+        let up = (0..=pieces).map(|i| [1.0, 0.0, i as f64 / pieces as f64]);
+        let c = NurbsCurve::new(even(pieces + 1), up.collect(), None).unwrap();
+        (n.with_period(ParamAxis::U).unwrap(), c.into())
+    }
+
+    /// The rows at a net's cut are paid for before they are read, a block at a time, though the
+    /// stretch spans one cell of them: a short grant ends inside them, and so does a stop. They are
+    /// read once for all of a run's stretches.
+    #[test]
+    fn a_long_row_at_the_cut_is_paid_for_once() {
+        const ROWS: usize = 20_001;
+        let blocks = ROWS.div_ceil(64) as u64;
+        let (n, c) = tall(ROWS, 1);
+        let s = Surface::from(n.clone());
+        let feet = [[0.0, 0.0], [0.0, 1.0 / (ROWS - 1) as f64]];
+        let mut steps = [None; 2];
+        let holds = |steps: &mut _, room: &mut Budget, stop: &Stop| {
+            let reach = Ivl::from(TOL);
+            stretch_holds(&c, &s, &n, [0.0, 0.5, 1.0], feet, reach, steps, room, stop)
+        };
+        let mut short = Budget::new(blocks / 2);
+        let got = holds(&mut steps, &mut short, &Stop::new());
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+        assert_eq!(steps, [None; 2]);
+
+        let mut room = Budget::new(10 * blocks);
+        assert!(holds(&mut steps, &mut room, &Stop::new()).unwrap());
+        let first = room.used();
+        assert!(first >= blocks, "{first}");
+        assert_eq!(steps, [Some(0.0), None]);
+        assert!(holds(&mut steps, &mut room, &Stop::new()).unwrap());
+        assert!(room.used() - first < 16, "{first} {}", room.used());
+
+        let (stop, mut asked) = (Stop::new(), 0);
+        let mut kept = None;
+        let got = cut_step(&n, ParamAxis::U, &mut kept, |_| {
+            asked += 1;
+            if asked == 3 {
+                stop.set();
+            }
+            stop.check()
+        });
+        assert!(got.is_err());
+        assert_eq!((asked, kept), (3, None));
+        let set = holds(&mut [None; 2], &mut Budget::new(10 * blocks), &stop);
+        assert!(matches!(set, Err(SurfaceError::Stopped)), "{set:?}");
+    }
+
+    /// A stretch over many pieces of the curve is paid for by its knots.
+    #[test]
+    fn a_curve_of_many_pieces_is_paid_for() {
+        const PIECES: usize = 20_000;
+        let (n, c) = tall(3, PIECES);
+        let s = Surface::from(n.clone());
+        let holds = |limit: u64| {
+            let (t, feet) = ([0.0, 0.5, 1.0], [[0.0, 0.0], [0.0, 0.5]]);
+            let (mut steps, mut room) = ([None; 2], Budget::new(limit));
+            let (reach, stop) = (Ivl::from(TOL), Stop::new());
+            stretch_holds(&c, &s, &n, t, feet, reach, &mut steps, &mut room, &stop)
+        };
+        let got = holds(PIECES as u64 / 2);
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+        assert!(holds(2 * PIECES as u64).unwrap());
     }
 
     /// Whether the run `[1, 2]` along a flat sheet holds the piece `[from, 1]`, the curve over `[0, 1]`
@@ -466,7 +617,20 @@ mod tests {
             .collect();
         let (mut budget, stop) = (Budget::new(100_000), Stop::new());
         for &run in &runs {
-            assert!(run_holds(&c, &s, &n, &se, &[se], run, T, &mut budget, &stop).unwrap());
+            assert!(
+                run_holds(
+                    &c,
+                    &s,
+                    &n,
+                    &se,
+                    &[se],
+                    run,
+                    end_reach(T),
+                    &mut budget,
+                    &stop
+                )
+                .unwrap()
+            );
         }
         let piece = Ivl::new(from, 1.0);
         piece_held(&c, &s, &n, &se, &[se], &runs, piece, T, &mut budget, &stop).unwrap()

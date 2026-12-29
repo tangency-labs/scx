@@ -781,6 +781,7 @@ fn counts_past_the_input_are_refused_cheaply() {
 /// bytes or one, and a million of them are refused by name and do not end the process. The stack
 /// is Windows' main thread's and a wasm module's, a mebibyte.
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "wasm has no threads")]
 fn surfaces_nested_without_end_are_refused() {
     // the tag of each kind that starts with another surface, and its fields before it
     let (offset, blend) = (

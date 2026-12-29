@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! solidcorex base layer: shared non-numeric helpers used across the workspace: the shared
 //! error kinds and chain formatter ([`error`]), the one fixed hash and seeded random generator
-//! ([`hash`]), and disjoint sets of indices ([`union_find`]).
+//! ([`hash`]), and disjoint sets of indices or keys ([`union_find`]).
 //!
 //! Depends on nothing in the workspace and nothing outside the standard library.
 //!

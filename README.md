@@ -12,7 +12,7 @@
 
 <p align="center">
   <img alt="licence Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-2f63c9">
-  <img alt="Rust 1.100.0, edition 2024" src="https://img.shields.io/badge/rust-1.100.0%20%C2%B7%202024-1f428f">
+  <img alt="Rust 1.100.1, edition 2024" src="https://img.shields.io/badge/rust-1.100.1%20%C2%B7%202024-1f428f">
 </p>
 
 ---

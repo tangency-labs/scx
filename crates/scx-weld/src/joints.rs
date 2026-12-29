@@ -857,7 +857,58 @@ impl scx_brep::Located for JointError {
 
 #[cfg(test)]
 mod tests {
-    use super::kept_with_gaps;
+    use super::{FaceJoint, kept_with_gaps, overlap_in_part};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+
+    /// Two joints on one line share a stretch where an end of either is inside the other. One
+    /// starting or ending with the other has a single such end, which has to be enough,
+    /// whichever joint it is of and whichever way each runs. The same joint, one after the
+    /// other, one a gap away and one beside it share none.
+    #[test]
+    fn one_end_inside_the_other_joint_is_an_overlap() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let run = |a: f64, b: f64, z: f64| {
+            let at = |y: f64| Point3::new(45.0, y, z);
+            let line = Line::through(at(a), at(b)).ok()?;
+            let joint = FaceJoint {
+                curve: Curve::Line(line),
+                interval: Extent1d::new(0.0, 1.0)?,
+            };
+            Some((joint, [at(a), at(0.5 * (a + b)), at(b)]))
+        };
+        for (c, d, z, want) in [
+            ([30.0, 100.0], [0.0, 100.0], 0.0, true),
+            ([0.0, 70.0], [0.0, 100.0], 0.0, true),
+            ([30.0, 70.0], [0.0, 100.0], 0.0, true),
+            ([0.0, 60.0], [40.0, 100.0], 0.0, true),
+            ([0.0, 100.0], [0.0, 100.0], 0.0, false),
+            ([0.0, 50.0], [50.0, 100.0], 0.0, false),
+            ([0.0, 40.0], [60.0, 100.0], 0.0, false),
+            ([30.0, 100.0], [0.0, 100.0], 0.01, false),
+        ] {
+            for turn in 0..8 {
+                let way = |[a, b]: [f64; 2], back: bool| if back { [b, a] } else { [a, b] };
+                let ([a, b], [e, f]) = (way(c, turn & 1 != 0), way(d, turn & 2 != 0));
+                let (Some((c, at)), Some((d, on))) = (run(a, b, 0.0), run(e, f, z)) else {
+                    panic!("no line");
+                };
+                let mut budget = Budget::unlimited();
+                let got = if turn & 4 == 0 {
+                    overlap_in_part((&c, at), (&d, on), 1e-6, &mut budget, &cx)
+                } else {
+                    overlap_in_part((&d, on), (&c, at), 1e-6, &mut budget, &cx)
+                };
+                assert_eq!(got, Ok(want), "{a} {b} | {e} {f} | {z}");
+            }
+        }
+    }
 
     /// Pin #28970 (`a_gap_is_only_between_stretches_kept`): a gap is told only between
     /// stretches that are kept: an end facing a stretch that is no joint is where the bead

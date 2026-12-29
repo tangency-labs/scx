@@ -13,6 +13,7 @@ use super::facets::Reader;
 use super::held::Holders;
 use super::pieces::Form;
 use super::reads::Reads;
+use super::scanner::{self, Scanner};
 use super::soup::TessellatedMesh;
 use super::{
     Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, not_parts,
@@ -92,6 +93,8 @@ pub struct ListedMesh {
     /// [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it names none. A
     /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
+    /// The scanner records unique to this scan, in entity id order. Empty for other items.
+    pub scanners: Arc<[Scanner]>,
     /// What it is of, where that is no part, as [`Tessellated::of`](super::Tessellated::of) says:
     /// the product tree places no layer's
     /// mesh, and says of each it places for construction geometry alone that it does.
@@ -112,6 +115,7 @@ impl ListedMesh {
             representation,
             context,
             mm,
+            scanners: Arc::default(),
             of: None,
         }
     }
@@ -148,6 +152,8 @@ pub struct ImportedMesh {
     pub layers: Vec<Arc<str>>,
     /// Whether the file marks it invisible.
     pub invisible: bool,
+    /// The devices that took this scan, as in [`ListedMesh::scanners`].
+    pub scanners: Arc<[Scanner]>,
     /// Its triangles, polylines and points, or why it has none.
     pub mesh: Result<TessellatedMesh, TessellatedError>,
 }
@@ -219,6 +225,11 @@ pub(crate) fn parts(ex: &Exchange, meshes: &[ListedMesh]) -> BTreeSet<u64> {
             todo.extend(items_of(e).iter().filter_map(Param::as_ref_id));
         }
     }
+    parts.extend(
+        meshes
+            .iter()
+            .flat_map(|m| m.scanners.iter().map(|s| s.entity)),
+    );
     parts
 }
 
@@ -313,7 +324,7 @@ pub(crate) fn listed(
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
     let of = not_parts(ex, contexts.assume());
-    let meshes = all
+    let mut meshes: Vec<_> = all
         .into_iter()
         .filter_map(|(entity, from)| {
             let e = ex.get(entity).filter(|e| !drawn(entity, e))?;
@@ -323,5 +334,6 @@ pub(crate) fn listed(
             })
         })
         .collect();
+    scanner::attach(ex, &mut meshes);
     (meshes, holders, read)
 }

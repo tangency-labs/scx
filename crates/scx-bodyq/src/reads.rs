@@ -34,7 +34,7 @@ use scx_brep::{
     Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
     UseGeom, UvSide,
 };
-use scx_curve::{Curve, Curve2, Line};
+use scx_curve::{Curve, Curve2, CurveError, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -349,6 +349,52 @@ pub fn face_contains(
     on_face(body, face, p, &f, budget, stop)
 }
 
+/// [`face_contains`] for a caller that pays for all of it or may stop it: the face's region
+/// ([`Face::read_region_within`]), the look for the side at the foot's own uv
+/// ([`Face::contains_uv_by`]) and the list of the edges too, each step before it is made. The answer is
+/// the same.
+///
+/// # Errors
+///
+/// As [`face_contains`].
+pub fn face_contains_paid(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    finite_point(p)?;
+    let f = face_of(body, face)?;
+    f.read_region_within(budget, stop).map_err(|e| match e {
+        CurveError::Exhausted(x) => BodyqError::of_budget(x),
+        CurveError::Stopped => BodyqError::Cancelled,
+        _ => BodyqError::Defect(BodyqDefect::NoUvBox { face }),
+    })?;
+    let (uv, _, gap) = surface_foot(f, p, budget, stop)?;
+    if gap > coincidence(body, f.accuracy()) {
+        return Ok(false);
+    }
+    let mut pay = |units: u64| -> Result<(), BodyqError> {
+        budget.charge(units)?;
+        #[cfg(test)]
+        tests::sets_the_stop(stop, budget.used());
+        Ok(stop.check()?)
+    };
+    if f.contains_uv_by(uv, &mut pay)? == Some(UvSide::Inside) {
+        return Ok(true);
+    }
+    let mut edges = Vec::new();
+    for l in &f.record().loops {
+        pay(1)?;
+        for uses in l.uses.chunks(1024) {
+            pay(uses.len().div_ceil(16) as u64)?;
+            edges.extend(uses.iter().map(|u| u.edge));
+        }
+    }
+    on_edges(body, edges, p, budget, stop)
+}
+
 /// [`face_contains`] with the loops at the positions `left_out` of face `face`'s loops left
 /// out (the pin's `face_holds_except`, #29090): `p` within coincidence of the surface and
 /// inside the region the other loops bound, or within coincidence of one of their edges. A
@@ -539,10 +585,22 @@ fn on_loop_edges(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
-    let mut edges: Vec<EdgeId> = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
+    let edges = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
+    on_edges(body, edges, p, budget, stop)
+}
+
+/// Whether `p` is within coincidence of one of `edges`, in the order of their ids.
+fn on_edges(
+    body: &Brep,
+    mut edges: Vec<EdgeId>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
     edges.sort_unstable();
     edges.dedup();
     for id in edges {
+        stop.check()?;
         let Some(e) = body.edge(id) else { continue };
         let (_, d) = edge_nearest(body, id, p, budget, stop)?;
         if d <= coincidence(body, recorded(e.accuracy())) {
@@ -1338,6 +1396,10 @@ fn refusal(v: Vec3) -> ParallelTurnError {
         BodyqRefusal::NotFinite
     })
 }
+
+#[cfg(test)]
+#[path = "reads_paid_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

@@ -13,8 +13,7 @@ point over_inner
   expect ahead
 
 point over_inner_nurbs
-  note NURBS twin of over_inner, a measured failure: scx refuses it, its top a spline surface. The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
-  row PF10769
+  note NURBS twin of over_inner: each piece of its top is a net of its own, all of one plane. The round crosses the inner square's lines only; the solid is that of the unsplit cube, in closed form.
   mode sample
   param boss round
   param lines both
@@ -22,9 +21,9 @@ point over_inner_nurbs
   param outer 16.0
   param r 1.5
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF10769 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input
+  expect ahead
+  twin scx PF6041 patches right=both
+  equivalence required the same solid; the wall and its round are four nets each where the analytic ones merge into one cone and one torus (PF6041), with no lines drawn too
 
 point over_outer
   note The design's size: the round crosses the outer square's lines too (from 2.183). The solid is that of the unsplit cube, in closed form; solidcore refuses (docs/12 foot-round-over-lines-drawn-on-its-floor-refused).
@@ -107,8 +106,7 @@ point square_inside_the_lines
   expect match
 
 point square_inside_the_lines_nurbs
-  note NURBS twin of square_inside_the_lines, a measured failure: scx refuses it, its top a spline surface. True volume 9248.869784.
-  row PF10854
+  note NURBS twin of square_inside_the_lines: the pieces of its top are nets of one plane. True volume 9248.869784.
   mode sample
   param boss square
   param lines both
@@ -116,9 +114,7 @@ point square_inside_the_lines_nurbs
   param outer 16.0
   param r 1.0
   pin {"area":2791.5197261036533,"edges":36,"faces":16,"outcome":"valid","rank":4,"vertices":24,"volume":9248.869784214288}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF10854 verdict right=analytic
+  expect match
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point square_over_outer

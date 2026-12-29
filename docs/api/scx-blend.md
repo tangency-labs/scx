@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 602 (602 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 603 (603 with a doc comment)
 
 ### Entry-point functions
 
@@ -94,6 +94,7 @@
 | `scx_blend::AtWedge` | `struct AtWedge` | [size.rs](../../crates/scx-blend/src/size.rs) | An ask's size at one edge (module docs): the definition's size, how far its centre stands off each support, and how far back from the edge its feet lie along each, in the trace's support order. |
 | `scx_blend::BehindOther` | `struct BehindOther` | [carried.rs](../../crates/scx-blend/src/carried.rs) | The space behind the other face of a carried-on edge (`behind_other`): `outline` in the frame (`x`, `y`) from the edge's start, extruded along the edge (`x` × `y`) from `along[0]` to `along[1]`. |
 | `scx_blend::Bend` | `enum Bend` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Whether an edge's faces meet at less (convex) or more (concave) than 180 degrees inside the material. |
+| `scx_blend::BendLimit` | `enum BendLimit` | [bend_corner.rs](../../crates/scx-blend/src/bend_corner.rs) | What ends the sizes a rim's round has a corner for at a bend tighter than it (`crate::TraceError::TooTight`, row `PF11513`). |
 | `scx_blend::BesideWhy` | `enum BesideWhy` | [lone_piece.rs](../../crates/scx-blend/src/past_opening/lone_piece.rs) | Why the end beside an opening is not built (`InsertError::BesideOpening`). |
 | `scx_blend::BetweenAsk` | `struct BetweenAsk` | [between.rs](../../crates/scx-blend/src/between.rs) | Faces to round between, with one size and section (module docs). |
 | `scx_blend::BlendAsk` | `struct BlendAsk` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Edges to blend with one size and section. |
@@ -339,7 +340,7 @@
 | `scx_blend::NoRoomWhy` | `enum NoRoomWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | Why the pin refuses an overflow it classifies before building it (`InsertError::NoRoom`, the pin's `choose_cliff_overflow` and its `NoRoomReason`s, row `PF4427`): a refusal of the overflow as asked, typed as the pin types it, decided in `plan_overflow` where the roll here does not build the overflow either. |
 | `scx_blend::OldRule` | `enum OldRule` | [ends.rs](../../crates/scx-blend/src/ends.rs) | What the rule before Brett's D166 did at an end. A reading of the old rule, not of a body built by it: an application replays a design saved without a style by it, and compares. |
 | `scx_blend::OneNet` | `struct OneNet` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | Faces of a body on nets of one surface, and the one net that goes on over them all: the first face's (`OneNet::of`, row `PF7670`). |
-| `OneNet::of` | `fn of(body: &Brep, faces: &[FaceId]) -> Option<Self>` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | The net of the first of `faces` run on over the others, where each face's own net, the first's too, is proved to be it at the same parameters over that whole face, to `ONE_NET` of the resolution (`scx_nurbs_surface::NurbsSurface::apart_over`). |
+| `OneNet::of` | `fn of(body: &Brep, faces: &[FaceId]) -> Option<Self>` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | The net of the first of `faces` run on over the others, where each face's own net, the first's too, is proved to be it at the same parameters over that whole face, to `ONE_NET` of the resolution (`NurbsSurface::apart_over`). |
 | `OneNet::net` | `const fn net(&self) -> &Surface` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | The one net. |
 | `OneNet::put` | `fn put(&self, draft: &mut scx_brep::Draft) -> Option<()>` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | The faces put on the one net in `draft`, an edit of the body they were read from: their pcurves stand, and what their uses' and edges' records state grows by the move. |
 | `scx_blend::OpenBlended` | `struct OpenBlended` | [open_corners.rs](../../crates/scx-blend/src/open_corners.rs) | The sheet a blend with open corners leaves. |
@@ -650,6 +651,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::BackError` | `BackError` | [split_back.rs](../../crates/scx-blend/src/split_back.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BehindOther` | `BehindOther` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Bend` | `Bend` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::BendLimit` | `BendLimit` | [bend_corner.rs](../../crates/scx-blend/src/bend_corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BesideWhy` | `BesideWhy` | [lone_piece.rs](../../crates/scx-blend/src/past_opening/lone_piece.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BetweenAsk` | `BetweenAsk` | [between.rs](../../crates/scx-blend/src/between.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BetweenError` | `BetweenError` | [error.rs](../../crates/scx-blend/src/between/error.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |

@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Use, UseGeom};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Refusal, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -60,7 +60,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
 use scx_num::units::Length;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
@@ -223,23 +223,30 @@ fn survivors(into: &BTreeMap<FaceId, FaceId>, made: &mut [MadeFace], corners: &m
 
 /// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
 /// that is less. A merge is optional, so work that needs more than `cap` is the pair's to decline;
-/// whatever it did, declined or not, is charged to `budget`, whose own end is the caller's.
+/// whatever it did, declined or not, is charged to `budget`, whose own end is the caller's. The request
+/// that passes `cap` is for work not done, so where `budget` has more than `cap`, no more is charged.
 ///
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] where `budget` runs out, [`InsertError::Stopped`] where `stop` is
 /// set.
-fn share<T>(
+pub(crate) fn share<T>(
     budget: &mut Budget,
     cap: u64,
     stop: &Stop,
     work: impl FnOnce(&mut Budget) -> T,
 ) -> Result<T, InsertError> {
-    let mut own = Budget::new(cap.min(budget.remaining()));
+    let left = budget.remaining();
+    let mut own = Budget::new(cap.min(left));
     let got = work(&mut own);
     stop.check().map_err(|_| InsertError::Stopped)?;
-    // past what `budget` had left exactly where that, and not `cap`, ended the work
-    budget.charge(own.used()).map_err(InsertError::Exhausted)?;
+    // past what `budget` had left exactly where that, and not a smaller `cap`, ended the work
+    let used = if cap < left {
+        own.used().min(cap)
+    } else {
+        own.used()
+    };
+    budget.charge(used).map_err(InsertError::Exhausted)?;
     Ok(got)
 }
 
@@ -308,7 +315,7 @@ pub struct OneNet {
 impl OneNet {
     /// The net of the first of `faces` run on over the others, where each face's own net, the
     /// first's too, is proved to be it at the same parameters over that whole face, to
-    /// [`ONE_NET`] of the resolution ([`scx_nurbs_surface::NurbsSurface::apart_over`]). Each is
+    /// [`ONE_NET`] of the resolution ([`NurbsSurface::apart_over`]). Each is
     /// compared as `body` holds it, however many there are, so no move adds to another.
     ///
     /// `None` where that is not proved, or a use or an edge of the faces may have no room for the
@@ -335,7 +342,7 @@ impl OneNet {
         let mut apart = BTreeMap::new();
         for (face, own, over) in nets {
             let gap = net.apart_over(own, over)?;
-            if gap > one_net(zone) || !face.uses().all(|u| has_room(u, gap, zone)) {
+            if gap > one_net(zone) || !face.uses().all(|u| has_room_alone(u, gap, zone)) {
                 return None;
             }
             apart.insert(face.id(), gap);
@@ -350,7 +357,7 @@ impl OneNet {
     // perf: one comparison of nets a face, and one lift measured for each use that states no gap
     pub(crate) fn on(
         body: &Brep,
-        net: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
+        net: &Arc<NurbsSurface<3>>,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> Option<Self> {
         let zone = body.resolution().zone().mm();
@@ -361,13 +368,55 @@ impl OneNet {
                 return None;
             };
             let gap = net.apart_repeating(own, reached(face)?)?;
-            if gap > one_net(zone) || !face.uses().all(|u| has_room(u, gap, zone)) {
+            if gap > one_net(zone) || !face.uses().all(|u| has_room_alone(u, gap, zone)) {
                 return None;
             }
             apart.insert(f, gap);
         }
         let net = Surface::Nurbs(Arc::clone(net));
         Some(Self { net, apart })
+    }
+
+    /// [`OneNet::on`] on the caller's `budget` and `stop`, each face compared over the box given with
+    /// it, which holds the face and all of its uses' images. `None` too for a net with a period and for
+    /// two nets that take too long to compare ([`apart_paid`]). A budget spent or a stop is an error, and
+    /// not a face that is not proved to be on the net.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, for each face the comparison of the nets, and for each of its uses the points of
+    /// its curves and what its lift takes to measure; and a stop.
+    pub(crate) fn on_over(
+        body: &Brep,
+        net: &Arc<NurbsSurface<3>>,
+        faces: &[(FaceId, Extent2d)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let zone = body.resolution().zone().mm();
+        let mut apart = BTreeMap::new();
+        for &(f, over) in faces {
+            let Some(face) = body.face(f) else {
+                return Ok(None);
+            };
+            let Surface::Nurbs(own) = face.surface() else {
+                return Ok(None);
+            };
+            let gap = apart_paid([net, own], over, budget, stop)?;
+            let Some(gap) = gap.filter(|&g| g <= one_net(zone)) else {
+                return Ok(None);
+            };
+            for u in face.uses() {
+                stop.check()?;
+                budget.charge(1 + use_points(u))?;
+                if !has_room(u, gap, zone, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+            apart.insert(f, gap);
+        }
+        let net = Surface::Nurbs(Arc::clone(net));
+        Ok(Some(Self { net, apart }))
     }
 
     /// The one net.
@@ -382,25 +431,64 @@ impl OneNet {
     #[must_use]
     pub fn put(&self, draft: &mut scx_brep::Draft) -> Option<()> {
         let mut trial = draft.clone();
+        let put = self.put_in_place(&mut trial, |_| true, &mut |_| Ok(()));
+        put.ok().flatten()?;
+        *draft = trial;
+        Some(())
+    }
+
+    /// [`OneNet::put`] for those of the faces that `which` holds of, on `draft` itself: where it is
+    /// `None` or an error, the draft is part changed and is to be dropped. `pay` is told each step
+    /// before it is taken.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, for each face, each of its uses and each edge of theirs.
+    pub(crate) fn put_in_place(
+        &self,
+        draft: &mut scx_brep::Draft,
+        which: impl Fn(FaceId) -> bool,
+        pay: &mut impl FnMut(u64) -> Result<(), InsertError>,
+    ) -> Result<Option<()>, InsertError> {
         let mut edges: BTreeMap<EdgeId, f64> = BTreeMap::new();
         for (&f, &apart) in &self.apart {
-            let mut loops = trial.face(f)?.record().loops.clone();
+            pay(1)?;
+            if !which(f) {
+                continue;
+            }
+            let Some(face) = draft.face(f) else {
+                return Ok(None);
+            };
+            let loops = &face.record().loops;
+            pay(loops.iter().map(|l| 1 + l.uses.len() as u64).sum())?;
+            let mut loops = loops.clone();
             for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
-                u.bound = moved(u.bound.as_ref(), apart)?;
+                let Some(bound) = moved(u.bound.as_ref(), apart) else {
+                    return Ok(None);
+                };
+                u.bound = bound;
                 let most = edges.entry(u.edge).or_insert(0.0);
                 *most = most.max(apart);
             }
-            trial.edit_face(f, |rec| {
+            let put = draft.edit_face(f, |rec| {
                 rec.surface = self.net.clone();
                 rec.loops = loops;
-            })?;
+            });
+            if put.is_none() {
+                return Ok(None);
+            }
         }
         for (e, apart) in edges {
-            let geom = trial.edge_mut(e)?;
-            geom.accuracy = moved(geom.accuracy.as_ref(), apart)?;
+            pay(1)?;
+            let Some(geom) = draft.edge_mut(e) else {
+                return Ok(None);
+            };
+            let Some(accuracy) = moved(geom.accuracy.as_ref(), apart) else {
+                return Ok(None);
+            };
+            geom.accuracy = accuracy;
         }
-        *draft = trial;
-        Some(())
+        Ok(Some(()))
     }
 }
 
@@ -446,47 +534,170 @@ fn moved(rec: Option<&Arc<Recorded>>, apart: f64) -> Option<Option<Arc<Recorded>
     }
 }
 
+/// How far the net `b` lies from `a` at any parameter of `region`, at most
+/// ([`NurbsSurface::apart_over`]), paid before it is read. `None` where there is no bound, and where the
+/// grid the two nets' knots make together takes more than [`BUDGET`]'s work ([`comparison`]): a
+/// comparison is not stopped once begun. The limit is on the priced common grid alone: the scan and the
+/// sort of the knots and the comparison of lines have none, and grow with the nets.
+///
+/// # Errors
+///
+/// A spent `budget`, for the numbers of both nets and then for the comparison; and a stop.
+pub(crate) fn apart_paid(
+    [a, b]: [&NurbsSurface<3>; 2],
+    region: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    stop.check()?;
+    for n in [a, b] {
+        let knots = n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len();
+        budget.charge((n.points().points().len() + knots) as u64)?;
+    }
+    let Some(work) = comparison([a, b], region) else {
+        return Ok(None);
+    };
+    budget.charge(work)?;
+    Ok(a.apart_over(b, region))
+}
+
+/// The work of comparing two nets over `region`, a unit for each control point made; `None` for a grid
+/// of more than [`BUDGET`].
+///
+/// Each net is cut into a patch for each cell of the grid that the knots of both make, whatever each has
+/// of its own: `n` spans along u against `n` along v are `n^2` cells. Rational ones are multiplied, cell
+/// by cell. Two polynomial ones with the same knots one way are compared line by line instead, in work
+/// that grows as their own numbers do, so that is not limited.
+fn comparison([a, b]: [&NurbsSurface<3>; 2], region: Extent2d) -> Option<u64> {
+    let rational = a.is_rational() || b.is_rational();
+    let (mut cells, mut patch, mut lines) = (1_u64, 1_u64, false);
+    for (axis, over) in [
+        (ParamAxis::U, region.x_interval()),
+        (ParamAxis::V, region.y_interval()),
+    ] {
+        let [ka, kb] = [a, b].map(|n| inside(n.knots(axis), over));
+        let degree = a.degree(axis).max(b.degree(axis)) as u64;
+        // what each has at the ends of the region is the same there: both end at them
+        if !rational && a.degree(axis) == b.degree(axis) && ka == kb {
+            lines = true;
+        }
+        let mut breaks = [ka, kb].concat();
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup();
+        cells = cells.checked_mul(breaks.len() as u64 + 1)?;
+        patch = patch.checked_mul(degree + 1)?;
+    }
+    let one = if rational {
+        patch.checked_mul(patch.checked_add(4)?)?
+    } else {
+        patch
+    };
+    let grid = cells.checked_mul(one)?.checked_mul(2)?;
+    (lines || grid <= BUDGET).then_some(grid)
+}
+
+/// The knots of a sorted run strictly inside `over`.
+fn inside(knots: &[f64], over: Extent1d) -> &[f64] {
+    let from = knots.partition_point(|&t| t <= over.min());
+    let to = knots.partition_point(|&t| t < over.max());
+    knots.get(from..to).unwrap_or(&[])
+}
+
+/// How many stored points the curves of the use `u` have, its own, seen through a chart or not, and its
+/// edge's.
+fn use_points(u: Use<'_>) -> u64 {
+    let on = |c: &Curve| match c {
+        Curve::Nurbs(n) => n.points().len(),
+        _ => 0,
+    };
+    let edge = match u.edge().shape() {
+        EdgeShape::Curve { curve, .. } => on(curve),
+        EdgeShape::Collapsed => 0,
+    };
+    pcurve_points(u.geom()) + edge as u64
+}
+
+/// How many stored points the pcurve of a use has, its own or those of the curve seen through a chart.
+pub(crate) fn pcurve_points(g: &UseGeom) -> u64 {
+    let UseGeom::Pcurve { curve, .. } = g else {
+        return 0;
+    };
+    let points = match curve {
+        Curve2::Nurbs(n) => n.points().len(),
+        Curve2::OnChart(c) => match c.curve() {
+            Curve::Nurbs(n) => n.points().len(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    points as u64
+}
+
+/// [`has_room`] on an allowance of its own: a use that is not decided in it has none.
+fn has_room_alone(u: Use<'_>, apart: f64, zone: f64) -> bool {
+    has_room(u, apart, zone, &mut Budget::new(BUDGET), &Stop::new()).unwrap_or(false)
+}
+
 /// Whether the use `u` still lies within what it and its edge are allowed once its face moves by up
 /// to `apart` ([`room_for`]).
-fn has_room(u: Use<'_>, apart: f64, zone: f64) -> bool {
+///
+/// # Errors
+///
+/// Those of [`room_for`].
+fn has_room(
+    u: Use<'_>,
+    apart: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     let edge = u.edge();
     let states =
         [u.bound(), edge.accuracy()].map(|r| r.and_then(Recorded::stated).map(|a| a.length().mm()));
     let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
         (edge.shape(), u.geom())
     else {
-        return apart == 0.0;
+        return Ok(apart == 0.0);
     };
     room_for(
         apart,
         zone,
         states,
         (u.face().surface(), pc, curve, interval),
+        budget,
+        stop,
     )
 }
 
 /// Whether a trim whose use and edge state `states` keeps within what each allows once its surface
 /// moves by up to `apart`. A record of the resolution `zone` or more grows with the move
 /// ([`moved`]); a smaller one, or none, allows a whole resolution before and after, and then the
-/// lift itself has to leave the move free.
+/// lift itself has to leave the move free; one not measured in [`BUDGET`]'s work has no room.
+///
+/// # Errors
+///
+/// Those of [`share`]: `budget` spent before that, and a stop.
 // perf: one lift measured for each use without such a record, on open net faces side by side alone.
 fn room_for(
     apart: f64,
     zone: f64,
     states: [Option<f64>; 2],
     (surface, pcurve, curve, over): (&Surface, &Curve2, &Curve, &Extent1d),
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     let grows = |a: Option<f64>| a.is_some_and(|a| a >= zone);
     if apart == 0.0 || states.into_iter().all(grows) {
-        return true;
+        return Ok(true);
     }
     let aim = scx_surface::Aim::Decide {
         allowance: (zone - apart).max(0.0),
         width: ROOM_WIDTH * apart,
     };
-    let (budget, stop) = (&mut Budget::new(BUDGET), &Stop::new());
-    scx_surface::pcurve_edge_gap(surface, pcurve, curve, over, aim, budget, stop)
-        .is_ok_and(|lift| round_up(lift.upper() + apart) <= zone)
+    share(budget, BUDGET, stop, |own| {
+        scx_surface::pcurve_edge_gap(surface, pcurve, curve, over, aim, own, stop)
+            .is_ok_and(|lift| round_up(lift.upper() + apart) <= zone)
+    })
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
@@ -502,15 +713,17 @@ fn room_for(
 /// as it is once, and a joined curve's gap under the operation's proofs
 /// ([`scx_brep::Draft::join_curves_at_kept`], row PF3842). A merge the draft refuses leaves
 /// the two faces as they are (decided per rib, as the pin's clean-up leaves an edge it cannot
-/// delete; not a retry of the blend), as does a join refused at a vertex.
+/// delete; not a retry of the blend), as does a join refused at a vertex, but for one the budget
+/// does not cover.
 pub(crate) fn across_shared_nets(
     draft: &mut scx_brep::Draft,
     joined: &[EdgeId],
     planar: &[(EdgeId, (usize, usize))],
     made: &mut [MadeFace],
     corners: &mut [MadeCorner],
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) {
+) -> Result<(), InsertError> {
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     // each face's uses as the joins resolved them ([`scx_brep::Draft::join_curves_at_kept`])
@@ -562,22 +775,21 @@ pub(crate) fn across_shared_nets(
                 // pcurves do not (refused for that, the draft unchanged) writes the faces'
                 // loops again, the one route the pin has, each use resolved once over the
                 // pass where its edge stays as it is (row PF3842)
-                match draft.join_edges_at(v, &BTreeSet::new(), cx.doc) {
-                    Ok(j) => {
-                        for k in kept.values_mut() {
-                            k.forget(j.survivor);
-                            k.forget(j.absorbed);
-                        }
+                if let Ok(j) = draft.join_edges_at(v, &BTreeSet::new(), cx.doc) {
+                    for k in kept.values_mut() {
+                        k.forget(j.survivor);
+                        k.forget(j.absorbed);
                     }
-                    Err(_) => {
-                        let _kept =
-                            draft.join_curves_at_kept(v, cx.doc, cx.settings.proofs, &mut kept);
-                    }
+                } else if let Err(Refusal::Exhausted(x)) =
+                    draft.join_curves_at_kept(v, cx.doc, cx.settings.proofs, &mut kept, budget)
+                {
+                    return Err(InsertError::Exhausted(x));
                 }
             }
         }
     }
     survivors(&into, made, corners);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -607,7 +819,19 @@ mod room_tests {
         let over = Extent1d::new(0.0, 10.0).unwrap();
         let room = |lift: f64, states: [Option<f64>; 2]| {
             let edge = Curve::Line(Line::new(Point3::new(0.0, 0.0, lift), Vec3::X).unwrap());
-            room_for(apart, zone, states, (&plane, &trim, &edge, &over))
+            let on = (&plane, &trim, &edge, &over);
+            // a halt is no answer
+            let halted = |budget, stop: &Stop| {
+                room_for(apart, zone, states, on, &mut Budget::new(budget), stop)
+            };
+            let stop = Stop::new();
+            let room = halted(BUDGET, &stop).unwrap();
+            if !states.iter().all(|a| a.is_some_and(|a| a >= zone)) {
+                assert!(matches!(halted(0, &stop), Err(InsertError::Exhausted(_))));
+                stop.set();
+                assert!(matches!(halted(BUDGET, &stop), Err(InsertError::Stopped)));
+            }
+            room
         };
         assert!(!room(9.997e-6, [None, None]));
         assert!(room(9.99e-6, [None, None]));

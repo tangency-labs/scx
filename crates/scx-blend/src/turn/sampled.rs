@@ -163,12 +163,16 @@ pub(super) fn two_point_mitre(
         Err(e) => return Ok(lic.unproved(Err(e))),
     };
     let tol = res.approx().mm();
+    // the way into the band between the first net's rails, as the march takes it
+    let way = n
+        .band(&ends, reach)
+        .and_then(|band| crate::rib_march::way_into(n.s, n.d.map(Some), ends, tol, reach, &band));
     let traced = if let Some((_, to)) = rail_x {
         // X lies on both rounds' shared rails, where both nets are tangent to the shared
         // face: a tangent node of the two, whatever angle the nets' fits read there (row
         // PF5456)
         two_point::between_points(
-            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, None, tol, budget, stop,
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, to, true, way, tol, budget, stop,
         )
     } else {
         // else it ends where it reaches A's shared row, as the intersector's branch is cut
@@ -182,9 +186,10 @@ pub(super) fn two_point_mitre(
             axis: 1,
             at: n.row_a,
         };
+        let toward = way.map_or(c, |way| x + way);
         let known = (n.s[0].point(at_c[0]).distance(n.s[1].point(at_c[1])) <= tol).then_some(at_c);
         two_point::between(
-            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, c, row, known, tol, budget, stop,
+            lic, n.s[0], &n.d[0], n.s[1], &n.d[1], from, toward, row, known, tol, budget, stop,
         )
     };
     let traced = match traced {

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use scx_brep::op::Cx;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
+use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_nurbs::NurbsCurve;
@@ -101,16 +102,18 @@ pub fn sheet_joined(
                     segments,
                     &joined,
                     (in_loop, turned),
-                    zone,
+                    (zone, cx.stop),
                 )?);
                 continue;
             }
             let mut vertices: Vec<VertexId> = Vec::with_capacity(n);
             for s in segments {
+                cx.stop.check()?;
                 vertices.push(asm.vertex(place.at(s.start(), 0.0))?);
             }
             let mut uses: Vec<(EdgeId, Sense)> = Vec::with_capacity(n);
             for (i, (s, &from)) in segments.iter().zip(&vertices).enumerate() {
+                cx.stop.check()?;
                 let to = vertices
                     .get((i + 1) % n)
                     .copied()
@@ -143,13 +146,14 @@ fn joined_rims(
     segments: &[Segment],
     joined: &[bool],
     (in_loop, turned): (LoopId, bool),
-    zone: f64,
+    (zone, stop): (f64, &Stop),
 ) -> Result<Vec<(EdgeId, Sense)>, MakeError> {
     let n = segments.len();
     let on = |i: usize| joined.get(i).copied().unwrap_or(false);
     let first = (0..n).find(|&i| !on(i)).unwrap_or(0);
     let mut runs: Vec<(usize, Vec<Segment>)> = Vec::with_capacity(n);
     for j in 0..n {
+        stop.check()?;
         let i = (first + j) % n;
         let s = *segments.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
         match runs.last_mut() {
@@ -164,6 +168,7 @@ fn joined_rims(
     let ends = vertices.iter().zip(vertices.iter().cycle().skip(1));
     let mut uses = Vec::with_capacity(runs.len());
     for ((i, run), (&from, &to)) in runs.iter().zip(ends) {
+        stop.check()?;
         if let [s] = run.as_slice() {
             let at = given(in_loop, turned, n, *i);
             uses.push(rim(asm, place, s, 0.0, [from, to], at, turned)?);

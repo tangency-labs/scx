@@ -2,18 +2,17 @@
 name = "scx-cadir-model"
 description = "scx's neutral CAD model: plain data types for bodies, faces, edges, curves and surfaces, and their JSON form. No kernel, no dependencies."
 readme = "README.md"
-repository = "https://github.com/tangency-labs/scx"
 keywords = ["cad", "brep", "step", "nurbs", "geometry"]
 categories = ["data-structures", "encoding"]
 edition.workspace = true
 license.workspace = true
-# Its own version, not the workspace's: it moves when the types or the JSON form do (README.md,
-# "Versions").
-version = "0.1.1"
+version.workspace = true
 rust-version.workspace = true
 # LICENSE and NOTICE are copies of the root's, so that the package holds them. `cargo xtask lint`
 # checks both, and which crates may be published (xtask/src/publish.rs).
 publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # The standard library only, so that an application can name the model without a kernel.
 [dependencies]

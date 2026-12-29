@@ -11,6 +11,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::ProceduralError;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
+use crate::bend_corner::BendLimit;
 use crate::size::SizeError;
 
 /// Why [`crate::Chain::new`], [`crate::sides`] or [`crate::trace`] gives no answer.
@@ -130,6 +131,9 @@ pub enum TraceError {
         /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
         /// definition's (a sphere, cylinder or torus).
         sampled: Option<Owed>,
+        /// Where the edge is a rim whose bend, tighter than the round, takes a corner of its own up to
+        /// `below` ([`Owed::BendRolled`], row `PF11513`): what is in the way of a larger one.
+        bend: Option<BendLimit>,
     },
     /// The rolling ball of constant radius `radius` folds over itself along the edge: at a
     /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
@@ -773,6 +777,44 @@ impl fmt::Display for TraceError {
             }
             Self::StartsOutside { .. } => {
                 write!(f, "the first foot on the face at the edge is outside it")
+            }
+            Self::TooTight {
+                offset,
+                fits,
+                below,
+                bend: Some(limit),
+                ..
+            } => {
+                let below = below.unwrap_or(*offset);
+                match limit {
+                    BendLimit::Room => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs past the end of the edge, past a jump in its \
+                         curvature or into the round across from it, which is not built yet"
+                    )?,
+                    BendLimit::RoundedCorner => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and from {below} mm on the \
+                         round's corner at the bend runs into the round of the picked edge that \
+                         meets this one"
+                    )?,
+                    BendLimit::BendRadius => write!(
+                        f,
+                        "the radius {offset} is near a local bend radius of the edge, where the \
+                         round's edge would turn too sharply; a little larger may fit"
+                    )?,
+                    BendLimit::Unsettled => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and cut for the round's \
+                         corner at the bend it does not hold the corner's ends where it was cut"
+                    )?,
+                }
+                if *fits > 0.0 {
+                    write!(f, ": a radius of {fits} fits")
+                } else {
+                    write!(f, "; no size shown to build is named")
+                }
             }
             Self::TooTight { offset, fits, .. } if *fits > 0.0 => write!(
                 f,

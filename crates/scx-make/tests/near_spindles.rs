@@ -428,6 +428,21 @@ fn crossed_with_a_copy(turn: f64, [union, common, less]: [f64; 3]) {
     }
 }
 
+/// All four spindles pass through one point, four times over, and the edge of each two crosses the
+/// other two there at a shallow angle. At 200 degrees, and at 160, two of those crossings were found
+/// `1.0e-5` mm and more from the point, and the walk round the first spindle's face lost its way
+/// among them.
+#[test]
+fn four_spindles_through_one_point_at_200_degrees_join() {
+    crossed_with_a_copy(200.0, [584.445303041, 378.752255342, 102.846523850]);
+}
+
+/// [`four_spindles_through_one_point_at_200_degrees_join`], turned the other way.
+#[test]
+fn four_spindles_through_one_point_at_160_degrees_join() {
+    crossed_with_a_copy(160.0, [584.445303041, 378.752255342, 102.846523850]);
+}
+
 /// The two upright spindles, a degree apart, touch where the others have cut them away: each tip's
 /// extent ends at the touch and the tip itself does not reach it. The march between them stalled.
 #[test]

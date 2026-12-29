@@ -94,6 +94,8 @@ impl<P: Payer> Payer for Counted<'_, P> {
 /// Pays for every step.
 pub(crate) struct All<'a, F, E> {
     pay: &'a mut F,
+    /// The most units of a step that is asked for.
+    most: usize,
     failed: Option<E>,
     ended: bool,
 }
@@ -104,7 +106,7 @@ impl<E, F: FnMut(u64) -> Result<(), E>> Payer for All<'_, F, E> {
             return false;
         }
         let work = work();
-        self.failed = if work > MOST_AT_ONCE {
+        self.failed = if work > self.most {
             self.ended = true;
             None
         } else {
@@ -133,8 +135,29 @@ pub(crate) fn paid<F: FnMut(u64) -> Result<(), E>, T, E>(
     pay: &mut F,
     read: impl FnOnce(&mut All<'_, F, E>) -> T,
 ) -> Result<T, E> {
+    paid_up_to(MOST_AT_ONCE, pay, read)
+}
+
+/// [`paid`] with every step asked for, however large, so that the answer is the one nobody pays for.
+///
+/// # Errors
+///
+/// As [`paid`].
+pub(crate) fn paid_whole<F: FnMut(u64) -> Result<(), E>, T, E>(
+    pay: &mut F,
+    read: impl FnOnce(&mut All<'_, F, E>) -> T,
+) -> Result<T, E> {
+    paid_up_to(usize::MAX, pay, read)
+}
+
+fn paid_up_to<F: FnMut(u64) -> Result<(), E>, T, E>(
+    most: usize,
+    pay: &mut F,
+    read: impl FnOnce(&mut All<'_, F, E>) -> T,
+) -> Result<T, E> {
     let mut all = All {
         pay,
+        most,
         failed: None,
         ended: false,
     };

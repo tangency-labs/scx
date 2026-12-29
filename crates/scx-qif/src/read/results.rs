@@ -13,9 +13,12 @@
 //! value, such as a bonus or the further segments of a composite tolerance. What is absent and
 //! what cannot be read never look alike.
 //!
-//! Not named is what lies outside of the results (the model, plans, resources; statistics are
-//! named), the address of another document, how many digits a value claims, and any element of
-//! another namespace. White space round a text is kept only for report numbers.
+//! Device and process references are checked against this document's tables. The reader
+//! leaves out resource details, the model, plans, addresses of other documents, the number
+//! of digits a value claims and elements of other namespaces. It names statistics and keeps
+//! white space round a text only for report numbers.
+
+mod resources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +30,7 @@ use crate::time::is_date_time;
 use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
+pub use resources::{DeviceId, ProcessId, ResourceError, ResourceRole};
 
 /// A part that was measured (`ActualComponent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +139,12 @@ pub struct Measurement {
     /// When it was measured (`TimeStamp`), the document's own `xs:dateTime`. One without a zone
     /// at its end says no zone.
     pub time: Option<String>,
+    /// The local devices this measurement says it used, in order. `None` for no list or
+    /// competing lists. A present list with no usable entries gives `Some([])`. Neither
+    /// identifies an instrument. See [`Skipped::Resource`] for unread references.
+    pub used_devices: Option<Vec<DeviceId>>,
+    /// The local manufacturing process the measurement names, if known.
+    pub manufacturing_process: Option<ProcessId>,
     /// What it answers.
     pub requirement: Requirement,
 }
@@ -168,6 +178,10 @@ pub enum Status {
 pub struct Requirement {
     /// The characteristic item measured.
     pub item: Reference,
+    /// Devices the item permits, in order, independent of [`Measurement::used_devices`].
+    /// The same list conventions apply. An external item gives no local list, and none is
+    /// given past [`ResourceError::Limit`].
+    pub permitted_devices: Option<Vec<DeviceId>>,
     /// The characteristic nominal it stands for; `None` where the item is in another document.
     pub nominal: Option<Reference>,
     /// The assembly path on the item's `CharacteristicNominalId`, independent of the nominal's
@@ -241,6 +255,17 @@ pub enum Skipped {
         set: u32,
         /// The measurement's number.
         measurement: u32,
+    },
+    /// A device or process link that could not be read locally. The reading is kept.
+    Resource {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number, even for a link on its item.
+        measurement: u32,
+        /// Which reference and what kind of target it expects.
+        role: ResourceRole,
+        /// Why the link was left out.
+        why: ResourceError,
     },
     /// An identifier of a requirement that is no UUID. The measurement is read without it.
     Uuid {
@@ -380,11 +405,13 @@ const PASSED_OVER: [&str; 9] = [
 ];
 
 /// What is read of a measured characteristic.
-const MEASUREMENT: [&str; 7] = [
+const MEASUREMENT: [&str; 9] = [
     "Status",
     "CharacteristicItemId",
     "TimeStamp",
     "ActualComponentId",
+    "MeasurementDeviceIds",
+    "ManufacturingProcessId",
     "Value",
     "MaxValue",
     "MinValue",
@@ -399,27 +426,41 @@ const MEASUREMENT: [&str; 7] = [
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers, units or structure are wrong, so that no reference in it could be
-/// trusted.
+/// trusted. A wrong or repeated number in the tables of devices and processes is no such
+/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. What is wrong
+/// with the XML there, text beside elements in a table and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
+    let keep = |parent: &str, name: &str| match parent {
         "QIFDocument" => matches!(
             name,
             "QPId"
                 | "ExternalQIFReferences"
                 | "FileUnits"
                 | "Characteristics"
+                | "MeasurementResources"
+                | "ManufacturingProcessTraceabilities"
                 | "Results"
                 | "Statistics"
         ),
         "ExternalQIFDocument" => name == "QPId",
+        "MeasurementResources" => name == "MeasurementDevices",
+        "ManufacturingProcessTraceability" => false,
+        device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
         _ => !PASSED_OVER.contains(&parent),
-    })?;
-    read(&tree, options).map_err(|w| tree.place(w))
+    };
+    let blank = char::is_whitespace;
+    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
+    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
+    read(&tree, numbers, options).map_err(|w| tree.place(w))
 }
 
-fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
+fn read(
+    tree: &Tree<'_>,
+    numbers: resources::Numbers,
+    options: &ReadOptions,
+) -> Result<Results, Wrong> {
     let root = tree.root();
     let mut out = Results {
         document: root
@@ -432,7 +473,8 @@ fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
     };
     let mut reader = Reader {
         units: Units::read(root, options.assume_units)?,
-        by_id: tree.by_id()?,
+        by_id: tree.by_id_but(&resources::SECTIONS)?,
+        resources: resources::Tables::read(root, numbers, options.limits.work),
         others: others(root)?,
         components: BTreeSet::new(),
         work: Work::new(options.limits.work),
@@ -656,6 +698,7 @@ pub(super) fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
 struct Reader<'t, 'a> {
     units: Units,
     by_id: BTreeMap<u32, At<'t, 'a>>,
+    resources: resources::Tables,
     others: BTreeMap<u32, Uuid>,
     /// The numbers of the parts measured.
     components: BTreeSet<u32>,
@@ -789,6 +832,8 @@ impl<'t, 'a> Reader<'t, 'a> {
         let part = once(m, "ActualComponentId")?;
         let taken = once(m, "TimeStamp")?;
         let requirement = self.requirement(at, kind, set, id, lost)?;
+        let used_devices = self.devices(m, ResourceRole::UsedDevice, set, id, lost);
+        let manufacturing_process = self.process(m, set, id, lost);
         let component = part.and_then(|c| {
             self.component(c)
                 .map_err(|named| {
@@ -824,6 +869,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             uncertainty,
             component,
             time: time(taken, set, Some(id), lost),
+            used_devices,
+            manufacturing_process,
             requirement,
         })
     }
@@ -867,6 +914,7 @@ impl<'t, 'a> Reader<'t, 'a> {
         let named = self.reference(r).ok_or(Unreadable::Dangling(Item, None))?;
         let mut out = Requirement {
             item: named.clone(),
+            permitted_devices: None,
             nominal: None,
             nominal_path: None,
             designator: None,
@@ -889,6 +937,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             let nominal = self.element(named.clone(), Nominal, kind)?;
             of_nominal = self.mark(nominal, Nominal, &mut wrong)?;
         }
+        out.permitted_devices =
+            self.devices(item, ResourceRole::PermittedDevice, set, measurement, lost);
         for (of, text) in wrong {
             lost.push(Skipped::Uuid {
                 set,

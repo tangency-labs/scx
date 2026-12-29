@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 600 (600 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 604 (604 with a doc comment)
 
 ### Entry-point functions
 
@@ -89,6 +89,7 @@
 | `scx_bodyq::face_boundary_ends` | `fn face_boundary_ends(body: &Brep, faces: &[FaceId], axis: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Option<[Point3; 2]>, BodyqError>` | [boundary_ends.rs](../../crates/scx-bodyq/src/boundary_ends.rs) | The points of the trim curves of `faces` that reach least and farthest along `axis`, `[least, farthest]` (see the module). |
 | `scx_bodyq::face_contains` | `fn face_contains(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | Whether `p` is on face `face`: within coincidence of its surface and inside its loops, or within coincidence of one of its edges (a face holds its own edges). |
 | `scx_bodyq::face_contains_except` | `fn face_contains_except(body: &Brep, face: FaceId, p: Point3, left_out: &[usize], budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | `face_contains` with the loops at the positions `left_out` of face `face`'s loops left out (the pin's `face_holds_except`, #29090): `p` within coincidence of the surface and inside the region the other loops bound, or within coincidence of one of their edges. |
+| `scx_bodyq::face_contains_paid` | `fn face_contains_paid(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | `face_contains` for a caller that pays for all of it or may stop it: the face's region (`Face::read_region_within`), the look for the side at the foot's own uv (`Face::contains_uv_by`) and the list of the edges too, each step before it is made. |
 | `scx_bodyq::face_covers` | `fn face_covers(body: &Brep, f: FaceId, onto: &Surface, approx: f64, budget: &mut Budget, stop: &Stop) -> Result<Result<f64, NotOneSurface>, BodyqError>` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | Whether face `f`'s uv box lies on `onto` within `approx` by the pin's drop grid (`Surface::covers_grown`, `cover_coincident_surface_inner`): the largest distance found. |
 | `scx_bodyq::face_covers_grown` | `fn face_covers_grown(body: &Brep, f: FaceId, onto: &Surface, approx: f64, budget: &mut Budget, stop: &Stop) -> Result<Result<(f64, Extent2d), NotOneSurface>, BodyqError>` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | `face_covers` with the box of the feet on `onto` grown: the largest distance found and that box, from which `Surface::grown_over` makes the surface over the domain they need. |
 | `scx_bodyq::face_edge_points` | `fn face_edge_points(body: &Brep, face: FaceId) -> Result<(Vec<Point3>, usize), BodyqError>` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | Points along the edges of face `face` (`EDGE_POINTS` inside each edge at even fractions of its interval, never its ends), at most `MAX_EDGE_POINTS`, seams left out; and how many holes the face has. |
@@ -183,6 +184,7 @@
 | `scx_bodyq::outward_normal` | `fn outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Result<Option<Vec3>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The unit normal of face `face` at `uv`, out of its material: the natural normal when the front side is air, its reverse when the front is solid. |
 | `scx_bodyq::outward_normal_near` | `fn outward_normal_near(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<Vec3>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | `outward_normal` at the nearest point of `face`'s surface to `p`: at `face_uv`'s uv. |
 | `scx_bodyq::outward_plane` | `fn outward_plane(body: &Brep, face: FaceId) -> Result<OutwardPlane, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The plane of planar face `face` of `body` with the normal out of its material. |
+| `scx_bodyq::partners` | `fn partners(curve: &Curve, interval: Extent1d, uses: &[AtEdge<'_>], share: u64, budget: &mut Budget, stop: &Stop) -> Result<Vec<Partner>, BodyqError>` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | For each of `uses`, the uses of the edge on `curve` over `interval`, the one it runs on into. |
 | `scx_bodyq::past_corner` | `fn past_corner(body: &Brep, side: EdgeId, face: FaceId, vertex: VertexId, straight: f64) -> Result<PastCorner, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Where edge `side` of face `face`, continued straight on past its end `vertex`, goes against every other face round `vertex` (`PastCorner`, the worst of them): the pin's `query::edge_turn::past_corner` (SolidCraft #31078). |
 | `scx_bodyq::past_end` | `fn past_end(seat: &SeatFrame, radius: f64, bore: bool, reach: f64, body: &Extent, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<End, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | What lies past the seat's free end of a round face of radius `radius` (a `bore`'s wall, else the outside of a shaft), on a body whose extent in the seat's frame is `body`; `reach` is the radius the cuts reach (the bottoms of a shaft's tooth spaces, of a hub's in a bore). |
 | `scx_bodyq::pick` | `fn pick(body: &Brep, origin: Point3, direction: Vec3, want: EntityKind, aperture: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<RayPicked>, BodyqError>` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | Every face, edge or vertex of `body` (as `want` says) whose distance from the ray from `origin` along `direction` is within `aperture` of it (plus the entity's coincidence), sorted by (depth, id). |
@@ -272,6 +274,7 @@
 | `scx_bodyq::Across` | `enum Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | What lies between a thin place's two faces, read at the witness's midpoint. |
 | `scx_bodyq::Along` | `struct Along<'a>` | [side.rs](../../crates/scx-bodyq/src/side.rs) | Where two faces of two bodies meet along a curve: a piece of their intersection, as stage 4 of the Boolean keeps it (`scx-boolean`'s `Section`). |
 | `scx_bodyq::Apart` | `enum Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Why two faces are not a wall. |
+| `scx_bodyq::AtEdge` | `struct AtEdge<'a>` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | One use of an edge by a face, as `partners` reads it. |
 | `scx_bodyq::AxisSpan` | `struct AxisSpan` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | A stretch of an axis: a point of it, its direction (any length), and the span along it from the point, in either order, in units of that direction made unit (mm). |
 | `scx_bodyq::Ball` | `struct Ball` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | The ball inside a wall that touches its first face at a point and its second face (`medial_ball`). |
 | `scx_bodyq::Band` | `enum Band` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | Whether the round face of radius `radius` on the seat is a whole band of the body. |
@@ -430,6 +433,7 @@
 | `scx_bodyq::Outside` | `struct Outside` | [shell_side.rs](../../crates/scx-bodyq/src/shell_side.rs) | What the pin's ray fire read of a closed shell (`outside_of_shell`). |
 | `scx_bodyq::OutwardPlane` | `struct OutwardPlane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | A planar face's plane: a point on it and the face's outward normal (any nonzero length). |
 | `OutwardPlane::inset` | `fn inset(&self, by: Length) -> Result<Self, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The plane moved `by` behind itself, against its outward normal (a negative `by` moves it in front): the face of a wall's material `by` in from this face. The normal comes back unit. |
+| `scx_bodyq::Partner` | `enum Partner` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | What a face does across an edge (`partners`). |
 | `scx_bodyq::Passing` | `struct Passing` | [first.rs](../../crates/scx-bodyq/src/contact/first.rs) | Two points of the two bodies at one place of the way. |
 | `scx_bodyq::PastCorner` | `enum PastCorner` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Where an edge continued straight on past its end goes, against the faces round that end (`past_corner`). Ordered from the best answer to the worst: a fan of faces answers with its worst face's. |
 | `scx_bodyq::PastEnd` | `enum PastEnd` | [across_opening.rs](../../crates/scx-bodyq/src/across_opening.rs) | What lies past an end of an edge, along its own line or circle. |
@@ -648,6 +652,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::Across` | `Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Along` | `Along` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Apart` | `Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::AtEdge` | `AtEdge` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::AxisSpan` | `AxisSpan` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::BESIDE` | `BESIDE` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::BOUNDARY_SAMPLES` | `BOUNDARY_SAMPLES` | [trimmed_face.rs](../../crates/scx-bodyq/src/trimmed_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -789,6 +794,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::OutwardPlane` | `OutwardPlane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::PENCIL_PARALLEL` | `PENCIL_PARALLEL` | [pencil.rs](../../crates/scx-bodyq/src/pencil.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ParallelTurnError` | `ParallelTurnError` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Partner` | `Partner` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Passing` | `Passing` | [first.rs](../../crates/scx-bodyq/src/contact/first.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::PastCorner` | `PastCorner` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::PastEnd` | `PastEnd` | [across_opening.rs](../../crates/scx-bodyq/src/across_opening.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -987,6 +993,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::face_boundary_ends` | `face_boundary_ends` | [boundary_ends.rs](../../crates/scx-bodyq/src/boundary_ends.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::face_contains` | `face_contains` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::face_contains_except` | `face_contains_except` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_contains_paid` | `face_contains_paid` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::face_covers` | `face_covers` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::face_covers_grown` | `face_covers_grown` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::face_edge_points` | `face_edge_points` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -1080,6 +1087,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::outward_normal` | `outward_normal` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::outward_normal_near` | `outward_normal_near` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::outward_plane` | `outward_plane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::partners` | `partners` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::past_corner` | `past_corner` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::past_end` | `past_end` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::pick` | `pick` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |

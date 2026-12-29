@@ -101,3 +101,51 @@ point notch_rims_quarter
   param split off
   pin {"area":424.4295031932474,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":570.586984979888}
   expect match
+
+point bend_sharp_notch
+  note One rim, its round bigger than all three of its bends (0.776 beside the notch, 0.786 at the far end): the ball of each bend's own radius rolls on down the crease there. Truth 562.110880701 with the rounds run on straight past the notch; at each bend two separately written integrals of the ball's part agree within 0.000003.
+  row PF11513
+  mode sample
+  param edges top
+  param nurbs off
+  param outline lobe
+  param r 1.2
+  param split off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point bend_round_notch
+  note The same with the notch rounded, which leaves nothing open. Truth 567.075725576, by the same integrals.
+  row PF11513
+  mode sample
+  param edges tip_top
+  param nurbs off
+  param outline lobe
+  param r 0.9
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point bend_past_notch
+  note From 1.3833 on the corner at the bend beside the notch runs past the notch: refused by name, with that size. A sound body exists, 557.047159015 by the same integrals.
+  row PF11558
+  mode sample
+  param edges top
+  param nurbs off
+  param outline lobe
+  param r 1.5
+  param split off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point bend_round_notch_nurbs
+  note NURBS twin of bend_round_notch: The same with the notch rounded, which leaves nothing open. Truth 567.075725576, by the same integrals.
+  row PF11513
+  mode sample
+  param edges tip_top
+  param nurbs on
+  param outline lobe
+  param r 0.9
+  param split off
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":1,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead

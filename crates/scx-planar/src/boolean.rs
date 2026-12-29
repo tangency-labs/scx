@@ -3475,7 +3475,9 @@ fn pinch_ends(
             *s = c;
         }
     }
-    crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone);
+    let Ok(_) = crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone, |_| {
+        Ok::<(), std::convert::Infallible>(())
+    });
     let mut outer = Vec::new();
     let mut holes = vec![Vec::new(); count];
     for (s, k) in flat.into_iter().zip(in_loop) {

@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use scx_base::hash::Rng;
 use scx_p21::Exchange;
 
-use super::{FileFaces, Left, Use, file_faces, root};
+use super::{FileFaces, Left, Sets, Use, file_faces};
 use crate::{ImportedBody, ReadOptions};
 
 const VERTEX: u64 = 1_000_000;
@@ -280,25 +280,22 @@ fn what_is_left_answers_as_the_walk_over_the_body() {
             let short: BTreeSet<u64> = (es.iter().map(|u| u.0))
                 .filter(|e| joins.collapsed.contains(e) || below(2) == 0)
                 .collect();
-            let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
+            let mut sets: Sets<u64> = Sets::default();
             let mut joined = Vec::new();
             for &e in &short {
-                let [p, q] = ends(&joins, e).map(|v| root(&parent, v));
+                let [p, q] = ends(&joins, e).map(|v| sets.root(v));
                 if p != q {
-                    let (low, high) = (p.min(q), p.max(q));
-                    parent.insert(high, low);
-                    parent.entry(low).or_insert(low);
-                    joined.push([low, high]);
+                    sets.join(p, q);
+                    joined.push([p.min(q), p.max(q)]);
                 }
             }
             let gone = |e: &u64| short.contains(e) || joins.collapsed.contains(e);
             let used = plain.iter().flat_map(|(_, loops)| loops.iter().flatten());
             let turned_back = used.map(|u| u.0).filter(|e| !gone(e)).any(|e| {
                 let [a, z] = ends(&joins, e);
-                a != z && root(&parent, a) == root(&parent, z)
+                a != z && sets.root(a) == sets.root(z)
             });
-            let broken =
-                left.broken_by(&short, &parent, &joins.collapsed, |e| Some(ends(&joins, e)));
+            let broken = left.broken_by(&short, &sets, &joins.collapsed, |e| Some(ends(&joins, e)));
             assert_eq!(broken, turned_back);
             said[usize::from(broken)] += 1;
             if broken {
@@ -350,8 +347,10 @@ fn a_collapse_is_judged_by_the_edges_at_its_vertices() {
     for i in 0..N {
         let (v, e) = (VERTEX + 4 * i, EDGE + 4 * i);
         let short = BTreeSet::from([e + 1, e + 3]);
-        let parent = BTreeMap::from([(v + 1, v + 1), (v + 2, v + 1), (v, v), (v + 3, v)]);
-        assert!(!left.broken_by(&short, &parent, &collapsed, |e| {
+        let mut sets: Sets<u64> = Sets::default();
+        sets.join(v + 1, v + 2);
+        sets.join(v, v + 3);
+        assert!(!left.broken_by(&short, &sets, &collapsed, |e| {
             asked += 1;
             ends(e)
         }));

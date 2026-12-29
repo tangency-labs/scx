@@ -14,7 +14,10 @@
 //! - `split(body, tool, [x, y, z])`: `body` cut by the sheet `tool`, the piece at the point
 //!   kept. A sheet's piece is the region nearest the point; a solid's is the side of the tool
 //!   the point is inside. A point that does not settle the piece is the lab's own refusal,
-//!   `lab_piece_undecided`.
+//!   `lab_piece_undecided`;
+//! - `stitch([sheet, ...])`: the sheets joined along the edges they share, left a sheet;
+//! - `thicken(sheet, out, inside)`: `sheet` made a solid that reaches `out` along its faces'
+//!   normals and `inside` against them (PF7243).
 //!
 //! `imprint` cuts the same lines and keeps every region in one body; `subtract` and
 //! `intersect` with a solid tool are Booleans, not these.
@@ -25,6 +28,8 @@
 //! | `trim` | [`scx_boolean::trim`] | `solidcore_ops::trim::trim_sheet` |
 //! | `split`, a sheet | [`scx_boolean::split_sheet`] | `solidcore_ops::trim::split_sheet` |
 //! | `split`, a solid | [`scx_boolean::split`], the side taken out by [`Brep::part`] | `solidcore_ops::split::split_body_by_sheet` |
+//! | `stitch` | [`scx_stitch::stitch`], sheets wanted | `solidcore_ops::stitch::gather` and `stitch` |
+//! | `thicken` | [`scx_offset::thicken()`] | `solidcore_ops::offset::thicken`, one side or both alike |
 //!
 //! Both kernels get the path from [`Sheet::piece`] in [`Sheet::frame`], the same numbers.
 
@@ -117,6 +122,49 @@ pub fn build(s: &Sheet, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
     scx_make::extrude_sheet(&chain, &f, span, cx)
         .map(|m| m.body)
         .map_err(|e| named(node, e.kind().name(), e.name()))
+}
+
+/// A sheet to thicken (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thick {
+    /// The sheet.
+    pub body: usize,
+    /// How far along its faces' normals.
+    pub out: f64,
+    /// How far against them.
+    pub inside: f64,
+}
+
+/// `sheets` joined along the edges they share. A failure is node `node`'s, by the kernel's name.
+///
+/// # Errors
+///
+/// The stitch's.
+pub fn stitched(
+    sheets: &[&Brep],
+    node: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_stitch::NoItems>, NotMade> {
+    scx_stitch::stitch(sheets, scx_stitch::Want::Sheets, cx)
+        .map(|s| s.done)
+        .map_err(|e| named(node, e.kind().name(), e.name()))
+}
+
+/// `sheet` thickened as `t` says.
+///
+/// # Errors
+///
+/// The thicken's.
+pub fn thickened(
+    t: &Thick,
+    sheet: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_offset::Thickened>, scx_offset::OffsetError> {
+    let how = scx_offset::Thicken::Both {
+        out: Length::from_mm(t.out),
+        inside: Length::from_mm(t.inside),
+    };
+    scx_offset::thicken(sheet, how, scx_offset::Join::Extend, cx)
 }
 
 fn named(node: usize, kind: &str, name: &str) -> NotMade {

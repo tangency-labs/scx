@@ -1119,12 +1119,13 @@ fn march_piece(
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
         exit_past_end: None,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: None,
         rim: run.rim(),
         on_meeting: run.on_meeting,
         proofs: run.proofs(),
         stops: run.stops(),
+        cut: run.cut(),
         entry: None,
         past: [false, false],
         grown: None,
@@ -1197,6 +1198,7 @@ fn march_piece(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
         // the rolled-on foot is the run's at its certified crossing, on the seam: it may read
@@ -1401,6 +1403,7 @@ fn march_piece(
             unrolled: tracer.unrolled,
             proofs: tracer.proofs,
             stops: tracer.stops,
+            cut: tracer.cut.clone(),
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
             // the run on past an open end goes to the piece's own limit, its supports not

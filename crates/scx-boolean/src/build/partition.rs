@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_brep::{Brep, FaceId, FaceSide, RegionId};
 
 use crate::cells::{Faces, Labels, Membership, Rule, keeps_sheet};
@@ -31,24 +32,7 @@ fn beside(body: &Brep, of: FaceId) -> Result<[Option<RegionId>; 2], BooleanError
 }
 
 /// The operands' solid regions that a union makes one, each set by its least.
-#[derive(Default)]
-struct Joined(BTreeMap<Cell, Cell>);
-
-impl Joined {
-    fn find(&self, mut c: Cell) -> Cell {
-        while let Some(&up) = self.0.get(&c) {
-            c = up;
-        }
-        c
-    }
-
-    fn join(&mut self, a: Cell, b: Cell) {
-        let (a, b) = (self.find(a), self.find(b));
-        if a != b {
-            self.0.insert(a.max(b), a.min(b));
-        }
-    }
-}
+type Joined = Sets<Cell>;
 
 /// What becomes of a piece at a wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +154,7 @@ pub(super) fn walls(
             _ => continue,
         };
         let cell = without.union(own);
-        let [front, back] = beside(ops.of(side), of)?.map(|r| r.map(|r| joined.find((side, r))));
+        let [front, back] = beside(ops.of(side), of)?.map(|r| r.map(|r| joined.root((side, r))));
         let stays = solid(cell) && !solid(without) && front != back;
         found.insert(
             f,
@@ -307,7 +291,7 @@ mod tests {
         let one = |j: &Joined| {
             let cells = [left, right].map(|f| {
                 let r = beside(&a, f).unwrap().into_iter().flatten().next().unwrap();
-                j.find((Side::A, r))
+                j.root((Side::A, r))
             });
             cells[0] == cells[1]
         };

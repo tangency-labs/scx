@@ -25,6 +25,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_brep::{
     Brep, Document, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
@@ -467,28 +468,6 @@ const fn after(sense: Sense) -> usize {
     }
 }
 
-/// A union-find over face sides; a set's root is its least side.
-struct Sides(BTreeMap<FaceSide, FaceSide>);
-
-impl Sides {
-    fn find(&self, mut s: FaceSide) -> FaceSide {
-        while let Some(&p) = self.0.get(&s) {
-            if p == s {
-                break;
-            }
-            s = p;
-        }
-        s
-    }
-
-    fn join(&mut self, a: FaceSide, b: FaceSide) {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.0.insert(ra.max(rb), ra.min(rb));
-        }
-    }
-}
-
 /// Gives the kept faces their shells and regions where some face is a wall or a lamina:
 /// `solid` holds each live face's (front, back) kinds. The fins of every edge are already
 /// in radial order.
@@ -499,7 +478,7 @@ pub(crate) fn shells(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let mut sides = Sides(BTreeMap::new());
+    let mut sides = Sets::default();
     for e in m.draft.edges() {
         if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
             continue;
@@ -521,7 +500,7 @@ pub(crate) fn shells(
     let mut sets: BTreeMap<FaceSide, (bool, Vec<FaceSide>)> = BTreeMap::new();
     for (&f, kinds) in solid {
         for (k, &s) in kinds.iter().enumerate() {
-            let r = sides.find((f, k));
+            let r = sides.root((f, k));
             sets.entry(r).or_insert((s, Vec::new())).1.push((f, k));
         }
     }
@@ -610,7 +589,7 @@ pub(crate) fn shells(
 /// With more void sets than one, which of them bounds the outside is not known here, and none
 /// is settled.
 fn signs(
-    sides: &Sides,
+    sides: &Sets<FaceSide>,
     sets: &BTreeMap<FaceSide, (bool, Vec<FaceSide>)>,
     shells: &[ShellId],
 ) -> BTreeMap<ShellId, Sign> {
@@ -624,7 +603,7 @@ fn signs(
             if root == outside {
                 Some((shell, Sign::Negative))
             } else {
-                let before_it = |&(f, k): &FaceSide| sides.find((f, 1 - k)) == outside;
+                let before_it = |&(f, k): &FaceSide| sides.root((f, 1 - k)) == outside;
                 members
                     .iter()
                     .any(before_it)
@@ -935,7 +914,7 @@ mod tests {
     /// The signs of the sets `walls` make of `faces` faces: each pair of sides joined, each side
     /// of the kind `solid` says; shells numbered as the sets come.
     fn signs_of(solid: &[[bool; 2]], joined: &[(FaceSide, FaceSide)]) -> Vec<Option<Sign>> {
-        let mut sides = Sides(BTreeMap::new());
+        let mut sides = Sets::default();
         for &(a, b) in joined {
             sides.join(a, b);
         }
@@ -943,7 +922,7 @@ mod tests {
         for (f, kinds) in solid.iter().enumerate() {
             for (k, &kind) in kinds.iter().enumerate() {
                 let side = (face(f), k);
-                let set = sets.entry(sides.find(side)).or_insert((kind, Vec::new()));
+                let set = sets.entry(sides.root(side)).or_insert((kind, Vec::new()));
                 set.1.push(side);
             }
         }

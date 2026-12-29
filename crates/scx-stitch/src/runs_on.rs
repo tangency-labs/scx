@@ -7,12 +7,9 @@
 //! halves of a floor with a rib standing on their joint, are still one sheet to the user, and
 //! an offset of the body must move both one way.
 //!
-//! - **Partners.** Two faces at the edge that leave it to opposite sides and whose normals,
-//!   taken as across a joint of the two alone, are proved within [`SMOOTH_ANGLE`] all along it
-//!   ([`tangent_between`], the side read from their uses' senses: two sheets tangent to each
-//!   other on one side of the edge face against each other in that reading). Each may have no
-//!   other possible partner there: one proved, or one the proof left open. A pair not proved is
-//!   no pair, and nothing is sampled. A cross has two pairs.
+//! - **Partners.** Two faces at the edge proved to run on into each other and into no other
+//!   ([`scx_bodyq::partners`], the rule `scx-offset`'s thicken reads such an edge by too). A pair
+//!   not proved is no pair, and nothing is sampled. A cross has two pairs.
 //! - **Sets.** What turns is a whole set of faces joined across edges of two fins, whose
 //!   relative sides those edges fix ([`Build::face_one_way`]). A set's vote, the smaller side
 //!   turned over, chooses its overall side only where no partner does.
@@ -37,12 +34,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use scx_bodyq::{BodyqError, Tangency, tangent_between};
+use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
 use scx_brep::{Draft, EdgeShape, FaceId, UseGeom};
 use scx_num::budget::{Budget, Stop};
-use scx_surface::sweep_along::SMOOTH_ANGLE;
 
-use crate::edges::{on_share, share};
+use crate::edges::share;
 use crate::error::{StitchDefect, StitchError};
 use crate::stitch::Build;
 
@@ -59,14 +55,6 @@ struct Link {
     faces: [FaceId; 2],
     sets: [usize; 2],
     apart: bool,
-}
-
-/// What the proof says of two faces at an edge.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RunsOn {
-    Proved,
-    Refuted,
-    Open,
 }
 
 fn lost() -> StitchError {
@@ -204,54 +192,35 @@ impl Build<'_> {
             else {
                 continue;
             };
-            let mut mine = Budget::new(each);
-            // Each face's possible partners, and whether each is proved.
-            let mut partners: Vec<Vec<(usize, bool)>> = vec![Vec::new(); uses.len()];
-            // perf: every two of the edge's faces are read, one bracket where they do not run
-            // on: three readings for a T, six for a cross
-            for (i, a) in uses.iter().enumerate() {
-                for (j, b) in uses.iter().enumerate().skip(i + 1) {
-                    let image = |u: &scx_brep::Use<'_, scx_brep::Drafting<'_>>| match u.geom() {
-                        UseGeom::Pcurve { curve, .. } => Some((curve.clone(), u.sense())),
-                        UseGeom::Point(_) => None,
-                    };
-                    let (pa, pb) = (image(a), image(b));
-                    // Across a joint of the two alone, uses in opposite senses face one way.
-                    // That is how the normals compare; each use's own sense goes with its
-                    // pcurve, for the side of a knot line its face is on.
-                    let faces = [
-                        (a.face().surface(), a.face().id(), false),
-                        (b.face().surface(), b.face().id(), a.sense() == b.sense()),
-                    ];
-                    let read = on_share(&mut mine, budget, |m| {
-                        let on = [&pa, &pb].map(|p| p.as_ref().map(|(c, run)| (c, *run)));
-                        tangent_between(curve, *interval, faces, on, SMOOTH_ANGLE, m, stop)
-                    })?;
-                    let runs = match read {
-                        Ok(Tangency::Tangent { .. }) => RunsOn::Proved,
-                        Ok(Tangency::NotTangent { .. }) => RunsOn::Refuted,
-                        Ok(Tangency::Undecided { .. })
-                        | Err(BodyqError::Unsupported(_) | BodyqError::Exhausted { .. }) => {
-                            RunsOn::Open
-                        }
-                        Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
-                        Err(_) => return Err(lost()),
-                    };
-                    if runs != RunsOn::Refuted {
-                        for (k, other) in [(i, j), (j, i)] {
-                            partners
-                                .get_mut(k)
-                                .ok_or_else(lost)?
-                                .push((other, runs == RunsOn::Proved));
-                        }
-                    }
-                }
-            }
+            budget.charge(uses.len() as u64)?;
+            let images: Vec<_> = uses
+                .iter()
+                .map(|u| match u.geom() {
+                    UseGeom::Pcurve { curve, .. } => Some(curve.clone()),
+                    UseGeom::Point(_) => None,
+                })
+                .collect();
+            let on: Vec<AtEdge<'_>> = uses
+                .iter()
+                .zip(&images)
+                .map(|(u, image)| AtEdge {
+                    face: u.face().id(),
+                    surface: u.face().surface(),
+                    image: image.as_ref().map(|c| (c, u.sense())),
+                    sense: u.sense(),
+                })
+                .collect();
+            let read = partners(curve, *interval, &on, each, budget, stop);
+            let partners = read.map_err(|e| match e {
+                BodyqError::Cancelled => StitchError::Cancelled,
+                BodyqError::Exhausted { limit } => StitchError::Exhausted { limit },
+                _ => lost(),
+            })?;
             for (i, of) in partners.iter().enumerate() {
-                let &[(j, true)] = of.as_slice() else {
+                let &Partner::One(j) = of else {
                     continue;
                 };
-                if j < i || partners.get(j).is_none_or(|p| p.len() != 1) {
+                if j < i {
                     continue;
                 }
                 let (Some(a), Some(b), Some(&sa), Some(&sb)) =

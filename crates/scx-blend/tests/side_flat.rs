@@ -211,7 +211,14 @@ fn a_round_between_two_falling_steps_is_refused() {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let got = rounded(&b, &still, proofs);
             assert!(
-                matches!(got, Err(InsertError::Geom { .. })),
+                matches!(
+                    got,
+                    Err(InsertError::Geom { .. }
+                        | InsertError::BesideOpening {
+                            why: scx_blend::BesideWhy::NotBuilt,
+                            ..
+                        })
+                ),
                 "{name} {proofs:?}: {:?}",
                 got.map(|_| ())
             );

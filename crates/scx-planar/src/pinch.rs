@@ -35,6 +35,8 @@
 //! box's). A ray that ends before the circle, or whose crossing is not proved, leaves the
 //! order undecided: the pinch is refused as a touch.
 
+use core::cmp::Ordering;
+
 use scx_num::certified::{Verdict, gamma};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -42,47 +44,61 @@ use scx_num::vector2d::Point2;
 use crate::cert::{IP, Iv, greater, or};
 use crate::contact::{Shape, joint_reach};
 use crate::error::{LoopId, PlanarError, SegmentRef};
+use crate::region::{Halt, scan};
 use crate::segment::Segment;
 
 /// The points that segments of two or more loops start at, each passed once by every loop
 /// that passes it (a loop passing a point twice is not pinched there: its contact test
 /// refuses it as a touch), in `(x, y)` order.
 pub(crate) fn points(loops: &[&[Segment]]) -> Vec<Point2> {
-    let mut seen: Vec<(Point2, usize)> = Vec::new();
-    let mut twice: Vec<Point2> = Vec::new();
-    for l in loops {
-        let mut here: Vec<Point2> = Vec::with_capacity(l.len());
-        for s in *l {
-            let p = s.start();
-            if here.contains(&p) {
-                twice.push(p);
-            } else {
-                here.push(p);
-            }
-        }
-        for p in here {
-            match seen.iter_mut().find(|(q, _)| *q == p) {
-                Some((_, n)) => *n += 1,
-                None => seen.push((p, 1)),
-            }
-        }
+    // perf: one sort of the starts; the equal ones then stand together, in the loops' order
+    let mut starts: Vec<(Point2, usize)> = Vec::new();
+    for (k, l) in loops.iter().enumerate() {
+        starts.extend(l.iter().map(|s| (s.start(), k)));
     }
-    let mut out: Vec<Point2> = seen
-        .into_iter()
-        .filter(|&(p, n)| n >= 2 && !twice.contains(&p))
-        .map(|(p, _)| p)
+    starts.sort_by(|a, b| by_value(a.0, b.0));
+    let mut out: Vec<Point2> = starts
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|at| at.len() >= 2 && at.is_sorted_by(|a, b| a.1 < b.1))
+        .filter_map(|at| at.first().map(|(p, _)| *p))
         .collect();
-    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    out.sort_by(|a, b| in_order(*a, *b));
     out
+}
+
+/// The order of pinches: by `x`, then by `y`.
+pub(crate) fn in_order(a: Point2, b: Point2) -> Ordering {
+    a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+}
+
+/// [`in_order`], where the two zeros are one number: equal points stand together.
+pub(crate) fn by_value(a: Point2, b: Point2) -> Ordering {
+    let plain = |p: Point2| Point2::new(p.x + 0.0, p.y + 0.0);
+    in_order(plain(a), plain(b))
+}
+
+/// Where a point equal to `p` stands in `pinches`, which are [`in_order`].
+pub(crate) fn position(pinches: &[Point2], p: Point2) -> Option<usize> {
+    // A zero is looked for with either sign.
+    let signs = |v: f64| [v, -v].into_iter().take(if v == 0.0 { 2 } else { 1 });
+    signs(p.x)
+        .flat_map(|x| signs(p.y).map(move |y| Point2::new(x, y)))
+        .find_map(|p| pinches.binary_search_by(|q| in_order(*q, p)).ok())
 }
 
 /// The pinches two segments of different loops share: each one an end of both.
 pub(crate) fn shared(pinches: &[Point2], a: &Segment, b: &Segment) -> Vec<Point2> {
     let ends = |s: &Segment| [s.start(), s.end()];
-    pinches
-        .iter()
-        .copied()
-        .filter(|p| ends(a).contains(p) && ends(b).contains(p))
+    // perf: asked for each pair of segments; there may be as many pinches as segments
+    let mut at: Vec<usize> = ends(a)
+        .into_iter()
+        .filter(|p| ends(b).contains(p))
+        .filter_map(|p| position(pinches, p))
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    at.into_iter()
+        .filter_map(|k| pinches.get(k).copied())
         .collect()
 }
 
@@ -99,13 +115,18 @@ struct Rays {
 /// # Errors
 ///
 /// [`PlanarError::Crossing`] for two loops whose rays are proved to interleave (they cross
-/// at the pinch), [`PlanarError::Touching`] where the order is not decided.
-pub(crate) fn check_wedges(
+/// at the pinch), [`PlanarError::Touching`] where the order is not decided; what `pay` gives,
+/// which is asked before the loops are gone through for a pinch and before its rays are held
+/// against each other.
+pub(crate) fn check_wedges<E>(
     loops: &[(LoopId, &[Segment])],
     pinches: &[Point2],
     res: f64,
-) -> Result<(), PlanarError> {
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), Halt<E>> {
+    let all = loops.iter().map(|(_, l)| l.len()).sum();
     for &p in pinches {
+        pay(scan(all)).map_err(Halt::Ended)?;
         // the loops through p: the segment leaving it and the one arriving
         let mut through: Vec<(SegmentRef, SegmentRef, Segment, Segment)> = Vec::new();
         for &(in_loop, segs) in loops {
@@ -133,7 +154,7 @@ pub(crate) fn check_wedges(
                 ray_point(out, p, true, s, res),
                 ray_point(back, p, false, s, res),
             ) else {
-                return Err(touching(*out_ref, *back_ref, &through));
+                return Err(touching(*out_ref, *back_ref, &through).into());
             };
             rays.push(Rays {
                 out: *out_ref,
@@ -142,6 +163,7 @@ pub(crate) fn check_wedges(
         }
         let ip = IP::exact(p);
         for (k, a) in rays.iter().enumerate() {
+            pay((rays.len() - k) as u64).map_err(Halt::Ended)?;
             for b in rays.iter().skip(k + 1) {
                 let dir = |q: IP| q.sub(ip);
                 let [a1, a2] = a.at.map(dir);
@@ -159,13 +181,15 @@ pub(crate) fn check_wedges(
                         return Err(PlanarError::Crossing {
                             a: pair.0,
                             b: pair.1,
-                        });
+                        }
+                        .into());
                     }
                     _ => {
                         return Err(PlanarError::Touching {
                             a: pair.0,
                             b: pair.1,
-                        });
+                        }
+                        .into());
                     }
                 }
             }
@@ -282,8 +306,14 @@ pub(crate) struct Ray {
 ///
 /// # Errors
 ///
-/// [`PlanarError::Touching`] where two rays' order is not decided.
-pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray>, PlanarError> {
+/// [`PlanarError::Touching`] where two rays' order is not decided; what `pay` gives, which is
+/// asked before each ray is held against those before it.
+pub(crate) fn order<E>(
+    loops: &[&[Segment]],
+    p: Point2,
+    res: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Ray>, Halt<E>> {
     let undecided = || PlanarError::Touching {
         a: SegmentRef {
             in_loop: LoopId::Outer,
@@ -364,6 +394,7 @@ pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray
     // of a; r0 first
     let mut sorted: Vec<(u8, Ray, IP)> = Vec::with_capacity(keyed.len());
     for (k, item) in keyed.into_iter().enumerate() {
+        pay(k as u64).map_err(Halt::Ended)?;
         let mut at = sorted.len();
         if k > 0 {
             for (i, other) in sorted.iter().enumerate().skip(1) {
@@ -371,7 +402,7 @@ pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray
                     match item.2.cross(other.2) {
                         c if c.pos() == Verdict::Yes => true,
                         c if c.neg_sign() == Verdict::Yes => false,
-                        _ => return Err(undecided()),
+                        _ => return Err(undecided().into()),
                     }
                 } else {
                     item.0 < other.0
@@ -389,8 +420,14 @@ pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray
 
 /// Whether the loops through `pinches` touch as a tree: no two loops are joined by more than
 /// one chain of pinches (a ring of touching loops, or two loops touching twice, cuts the
-/// region in two). Returns the first pinch that closes a ring.
-pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
+/// region in two). Returns the first pinch that closes a ring; an error is `pay`'s, which is
+/// asked before the loops are gone through for a pinch.
+pub(crate) fn ring<E>(
+    loops: &[&[Segment]],
+    pinches: &[Point2],
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Point2>, E> {
+    let all = loops.iter().map(|l| l.len()).sum();
     let mut parent: Vec<usize> = (0..loops.len()).collect();
     let root = |parent: &[usize], mut k: usize| {
         while let Some(&p) = parent.get(k) {
@@ -402,6 +439,7 @@ pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
         k
     };
     for &p in pinches {
+        pay(scan(all))?;
         let through: Vec<usize> = loops
             .iter()
             .enumerate()
@@ -414,14 +452,14 @@ pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
         for &other in rest {
             let (a, b) = (root(&parent, first), root(&parent, other));
             if a == b {
-                return Some(p);
+                return Ok(Some(p));
             }
             if let Some(slot) = parent.get_mut(a.max(b)) {
                 *slot = a.min(b);
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Whether every piece of `pieces` that comes within `zone` of `p` passes through `p` to

@@ -32,6 +32,17 @@ impl CubicOrder {
         sorted.sort_unstable();
         (sorted == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]).then_some(Self(slots))
     }
+
+    /// The inverse of gathering poles in `cubic_mesh`. Each slot occurs exactly once.
+    pub(crate) fn in_slots(self, poles: &[u32; 10]) -> [u32; 10] {
+        let mut row = [0; 10];
+        for (slot, &index) in self.0.into_iter().zip(poles) {
+            if let Some(place) = row.get_mut(slot) {
+                *place = index;
+            }
+        }
+        row
+    }
 }
 
 /// A piecewise linear approximation of one curved face.

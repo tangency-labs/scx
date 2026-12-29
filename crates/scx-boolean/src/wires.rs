@@ -49,6 +49,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under, classify_witness_under};
 use scx_brep::op::{Done, Report};
 use scx_brep::{
@@ -793,8 +794,8 @@ fn write(
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))
     };
     let mut shells: BTreeMap<(RegionId, usize), ShellRecord> = BTreeMap::new();
-    // Union-find over the kept stretches, by the first stretch that reached a vertex.
-    let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
+    // The kept stretches in sets, joined by the first stretch that reached a vertex.
+    let mut sets: Sets<usize> = Sets::default();
     let mut owner: BTreeMap<VertexId, usize> = BTreeMap::new();
     let mut written: Vec<(usize, RegionId, EdgeId)> = Vec::new();
     // The result's face shell each stretch attached at a kept vertex joins (PF1294).
@@ -822,7 +823,6 @@ fn write(
         draft
             .derive(id, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
             .map_err(draft_defect)?;
-        parent.insert(i, i);
         // Stretches that meet at a vertex of the result's faces meet through its face shell.
         for v in ends {
             if result.vertex(v).is_some() {
@@ -830,8 +830,7 @@ fn write(
             }
             match owner.get(&v).copied() {
                 Some(j) => {
-                    let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                    parent.insert(ri.max(rj), ri.min(rj));
+                    sets.join(i, j);
                 }
                 None => {
                     owner.insert(v, i);
@@ -845,7 +844,7 @@ fn write(
     let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
     let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for (i, shell) in joins {
-        let root = find(&mut parent, i);
+        let root = sets.root(i);
         match into.get(&root).copied() {
             Some(s) => join(&mut merged, s, shell),
             None => {
@@ -855,7 +854,7 @@ fn write(
     }
     merge_shells(&mut draft, &merged)?;
     for (i, region, edge) in written {
-        let root = find(&mut parent, i);
+        let root = sets.root(i);
         if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
             draft
                 .shell_mut(s)
@@ -904,14 +903,4 @@ pub(crate) fn face_shell(body: &Brep, v: VertexId, region: RegionId) -> Option<S
 
 fn draft_defect<E>(_: E) -> BooleanError {
     BooleanError::Defect(BooleanDefect::Draft)
-}
-
-fn find(parent: &mut BTreeMap<usize, usize>, mut i: usize) -> usize {
-    while let Some(&p) = parent.get(&i) {
-        if p == i {
-            break;
-        }
-        i = p;
-    }
-    i
 }

@@ -60,6 +60,7 @@ use scx_surface::blend::Section;
 
 use crate::balance::{Share, on_balance};
 use crate::crease::CreaseError;
+use crate::earlier_cut::CutEdges;
 use crate::insert::{Lead, Onward, after_lead};
 use crate::on_edge::{Touch, face_edges, faces_of};
 use crate::plan::Earlier;
@@ -208,7 +209,8 @@ struct Judged {
 
 /// The blend of a request of several edges some of whose rounds keep an outer far edge: those cut
 /// first, the rest on what they leave. `None` where none does. `feet` gives the picks that keep a wall's
-/// foot apart from the others, read on `body` too.
+/// foot apart from the others, read on `body` too. `short` has the edges a pass before cut short: which
+/// far edge a round keeps does not hang on where it ends, the passes after do.
 ///
 /// # Errors
 ///
@@ -217,10 +219,11 @@ pub(crate) fn first(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    short: &CutEdges,
     cx: &mut Cx<'_>,
     feet: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Vec<BlendAsk>, InsertError>,
 ) -> Result<Option<Blended>, InsertError> {
-    first_but(body, asks, &BTreeSet::new(), opts, cx, feet)
+    first_but(body, asks, &BTreeSet::new(), opts, short, cx, feet)
 }
 
 /// [`first`], the picks `on_feet` keeping none.
@@ -233,6 +236,7 @@ fn first_but(
     asks: &[BlendAsk],
     on_feet: &BTreeSet<EdgeId>,
     opts: &BlendOptions,
+    short: &CutEdges,
     cx: &mut Cx<'_>,
     feet: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Vec<BlendAsk>, InsertError>,
 ) -> Result<Option<Blended>, InsertError> {
@@ -280,7 +284,7 @@ fn first_but(
         edge_overflow: EdgeOverflow::FeetDecided,
         ..opts.clone()
     };
-    let faces = Earlier::default();
+    let faces = Earlier::default().cutting(short);
     // a round that runs past a face of what the kept ones left is too large for the body asked: that
     // refusal names faces only the first cut made, so it is sized on `body`
     let made = after_lead(
@@ -353,7 +357,9 @@ pub(crate) fn without_walls(
         edge_overflow: EdgeOverflow::KeepGrooveRim,
         ..opts.clone()
     };
-    first_but(body, asks, on_feet, &keep, cx, |_, _| Ok(Vec::new()))
+    first_but(body, asks, on_feet, &keep, CutEdges::none(), cx, |_, _| {
+        Ok(Vec::new())
+    })
 }
 
 /// The edges of `asks` whose rounds come past a wall's foot on `body`.

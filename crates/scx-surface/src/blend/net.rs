@@ -138,6 +138,7 @@ mod smooth;
 mod square;
 mod taylor;
 mod walled;
+pub use clear::SectionWall;
 pub use definition::DefinitionJet;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;

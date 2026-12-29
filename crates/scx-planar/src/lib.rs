@@ -139,6 +139,7 @@ pub use cross::{
 };
 pub use curve_regions::{
     CurveRegion, CurveRegions, CurveRegionsError, region_of_curves, regions_in_frame,
+    regions_in_frame_paid,
 };
 pub use drawn::{Drawn, LobeJoint, LobeRay};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};

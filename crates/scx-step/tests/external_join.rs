@@ -1082,6 +1082,99 @@ fn join_trees(files: &[(&str, ProductTree)]) -> Joined {
 
 const LEAF: In = In { file: 0, index: 1 };
 
+/// In the assembly #42 is the pin. In the library #42 is a nut and the pin is #43.
+#[test]
+fn local_product_numbers_stay_in_their_file_in_either_order() {
+    let product = |definition, name, files: &[&str]| scx_step::Part {
+        definition,
+        ..part(name, files)
+    };
+    let solid = |instance, entity| PlacedBody {
+        body: entity,
+        number: instance,
+        ..body(instance)
+    };
+    // The pin is part 0 but instance 1. A warning must identify the part.
+    let assembly = ProductTree {
+        parts: vec![
+            product(42, "pin", &["parts.stp"]),
+            product(43, "plate", &[]),
+        ],
+        instances: vec![used(1, None, 0.0), used(0, Some(0), 20.0)],
+        placed: vec![solid(0, 60)],
+        ..ProductTree::default()
+    };
+    let mut library = ProductTree {
+        parts: vec![product(42, "nut", &[]), product(43, "pin", &[])],
+        instances: vec![used(0, None, 0.0), used(1, None, 0.0)],
+        placed: vec![solid(0, 60), solid(1, 61)],
+        ..ProductTree::default()
+    };
+    let main = ReadFile {
+        name: "plate.stp",
+        products: &assembly,
+    };
+    let at_x = |x| Place::Placed(at([x, 0.0, 0.0]).to_affine());
+    let check_assembly = |j: &Joined, file| {
+        let plate = In { file, index: 0 };
+        assert_eq!(j.instances[0].instance, plate);
+        assert_eq!(j.instances[0].parent, None);
+        assert!(j.instances[0].defined_by.is_empty());
+        assert_eq!(j.instances[0].place, Place::Placed(Affine::IDENTITY));
+        let local = j.bodies.iter().find(|b| b.instance == 0).unwrap();
+        assert_eq!(local.body, plate);
+        assert_eq!(local.place, Place::Placed(Affine::IDENTITY));
+        assert_eq!(j.instances[1].instance, In { file, index: 1 });
+        assert_eq!(j.instances[1].parent, Some(0));
+        assert_eq!(j.instances[1].place, at_x(20.0));
+    };
+
+    let pin_part = |file| In { file, index: 0 };
+    let missing = join(&[main], 0);
+    assert_eq!(
+        missing.warnings,
+        [JoinWarning::Missing { part: pin_part(0) }]
+    );
+    assert_eq!((missing.instances.len(), missing.bodies.len()), (2, 1));
+    check_assembly(&missing, 0);
+    assert!(missing.instances[1].defined_by.is_empty());
+
+    for cycle in [false, true] {
+        if cycle {
+            // The pin now uses the assembly. Only this return link must stay open.
+            library.parts.push(product(44, "plate", &["plate.stp"]));
+            library.instances.push(used(2, Some(1), 5.0));
+        }
+        let parts = ReadFile {
+            name: "parts.stp",
+            products: &library,
+        };
+        for (files, a, b) in [([main, parts], 0, 1), ([parts, main], 1, 0)] {
+            let j = join(&files, a);
+            check_assembly(&j, a);
+            let source = In { file: b, index: 1 };
+            assert_eq!(j.instances[1].defined_by, [source]);
+            assert_eq!(j.bodies.len(), 2);
+            let remote = j.bodies.iter().find(|body| body.instance == 1).unwrap();
+            assert_eq!(remote.body, source);
+            assert_eq!(remote.place, at_x(20.0));
+            if cycle {
+                let back = In { file: b, index: 2 };
+                let link = |part, file| JoinWarning::Loop { part, file };
+                assert_eq!(j.warnings, [link(pin_part(a), b), link(back, a)]);
+                assert_eq!(j.instances.len(), 3);
+                assert_eq!(j.instances[2].instance, back);
+                assert_eq!(j.instances[2].parent, Some(1));
+                assert!(j.instances[2].defined_by.is_empty());
+                assert_eq!(j.instances[2].place, at_x(25.0));
+            } else {
+                assert_eq!(j.warnings, []);
+                assert_eq!(j.instances.len(), 2);
+            }
+        }
+    }
+}
+
 /// A location that leads out of the folder is found only where the caller read a file of just
 /// that name; a name is taken from the folder of the file that states it.
 #[test]

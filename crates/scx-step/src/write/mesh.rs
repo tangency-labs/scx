@@ -619,7 +619,7 @@ fn one(
     {
         exact.entry(f).or_insert(id);
     }
-    let list = coordinates(w, m)?;
+    let list = coordinates(w, &m.positions)?;
     let mut faces = Vec::with_capacity(m.faces.len());
     for f in &m.faces {
         let link = match f.face {
@@ -682,18 +682,17 @@ fn written_as(w: &Writer, items: &[u64]) -> (Vec<u64>, Vec<u64>) {
     (solids, shells)
 }
 
-/// Writes the `COORDINATES_LIST` of `m`.
-fn coordinates(w: &mut Writer, m: &Mesh) -> Result<u64, P21Error> {
+/// One `COORDINATES_LIST` in the order the caller gave its points.
+pub(super) fn coordinates(w: &mut Writer, positions: &[Point3]) -> Result<u64, P21Error> {
     let real = |c: f64| Param::Real(c);
-    let points = m
-        .positions
+    let points = positions
         .iter()
         .map(|p| Param::List(vec![real(p.x), real(p.y), real(p.z)]));
     w.add_distinct(Instance::simple(
         "COORDINATES_LIST",
         vec![
             s(""),
-            Param::Int(m.positions.len() as i64),
+            Param::Int(positions.len() as i64),
             Param::List(points.collect()),
         ],
     ))

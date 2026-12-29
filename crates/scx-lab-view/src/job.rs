@@ -121,6 +121,8 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
             scx_lab::push::Way::Offset => "Face offset",
         },
         Some(Node::Sheet(_)) => "Sheet",
+        Some(Node::Stitched(_)) => "Stitch",
+        Some(Node::Thickened(_)) => "Thicken",
         Some(Node::Trim { .. }) => "Trim",
         Some(Node::Split { .. }) => "Split",
         Some(Node::Shell(_)) => "Shell",
@@ -425,6 +427,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
         }
         Node::Shell(s) => vec![(s.body, "body", None)],
         Node::Draft(d) => vec![(d.body, "body", None)],
+        Node::Thickened(t) => vec![(t.body, "body", None)],
         _ => return None,
     };
     let mut parts = Vec::new();

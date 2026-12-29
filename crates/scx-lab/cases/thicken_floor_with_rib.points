@@ -1,0 +1,25 @@
+points 1
+pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94
+
+point tee
+  note A floor 40 x 30 with a rib 20 high on it, thickened by 1 to each side. Volume 3540 = 2400 + 30 x 2 x 19. solidcore's stitch joins the rib to one half of the floor only, and its thicken refuses.
+  row PF7243
+  mode sample
+  param high 20.0
+  param lean 0.0
+  param nurbs off
+  param past 20.0
+  param wall 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolid","node":4,"outcome":"NotSolid","rank":0,"volume":null}
+  expect ahead
+
+point tee_nurbs
+  note NURBS twin of tee: A floor 40 x 30 with a rib 20 high on it, thickened by 1 to each side. Volume 3540 = 2400 + 30 x 2 x 19. solidcore's stitch joins the rib to one half of the floor only, and its thicken refuses.
+  mode sample
+  param high 20.0
+  param lean 0.0
+  param nurbs on
+  param past 20.0
+  param wall 1.0
+  pin {"area":null,"kind":"pin","name":"Status","node":4,"outcome":"Status","rank":0,"volume":null}
+  expect ahead

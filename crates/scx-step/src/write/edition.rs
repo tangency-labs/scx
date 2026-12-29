@@ -85,6 +85,13 @@ pub enum Element {
         /// The record in its PMI.
         record: Record,
     },
+    /// The GPS filters of a tolerance. Those before 4 can still hold the tolerance alone.
+    Filter {
+        /// The part.
+        part: usize,
+        /// The tolerance.
+        record: Record,
+    },
     /// A piece of a part's drawn PMI ([`WriteOptions::drawn`](super::WriteOptions::drawn)).
     Drawn {
         /// The part.

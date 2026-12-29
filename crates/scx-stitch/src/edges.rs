@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
+use scx_base::union_find::Sets;
 use scx_brep::op::{Raise, Warning, WarningKind};
 use scx_brep::{
     Brep, Coincident, Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin,
@@ -1588,7 +1589,8 @@ impl<'a> Build<'a> {
             let near = f64::from_bits(allowance) + gone.0.reach;
             let (s, sides) = self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
             for pair in sides {
-                shells.join(pair);
+                let [a, b] = pair;
+                shells.join(a, b);
             }
             warnings.push(Warning {
                 entity: Entity::Edge(s),
@@ -1626,7 +1628,8 @@ impl<'a> Build<'a> {
                 let (_, sides) =
                     self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
                 for pair in sides {
-                    shells.join(pair);
+                    let [a, b] = pair;
+                    shells.join(a, b);
                 }
             }
             // The decisions of all its pairs, those between two of the others too.
@@ -1804,7 +1807,7 @@ impl<'a> Build<'a> {
     /// Every face's sides and every wire and lone vertex moved to its shell's class's
     /// least shell, and the others removed: the joined sheets are one shell each.
     fn merge_shells(&mut self, shells: &Shells) -> Result<(), StitchError> {
-        if shells.up.is_empty() {
+        if shells.keys().next().is_none() {
             return Ok(());
         }
         let faces: Vec<FaceId> = self.draft.faces().map(scx_brep::Face::id).collect();
@@ -1823,7 +1826,7 @@ impl<'a> Build<'a> {
                     .sides = to;
             }
         }
-        for &gone in shells.up.keys() {
+        for gone in shells.keys() {
             let root = shells.root(gone);
             if root == gone {
                 continue;
@@ -2280,32 +2283,8 @@ fn runs_against(
     }
 }
 
-/// The shells joins put together: a union-find, each class led by its least shell.
-#[derive(Default)]
-struct Shells {
-    up: BTreeMap<ShellId, ShellId>,
-}
-
-impl Shells {
-    fn root(&self, mut s: ShellId) -> ShellId {
-        while let Some(&p) = self.up.get(&s) {
-            if p == s {
-                break;
-            }
-            s = p;
-        }
-        s
-    }
-
-    fn join(&mut self, [a, b]: [ShellId; 2]) {
-        let (ra, rb) = (self.root(a), self.root(b));
-        let (lo, hi) = (ra.min(rb), ra.max(rb));
-        self.up.entry(lo).or_insert(lo);
-        self.up.insert(hi, lo);
-        self.up.entry(a).or_insert(lo);
-        self.up.entry(b).or_insert(lo);
-    }
-}
+/// The shells joins put together: each class led by its least shell.
+type Shells = Sets<ShellId>;
 
 /// Pieces sharing both ends, grouped by `ks` (ascending): each piece with the later pieces
 /// of another sheet that can be its partner, as `(lead, partners ascending)`, leads

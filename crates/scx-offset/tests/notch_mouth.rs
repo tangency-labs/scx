@@ -106,7 +106,7 @@ fn each(
                         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
                             MoveRefusal::PassesEnd { faces },
                         )))) => {
-                            assert_eq!(faces, [end], "{what}");
+                            assert_eq!(faces.first(), Some(&end), "{what}");
                             told(&what, on, d, side, None);
                         }
                         Err(e) => panic!("{what}: {e:?}"),
@@ -162,7 +162,7 @@ fn an_end_wholly_past_the_other_face_is_past_a_second_stop() {
             let asks = [(end, mm(-3.99))];
             let made = with_cx(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx));
             let refused = matches!(&made, Err(OffsetError::Local(LocalError::Refused(
-                LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))) if faces == &[end]);
+                LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))) if faces.first() == Some(&end));
             assert!(
                 refused,
                 "{on:?}, {proofs:?}: {:?}",
@@ -264,7 +264,147 @@ fn a_costly_pick_does_not_hide_a_fin() {
             offset_faces(&body, &asks, Join::Extend, cx).map(|d| d.report.warnings)
         });
         let refused = matches!(&made, Err(OffsetError::Local(LocalError::Refused(
-            LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))) if faces == &[end]);
+            LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))) if faces.first() == Some(&end));
         assert!(refused, "{made:?}");
+    }
+}
+
+/// The step with its inner corner cut off from (-0.5, 0.1) to (-0.3, 0.3).
+const CUT: [(f64, f64); 5] = [
+    (-0.5, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.3),
+    (-0.3, 0.3),
+    (-0.5, 0.1),
+];
+
+/// The face of `body` nearest to `p` that looks along `n`, one way or the other.
+fn looking(body: &Brep, n: Vec3, p: [f64; 3]) -> FaceId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    let on = |f: &scx_brep::Face<'_>| {
+        f.outward_flat()
+            .is_some_and(|(o, m)| m.cross(n).length() < 1e-9 && (o - p).dot(n).abs() < 1e-9)
+    };
+    body.faces().find(on).unwrap().id()
+}
+
+/// The end `y = -0.3 x - 0.09` of the step goes on past the front y = -3 beyond the step's wall x = -0.5, to the
+/// line where its plane meets the front. That is one lip over one face: built, with the volume of its planes, and
+/// said. Out by 8.87 that line is past the far side x = -20: refused, with the front and that side named.
+///
+/// So it is with the front in two pieces along x = -1, which lie on one plane and are one face, on the block and in
+/// the tray, by itself and picked with the top in either order, in both modes.
+#[test]
+fn an_end_past_one_face_is_said_and_past_two_is_refused() {
+    let on = [-0.3, 0.0, -0.09];
+    for tray in [false, true] {
+        let (one, _) = block(&STEP, on, tray);
+        let front = looking(&one, Vec3::Y, [0.0, -3.0, 0.0]);
+        let cut: scx_surface::Surface = scx_surface::Plane::new(
+            Frame::new(Point3::new(-1.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+        )
+        .into();
+        let two = with_cx(Proofs::Prove, |cx| {
+            scx_boolean::split_faces(&one, &[front], &[scx_boolean::Tool::Surface(&cut)], cx)
+                .unwrap()
+                .body
+        });
+        assert_eq!(two.faces().len(), one.faces().len() + 1);
+        for body in [one, two] {
+            let end = looking(
+                &body,
+                Vec3::new(-0.3, -1.0, 0.0) * (1.0 / 1.09_f64.sqrt()),
+                [0.0, -0.09, 0.0],
+            );
+            let top = looking(&body, Vec3::Z, [0.0, 0.0, 17.0]);
+            let side = looking(&body, Vec3::X, [-20.0, 0.0, 0.0]);
+            let fronts: Vec<FaceId> = body
+                .faces()
+                .filter(|f| {
+                    f.outward_flat()
+                        .is_some_and(|(o, m)| m.y.abs() > 0.9 && (o.y + 3.0).abs() < 1e-9)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            let sign = if tray { -1.0 } else { 1.0 };
+            for d in [2.97, 3.87, 8.87] {
+                let far = (top, mm(0.25));
+                let own = (end, mm(sign * d));
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for asks in [vec![own], vec![own, far], vec![far, own]] {
+                        let what = format!("out {d}, tray {tray}, {proofs:?}, {asks:?}");
+                        let made =
+                            with_cx(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx));
+                        if d > 8.0 {
+                            let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                                MoveRefusal::PassesEnd { faces },
+                            )))) = made
+                            else {
+                                panic!("{what}: {:?}", made.map(|d| d.report.warnings));
+                            };
+                            assert_eq!(faces.len(), 3, "{what}");
+                            assert!(fronts.contains(&faces[1]), "{what}: {faces:?}");
+                            assert_eq!((faces[0], faces[2]), (end, side), "{what}");
+                            continue;
+                        }
+                        let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        let said: Vec<_> = made
+                            .report
+                            .warnings
+                            .iter()
+                            .filter_map(|w| match w.kind {
+                                WarningKind::EndRunsOn { beside } => Some((w.entity, beside)),
+                                WarningKind::EndRunsOnUnread => panic!("{what}: unread"),
+                                _ => None,
+                            })
+                            .collect();
+                        let [(scx_brep::Entity::Face(f), beside)] = said[..] else {
+                            panic!("{what}: {said:?}");
+                        };
+                        assert!(f == end && fronts.contains(&beside), "{what}: {said:?}");
+                        if asks.len() > 1 {
+                            continue;
+                        }
+                        let far = d * 1.09_f64.sqrt();
+                        // Over x -0.5 to 0 the way of the end, less where the side y = 0 stood before it; and the lip.
+                        let high = far + 0.09 - 0.15 - 3.0;
+                        let area = 0.5 * far - 0.2 * 0.06 / 2.0 + high * high / 0.6;
+                        let has = clean_volume(&made.body, &what) - clean_volume(&body, &what);
+                        assert!((has * sign - 0.3 * area).abs() < 1e-7, "{what}: {has}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ends that the side y = 0 cuts short of the step's wall or of the side x = 0. Moved out through the mouth in
+/// one step they leave a fin round the block's edges, of up to 24,700 mm3. Refused in both modes, on the block and
+/// in the tray; the direct move makes no such body either.
+#[test]
+fn an_end_does_not_go_round_two_faces() {
+    type Case = (&'static [(f64, f64)], [f64; 3], &'static [f64]);
+    let ends: [Case; 4] = [
+        (&STEP, [0.3, 0.0, 0.06], &[8.86]),
+        (&STEP, [0.05, 0.1, 0.01], &[4.98, 8.98]),
+        (&STEP, [-0.3, -0.1, 0.0], &[8.86]),
+        (&CUT, [-0.3, 0.0, -0.09], &[9.0]),
+    ];
+    for (ring, on, by) in ends {
+        for tray in [false, true] {
+            let (body, end) = block(ring, on, tray);
+            for &d in by {
+                let way = mm(if tray { -d } else { d });
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{on:?} out {d}, tray {tray}, {proofs:?}");
+                    let asks = [(end, way)];
+                    let made = with_cx(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx));
+                    assert!(made.is_err(), "{what}");
+                    let motion = Motion::Offset(way);
+                    let made = with_cx(proofs, |cx| direct::move_faces(&body, &[end], motion, cx));
+                    assert!(made.is_err(), "{what}, moved");
+                }
+            }
+        }
     }
 }

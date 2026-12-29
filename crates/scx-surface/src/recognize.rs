@@ -25,6 +25,10 @@
 //!    cylinder and the cone their axis in closed form from the arcs instead, so a narrow
 //!    patch keeps its axis to rounding (row `PF1738`). A candidate further than `64` accuracies (or a millionth of the
 //!    surface's size) from a sample is refuted. This is the whole cost of a reject.
+//!    A net whose control polygon is straight along a parameter, to half of what a ball's own
+//!    circles bend over its length, is asked for no ball (row `PF11638`): it may lie within the
+//!    accuracy of one only for being short that way. This is a screen: the kinds after the ball
+//!    (cylinder, cone, torus) are asked as ever, and each still needs its certificate.
 //! 2. **Refinement.** Where a point of a 9 x 9 grid over the extent, edges included, is
 //!    beyond the accuracy, Levenberg-Marquardt on the closed-form distances there; a point
 //!    still beyond it refutes the candidate.
@@ -897,6 +901,7 @@ fn nurbs(
     // the axis of an exact surface of revolution, closed form (row `PF1738`); a sphere takes
     // its seat (`PF3709`)
     let axis = revolution_axis(n, norm, acc_n);
+    let mut straight: Option<f64> = None;
     for kind in KINDS.into_iter().filter(|&k| kinds.holds(k)) {
         let Some(mut theta) = first_candidate(kind, axis, &samples) else {
             continue;
@@ -918,6 +923,17 @@ fn nurbs(
         // as it is; refined where it is not, or where the certificate does not prove it.
         let mut refined = false;
         loop {
+            // a wall straight one way is no ball, however little of it the accuracy tells apart
+            if kind == Kind::Sphere {
+                let below = if let Some(r) = straight {
+                    r
+                } else {
+                    *straight.insert(straight_below(n, norm, |k| tick(budget, k))?)
+                };
+                if s1(&theta, 3) < below {
+                    break;
+                }
+            }
             let fit = max_residual(kind, &theta, pts.iter().copied());
             let horn = (kind == Kind::Torus)
                 .then(|| horn_of(&theta, fit, acc_n))
@@ -961,6 +977,96 @@ fn nurbs(
         }
     }
     Ok(None)
+}
+
+/// The control points [`straight_below`] pays for and reads at once.
+const NET_BLOCK: usize = 64;
+
+/// The radius, a length in `norm`, below which a ball bends more than the net `n` does along one
+/// of its parameters: a candidate ball of a smaller radius is not asked further (row `PF11638`).
+/// Zero where the net is straight along neither, infinite where its lines are straight.
+///
+/// A curve on a ball of radius `r` between two points `c` apart leaves their chord by at least
+/// `c^2 / 8r`: it crosses the plane midway between them, and no point of the ball there is nearer
+/// the chord. A line of control points that leaves its chord by less than half of that is taken
+/// for straighter than the ball, and a net is where every such line along one parameter is: a low
+/// wall swept along a line, say, which lies within a file's stated accuracy of a ball only for
+/// being low. Read as one it would have poles, which the wall has not, and its edges could end
+/// beside them.
+///
+/// It is a screen on the control polygon, whose inner lines need not be curves of the surface, and
+/// the half is a choice: it proves nothing of the surface. A net it keeps from the ball goes on to
+/// the kinds after it, and whatever replaces it is certified as ever. A line that is one point (a
+/// pole's) has no chord and tells nothing. A torus is not asked: the curves on its inner half that
+/// bend neither way leave their chords by less than any circle of it.
+///
+/// `pay` is asked for each block of at most [`NET_BLOCK`] control points before it is read.
+///
+/// # Errors
+///
+/// What `pay` refuses with.
+// perf: at most two passes over the net, once for a surface, where a ball passes the samples
+fn straight_below(
+    n: &NurbsSurface<3>,
+    norm: Norm,
+    mut pay: impl FnMut(u64) -> Result<(), SurfaceError>,
+) -> Result<f64, SurfaceError> {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let mut most = 0.0_f64;
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let (lines, len) = match axis {
+            ParamAxis::U => (cols, rows),
+            ParamAxis::V => (rows, cols),
+        };
+        let point = |line: usize, k: usize| {
+            let p = match axis {
+                ParamAxis::U => net.get(k, line),
+                ParamAxis::V => net.get(line, k),
+            }?;
+            Some(norm.to(Point3::new(p[0], p[1], p[2])))
+        };
+        // the least radius a line of this axis is straight below; none has said yet
+        let mut least: Option<f64> = None;
+        for line in 0..lines {
+            let (mut chord, mut sag) = (None, 0.0_f64);
+            for from in (0..len).step_by(NET_BLOCK) {
+                let to = len.min(from + NET_BLOCK);
+                pay((to - from) as u64)?;
+                let (a, along) = if let Some(c) = chord {
+                    c
+                } else {
+                    let (Some(a), Some(b)) = (point(line, 0), point(line, len - 1)) else {
+                        return Ok(0.0);
+                    };
+                    *chord.insert((a, b - a))
+                };
+                let c = along.length();
+                for q in (from..to).filter_map(|k| point(line, k)) {
+                    let off = if c > 0.0 {
+                        (q - a).cross(along).length() / c
+                    } else {
+                        (q - a).length()
+                    };
+                    sag = sag.max(off);
+                }
+            }
+            let c = chord.map_or(0.0, |(_, along)| along.length());
+            if c == 0.0 && sag == 0.0 {
+                continue;
+            }
+            let below = c * c / (16.0 * sag);
+            least = Some(least.map_or(below, |l| l.min(below)));
+            if below == 0.0 {
+                break;
+            }
+        }
+        most = most.max(least.unwrap_or(0.0));
+        if most == f64::INFINITY {
+            break;
+        }
+    }
+    Ok(most)
 }
 
 /// Kind `kind`'s first candidate: about the closed-form `axis` for a cylinder or a cone of
@@ -2139,4 +2245,124 @@ fn certify(
         Proof::Proved { bound } => Some(bound.mm()),
         Proof::Refuted { .. } | Proof::Undecided { .. } => None,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
+mod straight_tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    /// A cubic arc of 0.3 rad and radius 2 swept 0.2 along `z`, each upright line of its net cut
+    /// into `spans` straight pieces; its last line bulges by `bulge` in the middle.
+    fn wall(spans: u32, bulge: f64) -> NurbsSurface<3> {
+        let k = 4.0 / 3.0 * fmath::tan(0.3 / 4.0);
+        let (c, s) = (fmath::cos(0.3), fmath::sin(0.3));
+        let foot = [(1.0, 0.0), (1.0, k), (c + k * s, s - k * c), (c, s)];
+        let mut net = Vec::new();
+        for (i, (x, y)) in foot.into_iter().enumerate() {
+            for j in 0..=spans {
+                let t = f64::from(j) / f64::from(spans);
+                let out = if i == 3 {
+                    bulge * 4.0 * t * (1.0 - t)
+                } else {
+                    0.0
+                };
+                net.push([(2.0 + out) * x, (2.0 + out) * y, 0.2 * t]);
+            }
+        }
+        let mut v = vec![0.0; 2];
+        v.extend((1..spans).map(|j| f64::from(j) / f64::from(spans)));
+        v.extend([1.0; 2]);
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, v).unwrap();
+        let net = Net::new(4, spans as usize + 1, net).unwrap();
+        NurbsSurface::new(u, v, net, None).unwrap()
+    }
+
+    /// Every block is paid for before it is read, along both parameters; the wall is straight
+    /// below every radius, and below none where its last line alone bulges.
+    #[test]
+    fn a_net_is_paid_for_by_the_block_before_it_is_read() {
+        for (spans, bulge) in [(1, 0.0), (700, 0.0), (700, 0.05)] {
+            let n = &wall(spans, bulge);
+            let norm = normalised(n).unwrap();
+            let mut paid = Vec::new();
+            let r = straight_below(n, norm, |k| {
+                paid.push(k);
+                Ok(())
+            })
+            .unwrap();
+            let row = u64::from(spans) + 1;
+            assert_eq!(paid.iter().sum::<u64>(), 2 * 4 * row);
+            assert!(paid.iter().all(|&k| k <= NET_BLOCK as u64));
+            if bulge == 0.0 {
+                assert!(r > 1e6, "{r}");
+            } else {
+                assert!(r < 2.0 / norm.size, "{r}");
+            }
+            // refused at any payment, it asks for no other
+            for at in [0, paid.len() / 2, paid.len() - 1] {
+                let mut asked = 0;
+                let got = straight_below(n, norm, |_| {
+                    asked += 1;
+                    if asked > at {
+                        Err(SurfaceError::Stopped)
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(matches!(got, Err(SurfaceError::Stopped)));
+                assert_eq!(asked, at + 1);
+            }
+        }
+    }
+
+    /// The caller's own grant and flag: a grant short of the net ends within a block past it, a
+    /// stop set while the net is read ends at the next block, and a selection without the ball
+    /// pays nothing for the net.
+    #[test]
+    fn a_short_grant_and_a_stop_end_the_read_of_a_net() {
+        let n = &wall(700, 0.0);
+        let norm = normalised(n).unwrap();
+        for grant in [0, 63, 64, 2000, 5607] {
+            let mut b = Budget::new(grant);
+            let got = straight_below(n, norm, |k| b.charge(k).map_err(SurfaceError::Exhausted));
+            assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{grant}");
+            assert!(b.used() <= grant + NET_BLOCK as u64);
+        }
+        let (stop, mut blocks) = (Stop::new(), 0);
+        let got = straight_below(n, norm, |_| {
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            blocks += 1;
+            if blocks == 20 {
+                stop.set();
+            }
+            Ok(())
+        });
+        assert!(matches!(got, Err(SurfaceError::Stopped)));
+        assert_eq!(blocks, 20);
+
+        let s = Surface::Nurbs(Arc::new(n.clone()));
+        let acc = Accuracy::new(Length::from_mm(0.01)).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let kinds = |kinds, grant| {
+            let mut b = Budget::new(grant);
+            let got = recognize_kinds(&s, &over, acc, kinds, &mut b, &Stop::new());
+            (got, b.used())
+        };
+        // the grids and a refinement are under 200 units: past them, it is in the net's read
+        let (got, used) = kinds(RecognizeKinds::All, 1000);
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+        assert!(used <= 1000 + NET_BLOCK as u64, "{used}");
+        let (got, _) = kinds(RecognizeKinds::All, u64::MAX);
+        assert!(matches!(
+            got.unwrap().unwrap().surface,
+            Surface::Cylinder(_)
+        ));
+        // without the ball the net is not read
+        let (got, used) = kinds(RecognizeKinds::Plane, 1000);
+        assert!(got.unwrap().is_none());
+        assert!(used < 200, "{used}");
+    }
 }

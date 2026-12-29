@@ -1388,7 +1388,7 @@ fn column_of(
         frame: p.frame,
         profile,
         levels: [0.0, top],
-        stands: None,
+        stands: Vec::new(),
         supports: [held.clone(), held],
         lids,
         // over the highest contact, clear of the face past the edge however low that stands

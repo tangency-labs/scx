@@ -1,16 +1,19 @@
 // Written for solidcorex. Apache-2.0.
-//! Whether a blend's section lies behind a plane (row `PF7319`): the curve the net is made of,
+//! Whether a blend's section lies behind a plane (row `PF7319`) or a cylinder (row `PF11516`): the curve the net is made of,
 //! whatever its kind, bounded by its own homogeneous control points.
 //!
-//! The plane may stand at any lean to the spine. A station's centre lies in the spine's normal
+//! A plane may stand at any lean to the spine. A station's centre lies in the spine's normal
 //! plane, but the feet need not, so a section's own plane is the one of its radii: the control
 //! points hold it without its being named, in either order of the feet.
 
 use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{Hom, Layout, OFF_LINES, Radii, exact_controls, section_controls, station_solved_on};
+use super::{
+    Hom, Layout, OFF_LINES, Over, Radii, Ser, exact_controls, section_controls, station_solved_on,
+};
 use crate::blend::section::SectionMemo;
 use crate::blend::{Blend, Station};
 
@@ -20,16 +23,39 @@ use crate::blend::{Blend, Station};
 const HALVINGS: usize = 10;
 
 /// The Taylor coefficients of the station taken: a touch circle's centre is read by the
-/// centre's first derivative along the spine.
-const ORDER: usize = 2;
+/// centre's first derivative along the spine, and the heights' own rate is read with it.
+const ORDER: usize = 3;
+
+/// The surface of an end face a section is held to ([`Blend::section_behind`]).
+#[derive(Debug, Clone, Copy)]
+pub enum SectionWall {
+    /// The plane through `origin` with the normal `out` of the material, of any length.
+    Plane {
+        /// A point of the plane.
+        origin: Point3,
+        /// Its normal, out of the material.
+        out: Vec3<Ivl>,
+    },
+    /// The cylinder of `radius` about the line through `origin` along `axis`, of any length.
+    Cylinder {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis.
+        axis: Vec3<Ivl>,
+        /// The radius.
+        radius: f64,
+        /// Whether the material is on the axis' side.
+        within: bool,
+    },
+}
 
 impl Blend {
-    /// Whether the whole section at `s` lies behind the plane through `plane.0` with the
-    /// outward normal `plane.1`, of any length, by more than `clear`: its control points in `f64`, which
+    /// Whether the whole section at `s` lies on the material's side of `wall` by more than
+    /// `clear`: its control points in `f64`, which
     /// proves nothing of a stretch of the run. At a knot of the spine it is the section above it: one
     /// round's two sides differ there by no more than the tolerance (row `PF6966`).
     #[must_use]
-    pub fn section_behind(&self, s: &Station, plane: (Point3, Vec3<Ivl>), clear: f64) -> bool {
+    pub fn section_behind(&self, s: &Station, wall: &SectionWall, clear: f64) -> bool {
         let layout = self.halved_layout();
         let near = s.near();
         let mut memo = SectionMemo::new();
@@ -37,7 +63,7 @@ impl Blend {
             return false;
         };
         let q: Vec<_> = q.iter().map(|h| h.map(Ivl::from)).collect();
-        behind(&q, layout, Vec3::new(0.0, 0.0, 0.0), plane, clear)
+        behind(&q, layout, Vec3::new(0.0, 0.0, 0.0), wall, clear)
     }
 
     /// [`Blend::section_behind`] shown of the section at every `t` of `over` on the one branch
@@ -50,26 +76,62 @@ impl Blend {
         over: [f64; 2],
         mid: &Station,
         ends: [&Station; 2],
-        plane: (Point3, Vec3<Ivl>),
+        wall: &SectionWall,
         clear: f64,
     ) -> bool {
-        let Some((ts, x, ov)) = self.stretch(over, mid, ends) else {
+        let Some(whole) = self.stretch(over, mid, ends) else {
             return false;
         };
+        let o = mid.centre() - Point3::ORIGIN;
+        let Some(forms) = self.wall_forms(&whole, o, wall, clear) else {
+            return false;
+        };
+        // the same at `mid` alone, on the same branch: its root lies in the box that holds one
+        // and only for a `mid` of the stretch: the rate is enclosed over no other
+        let m = mid.t();
+        let middle = (whole.0.lo <= m && m <= whole.0.hi)
+            .then(|| self.stretch([m.next_down(), m.next_up()], mid, [mid, mid]))
+            .flatten()
+            .filter(|(_, _, ov)| {
+                (ov.root.iter().zip(&whole.2.region)).all(|(a, b)| b.lo <= a.lo && a.hi <= b.hi)
+            })
+            .and_then(|at| self.wall_forms(&at, o, wall, clear));
+        let step = whole.0 - Ivl::from(m);
+        forms.iter().enumerate().all(|(i, form)| {
+            let at = middle.as_ref().and_then(|f| f.get(i));
+            let tight: Vec<Ivl> = form
+                .iter()
+                .enumerate()
+                .map(|(k, c)| {
+                    // the value at the middle and the rate from there keep what a height's parts
+                    // have in common along the spine: the bound closes with the stretch squared
+                    at.and_then(|f| f.get(k))
+                        .and_then(|v| c.at(0).meet(v.at(0) + c.at(1) * step))
+                        .unwrap_or_else(|| c.at(0))
+                })
+                .collect();
+            below_zero(&tight, HALVINGS)
+        })
+    }
+
+    /// [`forms`] over a stretch of stations ([`Blend::stretch`]), as series in the spine's
+    /// parameter about each of its places.
+    fn wall_forms(
+        &self,
+        (ts, x, ov): &(Ivl, [f64; 4], Over),
+        o: Vec3,
+        wall: &SectionWall,
+        clear: f64,
+    ) -> Option<Vec<Vec<Ser>>> {
         let layout = self.halved_layout();
         let order = match layout {
             Layout::Smooth(_) => super::KNOT_ORDER,
             _ => ORDER,
         };
-        let o = mid.centre() - Point3::ORIGIN;
-        station_solved_on(self, ts, Approach::Above, x, OFF_LINES, &ov, order)
-            .and_then(|sol| {
-                exact_controls(self, layout, &sol, o, Radii::Apart, &mut SectionMemo::new()).ok()
-            })
-            .is_some_and(|q| {
-                let q: Vec<_> = q.iter().map(|h| h.map(|c| c.at(0))).collect();
-                behind(&q, layout, o, plane, clear)
-            })
+        let sol = station_solved_on(self, *ts, Approach::Above, *x, OFF_LINES, ov, order)?;
+        let memo = &mut SectionMemo::new();
+        let q = exact_controls(self, layout, &sol, o, Radii::Apart, memo).ok()?;
+        forms(&q, layout, o, wall, clear, Ser::constant)
     }
 
     /// The net's form, a circle in its two halves: they hold at any angle short of a half turn.
@@ -82,34 +144,94 @@ impl Blend {
 }
 
 /// Whether the section of the homogeneous control points `q` about `o`, for every value they
-/// hold, lies behind the plane by more than `clear`: its height over the plane moved back by
-/// `clear` is below zero, and its weight above it. Heights are taken times the normal's length.
-fn behind(
-    q: &[Hom<Ivl>],
+/// hold, lies on the material's side of `wall` by more than `clear`: each of its [`forms`] is
+/// below zero.
+fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &SectionWall, clear: f64) -> bool {
+    forms(q, layout, o, wall, clear, |x| x)
+        .is_some_and(|f| f.iter().all(|c| below_zero(c, HALVINGS)))
+}
+
+/// The Bernstein coefficients of the polynomials down the section of the homogeneous control
+/// points `q` about `o` that are all below zero where it lies on the material's side of `wall` by
+/// more than `clear`: for each of its pieces the height over the wall moved back by `clear`, and
+/// the weight, turned. `None` for no such wall.
+fn forms<T: Ring>(
+    q: &[Hom<T>],
     layout: Layout,
     o: Vec3,
-    (origin, out): (Point3, Vec3<Ivl>),
+    wall: &SectionWall,
     clear: f64,
-) -> bool {
-    let base = (o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from)).dot(out)
-        + Ivl::from(clear) * out.norm();
-    let zero = Ivl::from(0.0);
-    let height: Vec<Ivl> = q
-        .iter()
-        .map(|&[x, y, z, w]| Vec3::new(x, y, z).dot(out) + w * base)
-        .collect();
-    let weight: Vec<Ivl> = q.iter().map(|h| zero - h[3]).collect();
+    lift: impl Fn(Ivl) -> T,
+) -> Option<Vec<Vec<T>>> {
+    let zero = T::lift(0.0);
+    let from = |origin: Point3| o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from);
     // the first and last control points of each piece down the section
     let pieces: &[[usize; 2]] = if layout == Layout::TwoArcs {
         &[[0, 2], [2, 4]]
     } else {
         &[[0, layout.controls() - 1]]
     };
-    [&height, &weight].into_iter().all(|c| {
-        pieces
-            .iter()
-            .all(|&[a, b]| c.get(a..=b).is_some_and(|c| below_zero(c, HALVINGS)))
-    })
+    let mut all = Vec::with_capacity(2 * pieces.len());
+    for &[a, b] in pieces {
+        let q = q.get(a..=b)?;
+        all.push(match *wall {
+            // the height, times the normal's length
+            SectionWall::Plane { origin, out } => {
+                let base = lift(from(origin).dot(out) + Ivl::from(clear) * out.norm());
+                let out = out.map(&lift);
+                q.iter()
+                    .map(|&[x, y, z, w]| Vec3::new(x, y, z).dot(out) + w * base)
+                    .collect()
+            }
+            // the square of the distance from the axis against the radius', both times the
+            // axis' length and the weight, squared
+            SectionWall::Cylinder {
+                origin,
+                axis,
+                radius,
+                within,
+            } => {
+                let held = Ivl::from(radius) + Ivl::from(if within { -clear } else { clear });
+                if held.lo <= 0.0 {
+                    return None;
+                }
+                let base = from(origin).map(&lift);
+                let square = lift(held.square() * axis.dot(axis));
+                let axis = axis.map(&lift);
+                let arm: Vec<(Vec3<T>, T)> = q
+                    .iter()
+                    .map(|&[x, y, z, w]| {
+                        let at = Vec3::new(x + base.x * w, y + base.y * w, z + base.z * w);
+                        (at.cross(axis), w)
+                    })
+                    .collect();
+                product(&arm, |&(a, w), &(b, v)| {
+                    let past = a.dot(b) - w * v * square;
+                    if within { past } else { zero - past }
+                })
+            }
+        });
+        all.push(q.iter().map(|h| zero - h[3]).collect());
+    }
+    Some(all)
+}
+
+/// The Bernstein coefficients of `sum f(a_i, a_j) B_i B_j`, the `B` those of as many controls as
+/// `a` has.
+fn product<A, T: Ring>(a: &[A], f: impl Fn(&A, &A) -> T) -> Vec<T> {
+    // small whole numbers: exact
+    let choose = |n: usize, k: usize| (0..k).fold(1, |c, i| c * (n - i) / (i + 1)) as f64;
+    let d = a.len().saturating_sub(1);
+    let mut out = vec![T::lift(0.0); 2 * d + 1];
+    for (i, x) in a.iter().enumerate() {
+        for (y, (j, to)) in a.iter().zip(out.iter_mut().skip(i).enumerate()) {
+            *to = *to + T::lift(choose(d, i) * choose(d, j)) * f(x, y);
+        }
+    }
+    out.iter()
+        .enumerate()
+        .map(|(k, &c)| c / T::lift(choose(2 * d, k)))
+        .collect()
 }
 
 /// Whether the Bézier polynomial of coefficients `c` is shown below zero on `[0, 1]` in at
@@ -171,12 +293,15 @@ mod tests {
         let (f, g) = (Vec3::new(a, 0.0, a), Vec3::new(0.0, a, a));
         let long = 1.08_f64.sqrt();
         let out = Vec3::new(0.2, 0.2, 1.0) * (1.0 / long);
-        let at = |h: f64| (Point3::new(0.0, 0.0, h), out.map(Ivl::from));
+        let at = |h: f64| SectionWall::Plane {
+            origin: Point3::new(0.0, 0.0, h),
+            out: out.map(Ivl::from),
+        };
         let top = 2.4 / 6.0_f64.sqrt();
         for feet in [[f, g], [g, f]] {
             let q = controls(Layout::TwoArcs, &unit_ball(feet), Vec3::new(0.0, 0.0, 0.0)).unwrap();
             let clears =
-                |h: f64, by: f64| behind(&q, Layout::TwoArcs, Vec3::new(0.0, 0.0, 0.0), at(h), by);
+                |h: f64, by: f64| behind(&q, Layout::TwoArcs, Vec3::new(0.0, 0.0, 0.0), &at(h), by);
             assert!(!clears(0.94, 0.0), "both feet behind, the middle past");
             assert!(!clears(top - 1e-5, 0.0));
             assert!(clears(top + 1e-5, 0.0));
@@ -208,7 +333,11 @@ mod tests {
                     let over = plane.point(Point2::new(far, 1.0));
                     let stands = (over - (Point3::ORIGIN + Vec3::Y)).length();
                     assert!((stands - (h + lean * off)).abs() < 1e-12);
-                    behind(&q, Layout::TwoArcs, zero, (o, outward(plane, flip)), 5e-6)
+                    let wall = SectionWall::Plane {
+                        origin: o,
+                        out: outward(plane, flip),
+                    };
+                    behind(&q, Layout::TwoArcs, zero, &wall, 5e-6)
                 };
                 // the face at 4.1e-6 or 7.9e-6, the plane square to Z at 6e-6
                 assert_eq!(clears(6e-6), lean > 0.0, "{lean} {side}");
@@ -229,6 +358,44 @@ mod tests {
         if flip { -n } else { n }
     }
 
+    /// The level unit quarter circle from X to Y against an upright cylinder whose axis stands at
+    /// `(-3, -3)`: the arc's middle, `3 sqrt 2 + 1 = 5.242641` from it, is farther than either
+    /// foot, 5. A cylinder between the two cuts the arc, though both feet are within it. From an
+    /// axis at `(3, 3)` the middle is the nearest place, `3 sqrt 2 - 1`, the feet `sqrt 13`: a
+    /// hole's wall between the two cuts it as well.
+    #[test]
+    fn an_arc_is_held_to_a_cylinder_on_either_side() {
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let clears = |at: f64, radius: f64, within: bool, long: f64, by: f64| {
+            let wall = SectionWall::Cylinder {
+                origin: Point3::new(at, at, 7.0),
+                axis: (Vec3::Z * long).map(Ivl::from),
+                radius,
+                within,
+            };
+            [[Vec3::X, Vec3::Y], [Vec3::Y, Vec3::X]].map(|feet| {
+                let q = controls(Layout::TwoArcs, &unit_ball(feet), zero).unwrap();
+                behind(&q, Layout::TwoArcs, zero, &wall, by)
+            })
+        };
+        let far = 3.0 * 2.0_f64.sqrt() + 1.0;
+        let near = far - 2.0;
+        for long in [1.0, 40.0] {
+            assert_eq!(
+                clears(-3.0, 5.1, true, long, 0.0),
+                [false; 2],
+                "feet within"
+            );
+            assert_eq!(clears(-3.0, far - 1e-5, true, long, 0.0), [false; 2]);
+            assert_eq!(clears(-3.0, far + 1e-5, true, long, 0.0), [true; 2]);
+            assert_eq!(clears(-3.0, far + 1e-2, true, long, 0.99e-2), [true; 2]);
+            assert_eq!(clears(-3.0, far + 1e-2, true, long, 1.01e-2), [false; 2]);
+            assert_eq!(clears(3.0, 3.5, false, long, 0.0), [false; 2], "feet clear");
+            assert_eq!(clears(3.0, near + 1e-5, false, long, 0.0), [false; 2]);
+            assert_eq!(clears(3.0, near - 1e-5, false, long, 0.0), [true; 2]);
+        }
+    }
+
     /// Radii that may be opposite name no arc: nothing is shown.
     #[test]
     fn opposite_radii_show_nothing() {
@@ -239,12 +406,15 @@ mod tests {
             Vec3::new(0.0, 0.0, 0.0),
         )
         .unwrap();
-        let far = (Point3::new(0.0, 0.0, 100.0), Vec3::Z.map(Ivl::from));
+        let far = SectionWall::Plane {
+            origin: Point3::new(0.0, 0.0, 100.0),
+            out: Vec3::Z.map(Ivl::from),
+        };
         assert!(!behind(
             &q,
             Layout::TwoArcs,
             Vec3::new(0.0, 0.0, 0.0),
-            far,
+            &far,
             0.0
         ));
     }

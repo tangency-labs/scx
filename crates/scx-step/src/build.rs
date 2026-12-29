@@ -293,7 +293,7 @@ fn closing(
         return first;
     }
     match first {
-        Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
+        Err(BuildError::Unfinished { .. } | BuildError::NotOrientable { .. }) => {
             close(ex, body, cx, work)
         }
         Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
@@ -396,8 +396,10 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
 ///
 /// Where the refusal is of a face or an edge, each face is built alone first, as a sheet of
 /// its own at the body's allowance: a face that is refused alone is left out, named in
-/// [`AsSurfaces::left_out`] with its own cause. Where it is of the shells or the body
-/// ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], [`BuildError::Flat`],
+/// [`AsSurfaces::left_out`] with its own cause. So is each where the body's records are not valid
+/// at a face ([`BuildError::Unfinished`] naming one, row PF11638): the finish stops at the first
+/// such face, and there may be more. Where it is of the shells or the body
+/// (an [`BuildError::Unfinished`] at no face, [`BuildError::NotOrientable`], [`BuildError::Flat`],
 /// [`BuildError::Mass`], [`BuildError::Stitch`]), every face was made before it, and all are
 /// kept.
 /// The faces that build are then built and sewn as [`close`] does, as a sheet whatever the
@@ -411,7 +413,8 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
 /// # Errors
 ///
 /// `refused`, unchanged, where `cx.stop` is set before it starts (and
-/// [`BuildError::Cancelled`] where it is set during it), where no face builds alone, or where the
+/// [`BuildError::Cancelled`] where it is set during it), where the grant is spent before every face
+/// was built alone, where no face builds alone, or where the
 /// faces that do cannot be built together or sewn (the pin keeps the solid refused with the
 /// reason it was, never a mesh of its faces).
 // perf: under a face's or an edge's refusal every face is built alone and then each kept
@@ -446,7 +449,7 @@ fn as_surfaces(
     // written): no face is built alone to judge it.
     let faces_made = matches!(
         refused,
-        BuildError::Unfinished(_)
+        BuildError::Unfinished { face: None, .. }
             | BuildError::NotOrientable { .. }
             | BuildError::Flat { .. }
             | BuildError::EitherHalf { .. }
@@ -472,18 +475,21 @@ fn as_surfaces(
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
-        let alone = sheet_of(body, vec![alone_in(shell, plan)]);
-        if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
-            left_out.push(Unbuilt {
-                entity: plan.entity,
-                why,
-            });
-        }
+    if !faces_made {
+        let plans = listed.into_iter().map(|(s, f)| (f.entity, (s, f)));
+        let Some(bad) = each_alone(plans, cx, work, |(shell, plan), cx, work| {
+            let alone = sheet_of(body, vec![alone_in(shell, plan)]);
+            run(ex, &alone, cx, Some(join), outer, work).map(|_| ())
+        }) else {
+            return Err(refused);
+        };
+        left_out = bad;
     }
     // The face the solid's refusal names is left out too (the pin's first round), built alone
-    // or not: the solid was refused on it.
-    if let Some(f) = named_face(&refused, body)
+    // or not: the solid was refused on it. A face whose records alone are valid was at fault only
+    // for the faces it shares its edges with, and stays.
+    if !matches!(refused, BuildError::Unfinished { .. })
+        && let Some(f) = named_face(&refused, body)
         && !left_out.iter().any(|u| u.entity == f)
     {
         left_out.push(Unbuilt {
@@ -526,6 +532,30 @@ fn as_surfaces(
         retries,
     });
     Ok(built)
+}
+
+/// The faces of `plans` (each with its entity) that `build` refuses alone, with why; `None` where
+/// `cx.stop` is set or `work` is spent before every face was judged. No further face is begun
+/// then, and the face it happened in is not called bad: what was not judged is not at fault.
+fn each_alone<P>(
+    plans: impl Iterator<Item = (u64, P)>,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+    mut build: impl FnMut(P, &mut Cx<'_>, &mut Budget) -> Result<()>,
+) -> Option<Vec<Unbuilt>> {
+    let mut bad = Vec::new();
+    for (entity, plan) in plans {
+        if cx.stop.is_set() || work.remaining() == 0 {
+            return None;
+        }
+        if let Err(why) = build(plan, cx, work) {
+            if cx.stop.is_set() || work.remaining() == 0 {
+                return None;
+            }
+            bad.push(Unbuilt { entity, why });
+        }
+    }
+    Some(bad)
 }
 
 /// Most builds of a refused body's kept faces together, each after the first leaving out the
@@ -573,7 +603,8 @@ fn left_out_rounds<T>(
 }
 
 /// The face of `body` a refusal names (the pin's `named_face`, which reads "face #n" from
-/// the message): the face of a [`BuildError::Pcurve`] or [`BuildError::PastPatch`], or the
+/// the message): the face of a [`BuildError::Pcurve`], [`BuildError::PastPatch`] or
+/// [`BuildError::Unfinished`], or the
 /// face, or the first face on the surface, a [`BuildError::Pending`] or
 /// [`BuildError::Geometry`] names. An edge's or a vertex's refusal names no face.
 fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
@@ -582,7 +613,10 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
         BuildError::LocalSpline { face, .. }
         | BuildError::Pcurve { face, .. }
         | BuildError::PastPatch { face, .. }
-        | BuildError::EitherHalf { face, .. } => face,
+        | BuildError::EitherHalf { face, .. }
+        | BuildError::Unfinished {
+            face: Some(face), ..
+        } => face,
         _ => return None,
     };
     body.shells
@@ -920,9 +954,10 @@ fn linked(body: &Brep, parts: &Assembled) -> Result<()> {
         if shells.len() != faces.len() + 1
             && let Some(&shell) = shells.first()
         {
-            return Err(BuildError::Unfinished(FinishCause::Structure(
-                StructureCause::ShellNotConnected { shell },
-            )));
+            return Err(BuildError::Unfinished {
+                face: None,
+                cause: FinishCause::Structure(StructureCause::ShellNotConnected { shell }),
+            });
         }
     }
     Ok(())
@@ -2870,6 +2905,61 @@ mod left_out_rounds_tests {
             builds,
             owes,
         )
+    }
+
+    /// Faces 1..=5 built alone on a grant of `limit`, each costing 10: the entities called bad, and
+    /// the faces begun. `build` is given the face and the flag.
+    fn alone(
+        limit: u64,
+        build: impl Fn(u64, &Stop) -> core::result::Result<(), BuildError>,
+    ) -> (Option<Vec<u64>>, Vec<u64>) {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (mut work, mut begun) = (Budget::new(limit), Vec::new());
+        let got = each_alone((1..=5).map(|f| (f, f)), &mut cx, &mut work, |f, _, work| {
+            begun.push(f);
+            work.charge(10).map_err(BuildError::Exhausted)?;
+            build(f, &stop)
+        });
+        let bad = got.map(|b| b.iter().map(|u| u.entity).collect());
+        (bad, begun)
+    }
+
+    /// A stop or a spent grant ends the faces built alone: the next is not begun, and none is
+    /// called bad for it.
+    #[test]
+    fn no_face_is_built_alone_after_a_stop_or_a_spent_grant() {
+        let two = |f, _: &Stop| if f == 2 { Err(naming(2)) } else { Ok(()) };
+        assert_eq!(alone(100, two), (Some(vec![2]), vec![1, 2, 3, 4, 5]));
+        // stopped in the second face, which fails for it or is done all the same
+        let halted = |f, stop: &Stop| {
+            if f == 2 {
+                stop.set();
+                return Err(BuildError::Cancelled);
+            }
+            Ok(())
+        };
+        assert_eq!(alone(100, halted), (None, vec![1, 2]));
+        let done = |f, stop: &Stop| {
+            if f == 2 {
+                stop.set();
+            }
+            Ok(())
+        };
+        assert_eq!(alone(100, done), (None, vec![1, 2]));
+        // spent in the third face, and to the unit by the second
+        assert_eq!(alone(25, |_, _| Ok(())), (None, vec![1, 2, 3]));
+        assert_eq!(alone(20, |_, _| Ok(())), (None, vec![1, 2]));
+        // a face's own limit is its own refusal
+        let own = |f, _: &Stop| match f {
+            4 => Err(BuildError::Exhausted(scx_num::budget::Exhausted {
+                limit: 1,
+            })),
+            _ => Ok(()),
+        };
+        assert_eq!(alone(100, own), (Some(vec![4]), vec![1, 2, 3, 4, 5]));
     }
 
     /// The pin's rounds: a build refused naming a face leaves it out and builds the rest

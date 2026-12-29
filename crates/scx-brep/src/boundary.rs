@@ -45,7 +45,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
-use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid};
+use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid, paid_whole};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
@@ -662,6 +662,27 @@ impl Boundary {
         p: Point2,
         kept: Option<&mut Enclosed>,
     ) -> Option<UvSide> {
+        self.side_paid(rec, p, kept, &mut Free)
+    }
+
+    /// [`Boundary::side`] with `pay` asked before each step, however large.
+    pub(crate) fn side_by<E>(
+        &self,
+        rec: &FaceRecord,
+        p: Point2,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid_whole(pay, |pay| self.side_paid(rec, p, None, pay))
+    }
+
+    /// [`Boundary::side_kept`], each step paid for first; `None` too where `pay` ends it.
+    fn side_paid(
+        &self,
+        rec: &FaceRecord,
+        p: Point2,
+        kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
+    ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         if !(p.x.is_finite() && p.y.is_finite()) {
             return None;
@@ -681,9 +702,13 @@ impl Boundary {
             // No loop: the whole domain.
             return Some(if edge { UvSide::Near } else { UvSide::Inside });
         };
-        let us = lifts(dom.u, p.x, hull.min().x, hull.max().x)?;
-        let vs = lifts(dom.v, p.y, hull.min().y, hull.max().y)?;
-        match tree.winding_of_lifts(rec, &us, &vs, kept, &mut Free) {
+        let us = Lifts::over(dom.u, [p.x, p.x], [hull.min().x, hull.max().x])?;
+        let vs = Lifts::over(dom.v, [p.y, p.y], [hull.min().y, hull.max().y])?;
+        if !pay.stores(|| 1 + (us.len() + vs.len()) / READ_PER_UNIT) {
+            return None;
+        }
+        let (us, vs) = (us.list(), vs.list());
+        match tree.winding_of_lifts(rec, &us, &vs, kept, pay) {
             Step::Near => Some(UvSide::Near),
             Step::Undecided | Step::Unpaid => None,
             Step::Count(w) if w != tree.w_in => Some(UvSide::Outside),
@@ -2026,19 +2051,13 @@ fn turns_between(lo: f64, hi: f64) -> Option<core::ops::RangeInclusive<i64>> {
     (hi - lo < MOST_LIFTS).then_some(lo..=hi)
 }
 
-/// The lifts of `x` by whole periods that may fall in `lo..=hi`, each enclosed: `x` alone
-/// on an open direction; `None` where the range is not finite or too far out ([`turns_between`]).
+/// The lifts of a range by whole periods that may meet another, told before they are listed: their
+/// number follows the widths of both.
 ///
 /// Every lift the face's hull reaches is tried, however many turns the hull spans: a thread's
 /// face on a cylinder winds 7.7 turns (row `PF970`), and the point may lie on any of them.
 /// The count is the hull's own width in periods, so the work follows the face's loops, which
 /// are at least that long.
-fn lifts(d: ParamDomain, x: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
-    Some(Lifts::over(d, [x, x], [lo, hi])?.list())
-}
-
-/// The lifts of a range by whole periods that may meet another, told before they are listed: their
-/// number follows the widths of both. As [`lifts`], every lift the hull reaches.
 struct Lifts {
     of: Ivl,
     /// The period and the whole turns; `None` on an open direction, where the range is its only lift.
@@ -3196,6 +3215,48 @@ mod tests {
                 .all(|&n| n <= 1 + (BLOCK / READ_PER_UNIT) as u64),
             "{asked:?}"
         );
+    }
+
+    /// The side of a point read by a payer is the one nobody pays for; a payment refused ends it, and is the
+    /// last asked. Each loop is paid for, and a step of any size is asked for.
+    #[test]
+    fn a_paid_side_is_the_side() {
+        let faces = [
+            face(plane(), vec![polygon(&SQUARE)]),
+            face(plane(), vec![circle(2.0, Sense::Forward)]),
+            face(plane(), vec![zigzag(300)]),
+            holed_band(0.1),
+            dense_square(500, 0.2, 0.7),
+        ];
+        for f in faces {
+            let b = Boundary::build(&f);
+            for k in 0..60 {
+                let p = Point2::new(-2.5 + 0.17 * f64::from(k), 0.013 + 0.031 * f64::from(k));
+                let mut calls = 0;
+                let Ok(side) = b.side_by(&f, p, &mut |_| {
+                    calls += 1;
+                    Ok::<_, core::convert::Infallible>(())
+                });
+                assert_eq!(side, b.side(&f, p), "{p:?}");
+                for last in (0..calls).step_by(5) {
+                    let mut asked = 0;
+                    let got = b.side_by(&f, p, &mut |_| {
+                        asked += 1;
+                        if asked > last { Err(()) } else { Ok(()) }
+                    });
+                    assert_eq!((got, asked), (Err(()), last + 1));
+                }
+            }
+        }
+        let mut asked = 0;
+        let got = paid_whole(
+            &mut |n| {
+                asked = n;
+                Ok::<_, ()>(())
+            },
+            |pay| pay.takes(|| 1 << 20),
+        );
+        assert_eq!((got, asked), (Ok(true), 1 << 20));
     }
 
     /// Halving toward a point beside a cluster of knots reads all of them each time, and pays for them

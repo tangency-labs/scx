@@ -2757,6 +2757,29 @@ fn heading(
     })
 }
 
+/// The way the curve of `a` and `b` leaves `ends[0]` into the band of the round `a` between its
+/// rails, `round`, on its way to `ends[1]` ([`heading`], for a trace of another kind): `None` where
+/// no band is read, or an end has no state, and the chord is all there is to go by.
+pub(crate) fn way_into(
+    [a, b]: [&Surface; 2],
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: &Extent2d,
+) -> Option<Vec3> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+        fin: None,
+    };
+    let [(_, from), (_, to)] = ends;
+    let (from, to) = (pair.state(from)?, pair.state(to)?);
+    let (way, strip) = heading(&pair, Some(round), &from, &to, reach)?;
+    strip.map(|_| way)
+}
+
 /// The band a rib of a round keeps to (review CAA1): the round's section parameter `k`
 /// between the rails its two ends stand on, `lo` at the start's and `hi` at the far end's,
 /// unwrapped there, and the allowance across it, in parameter.
@@ -2858,9 +2881,12 @@ impl Strip {
 /// The section parameter of the round `a` over `round` (0 or 1), from the ends' parameters
 /// on it `f0` and `f1` (the second on the first's turn): a cylinder's first, a torus's
 /// second, and of any other the one across which the ends lie on the two sides of `round`.
+/// An end is on a side within a millionth, and never farther off it than a quarter of the way to
+/// the other: in a direction shorter than that an end in the middle is on neither.
 pub(crate) fn section_of(a: &Surface, round: &Extent2d, f0: Point2, f1: Point2) -> Option<usize> {
     let across = |x: f64, y: f64, lo: f64, hi: f64| {
-        let slack = 1e-6 * (hi - lo).abs().max(1.0);
+        let width = (hi - lo).abs();
+        let slack = (1e-6 * width.max(1.0)).min(0.25 * width);
         ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
             || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
     };
@@ -4729,6 +4755,23 @@ mod tests {
             Vec3::new(0.0, 1.0, 0.0)
         };
         Surface::Plane(Plane::new(Frame::new(origin, z, x).unwrap()))
+    }
+
+    /// The section runs between the rails, and in a direction shorter than the allowance of an end
+    /// on a side, an end in the middle is on neither side (review 1381T): the other direction's
+    /// band is read.
+    #[test]
+    fn a_section_is_not_read_across_a_direction_too_short_to_tell_its_sides() {
+        let flat = plane(Point3::ORIGIN, Vec3::Z);
+        let at = |u: f64, v: f64| Point2::new(u, v);
+        for width in [5e-7, 1.0] {
+            let round = Extent2d::from_bounds(0.0, 0.0, width, 1.0).unwrap();
+            let mid = 0.5 * width;
+            let along = |a, b| section_of(&flat, &round, a, b);
+            assert_eq!(along(at(mid, 0.0), at(mid, 1.0)), Some(1), "{width:e}");
+            assert_eq!(along(at(0.0, 0.5), at(width, 0.5)), Some(0), "{width:e}");
+            assert_eq!(along(at(mid, 0.5), at(mid, 0.5)), None, "{width:e}");
+        }
     }
 
     /// The pin's `certificate::Face::of`: a plane, sphere, torus or spline is enclosed, a

@@ -777,6 +777,52 @@ fn polynomial_approximations() {
     }
 }
 
+/// A low wall swept along a straight line is its cylinder, though it lies within the accuracy of a
+/// ball too (row PF11638); a strip as low, cut from a ball of the same radius, is that ball.
+#[test]
+fn a_low_straight_wall_is_no_ball_and_a_low_strip_of_a_ball_is() {
+    let r = 2.0;
+    let d = arc(0.3);
+    for low in [0.05, 0.1, 0.2, 0.3] {
+        let wall = d
+            .iter()
+            .flat_map(|&(x, y)| [[r * x, r * y, 0.0], [r * x, r * y, low]])
+            .collect();
+        // the same wall as a cubic both ways: its rulings are straight, their degree is not one
+        let raised = d
+            .iter()
+            .flat_map(|&(x, y)| [0.0, 1.0, 2.0, 3.0].map(|k| [r * x, r * y, low * k / 3.0]))
+            .collect();
+        // the meridian from one height to the other, as a cubic
+        let half = fmath::asin(0.5 * low / r);
+        let k = 4.0 / 3.0 * fmath::tan(0.5 * half);
+        let (c, s) = (fmath::cos(half), fmath::sin(half));
+        let m = [
+            (c, -s),
+            (c + k * s, k * c - s),
+            (c + k * s, s - k * c),
+            (c, s),
+        ];
+        let strip = d
+            .iter()
+            .flat_map(|&(x, y)| m.map(|(c, s)| [r * c * x, r * c * y, r * s]))
+            .collect();
+        for (name, (s, over), kind) in [
+            ("wall", bezier(wall, 3, 1), "Cylinder"),
+            ("raised wall", bezier(raised, 3, 3), "Cylinder"),
+            ("strip", bezier(strip, 3, 3), "Sphere"),
+        ] {
+            let r = rec(&s, &over, 0.01).unwrap_or_else(|| panic!("{name} {low}: None"));
+            assert!(
+                format!("{:?}", r.surface).starts_with(kind),
+                "{name} {low}: {:?}",
+                r.surface
+            );
+            check(&s, &over, &r, 0.01);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- rejects and errors
 
 /// A bicubic patch of no kind.

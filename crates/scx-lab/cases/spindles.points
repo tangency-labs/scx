@@ -373,6 +373,49 @@ point crossed_tilt_1_nurbs
   twin pin PF7136 verdict right=undecided
   equivalence required the shape exists on either input, so neither the refusal nor the invalid body is an answer
 
+point crossed_turned_200
+  note Two crossed spindles leaning half a millimetre at the tip, joined with a copy turned 200 degrees about z: 584.445303041 by quadrature, 8 faces. All four pass through one point, four times over.
+  row PF11523
+  mode sample
+  param bodies crossed
+  param copy moved
+  param cut round
+  param flip off
+  param nurbs off
+  param op union
+  param r 0.5
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param tilt 0.5
+  param turn 200.0
+  param valleys none
+  pin {"area":463.3965821748992,"edges":29,"faces":8,"outcome":"valid","rank":4,"vertices":23,"volume":584.4453030414471}
+  expect match
+
+point crossed_turned_200_nurbs
+  note NURBS twin of crossed_turned_200: Two crossed spindles leaning half a millimetre at the tip, joined with a copy turned 200 degrees about z: 584.445303041 by quadrature, 8 faces. Failure: scx refuses it as `nurbs`, as before PF11523, whose placement reads the walls as tori and not as nets.
+  row PF11700
+  mode sample
+  param bodies crossed
+  param copy moved
+  param cut round
+  param flip off
+  param nurbs on
+  param op union
+  param r 0.5
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param tilt 0.5
+  param turn 200.0
+  param valleys none
+  pin {"area":463.3966858984073,"edges":29,"faces":8,"outcome":"valid","rank":4,"vertices":23,"volume":584.445303041371}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"nurbs","node":4,"outcome":"nurbs","rank":0,"volume":null}
+  twin scx PF11700 verdict right=analytic
+  equivalence required the NURBS images are the same spindles, so the join is the same solid with the same faces on both
+
 point one_tilt_1
   note Leaning 1 mm: two spindles crossing, 4 faces, 329.834763001 by quadrature.
   mode sample

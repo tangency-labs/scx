@@ -309,7 +309,7 @@ impl Net {
     /// The lowest edition of AP242 that has the entity type of every one of its records; `None`
     /// where none has all: a type of another schema or of the sender's own, or one that was taken
     /// out before another came. Whether each attribute allows its value in that edition is not
-    /// looked at.
+    /// looked at, but for the type of a `GPS_FILTER`, whose words are of edition 4.
     #[must_use]
     pub fn edition(&self) -> Option<Ap242Edition> {
         self.edition

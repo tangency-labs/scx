@@ -1520,6 +1520,8 @@ impl Writing<'_, '_> {
             }
             .into(),
             Fault::Exchange(e) => WriteError::from(e),
+            // Only the trial of a sweep's face ends so, and it writes no body.
+            Fault::Ended => WriteError::Cancelled,
         })?;
         let edges = written.edges.iter().map(|e| (e.1, e.2));
         let vertices = written.vertices.iter().map(|v| (v.1, v.2));

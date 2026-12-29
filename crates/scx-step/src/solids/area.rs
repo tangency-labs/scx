@@ -6,6 +6,8 @@
 //! ([`curves::pieces`]), and `scx-planar` chains the pieces and nests the loops. What a file says
 //! of which boundary is the outer one and of the way each runs is not needed for that.
 
+use std::collections::BTreeSet;
+
 use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -19,14 +21,14 @@ use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
 use scx_p21::part42::geom::{Axis1, Surface, Swept};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error, Param};
-use scx_planar::{CurveRegion, Segment, regions_in_frame};
+use scx_planar::{CurveRegion, Segment, regions_in_frame, regions_in_frame_paid};
 
 use crate::build::MAX_BOUNDS;
 use crate::curves::{self, Bound, MAX_CURVES};
 use crate::geom::bounded::Drawn;
 use crate::geom::{frame, point, vec};
 use crate::import::{AreaFault, BuildError};
-use crate::skeleton::{boolean, fail, get, reference, refs_while, wrong};
+use crate::skeleton::{REFS_AT_ONCE, boolean, fail, get, reference, refs_while, wrong};
 use crate::units::Resolved;
 
 use super::tree::Count;
@@ -55,6 +57,9 @@ pub(crate) struct Area {
     pub frame: Frame,
     /// What bounds it, in the file's order.
     bounds: Vec<Bound>,
+    /// Whether it is only tried: what its curves are followed for is work of the build too
+    /// ([`curves::pieces`]), and so are the segments, which the constructors go through again.
+    pub priced: bool,
     /// How the axis it is turned about lay to its plane before it was moved there: how far off it
     /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
     /// that is not turned.
@@ -72,6 +77,41 @@ pub(super) struct Reach {
     pub radius: f64,
     /// From the axis's point (mm), as well, and no more than a thousandth farther than that.
     pub far: f64,
+}
+
+/// Goes through all that `#root` is made of, each entity once, and has `each` count the entries of
+/// every list before they are looked at: whoever pays for them has paid for a read of the lists and
+/// curves, which decodes each of them once, also for one that fails at its last entry. What is
+/// wrong with an entity, or that it is not there, is the read's to say.
+///
+/// # Errors
+///
+/// That of `each`.
+pub(crate) fn ahead(
+    ex: &Exchange,
+    root: u64,
+    each: &mut dyn FnMut(usize) -> Result<(), P21Error>,
+) -> Result<(), P21Error> {
+    let (mut met, mut todo) = (BTreeSet::from([root]), vec![root]);
+    while let Some(id) = todo.pop() {
+        let Some(e) = ex.get(id) else { continue };
+        each(e.records().len())?;
+        let mut lists: Vec<&[Param]> = e.records().iter().map(|r| &r.params[..]).collect();
+        while let Some(list) = lists.pop() {
+            for some in list.chunks(REFS_AT_ONCE) {
+                each(some.len())?;
+                for p in some {
+                    match p {
+                        Param::Ref(id) if met.insert(*id) => todo.push(*id),
+                        Param::List(of) => lists.push(of),
+                        Param::Typed { value, .. } => lists.push(std::slice::from_ref(value)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The area `swept`, its plane a frame. Each list that it is read from is counted before that.
@@ -119,6 +159,7 @@ pub(super) fn read(
         entity: id,
         frame,
         bounds,
+        priced: false,
         off: [0.0; 2],
         axis: frame.origin(),
         turns: [Vec3::Z, position.axis.map_or(Vec3::Z, vec)],
@@ -322,7 +363,7 @@ impl Area {
         cx: &mut Cx<'_>,
         work: &mut Budget,
     ) -> Result<(CurveRegion, Vec<Drawn>), BuildError> {
-        let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
+        let pieces = curves::pieces(ex, context, &self.bounds, self.priced, cx, work)?;
         let zone = cx.doc.resolution().zone().mm();
         // As the regions join them: in whatever order they stand, each from knot to knot. No more
         // loops than those, and one long polyline may stand there many times.
@@ -336,14 +377,21 @@ impl Area {
                 return Err(too_many(of, what, segments, MAX_CURVES).into());
             }
         }
-        if segments > MAX_LOOPS {
-            let ends = pieces.iter().map(|d| &d.piece).flat_map(|p| {
-                curves::between_knots(p)
-                    .map(|range| [range.min(), range.max()].map(|t| p.curve.point(t)))
-            });
-            let loops = curves::loops(ends, zone, cx.stop)?;
+        if self.priced || segments > MAX_LOOPS {
+            let ends = || {
+                pieces.iter().map(|d| &d.piece).flat_map(|p| {
+                    curves::between_knots(p)
+                        .map(|range| [range.min(), range.max()].map(|t| p.curve.point(t)))
+                })
+            };
+            let loops = curves::loops(ends(), zone, cx.stop)?;
             if loops > MAX_LOOPS {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+            }
+            if self.priced {
+                // Each loop is held against each other one, all their segments gone through.
+                let pairs = (loops as u64).saturating_mul(segments as u64);
+                work.charge(pairs).map_err(BuildError::Exhausted)?;
             }
         }
         let drawn: Vec<(Curve, Extent1d)> = pieces
@@ -355,15 +403,27 @@ impl Area {
             cause,
         };
         let res = cx.doc.resolution();
-        let mut found =
-            regions_in_frame(&drawn, &self.frame, res, work, cx.stop).map_err(|cause| {
-                if cause.kind() == ErrorKind::Cancelled {
-                    return BuildError::Cancelled;
-                }
-                fault(AreaFault::Curves(cause))
-            })?;
+        let regions = if self.priced {
+            regions_in_frame_paid
+        } else {
+            regions_in_frame
+        };
+        let mut found = regions(&drawn, &self.frame, res, work, cx.stop).map_err(|cause| {
+            if cause.kind() == ErrorKind::Cancelled {
+                return BuildError::Cancelled;
+            }
+            fault(AreaFault::Curves(cause))
+        })?;
         match (found.pop(), found.len()) {
-            (Some(region), 0) => Ok((region, pieces)),
+            (Some(region), 0) => {
+                let loops = std::iter::once(region.region.outer()).chain(region.region.holes());
+                for l in loops.filter(|_| self.priced) {
+                    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+                    work.charge(l.segments().len() as u64)
+                        .map_err(BuildError::Exhausted)?;
+                }
+                Ok((region, pieces))
+            }
             (_, others) => Err(fault(AreaFault::Parts(others + 1))),
         }
     }

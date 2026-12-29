@@ -989,6 +989,41 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
 }
 
 #[test]
+fn joins_among_some_vertices_leave_every_other() {
+    // `join_edges_among` equals the single joins at its vertices, a run of them cut short at
+    // one that is not among them, and nothing else goes: every vertex, all but each third,
+    // each third, none
+    for (len, n) in [([30.0, 5.0, 4.0], [30, 1, 2]), ([6.0, 5.0, 4.0], [6, 5, 4])] {
+        let mut start = lattice(len, n).draft;
+        start.merge_faces(&none(), &doc()).unwrap();
+        let ids = vertex_ids(&start);
+        for some in [
+            |_: usize| true,
+            |i: usize| !i.is_multiple_of(3),
+            |i: usize| i.is_multiple_of(3),
+            |_: usize| false,
+        ] {
+            let pick = ids.iter().enumerate().filter(|(i, _)| some(*i));
+            let at: BTreeSet<VertexId> = pick.map(|(_, v)| *v).collect();
+            let (mut a, mut b) = (start.clone(), start.clone());
+            let joined = a.join_edges_among(&at, &doc());
+            let mut gone = BTreeSet::new();
+            for &v in &at {
+                if b.join_edges_at(v, &none(), &doc()).is_ok() {
+                    gone.insert(v);
+                }
+            }
+            assert_eq!(joined.edges.len(), gone.len(), "{n:?}");
+            assert_eq!(dump(&a), dump(&b), "{n:?} {}", at.len());
+            let left: BTreeSet<_> = vertex_ids(&a).into_iter().collect();
+            let stay = ids.iter().filter(|v| !gone.contains(v)).copied();
+            assert_eq!(left, stay.collect(), "{n:?}");
+            checked(&a);
+        }
+    }
+}
+
+#[test]
 fn joins_through_one_kept_equal_the_joins_written_anew() {
     // `join_curves_at_kept` with one `kept` over a run of joins (row PF3842: a merged face's
     // uses resolved once, not again at each join) leaves the same body as each join written
@@ -1004,7 +1039,13 @@ fn joins_through_one_kept_equal_the_joins_written_anew() {
         let mut joins = 0;
         for v in vertex_ids(&a) {
             let one = a.join_curves_at(v, &doc());
-            let two = b.join_curves_at_kept(v, &doc(), Proofs::Prove, &mut kept);
+            let two = b.join_curves_at_kept(
+                v,
+                &doc(),
+                Proofs::Prove,
+                &mut kept,
+                &mut Budget::unlimited(),
+            );
             assert_eq!(one, two, "draft {i}");
             joins += usize::from(one.is_ok());
         }
@@ -1688,6 +1729,28 @@ fn nudged_pair() -> (Draft, VertexId, [VertexId; 2], [EdgeId; 2]) {
     (d, v, ends, [ids[1], b])
 }
 
+/// Row PF11522: a join of two splines pays for its ends' enclosures at their knots before it, one
+/// unit an end at degree 2, and one the budget does not cover leaves the draft as it was.
+#[test]
+fn a_join_of_two_splines_pays_for_its_ends_first() {
+    let (mut d, v, _, pieces) = nudged_pair();
+    let mut join = |units: u64| {
+        let (mut budget, mut kept) = (Budget::new(units), BTreeMap::new());
+        let got = d.join_curves_at_kept(v, &doc(), Proofs::Prove, &mut kept, &mut budget);
+        let live = pieces.iter().filter(|&&e| d.edge(e).is_some()).count();
+        (got, budget.used(), live)
+    };
+    let (got, _, live) = join(3);
+    assert!(
+        matches!(got, Err(Refusal::Exhausted(x)) if x.limit == 3),
+        "{got:?}"
+    );
+    assert_eq!(live, 2);
+    let (got, used, live) = join(4);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!((used, live), (4, 1));
+}
+
 #[test]
 fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
     // PF2139 (ruled 12-06): the joint knot of two exact pieces whose removal moves the curve a
@@ -1793,7 +1856,13 @@ fn a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off() {
                 let mut budget = Budget::new(1 << 20);
                 d.join_curves_at_fitting(v, &doc(), proofs, &mut budget, &Stop::new())
             } else {
-                d.join_curves_at_kept(v, &doc(), proofs, &mut BTreeMap::new())
+                d.join_curves_at_kept(
+                    v,
+                    &doc(),
+                    proofs,
+                    &mut BTreeMap::new(),
+                    &mut Budget::unlimited(),
+                )
             };
             let kept = joined.unwrap().survivor;
             let rec = *d.edge(kept).unwrap().accuracy().unwrap();
@@ -2878,7 +2947,13 @@ fn a_joined_edge_owes_what_every_use_of_its_pieces_owes() {
                     d.edge_mut(ids[0]).unwrap().accuracy = record.map(|b| says(1e-9, b));
                     let joined = match join {
                         None => d.join_edges_at(v, &none(), &doc()),
-                        Some(p) => d.join_curves_at_kept(v, &doc(), p, &mut BTreeMap::new()),
+                        Some(p) => d.join_curves_at_kept(
+                            v,
+                            &doc(),
+                            p,
+                            &mut BTreeMap::new(),
+                            &mut Budget::unlimited(),
+                        ),
                     };
                     let e = joined.unwrap().survivor;
                     let rec = *d.edge(e).unwrap().accuracy().unwrap();

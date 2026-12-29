@@ -2813,7 +2813,7 @@ pub(crate) fn run_on(
                                 v,
                                 own,
                                 next,
-                                crate::plan::Reach::of_run(run),
+                                (crate::plan::Reach::of_run(run), run.cut()),
                                 budget,
                                 stop,
                             )

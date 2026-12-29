@@ -896,6 +896,15 @@ fn build(
             Ok(m)
         }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
+        Some(Node::Stitched(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            crate::sheet::stitched(&parts).map_err(|e| pin_error(i, &e))
+        }
+        Some(Node::Thickened(t)) => {
+            let m = get(t.body)?;
+            crate::sheet::thickened(t, &m).map_err(|e| pin_error(i, &e))?;
+            Ok(m)
+        }
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
             ops::trim::trim_sheet(&a, &b, keep).map_err(|e| pin_error(i, &e))
@@ -1345,7 +1354,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Moved(m)) => todo.push(m.body),
-            Some(Node::Bodies(all)) => todo.extend(all),
+            Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+            Some(Node::Thickened(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),

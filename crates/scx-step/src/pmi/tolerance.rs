@@ -4,6 +4,7 @@
 //! in modules of their own.
 
 use super::datum::{Compartment, Material};
+use super::filter::Filtration;
 use super::modifier::ToleranceModifier;
 use super::per_unit::PerUnit;
 use super::zone::{AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneWithDatum};
@@ -116,6 +117,8 @@ pub struct Tolerance<I> {
     /// Its modifiers, each once: Ⓜ or Ⓛ, free state, tangent plane and the rest of RP 4.1
     /// Table 14.
     pub modifiers: Vec<ToleranceModifier>,
+    /// The GPS filters of this frame alone, independent of the frames below it.
+    pub filtration: Filtration,
     /// The unit the value holds for (RP 4.1 §6.9.6); none for the whole feature.
     pub per_unit: Option<PerUnit>,
     /// The shift of an unequally disposed zone (Ⓤ, RP 4.1 §6.9.4), mm: for ASME, the part of the
@@ -157,6 +160,7 @@ impl<I> Tolerance<I> {
             runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: Vec::new(),
+            filtration: Filtration::None,
             per_unit: None,
             unequal_mm: None,
             upper_limit_mm: None,
@@ -302,6 +306,7 @@ impl<I> Tolerance<I> {
                 .collect::<Result<_, X>>()?,
             affected_planes: self.affected_planes.clone(),
             modifiers: self.modifiers.clone(),
+            filtration: self.filtration.clone(),
             per_unit: self.per_unit,
             unequal_mm: self.unequal_mm,
             upper_limit_mm: self.upper_limit_mm,

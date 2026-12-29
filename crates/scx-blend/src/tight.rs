@@ -67,17 +67,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_curve::{Curve, Curve2, CurveError};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{PcurveAim, PcurveFitError, StandIn, Surface, fit_pcurve, pcurve_of};
+use scx_surface::{
+    PcurveAim, PcurveFitError, StandIn, Surface, SurfaceError, fit_pcurve, pcurve_of,
+};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, SidesFrom};
+use crate::flat::Halt;
 use crate::flat_corner::two_faces;
 use crate::geom::{BlendFace, FaceEnd};
 
@@ -352,14 +356,47 @@ fn quadratic(points: [Point3; 3], weights: [f64; 3]) -> Option<NurbsCurve<3>> {
 /// vertical edges `uprights[i]` at `vertices[i]`, and its geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bridge {
-    pub(crate) edge: EdgeId,
+    /// The bridged edges: the arc, or a bend's rim in turn ([`crate::bend_corner`]).
+    pub(crate) edges: Vec<EdgeId>,
     pub(crate) vertices: [VertexId; 2],
     pub(crate) flanks: [EdgeId; 2],
-    pub(crate) uprights: [EdgeId; 2],
     pub(crate) base: FaceId,
-    pub(crate) cylinder: FaceId,
-    pub(crate) walls: [FaceId; 2],
-    pub(crate) tight: Tight,
+    /// The faces beside the bridged edges across from the base: the corner cylinder, or a bend's walls.
+    pub(crate) across: Vec<FaceId>,
+    pub(crate) over: Over,
+}
+
+/// What a bridge crosses.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Over {
+    /// An arc on the corner cylinder.
+    Arc { cylinder: FaceId, tight: Tight },
+    /// A smooth bend tighter than the round (row `PF11513`).
+    Bend(Box<crate::bend_corner::Bridged>),
+}
+
+impl Bridge {
+    /// The ends of the flanks of a bend tighter than the round, each edge with its vertex: past them
+    /// the round turns over ([`crate::closed::Rims::held_at`]). An arc's flanks do not.
+    pub(crate) fn held(&self) -> Vec<(EdgeId, VertexId)> {
+        match self.over {
+            Over::Bend(_) => self.flanks.into_iter().zip(self.vertices).collect(),
+            Over::Arc { .. } => Vec::new(),
+        }
+    }
+}
+
+impl From<crate::bend_corner::Bridged> for Bridge {
+    fn from(b: crate::bend_corner::Bridged) -> Self {
+        Self {
+            edges: b.edges.clone(),
+            vertices: b.vertices,
+            flanks: b.flanks,
+            base: b.base,
+            across: b.walls.clone(),
+            over: Over::Bend(Box::new(b)),
+        }
+    }
 }
 
 /// Solves bridge `b` over the faces `all`: each flank's rails trimmed at the plane through
@@ -375,8 +412,13 @@ pub(crate) fn solve(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<CornerFace, CornerError> {
-    let t = &b.tight;
+) -> Result<Vec<CornerFace>, CornerError> {
+    let (t, cylinder_face) = match &b.over {
+        Over::Arc { cylinder, tight } => (tight, *cylinder),
+        Over::Bend(bend) => {
+            return crate::bend_corner::solve(body, all, bend, reach, res, budget, stop);
+        }
+    };
     let p = t.apex().ok_or(CornerError::Shape)?;
     let patch = Surface::Nurbs(Arc::new(t.patch().ok_or(CornerError::Shape)?));
     let over = Extent1d::new(0.0, 1.0).ok_or(CornerError::Shape)?;
@@ -419,16 +461,19 @@ pub(crate) fn solve(
         like.get_or_insert(*x);
     }
     let arc = Curve::Nurbs(Arc::new(t.arc().ok_or(CornerError::Shape)?));
-    let cylinder = body.face(b.cylinder).ok_or(CornerError::Faces)?.surface();
+    let cylinder = body
+        .face(cylinder_face)
+        .ok_or(CornerError::Faces)?
+        .surface();
     let contact = Contact {
         on_face_stands: None,
-        face: b.cylinder,
+        face: cylinder_face,
         on_corner: pcurve_of(&arc, &patch, over, res).map_err(CornerError::Pcurve)?,
         on_face: on_cylinder(&arc, cylinder, over, res, budget, stop)?,
         curve: arc,
         over,
     };
-    Ok(CornerFace {
+    Ok(vec![CornerFace {
         vertex: first,
         surface: patch,
         ribs,
@@ -437,7 +482,7 @@ pub(crate) fn solve(
         contacts: vec![contact],
         seams: Vec::new(),
         pole: true,
-    })
+    }])
 }
 
 /// The pcurve of the arc `arc` on the corner cylinder's face `cylinder`: its closed form, or
@@ -495,26 +540,82 @@ pub(crate) fn on_face(
     tol: f64,
     strict: bool,
 ) -> Option<bool> {
-    let face = body.face(f)?;
-    let at = face
-        .surface()
-        .invert(point, None, None, &mut Budget::unlimited(), &Stop::new())
-        .ok()?
-        .foot()
-        .at;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    // neither can end it
+    on_face_within(body, f, point, tol, strict, &mut budget, &stop)
+        .ok()
+        .flatten()
+}
+
+/// [`on_face`] on the caller's budget and stop.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn on_face_within(
+    body: &Brep,
+    f: FaceId,
+    point: Point3,
+    tol: f64,
+    strict: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    budget.charge(1).map_err(Halt::Exhausted)?;
+    stop.check().map_err(|_| Halt::Stopped)?;
+    let at = match face.surface().invert(point, None, None, budget, stop) {
+        Ok(found) => found.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
     if exceeds(face.surface().point(at).distance(point), tol) {
-        return Some(false);
+        return Ok(Some(false));
     }
-    Some(match face.contains_uv(at)? {
-        UvSide::Inside => true,
-        UvSide::Near => !strict,
+    // the boundary is read and paid for first, then the look at it
+    match face.read_region_within(budget, stop) {
+        Ok(()) => {}
+        Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    }
+    let side = face.contains_uv_by(at, |units| {
+        budget.charge(units).map_err(Halt::Exhausted)?;
+        #[cfg(test)]
+        crate::bend_corner::sets_the_stop(stop);
+        stop.check().map_err(|_| Halt::Stopped)
+    })?;
+    Ok(match side {
+        None => None,
+        Some(UvSide::Inside) => Some(true),
+        Some(UvSide::Near) => Some(!strict),
         // perf: an edge read only where the uv side puts the point outside, on a bridge's
         // room proof (one per wall)
-        UvSide::Outside if !strict => {
-            scx_bodyq::face_contains(body, f, point, &mut Budget::unlimited(), &Stop::new()).ok()?
+        Some(UvSide::Outside) if !strict => {
+            // its foot is placed in the face's box, so the side is looked for at another uv, if only by a
+            // rounding, and may cost much more than here: it pays for that look itself
+            match scx_bodyq::face_contains_paid(body, f, point, budget, stop) {
+                Ok(on) => Some(on),
+                Err(e) => match halt_of(e) {
+                    Some(halt) => return Err(halt),
+                    None => None,
+                },
+            }
         }
-        UvSide::Outside => false,
+        Some(UvSide::Outside) => Some(false),
     })
+}
+
+/// The caller's halt a body's query ended by, if that is what it is.
+pub(crate) const fn halt_of(e: BodyqError) -> Option<Halt> {
+    match e {
+        BodyqError::Exhausted { limit } => Some(Halt::Exhausted(Exhausted { limit })),
+        BodyqError::Cancelled => Some(Halt::Stopped),
+        _ => None,
+    }
 }
 
 /// The length of line edge `e` and its unit direction leaving `v`.
@@ -592,7 +693,6 @@ pub(crate) fn bridge_at(
     let axis = a0 - normal * (a0 - origin).dot(normal);
     // at each end: the flank (base and a wall) and the upright (the wall and the cylinder)
     let mut flanks = [edge; 2];
-    let mut uprights = [edge; 2];
     let mut walls = [base; 2];
     let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
     let mut ups = [Vec3::new(0.0, 0.0, 0.0); 2];
@@ -646,16 +746,14 @@ pub(crate) fn bridge_at(
         if !(up.dot(normal).abs() >= LEAVES_ALONG && rise > big + tol) {
             return None;
         }
-        if let (Some(fs), Some(us), Some(ws), Some(ns), Some(ps), Some(ls)) = (
+        if let (Some(fs), Some(ws), Some(ns), Some(ps), Some(ls)) = (
             flanks.get_mut(i),
-            uprights.get_mut(i),
             walls.get_mut(i),
             normals.get_mut(i),
             ups.get_mut(i),
             lengths.get_mut(i),
         ) {
             *fs = flank;
-            *us = upright;
             *ws = wall;
             *ns = n;
             *ps = up;
@@ -715,14 +813,12 @@ pub(crate) fn bridge_at(
         return None;
     }
     Some(Bridge {
-        edge,
+        edges: vec![edge],
         vertices,
         flanks,
-        uprights,
         base,
-        cylinder,
-        walls,
-        tight,
+        across: vec![cylinder],
+        over: Over::Arc { cylinder, tight },
     })
 }
 

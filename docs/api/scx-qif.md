@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 111 (111 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 115 (115 with a doc comment)
 
 ### Entry-point functions
 
@@ -60,6 +60,7 @@
 | `scx_qif::read::ActionMethod` | `struct ActionMethod` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | One definition in `ActionMethods`. |
 | `scx_qif::read::Characteristic` | `enum Characteristic` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The two elements that lead from a measurement to its requirement. |
 | `scx_qif::read::Component` | `struct Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A part that was measured (`ActualComponent`). |
+| `scx_qif::read::DeviceId` | `struct DeviceId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | A device in this document's `MeasurementResources/MeasurementDevices`. |
 | `scx_qif::read::ExternalItem` | `struct ExternalItem<'a>` | [items.rs](../../crates/scx-qif/src/read/items.rs) | One measurement's requested external target and the result of checking it. |
 | `scx_qif::read::ItemDocument` | `struct ItemDocument` | [items.rs](../../crates/scx-qif/src/read/items.rs) | One supplied document's characteristic items, indexed by their local numbers. |
 | `ItemDocument::document` | `const fn document(&self) -> &Uuid` | [items.rs](../../crates/scx-qif/src/read/items.rs) | The document's own `QPId`. |
@@ -88,10 +89,12 @@
 | `scx_qif::read::PlanScope` | `enum PlanScope` | [write.rs](../../crates/scx-qif/src/read/plan/choices/write.rs) | How much of a plan file to write. |
 | `scx_qif::read::Position` | `struct Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | A place in a document. Lines end at a line feed, a carriage return, or the two together. |
 | `Position::START` | `const START: Self` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The first character of a document. |
+| `scx_qif::read::ProcessId` | `struct ProcessId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | A traceability in this document's `ManufacturingProcessTraceabilities`. |
 | `scx_qif::read::Quantity` | `enum Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | What a value measures. |
 | `scx_qif::read::ReadOptions` | `struct ReadOptions` | [read.rs](../../crates/scx-qif/src/read.rs) | How a document is read. |
 | `scx_qif::read::Reference` | `struct Reference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | An element by its number and the document it is in. |
 | `scx_qif::read::Requirement` | `struct Requirement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The requirement a measurement answers, as far as the document says. |
+| `scx_qif::read::ResourceRole` | `enum ResourceRole` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | Where a reference belongs and the kind of target it requires. |
 | `scx_qif::read::ResultSet` | `struct ResultSet` | [results.rs](../../crates/scx-qif/src/read/results.rs) | One set of results. |
 | `scx_qif::read::Results` | `struct Results` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The results of a document. |
 | `Results::resolve_external_items` | `fn resolve_external_items<'a>(&'a self, supplied: &'a [ItemDocument]) -> Vec<ExternalItem<'a>>` | [items.rs](../../crates/scx-qif/src/read/items.rs) | Check each external characteristic item in result set and measurement order. |
@@ -123,6 +126,7 @@
 | `ReadError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The class of the error (01 §5). |
 | `ReadError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
 | `ReadError::one_line` | `fn one_line(&self) -> impl fmt::Display + '_` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The error with its causes on one line. |
+| `scx_qif::read::ResourceError` | `enum ResourceError` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | Why a local device or process could not be identified. |
 
 ### Constants, statics and macros
 
@@ -171,6 +175,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::ActionMethod` | `ActionMethod` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Characteristic` | `Characteristic` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Component` | `Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::DeviceId` | `DeviceId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ExternalItem` | `ExternalItem` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemDocument` | `ItemDocument` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemResolution` | `ItemResolution` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
@@ -196,10 +201,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::PlanScope` | `PlanScope` | [write.rs](../../crates/scx-qif/src/read/plan/choices/write.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::PlanWriteError` | `PlanWriteError` | [write.rs](../../crates/scx-qif/src/read/plan/choices/write.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Position` | `Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::ProcessId` | `ProcessId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Quantity` | `Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ReadError` | `ReadError` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Reference` | `Reference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Requirement` | `Requirement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::ResourceError` | `ResourceError` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::ResourceRole` | `ResourceRole` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ResultSet` | `ResultSet` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Results` | `Results` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::RuleCheck` | `RuleCheck` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

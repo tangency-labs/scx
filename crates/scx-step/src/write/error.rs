@@ -13,6 +13,7 @@ use super::attributes::AttributePlace;
 
 use super::ids::Target;
 
+use super::cubic::CubicCause;
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use super::nets::{NetPlace, NewItem, Unnamed};
@@ -73,6 +74,20 @@ pub enum BodyCause {
     Density,
 }
 
+/// Why a tolerance frame went out without its filtration specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FilterLoss {
+    /// A filter was removed, or its source records were not supplied.
+    Missing,
+    /// An unsupported type, an empty parameter list or an unread measure.
+    Unread,
+    /// A reader limit left the list incomplete.
+    Truncated,
+    /// No edition before the fourth has the words for a type of filter.
+    Edition,
+}
+
 /// Why a part's semantic PMI does not write ([`crate::pmi`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -126,6 +141,20 @@ pub enum PmiCause {
     UnknownModifier {
         /// The modifier's word.
         word: String,
+    },
+    /// The frame would lose its filtration specification.
+    Filter {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
+        /// Why the specification cannot be written.
+        reason: FilterLoss,
+    },
+    /// A filter on a tolerance whose modifiers do not say what is measured from or which height
+    /// is (`gps_filter` WR1). It is written all the same
+    /// ([`Omitted::Rule`](super::Omitted::Rule)).
+    FilterRule {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
     },
     /// More definitions of a tolerance's zone (projections, runouts and that it is not uniform,
     /// together), or more planes it lies by, than the reader takes of one zone: 64 of each.
@@ -303,6 +332,8 @@ impl PmiCause {
             Self::Contradiction(c) => c.name(),
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
+            Self::Filter { .. } => "step_pmi_filter",
+            Self::FilterRule { .. } => "step_pmi_filter_rule",
             Self::TooManyZoneDefinitions { .. } => "step_pmi_too_many_zone_definitions",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
@@ -393,6 +424,25 @@ impl fmt::Display for PmiCause {
             ),
             Self::UnknownModifier { word } => {
                 write!(f, "no edition of AP242 has the modifier {word}")
+            }
+            Self::Filter { frame, reason } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(match reason {
+                    FilterLoss::Missing => "its filter was not supplied",
+                    FilterLoss::Unread => "its filter has an unread type or measure",
+                    FilterLoss::Truncated => "its filter list was truncated",
+                    FilterLoss::Edition => "its filter needs edition 4 of AP242",
+                })
+            }
+            Self::FilterRule { frame } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(
+                    "a filter beside modifiers needs one for its reference feature or its height",
+                )
             }
             Self::TooManyZoneDefinitions { count } => write!(
                 f,
@@ -946,6 +996,18 @@ pub enum NetCause {
         /// The record.
         record: u64,
     },
+    /// The net depends on an old filtration specification of an edited tolerance.
+    ReplacedFilter {
+        /// The original specification.
+        specification: u64,
+    },
+    /// The net has a filtration specification of a tolerance that asks for those of its own file
+    /// and frame ([`Filtration::FromFile`](crate::pmi::Filtration::FromFile)), and this is none of
+    /// them: it is of another file or frame, or it is handed in a second time.
+    OtherFilter {
+        /// The specification, by its entity id in the file of the net.
+        specification: u64,
+    },
     /// No edition of AP242 has the entity types of all its records: one is of another schema or of
     /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
     NoEdition,
@@ -981,6 +1043,8 @@ impl NetCause {
             Self::List { .. } => "step_net_list",
             Self::Missing { .. } => "step_net_missing",
             Self::NoForm { .. } => "step_net_no_form",
+            Self::ReplacedFilter { .. } => "step_net_replaced_filter",
+            Self::OtherFilter { .. } => "step_net_other_filter",
             Self::NoEdition => "step_net_no_edition",
             Self::Edition { .. } => "step_net_edition",
         }
@@ -1015,6 +1079,19 @@ impl fmt::Display for NetCause {
             Self::Missing { record } => write!(f, "its record #{record} is missing"),
             Self::NoForm { record } => {
                 write!(f, "its record #{record} has a value with no part-21 form")
+            }
+            Self::ReplacedFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} was replaced"
+                )
+            }
+            Self::OtherFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} is not one that the tolerance \
+                     asks for, or comes a second time"
+                )
             }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
             Self::Edition {
@@ -1109,6 +1186,8 @@ pub enum WriteError {
         /// The part whose file it is; `None` for the structure file.
         part: Option<usize>,
     },
+    /// A standalone cubic face that does not write.
+    Cubic(CubicCause),
     /// A scan that does not write.
     Scan {
         /// Its index in [the scans](crate::write::WriteOptions::scans).
@@ -1259,6 +1338,7 @@ impl WriteError {
             Self::Composite { cause } => cause.kind(),
             Self::Exchange(e) | Self::Construction { error: e, .. } => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
+            Self::Cubic(cause) => cause.kind(),
             Self::Scan { cause, .. } => cause.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
         }
@@ -1283,6 +1363,7 @@ impl WriteError {
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
+            Self::Cubic(cause) => cause.name(),
             Self::Scan { cause, .. } => cause.name(),
             Self::Attribute { cause, .. } => cause.name(),
             Self::Cancelled => "step_write_cancelled",
@@ -1416,6 +1497,7 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Cubic(_) => f.write_str("the cubic face does not write"),
             Self::Scan { scan, .. } => write!(f, "scan {scan} does not write"),
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Attribute { part, name, .. } => {
@@ -1468,6 +1550,7 @@ impl std::error::Error for WriteError {
             Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
+            Self::Cubic(cause) => Some(cause),
             Self::Scan { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Net { cause, .. } => Some(cause),
@@ -1517,6 +1600,8 @@ impl scx_brep::Located for PmiCause {
             | Self::Contradiction(_)
             | Self::ModifierRule { .. }
             | Self::UnknownModifier { .. }
+            | Self::Filter { .. }
+            | Self::FilterRule { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
@@ -1617,6 +1702,8 @@ impl scx_brep::Located for NetCause {
             | Self::List { .. }
             | Self::Missing { .. }
             | Self::NoForm { .. }
+            | Self::ReplacedFilter { .. }
+            | Self::OtherFilter { .. }
             | Self::NoEdition
             | Self::Edition { .. } => Vec::new(),
         }
@@ -1634,6 +1721,7 @@ impl scx_brep::Located for WriteError {
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
             | Self::ConstructionLimit { .. }
+            | Self::Cubic(_)
             | Self::Scan { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }

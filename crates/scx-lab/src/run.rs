@@ -934,6 +934,28 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             .live())
         }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Stitched(all)) => {
+            let parts = all.iter().map(|&j| get(j)).collect::<Result<Vec<_>, _>>()?;
+            let breps: Vec<&Brep> = parts.iter().map(|m| &m.body).collect();
+            let done = crate::sheet::stitched(&breps, i, cx)?;
+            let (owed, warnings) = debt_of(&done.report.warnings);
+            Ok(Made {
+                owed,
+                warnings,
+                ..Made::new(done.body, i, &[])
+            })
+        }
+        Some(Node::Thickened(t)) => {
+            let m = get(t.body)?;
+            let done = crate::sheet::thickened(t, &m.body, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(Made::edited(
+                done.body,
+                &done.changes,
+                &done.report.warnings,
+                m,
+            ))
+        }
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
             crate::sheet::trim(&a.body, &b.body, keep, i, cx).map(|done| Made::cut(done, a, b))
@@ -1685,7 +1707,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Moved(m)) => todo.push(m.body),
-            Some(Node::Bodies(all)) => todo.extend(all),
+            Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+            Some(Node::Thickened(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),

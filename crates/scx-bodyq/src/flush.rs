@@ -24,6 +24,9 @@
 //!    takes to straight lines. The second face is repeated a turn either way where its
 //!    angles could meet the first's (round the tube too on a torus), and the regions are
 //!    intersected by `scx_planar::boolean` at the coarser of the bodies' resolutions.
+//!    Parts of a sphere about two axes have no chart in common. Where one of them goes the
+//!    whole way round its axis between two latitudes and the other is proved to lie inside it
+//!    (a whole sphere holds any), the overlap is that other face, in its own chart.
 //! 4. **Area.** A plane's and a cylinder's charts keep area; on the others the area is
 //!    Green's integral of `P dx` round the overlap's loops, `P` an antiderivative of the
 //!    area element in `y` (§48b, §48c).
@@ -33,7 +36,7 @@
 //! guessed, unless the two faces are proved farther apart than the coincidence
 //! ([`faces_contact`]): boxes that meet say nothing of the faces in them.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -44,7 +47,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean};
-use scx_surface::{Aim, CREASE, Cone, Plane, Short, Surface, plane_bound};
+use scx_surface::{Aim, CREASE, Cone, Plane, Short, Sphere, Surface, plane_bound};
 
 use crate::contact::{ContactError, faces_contact, faces_within};
 use crate::error::{BodyqDefect, BodyqError};
@@ -67,7 +70,8 @@ pub struct Flush {
     pub a: FaceId,
     /// The face of the second body.
     pub b: FaceId,
-    /// The chart the overlap is drawn in: of `a`'s surface.
+    /// The chart the overlap is drawn in: of `a`'s surface. Where both are parts of a sphere about
+    /// two axes, of the surface of the one that lies inside the other, whichever is `a`.
     pub chart: Chart,
     /// The overlap's regions in the chart, at the coarser of the bodies' resolutions.
     pub overlap: Vec<Region>,
@@ -204,7 +208,8 @@ pub enum FlushDoubt {
     Surface,
     /// A face's boundary has an edge the chart does not take to a line or an arc: on a
     /// plane, an edge that is neither a line nor a circle; on a round face, a pcurve that
-    /// does not run along one uv direction.
+    /// does not run along one uv direction, or on parts of one sphere about two axes, whose
+    /// edges no one chart takes to lines and neither of which is proved to lie inside the other.
     Edge,
     /// A face's loops are no region in the chart (a round face bounded by two whole
     /// circles with no seam between them, say).
@@ -234,8 +239,10 @@ impl core::fmt::Display for FlushDoubt {
 /// the faces overlap).
 ///
 /// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
-/// unit per pair of atoms the overlays cross, nothing for a pair the closed forms reject, and
-/// [`faces_contact`]'s search for a pair they do not settle, up to a set number of units each.
+/// unit per pair of atoms the overlays cross, a unit or two per edge use of the faces it draws
+/// and a part of one per edge use and loop for their regions, nothing for a pair the closed forms
+/// reject, and [`faces_contact`]'s search for a pair they do not settle, up to a set number of
+/// units each.
 ///
 /// # Errors
 ///
@@ -262,7 +269,7 @@ pub fn flush_contact(
             continue;
         };
         let doubt = |why| Unsettled { a: ia, b: ib, why };
-        let chart = match one_surface(a, fa, b, fb, within)? {
+        let (chart, held) = match one_surface(a, fa, b, fb, within, budget, stop)? {
             Same::No => continue,
             Same::Doubt(why) => {
                 if !apart(a, ia, b, ib, within, budget, stop)? {
@@ -270,9 +277,20 @@ pub fn flush_contact(
                 }
                 continue;
             }
-            Same::Yes(chart) => chart,
+            Same::Yes(chart) => (chart, None),
+            Same::Held(chart, loops) => (chart, Some(loops)),
         };
-        match overlap(&chart, fa, fb, within, res, budget, stop)? {
+        let mut pay = |units| {
+            stop.check()?;
+            Ok(budget.charge(units)?)
+        };
+        let shared = match held {
+            Some(loops) => region(loops, (0.0, 0.0), res, &mut pay)?
+                .map(|r| vec![r])
+                .ok_or(FlushDoubt::Loops),
+            None => overlap(&chart, fa, fb, within, res, budget, stop)?,
+        };
+        match shared {
             Ok(overlap) if overlap.is_empty() => {}
             Ok(overlap) => {
                 let area = overlap.iter().map(|r| area(&chart, r)).sum();
@@ -333,11 +351,45 @@ fn apart(
     }
 }
 
+/// Pays for units of work before they are done, and says when to stop.
+type Pay<'a> = dyn FnMut(u64) -> Result<(), BodyqError> + 'a;
+
+/// Why a face's loops were not drawn.
+#[derive(Debug)]
+enum Halt {
+    Doubt(FlushDoubt),
+    /// The budget ran out or the caller asked to stop.
+    Ended(BodyqError),
+}
+
+impl From<FlushDoubt> for Halt {
+    fn from(why: FlushDoubt) -> Self {
+        Self::Doubt(why)
+    }
+}
+
+impl From<BodyqError> for Halt {
+    fn from(e: BodyqError) -> Self {
+        Self::Ended(e)
+    }
+}
+
+/// A drawing's doubt as an answer, its end as an error.
+fn settle<T>(drawn: Result<T, Halt>) -> Result<Result<T, FlushDoubt>, BodyqError> {
+    match drawn {
+        Ok(t) => Ok(Ok(t)),
+        Err(Halt::Doubt(why)) => Ok(Err(why)),
+        Err(Halt::Ended(e)) => Err(e),
+    }
+}
+
 /// Whether two faces' surfaces are one surface turned over.
 enum Same {
     No,
     Doubt(FlushDoubt),
     Yes(Chart),
+    /// Two parts of a sphere about two axes, one inside the other: its chart and its loops there.
+    Held(Chart, Vec<Vec<Segment>>),
 }
 
 /// A point of `face`'s surface (at its uv box's middle) and the outward normal there.
@@ -366,6 +418,8 @@ fn one_surface(
     b: &Brep,
     fb: Face<'_>,
     within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Same, BodyqError> {
     let (sa, sb) = (fa.surface(), fb.surface());
     if sa.is_analytic()
@@ -425,12 +479,31 @@ fn one_surface(
             let gap = (frb.origin() - fra.origin()).length() + (ra - rb).abs();
             let convex = |p: Point3, n: Vec3, f: &Frame| n.dot(p - f.origin()) > 0.0;
             if gap > within || convex(pa, na, fra) == convex(pb, nb, frb) {
-                Same::No
+                return Ok(Same::No);
+            }
+            let own = |frame: &Frame, radius| Chart::Sphere {
+                frame: *frame,
+                radius,
+            };
+            // Only about one axis do both faces' edges run along the chart's lines. The larger
+            // radius, so that the order of the bodies does not decide: the tilt alone moves no
+            // point of either face by more than `within` (`gap` above is held to it on its own).
+            let sin = fra.z().as_vec().cross(frb.z().as_vec()).length();
+            if sin <= CREASE && sin * ra.max(rb) <= within {
+                Same::Yes(own(fra, ra))
             } else {
-                Same::Yes(Chart::Sphere {
-                    frame: *fra,
-                    radius: ra,
-                })
+                // Each in its own chart, so that the order of the bodies does not decide.
+                let mut pay = |units| {
+                    stop.check()?;
+                    Ok(budget.charge(units)?)
+                };
+                if let Some(held) = held(fa, fb, within, MOST_HELD, &mut pay)? {
+                    held
+                } else if let Some(held) = held(fb, fa, within, MOST_HELD, &mut pay)? {
+                    held
+                } else {
+                    Same::Doubt(FlushDoubt::Edge)
+                }
             }
         }
         (Surface::Cone(ka), Surface::Cone(kb)) => {
@@ -503,6 +576,159 @@ fn one_surface(
     })
 }
 
+/// The most drawn segments of a part of a sphere [`held`] takes, counted once ends that lie close
+/// together are made one, so the face can have more uses: its region is built in one step that
+/// cannot be stopped, and asks for each hole after the whole outer loop.
+const MOST_HELD: usize = 1 << 10;
+
+/// The chart of a sphere's own frame and radius.
+const fn own_chart(sphere: &Sphere) -> Chart {
+    Chart::Sphere {
+        frame: *sphere.frame(),
+        radius: sphere.radius().mm(),
+    }
+}
+
+/// `face`, a part of a sphere, in its own chart, where it is proved to lie inside `holder`, a part
+/// of the same sphere about another axis; `None` where it is not, or has more than
+/// `most` edge uses.
+///
+/// `holder` must be a [`zone`]. `face` lies between two latitudes about its own axis, and all
+/// that lies between those lies, about the other axis, between the least and the greatest angle
+/// from its pole that the tilt allows: exact for a face that goes the whole way round, wider
+/// than need be for one that does not. `most` is [`MOST_HELD`].
+// perf: a walk over the edge uses of both faces, twice for a pair neither of which holds the
+// other, for two parts of a sphere about two axes alone.
+fn held(
+    face: Face<'_>,
+    holder: Face<'_>,
+    within: f64,
+    most: usize,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Same>, BodyqError> {
+    let (Surface::Sphere(sphere), Surface::Sphere(about)) = (face.surface(), holder.surface())
+    else {
+        return Ok(None);
+    };
+    let Some([south, north]) = zone(holder, within, pay)? else {
+        return Ok(None);
+    };
+    let (chart, radius) = (own_chart(sphere), sphere.radius().mm());
+    let whole = south <= -FRAC_PI_2 && north >= FRAC_PI_2;
+    let loops = match settle(round_loops(&chart, face, within, pay))? {
+        Ok(loops) => loops,
+        Err(why) => return Ok(whole.then_some(Same::Doubt(why))),
+    };
+    if loops.iter().map(Vec::len).sum::<usize>() > most {
+        return Ok(None);
+    }
+    if !whole {
+        let (lo, hi) = loops
+            .iter()
+            .flatten()
+            .map(|s| s.start().y / radius)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
+                (lo.min(y), hi.max(y))
+            });
+        let (z, axis) = (sphere.frame().z().as_vec(), about.frame().z().as_vec());
+        let tilt = fmath::atan2(z.cross(axis).length(), z.dot(axis));
+        // The least angle from the direction at `at` from `z` to a point between the latitudes.
+        let clear = |at: f64| (FRAC_PI_2 - hi - at).max(at - (FRAC_PI_2 - lo)).max(0.0);
+        // The surfaces lie `within` apart, `face`'s points were merged and snapped by as much
+        // each, and `holder`'s edges lie half of it off their latitudes.
+        let slack = 4.0 * within / radius;
+        if (north < FRAC_PI_2 && clear(tilt) <= FRAC_PI_2 - north + slack)
+            || (south > -FRAC_PI_2 && clear(PI - tilt) <= FRAC_PI_2 + south + slack)
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Same::Held(chart, loops)))
+}
+
+/// The latitudes about its sphere's axis, in radians and the southern first, between which
+/// `face` covers the sphere the whole way round: `-pi/2` and `pi/2` for a whole sphere. `None`
+/// for a face of any other shape, or one that cannot be told.
+///
+/// Read off the face's own angles, before any point is merged or snapped: its one loop must run
+/// along the four sides of a rectangle a whole turn wide, each step along one side, however the
+/// sides are divided and wherever the seam lies. So a step inward from the seam or a pole is no
+/// zone, however little area it cuts off. A point may lie less than half of `within` off its
+/// side, so that nothing `within` wide is missing at the seam or a pole.
+fn zone(face: Face<'_>, within: f64, pay: &mut Pay<'_>) -> Result<Option<[f64; 2]>, BodyqError> {
+    let surface = face.surface();
+    let Surface::Sphere(sphere) = surface else {
+        return Ok(None);
+    };
+    let mut loops = face.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return Ok(None);
+    };
+    let chart = own_chart(sphere);
+    // (a reversed sphere's own latitudes run against its axis)
+    let Some(map) = step_map(&chart, surface) else {
+        return Ok(None);
+    };
+    let mut pts = Vec::new();
+    for u in lp.uses() {
+        pay(1)?;
+        let Ok(ends) = straight_ends(u.geom(), u.sense()) else {
+            return Ok(None);
+        };
+        for e in ends {
+            let Some(p) = step_of(surface, e).map(&map) else {
+                return Ok(None);
+            };
+            pts.push(p);
+        }
+    }
+    Ok(full_turn(&pts, sphere.radius().mm(), within))
+}
+
+/// The latitudes of [`zone`] for a sphere of `radius` whose face's one loop runs straight from
+/// each of `pts` to the next in the sphere's own chart, and from the last to the first.
+fn full_turn(pts: &[Point2], radius: f64, within: f64) -> Option<[f64; 2]> {
+    let span = |at: fn(&Point2) -> f64| {
+        pts.iter()
+            .map(at)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    let ((west, east), (south, north)) = (span(|p| p.x), span(|p| p.y));
+    let (turn, pole, off) = (TAU * radius, FRAC_PI_2 * radius, 0.5 * within);
+    // The sides: a whole turn apart about the loop's middle, and at a pole where one is near.
+    let middle = 0.5 * (west + east);
+    let (west, east) = (middle - 0.5 * turn, middle + 0.5 * turn);
+    let south = if south < off - pole { -pole } else { south };
+    let north = if north > pole - off { pole } else { north };
+    if north - south <= within {
+        return None;
+    }
+    let along = |p: f64, q: f64, side: f64| (p - side).abs() < off && (q - side).abs() < off;
+    let mut twice = 0.0;
+    for (p, q) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        if !(along(p.x, q.x, west)
+            || along(p.x, q.x, east)
+            || along(p.y, q.y, south)
+            || along(p.y, q.y, north))
+        {
+            return None;
+        }
+        twice += p.x * q.y - q.x * p.y;
+    }
+    // A closed walk along the sides goes round them a whole number of times, and one that goes
+    // round no time (up a side and down again) has no area.
+    let latitude = |y: f64| {
+        if y.abs() >= pole {
+            FRAC_PI_2.copysign(y)
+        } else {
+            y / radius
+        }
+    };
+    (twice.abs() > turn * (north - south)).then(|| [latitude(south), latitude(north)])
+}
+
 /// A cone's apex frame (its z along the axis into the nappe, its x the cone's) and its
 /// unsigned half-angle.
 fn tip(k: &Cone) -> Option<(Frame, f64)> {
@@ -525,11 +751,15 @@ fn overlap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Vec<Region>, FlushDoubt>, BodyqError> {
-    let drawn = |face| match chart {
-        Chart::Plane { frame } => plane_loops(face, frame, within),
-        _ => round_loops(chart, face, within),
+    let mut pay = |units| {
+        stop.check()?;
+        Ok(budget.charge(units)?)
     };
-    let (la, lb) = match (drawn(fa), drawn(fb)) {
+    let mut drawn = |face| match chart {
+        Chart::Plane { frame } => settle(plane_loops(face, frame, within, &mut pay)),
+        _ => settle(round_loops(chart, face, within, &mut pay)),
+    };
+    let (la, lb) = match (drawn(fa)?, drawn(fb)?) {
         (Ok(la), Ok(lb)) => (la, lb),
         (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
     };
@@ -541,12 +771,12 @@ fn overlap(
         Chart::Cone { scale, .. } => turns(&la, &lb, TAU * scale, None),
         Chart::Torus { major, minor, .. } => turns(&la, &lb, TAU * major, Some(TAU * minor)),
     };
-    let Some(ra) = region(la, (0.0, 0.0), res) else {
+    let Some(ra) = region(la, (0.0, 0.0), res, &mut pay)? else {
         return Ok(Err(FlushDoubt::Loops));
     };
     let mut rb = Vec::with_capacity(shifts.len());
     for by in shifts {
-        let Some(r) = region(lb.clone(), by, res) else {
+        let Some(r) = region(lb.clone(), by, res, &mut pay)? else {
             return Ok(Err(FlushDoubt::Loops));
         };
         rb.push(r);
@@ -610,30 +840,42 @@ fn periods(
 
 /// `loops` moved by `by` as a region: the loop of greatest area outside, the rest holes;
 /// `None` when they are no region.
-fn region(loops: Vec<Vec<Segment>>, by: (f64, f64), res: Resolution) -> Option<Region> {
-    let moved: Vec<Vec<Segment>> = if by == (0.0, 0.0) {
-        loops
-    } else {
-        loops
-            .into_iter()
-            .map(|l| {
-                l.iter()
-                    .map(|s| s.translated(Vec2::new(by.0, by.1)))
-                    .collect()
-            })
-            .collect()
+///
+/// Paid before each step: a unit a segment for the loops one by one, and one for each 64 pairs of
+/// a hole and a segment, for the winding of the outer loop round each hole. One step, a
+/// [`Region`]'s checks, cannot be stopped.
+fn region(
+    loops: Vec<Vec<Segment>>,
+    by: (f64, f64),
+    res: Resolution,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Region>, BodyqError> {
+    let mut moved = Vec::with_capacity(loops.len());
+    let mut largest: Option<(usize, f64)> = None;
+    let mut segments = 0_u64;
+    for (i, l) in loops.into_iter().enumerate() {
+        pay(l.len() as u64)?;
+        segments = segments.saturating_add(l.len() as u64);
+        let l: Vec<Segment> = if by == (0.0, 0.0) {
+            l
+        } else {
+            l.iter()
+                .map(|s| s.translated(Vec2::new(by.0, by.1)))
+                .collect()
+        };
+        let size = Region::new(l.clone(), Vec::new(), res).map_or(0.0, |r| r.area().abs());
+        // (the last of equals, as `max_by` takes)
+        if largest.is_none_or(|(_, most)| size.total_cmp(&most).is_ge()) {
+            largest = Some((i, size));
+        }
+        moved.push(l);
+    }
+    let Some((at, _)) = largest else {
+        return Ok(None);
     };
-    let size =
-        |l: &Vec<Segment>| Region::new(l.clone(), Vec::new(), res).map_or(0.0, |r| r.area().abs());
-    let mut moved = moved;
-    let sizes: Vec<f64> = moved.iter().map(size).collect();
-    let at = sizes
-        .iter()
-        .enumerate()
-        .max_by(|x, y| x.1.total_cmp(y.1))
-        .map(|(i, _)| i)?;
     let outer = moved.swap_remove(at);
-    Region::new(outer, moved, res).ok()
+    pay(segments.saturating_mul(moved.len() as u64) / 64)?;
+    Ok(Region::new(outer, moved, res).ok())
 }
 
 /// `p` in the plane `frame`: its coordinates and its height above.
@@ -650,15 +892,18 @@ fn plane_loops(
     face: Face<'_>,
     frame: &Frame,
     within: f64,
-) -> Result<Vec<Vec<Segment>>, FlushDoubt> {
+    pay: &mut Pay<'_>,
+) -> Result<Vec<Vec<Segment>>, Halt> {
     let mut loops = Vec::new();
     for lp in face.loops() {
+        pay(1)?;
         let mut segs = Vec::with_capacity(lp.len());
         for u in lp.uses() {
+            pay(1)?;
             let (s, h) = local(frame, u.start().point());
             let (e, he) = local(frame, u.end().point());
             if h.abs() > within || he.abs() > within {
-                return Err(FlushDoubt::Loops);
+                return Err(FlushDoubt::Loops.into());
             }
             let edge = u.edge();
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -672,7 +917,7 @@ fn plane_loops(
                     if hc.abs() > within
                         || f.z().as_vec().cross(frame.z().as_vec()).length() > CREASE
                     {
-                        return Err(FlushDoubt::Edge);
+                        return Err(FlushDoubt::Edge.into());
                     }
                     // Counter-clockwise about the chart's z along the use.
                     let flips = [
@@ -692,7 +937,7 @@ fn plane_loops(
                         Segment::arc(centre, s, e, sense)
                     });
                 }
-                _ => return Err(FlushDoubt::Edge),
+                _ => return Err(FlushDoubt::Edge.into()),
             }
         }
         if !segs.is_empty() {
@@ -700,7 +945,7 @@ fn plane_loops(
         }
     }
     if loops.is_empty() {
-        return Err(FlushDoubt::Loops);
+        return Err(FlushDoubt::Loops.into());
     }
     Ok(loops)
 }
@@ -800,35 +1045,42 @@ fn step_map(chart: &Chart, surface: &Surface) -> Option<impl Fn(Point2) -> Point
     Some(move |s: Point2| Point2::new(sx * (delta + sigma * s.x), eps + ys * (tau * (s.y - h0))))
 }
 
+/// The uv ends of a use along its loop, whose pcurve must be a line or a point.
+fn straight_ends(geom: &UseGeom, sense: Sense) -> Result<[Point2; 2], FlushDoubt> {
+    Ok(match geom {
+        UseGeom::Pcurve { curve, interval } => {
+            if !matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
+                return Err(FlushDoubt::Edge);
+            }
+            let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+            if sense == Sense::Reversed {
+                [q, p]
+            } else {
+                [p, q]
+            }
+        }
+        UseGeom::Point(p) => [*p, *p],
+    })
+}
+
 /// A round face's loops in `chart`: each use's pcurve must be a uv line along one
 /// direction, which the chart takes to a horizontal or vertical line.
 fn round_loops(
     chart: &Chart,
     face: Face<'_>,
     within: f64,
-) -> Result<Vec<Vec<Segment>>, FlushDoubt> {
+    pay: &mut Pay<'_>,
+) -> Result<Vec<Vec<Segment>>, Halt> {
     let surface = face.surface();
     let map = step_map(chart, surface).ok_or(FlushDoubt::Surface)?;
     let to_chart = |uv: Point2| step_of(surface, uv).map(&map).ok_or(FlushDoubt::Surface);
     let mut loops = Vec::new();
     for lp in face.loops() {
+        pay(1)?;
         let mut pts: Vec<Point2> = Vec::new();
         for u in lp.uses() {
-            let ends = match u.geom() {
-                UseGeom::Pcurve { curve, interval } => {
-                    if !matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
-                        return Err(FlushDoubt::Edge);
-                    }
-                    let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
-                    if u.sense() == Sense::Reversed {
-                        [q, p]
-                    } else {
-                        [p, q]
-                    }
-                }
-                UseGeom::Point(p) => [*p, *p],
-            };
-            for e in ends {
+            pay(1)?;
+            for e in straight_ends(u.geom(), u.sense())? {
                 let c = to_chart(e)?;
                 if pts.last().is_none_or(|l| far(*l, c, within)) {
                     pts.push(c);
@@ -844,7 +1096,7 @@ fn round_loops(
             pts.pop();
         }
         if pts.len() < 3 {
-            return Err(FlushDoubt::Loops);
+            return Err(FlushDoubt::Loops.into());
         }
         on_axes(&mut pts, within)?;
         let segs = pts
@@ -855,7 +1107,7 @@ fn round_loops(
         loops.push(segs);
     }
     if loops.is_empty() {
-        return Err(FlushDoubt::Loops);
+        return Err(FlushDoubt::Loops.into());
     }
     Ok(loops)
 }
@@ -899,48 +1151,81 @@ fn far(p: Point2, q: Point2, within: f64) -> bool {
     (p.x - q.x).abs() > within || (p.y - q.y).abs() > within
 }
 
-/// The area on the surface of a region in `chart`: by Green, the integral of `P dx` round
-/// its loops, `-dP/dy` the area element per unit of chart area (the overlap's segments are
-/// lines).
-fn area(chart: &Chart, r: &Region) -> f64 {
-    // The integral of `P dx` along the line from `p` to `q`.
-    let piece: Box<dyn Fn(Point2, Point2) -> f64> = match *chart {
-        Chart::Plane { .. } | Chart::Cylinder { .. } => return r.area(),
-        // The element `cos(lat)`: `P = -r sin(y / r)`.
-        Chart::Sphere { radius, .. } => Box::new(move |p: Point2, q: Point2| {
-            let (dx, dy) = (q.x - p.x, q.y - p.y);
-            if dy.abs() <= f64::EPSILON * radius {
-                -radius * fmath::sin(p.y / radius) * dx
-            } else {
-                -radius * radius * dx / dy * (fmath::cos(p.y / radius) - fmath::cos(q.y / radius))
-            }
-        }),
-        // The element `l sin(a) / s`: `P = -sin(a) y^2 / (2 s)`, and `y^2` along the line
-        // averages to `(p^2 + p q + q^2) / 3`.
+/// `1 - sin h / h`, with nothing cancelled for a small `h`.
+fn short_of_one(h: f64) -> f64 {
+    let s = h * h;
+    if s < 0.01 {
+        s / 6.0 * (1.0 - s / 20.0 * (1.0 - s / 42.0 * (1.0 - s / 72.0)))
+    } else {
+        1.0 - fmath::sin(h) / h
+    }
+}
+
+/// The integral of the area element in `y` from `from` to `y`, averaged over `y` from `p` to `q`
+/// (one line of the overlap): the area under the line down to `from`, for each unit of `x`.
+///
+/// Every term is a product of differences, so that a face low between two latitudes or beside a
+/// pole keeps its digits: there the integral from the equator is nearly the same number along
+/// every edge, and the area was lost between the edges.
+fn mean_rise(chart: &Chart, from: f64, p: f64, q: f64) -> f64 {
+    let (middle, half) = (0.5 * (p + q), 0.5 * (q - p));
+    match *chart {
+        // The element 1.
+        Chart::Plane { .. } | Chart::Cylinder { .. } => middle - from,
+        // The element `cos(lat)`, its integral `r (sin lat - sin lat0)`, by the angles from the
+        // nearer pole.
+        Chart::Sphere { radius, .. } => {
+            let north = from >= 0.0;
+            let off = |y: f64| {
+                let to = if north { y } else { -y };
+                (FRAC_PI_2 * radius - to) / radius
+            };
+            let (a, b) = (off(from), off(middle));
+            let up = if north { a - b } else { b - a };
+            radius
+                * (2.0 * fmath::sin(0.5 * (a + b)) * fmath::sin(0.5 * up)
+                    - fmath::sin(middle / radius) * short_of_one(half / radius))
+        }
+        // The element `l sin(a) / s`; `y^2` averages to `middle^2 + half^2 / 3`.
         Chart::Cone {
             half_angle, scale, ..
         } => {
-            let c = fmath::sin(half_angle) / (2.0 * scale);
-            Box::new(move |p: Point2, q: Point2| {
-                -c * (q.x - p.x) * (p.y * p.y + p.y * q.y + q.y * q.y) / 3.0
-            })
+            fmath::sin(half_angle) / (2.0 * scale)
+                * ((middle - from) * (middle + from) + half * half / 3.0)
         }
-        // The element `1 + (r / R) cos(y / r)`: `P = -(y + (r^2 / R) sin(y / r))`.
-        Chart::Torus { major, minor, .. } => Box::new(move |p: Point2, q: Point2| {
-            let (dx, dy) = (q.x - p.x, q.y - p.y);
-            let k = minor * minor / major;
-            let wave = if dy.abs() <= f64::EPSILON * minor {
-                fmath::sin(p.y / minor) * dx
-            } else {
-                minor * dx / dy * (fmath::cos(p.y / minor) - fmath::cos(q.y / minor))
-            };
-            -(0.5 * (p.y + q.y) * dx + k * wave)
-        }),
+        // The element `1 + (r / R) cos(theta)`. With `phi` from the inner equator, where a tube
+        // nearly as wide as its ring has next to no area, it is `(1 - r / R) + (r / R) (1 - cos phi)`.
+        Chart::Torus { major, minor, .. } => {
+            let phi = |y: f64| (y - PI * minor) / minor;
+            let (a, b) = (phi(from), phi(middle));
+            // `(b - sin b) - (a - sin a)`
+            let d = (middle - from) / (2.0 * minor);
+            let s = fmath::sin(0.25 * (a + b));
+            let bent = 2.0 * (d * short_of_one(d) + 2.0 * fmath::sin(d) * s * s)
+                + fmath::sin(b) * short_of_one(half / minor);
+            (major - minor) / major * (middle - from) + minor / major * minor * bent
+        }
+    }
+}
+
+/// The area on the surface of a region in `chart`: by Green, the integral of `-P dx` round its
+/// loops, `dP/dy` the area element per unit of chart area and `P` nothing at the height of the
+/// region's first corner (the overlap's segments are lines, but for a plane's).
+fn area(chart: &Chart, r: &Region) -> f64 {
+    if matches!(chart, Chart::Plane { .. } | Chart::Cylinder { .. }) {
+        return r.area();
+    }
+    let segments = || {
+        core::iter::once(r.outer())
+            .chain(r.holes())
+            .flat_map(Loop::segments)
     };
-    core::iter::once(r.outer())
-        .chain(r.holes())
-        .flat_map(Loop::segments)
-        .map(|s| piece(s.start(), s.end()))
+    let from = segments().next().map_or(0.0, |s| s.start().y);
+    segments()
+        .map(|s| {
+            let (p, q) = (s.start(), s.end());
+            -mean_rise(chart, from, p.y, q.y) * (q.x - p.x)
+        })
         .sum()
 }
 
@@ -987,5 +1272,292 @@ mod on_axes_tests {
         ];
         assert_eq!(on_axes(&mut along, 1e-5), Ok(()));
         assert_eq!(along[4], Point2::new(1.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod full_turn_tests {
+    use super::*;
+
+    const R: f64 = 5.0;
+    const WITHIN: f64 = 1e-5;
+
+    fn read(pts: &[(f64, f64)]) -> Option<[f64; 2]> {
+        let there: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+        let back: Vec<Point2> = there.iter().rev().copied().collect();
+        let got = full_turn(&there, R, WITHIN);
+        assert_eq!(got, full_turn(&back, R, WITHIN), "the other way round");
+        got
+    }
+
+    #[test]
+    fn a_whole_sphere_is_read_with_its_seam_anywhere_and_its_sides_divided() {
+        let (w, h) = (TAU * R, FRAC_PI_2 * R);
+        for x in [0.0, -PI * R, 1.7, 40.0] {
+            let plain = [(x, -h), (x + w, -h), (x + w, h), (x, h)];
+            assert_eq!(read(&plain), Some([-FRAC_PI_2, FRAC_PI_2]), "{x}");
+            let divided = [
+                (x, -h),
+                (x + 9.0, -h),
+                (x + w, -h),
+                (x + w, -1.0),
+                (x + w, 2.0),
+                (x + w, h),
+                (x, h),
+                (x, 2.0),
+                (x, -1.0),
+            ];
+            assert_eq!(read(&divided), Some([-FRAC_PI_2, FRAC_PI_2]), "{x}");
+        }
+        assert_eq!(
+            read(&[(0.0, -1.0), (w, -1.0), (w, 2.0), (0.0, 2.0)]),
+            Some([-0.2, 0.4])
+        );
+    }
+
+    #[test]
+    fn a_step_inward_or_a_missing_strip_is_no_whole_sphere() {
+        let (w, h) = (TAU * R, FRAC_PI_2 * R);
+        // An opening 0.02 by 0.01 across the seam: 1e-4 of the sphere's 493 are gone.
+        let (d, e) = (0.01, 0.005);
+        let open = |d: f64, e: f64| {
+            read(&[
+                (0.0, -h),
+                (w, -h),
+                (w, -e),
+                (w - d, -e),
+                (w - d, e),
+                (w, e),
+                (w, h),
+                (0.0, h),
+                (0.0, e),
+                (d, e),
+                (d, -e),
+                (0.0, -e),
+            ])
+        };
+        assert_eq!(open(d, e), None);
+        // One wider than the coincidence by a hair, each half of it narrower.
+        assert_eq!(open(5.1e-6, 3.0), None);
+        // A cap of 1.4 times the coincidence is a face to one side of a latitude, not the whole.
+        let top = h - 1.4e-5;
+        let got = read(&[(0.0, -h), (w, -h), (w, top), (0.0, top)]).unwrap();
+        assert!(got[0] <= -FRAC_PI_2 && got[1] < FRAC_PI_2, "{got:?}");
+        // Less than a turn, more than one, and a seam gone up and down again.
+        for x in [w - 1.4e-5, w + 1.4e-5] {
+            assert_eq!(read(&[(0.0, -h), (x, -h), (x, h), (0.0, h)]), None);
+        }
+        assert_eq!(read(&[(0.0, -h), (w, -h), (w, h), (w, -h)]), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod area_tests {
+    use super::*;
+
+    fn rectangle(wide: f64, low: f64, high: f64) -> Region {
+        let c =
+            [(0.0, low), (wide, low), (wide, high), (0.0, high)].map(|(x, y)| Point2::new(x, y));
+        let ring = (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect();
+        Region::new(ring, Vec::new(), Resolution::DEFAULT).unwrap()
+    }
+
+    /// The area of a low face is its own, not what rounding leaves of the areas down to an equator
+    /// far away: caps at both poles, bands anywhere, a ring's inner side, a band far down a cone.
+    #[test]
+    fn a_low_face_keeps_its_area() {
+        let near = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "{what}: {got} is not {want}"
+            );
+        };
+        let frame = Frame::WORLD;
+        for radius in [5.0, 4096.0, 1_048_576.0] {
+            let (wide, pole) = (TAU * radius, FRAC_PI_2 * radius);
+            let sphere = Chart::Sphere { frame, radius };
+            for h in [0.01, 0.02, 1.0] {
+                let half = fmath::sin(0.5 * h / radius);
+                let want = 2.0 * TAU * radius * radius * half * half;
+                let what = format!("{h} on {radius}");
+                near(
+                    area(&sphere, &rectangle(wide, -pole, h - pole)),
+                    want,
+                    &what,
+                );
+                near(area(&sphere, &rectangle(wide, pole - h, pole)), want, &what);
+                let y = 0.7 * radius;
+                let want = 2.0 * wide * radius * half * fmath::cos(0.7 + 0.5 * h / radius);
+                near(area(&sphere, &rectangle(wide, y, y + h)), want, &what);
+                near(area(&sphere, &rectangle(wide, -y - h, -y)), want, &what);
+            }
+        }
+        // At the inner equator of a tube 1e-3 narrower than its ring: element `(R - r) / R` there.
+        let (major, minor) = (1000.0, 999.999);
+        let torus = Chart::Torus {
+            frame,
+            major,
+            minor,
+        };
+        let (h, y) = (0.02, PI * minor);
+        let half = h / 2.0;
+        let want =
+            10.0 * (h * (major - minor) / major + half * half * half / (3.0 * major * minor));
+        near(
+            area(&torus, &rectangle(10.0, y - half, y + half)),
+            want,
+            "torus",
+        );
+        let (half_angle, scale) = (0.3, 7.0);
+        let cone = Chart::Cone {
+            frame,
+            half_angle,
+            scale,
+        };
+        let want = 10.0 * fmath::sin(half_angle) / scale * 0.015_625 * (1e6 + 0.007_812_5);
+        near(
+            area(&cone, &rectangle(10.0, 1e6, 1e6 + 0.015_625)),
+            want,
+            "cone",
+        );
+    }
+
+    /// A line of latitude a few last places off level bounds the area the level one does. The
+    /// difference of two cosines that near gave the sphere's 0 or twice as much.
+    #[test]
+    fn a_hair_off_level_changes_no_area() {
+        let (r, major, res) = (5.0, 9.0, Resolution::DEFAULT);
+        let (wide, low, high) = (20.0, -0.3, 0.43);
+        let sphere = Chart::Sphere {
+            frame: Frame::WORLD,
+            radius: r,
+        };
+        let torus = Chart::Torus {
+            frame: Frame::WORLD,
+            major,
+            minor: r,
+        };
+        let rise = fmath::sin(high / r) - fmath::sin(low / r);
+        let wants = [r * wide * rise, wide * (high - low + r * r / major * rise)];
+        for lift in [0.0, 1e-15, 1.5e-15, 2e-15, 5e-15, 1e-13, 1e-9] {
+            let c = [
+                Point2::new(0.0, low),
+                Point2::new(wide, low),
+                Point2::new(wide, high + lift),
+                Point2::new(0.0, high),
+            ];
+            let ring = (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect();
+            let region = Region::new(ring, Vec::new(), res).unwrap();
+            for (chart, want) in [sphere, torus].iter().zip(wants) {
+                let got = area(chart, &region);
+                assert!((got - want).abs() < 1e-7, "{lift:e}: {got} is not {want}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod pay_tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::{bowl, sphere};
+
+    /// Runs `work`, and again with a stop set during its walk at each place it pays: it must end
+    /// there every time. What it took in all.
+    fn stopped_anywhere<T>(work: impl Fn(&mut Pay<'_>) -> Result<T, BodyqError>) -> (T, u64) {
+        let (mut calls, mut units) = (0_u64, 0_u64);
+        let done = work(&mut |n| {
+            (calls, units) = (calls + 1, units + n);
+            Ok(())
+        });
+        for last in 0..calls {
+            let (stop, mut at) = (Stop::new(), 0);
+            let got = work(&mut |_| {
+                if at == last {
+                    stop.set();
+                }
+                at += 1;
+                Ok(stop.check()?)
+            });
+            assert!(
+                matches!(got, Err(BodyqError::Cancelled)),
+                "{last} of {calls}"
+            );
+            assert_eq!(at, last + 1, "went on after the stop");
+        }
+        (done.unwrap(), units)
+    }
+
+    #[test]
+    fn a_held_face_is_paid_for_stoppable_and_bounded() {
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let tilted = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.6, 0.8),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let seat = bowl(&Frame::WORLD, mm(5.0), mm(8.0), &doc).unwrap();
+        let ball = sphere(&tilted, mm(5.0), &doc).unwrap().body;
+        let face = seat.body.face(seat.faces.seat).unwrap();
+        let whole = ball.faces().next().unwrap();
+        let ask = |most: usize| stopped_anywhere(|pay| held(face, whole, 1e-5, most, pay));
+        let (got, units) = ask(4);
+        assert!(matches!(got, Some(Same::Held(..))));
+        assert_eq!(units, 4 + 1 + 4, "the uses of both and the loop");
+        assert!(ask(3).0.is_none(), "one edge more than it takes");
+        // The other way round neither walk finds anything, and both are paid for.
+        let (got, units) = stopped_anywhere(|pay| held(whole, face, 1e-5, MOST_HELD, pay));
+        assert!(got.is_none());
+        assert_eq!(units, 4 + 1 + 4);
+    }
+
+    /// A square with `n` steps in its outer loop and as many square holes less a few.
+    fn holed(n: usize) -> Vec<Vec<Segment>> {
+        let ring = |pts: Vec<Point2>| -> Vec<Segment> {
+            (0..pts.len())
+                .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+                .collect()
+        };
+        let side = n as f64;
+        let mut outer: Vec<_> = (0..n).map(|i| Point2::new(i as f64, 0.0)).collect();
+        outer.extend([Point2::new(side, side), Point2::new(0.0, side)]);
+        let mut loops = vec![ring(outer)];
+        loops.extend((1..n - 1).map(|i| {
+            let at = |x: f64, y: f64| Point2::new(i as f64 + x, i as f64 + y);
+            ring(vec![at(0.2, 0.2), at(0.2, 0.7), at(0.7, 0.7), at(0.7, 0.2)])
+        }));
+        loops
+    }
+
+    #[test]
+    fn a_region_is_paid_for_by_its_holes_times_its_edges() {
+        let took = |n: usize| {
+            let loops = holed(n);
+            let edges: usize = loops.iter().map(Vec::len).sum();
+            let (got, units) =
+                stopped_anywhere(|pay| region(loops.clone(), (0.0, 0.0), Resolution::DEFAULT, pay));
+            assert_eq!(got.unwrap().holes().len(), n - 2);
+            assert_eq!(units, (edges + edges * (n - 2) / 64) as u64);
+            units - edges as u64
+        };
+        assert!(took(80) > 3 * took(40), "twice the holes and the edges");
+        // Paid before it is done: a grant one short of the whole ends at the last step.
+        let (loops, mut left) = (holed(40), 194 + 194 * 38 / 64 - 1);
+        let got = region(loops, (0.0, 0.0), Resolution::DEFAULT, &mut |n| {
+            let mut budget = Budget::new(left);
+            budget.charge(n)?;
+            left -= n;
+            Ok(())
+        });
+        assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{got:?}");
     }
 }

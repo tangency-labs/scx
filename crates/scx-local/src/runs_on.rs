@@ -2,8 +2,8 @@
 //! The faces that a moved flat face runs on past (row `PF10599`, Brett's D188).
 //!
 //! A slope pushed up beside a step draws back along the step's wall. Where the wall ends, at a
-//! corner with the step's top, the slope could go on over the top or stop flush with it. Both are
-//! right bodies, and nothing in the body says which was meant. It goes on: it keeps meeting
+//! corner with the step's top, the slope could go on over the top or stop flush with it. Nothing
+//! in the body says which was meant. It goes on: it keeps meeting
 //! its neighbours on their continued planes, and a lip stands out past the top. That is said
 //! ([`WarningKind::EndRunsOn`]). So it is for the end of a chamfer or of a step pushed out past the
 //! side of the block, and for each of them the other way about, as a pocket.
@@ -51,6 +51,13 @@
 //! of a notch moved out through its open mouth leaves a fin along the block's side. It is refused where the end
 //! also stands past another face that looks another way, whose corner it went past, with some of its corners or
 //! with all. It is not where the end has a lip to be said as well, over whichever face.
+//!
+//! **With a wall used up**, the finished body is asked which old edges the end has gone round ([`gone_round`],
+//! rows PF11338 and PF11339). Round the edge of a wall it runs on past one face, and that is said too. Round the
+//! next edge of that face, past another, it is refused, and the three faces are named.
+mod gone_round;
+mod over_holes;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
@@ -59,6 +66,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_curve::CurveError;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
@@ -66,6 +74,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use crate::error::LocalError;
 use crate::left_standing::Goes;
 use crate::motion::MoveRefusal;
+use gone_round::Sweep;
 
 /// What the reading for the warning may spend: a slope over a level takes some hundred units.
 const GRANT: u64 = 20_000;
@@ -142,12 +151,31 @@ pub fn say_runs_on<K>(
     let mut budget = cx.budget();
     budget.record(made.report.work);
     let before = budget.used();
-    let read = refuse_spent(&made, body, asks, &mut Meter::new(&mut budget, cx.stop));
+    let proofs = cx.settings.proofs;
+    let read = refuse_spent(
+        &made,
+        body,
+        asks,
+        proofs,
+        &mut Meter::new(&mut budget, cx.stop),
+    );
     let work = budget.used() - before;
     cx.scratch.note_charged(work);
-    read?;
+    let round = read?;
     made.report = made.report.plus_work(work);
-    say_within(made, body, asks, GRANT, cx.stop)
+    let made = say_within(made, body, asks, GRANT, cx.stop)?;
+    Ok(with_warnings(made, round))
+}
+
+/// `made` with those of `new` that it does not say yet.
+fn with_warnings<K>(mut made: Done<K>, mut new: Vec<Warning>) -> Done<K> {
+    let known: BTreeSet<Warning> = made.report.warnings.iter().copied().collect();
+    new.retain(|w| !known.contains(w));
+    if !new.is_empty() {
+        made.report.warnings.extend(new);
+        made.report.warnings.sort();
+    }
+    made
 }
 
 /// Refuses `made` where a flat face of `asks` stands in it past a second stop: past a face with
@@ -155,18 +183,23 @@ pub fn say_runs_on<K>(
 /// over which it may stand whole. A lip over any face with some of its wall left, or a picked wall, keeps
 /// the end: it is said, and not refused. Out through the mouth of its notch alone the end stands over
 /// it as it is, and a floor raised over flats that look one way has climbed them.
+///
+/// Refuses it too where the end has gone round a second edge ([`gone_round`]). Gives the warnings for each face
+/// that one with a wall used up runs on past.
 fn refuse_spent<K>(
     made: &Done<K>,
     body: &Brep,
     asks: &[(FaceId, Goes)],
+    proofs: Proofs,
     meter: &mut Meter<'_>,
-) -> Result<(), LocalError> {
+) -> Result<Vec<Warning>, LocalError> {
     // The entries ask for each face once. With every face asked for there is no wall to run past.
     if asks.len() >= body.faces().len() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let zone = body.resolution().zone().mm();
     let (mut picks, mut went) = (None, None);
+    let mut said = Vec::new();
     for (id, goes) in asks {
         // perf: the face's own surface, no outline and no net: a face that stays, turns or is not flat costs no work.
         meter.spend(0)?;
@@ -197,6 +230,35 @@ fn refuse_spent<K>(
         if left {
             continue;
         }
+        let read = match &went {
+            Some(w) => w,
+            None => &*went.insert(Went::of(&made.changes.faces, meter)?),
+        };
+        let mut others = Vec::new();
+        for (x, to) in asks.iter().filter(|x| x.0 != *id) {
+            meter.spend(1)?;
+            // A flat face that stays passes nothing. Of a round one it is not read how far it goes.
+            let stays = |f: Face<'_>| {
+                matches!(f.surface(), scx_surface::Surface::Plane(_))
+                    && !to.may_travel(f, 2. * zone)
+            };
+            if !body.face(*x).is_none_or(stays) {
+                let of = End::of(body, *x, to, meter)?;
+                others.push(of.map_or(Sweep::Any, |o| Sweep::Flat(*x, o.at, o.ahead, o.travel)));
+            }
+        }
+        let round = end.gone_round(picks, &made.body, read, &others, proofs, meter)?;
+        if let Some([first, second]) = round.second {
+            let faces = vec![*id, first, second];
+            return Err(MoveRefusal::PassesEnd { faces }.into());
+        }
+        let past = round.first.iter();
+        let kinds = past.map(|&beside| WarningKind::EndRunsOn { beside });
+        let unread = round.unread.then_some(WarningKind::EndRunsOnUnread);
+        said.extend(kinds.chain(unread).map(|kind| Warning {
+            entity: Entity::Face(*id),
+            kind,
+        }));
         let mut ways = Vec::new();
         for post in spent {
             ways.extend(end.flat(post, meter)?.map(|x| x.1));
@@ -205,7 +267,7 @@ fn refuse_spent<K>(
             return Err(MoveRefusal::PassesEnd { faces: vec![*id] }.into());
         }
     }
-    Ok(())
+    Ok(said)
 }
 
 /// Whether one of `a` and one of `b` look different ways.
@@ -1091,7 +1153,8 @@ impl<'a> End<'a> {
                 let to = goes * (-stood / rise);
                 let on_way = stood <= self.zone;
                 let on_edge = run.dot(goes) < 0. && to.length() <= run.length() + self.zone;
-                let mouth = (v.point() + to - m.corner).dot(m.away) <= self.zone * m.away.length();
+                let mouth =
+                    ((v.point() - m.corner) + to).dot(m.away) <= self.zone * m.away.length();
                 if (on_way || on_edge) && mouth {
                     return Ok(Told::Yes);
                 }

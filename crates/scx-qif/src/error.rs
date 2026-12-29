@@ -111,6 +111,8 @@ pub enum Unsaid {
     ProjectedZone,
     /// A plane the zone lies by.
     AffectedPlane,
+    /// The GPS filters of a tolerance frame.
+    Filtration,
     /// A unit the value holds for.
     PerUnit,
     /// The shift of an unequally disposed zone.
@@ -147,6 +149,7 @@ impl Unsaid {
             Self::RunoutZone => "a runout zone orientation",
             Self::ProjectedZone => "a projected zone",
             Self::AffectedPlane => "a plane the zone lies by",
+            Self::Filtration => "the GPS filters of the tolerance",
             Self::PerUnit => "a tolerance per unit",
             Self::UnequalZone => "an unequally disposed zone",
             Self::UpperLimit => "an upper limit of the tolerance",

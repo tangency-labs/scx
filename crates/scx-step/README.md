@@ -30,6 +30,17 @@ them.
   fails or other records need the boundary, the writer keeps the faces and reports
   `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
   program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
+- For a planar extrusion or revolution, ask for
+  `WriteOptions::with_sweep(part, body, Sweep { source, exchange, context })`.
+  Use the `SourceSolid` from the built body, an `Arc<Exchange>` shared by all requests from
+  its file and the matching `ImportedBody::context`. The profile and trims refer to that
+  file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
+  or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
+  Ask only for readers that support those entities. The same boundary check applies here.
+  Converting a profile to a face can change rounding or edge order, and does for most profiles
+  in a plane that is turned against the part's axes. When that changes the
+  rebuilt body, or the profile cannot be verified, the ordinary body goes out and
+  `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 point references. For a delivery whose REFERENCE entries name Cartesian points,
@@ -40,6 +51,11 @@ them.
 - Tessellated shapes, kept as meshes beside the bodies.
 - AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
   the part's frame, however often the part is placed. It contributes no body or volume.
+- Named sets of free curves. In AP242 editions 2 and 3, each use has its own trim and
+  direction. Two uses can share a line. Removing one leaves any gap open and keeps the
+  other use intact. A set expresses neither path connectivity nor a length constraint.
+  A construction axis along the line belongs to `Part::construction`. It shares the
+  line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
@@ -52,6 +68,13 @@ them.
 - `read`, then `build`: the same in two steps.
 - `ReadOptions`: units to assume, gaps to close, healing and proof accuracy.
 - `ProductTree`: the assembly as placed instances.
+- `ListedMesh::scanners` and `ImportedMesh::scanners`: the devices a `SCAN_3D_MODEL`
+  names in its `scanner_info` set. Each `SCANNER_BASIC_PROPERTIES` record gives the
+  device identification and its frame at acquisition. The origin and optional
+  uncertainty are in millimetres. To place the samples, apply only the transform from
+  `ProductTree::placements_of_mesh`. A property that cannot be read or belongs to
+  no single scan stays in the unused records under its own entity id. The points
+  can still be read.
 - `write::write_bodies` and `write::write`: bodies, or a tree of parts, to a file.
   `write::write_files` splits an assembly over several files.
 - `pmi`, `material`, `presentation`, `ids`, `validation`, `tessellated`, `external`: the modules for
@@ -78,6 +101,44 @@ split export share the limit. The reader's separate ceiling on points still appl
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain. Acquisition device records are outside this interface.
+
+## Cubic Bézier triangles in AP242
+
+`write::write_cubic_face` writes one standalone face in editions 2, 3 or 4.
+Give it the points in millimetres and a row of ten zero-based point indices
+for each patch. In each row the poles run around the boundary in barycentric
+order 300, 210, 120, 030, 021, 012, 003, 102, 201, then 111 at the centre.
+Two neighbours can share four point indices in opposite order on one edge.
+
+The [EXPRESS declaration](https://github.com/expresslang/smrlv11/blob/235d9ef42ed644f18d4da9b57d49139afcca23b3/schemas/resources/geometric_model_schema/geometric_model_schema.exp#L1962-L2000)
+requires ten slots and empty normals. It leaves the slot order open.
+Supply a checked `tessellated::CubicOrder` giving the file slot of each pole.
+The writer makes indices one-based and returns the file and face number.
+To facet the result, pass that number, the same order, a scale of 1 mm per
+unit and a distance limit to `tessellated::cubic_mesh`. Its deviation bound
+applies to the approximation. The file keeps the original control net.
+
+Edition 1 and out-of-range indices refuse the write. So do patches that can't
+be faceted together: a side drawn together to a point, two sides through the
+same points in the same direction, and patches that meet along two sides.
+The last, a pillow of two patches, can be a sound surface: it is our own
+triangulation that cannot keep its corners apart. These three are all that is
+looked for. Patches that cross, overlap in part or touch at a point are not,
+and no fineness of the triangles is promised to work. The ordinary import
+still reports an unsupported face because it cannot infer a producer's
+order. No exact or hybrid solid is built.
+
+## Datum precedence after an assembly edit
+
+Read a position tolerance's `Tolerance::datums` in order, primary first. Each entry is one
+compartment. Several references in a single compartment form a common datum. The order of
+the part's datum features and their Part 21 entity numbers do not give their precedence.
+
+The [shared plate tests](tests/write/shared_plate.rs) place one plate at 20 and 80 mm.
+They carry the imported PMI onto the plate with `pmi::on_bodies`, move the second use to
+85 mm and read the new AP242 edition 3 file. The same 8 mm bore has a different position
+requirement under A | B | C and A | C | B. Reversing the records or renumbering their
+references leaves the requirement unchanged.
 
 ## How it fits
 

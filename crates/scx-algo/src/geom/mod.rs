@@ -44,6 +44,8 @@
 //! joins curves and joints end to end from their ends alone, SolidCraft's `cad_geom::chain` and
 //! `run::joined` (PF5072). [`placement_chain`] proves the range a chain of shifts, turns and fixed
 //! placements ends in while its numbers vary, SolidCraft's `cad_geom::placement_chain` (issue 522).
+//! [`least_width`] is the least distance between two parallel planes with a set of points between
+//! them, proved from both sides (PF11642).
 
 pub mod align_321;
 pub mod ball;
@@ -55,6 +57,7 @@ pub mod endpoint_incidence;
 pub mod fit;
 pub mod flat_face;
 pub mod footprint;
+pub mod least_width;
 pub mod line;
 pub mod loop_flatten;
 pub mod paper_line;

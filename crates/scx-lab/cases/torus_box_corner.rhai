@@ -8,8 +8,8 @@
 // Rounding those curves and the upright edges together: scx (gate 1093) builds a body the check refuses
 // (SurfaceFlaw Crease, axis V, knot 0.5, on the corner patches), as in the design; the pin builds it
 // (one corner, r 1: 7566.045733 mm3, 12 faces). At r 0.5 both build but differ by 0.024 mm3 (scx (gate 1093)
-// 7583.893408 in 5.6 s, the pin 7583.869055 in 0.3 s). The curves alone (no upright edge) are refused
-// by both (scx (gate 1093) blend_mitre, the pin 'too large').
+// 7583.893408 in 5.6 s, the pin 7583.869055 in 0.3 s). The curves alone (no upright edge) are built
+// by both at r 0.5, up to half 16.8 (the mitre ends at 16.824; rows PF5935, PF11522).
 // The box's upright edges alone (edges uprights, the default: a point both build valid) round to
 // the same body on both, 7596.117233 mm3 at r 1, the faces split differently.
 // One upright and one cut curve that meets it (edges one_curve, row PF7352): both
