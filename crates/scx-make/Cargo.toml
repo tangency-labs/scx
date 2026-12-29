@@ -1,30 +1,32 @@
 # Written for solidcorex.
 [package]
 name = "scx-make"
-description = "solidcorex: constructors of bodies from a frame and sizes, built with their topology known, with a typed record of their faces"
+description = "Constructors of bodies from a frame and sizes, built with their topology known, with a typed record of their faces"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 autotests = false
 
 [dependencies]
-scx-algo = { path = "../scx-algo" }
-scx-base = { path = "../scx-base" }
-scx-bodyq = { path = "../scx-bodyq" }
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-check = { path = "../scx-check" }
-scx-curve = { path = "../scx-curve" }
-scx-forms = { path = "../scx-forms" }
-scx-hlr = { path = "../scx-hlr" }
-scx-num = { path = "../scx-num" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-planar = { path = "../scx-planar" }
-scx-stitch = { path = "../scx-stitch" }
-scx-surface = { path = "../scx-surface" }
+scx-algo = { path = "../scx-algo", version = "=0.1.0" }
+scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.1.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-check = { path = "../scx-check", version = "=0.1.0" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-forms = { path = "../scx-forms", version = "=0.1.0" }
+scx-hlr = { path = "../scx-hlr", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.1.0" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }

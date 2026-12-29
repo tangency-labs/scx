@@ -1057,6 +1057,8 @@ pub struct Findings {
     /// The radius readings of tests 13 and 14 passed over as the definition's own knee where
     /// two faces cross nearly tangent ([`Knee`], PF2147): proved by the edge's certificate and
     /// the faces' closed forms, not defects. Empty outside [`Scope::Full`] and [`shapes`].
+    /// The turns of tests 8, 13 and 14 that a crossing makes on a crease of one of its faces are
+    /// here too, with the radius 0 (row PF11407).
     pub knees: Vec<Knee>,
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]),
     /// by pair. Empty outside the face pairs.
@@ -1084,7 +1086,8 @@ pub struct Findings {
     /// owing [`Owed::BesideTangent`] (row `PF7402`).
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
-    /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
+    /// PF3845), or at a crease's corner `Owed::ScxRetry` (row PF11407), is listed too: its accuracy is a
+    /// sampled deviation, not a bound.
     /// In every mode, each blend's face whose search for folds was left open owes
     /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
     /// [`check_since`] did not ask, the edit having left it as it was (row PF9283). Each face on an
@@ -1784,6 +1787,9 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
 /// trims are read as [`check`] reads them. No gap, structure or crossing test is asked.
 /// `class` is the body's.
 ///
+/// A sharp turn where the edge crosses a crease of one of its faces, which [`check`] passes over
+/// (row PF11407), is listed here: the cusp heal cuts the edge there.
+///
 /// # Errors
 ///
 /// [`CheckError::Cancelled`] when `cx.stop` is set; [`CheckError::Exhausted`] is never
@@ -1794,7 +1800,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     charged(cx, |cx, budget| {
         let only = (!edges.is_empty()).then_some(edges);
         let mut knees = Vec::new();
-        let mut list = trims::run_on(body, cx.scratch, only, &mut knees, budget, cx.stop)?;
+        let mut list = trims::run_on(body, cx.scratch, only, None, &mut knees, budget, cx.stop)?;
         let proofs = cx.settings.proofs;
         let shaped = curves::run_on(
             body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
@@ -1933,7 +1939,7 @@ pub fn trim_shape(
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    trims::on_use(u, trim, interval, &mut Vec::new(), budget)
+    trims::on_use(u, trim, interval, &mut Vec::new(), budget, stop)
 }
 
 /// Whether one vertex's ball or one edge's tube, at its recorded reach whatever its width,
@@ -2052,6 +2058,10 @@ pub fn check_proved(
 /// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
 /// open. [`check_feature`] and [`Scope::Full`] ask every face.
 ///
+/// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
+/// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
+/// alone. A crease on a surface the edit made is, and so is a kink of an edge the edit made.
+///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
 /// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
 ///
@@ -2090,7 +2100,8 @@ pub fn check_since(
 /// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
 ///
 /// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
-/// edges and faces the edit left as they were (the caller checked `base` at its own feature).
+/// edges and faces the edit left as they were (the caller checked `base` at its own feature),
+/// and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
@@ -2374,7 +2385,12 @@ fn checked(
         );
         unchecked.sort();
         unchecked.dedup();
-        let flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        let mut flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        if let (Some(e), Some((base, _))) = (edit, &since)
+            && !e.every_fold
+        {
+            flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
+        }
         let unnested = nest_loops::run(body, budget, cx.stop)?;
         list.extend(found.list);
         list.extend(clear.list);

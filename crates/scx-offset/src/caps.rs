@@ -19,9 +19,11 @@
 //! its joins are asked as walls are, and a level cap moves beside a sloping opening.
 //!
 //! **Left out** ([`heights`]), with their joins: a face proved to lie wholly outside the plane,
-//! from which no way crosses it outwards; and of the open caps, one that lies the wall or more
-//! behind the plane all over, too far from any point past it, and one in the very plane that faces
-//! the same way ([`same_plane`]), whose growth stands beside the cap and is not cut off by it. No
+//! from which no way crosses it outwards; one in the very plane that faces the same way
+//! ([`same_plane`]), which is a face apart, whose growth stands beside the cap and is not cut off by
+//! it, or the cap's own face, whose walls get their thickness by themselves (row `PF11361`,
+//! `crate::features`); and an open cap that lies the wall or more behind the plane all over, too far
+//! from any point past it. No
 //! angle is taken for level: over a long opening the least tilt puts part of the rim well below
 //! the plane.
 
@@ -185,7 +187,7 @@ impl<'a> Walls<'a> {
         let mut leans = Vec::with_capacity(self.faces.len());
         for &(w, open) in &self.faces {
             let clear = heights(w, (at, n), work)?.is_some_and(|[least, most]| {
-                least >= 0.0 || open && (most <= -wall || same_plane(w, (at, n)))
+                least >= 0.0 || same_plane(w, (at, n)) || open && most <= -wall
             });
             if clear {
                 leans.push(f64::NEG_INFINITY);

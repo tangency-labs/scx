@@ -15,9 +15,8 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{KeptSide, Surface};
 
 use crate::error::{RepairDefect, RepairError};
 
@@ -30,6 +29,9 @@ const MAX_DEPTH: u32 = 10;
 struct Side<'a> {
     surface: &'a Surface,
     pcurve: &'a Curve2,
+    /// The edge's interval and the sense its loop runs it in, for the side of a knot it is on.
+    over: Extent1d,
+    sense: Sense,
     /// `+1` or `-1`: the surface's normal turned to agree with the other face's across
     /// the edge (the faces use it in opposite senses when their normals agree).
     sign: f64,
@@ -65,15 +67,15 @@ pub(super) fn across(
         };
         found.push((&rec.surface, curve, *interval, u.sense));
     }
-    let [(s0, c0, interval, e0), (s1, c1, _, e1)] = found.as_slice() else {
+    let [(s0, c0, interval, e0), (s1, c1, over1, e1)] = found.as_slice() else {
         return Err(defect());
     };
     let (t0, t1) = (interval.min(), interval.max());
     let sides = [
-        Side::new(s0, c0, 1.0, [t0, t1], budget, stop)?,
+        Side::new(s0, (c0, *interval, *e0), 1.0, [t0, t1], budget, stop)?,
         Side::new(
             s1,
-            c1,
+            (c1, *over1, *e1),
             if e0 == e1 { -1.0 } else { 1.0 },
             [t0, t1],
             budget,
@@ -141,7 +143,7 @@ impl<'a> Side<'a> {
     /// out or was cancelled ([`uv_box`]).
     fn new(
         surface: &'a Surface,
-        pcurve: &'a Curve2,
+        (pcurve, over, sense): (&'a Curve2, Extent1d, Sense),
         sign: f64,
         [t0, t1]: [f64; 2],
         budget: &mut Budget,
@@ -156,6 +158,8 @@ impl<'a> Side<'a> {
         Ok(Self {
             surface,
             pcurve,
+            over,
+            sense,
             sign,
             net,
         })
@@ -164,10 +168,10 @@ impl<'a> Side<'a> {
     /// The oriented unit normal at the edge's parameter `t`.
     fn normal(&self, t: f64) -> Option<Vec3> {
         let uv = self.pcurve.point(t);
-        // One side, from above: where its partials are degenerate the station has no normal
-        // and the tangency is unproven (PF1227: the side below was tried after it).
-        let n = self.surface.normal(uv, [Approach::Above; 2])?;
-        Some(Vec3::from(n) * self.sign)
+        // The face's own side: where its partials are degenerate the station has no normal and
+        // the tangency is unproven (PF1227: the side below was tried after it).
+        let side = KeptSide::at(self.surface, self.pcurve, self.over, self.sense, t, 1).ok()?;
+        Some(side.normal(self.surface, uv)? * self.sign)
     }
 
     /// The oriented normal `N = S_u x S_v` enclosed over the edge's `[a, b]`, with its
@@ -405,9 +409,21 @@ mod tests {
         uv_box(on, 0.0, 1.0, &mut Budget::new(limit), &Stop::new())
     }
 
+    fn whole() -> Extent1d {
+        Extent1d::new(0.0, 1.0).unwrap()
+    }
+
     fn side<'a>(surface: &'a Surface, pcurve: &'a Curve2) -> Side<'a> {
         let mut budget = Budget::unlimited();
-        Side::new(surface, pcurve, 1.0, [0.0, 1.0], &mut budget, &Stop::new()).unwrap()
+        Side::new(
+            surface,
+            (pcurve, whole(), Sense::Forward),
+            1.0,
+            [0.0, 1.0],
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     /// The tangency along [`quarter`] of the cylinder to the cone through it that leans by
@@ -484,7 +500,14 @@ mod tests {
             let got = boxed(&on, limit);
             assert!(matches!(got, Err(RepairError::Exhausted { .. })), "{got:?}");
             let mut budget = Budget::new(limit);
-            let got = Side::new(&wall, &on, 1.0, [0.0, 1.0], &mut budget, &Stop::new());
+            let got = Side::new(
+                &wall,
+                (&on, whole(), Sense::Forward),
+                1.0,
+                [0.0, 1.0],
+                &mut budget,
+                &Stop::new(),
+            );
             assert!(matches!(got.err(), Some(RepairError::Exhausted { .. })));
         }
         let stop = Stop::new();

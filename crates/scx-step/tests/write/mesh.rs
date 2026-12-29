@@ -9,7 +9,7 @@ use scx_mesh::mesh_mass;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_step::tessellated::{Counted, GivenNormals, MAX_VERTICES, MeshKind, TessellatedMesh};
-use scx_step::write::{Mesh, MeshCause, MeshFace};
+use scx_step::write::{Mesh, MeshCause, MeshFace, MeshLinks, OnUnwritable, UnresolvedMeshLink};
 use scx_step::{ImportWarning, ImportedMesh};
 use scx_tess::{TessSpec, face_id, tessellate};
 
@@ -318,6 +318,44 @@ fn a_mesh_that_does_not_close_is_a_shell() {
             .count()
     };
     assert_eq!((faces(&imp.meshes[0]), faces(&imp.meshes[1])), (0, 5));
+
+    // The shell has no outer link. Its five exact faces still name one body.
+    let built = &imp.built[0];
+    let src = &imp.meshes[1];
+    let mut links = MeshLinks::default();
+    for &(entity, id) in &built.faces {
+        links.add_face(entity, 0, id);
+    }
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    let (written, _, again) = with(&[Body::new("B", &built.body)], vec![mesh]);
+    let got = &again.meshes[0];
+    assert_eq!(got.link, None);
+    let exact: BTreeMap<_, _> = written.faces[0][0].iter().copied().collect();
+    let by_entity: BTreeMap<_, _> = built.faces.iter().copied().collect();
+    assert_eq!(faces(got), 5);
+    for (old, new) in tessellation(src).faces.iter().zip(&tessellation(got).faces) {
+        assert_eq!(new.link, Some(exact[&by_entity[&old.link.unwrap()]]));
+    }
+
+    // Moving either end of the list to another body leaves no single owner.
+    let input = &tessellation(src).faces;
+    for other in [0, input.len() - 1] {
+        let mut links = MeshLinks::default();
+        let mut expected = Vec::new();
+        for (i, face) in input.iter().enumerate() {
+            let target = face.link.unwrap();
+            links.add_face(target, usize::from(i == other), by_entity[&target]);
+            expected.push(UnresolvedMeshLink {
+                item: face.entity,
+                target,
+            });
+        }
+        let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+        assert_eq!(missing, expected);
+        assert_eq!(mesh.body, None);
+        assert!(mesh.faces.iter().all(|face| face.face.is_none()));
+    }
 }
 
 /// Two triangles back to back enclose nothing, though no edge of theirs is open.
@@ -345,6 +383,239 @@ fn the_mesh_of_a_sheet_is_tied_to_its_shell() {
     assert_eq!(get(&ex, got.link.unwrap()).name(), "OPEN_SHELL");
     let m = tessellation(got);
     assert_eq!(get(&ex, m.faces[0].link.unwrap()).name(), "ADVANCED_FACE");
+}
+
+fn body_layout(body: &Brep) -> scx_step::write::Layout<'_> {
+    scx_step::write::layout(body, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+#[test]
+fn one_body_index_does_not_choose_between_two_solids() {
+    let a = block([0.; 3], [1., 2., 3.]);
+    let b = block([1., 0., 0.], [1., 2., 3.]);
+    let cells = run(|cx| scx_boolean::merge(&[&a, &b], cx)?.cells(cx)).unwrap();
+    let mut original = plain_box();
+    original.body = Some(0);
+    // The face at x = 0 belongs to just the first solid in either layout.
+    original.faces[5].face = Some(pmi::plane(&a, 0, 0.));
+    let (first, _, imp) = with(&[Body::new("A", &a)], vec![original]);
+    let src = &imp.meshes[0];
+    let target = src.link.unwrap();
+    let old = tessellation(src).faces[5].link.unwrap();
+    for (body, count) in [(&a, 1), (&cells.done.body, 2)] {
+        let mut links = MeshLinks::default();
+        let face = pmi::plane(body, 0, 0.);
+        links.add_body(target, 0, &body_layout(body));
+        links.add_face(old, 0, face);
+        let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+        let (second, ex, again) = with(&[Body::new("B", body)], vec![mesh]);
+        assert_eq!(second.edition, first.edition);
+        assert_eq!(solids(&ex).len(), count);
+        let got = &again.meshes[0];
+        assert_eq!(got.kind, MeshKind::Solid);
+        let exact: BTreeMap<_, _> = second.faces[0][0].iter().copied().collect();
+        assert_eq!(tessellation(got).faces[5].link, Some(exact[&face]));
+        if count == 1 {
+            assert!(missing.is_empty());
+            assert_eq!(got.link, Some(solids(&ex)[0]));
+        } else {
+            assert_eq!(
+                missing,
+                [UnresolvedMeshLink {
+                    item: src.entity,
+                    target
+                }]
+            );
+            assert_eq!(get(&ex, got.entity).params()[2], Param::Unset);
+            assert_eq!(got.link, None);
+        }
+    }
+}
+
+/// One tessellated face, two triangles of 24 mm² each. Only the face link is optional here.
+fn sheet_mesh(linked: bool) -> (Written, Exchange, Import) {
+    let sheet = run(|cx| scx_make::sheet(&[rectangle(0., 0., 8., 6.)], &at([0.; 3]), cx))
+        .unwrap()
+        .body;
+    let mut face = MeshFace::new(vec![[0, 1, 2], [0, 2, 3]]);
+    if linked {
+        face.face = Some(sheet.faces().next().unwrap().id());
+    }
+    let points = [(0., 0.), (8., 0.), (8., 6.), (0., 6.)].map(|(x, y)| Point3::new(x, y, 0.));
+    let mut mesh = Mesh::new("sheet", points.to_vec(), vec![face]);
+    mesh.body = Some(0);
+    with(&[Body::new("S", &sheet)], vec![mesh])
+}
+
+#[test]
+fn a_colour_edit_keeps_the_exact_face_or_the_absence_of_a_link() {
+    for linked in [true, false] {
+        let (first, _, imp) = sheet_mesh(linked);
+        let src = &imp.meshes[0];
+        let built = &imp.built[0];
+        let [(old, id)] = built.faces[..] else {
+            panic!()
+        };
+        assert_eq!(tessellation(src).faces[0].link, linked.then_some(old));
+        let plain = Mesh::of_import(src, 0).unwrap();
+        assert_eq!((plain.body, plain.faces[0].face), (None, None));
+
+        // Put a different body first so that neither the body index nor the STEP number survives.
+        let other = block([10., 0., 0.], [1.; 3]);
+        let mut links = MeshLinks::default();
+        links.add_body(src.link.unwrap(), 1, &body_layout(&built.body));
+        links.add_face(old, 1, id);
+        let (mut mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(mesh.body, Some(1));
+        assert_eq!(mesh.faces[0].face, linked.then_some(id));
+        mesh.colour = Some(Colour::opaque([0., 0., 1.]).unwrap());
+        let bodies = [Body::new("B", &other), Body::new("S", &built.body)];
+        let (second, ex, again) = with(&bodies, vec![mesh]);
+        assert_eq!(second.edition, first.edition);
+        let [(written_id, new)] = second.faces[0][1][..] else {
+            panic!()
+        };
+        assert_eq!(written_id, id);
+        assert_ne!(new, old);
+        assert_eq!(get(&ex, new).name(), "ADVANCED_FACE");
+        let got = &again.meshes[0];
+        assert_eq!(get(&ex, got.link.unwrap()).name(), "OPEN_SHELL");
+        assert_eq!(got.style.as_ref().unwrap().colour, [0., 0., 1.]);
+        assert_eq!(drawn(tessellation(got)), drawn(tessellation(src)));
+        let face = &tessellation(got).faces[0];
+        assert_eq!(face.link, linked.then_some(new));
+        let entity = get(&ex, face.entity);
+        assert_eq!(entity.name(), "TRIANGULATED_FACE");
+        if linked {
+            assert_eq!(rid(&entity.params()[4]), new);
+        } else {
+            assert_eq!(entity.params()[4], Param::Unset);
+        }
+    }
+}
+
+#[test]
+fn a_face_listed_on_its_own_has_just_one_link() {
+    check_standalone_face(sheet_mesh(true));
+    let b = block([0.; 3], [1., 2., 3.]);
+    check_standalone_face(with(&[Body::new("B", &b)], vec![mesh_of(&b, 0.1, 0)]));
+}
+
+fn check_standalone_face((first, ex, imp): (Written, Exchange, Import)) {
+    let mut listed = imp.read.meshes[0].clone();
+    listed.entity = tessellation(&imp.meshes[0]).faces[0].entity;
+    listed.kind = MeshKind::Face;
+    let read = scx_step::tessellated::read(&ex, &[listed], &doc(), &Stop::new());
+    let src = &read[0];
+    let target = tessellation(src).faces[0].link.unwrap();
+    let by_entity: BTreeMap<_, _> = imp.built[0].faces.iter().copied().collect();
+    let id = by_entity[&target];
+    let mut links = MeshLinks::default();
+    let (_, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(
+        missing,
+        [UnresolvedMeshLink {
+            item: src.entity,
+            target
+        }]
+    );
+
+    links.add_face(target, 0, id);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    assert_eq!((mesh.body, mesh.faces[0].face), (Some(0), Some(id)));
+
+    // The face is wrapped in a shell. Both saves must carry just the face link,
+    // whether the owner is a solid or a sheet with a unique exact shell.
+    let body = &imp.built[0].body;
+    let (w, _, again) = with(&[Body::new("S", body)], vec![mesh]);
+    let shell = &again.meshes[0];
+    assert_eq!(shell.kind, MeshKind::Shell);
+    assert_eq!(shell.link, None);
+    assert_eq!(w.edition, first.edition);
+    let exact: BTreeMap<_, _> = w.faces[0][0].iter().copied().collect();
+    let old = exact[&id];
+    assert_eq!(tessellation(shell).faces[0].link, Some(old));
+    let mut links = MeshLinks::default();
+    let by_entity: BTreeMap<_, _> = again.built[0].faces.iter().copied().collect();
+    let face = by_entity[&old];
+    links.add_face(old, 0, face);
+    let (mesh, missing) = Mesh::of_import_with_links(shell, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    let body = &again.built[0].body;
+    let (next, _, reread) = with(&[Body::new("S", body)], vec![mesh]);
+    assert_eq!(next.edition, w.edition);
+    let got = &reread.meshes[0];
+    assert_eq!(got.kind, MeshKind::Shell);
+    assert_eq!(got.link, None);
+    let exact: BTreeMap<_, _> = next.faces[0][0].iter().copied().collect();
+    assert_eq!(tessellation(got).faces[0].link, Some(exact[&face]));
+}
+
+#[test]
+fn a_split_needs_the_callers_choice_of_face() {
+    use scx_boolean::{Tool, split_faces};
+    use scx_surface::{Plane, Surface};
+
+    let (_, _, imp) = sheet_mesh(true);
+    let src = &imp.meshes[0];
+    let built = &imp.built[0];
+    let (old, face) = built.faces[0];
+    let cut = Surface::Plane(Plane::new(frame([4., 0., 0.], [1., 0., 0.], [0., 1., 0.])));
+    let split = run(|cx| split_faces(&built.body, &[face], &[Tool::Surface(&cut)], cx)).unwrap();
+    let ids: Vec<_> = split.body.faces().map(|f| f.id()).collect();
+    let [a, b] = ids[..] else { panic!() };
+    let mut chosen = MeshLinks::default();
+    chosen.add_body(src.link.unwrap(), 0, &body_layout(&split.body));
+    chosen.add_face(old, 0, b);
+    let mut ambiguous = chosen.clone();
+    ambiguous.add_face(old, 0, a);
+    ambiguous.add_face(old, 0, b);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &ambiguous).unwrap();
+    assert_eq!(
+        missing,
+        [UnresolvedMeshLink {
+            item: tessellation(src).faces[0].entity,
+            target: old
+        }]
+    );
+    assert_eq!(mesh.body, Some(0));
+    assert_eq!(mesh.faces[0].face, None);
+    assert_eq!(mesh.faces[0].triangles.len(), 2);
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &chosen).unwrap();
+    assert!(missing.is_empty());
+    assert_eq!(mesh.faces[0].face, Some(b));
+}
+
+#[test]
+fn every_unresolved_link_is_reported_in_mesh_order() {
+    let unit = block([0.; 3], [1.; 3]);
+    let (_, _, imp) = with(&[Body::new("B", &unit)], vec![mesh_of(&unit, 0.1, 0)]);
+    let src = &imp.meshes[0];
+    let faces = &tessellation(src).faces;
+    let mut links = MeshLinks::default();
+    let (plain, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(plain, Mesh::of_import(src, 0).unwrap());
+    let mut expected = vec![UnresolvedMeshLink {
+        item: src.entity,
+        target: src.link.unwrap(),
+    }];
+    expected.extend(faces.iter().map(|f| UnresolvedMeshLink {
+        item: f.entity,
+        target: f.link.unwrap(),
+    }));
+    assert_eq!(missing, expected);
+
+    // The same face ID in another body does not identify a face on this one.
+    links.add_body(src.link.unwrap(), 0, &body_layout(&imp.built[0].body));
+    for &(entity, id) in &imp.built[0].faces {
+        links.add_face(entity, usize::from(Some(entity) == faces[1].link), id);
+    }
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert_eq!(missing, [expected[2]]);
+    assert!(mesh.faces[1].face.is_none());
+    assert_eq!(mesh.faces.iter().filter(|f| f.face.is_some()).count(), 5);
 }
 
 #[test]
@@ -809,4 +1080,145 @@ fn a_mesh_of_short_numbers_reads_back() {
             close(volume(tessellation(&imp.meshes[0])), 64_000.0, 1e-12);
         }
     }
+}
+
+/// A box, its mesh and the map of its solid and faces to body 0, read from `text`.
+fn linked_box(text: &str) -> (Import, MeshLinks) {
+    let ex = parse(text).unwrap().exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let built = &imp.built[0];
+    let mut links = MeshLinks::default();
+    links.add_body(built.entity, 0, &body_layout(&built.body));
+    for &(entity, id) in &built.faces {
+        links.add_face(entity, 0, id);
+    }
+    (imp, links)
+}
+
+/// The text of a box beside its mesh, and the face references of its tessellated solid.
+fn box_text() -> (String, String) {
+    let unit = block([0.; 3], [1., 2., 3.]);
+    let (w, ex, imp) = with(&[Body::new("B", &unit)], vec![mesh_of(&unit, 0.1, 0)]);
+    let listed = get(&ex, imp.meshes[0].entity).params()[1].clone();
+    let listed: Vec<_> = listed.as_list().unwrap().iter().map(rid).collect();
+    let listed: Vec<_> = listed.iter().map(|id| format!("#{id}")).collect();
+    (w.into_parts().0.text, listed.join(","))
+}
+
+/// The exact faces the mesh's own name, and those the body's written faces give for them.
+fn faces_kept(first: &Import, got: &ImportedMesh, w: &Written) {
+    let exact: BTreeMap<_, _> = w.faces[0][0].iter().copied().collect();
+    let by_entity: BTreeMap<_, _> = first.built[0].faces.iter().copied().collect();
+    let old = &tessellation(&first.meshes[0]).faces;
+    assert_eq!(old.len(), tessellation(got).faces.len());
+    for (old, new) in old.iter().zip(&tessellation(got).faces) {
+        assert_eq!(new.link, Some(exact[&by_entity[&old.link.unwrap()]]));
+    }
+}
+
+#[test]
+fn the_link_of_a_solid_whose_triangles_are_open_is_unresolved() {
+    let (text, listed) = box_text();
+    let five = listed.rsplit_once(',').unwrap().0;
+    let open = text.replace(&format!("({listed})"), &format!("({five})"));
+    assert_ne!(open, text);
+    let (imp, links) = linked_box(&open);
+    let src = &imp.meshes[0];
+    assert_eq!(
+        (&src.kind, src.link),
+        (&MeshKind::Solid, Some(imp.built[0].entity))
+    );
+    assert!(tessellation(src).closed.is_err());
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    let lost = UnresolvedMeshLink {
+        item: src.entity,
+        target: src.link.unwrap(),
+    };
+    assert_eq!(missing, [lost]);
+    let (w, _, again) = with(&[Body::new("B", &imp.built[0].body)], vec![mesh]);
+    // Said once, by the conversion.
+    assert!(
+        !w.omitted
+            .iter()
+            .any(|o| matches!(o.1, Omitted::MeshLink { .. }))
+    );
+    let got = &again.meshes[0];
+    assert_eq!((&got.kind, got.link), (&MeshKind::Shell, None));
+    faces_kept(&imp, got, &w);
+}
+
+/// Triangles that close and face inwards bound no solid, which the writer finds.
+#[test]
+fn a_carried_link_the_writer_cannot_keep_is_listed_or_refuses_the_file() {
+    let (imp, links) = linked_box(&box_text().0);
+    let mut src = imp.meshes[0].clone();
+    for t in &mut src.mesh.as_mut().unwrap().triangles {
+        t.swap(1, 2);
+    }
+    let body = &imp.built[0].body;
+    let bodies = [Body::new("B", body)];
+    let (mesh, missing) = Mesh::of_import_with_links(&src, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    let whole = Mesh::of_import_with_links(&imp.meshes[0], 0, &links)
+        .unwrap()
+        .0;
+    // The mesh that keeps its link is not listed, the one after it is, by its own index.
+    let meshes = vec![whole, mesh];
+    let (w, _, again) = with(&bodies, meshes.clone());
+    let lost = [(0, Omitted::MeshLink { mesh: 1 })];
+    assert_eq!(w.omitted, lost);
+    assert!(again.meshes[0].link.is_some());
+    let got = &again.meshes[1];
+    assert_eq!((&got.kind, got.link), (&MeshKind::Shell, None));
+    faces_kept(&imp, got, &w);
+
+    let opts = WriteOptions::default().with_meshes(meshes);
+    let part = [Part {
+        name: "P",
+        bodies: bodies.to_vec(),
+        ..Part::default()
+    }];
+    let planned = run(|cx| scx_step::write::plan(&part, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, lost);
+    let mut strict = opts;
+    strict.unwritable = OnUnwritable::Refuse;
+    assert_eq!(
+        run(|cx| write_bodies("P", &bodies, &strict, cx)).unwrap_err(),
+        WriteError::Mesh {
+            mesh: 1,
+            cause: MeshCause::OuterLink
+        }
+    );
+
+    // A mesh of a body that never had a link of a file is written as before, and is no loss.
+    let (w, _, _) = with(&bodies, vec![turned_over(mesh_of(body, 0.1, 0))]);
+    assert!(w.omitted.is_empty());
+}
+
+#[test]
+fn the_faces_of_a_set_keep_their_links_where_they_share_a_body() {
+    let (text, listed) = box_text();
+    let from = text.find("TESSELLATED_SOLID(").unwrap();
+    let to = from + text[from..].find(';').unwrap();
+    let set = format!("TESSELLATED_GEOMETRIC_SET('mesh',({listed}))");
+    let text = [&text[..from], &set, &text[to..]].concat();
+    let (imp, links) = linked_box(&text);
+    let src = &imp.meshes[0];
+    assert_eq!((&src.kind, src.link), (&MeshKind::Set, None));
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &links).unwrap();
+    assert!(missing.is_empty());
+    let (w, _, again) = with(&[Body::new("B", &imp.built[0].body)], vec![mesh]);
+    assert!(w.omitted.is_empty());
+    let got = &again.meshes[0];
+    assert_eq!(got.link, None);
+    faces_kept(&imp, got, &w);
+
+    // Two owners: every link is listed, none is given to the first.
+    let built = &imp.built[0];
+    let mut two = MeshLinks::default();
+    for (k, &(entity, id)) in built.faces.iter().enumerate() {
+        two.add_face(entity, usize::from(k == 0), id);
+    }
+    let (mesh, missing) = Mesh::of_import_with_links(src, 0, &two).unwrap();
+    assert_eq!((mesh.body, missing.len()), (None, 6));
 }

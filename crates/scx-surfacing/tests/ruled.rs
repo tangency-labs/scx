@@ -3,7 +3,7 @@
 //! closed forms: the pin's (SolidCraft kernel `surface_ruled`) tests carried over, a straight
 //! edge in every mode, a circle in every mode, a closed chain round a block's top mitred and
 //! rounded, an inside corner cut back, a free strip's far curve and its handles, the close
-//! strips of the law extension (refined to a tolerance, folds refused), and the refusals typed.
+//! strips of the law extension (refined to a tolerance, folds refused; widths: `ruled_width.rs`), and the refusals typed.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -384,7 +384,7 @@ fn sides(c: &NurbsCurve<3>, t: f64) -> (Vec3, Vec3) {
 /// own). The strip takes the edge without that joint: one copy of the knot fewer, so one
 /// control point fewer, and its far curve has no corner at 1/2 (its one-sided tangents
 /// parallel, their lengths in the edge's ratio), along the normal and continuing the sheet
-/// alike. Handles for the edge's own control points are still taken, on its own knots. Two
+/// alike. (More knots follow, for the far curve to follow its rulings.) Handles for the edge's own control points are still taken, on its own knots. Two
 /// twists, one leaving the edge in no plane (the pin's
 /// `a_far_curve_is_smooth_where_its_edge_repeats_a_knot`, there on a loft: scx's `loft_blend`
 /// interpolates the run in one span, so the sheet is built here).
@@ -467,9 +467,8 @@ fn a_far_curve_is_smooth_where_its_edge_repeats_a_knot() {
                 "{rulings:?} twist {n}: {:?}",
                 far.knots()
             );
-            assert_eq!(
-                far.points().len() + 1,
-                own.points().len(),
+            assert!(
+                far.points().len() + 1 >= own.points().len(),
                 "{rulings:?} twist {n}"
             );
             let t = 0.5 * (far.domain().min() + far.domain().max());
@@ -488,7 +487,7 @@ fn a_far_curve_is_smooth_where_its_edge_repeats_a_knot() {
             let [Some(h)] = handles.as_slice() else {
                 panic!("one free strip: {handles:?}")
             };
-            assert_eq!(h.len() + 3, own.points().len());
+            assert_eq!(h.len() + 2, far.points().len());
             // handles for the edge's own control points: the edge's interior moved out to the
             // default far curve's start, taken as they are on the edge's own knots
             let shift = p(far.points()[0][0], far.points()[0][1], far.points()[0][2]) - ends[0];
@@ -675,7 +674,6 @@ fn a_strip_off_a_curved_face_is_ruled_to_its_far_curve() {
     let [Some(h)] = handles.as_slice() else {
         panic!("one free strip: {handles:?}")
     };
-    assert_eq!(h.len(), 2, "the cubic's two interior control points");
     // the far curve's ends are the rulings' ends: the normal at each end times 3
     let ends = [
         p(0.0, 0.0, 3.0),
@@ -726,8 +724,9 @@ fn a_strip_off_a_curved_face_is_ruled_to_its_far_curve() {
         })
         .fold(0.0, f64::max);
     println!("far curve deviation from the rulings' ends: {deviation:e}");
-    // measured 8.5e-2 on a 3 wide strip (the pin's fit, two free control points, faired)
-    assert!(deviation < 0.1, "{deviation}");
+    // the approximation tolerance, and what the polyline's points lie apart
+    assert!(deviation < 1.3e-3, "{deviation}");
+    assert!(far_deviation(&s.done.body, 1000) < 6e-6);
     // the given handles are taken as they are: lifting them 1 mm in z moves the far edge
     let lifted: Vec<Point3> = h.iter().map(|q| *q + v(0.0, 0.0, 1.0)).collect();
     let moved = RuledStrip {
@@ -893,8 +892,8 @@ fn segment_distance(a: Point3, b: Point3, q: Point3) -> f64 {
 
 /// The law extension's strip off a free-form edge (the pin's `ruled_surface_close`, from
 /// `a_law_extension_of_a_trimmed_curved_edge`: "the far edge follows the rulings' ends, to the
-/// law tolerance, 1e-5 of size + length"): the saddle's edge, 3 along the normal. The faired
-/// strip strays 8.5e-2; the close strip's edge is halved until its far curve passes within
+/// law tolerance, 1e-5 of size + length"): the saddle's edge, 3 along the normal. The strip's edge
+/// is taken on more knots until its far curve passes within
 /// the tolerance at the samples, and within it plus the pin's 1e-4 slack between them. It
 /// stays one face, free, owed as the pin's fit.
 #[test]
@@ -923,10 +922,11 @@ fn a_close_strip_follows_its_rulings_ends() {
     );
     assert!(at_samples <= tol * 1.01, "{at_samples} vs {tol}");
     assert!(between < tol + 1e-4, "{between} vs {tol}");
-    // the cubic's 4 control points did not reach it: the edge was halved
+    // the cubic's 4 control points did not reach it
     assert!(count > 4, "{count}");
-    let faired = with_cx(|cx| ruled_strip(&b, &edge, &r, cx)).unwrap();
-    assert!(far_deviation(&faired.done.body, 100) > 1e-2);
+    // with no tolerance given it follows them to the approximation tolerance
+    let plain = with_cx(|cx| ruled_strip(&b, &edge, &r, cx)).unwrap();
+    assert!(far_deviation(&plain.done.body, 1000) < 6e-6);
     // the same strip as the faired one in its corners: the rulings' ends at the edge's ends
     for q in [saddle_end(0.0), saddle_end(1.0)] {
         assert!(
@@ -946,11 +946,12 @@ fn a_close_strip_refuses_what_it_cannot_follow() {
     let (b, face, edge) = saddle();
     let r = strip(Rulings::Normal, 3.0, face);
     let close = |r: &RuledStrip, tol: f64| with_cx(|cx| ruled_strip_close(&b, &edge, r, tol, cx));
+    // under the rounding of a coordinate: no number of knots gives it
     assert_eq!(
-        close(&r, 1e-13).unwrap_err(),
+        close(&r, 1e-17).unwrap_err(),
         StripError::Refused(StripRefusal::FarStrays {
             strip: 0,
-            tol: 1e-13
+            tol: 1e-17
         })
     );
     for tol in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -1019,10 +1020,9 @@ fn a_close_strip_off_a_rim_folds_past_its_axis() {
         with_cx(|cx| ruled_strip_close(&c, &rim, &law(-60.0, 15.0), tol, cx)).unwrap_err(),
         StripError::Refused(StripRefusal::Folds { strip: 0 })
     );
-    // the faired ruled surface takes no fold check (the pin's: only the close arm has one)
-    let faired = with_cx(|cx| ruled_strip(&c, &rim, &law(-60.0, 15.0), cx));
-    assert!(!matches!(
-        faired,
-        Err(StripError::Refused(StripRefusal::Folds { .. }))
-    ));
+    // nor is one built that way without a tolerance
+    assert_eq!(
+        with_cx(|cx| ruled_strip(&c, &rim, &law(-60.0, 15.0), cx)).unwrap_err(),
+        StripError::Refused(StripRefusal::Folds { strip: 0 })
+    );
 }

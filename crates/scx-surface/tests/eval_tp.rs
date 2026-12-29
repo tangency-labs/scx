@@ -427,7 +427,8 @@ fn jets_along_an_iso_u_line_are_the_surfaces_jets_bit_for_bit() {
 /// A face's uv box is a rounded-out enclosure, so a partial revolution starting on the seam
 /// can have one a few ulps short of `u = 0`, past the net's first knot. It is still read
 /// through its net, cut back to the knot, with the strip cut off (its width times a bound
-/// on `|S_u|` there) added to the gap; a box past the seam by more than the zone is not.
+/// on `|S_u|` there) added to the gap; a box past the seam by more than the zone is read as it is,
+/// on the net's copies.
 #[test]
 fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
     let r = 3.0;
@@ -479,18 +480,27 @@ fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
             "{hair}: {strip}"
         );
     }
-    let far = Extent2d::from_bounds(-0.01, 0.0, 0.5, 1.0).unwrap();
-    let (read, bound) = scx_surface::read_as(
-        &s,
-        &far,
-        zone,
-        scx_num::Proofs::Prove,
-        &mut scx_num::budget::Budget::unlimited(),
-        &scx_num::budget::Stop::new(),
-    )
-    .unwrap();
-    assert!(matches!(read.as_ref(), Surface::Procedural(_)), "{read:?}");
-    assert_eq!(bound, 0.0);
+    // PF11101: a box farther past it, over it both ways or a period on, is read on the net's
+    // copies, where the net is the wall as on its knots.
+    for (from, to) in [(-0.01, 0.5), (0.956, 1.044), (-0.3, 0.6), (4.9, 5.2)] {
+        let over = Extent2d::from_bounds(from, 0.0, to, 1.0).unwrap();
+        let (read, bound) = scx_surface::read_as(
+            &s,
+            &over,
+            zone,
+            scx_num::Proofs::Prove,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        assert!(matches!(read.as_ref(), Surface::Nurbs(_)), "{read:?}");
+        assert_eq!(bound, base, "{from} to {to}");
+        for k in 0..=16 {
+            let at = Point2::new(from + (to - from) * f64::from(k) / 16.0, 0.4);
+            let off = read.point(at).distance(s.point(at));
+            assert!(off <= bound + 1e-14, "{at:?}: {off}");
+        }
+    }
 }
 
 /// Row PF6733: a box that runs past its surface's seam by a strip narrower than the zone is read

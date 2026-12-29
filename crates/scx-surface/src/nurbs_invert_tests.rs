@@ -8,6 +8,7 @@ use super::*;
 use scx_base::hash::Rng;
 use scx_num::fmath;
 use scx_nurbs::KnotVector;
+use scx_nurbs::bezier_net::{lerp, mid};
 use scx_nurbs_surface::Net;
 use scx_nurbs_surface::bezier::patch_at;
 use scx_nurbs_surface::patch_tree::patch_box;

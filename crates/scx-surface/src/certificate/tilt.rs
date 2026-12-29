@@ -219,7 +219,7 @@ fn inf(f: &Bounded) -> f64 {
 
 /// `a * b - c * e`.
 fn cross_term(a: &Bounded, b: &Bounded, c: &Bounded, e: &Bounded) -> Result<Bounded, SurfaceError> {
-    defect(defect(a.mul(b))?.sub(&defect(c.mul(e))?))
+    Ok(defect(defect(a.mul(b))?.sub(&defect(c.mul(e))?))?)
 }
 
 /// `f / t`, `f` zero on the pole's side and `t` the distance from it (module docs); `f` itself
@@ -256,7 +256,7 @@ fn raised(f: &Bounded, (du, dv): (usize, usize)) -> Result<Bounded, SurfaceError
     }
     let ones = vec![1.0; (du - a + 1) * (dv - b + 1)];
     let ones = defect(Bernstein2::new(du - a, dv - b, ones))?;
-    defect(f.mul(&Bounded::exact(ones)))
+    Ok(defect(f.mul(&Bounded::exact(ones)))?)
 }
 
 /// An upper bound of `|s| / area` over the piece, or `None` where `area` is not proved positive.

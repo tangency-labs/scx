@@ -11,6 +11,7 @@ use scx_bodyq::{faces_contact, tight_body_box, tight_box};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -329,6 +330,138 @@ fn a_ridge_is_the_nearest_place_of_its_face() {
         assert!(
             lo <= 0.25 + 1e-12 && 0.25 - 1e-12 <= hi && hi - lo <= 1e-4,
             "ridge at {at}: {lo} to {hi}"
+        );
+    }
+}
+
+/// A square tube 10 high round `z`, closed round `u`, whose corners bulge from 5 out to 7 half way
+/// up; the corner on the `+x` side is the net's line `u = at`.
+fn ring(at: usize) -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut rows = Vec::new();
+    for i in 0..5 {
+        let (x, y) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][(i + 4 - at) % 4];
+        for (r, z) in [(5.0, 0.0), (9.0, 5.0), (5.0, 10.0)] {
+            rows.push([r * x, r * y, z]);
+        }
+    }
+    let net = NurbsSurface::new(u, v, Net::new(5, 3, rows).unwrap(), None).unwrap();
+    net.with_period(ParamAxis::U).unwrap()
+}
+
+/// The part of a closed net from `a` to `b` round it, a sheet.
+fn part(net: &NurbsSurface<3>, a: f64, b: f64) -> Brep {
+    let doc = Document::default();
+    let outline = [[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]];
+    let (draft, _) = net_lid(net, &outline, None, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// PF11373: a corner of a closed net, on each of its lines and on its cut, in the whole turn and in
+/// a part about the corner.
+#[test]
+fn a_ridge_of_a_closed_net_is_boxed() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for at in 0..4_u8 {
+            let net = ring(usize::from(at));
+            let got = boxed(&part(&net, 0.0, 4.0), proofs);
+            let want = [-7.0, -7.0, 0.0, 7.0, 7.0, 10.0];
+            holds(&format!("{proofs:?} at {at}"), &got, want, 3e-5);
+            let mid = if at == 0 { 4.0 } else { f64::from(at) };
+            for (a, b) in [(0.5, 0.5), (0.5, 0.25)] {
+                let got = boxed(&part(&net, mid - a, mid + b), proofs);
+                assert!((7.0..7.0 + 3e-5).contains(&got.max().x), "{at}: {got:?}");
+            }
+        }
+    }
+}
+
+/// PF11373: a closed net whose two ends are apart by less than a period's proof allows. The slopes
+/// on both sides of the cut rise, and the surface steps down there, so its largest value is what
+/// it tends to at the cut. Without the step it is on a line further on. So too where the net's knots
+/// end at 0, and a count of the turns is one off beside the cut.
+#[test]
+fn a_step_at_the_cut_of_a_closed_net_is_boxed() {
+    let e = 1.0 / 4096.0;
+    let plain = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let moved = [-4.0, -4.0, -3.0, -2.0, -1.0, 0.0, 0.0];
+    let step = 2.0 * e;
+    for (knots, (from, to), step, top) in [
+        (plain, (3.5, 4.5), step, e),
+        (plain, (3.5, 4.5), 0.0, e / 4.0),
+        (moved, (-0.5, 0.5), step, e),
+        (moved, (-0.5, 0.5), 0.0, e / 4.0),
+        // (a face that ends on the cut to the bit has its edge on the step's other side)
+        (moved, (-0.5, f64::EPSILON), step, e),
+        // clear of the cut: the line 1 of the net
+        (moved, (-3.5, -0.5), step, e / 2.0),
+    ] {
+        let u = KnotVector::new(1, knots.to_vec()).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut rows = Vec::new();
+        let lines = [
+            (0.0, 0.0, 0.0),
+            (1.0, e / 2.0, 0.0),
+            (0.0, -1.0, 0.0),
+            (-1.0, -1.0, 0.0),
+            (0.0, 0.0, step),
+        ];
+        for (x, up, middle) in lines {
+            for (y, z) in [(0.0, -1.0), (0.5, 1.0 + middle), (1.0, -1.0)] {
+                rows.push([1_048_576.0 + x, y, z + up]);
+            }
+        }
+        let net = NurbsSurface::new(u, v, Net::new(5, 3, rows).unwrap(), None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        assert_eq!(net.steps_at_cut(ParamAxis::U), step > 0.0);
+        let body = part(&net, from, to);
+        let face = body.faces().next().unwrap();
+        let whole = Extent2d::from_bounds(from, 0.0, to, 1.0).unwrap();
+        let range = face.surface().along(Vec3::Z, whole).unwrap().range;
+        assert!(range.hi >= top, "{from} {to}: {range:?} for {top}");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let z = boxed(&body, proofs).max().z;
+            assert!(
+                (top..top + 3e-5).contains(&z),
+                "{proofs:?} {from} {to}: {z} for {top}"
+            );
+        }
+    }
+}
+
+/// PF11373: the gap from a flat sheet to the corner of a closed net, on each of its lines.
+#[test]
+fn a_ridge_of_a_closed_net_is_its_nearest_place() {
+    let doc = Document::default();
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = vec![
+        [8.0, -9.0, -5.0],
+        [8.0, -9.0, 15.0],
+        [8.0, 9.0, -5.0],
+        [8.0, 9.0, 15.0],
+    ];
+    let sheet = NurbsSurface::new(line(), line(), Net::new(2, 2, rows).unwrap(), None);
+    let (draft, _) = net_lid(&sheet.unwrap(), &WHOLE, None, &doc).unwrap();
+    let sheet = draft.finish(&doc).unwrap().0;
+    let faces = |b: &Brep| b.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+    for at in 0..4 {
+        let body = part(&ring(at), 0.0, 4.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let gap = faces_contact(
+            &body,
+            &faces(&body),
+            &sheet,
+            &faces(&sheet),
+            Aim::Width(1e-4),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let (lo, hi) = (gap.gap.lower(), gap.gap.upper());
+        assert!(
+            lo <= 1.0 + 1e-12 && 1.0 - 1e-12 <= hi && hi - lo <= 1e-4,
+            "corner at {at}: {lo} to {hi}"
         );
     }
 }

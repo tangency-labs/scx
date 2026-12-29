@@ -5,12 +5,12 @@
 //!
 //! All from [`turned`] to [`acos`] follows a version with a proof (research note 70, section 4.4,
 //! says where it is and what it covers): a value that the fast path returns is the double nearest
-//! to the true angle.
+//! to the true angle. The functions in `inverse` have a proof too.
 //!
 //! [`two_prod_err`] has four uses here. In `q d`, `q` is above `2^-61` and at most 1, and `d` and the
 //! product are in `[2^-501, 2^501]`. In `off gh`, `gh` is in `[1/2, 1]`, and `off` is `+0` or its size
 //! is in `(2^-61, 2^-6)`. The two squares of [`other_leg`] have a factor in `[2^-53, 1]`. So all
-//! factors but a zero are in its range, and for `+0` both of its forms give `+0`.
+//! factors are in its range, which permits a zero. The proof covers this too.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, in the same way as for `exp` (the module docs of
 //! `fmath`), before and after: `atan` 34 ns and 17 ns, `atan2` 41 ns and 28 ns (wasm32: 45 ns and
@@ -293,7 +293,7 @@ mod tests {
         }
     }
 
-    /// `atan` against the function before the fast path, which is [`atan_rare`], bit for bit.
+    /// `atan` against the rare path alone, which is [`atan_rare`], bit for bit.
     /// Where [`Counts::add`] says so, also against the last phase, `accurate::atan`, and against
     /// the test kit's `mp::atan`, which shares no code with them.
     fn one(x: f64, counts: &mut Counts) {
@@ -441,9 +441,8 @@ mod tests {
         assert!(c2.left > 300, "atan2: {} of {}", c2.left, c2.taken);
     }
 
-    /// `asin` and `acos` of `x` and `-x` against [`asin_rare`] and [`acos_rare`], bit for bit. The
-    /// first is `asin` before the fast path, and the second is `acos` without the fast path that it
-    /// had. Where [`Counts::add`] says so, also as in [`one`].
+    /// `asin` and `acos` of `x` and `-x` against the rare paths alone, which are [`asin_rare`] and
+    /// [`acos_rare`], bit for bit. Where [`Counts::add`] says so, also as in [`one`].
     fn sines(x: f64, asins: &mut Counts, acoses: &mut Counts) {
         let a = x.abs();
         let inside = (TINY..1.0).contains(&a);
@@ -513,8 +512,14 @@ mod tests {
                 sines(ulps(1.0 / c, i), &mut c1, &mut c2);
             }
         }
-        // The limits of the fast paths, and 1/2, from which 1 - x is exact.
-        for x in [1.0, DIAGONAL, TINY, 0.5, pow2(-54), f64::MIN_POSITIVE] {
+        // The limits of the fast paths, 1/2, from which 1 - x is exact, and 2^-60, below which
+        // `acos_rare` gives pi/2 at once.
+        for e in [-1, -54, -60, -1022] {
+            for i in -200..=200 {
+                sines(ulps(pow2(e), i), &mut c1, &mut c2);
+            }
+        }
+        for x in [1.0, DIAGONAL, TINY] {
             for i in -200..=200 {
                 sines(ulps(x, i), &mut c1, &mut c2);
             }

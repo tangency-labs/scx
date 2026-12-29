@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Resolution;
@@ -1430,13 +1431,81 @@ impl Screw {
         out.unwrap_or_else(|| Point3::new(T::undefined(), T::undefined(), T::undefined()))
     }
 
-    /// `S` at `u` for the profile point `p` by the formula of span `i` alone, continued past the
-    /// span's ends where `u` reaches out of it.
-    pub(crate) fn on_span<T: Trig>(&self, i: usize, u: T, p: Point3<T>) -> Point3<T> {
-        let sp = self.span(i);
-        let theta = sp.theta(u);
-        let lift = T::lift(self.pitch) / tau_in::<T>() * theta;
-        self.place_from(&self.placing(p), theta, theta.sin_cos(), None, lift, sp.seg)
+    /// The Taylor coefficients `S^(i,j) / (i! j!)`, `i + j <= N`, over `u` by the formula of span
+    /// `span` alone, continued past the span's ends where `u` reaches out of it, and over the
+    /// stretch of the generator whose Taylor coefficients are `of`. Undefined past `of`'s last.
+    ///
+    /// A function of `u` times one of `v` in every term, so each coefficient is a product or two,
+    /// and those in `u` are closed forms: with `x = a (u - m)` and `q = 1 / (1 - i x)` the turn is
+    /// `e^(i theta) = e^(i m) (2 q - 1)`, whose `n`-th coefficient is `2 e^(i m) (i a)^n q^(n + 1)` for `n >= 1`,
+    /// and `theta' = 2 a Re q`.
+    // perf: the same formulas run on jets in both variables took some forty products of jets a
+    // reading, nearly all of them of zeros (row PF11524).
+    pub(crate) fn coefficients<const N: usize>(
+        &self,
+        span: usize,
+        u: Ivl,
+        of: &[Vec3<Ivl>],
+    ) -> SurfaceJet<Vec3<Ivl>, N> {
+        let k = self.axis.as_vec().map(Ivl::from);
+        let whole = Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+        let across: Vec<(Ivl, Vec3<Ivl>, Vec3<Ivl>)> = (of.iter().take(N + 1).enumerate())
+            .map(|(j, &p)| {
+                let w = if j == 0 {
+                    p - self.origin.to_vec().map(Ivl::from)
+                } else {
+                    p
+                };
+                let along = w.dot(k);
+                let r = w - k * along;
+                (along, r, k.cross(r))
+            })
+            .collect();
+        let (turn, theta) = self.span(span).turn_series(u, N);
+        let lambda = Ivl::from(self.pitch) / tau_in::<Ivl>();
+        // the law's part, of `u` alone: its direction turned, times its offset
+        let law = self.law.as_ref().map(|l| {
+            let seg = self.span(span).seg;
+            let e = self.radial.map(Ivl::from);
+            let ke = k.cross(e);
+            let (_, slope) = l.slope(seg);
+            let offset = |n: usize| match theta.get(n) {
+                Some(&t) if n == 0 => l.offset_on(seg, t),
+                Some(&t) => slope * t,
+                None => Ivl::whole(),
+            };
+            (0..=N)
+                .map(|i| {
+                    let mut sum = Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0));
+                    for (a, &(c, s)) in turn.iter().enumerate().take(i + 1) {
+                        sum = sum + (e * c + ke * s) * offset(i - a);
+                    }
+                    sum
+                })
+                .collect::<Vec<_>>()
+        });
+        SurfaceJet::from_fn(|i, j| {
+            let (Some(&(c, s)), Some(&t), Some(&(along, r, kr))) =
+                (turn.get(i), theta.get(i), across.get(j))
+            else {
+                return whole;
+            };
+            let mut out = r * c + kr * s;
+            if j == 0 {
+                if let Some(l) = law.as_ref().and_then(|l| l.get(i)) {
+                    out = out + *l;
+                }
+                let lift = lambda * t;
+                out = if i == 0 {
+                    self.origin.to_vec().map(Ivl::from) + k * (along + lift) + out
+                } else {
+                    k * lift + out
+                };
+            } else if i == 0 {
+                out = k * along + out;
+            }
+            out
+        })
     }
 
     /// Enclosures of `(S_u, S_v)` over the net's parameters `u` (each span it meets, joined,
@@ -1690,6 +1759,33 @@ impl Span {
         let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
         let scale = s / c * T::lift(2.0) / (t1 - t0);
         m + T::lift(2.0) * (scale * (u - m)).atan()
+    }
+
+    /// The Taylor coefficients over `u` to order `n` of `(cos theta, sin theta)` and of `theta`
+    /// on this span ([`Screw::coefficients`]).
+    fn turn_series(&self, u: Ivl, n: usize) -> (Vec<(Ivl, Ivl)>, Vec<Ivl>) {
+        let one = Ivl::from(1.0);
+        let two = Ivl::from(2.0);
+        let (t0, t1) = (Ivl::from(self.t0), Ivl::from(self.t1));
+        let m = (t0 + t1) * Ivl::from(0.5);
+        let (s, c) = ((t1 - t0) * Ivl::from(0.25)).sin_cos();
+        let a = s / c * two / (t1 - t0);
+        let x = a * (u - m);
+        let at = m + two * x.atan();
+        let (s, c) = at.sin_cos();
+        let (sm, cm) = m.sin_cos();
+        let re = one / (one + x.square());
+        let q = (re, x * re);
+        let (mut turn, mut theta) = (vec![(c, s)], vec![at]);
+        // `(i a)^k q^(k + 1)`
+        let mut w = q;
+        for k in 1..=n {
+            theta.push(two * a * w.0 / Ivl::from(k as f64));
+            let z = (w.0 * q.0 - w.1 * q.1, w.0 * q.1 + w.1 * q.0);
+            w = (-(a * z.1), a * z.0);
+            turn.push((two * (cm * w.0 - sm * w.1), two * (sm * w.0 + cm * w.1)));
+        }
+        (turn, theta)
     }
 
     /// The middle and the `x` scale `2 tan(w / 4) / w`, in `f64`.

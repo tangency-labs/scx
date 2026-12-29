@@ -9,15 +9,16 @@
 //! `number of PMI presentation elements`, `equivalent unicode string` and the tessellated
 //! figures NIST's files add for presentation elements.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_p21::product::representation_params;
 use scx_p21::units::length_mm;
 
+use super::property::{Checks, checks};
 use crate::units::scaled;
 use crate::validation::scale;
-
-const PROPERTY: &str = "pmi validation property";
 
 /// What a file states of one PMI element.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,62 +30,44 @@ pub struct Stated {
     pub area: Option<f64>,
     /// `affected curve length`: the length of the edges it names, mm.
     pub length: Option<f64>,
-    /// `datum references`: a tolerance's datums as the file lists them (`A,B,C`; `none`).
-    pub datum_references: Option<String>,
+    /// `datum references`: a tolerance's datums as the file lists them (`A,B,C`; `none`). Elements
+    /// that one item states them of share the text.
+    pub datum_references: Option<Arc<str>>,
 }
 
 /// The element-level `pmi validation property` of each element of `ex` that states any of the
-/// three figures, in file order of the properties; an element with several properties has them
-/// merged, the first figure of a name kept. An area or a length in a unit whose size the file does
+/// three figures, in the order of the ids of the links that give the properties their values, whatever
+/// `DATA` section each is in; an element with several properties has them merged, the first figure of
+/// a name kept. An area or a length in a unit whose size the file does
 /// not state ([`length_mm`]) is no figure. A property on a `PRODUCT_DEFINITION_SHAPE` is the
-/// part's own ([`counts`](super::counts)).
+/// part's own ([`counts`](super::counts)). A property is one by its name or its description. The
+/// properties of a file may list a million items together, or as many as it has entities: one that
+/// would pass that is in [`Checks::left_out`], and its element is missing or lacks what that property states.
 #[must_use]
-pub fn stated(ex: &Exchange) -> Vec<Stated> {
-    let mut out: Vec<Stated> = Vec::new();
-    for (_, link) in ex.in_id_order().iter() {
-        let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
-            continue;
-        };
-        let (Some(property), Some(rep)) = (
-            link.first().and_then(Param::as_ref_id),
-            link.get(1).and_then(Param::as_ref_id),
-        ) else {
-            continue;
-        };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
-            continue;
-        };
-        let named = p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(PROPERTY));
-        let Some(entity) = p.get(2).and_then(Param::as_ref_id).filter(|&s| {
-            ex.get(s)
-                .is_some_and(|e| !e.has("PRODUCT_DEFINITION_SHAPE"))
-        }) else {
-            continue;
-        };
-        if !named {
-            continue;
-        }
-        let items = ex
-            .get(rep)
-            .and_then(representation_params)
-            .and_then(|r| r.get(1))
-            .and_then(Param::as_list)
-            .unwrap_or(&[]);
+pub fn stated(ex: &Exchange) -> Checks<Stated> {
+    stated_by(ex, |text| Arc::from(text))
+}
+
+/// [`stated`], with `copy` making the text of an item to keep. Many properties may name one item, and
+/// its text can be as long as the file, so an item is copied once, and only where an element keeps it.
+fn stated_by(ex: &Exchange, mut copy: impl FnMut(&str) -> Arc<str>) -> Checks<Stated> {
+    // The text of each item kept.
+    let mut texts: BTreeMap<u64, Arc<str>> = BTreeMap::new();
+    // Where each element is in `out`.
+    let mut places: BTreeMap<u64, usize> = BTreeMap::new();
+    let element = |id| (!ex.get(id)?.has("PRODUCT_DEFINITION_SHAPE")).then_some(id);
+    checks(ex, element, |given, out: &mut Vec<Stated>| {
+        let entity = given.on;
         let mut found = Stated {
             entity,
             ..Stated::default()
         };
-        for item in items.iter().filter_map(Param::as_ref_id) {
+        let mut datums = None;
+        for item in given.items.iter().filter_map(Param::as_ref_id) {
             let Some(e) = ex.get(item) else { continue };
             if let Some(d) = e.record("DESCRIPTIVE_REPRESENTATION_ITEM") {
                 if d.first().and_then(Param::as_str) == Some("datum references") {
-                    found.datum_references = d.get(1).and_then(Param::as_str).map(str::to_owned);
+                    datums = d.get(1).and_then(Param::as_str).map(|text| (item, text));
                 }
                 continue;
             }
@@ -127,17 +110,74 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
                 _ => {}
             }
         }
-        if found.area.is_none() && found.length.is_none() && found.datum_references.is_none() {
-            continue;
+        if found.area.is_none() && found.length.is_none() && datums.is_none() {
+            return true;
         }
-        match out.iter_mut().find(|s| s.entity == entity) {
-            Some(s) => {
-                s.area = s.area.or(found.area);
-                s.length = s.length.or(found.length);
-                s.datum_references = s.datum_references.take().or(found.datum_references);
+        let place = *places.entry(entity).or_insert(out.len());
+        if place == out.len() {
+            out.push(Stated {
+                entity,
+                ..Stated::default()
+            });
+        }
+        if let Some(s) = out.get_mut(place) {
+            s.area = s.area.or(found.area);
+            s.length = s.length.or(found.length);
+            if let (None, Some((item, text))) = (&s.datum_references, datums) {
+                let text = texts.entry(item).or_insert_with(|| copy(text));
+                s.datum_references = Some(Arc::clone(text));
             }
-            None => out.push(found),
+        }
+        true
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    /// The elements of a file where the property of each link is of one of `of`, all with one
+    /// representation, and how many bytes were copied for them.
+    fn copied(of: &[u64]) -> (Vec<Stated>, usize) {
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('t','',(''),(''),'','','');\nFILE_SCHEMA(('AP242'));\nENDSEC;\nDATA;\n\
+             #1=REPRESENTATION('',(#2),$);\n\
+             #2=DESCRIPTIVE_REPRESENTATION_ITEM('datum references','A,B,C');\n\
+             #10=DATUM('','',$,.F.,'A');\n#11=DATUM('','',$,.F.,'B');\n#12=DATUM('','',$,.F.,'C');\n",
+        );
+        for (id, of) in (100..).step_by(2).zip(of) {
+            write!(
+                text,
+                "#{id}=PROPERTY_DEFINITION('p','pmi validation property',#{of});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#1);\n",
+                id + 1
+            )
+            .unwrap();
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let mut bytes = 0;
+        let read = stated_by(&ex, |s| {
+            bytes += s.len();
+            Arc::from(s)
+        });
+        assert_eq!(read.left_out, []);
+        (read.stated, bytes)
+    }
+
+    #[test]
+    fn a_text_many_links_name_is_copied_once() {
+        for (of, elements) in [(&[10, 10, 10, 10], 1), (&[10, 11, 12, 11], 3)] {
+            let (stated, bytes) = copied(of);
+            assert_eq!((stated.len(), bytes), (elements, "A,B,C".len()));
+            let texts = stated.iter().map(|s| s.datum_references.as_ref().unwrap());
+            assert!(texts.clone().all(|t| &**t == "A,B,C"));
+            let first = stated[0].datum_references.as_ref().unwrap();
+            assert!(texts.clone().all(|t| Arc::ptr_eq(t, first)));
         }
     }
-    out
 }

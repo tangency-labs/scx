@@ -514,6 +514,29 @@ fn one_station_is_the_start_and_each_drop_is_charged() {
     ));
 }
 
+/// A count is the caller's and may be more than can be held: beside planes, and on a seam, whose
+/// drops cost nothing to read, it ends at the grant or at the stop.
+#[test]
+fn a_huge_count_ends_at_the_grant_or_the_stop() {
+    let (stadium, f) = stadium();
+    let joint = between(&stadium, f.walls[0][0], f.walls[0][1])[0];
+    let (r, h) = (Length::from_mm(2.0), Length::from_mm(5.0));
+    let rod = cylinder(&Frame::WORLD, r, h, &doc()).unwrap().body;
+    let seam = seams(&rod)[0];
+    for (body, e) in [(&stadium, joint), (&rod, seam)] {
+        for grant in [0, 1000] {
+            let ask = |stop: &Stop| {
+                let mut b = Budget::new(grant);
+                seam_stations(body, e, usize::MAX, &mut b, stop).unwrap_err()
+            };
+            let stopped = Stop::new();
+            assert!(matches!(ask(&stopped), BodyqError::Exhausted { .. }));
+            stopped.set();
+            assert_eq!(ask(&stopped), BodyqError::Cancelled);
+        }
+    }
+}
+
 /// `body` with the NURBS face `f`'s net given interior knots at `at` along u: the same
 /// surface, cut into more cells.
 fn refined(body: &Brep, f: FaceId, at: &[f64]) -> Brep {
@@ -556,9 +579,10 @@ fn a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost() {
     near(&many, Order::G0, 0.0, 1e-9);
     near(&many, Order::G1, 0.25 * std::f64::consts::PI, 1e-9);
     sampled_past_g2(&many);
-    // a few pieces per line, not a split to the rounding at each (615 before, 46 after)
+    // a few pieces per line, not a split to the rounding at each (615 before, 46 after), and for each
+    // claim the line and the cuts made at it
     assert!(
-        cost <= one_cost + 4 * lines.len() as u64,
+        cost <= one_cost + 12 * lines.len() as u64,
         "{cost} vs {one_cost}"
     );
 }

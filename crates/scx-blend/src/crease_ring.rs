@@ -818,7 +818,7 @@ fn cut_turn(
             }
         }
         let on: Vec<_> = on.iter().map(|(s, n)| (*s, &**n)).collect();
-        match scx_check::sharp_places(&piece, &on, budget) {
+        match scx_check::sharp_places(&piece, &on, budget, stop) {
             Ok(at) => Ok(Some(at)),
             Err(scx_check::CheckError::Exhausted { limit }) => {
                 Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }))

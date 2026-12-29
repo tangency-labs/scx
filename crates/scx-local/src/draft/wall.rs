@@ -213,7 +213,7 @@ pub(super) fn past_creases(
             continue;
         }
         let high = [x, y]
-            .map(|q| ((q - d.origin).dot(d.normal) / across).abs())
+            .map(|q| (d.above(q) / across).abs())
             .into_iter()
             .fold(0.0_f64, f64::max);
         let moved = high * scx_num::fmath::tan(d.angle).abs();
@@ -350,7 +350,7 @@ pub(super) fn wall_checked(
     }
     // Heights along the pull above the neutral plane; the section is the rows' first points
     // moved down to it.
-    let height = |x: Point3| (x - d.origin).dot(d.normal) / normal_across;
+    let height = |x: Point3| d.above(x) / normal_across;
     let generator_points: Vec<[f64; 3]> = rows
         .iter()
         .map(|&(a, _, _)| (a - p * height(a)).to_array())
@@ -542,7 +542,7 @@ pub(super) fn given_edges(
         if wn == 0.0 {
             continue;
         }
-        let foot = old.origin() + w * ((d.origin - old.origin()).dot(d.normal) / wn);
+        let foot = old.origin() - w * (d.above(old.origin()) / wn);
         if analytic && !smooth(body, [fa, fb], d, old, foot) {
             continue;
         }

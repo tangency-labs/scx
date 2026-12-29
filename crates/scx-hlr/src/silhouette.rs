@@ -41,6 +41,7 @@ use scx_num::invert::Inversion;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as, recognize,
 };
@@ -466,6 +467,22 @@ pub(crate) fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
     }
 }
 
+/// The box on the knots of `n` that holds every point of it over `uv`: `uv` cut to them, and all of
+/// them in a direction `n` repeats in where `uv` passes its seam. `None` where the box misses them.
+fn on_knots(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Extent2d> {
+    let own = |axis: ParamAxis, e: Extent1d| {
+        let (a, b) = n.knot_vector(axis).ends();
+        if n.read_in_place(axis, e.min(), e.max()) {
+            Extent1d::new(e.min().max(a), e.max().min(b))
+        } else {
+            Extent1d::new(a, b)
+        }
+    };
+    let u = own(ParamAxis::U, uv.x_interval())?;
+    let v = own(ParamAxis::V, uv.y_interval())?;
+    Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
+}
+
 impl Run<'_, '_> {
     /// The face's quadric (recognised, for a NURBS face), or why it has none.
     pub(crate) fn quadric(&mut self) -> Result<Result<Quadric, Why>, HlrError> {
@@ -493,8 +510,9 @@ impl Run<'_, '_> {
             Surface::Procedural(_) => return Ok(Err(Why::Freeform)),
             Surface::Nurbs(n) => {
                 // The face's uv box is padded by its pcurves' rounding; recognition is
-                // asked only over the surface's own domain.
-                let Some(over) = uv.intersect(n.domain()) else {
+                // asked only over the surface's own domain: all of it in a direction the box
+                // leaves it across the net's seam (row PF11101).
+                let Some(over) = on_knots(n, &uv) else {
                     return Ok(Err(Why::Freeform));
                 };
                 let found = recognize(

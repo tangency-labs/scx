@@ -5,7 +5,7 @@
 
 **Purpose:** Field graph v1 and scalar extensions v2.
 
-**Layer:** 1 · **Path:** `scx_field` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 70 (70 with a doc comment)
+**Layer:** 1 · **Path:** `scx_field` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 71 (71 with a doc comment)
 
 ### Entry-point functions
 
@@ -27,6 +27,7 @@
 | `Graph::to_bytes` | `fn to_bytes(&self) -> Result<Vec<u8>, Error>` | [codec.rs](../../crates/scx-field/src/codec.rs) | Encode a validated graph, preserving floating-point bits. |
 | `Graph::from_bytes` | `fn from_bytes(bytes: &[u8]) -> Result<Self, Error>` | [codec.rs](../../crates/scx-field/src/codec.rs) | Decode one graph. Reject oversized, truncated, trailing or malformed input. |
 | `Graph::validate` | `fn validate(&self) -> Result<(), Error>` | [lib.rs](../../crates/scx-field/src/lib.rs) | Validate storage and parameters. External keys resolve only at query time. |
+| `Graph::validate_with_stop` | `fn validate_with_stop(&self, stop: &Stop) -> Result<(), Error>` | [lib.rs](../../crates/scx-field/src/lib.rs) | Like `Self::validate`, polling cancellation during the node scan. The caller accounts for graph work separately. This does not resolve external keys or perform field queries. |
 | `scx_field::GraphBuilder` | `struct GraphBuilder` | [builder.rs](../../crates/scx-field/src/builder.rs) | Build a field in evaluation order. Reuse returned IDs for shared subexpressions. IDs are local indices. Do not mix them between builders. |
 | `GraphBuilder::new` | `fn new() -> Self` | [builder.rs](../../crates/scx-field/src/builder.rs) | Begin an empty graph. |
 | `GraphBuilder::push` | `fn push(&mut self, node: Node) -> Result<Id, Error>` | [builder.rs](../../crates/scx-field/src/builder.rs) | Append any node, including analytic primitives and external references. |

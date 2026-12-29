@@ -7,7 +7,8 @@
 //! be missed, so finding none is no claim that there is none. The mesh, the pairs of blocks read,
 //! the pairs tried and the pieces enclosed for them are all limited by constants; a surface that
 //! reaches a limit gets the same answer as one where nothing is found. One with too many spans for
-//! the mesh is known by its knots, before anything is read. Everything else is charged to the
+//! the mesh is known by its knots, before anything is read ([`NurbsSurface::crosses_itself_anywhere`]
+//! searches it on fewer lines). Everything else is charged to the
 //! caller's budget as it is done, and running out of that is an error, as a stop is.
 //!
 //! **A crossing** is what is proved at a pair (`cross::proved`): one sheet passes through a patch
@@ -128,11 +129,39 @@ impl NurbsSurface<3> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Crossing>> {
+        self.sought(zone, false, budget, stop)
+    }
+
+    /// [`NurbsSurface::crosses_itself`] over all of a surface of any number of spans: where it has
+    /// too many for the mesh, the mesh begins with lines spread evenly over the domain, not one on
+    /// each knot line, and is finer where the surface turns as ever. The mesh covers the domain, and
+    /// may have no line in a span.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::crosses_itself`].
+    pub fn crosses_itself_anywhere(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Crossing>> {
+        self.sought(zone, true, budget, stop)
+    }
+
+    fn sought(
+        &self,
+        zone: f64,
+        any: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Crossing>> {
         if !(zone.is_finite() && zone >= 0.0) {
             return Err(NurbsSurfaceError::Tolerance { value: zone });
         }
         let found = self.searched(
             zone,
+            any,
             &mut Work {
                 budget,
                 stop,
@@ -146,9 +175,9 @@ impl NurbsSurface<3> {
         Ok(found)
     }
 
-    fn searched(&self, zone: f64, work: &mut Work<'_>) -> Result<Option<Crossing>> {
+    fn searched(&self, zone: f64, any: bool, work: &mut Work<'_>) -> Result<Option<Crossing>> {
         // Before anything is read or listed.
-        if !find::fits(self) {
+        if !any && !find::fits(self) {
             return Ok(None);
         }
         let Some(sheet) = Sheet::new(self, zone, work)? else {
@@ -206,7 +235,7 @@ mod tests {
                 pieces: PIECES,
                 stopped_at,
             };
-            let found = s.searched(1.0e-5, &mut work);
+            let found = s.searched(1.0e-5, false, &mut work);
             (found, budget.used())
         };
         let (found, used) = run(u64::MAX);

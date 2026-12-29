@@ -297,16 +297,31 @@ impl Bound<'_> {
                 (best, s) = (d, t);
             }
         }
-        for _ in 0..24 {
-            let j = self.curve.jet::<1>(s, Approach::Above);
-            let [d] = j.d;
-            let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(lo, hi);
-            if next.is_nan() || (next - s).abs() <= 1e-15 * w {
-                break;
+        let newton = |mut s: f64| {
+            for _ in 0..24 {
+                let j = self.curve.jet::<1>(s, Approach::Above);
+                let [d] = j.d;
+                let next = (s + (p - j.point).dot(d) / d.dot(d)).clamp(lo, hi);
+                if next.is_nan() || (next - s).abs() <= 1e-15 * w {
+                    break;
+                }
+                s = next;
             }
-            s = next;
+            s
+        };
+        let from = |t: f64| self.curve.point(t).distance_squared(p);
+        // a whole closed curve's two ends are one place, and the samples do not say on which side of
+        // it the nearest is (row `PF11409`)
+        let other = if s == lo { hi } else { lo };
+        if (s == lo || s == hi)
+            && lo == self.lo
+            && hi == self.hi
+            && self.ends.first() == self.ends.last()
+        {
+            let (one, two) = (newton(s), newton(other));
+            return if from(two) < from(one) { two } else { one };
         }
-        s
+        newton(s)
     }
 
     /// The direction the edge is gone along at `t`, on the side `i` of it (0: the piece that
@@ -1683,6 +1698,7 @@ impl<'a, 'b> Pair<'a, 'b> {
             (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
         ] {
             if let Some((length, gap)) = self.run_along(on, other, lo, hi, budget, stop)? {
+                let [from, to] = abreast(on, other, [lo, hi], [from, to], shared);
                 let joints = shared == [true; 2];
                 let ends = [(lo, from, shared[0]), (hi, to, shared[1])];
                 match self.past(on, other, ends, budget) {
@@ -2422,6 +2438,43 @@ pub fn loops_crossed(
         }
     }
     Ok(None)
+}
+
+/// The parameters on `other` of a run's two ends, where one is the vertex a closed `other` starts and
+/// ends at: of its two parameters there, the one the run goes to along `other` (row `PF11409`: a
+/// round's whole ring that touches a side at its own vertex). Told at the run's other end, which is
+/// one place of `other` alone, by which way the run leaves it: the run is proved along `other` all the
+/// way, and that vertex is where it ends. As given where the two directions there are not within 60
+/// degrees of one line, or that end is by the vertex too.
+fn abreast(
+    on: &Bound<'_>,
+    other: &Bound<'_>,
+    [lo, hi]: [f64; 2],
+    [from, to]: [f64; 2],
+    shared: [bool; 2],
+) -> [f64; 2] {
+    let told = [from, to];
+    if other.ends[0] != other.ends[1] || shared[0] == shared[1] {
+        return told;
+    }
+    let (side, at, onto) = if shared[0] {
+        (1, hi, to)
+    } else {
+        (0, lo, from)
+    };
+    if !(other.lo < onto && onto < other.hi) {
+        return told;
+    }
+    let (run, along) = (on.heading(at, side, false), other.heading(onto, 0, false));
+    let (dot, least) = (run.dot(along), Ivl::from(0.5) * run.norm() * along.norm());
+    let end = if dot.lo > least.hi {
+        other.hi
+    } else if dot.hi < -least.hi {
+        other.lo
+    } else {
+        return told;
+    };
+    if shared[0] { [end, to] } else { [from, end] }
 }
 
 /// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`

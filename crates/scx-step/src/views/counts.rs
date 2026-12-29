@@ -10,15 +10,13 @@ use std::collections::BTreeMap;
 
 use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Exchange, Param};
-use scx_p21::product::representation_params;
 
 use super::{Camera, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Callout, Readers, Shows, refs};
+use crate::callouts::{self, Callout, Readers, Shows};
+use crate::pmi::property::{Checks, checks};
 
-/// The name every PMI validation property carries.
-const PROPERTY: &str = "pmi validation property";
-/// Most items the properties of one file have together, and most points its camera checks have.
+/// Most points the camera checks of one file have together.
 const MAX_POINTS: usize = 1_000_000;
 
 /// A count of annotations or views.
@@ -95,94 +93,81 @@ pub struct Stated {
     pub figure: Figure,
 }
 
-/// Every figure the file's PMI validation properties state of parts, models and views, in file
-/// order. A figure that is no number, or a pair of lists that does not match, is not read.
+/// Every figure the file's PMI validation properties state of parts, models and views, in the
+/// order of the ids of the links that give the properties their values, whatever `DATA` section each
+/// is in. A figure that is no number, or a pair of lists that does not match, is not read. The
+/// properties of a file may list a million items together, or as many as it has entities, and its
+/// camera checks a million points: a property that would pass either is in [`Checks::left_out`].
 #[must_use]
-pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
-    let mut out = Vec::new();
+pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Checks<Stated> {
     let mut readers = Readers::new(ex, opts);
-    let (mut left, mut items) = (MAX_POINTS, MAX_POINTS);
-    for (_, link) in ex.instances() {
-        if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
-            continue;
-        }
-        let at = |k: usize| link.params().get(k).and_then(Param::as_ref_id);
-        let (Some(property), Some(rep)) = (at(0), at(1)) else {
-            continue;
-        };
-        let Some(on) = stated_of(ex, property) else {
-            continue;
-        };
-        let p = ex
-            .get(rep)
-            .and_then(representation_params)
-            .unwrap_or_default();
-        // Many properties may name one representation.
-        let listed = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
-        let Some(less) = items.checked_sub(listed) else {
-            continue;
-        };
-        items = less;
-        let context = p.get(2).and_then(Param::as_ref_id);
-        let (mut world, mut camera) = (None, None);
-        for e in refs(p.get(1)).filter_map(|i| ex.get(i)) {
-            let p = e.params();
-            let name = p.first().and_then(Param::as_str).unwrap_or("");
-            if e.name() == "COORDINATES_LIST" {
-                let slot = match name {
-                    "saved view world coordinates" => &mut world,
-                    "saved view camera coordinates" => &mut camera,
-                    _ => continue,
+    let mut left = MAX_POINTS;
+    checks(
+        ex,
+        |id| stated_of(ex, id),
+        |given, out| {
+            let on = given.on;
+            let context = given.representation.get(2).and_then(Param::as_ref_id);
+            let mut whole = true;
+            let (mut world, mut camera) = (None, None);
+            for e in given.items.iter().filter_map(|i| ex.get(i.as_ref_id()?)) {
+                let p = e.params();
+                let name = p.first().and_then(Param::as_str).unwrap_or("");
+                if e.name() == "COORDINATES_LIST" {
+                    let slot = match name {
+                        "saved view world coordinates" => &mut world,
+                        "saved view camera coordinates" => &mut camera,
+                        _ => continue,
+                    };
+                    let mm = readers.lengths(context).map(|r| r.units().len);
+                    let list = p.get(2).and_then(Param::as_list);
+                    *slot = None;
+                    if let (Ok(mm), Some(list)) = (mm, list) {
+                        match left.checked_sub(list.len()) {
+                            Some(less) => {
+                                left = less;
+                                *slot = points(list, mm);
+                            }
+                            None => whole = false,
+                        }
+                    }
+                    continue;
+                }
+                let Some(value) = p.get(1).and_then(callouts::measure) else {
+                    continue;
                 };
-                let mm = readers.lengths(context).map(|r| r.units().len);
-                *slot = mm.ok().and_then(|mm| points(p.get(2), mm, &mut left));
-                continue;
+                if name == "saved view scale" {
+                    out.push(Stated {
+                        on,
+                        figure: Figure::Scale(value),
+                    });
+                } else if let Some(count) = Count::of(name)
+                    && value >= 0.0
+                    && value.fract() == 0.0
+                    && value <= f64::from(u32::MAX)
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    out.push(Stated {
+                        on,
+                        figure: Figure::Count(count, value as u64),
+                    });
+                }
             }
-            let Some(value) = p.get(1).and_then(callouts::measure) else {
-                continue;
-            };
-            if name == "saved view scale" {
-                out.push(Stated {
-                    on,
-                    figure: Figure::Scale(value),
-                });
-            } else if let Some(count) = Count::of(name)
-                && value >= 0.0
-                && value.fract() == 0.0
-                && value <= f64::from(u32::MAX)
+            if let (Some(world), Some(camera)) = (world, camera)
+                && world.len() == camera.len()
             {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 out.push(Stated {
                     on,
-                    figure: Figure::Count(count, value as u64),
+                    figure: Figure::Position { world, camera },
                 });
             }
-        }
-        if let (Some(world), Some(camera)) = (world, camera)
-            && world.len() == camera.len()
-        {
-            out.push(Stated {
-                on,
-                figure: Figure::Position { world, camera },
-            });
-        }
-    }
-    out
+            whole
+        },
+    )
 }
 
-/// What the property definition `id` is of, if it is a PMI validation property of a part, a
-/// model or a view.
-fn stated_of(ex: &Exchange, id: u64) -> Option<On> {
-    let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
-    // Its name, or its description where the name is the figure's (NIST `stc_09`).
-    let is = |k: usize| {
-        let word = p.get(k).and_then(Param::as_str).unwrap_or("");
-        word.trim().eq_ignore_ascii_case(PROPERTY)
-    };
-    if !is(0) && !is(1) {
-        return None;
-    }
-    let of = p.get(2)?.as_ref_id()?;
+/// The part, model or view `#of` is.
+fn stated_of(ex: &Exchange, of: u64) -> Option<On> {
     let e = ex.get(of)?;
     if e.has("PRODUCT_DEFINITION_SHAPE") {
         Some(On::Part(of))
@@ -195,9 +180,7 @@ fn stated_of(ex: &Exchange, id: u64) -> Option<On> {
     }
 }
 
-fn points(list: Option<&Param>, mm: f64, left: &mut usize) -> Option<Vec<Point3>> {
-    let list = list?.as_list()?;
-    *left = left.checked_sub(list.len())?;
+fn points(list: &[Param], mm: f64) -> Option<Vec<Point3>> {
     list.iter()
         .map(|p| {
             let [x, y, z] = p.as_list()? else { return None };

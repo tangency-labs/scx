@@ -152,7 +152,7 @@ const STATIONS: usize = 9;
 /// # Errors
 ///
 /// As [`tangent_all_along`](crate::tangent_all_along), with any tolerance not finite or
-/// negative refused, and a screw's sweep `Unsupported`.
+/// negative refused.
 pub fn continuity(
     body: &Brep,
     edge: EdgeId,
@@ -161,7 +161,7 @@ pub fn continuity(
     stop: &Stop,
 ) -> Result<Continuity, BodyqError> {
     let claims = claims_of(tol)?;
-    let e = Edge::but_screws(body, edge)?;
+    let e = Edge::metered(body, edge, budget, stop)?;
     along(&e, &claims, budget, stop)
 }
 
@@ -171,7 +171,8 @@ pub fn continuity(
 /// a drop between stations may be larger. A seam (one analytic surface on both sides,
 /// oriented alike) has zero drops. One station is the edge's start, none an empty list (the
 /// pin's `continuity_along`, whose stations that say nothing scx keeps, with whole drops).
-/// One `budget` unit per drop read.
+/// One `budget` unit per drop read, one a station along a seam, and beside a face read through its
+/// use what is walked before the first, as [`crease_turns`](crate::crease_turns) says.
 ///
 /// # Errors
 ///
@@ -183,9 +184,14 @@ pub fn seam_stations(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Station>, BodyqError> {
-    let e = Edge::but_screws(body, edge)?;
-    let mut out = Vec::with_capacity(count);
+    let e = Edge::metered(body, edge, budget, stop)?;
+    // grown as the stations are read: `count` is the caller's, and may be more than can be held
+    let mut out = Vec::new();
     let sampled = sampled_of(&e);
+    if let Faces::Same = e.faces {
+        stop.check()?;
+        budget.charge(count as u64)?;
+    }
     stations(&e, &drop_claims(), count, budget, stop, |at, drops| {
         out.push(Station {
             at,
@@ -246,7 +252,10 @@ fn stations<const N: usize>(
         let mut drops = [Ivl::whole(); N];
         for (slot, claim) in drops.iter_mut().zip(claims.iter().copied()) {
             *slot = match &e.faces {
-                Faces::Same => Ivl::from(0.0),
+                Faces::Same => {
+                    stop.check()?;
+                    Ivl::from(0.0)
+                }
                 Faces::Uses { sides, .. } if !claim.reads_uses() => {
                     stop.check()?;
                     budget.charge(1)?;
@@ -519,7 +528,7 @@ pub fn join(
         angle,
         Claim::Bend(0, tolerance(tol.curvature)?),
     ];
-    let e = Edge::but_screws(body, edge)?;
+    let e = Edge::metered(body, edge, budget, stop)?;
     let mut widest: Option<Measured> = None;
     stations(&e, &[angle], STATIONS, budget, stop, |at, [bracket]| {
         if widest.is_none_or(|w| bracket.lo > w.bracket.lo) {

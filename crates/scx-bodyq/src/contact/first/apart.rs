@@ -9,7 +9,6 @@
 
 use scx_brep::{EdgeShape, FaceId};
 use scx_curve::Curve;
-use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -17,6 +16,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::super::{
@@ -312,10 +312,12 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
     match part {
         Part::Cell(c) if !on_domain_end(c) => {
             let over = past_steps(c);
-            let [x, y, z] = axes.map(|n| c.face.surface().along(n, over));
+            let [x, y, z] = axes.map(|n| c.face.surface().along(n, over.uv));
             let (x, y, z) = (x?, y?, z?);
-            let du = Vec3::new(x.du, y.du, z.du);
-            Some(Runs(du, Some(Vec3::new(x.dv, y.dv, z.dv))))
+            let u = |d| over.told(ParamAxis::U, d);
+            let v = |d| over.told(ParamAxis::V, d);
+            let du = Vec3::new(u(x.du), u(y.du), u(z.du));
+            Some(Runs(du, Some(Vec3::new(v(x.dv), v(y.dv), v(z.dv)))))
         }
         // (a vertex has no way to go, so nothing is said of it)
         Part::Piece(Piece {
@@ -323,8 +325,7 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
             of,
             ..
         }) if t0 < t1 => {
-            // (as a cell's: a piece that ends on a corner of its curve is read past it, but on a
-            // curve with a period)
+            // (as a cell's: a piece that ends on a corner of its curve is read past it)
             let end = match of {
                 Of::Edge(e) => match e.shape() {
                     EdgeShape::Curve { interval, .. } => interval.max(),
@@ -333,11 +334,7 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
                 Of::Probe(_, over) => over.max(),
             };
             let t1 = match c {
-                Curve::Nurbs(n)
-                    if *t1 < end
-                        && n.knot_vector().multiplicity(*t1) >= n.degree()
-                        && !matches!(c.domain(), ParamDomain::Periodic { .. }) =>
-                {
+                Curve::Nurbs(n) if *t1 < end && n.knot_vector().multiplicity(*t1) >= n.degree() => {
                     t1.next_up()
                 }
                 _ => *t1,

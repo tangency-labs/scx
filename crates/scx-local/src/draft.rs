@@ -99,9 +99,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, FirstUses, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -204,7 +205,7 @@ pub const AXIS_ALONG_PULL: f64 = 1e-9;
 /// The widest relative enclosure of `m . N` that proves a hinge: `2^-20`.
 pub const HINGE_CONDITION: f64 = 1.0 / 1_048_576.0;
 
-/// The result kind of [`draft_faces`]: its report has nothing besides its work.
+/// The result kind of [`draft_faces`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drafted {}
 
@@ -446,9 +447,14 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// The work in the report is the reading of round walls that may meet in a point at their cap (one
-/// unit a wall and an edge use, more where they do; `apex` module docs), the roof's reading,
-/// [`replace_faces`]' and the break-through check's surface and curve-surface intersections.
+/// One end of a right prism drafted until it reaches the other end is made as the prism clipped
+/// by the drafted plane, as [`move_faces`](crate::move_faces) makes a turned one (#741): a
+/// [`WarningKind::FaceUsedUp`] warning names each run of walls used up.
+///
+/// The work in the report is the clip's, or the reading of round walls that may meet in a point at
+/// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
+/// reading, [`replace_faces`]' and the break-through check's surface and curve-surface
+/// intersections.
 ///
 /// # Errors
 ///
@@ -598,9 +604,9 @@ fn draft_made(
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
-    let (with, moves, leans, fits) = made;
     if angle == 0.0
-        && !moves
+        && !made
+            .1
             .iter()
             .any(|(_, mv)| matches!(mv, Move::Tilted { .. }))
     {
@@ -610,6 +616,42 @@ fn draft_made(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
+    let mut budget = cx.budget();
+    if angle != 0.0
+        && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
+    {
+        return Ok(done
+            .say_used_up(body, faces, || {
+                cx.stop.check().map_err(|_| LocalError::Stopped)
+            })?
+            .kind());
+    }
+    let read = budget.used();
+    if read == 0 {
+        return draft_around(body, faces, made, (neutral, pull, angle), draft, cx);
+    }
+    // What the reading cost comes off the next method's budget and goes into its report.
+    let mut drafted = cx.metered(&mut budget, |cx| {
+        draft_around(body, faces, made, (neutral, pull, angle), draft, cx)
+    });
+    if let Ok(done) = &mut drafted {
+        done.report.work = done.report.work.saturating_add(read);
+    } else {
+        cx.scratch.note_unreported(read);
+    }
+    drafted
+}
+
+/// [`draft_made`] of a draft that ends no prism on its other end.
+fn draft_around(
+    body: &Brep,
+    faces: &[FaceId],
+    made: Made,
+    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    draft: &Pull,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    let (with, moves, leans, fits) = made;
     // A flat on a round bar drafted past the bar's far rim: the bar made whole and cut by the
     // drafted plane (`rim`).
     if let Some(r) = rim::choose(body, &with)? {
@@ -1113,6 +1155,16 @@ struct Pull {
     tol: f64,
 }
 
+impl Pull {
+    /// How far `p` is above the neutral plane, along its normal: the exact sum of the exact
+    /// products of the stored numbers, rounded once. Where the plane's own point lies along the
+    /// plane is no part of it: subtracted and multiplied in doubles, a point 2^40 mm along would
+    /// put a hinge 4.7e-5 mm off the plane (row `PF10840`).
+    fn above(&self, p: Point3) -> f64 {
+        dot3(&difference3(p, self.origin), &vec3(self.normal)).quotient(&Expansion::of(1.0))
+    }
+}
+
 /// A cylinder (half-angle 0) or cone.
 struct Axial {
     frame: Frame,
@@ -1213,7 +1265,7 @@ fn plane_draft(
     let axis = n.cross(big_n).normalized().ok_or(parallel)?.as_vec() * lean;
     let mf = big_n - n * n.dot(big_n);
     let o = plane.frame().origin();
-    let hinge = o + mf * ((d.origin - o).dot(big_n) / mf.dot(big_n));
+    let hinge = o - mf * (d.above(o) / mf.dot(big_n));
     if !hinge.is_finite() {
         return Err(parallel);
     }
@@ -1274,7 +1326,7 @@ fn cone_draft(
         return Err(DraftRefusal::AxisInNeutralPlane { face });
     }
     let o = c.frame.origin();
-    let v0 = (d.origin - o).dot(d.normal) / zn;
+    let v0 = -d.above(o) / zn;
     let k = if c.half == 0.0 {
         0.0
     } else {
@@ -1649,6 +1701,7 @@ fn break_through(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: crate::feet::Feet::default(),
+        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),

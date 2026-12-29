@@ -2079,6 +2079,190 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
 
+/// `2^34`: a height whose rounding is 4e-6.
+const FAR: f64 = 17_179_869_184.0;
+
+/// The unit circle about the axis at height `z`, its start `k` degrees round, over `span`, as the
+/// seam of a flat face rolled off onto the plane `z`; the way out through its start and the
+/// station's direction there.
+fn ring_lead(k: u32, z: f64, span: [f64; 2]) -> (super::super::RolledOff, Surface, [Vec3; 2]) {
+    let (sin, cos) = scx_num::fmath::sin_cos(f64::from(k).to_radians());
+    let (out, d) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0));
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, out).unwrap();
+    let flat = Surface::Plane(Plane::new(frame));
+    let one = Length::from_mm(1.0);
+    let lead = super::super::RolledOff {
+        surface: Arc::new(flat.clone()),
+        seam: Curve::Circle(scx_curve::Circle::new(frame, one, Sense::Forward).unwrap()),
+        span,
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, 0.0),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    (lead, flat, [out, d])
+}
+
+/// Row PF11352: a closed seam crossed by the station's plane at its own end. The seam is the unit
+/// circle, its ends on the plane through the axis turned `k` degrees, the spine's point 0.5 out
+/// and the foot 1.5: the section is 1 long, through the seam's ends. Read there the plane's
+/// residual is rounding, and where each end had the sign of its own side no interval changed sign
+/// but the one across the circle. At height 0 and 2^34, the plane told either way round.
+#[test]
+fn a_closed_seam_is_crossed_at_its_own_ends() {
+    let span = [0.0, core::f64::consts::TAU];
+    for z in [0.0, FAR] {
+        let mut hidden = [0; 2];
+        for k in 0..360 {
+            let (lead, flat, [out, d]) = ring_lead(k, z, span);
+            let c = Vec3::new(0.0, 0.0, z) + out * 0.5;
+            let foot = Point2::new(1.5, 0.0);
+            for (d, hidden) in [d, -d].into_iter().zip(&mut hidden) {
+                let off = span.map(|t| (lead.seam.point(t) - Point3::ORIGIN - c).dot(d));
+                let within = span.map(|t| {
+                    let inside = if t == 0.0 { 0.4 } else { t - 0.4 };
+                    (lead.seam.point(inside) - Point3::ORIGIN - c).dot(d)
+                });
+                *hidden += usize::from((0..2).all(|i| off[i] * within[i] > 0.0));
+                let (x, _) = super::seam_met(&lead, &flat, 0.0, c, d, foot)
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    (x - Point3::ORIGIN - c - out * 0.5).length() < 1e-12,
+                    "{k} {z}: {x:?}"
+                );
+                if z == 0.0 {
+                    let l = led_len(&lead, &flat, 0.0, c, d, foot).unwrap();
+                    assert!((l - 1.0).abs() < 1e-12, "{k}: {l}");
+                }
+            }
+        }
+        assert!(hidden.iter().all(|&n| n > 0), "{z}: {hidden:?}");
+    }
+}
+
+/// Row PF11352, t2's control (1370N): the same circle open by 1e-4 at each end. The plane through
+/// the gap crosses it once, on the far side: the ends beside the gap, 1e-4 off the plane, are no
+/// crossing at any height, however near they stand for the size of the coordinates.
+#[test]
+fn an_open_seam_is_not_crossed_in_its_gap() {
+    let span = [1e-4, core::f64::consts::TAU - 1e-4];
+    for z in [0.0, FAR] {
+        let (lead, flat, [out, d]) = ring_lead(0, z, span);
+        let c = Vec3::new(0.0, 0.0, z) + out * 0.5;
+        for d in [d, -d] {
+            let foot = Point2::new(1.5, 0.0);
+            let (x, t) = super::seam_met(&lead, &flat, 0.0, c, d, foot)
+                .unwrap()
+                .unwrap();
+            assert!((t - core::f64::consts::PI).abs() < 1e-12, "{z}: {t}");
+            assert!(
+                (x - Point3::ORIGIN - c + out * 1.5).length() < 1e-12,
+                "{z}: {x:?}"
+            );
+        }
+    }
+}
+
+/// Row PF11352, t2's trim (1372F): the unit circle from `2^44` on for a turn, whose end rounds to
+/// 6.28125 past its start: 0.0019 of it is open. The plane through the middle of that arc has the
+/// ends 0.00097 to either side, and neither is a crossing.
+#[test]
+fn a_turn_told_far_from_zero_is_not_closed() {
+    use core::f64::consts::TAU;
+    let a = 17_592_186_044_416.0;
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [a, a + TAU]);
+    assert!((lead.span[1] - lead.span[0] - 6.28125).abs() < 1e-12);
+    let [p, q] = lead.span.map(|t| lead.seam.point(t) - Point3::ORIGIN);
+    let e = (p + q) * (1.0 / (p + q).length());
+    lead.seed = Point2::new(e.x, e.y);
+    let (c, foot) = (e * 0.5, Point2::new(1.5 * e.x, 1.5 * e.y));
+    for d in [Vec3::new(-e.y, e.x, 0.0), Vec3::new(e.y, -e.x, 0.0)] {
+        for end in [p, q] {
+            assert!(((end - c).dot(d).abs() - 9.6765e-4).abs() < 1e-7);
+        }
+        assert!((p - c).dot(d) * (q - c).dot(d) < 0.0);
+        if let Some(met) = super::seam_met(&lead, &flat, 0.0, c, d, foot) {
+            let (x, _) = met.unwrap();
+            assert!((x - Point3::ORIGIN).dot(e) < 0.0, "{x:?}");
+        }
+    }
+}
+
+/// Row PF11352, t2's ellipse (1372X): semi-axes 1 and 0.00025, a turn from `2^50` on, 0.033 of it left
+/// open near the end of the long axis. There the curve is slow at its start and leaves 5.5e-4 mm
+/// open: neither end is a crossing, though the start is 1.9e-6 off the plane. The one inside the
+/// span is on the far side.
+#[test]
+fn a_slender_ellipse_is_not_closed_by_its_slow_end() {
+    use core::f64::consts::TAU;
+    let (high, a) = (536_870_912.0, 1_125_899_906_842_624.0 + 19325.0 / 4.0);
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [a, a + TAU]);
+    let frame = Frame::new(Point3::new(0.0, high, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let [long, short] = [1.0, 0.00025].map(Length::from_mm);
+    lead.seam =
+        Curve::Ellipse(scx_curve::Ellipse::new(frame, long, short, Sense::Forward).unwrap());
+    let [p, q] = lead.span.map(|t| lead.seam.point(t));
+    assert!((p.x - q.x).abs() > 5.5e-4 && p.x > 0.9, "{p:?} {q:?}");
+    let at = high - 1.0 / 524_288.0;
+    let c = Vec3::new(0.5, at, 0.0);
+    let off = [p, q].map(|x| x.y - at);
+    assert!(off[0] > 0.0 && off[0] < 2e-6 && off[1] < 0.0, "{off:?}");
+    for d in [Vec3::Y, -Vec3::Y] {
+        let met = super::seam_met(&lead, &flat, 0.0, c, d, Point2::new(1.5, at));
+        let (x, _) = met.unwrap().unwrap();
+        assert!(x.x < -0.9, "{x:?}");
+    }
+}
+
+/// Row PF11352, t2's net (1372F): a square's quadratic, its control points repeated, on knots `2^40 +
+/// i` but for the eighth, `2^-10` later. Its ends stand 2.4e-4 apart, and the plane between them
+/// crosses it once, on the far side. A NURBS seam is read over its span alone, as it always was.
+#[test]
+fn a_nurbs_seam_is_not_read_round_its_joint() {
+    let square = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let first = 1_099_511_627_776.0;
+    let mut knots: Vec<f64> = (0..9).map(|i| first + f64::from(i)).collect();
+    knots[7] += 1.0 / 1024.0;
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [knots[2], knots[6]]);
+    let kv = KnotVector::new(2, knots).unwrap();
+    lead.seam = Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(kv, square.to_vec(), None).unwrap(),
+    ));
+    let [p, q] = lead.span.map(|t| lead.seam.point(t));
+    assert!((p.y - 0.5).abs() < 1e-12 && (q.y - 1.0 / (2.0 + 1.0 / 1024.0)).abs() < 1e-12);
+    let c = Vec3::new(0.0, 0.5 * (p.y + q.y), 0.0);
+    for d in [Vec3::Y, -Vec3::Y] {
+        let foot = Point2::new(0.6, 0.5);
+        let met = super::seam_met(&lead, &flat, 0.0, c, d, foot);
+        let (x, _) = met.unwrap().unwrap();
+        assert!(x.x < -0.49 && (x.y - c.y).abs() < 1e-3, "{x:?}");
+    }
+}
+
+/// Row PF11352: a circle's span is whole where its end is its start and the period exactly, from any
+/// start; a span one step short is not, nor any NURBS curve's.
+#[test]
+fn a_seam_is_whole_by_its_period_alone() {
+    use core::f64::consts::{PI, TAU};
+    let circle = ring_lead(0, 0.0, [0.0, TAU]).0.seam;
+    for a in [0.0, -PI, PI, 0.6108652381980153, -2.5, 5.0] {
+        let lost = super::whole_but(&circle, [a, a + TAU]).unwrap();
+        assert!(lost < 1e-15, "{a}: {lost}");
+        let short = [a, (a + TAU).next_down()];
+        assert!(super::whole_but(&circle, short).is_none(), "{a}");
+        assert!(super::whole_but(&circle, [a, a + PI]).is_none(), "{a}");
+    }
+}
+
 /// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored
 /// curve. A degree-one seam, knots `[0, 0, 1, 2, 2]`, poles `(1/8, -1)`, `(1/8, 0)`, `(1/4, q)`
 /// in the plane `z = 0`, its edge the trim `[0, 1]`: it runs up `y` and ends on the station's

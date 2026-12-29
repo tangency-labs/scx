@@ -129,6 +129,9 @@ pub enum Malformed {
     Repeated(&'static str),
     /// Text beside elements, where the schemas have one or the other.
     Mixed,
+    /// This attribute on a reference that the schema gives none, as an assembly path on a
+    /// plan's link to a fixture. What it would refer to is not known.
+    Attribute(&'static str),
 }
 
 impl Malformed {
@@ -143,6 +146,7 @@ impl Malformed {
             Self::Unit => "qif_unit",
             Self::Repeated(_) => "qif_repeated",
             Self::Mixed => "qif_mixed",
+            Self::Attribute(_) => "qif_attribute",
         }
     }
 }
@@ -229,6 +233,9 @@ impl fmt::Display for ReadError {
                     Malformed::Unit => f.write_str("the unit has no name or a wrong factor"),
                     Malformed::Repeated(name) => write!(f, "a second {name}"),
                     Malformed::Mixed => f.write_str("text beside elements"),
+                    Malformed::Attribute(name) => {
+                        write!(f, "{name} on a reference that has none in QIF")
+                    }
                 }
             }
         }

@@ -202,10 +202,12 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::new(c, 0.0, s));
     plane_is(&p, Point3::new(10.0, 7.0, 0.0), Vec3::new(c, 0.0, s));
     // No face apart from the four neighbours stands near the new side: the break-through
-    // check computes nothing beyond the replacement's own sections.
+    // check computes nothing beyond the replacement's own sections. A cube is a prism, so whether
+    // the side reaches its other end is read first: a unit for the loop, each of its 4 sides, the
+    // 6 faces and the 4 corners of the other end.
     let replaced =
         with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
-    assert_eq!(done.report.work, replaced.report.work);
+    assert_eq!(done.report.work, replaced.report.work + 1 + 4 + 6 + 4);
 }
 
 /// #96: a second draft sets the angle from the pull, keeping the hinge.
@@ -1186,6 +1188,42 @@ fn d_drafts(round: Vec<Segment>, area: f64, length: f64) {
             (got - want).abs() <= 1e-7 * want,
             "{sense}: {got} != {want}"
         );
+    }
+}
+
+/// A D of planes, an arc and a cubic, extruded along (1, 1, 0) and drafted about x + y = 1, a
+/// little above its foot. Every kind of side is measured from the neutral plane itself: the plane's
+/// point 2^40 along it either way, on it to the last digit, changes nothing.
+#[test]
+fn a_slide_of_the_neutral_plane_in_itself_moves_no_side() {
+    let pt = |x: f64, y: f64| Point2::new(x, y);
+    let outline = vec![
+        Segment::line(pt(0.0, 0.0), pt(10.0, 0.0)),
+        Segment::arc(pt(10.0, 5.0), pt(10.0, 0.0), pt(15.0, 5.0), Sense::Forward),
+        Segment::cubic(pt(15.0, 5.0), pt(15.0, 7.5), pt(12.5, 10.0), pt(10.0, 10.0)),
+        Segment::line(pt(10.0, 10.0), pt(0.0, 10.0)),
+        Segment::line(pt(0.0, 10.0), pt(0.0, 0.0)),
+    ];
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let foot = neutral([0.0; 3], [1.0, 1.0, 0.0]);
+    let d = scx_make::extrude(
+        &region,
+        foot.frame(),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let sides = d.faces.walls[0].clone();
+    let made = |w: f64| {
+        let n = neutral([1.0 + w, -w, 0.0], [1.0, 1.0, 0.0]);
+        let done = draft(&d.body, &sides, &n, unit(1.0, 1.0, 0.0), 3.0 * DEG).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        vol(&done.body)
+    };
+    let want = made(0.0);
+    let far = f64::from(1 << 20) * f64::from(1 << 20);
+    for w in [far, -far] {
+        close(made(w), want);
     }
 }
 

@@ -264,6 +264,28 @@ fn fold(bodies: &[Brep], changes: &[Changes], i: usize, j: usize) -> Changes {
     f
 }
 
+/// Check the actual lists before `canonical` can drop a piece or a whole split.
+fn check_splits(c: &Changes, result: &Brep) {
+    fn kind<I: Tracked>(changes: &EntityChanges<I>, held: &BTreeSet<Entity>) {
+        for split in &changes.split {
+            let pieces: BTreeSet<I> = split.pieces.iter().copied().collect();
+            assert!(pieces.len() >= 2, "{split:?}");
+            assert_eq!(pieces.len(), split.pieces.len(), "{split:?}");
+            assert!(
+                pieces.iter().all(|&id| held.contains(&id.into())),
+                "{split:?}"
+            );
+            if held.contains(&split.from.into()) {
+                assert!(pieces.contains(&split.from), "{split:?}");
+            }
+        }
+    }
+    let held = live(result).into_iter().collect();
+    kind(&c.faces, &held);
+    kind(&c.edges, &held);
+    kind(&c.vertices, &held);
+}
+
 fn check(chain: &[Vec<Op>]) {
     let (body, pools) = start();
     let mut once = body.edit();
@@ -285,6 +307,7 @@ fn check(chain: &[Vec<Op>]) {
     for i in 0..n {
         for j in i + 1..=n {
             let f = fold(&bodies, &changes, i, j);
+            check_splits(&f, &bodies[j]);
             let steps: Vec<&Changes> = changes[i..j].iter().collect();
             for x in live(&bodies[i]) {
                 // `kept` names what the walk reaches, over one edit and over a fold
@@ -303,11 +326,13 @@ fn check(chain: &[Vec<Op>]) {
                     changes[i]
                         .clone()
                         .then(fold(&bodies, &changes, i + 1, j), &bodies[j], |o| o);
+                check_splits(&right, &bodies[j]);
                 assert_eq!(canonical(f), canonical(right), "associative over {i}..{j}");
             }
         }
     }
-    let (_, once) = done(once);
+    let (result, once) = done(once);
+    check_splits(&once, &result);
     assert_eq!(
         canonical(fold(&bodies, &changes, 0, n)),
         canonical(once),

@@ -273,6 +273,7 @@ impl Lone {
                 beside: None,
                 end_wall: None,
                 touches: false,
+                against: None,
                 ledge: false,
                 owed: None,
             };

@@ -70,8 +70,8 @@ use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report, marked, note_owed};
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, FinishCause,
-    FitCause, Given, OrientationCause, PcurveWriteError, UseGeom, VertexId,
+    Absent, Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin,
+    FinishCause, FitCause, OrientationCause, PcurveWriteError, UseGeom, VertexId,
 };
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
@@ -91,10 +91,14 @@ use scx_surface::Surface;
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
+mod convert;
 mod edit;
 mod field;
 mod rest;
+#[cfg(test)]
+mod side_tests;
 
+pub use convert::{Converted, FaceConverted, NurbsForm, convert_faces};
 pub use edit::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited,
     FaceRebuild, NetShape, edit_faces,
@@ -293,6 +297,14 @@ pub enum NetUnsupported {
         /// Why.
         why: EditableUnsupported,
     },
+    /// The net a plane face's edges make has a flaw the body's check refuses
+    /// ([`scx_surface::nurbs_health`]): [`convert_faces`] does not put the face on it.
+    Flaw {
+        /// The face.
+        face: FaceId,
+        /// The first flaw.
+        flaw: scx_surface::Flaw,
+    },
     /// The face has holes.
     Holes(FaceId),
     /// A use of `edge` is not an axis line on a side of the face's box: the face is trimmed.
@@ -387,6 +399,9 @@ impl fmt::Display for NetUnsupported {
         match self {
             Self::NotNurbs(face) => write!(f, "{face}: not on a NURBS surface"),
             Self::Editable { face, why } => write!(f, "{face}: no net of its own: {why}"),
+            Self::Flaw { face, .. } => {
+                write!(f, "{face}: the net of its edges is not a sound surface")
+            }
             Self::Holes(face) => write!(f, "{face}: a face with holes"),
             Self::Trimmed { face, edge } => {
                 write!(
@@ -464,7 +479,10 @@ pub(crate) fn zone(body: &Brep) -> f64 {
 }
 
 /// The side of the box `domain` (`[[u0, u1], [v0, v1]]`) a use's pcurve runs along: an
-/// axis line whose fixed coordinate is a side's. The pin's `side_in`.
+/// axis line whose fixed coordinate is a side's, exactly. A segment written as a polynomial spline
+/// ([`scx_nurbs::NurbsCurve::segment`], as solidcore's records hold a straight pcurve) is that
+/// line where both its points have the side's coordinate (PF11328). The pin's `side_in`, which
+/// takes a polynomial spline of any degree with every control point there.
 fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
     let [[u0, u1], [v0, v1]] = domain;
     let (o, d) = match geom {
@@ -480,6 +498,14 @@ fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
         } if l.rate() == 0.0 => match l.axis() {
             AngleAxis::U => (Point2::new(0.0, l.other()), Vec2::new(1.0, 0.0)),
             AngleAxis::V => (Point2::new(l.other(), 0.0), Vec2::new(0.0, 1.0)),
+        },
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } => match n.segment()? {
+            [a, b] if a == b => return None,
+            // Doubles that differ have a difference that is not zero.
+            [a, b] => (Point2::from(a), Vec2::new(b[0] - a[0], b[1] - a[1])),
         },
         _ => return None,
     };
@@ -658,6 +684,17 @@ fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, Form
         Ok(None) => return Err(NetUnsupported::NotNurbs(face).into()),
         Err(EditableError::NoFace(_)) => return Err(LocalRefusal::NoFace(face).into()),
         Err(EditableError::Unsupported(why)) => {
+            return Err(NetUnsupported::Editable { face, why }.into());
+        }
+        // A stop is one whichever stage met it; a spent budget keeps its kind in the defect
+        // ([`LocalError::kind`]).
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(LocalError::Stopped),
+        // Edges the patch does not take (rational sides whose blended weights vanish) are no
+        // fault of the body.
+        Err(EditableError::Patch(e))
+            if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) =>
+        {
+            let why = EditableUnsupported::NoPatch;
             return Err(NetUnsupported::Editable { face, why }.into());
         }
         Err(e) => return Err(LocalDefect::Editable(e).into()),
@@ -1294,7 +1331,8 @@ fn side_axis(domain: [[f64; 2]; 2], side: Boundary) -> (ParamAxis, f64) {
 }
 
 /// The along-coordinates (the one not fixed in `fixed_axis`) of the start and end of the
-/// pcurve `geom`, which run with its edge from start to end; `None` for a point.
+/// pcurve `geom`, which run with its edge from start to end; `None` for a point. A segment
+/// written as a spline is at its own points at its domain's ends, as they are stored.
 fn pcurve_ends(geom: &UseGeom, fixed_axis: ParamAxis) -> Option<[f64; 2]> {
     let UseGeom::Pcurve { curve, interval } = geom else {
         return None;
@@ -1303,10 +1341,16 @@ fn pcurve_ends(geom: &UseGeom, fixed_axis: ParamAxis) -> Option<[f64; 2]> {
         ParamAxis::U => p.y,
         ParamAxis::V => p.x,
     };
-    Some([
-        along(curve.point(interval.min())),
-        along(curve.point(interval.max())),
-    ])
+    let segment = match curve {
+        Curve2::Nurbs(n) => n.segment().map(|ends| (n.domain(), ends.map(Point2::from))),
+        _ => None,
+    };
+    let at = |t: f64| match segment {
+        Some((d, [a, _])) if t == d.min() => a,
+        Some((d, [_, b])) if t == d.max() => b,
+        _ => curve.point(t),
+    };
+    Some([along(at(interval.min())), along(at(interval.max()))])
 }
 
 /// The axis line fixed at `at` in `axis`, affine in an edge's parameter over `interval`
@@ -1383,6 +1427,40 @@ fn side_pcurve(
     })
 }
 
+/// The collapsed edge a three-sided plane face `face` of `body` takes on `draft` for the side
+/// its Coons spline draws to a point, at the loop's first vertex, with its fin.
+fn add_pole(body: &Brep, draft: &mut Draft, face: FaceId) -> Result<EdgeId, LocalError> {
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    let at = f
+        .uses()
+        .next()
+        .map(|u| u.start().id())
+        .ok_or(LocalDefect::Boundary)?;
+    let e = draft
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [at, at]))
+        .map_err(LocalDefect::Full)?;
+    draft
+        .adjacency_mut(e)
+        .ok_or_else(|| absent(e))?
+        .fins
+        .push(Fin::new(face, Sense::Forward));
+    Ok(e)
+}
+
+/// The use of the pole `edge` ([`add_pole`]) on the spline's box `domain`: its `u = u0` side from
+/// `v1` to `v0`, as the loop runs there.
+fn pole_use(edge: EdgeId, domain: [[f64; 2]; 2]) -> Result<EdgeUse, LocalError> {
+    let [[u0, _], [v0, v1]] = domain;
+    let line =
+        Line2::new(Point2::new(u0, v1), Vec2::new(0.0, v0 - v1)).map_err(LocalDefect::Curve)?;
+    let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
+    let geom = UseGeom::Pcurve {
+        curve: Curve2::Line(line),
+        interval: unit,
+    };
+    Ok(EdgeUse::new(edge, Sense::Forward, geom))
+}
+
 /// The defect of an edge the body or draft does not hold.
 fn absent(edge: EdgeId) -> LocalDefect {
     LocalDefect::Absent(Absent {
@@ -1411,7 +1489,7 @@ fn plane_distance(origin: Point3, normal: [f64; 3], p: [f64; 3]) -> f64 {
 /// `pcurve::Error::Failed`, which `follows` reads as an edge that does not follow. Returns
 /// the work done: one step per fit.
 fn prove_followed(
-    draft: &mut scx_brep::Draft,
+    draft: &mut Draft,
     n: FaceId,
     edges: &[EdgeId],
     tol: f64,
@@ -1423,23 +1501,7 @@ fn prove_followed(
     };
     let held = |edge: EdgeId| -> LocalError { NetRefusal::HeldEdge { edge, neighbour: n }.into() };
     let view = draft.face(n).ok_or(LocalRefusal::NoFace(n))?;
-    let given: Vec<Given> = view
-        .record()
-        .loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .filter(|u| !edges.contains(&u.edge))
-        .filter_map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => Some(Given {
-                edge: u.edge,
-                sense: u.sense,
-                pcurve: curve.clone(),
-                interval: *interval,
-                bound: u.bound.clone(),
-            }),
-            UseGeom::Point(_) => None,
-        })
-        .collect();
+    let given = view.record().given_where(|e| !edges.contains(&e));
     let fits = match draft.write_pcurves_fitting_given(
         n,
         &given,
@@ -1631,30 +1693,9 @@ fn splice(
         // which the face's loop passes as a collapsed edge there (the body's idiom for a
         // pole, as a cone's apex; the pin's face drops the degenerate side).
         let pole = match (edit.form, edit.net.sides.as_slice()) {
-            (Form::Coons { .. }, [_, _, _]) => {
-                let f = body
-                    .face(edit.face)
-                    .ok_or(LocalRefusal::NoFace(edit.face))?;
-                let at = f
-                    .uses()
-                    .next()
-                    .map(|u| u.start().id())
-                    .ok_or(LocalDefect::Boundary)?;
-                Some(
-                    draft
-                        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [at, at]))
-                        .map_err(LocalDefect::Full)?,
-                )
-            }
+            (Form::Coons { .. }, [_, _, _]) => Some(add_pole(body, &mut draft, edit.face)?),
             _ => None,
         };
-        if let Some(e) = pole {
-            draft
-                .adjacency_mut(e)
-                .ok_or_else(|| absent(e))?
-                .fins
-                .push(Fin::new(edit.face, Sense::Forward));
-        }
         let Some(f) = draft.face_mut(edit.face) else {
             continue;
         };
@@ -1709,19 +1750,7 @@ fn splice(
             }
         }
         if let Some(e) = pole {
-            // The pole's use runs its side from `v1` to `v0`, as the loop does there.
-            let [[u0, _], [v0, v1]] = domain;
-            let line = Line2::new(Point2::new(u0, v1), Vec2::new(0.0, v0 - v1))
-                .map_err(LocalDefect::Curve)?;
-            let unit = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
-            lp.uses.push(EdgeUse::new(
-                e,
-                Sense::Forward,
-                UseGeom::Pcurve {
-                    curve: Curve2::Line(line),
-                    interval: unit,
-                },
-            ));
+            lp.uses.push(pole_use(e, domain)?);
         }
     }
     for (edge, curve) in moved_edges.iter().chain(&followed) {
@@ -1843,6 +1872,7 @@ impl scx_brep::Located for NetUnsupported {
         match self {
             Self::NotNurbs(c0) | Self::Holes(c0) | Self::NetChanged(c0) => c0.loci(),
             Self::Editable { face, .. }
+            | Self::Flaw { face, .. }
             | Self::Periodic { face, .. }
             | Self::Unclamped { face, .. }
             | Self::Neighbour { face } => face.loci(),

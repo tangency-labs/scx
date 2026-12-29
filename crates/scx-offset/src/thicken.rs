@@ -73,8 +73,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
-    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
-    VertexRecord,
+    FirstUses, Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
+    VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
@@ -949,6 +949,8 @@ struct Read {
     /// first of the faces it is joined to so, through one or several: those take one offset
     /// ([`shared_offsets`]).
     shared: BTreeMap<FaceId, FaceId>,
+    /// Where each edge and corner lies on its faces.
+    first: FirstUses,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -1280,18 +1282,20 @@ fn deferred_fit(made: &crate::surface::SurfaceOffset) -> Option<LayerFit> {
 /// Whether the two faces of every edge of a sheet of revolution have one normal at its middle: along
 /// an edge about the axis, or on a ruling, that is all of it.
 fn smooth_joins(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let first = first_uses(body, budget, stop)?;
     for e in body.edges() {
         let fins: Vec<Fin> = e.fins().collect();
-        let (EdgeShape::Curve { curve, interval }, [a, b]) = (e.shape(), fins.as_slice()) else {
+        let (EdgeShape::Curve { interval, .. }, [a, b]) = (e.shape(), fins.as_slice()) else {
             continue;
         };
         if a.face == b.face {
             continue;
         }
-        let mid = curve.point(interval.min() + 0.5 * interval.length());
+        let mid = interval.min() + 0.5 * interval.length();
         let mut up = |f: FaceId| {
-            let s = body.face(f).ok_or_else(defect)?.surface();
-            normal_at(s, mid, budget, stop)
+            let face = body.face(f).ok_or_else(defect)?;
+            normal_along(&first, face, e, mid, zone, budget, stop)
         };
         if !same_dir(up(a.face)?, up(b.face)?) {
             return Ok(false);
@@ -1314,7 +1318,37 @@ fn normal_at(
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
     let foot = foot_on(s, p, budget, stop)?.ok_or_else(defect)?;
-    s.normal(foot.at, [Approach::Above; 2])
+    natural_normal(s, foot.at)
+}
+
+/// The natural normal of `face` at `p`, a point of its edge or corner whose place on it is `uv`
+/// and whose accuracy is `acc`: at the foot on that part of the surface. Two normals are held
+/// alike to [`SAME`], which a pcurve's own place does not give. Where the foot is not proved on that
+/// part the sheet is refused by `why`: another part may face the other way.
+fn normal_by(
+    face: scx_brep::Face<'_>,
+    (p, uv): (Point3, Point2),
+    acc: Option<Accuracy>,
+    (zone, why): (f64, SheetWhy),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, OffsetError> {
+    let s = face.surface();
+    let tol = Length::from_mm(zone.max(acc.map_or(0.0, |a| a.length().mm())));
+    let at = s
+        .foot_by(p, (uv, tol), budget, stop)
+        .map_err(|e| match e {
+            SurfaceError::Stopped => OffsetError::Stopped,
+            SurfaceError::Exhausted(_) => OffsetError::Exhausted,
+            _ => defect(),
+        })?
+        .ok_or_else(|| sheet(why))?;
+    natural_normal(s, at)
+}
+
+/// The natural normal of `s` at `uv`.
+fn natural_normal(s: &Surface, uv: Point2) -> Result<Vec3, OffsetError> {
+    s.normal(uv, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
 }
@@ -1349,30 +1383,48 @@ fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetErr
     Ok(out)
 }
 
-/// The normal of `s` along `curve` at its parameter `t`: at a cone's tip, where the surface has
-/// none, that of the ruling `curve` runs along.
+/// Where the edges and corners of every face of `body` lie on it, charged a unit for each use.
+fn first_uses(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<FirstUses, OffsetError> {
+    let mut first = FirstUses::default();
+    for face in body.faces() {
+        first.read(face, || {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)
+        })?;
+    }
+    Ok(first)
+}
+
+/// The normal of `face` along its edge `e` at the parameter `t`, by the edge's own place on it
+/// (`first`): at a cone's tip, where the surface has none, that of the ruling the edge runs along.
 fn normal_along(
-    s: &Surface,
-    curve: &Curve,
-    interval: Extent1d,
+    first: &FirstUses,
+    face: scx_brep::Face<'_>,
+    e: scx_brep::Edge<'_>,
     t: f64,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
-    let p = curve.point(t);
-    let p = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, p, zone) {
-        curve.point(interval.min() + interval.length() / 2.0)
-    } else {
-        p
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(defect());
     };
-    normal_at(s, p, budget, stop)
+    let s = face.surface();
+    let t = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, curve.point(t), zone) {
+        interval.min() + interval.length() / 2.0
+    } else {
+        t
+    };
+    let uv = first.uv_on_edge(face, e.id(), t).ok_or_else(defect)?;
+    let acc = e.accuracy().map(|r| r.acc);
+    let why = (zone, SheetWhy::Edge { edge: e.id() });
+    normal_by(face, (curve.point(t), uv), acc, why, budget, stop)
 }
 
 /// Reads [`Tip::sides`]: every other edge at the tip `v` leaves along the first or the last
 /// ruling's normal, on each of its faces.
 fn tip_sides(
-    body: &Brep,
+    (body, first): (&Brep, &FirstUses),
     v: scx_brep::Vertex<'_>,
     tip: &mut Tip,
     budget: &mut Budget,
@@ -1381,7 +1433,7 @@ fn tip_sides(
     let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
     let zone = body.resolution().zone().mm();
     for e in v.edges().filter(|e| e.id() != tip.edge) {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
             return Err(fail());
         };
         let [a, b] = e.ends();
@@ -1392,8 +1444,8 @@ fn tip_sides(
         };
         let mut side = None;
         for fin in e.fins() {
-            let s = body.face(fin.face).ok_or_else(defect)?.surface();
-            let n = normal_along(s, curve, *interval, t, zone, budget, stop)?;
+            let face = body.face(fin.face).ok_or_else(defect)?;
+            let n = normal_along(first, face, e, t, zone, budget, stop)?;
             let of = tip
                 .ups
                 .iter()
@@ -1586,6 +1638,7 @@ impl Read {
             && body
                 .faces()
                 .all(|f| matches!(f.surface(), Surface::Plane(_)));
+        let first = first_uses(body, budget, stop)?;
         let splines = spline_groups(body);
         let one_surface = matches!(splines.as_slice(), [g] if g.len() == faces.len());
         // The up direction at every vertex, on each face round it.
@@ -1606,7 +1659,10 @@ impl Read {
                         continue;
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
-                    let n = match normal_at(face.surface(), v.point(), budget, stop) {
+                    let at = first.uv_at_corner(face, v.id()).ok_or_else(defect)?;
+                    let acc = v.accuracy().map(|r| r.acc);
+                    let why = (zone, SheetWhy::Corner { vertex: v.id() });
+                    let n = match normal_by(face, (v.point(), at), acc, why, budget, stop) {
                         // a surface of another kind drawn to a point (a cone's net) has none there
                         Err(OffsetError::Defect(OffsetDefect::Geometry))
                             if fin_collapsed(v, fin.face) =>
@@ -1620,7 +1676,7 @@ impl Read {
             }
             ups.insert(v.id(), round);
             if let Some(mut tip) = tip {
-                tip_sides(body, v, &mut tip, budget, stop)?;
+                tip_sides((body, &first), v, &mut tip, budget, stop)?;
                 // Both layers moved, one of them folds there.
                 if low < 0.0 && high > 0.0 {
                     return Err(sheet(SheetWhy::Corner { vertex: v.id() }));
@@ -1677,17 +1733,10 @@ impl Read {
                                 let limit = end
                                     .filter(|&v| poles.contains(&(v, f.id())))
                                     .and_then(|v| ups.get(&v)?.iter().find(|u| u.0 == f.id()));
-                                match limit {
-                                    Some(&(_, up)) => Ok(up),
-                                    None => normal_along(
-                                        f.surface(),
-                                        curve,
-                                        *interval,
-                                        t,
-                                        zone,
-                                        budget,
-                                        stop,
-                                    ),
+                                if let Some(&(_, up)) = limit {
+                                    Ok(up)
+                                } else {
+                                    normal_along(&first, f, e, t, zone, budget, stop)
                                 }
                             };
                             let (na, nb) = (at_face(fa)?, at_face(fb)?);
@@ -1815,6 +1864,7 @@ impl Read {
             parted,
             reach,
             shared: shared_offsets(&parting_uv),
+            first,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
@@ -2243,13 +2293,17 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        let surface = face.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
+        // The face's up side at the rim's parameter `t`.
+        let zone = body.resolution().zone().mm();
+        let up_at =
+            |t: f64, budget: &mut Budget| normal_along(&self.first, face, e, t, zone, budget, stop);
         let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
         let sign = rim.travel.sign();
-        let zone = body.resolution().zone().mm();
         // Four samples along the edge (the last is the first again on a closed one).
         let ts: [f64; 4] = core::array::from_fn(|k| {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
@@ -2288,7 +2342,7 @@ impl Read {
             }
         } else {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                *u = normal_along(&surface, curve, *interval, t, zone, budget, stop)?;
+                *u = up_at(t, budget)?;
             }
         }
         match curve {
@@ -2326,7 +2380,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)?;
+                let mid_up = up_at(mid_t, budget)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -2794,7 +2848,8 @@ impl Read {
                     }
                 }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
-                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let face = body.face(f).ok_or_else(defect)?;
+                    let surface = face.surface();
                     let start = curve.point(interval.min());
                     // The up side at the curve's own start, not at its vertex: an edge curve
                     // held within its accuracy of the vertex (a traced rim) starts off it, and
@@ -2802,15 +2857,7 @@ impl Read {
                     // take the start to (row `PF5015`, a spot mark cut by a column).
                     // the face's up side, read at the start
                     // (a cone's tip has one along each ruling)
-                    let n = normal_along(
-                        surface,
-                        curve,
-                        *interval,
-                        interval.min(),
-                        zone,
-                        budget,
-                        stop,
-                    )?;
+                    let n = normal_along(&self.first, face, e, interval.min(), zone, budget, stop)?;
                     let up = match self.tips.get(&a) {
                         Some(_) => n,
                         None => self.up(a, f)?,
@@ -4893,6 +4940,79 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A flat sheet: a face of `n` sides and `n` faces round it, one across each side.
+    fn ringed(n: usize) -> Brep {
+        let at = |r: f64, k: usize| {
+            let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
+            Point2::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a))
+        };
+        let doc = scx_brep::Document::default();
+        let piece = |corners: Vec<Point2>| {
+            let next = corners.iter().cycle().skip(1);
+            let sides = corners.iter().zip(next);
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let mut cx = scx_brep::op::PlainCx::new();
+            scx_make::sheet(&[region.unwrap()], &Frame::WORLD, &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let mut parts = vec![piece((0..n).map(|k| at(1.0, k)).collect())];
+        parts.extend(
+            (0..n).map(|k| piece(vec![at(1.0, k), at(2.0, k), at(2.0, k + 1), at(1.0, k + 1)])),
+        );
+        let parts: Vec<&Brep> = parts.iter().collect();
+        let mut cx = scx_brep::op::PlainCx::new();
+        scx_stitch::stitch(&parts, scx_stitch::Want::Sheets, &mut cx.cx(&doc))
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// Where the edges of a sheet lie on its faces is found in one walk of each face, however many
+    /// edges ask: `n` joins on one face cost a unit for each use of the sheet, not the square of
+    /// them, and the walk ends at the budget and at a stop (review 1344F).
+    #[test]
+    fn a_face_of_many_joins_is_walked_once() {
+        let mut each = Vec::new();
+        for n in [12_usize, 48] {
+            let sheet = ringed(n);
+            let uses = sheet.faces().flat_map(scx_brep::Face::uses).count();
+            assert_eq!((sheet.faces().count(), uses), (n + 1, 5 * n));
+            let read = |budget: &mut Budget, stop: &Stop| smooth_joins(&sheet, budget, stop);
+            let mut budget = Budget::unlimited();
+            assert_eq!(read(&mut budget, &Stop::new()), Ok(true));
+            assert_eq!(budget.used(), uses as u64);
+            assert_eq!(
+                read(&mut Budget::new(budget.used() - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+            let stop = Stop::new();
+            stop.set();
+            let mut none = Budget::unlimited();
+            assert_eq!(read(&mut none, &stop), Err(OffsetError::Stopped));
+            assert_eq!(none.used(), 0);
+
+            let how = Thicken::Out(Length::from_mm(0.25));
+            let whole = |budget: &mut Budget, stop: &Stop| {
+                Read::of(&sheet, how, Proofs::Prove, budget, stop).map(|r| r.kinds.len())
+            };
+            let mut budget = Budget::unlimited();
+            assert_eq!(whole(&mut budget, &Stop::new()), Ok(3 * n));
+            each.push((budget.used(), n as u64));
+            assert_eq!(
+                whole(&mut Budget::unlimited(), &stop),
+                Err(OffsetError::Stopped)
+            );
+            assert_eq!(
+                whole(&mut Budget::new(uses as u64 - 1), &Stop::new()),
+                Err(OffsetError::Exhausted)
+            );
+        }
+        // four times the joins, four times the work
+        assert_eq!(each[0].0 * each[1].1, each[1].0 * each[0].1);
+    }
 
     /// A point on a spline sheet: a budget that runs out, or a stop, before its foot is found
     /// is the answer, not that the point is off the sheet.

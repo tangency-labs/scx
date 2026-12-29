@@ -494,6 +494,7 @@ fn named(record: Record) -> String {
         Record::Target(k) => ("datum target", k),
         Record::Note(k) => ("note", k),
         Record::General(k) => ("general tolerance", k),
+        Record::Surface(k) => ("surface requirement", k),
         Record::Overall(k) => ("tolerance of the whole part", k),
         Record::Unspecified(k) => ("tolerance of the other faces", k),
     };

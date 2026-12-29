@@ -178,11 +178,15 @@ fn product_data(ex: &Exchange, seen: &mut Answer) {
         }
     }
     seen.each(&read.skipped);
-    seen.each(&pmi::counts::check(ex, &read));
+    let checked = pmi::counts::check(ex, &read);
+    seen.each(&checked.mismatches);
+    seen.each(&checked.left_out);
     let drawn = pmi::symbols::drawn(ex);
     seen.each(&drawn.symbols);
     seen.each(&drawn.skipped);
-    seen.each(&pmi::elements::stated(ex));
+    let checks = pmi::elements::stated(ex);
+    seen.each(&checks.stated);
+    seen.each(&checks.left_out);
 }
 
 /// The options that reach the most code. Each acts only where the read or build without it is

@@ -335,6 +335,7 @@ pub(crate) fn rings(
         cuts_of: Vec::new(),
         cliffs_of: Vec::new(),
         besides_of: Vec::new(),
+        touches_of: Vec::new(),
         net_ends: Vec::new(),
         ledges_of: Vec::new(),
         flats: Flats::default(),

@@ -5,7 +5,7 @@
 
 **Purpose:** Triangle meshes (research 78 §3, task ME1).
 
-**Layer:** 11 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md), [`scx-tess`](scx-tess.md) · **Public items:** 121 (121 with a doc comment)
+**Layer:** 11 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 123 (123 with a doc comment)
 
 ### Entry-point functions
 
@@ -26,6 +26,7 @@
 | `scx_mesh::mesh_to_mesh` | `fn mesh_to_mesh(from: &TriMesh, to: &TriMesh, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The one-sided Hausdorff distance from `from` to `to`: the supremum over `from`'s triangles of the distance to `to`'s nearest, by the branch and bound of the module. |
 | `scx_mesh::mixed` | `fn mixed(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Mixed, NotMixed>, MeshError>` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | The mesh as pieces cut along its planar faces' holes, each an extrusion or a solid of revolution, joined by Booleans and accepted by the two-sided proof (research 78 ME-mix). |
 | `scx_mesh::parts` | `fn parts(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Parted, NotParts>, MeshError>` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | The mesh as pieces cut at its planar shoulders, each an extrusion, joined by a union and accepted by the two-sided proof (research 78 ME5). |
+| `scx_mesh::polygon_triangles` | `fn polygon_triangles(corners: &[Point3], budget: &mut Budget) -> Result<Vec<[u32; 3]>, PolygonRefusal>` | [polygon.rs](../../crates/scx-mesh/src/polygon.rs) | The triangles that fill the polygon through `corners`, by index into them, each turned the way the polygon is and none without area (see the module). Of corners at one place the first is named. |
 | `scx_mesh::prove_fit` | `fn prove_fit(mesh: &TriMesh, body: &Brep, fit: Fit, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | Whether `body` fits `mesh` within `fit`, both ways (R13): every point of every triangle within the deviation of the body (`mesh_to_body`) and every face within it of the mesh (`face_to_mesh`), both with `Aim::Below` on one budget. |
 | `scx_mesh::reconstruct` | `fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstructed, MeshError>` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts, a solid of revolution, a mixed body and the faceted body that is recognised and proven (see the module). |
 | `scx_mesh::reconstruct_with_budget` | `fn reconstruct_with_budget(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Reconstructed, MeshError>` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | As `reconstruct`, with a caller-owned budget to share across recognition, fitting and the operations before and after reconstruction. |
@@ -129,6 +130,7 @@
 | `scx_mesh::MeshError` | `enum MeshError` | [error.rs](../../crates/scx-mesh/src/error.rs) | Why a mesh operation did not finish. |
 | `MeshError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-mesh/src/error.rs) | The kind. |
 | `MeshError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-mesh/src/error.rs) | A stable name. |
+| `scx_mesh::PolygonRefusal` | `enum PolygonRefusal` | [polygon.rs](../../crates/scx-mesh/src/polygon.rs) | Why a polygon has no triangles. |
 | `scx_mesh::stl::StlError` | `enum StlError` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | Why a read or write was refused. |
 | `StlError::kind` | `const fn kind(&self) -> ErrorKind` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The kind: every STL error refuses the input. |
 | `StlError::name` | `const fn name(&self) -> &'static str` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | A stable name. |
@@ -207,6 +209,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mesh::Parted` | `Parted` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Piece` | `Piece` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::PieceForm` | `PieceForm` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::PolygonRefusal` | `PolygonRefusal` | [polygon.rs](../../crates/scx-mesh/src/polygon.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Proof` | `Proof` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Recognised` | `Recognised` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Reconstructed` | `Reconstructed` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
@@ -237,6 +240,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mesh::mesh_to_mesh` | `mesh_to_mesh` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::mixed` | `mixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::parts` | `parts` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::polygon_triangles` | `polygon_triangles` | [polygon.rs](../../crates/scx-mesh/src/polygon.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::prove_fit` | `prove_fit` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::reconstruct` | `reconstruct` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::reconstruct_with_budget` | `reconstruct_with_budget` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |

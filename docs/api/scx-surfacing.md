@@ -28,7 +28,7 @@
 | `scx_surfacing::ruled::chain` | `fn chain(body: &Brep, edges: &[EdgeId]) -> Result<(Vec<(EdgeId, bool)>, bool), StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The chain the edges make, in order, each with whether it runs along its own direction, and whether it is closed (the pin's `picked_chain`, given edges instead of points). |
 | `scx_surfacing::ruled::far_handles` | `fn far_handles(body: &Brep, edges: &[EdgeId], r: &RuledStrip, cx: &mut Cx<'_>) -> Result<Vec<Option<Vec<Point3>>>, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The interior control points of each strip's far curve, in chain order: `None` for an exact strip (its far edge is its edge's image), else the fitted curve's: the handles a caller may move and give back in `RuledStrip::handles` (the pin's `ruled_far_handles`). |
 | `scx_surfacing::ruled::ruled_strip` | `fn ruled_strip(body: &Brep, edges: &[EdgeId], r: &RuledStrip, cx: &mut Cx<'_>) -> Result<Ruled, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The ruled surface off the chain of `body`'s `edges` (open or closed, any order), as one sheet (module docs; the pin's `ruled_surface_with`). |
-| `scx_surfacing::ruled::ruled_strip_close` | `fn ruled_strip_close(body: &Brep, edges: &[EdgeId], r: &RuledStrip, tol: f64, cx: &mut Cx<'_>) -> Result<Ruled, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The ruled surface off the chain of `body`'s `edges` whose free strips' far curves pass within `tol` of their rulings' ends (the pin's `ruled_surface_close`, the law extension's strip): each free strip's edge is taken with its spans halved (exact knot insertion, the same curve) until its far curve, fitted to the rulings' ends alone, comes that close at `scx_surface::ruled_strip::STRAY_SAMPLES` parameters (`scx_surface::ruled_strip::strays`), for at most `scx_surface::ruled_strip::MAX_HALVINGS` rounds. |
+| `scx_surfacing::ruled::ruled_strip_close` | `fn ruled_strip_close(body: &Brep, edges: &[EdgeId], r: &RuledStrip, tol: f64, cx: &mut Cx<'_>) -> Result<Ruled, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The ruled surface off the chain of `body`'s `edges` whose free strips' far curves pass within `tol` of their rulings' ends (the pin's `ruled_surface_close`, the law extension's strip): `ruled_strip` at a tolerance of the caller's, and without handles. |
 
 ### Types
 
@@ -113,7 +113,7 @@
 | `scx_surfacing::fill::MIN_CROWN` | `const MIN_CROWN: f64` | [fill.rs](../../crates/scx-surfacing/src/fill.rs) | The least crown, the pin's. |
 | `scx_surfacing::law::MAX_STOP_FACES` | `const MAX_STOP_FACES: usize` | [law.rs](../../crates/scx-surfacing/src/law.rs) | The most faces of a target whose surfaces, extended, cut an extension past it (the pin's `MAX_STOP_FACES` in `surface_extend.rs`). |
 | `scx_surfacing::law::REACH` | `const REACH: f64` | [law.rs](../../crates/scx-surfacing/src/law.rs) | How many body sizes a strip up to a target is first built long (the pin's `REACH` in `surface_extend.rs`): a target farther than that is not reached. |
-| `scx_surfacing::ruled::MAX_FREE` | `const MAX_FREE: usize` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | Most free control points one fit takes, a dense system (the pin's `MAX_FREE`). |
+| `scx_surfacing::ruled::MAX_FREE` | `const MAX_FREE: usize` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | Most control points one far curve is fitted on (the pin's 1200 are of a dense system; this one is banded). |
 
 ### Public modules
 
