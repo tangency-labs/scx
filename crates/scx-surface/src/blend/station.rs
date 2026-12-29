@@ -510,7 +510,7 @@ pub(super) fn section_arc(
     work: &mut Work<'_>,
 ) -> Option<f64> {
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
-    section_between(s, c, d, [from, f], uv, work)
+    section_between(s, c, d, [from, f], uv, work, None)
 }
 
 /// The same walk with the endpoint already evaluated at `uv`.
@@ -521,6 +521,7 @@ fn section_between(
     [from, f]: [Vec3; 2],
     uv: Point2,
     work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
 ) -> Option<f64> {
     let ee = (f - from).dot(f - from);
     if matches!(s, Surface::Plane(_)) {
@@ -532,7 +533,7 @@ fn section_between(
         return Some(chord);
     }
     let mut len = 0.0;
-    walk_section(s, (c, d), from, uv, work, |_, weight, _, along| {
+    walk_section(s, (c, d), from, uv, work, cut, |_, weight, _, along| {
         len += weight * along.length();
     })?;
     len.is_finite().then_some(len)
@@ -565,10 +566,11 @@ fn walk_section(
     from: Vec3,
     uv: Point2,
     work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
     mut see: impl FnMut(f64, f64, Vec3, Vec3),
 ) -> Option<Point2> {
     let graph = cover::Graph::new(s, at, from, uv)?;
-    let places = cover::cover(&graph, uv, work)?;
+    let places = cover::cover(&graph, uv, work, cut)?;
     // the side of a line the span towards `to` is on
     let side = |at: Point2, to: Option<Point2>| {
         let to = to.unwrap_or(at);
@@ -797,8 +799,8 @@ fn held_lengths(
     work: &mut Work<'_>,
 ) -> Result<[(f64, Vec3); 2], usize> {
     Ok([
-        held_length(blend, 0, t, c, d, uv, work)?,
-        held_length(blend, 1, t, c, d, uv, work)?,
+        held_length(blend, 0, t, (c, d), uv, work, None)?,
+        held_length(blend, 1, t, (c, d), uv, work, None)?,
     ])
 }
 
@@ -812,6 +814,8 @@ fn held_lengths(
 #[derive(Default)]
 struct SectionReads {
     last: [[Option<SectionRead>; 2]; 2],
+    // The same immutable support on every iterate of this root.
+    cuts: [Option<Box<cover::Cut>>; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -845,7 +849,12 @@ impl SectionReads {
                 return Ok(old.value);
             }
         }
-        let value = held_length(blend, k, t, c, d, uv, work)?;
+        let slot = self.cuts.get_mut(k).ok_or(k)?;
+        let s = blend.supports().get(k).ok_or(k)?;
+        if slot.is_none() && s.lead_at(t).is_none() && matches!(s.surface(), Surface::Nurbs(_)) {
+            *slot = cover::Cut::of(s.surface()).map(Box::new);
+        }
+        let value = held_length(blend, k, t, (c, d), uv, work, slot.as_deref_mut())?;
         *before = last.replace(SectionRead { key, value });
         Ok(value)
     }
@@ -870,10 +879,10 @@ fn held_length(
     blend: &Blend,
     k: usize,
     t: f64,
-    c: Vec3,
-    d: Vec3,
+    (c, d): (Vec3, Vec3),
     uv: [Point2; 2],
     work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
 ) -> Result<(f64, Vec3), usize> {
     let s = blend.supports().get(k).ok_or(k)?;
     let uv = *uv.get(k).ok_or(k)?;
@@ -894,7 +903,7 @@ fn held_length(
     } else {
         surface.jet::<0>(uv, ABOVE).point()
     };
-    let l = section_between(surface, c, d, [c, f], uv, work).ok_or(k)?;
+    let l = section_between(surface, c, d, [c, f], uv, work, cut).ok_or(k)?;
     let g = arc_slope(surface, d, c, j).ok_or(k)?;
     Ok((l - (f - c).length(), g))
 }

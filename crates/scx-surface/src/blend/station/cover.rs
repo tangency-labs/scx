@@ -696,6 +696,39 @@ pub(super) struct Cut {
     period: [Option<f64>; 2],
     /// The net the surface's points are exactly, where that is not the surface as given.
     net: Option<Surface>,
+    last: Option<SpanBox>,
+}
+
+/// First partials on a box of one non-periodic polynomial piece of this support.
+/// Only the partials are reusable. Every new chord has its own Jacobian.
+struct SpanBox {
+    domain: [Ivl; 2],
+    su: Vec3<Ivl>,
+    sv: Vec3<Ivl>,
+}
+
+impl SpanBox {
+    fn over(g: &Graph<'_>, at: Point2, domain: [Ivl; 2]) -> Option<Self> {
+        let [u, v] = domain;
+        let j = Patch::at(g.s, at)?.jet1(u, v)?;
+        Some(Self {
+            domain,
+            su: j.su,
+            sv: j.sv,
+        })
+    }
+
+    fn contains(&self, a: Point2, b: Point2) -> bool {
+        let [u, v] = self.domain;
+        let inside = |t: Ivl, x: f64| t.lo < x && x < t.hi;
+        inside(u, a.x) && inside(u, b.x) && inside(v, a.y) && inside(v, b.y)
+    }
+
+    fn rates(&self, g: &Graph<'_>) -> Option<[Ivl; 2]> {
+        let [d, e] = [g.d, g.e].map(|w| w.map(Ivl::from));
+        let (u, v) = (self.su, self.sv);
+        g.rates_on([[u.dot(d), v.dot(d), u.dot(e), v.dot(e)]])
+    }
 }
 
 impl Cut {
@@ -713,6 +746,20 @@ impl Cut {
         };
         let [u, v] = &self.lines;
         Some([span(u, a.x, b.x)?, span(v, a.y, b.y)?])
+    }
+
+    /// The end pieces continue beyond a non-periodic domain. Only
+    /// interior knots split them. Keep even a touch of one such knot
+    /// on the ordinary path, which selects the incident pieces.
+    fn single_piece(&self, domain: [Ivl; 2]) -> bool {
+        self.period == [None; 2]
+            && self.lines.iter().zip(domain).all(|(keys, t)| {
+                let [_, interior @ .., _] = keys.as_slice() else {
+                    return false;
+                };
+                let index = interior.partition_point(|(k, _)| *k < t.lo);
+                t.is_finite() && t.lo <= t.hi && interior.get(index).is_none_or(|(k, _)| t.hi < *k)
+            })
     }
 
     /// Of `s`; `None` where it is one span.
@@ -743,6 +790,14 @@ impl Cut {
         let lines = match s {
             Surface::Nurbs(n) => {
                 period = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
+                if period == [None; 2]
+                    && [ParamAxis::U, ParamAxis::V].into_iter().all(|axis| {
+                        let k = n.knot_vector(axis);
+                        k.point_count() == k.degree() + 1
+                    })
+                {
+                    return None;
+                }
                 both(n)
             }
             Surface::Procedural(p) => match p.definition() {
@@ -768,7 +823,12 @@ impl Cut {
             _ => return None,
         };
         let inside = lines.iter().any(|l| l.len() > 2) || period.iter().any(Option::is_some);
-        inside.then_some(Self { lines, period, net })
+        inside.then_some(Self {
+            lines,
+            period,
+            net,
+            last: None,
+        })
     }
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
@@ -1185,7 +1245,7 @@ impl Crossed {
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
 fn stretch(
     g: &Graph<'_>,
-    cut: &Cut,
+    cut: &mut Cut,
     a: &Place,
     b: &Place,
     work: &mut Work<'_>,
@@ -1202,36 +1262,60 @@ fn stretch(
     });
     let back = Ivl::new(-step, 0.0);
     let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
+    // perf: a previous iterate often enclosed this whole stretch. Check
+    // both endpoints, the new determinant and strict containment afresh.
+    // No result about crossings, signs or speeds travels with the box.
+    if let Some(old) = &cut.last
+        && old.contains(a.1, b.1)
+        && let Some(rates) = old.rates(g)
+        && reached(rates)
+            .iter()
+            .zip(old.domain)
+            .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
+    {
+        work.charge(1)?;
+        return Some(Vec::new());
+    }
     // A whole knot rectangle has the same enclosure from one station to the next.
     // If even those rates keep the graph strictly inside it, no line can be met.
     // A wide bound, a possible turn or a weight not proved positive on that rectangle
     // says nothing about the smaller box: try it as usual.
     if matches!(g.s, Surface::Nurbs(_))
-        && let Some(rect @ [u, v]) = cut.rectangle(a.1, b.1)
+        && let Some(rect) = cut.rectangle(a.1, b.1)
     {
         work.charge(1)?;
-        if let Some(j) = Patch::at(g.s, a.1).and_then(|p| p.jet1(u, v)) {
-            let [d, e] = [g.d, g.e].map(|w| w.map(Ivl::from));
-            let slopes = [j.su.dot(d), j.sv.dot(d), j.su.dot(e), j.sv.dot(e)];
-            if let Some(rates) = g.rates_on([slopes])
-                && reached(rates)
-                    .iter()
-                    .zip(rect)
-                    .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
-            {
-                return Some(Vec::new());
-            }
+        if let Some(bounds) = SpanBox::over(g, a.1, rect)
+            && let Some(rates) = bounds.rates(g)
+            && reached(rates)
+                .iter()
+                .zip(rect)
+                .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
+        {
+            cut.last = Some(bounds);
+            return Some(Vec::new());
         }
     }
     let mut run = None;
     for _ in 0..2 {
-        let rates = g.rates(cut, held, Slopes::Boxed, work)?;
+        let single = matches!(g.s, Surface::Nurbs(_)) && cut.single_piece(held);
+        let rates = if single {
+            work.charge(1)?;
+            let bounds = SpanBox::over(g, a.1, held)?;
+            let rates = bounds.rates(g)?;
+            cut.last = Some(bounds);
+            rates
+        } else {
+            g.rates(cut, held, Slopes::Boxed, work)?
+        };
         let to = reached(rates);
         let inside = to
             .iter()
             .zip(&held)
             .all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
         if inside {
+            if single {
+                return Some(Vec::new());
+            }
             run = Some((rates, to));
             break;
         }
@@ -1355,9 +1439,20 @@ fn apart(
 /// no parameters of its own where the section ends at a pole. `None` where the section is not
 /// followed to its start, where two lines are crossed too near each other to read the span between
 /// them ([`apart`]), or `work` ended first.
-pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Vec<Crossed>> {
+pub(super) fn cover(
+    g: &Graph<'_>,
+    uv: Point2,
+    work: &mut Work<'_>,
+    saved: Option<&mut Cut>,
+) -> Option<Vec<Crossed>> {
     let mut out = vec![Crossed::located(1.0, Some(uv))];
-    let Some(cut) = Cut::of(g.s) else {
+    let mut own;
+    let cut = if let Some(cut) = saved {
+        cut
+    } else if let Some(cut) = Cut::of(g.s) {
+        own = cut;
+        &mut own
+    } else {
         out.push(Crossed::located(0.0, None));
         return Some(out);
     };
@@ -1383,10 +1478,10 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
             now.0 - step
         };
         let next = g.settled(g.ahead(&now, to), to);
-        let taken = next.and_then(|b| Some((stretch(g, &cut, &now, &b, work)?, b)));
+        let taken = next.and_then(|b| Some((stretch(g, cut, &now, &b, work)?, b)));
         if let Some((crossed, b)) = taken {
             for next in crossed {
-                if apart(g, &cut, &out, next, work)? {
+                if apart(g, cut, &out, next, work)? {
                     out.push(next);
                 }
             }
@@ -1431,7 +1526,7 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
         now = g.node(&now, now.0 - over, work)?;
     }
     let start = Crossed::located(0.0, (now.0 == 0.0).then_some(now.1));
-    ended(g, &cut, out, start, work)
+    ended(g, cut, out, start, work)
 }
 
 /// `out` with the section's `start` behind it, in place of a line met at the start itself, which has no

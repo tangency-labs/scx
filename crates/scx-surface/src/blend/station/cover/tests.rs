@@ -169,7 +169,7 @@ fn a_line_going_on_past_the_knots_is_bounded_where_it_goes() {
     let s = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
     let uv = Point2::new(0.0, 0.5);
     let g = Graph::new(&s, (Vec3::ZERO, Vec3::Y), Vec3::new(2.0, 0.0, 0.0), uv).unwrap();
-    let cut = Cut::of(&s).unwrap();
+    let mut cut = Cut::of(&s).unwrap();
     let whole = [Ivl::new(-0.5, 2.5), Ivl::new(0.4, 0.6)];
     let high = super::super::alone(|w| height(&g, &s, (1, 0.5), whole, w)).unwrap();
     // at 5/2 it is `8e-10 * 5/2 * 2`
@@ -186,7 +186,7 @@ fn a_line_going_on_past_the_knots_is_bounded_where_it_goes() {
     )));
     // so the stretch over it all is not passed as on one side of the line
     let b = g.settled(Point2::new(2.0, 0.499976), 0.0).unwrap();
-    let passed = super::super::alone(|w| stretch(&g, &cut, &a, &b, w));
+    let passed = super::super::alone(|w| stretch(&g, &mut cut, &a, &b, w));
     assert!(passed.is_none(), "{passed:?}");
 }
 
@@ -326,7 +326,7 @@ fn cuts(high: f64, off: f64, ends: [f64; 2]) -> (Option<Vec<Crossed>>, Option<f6
     let (c, d) = (Vec3::new(0.0, 0.0, high), Vec3::Z);
     let g = Graph::new(&s, (c, d), from, uv).unwrap();
     (
-        super::super::alone(|w| cover(&g, uv, w)),
+        super::super::alone(|w| cover(&g, uv, w, None)),
         super::super::alone(|w| super::super::section_arc(&s, c, d, from, uv, w)),
     )
 }
@@ -476,16 +476,33 @@ fn the_whole_parameter_path_must_stay_inside_the_knot_rectangle() {
         let v = 0.25 + 7. * h / 32.;
         let start = Point2::new(0.125, v);
         let end = Point2::new(0.875, v);
-        let cut = Cut::of(&s).unwrap();
+        let mut cut = Cut::of(&s).unwrap();
         assert!(cut.rectangle(start, end).is_some());
+        // The end spans continue, but a touch of the interior line
+        // has to retain the ordinary piece selection.
+        let u = Ivl::new(-1., 2.);
+        assert!(cut.single_piece([u, Ivl::new(-1., 0.49)]));
+        assert!(cut.single_piece([u, Ivl::new(0.51, 2.)]));
+        assert!(!cut.single_piece([u, Ivl::new(0.5, 1.)]));
+        assert!(!cut.single_piece([u, Ivl::new(0., 0.5)]));
+        assert!(!cut.single_piece([u, Ivl::new(0., 1.)]));
         for line in [0., 0.5, 1.] {
             let at = Point2::new(0.5, line);
             assert!(cut.rectangle(start, at).is_none());
             assert!(cut.rectangle(at, end).is_none());
         }
         let from = Vec3::new(start.x, v, 0.25);
+        // First walk a different plane between these same endpoints.
+        // Its section holds v fixed and fits in one box. Reusing the
+        // old *rates* for the next plane would miss both crossings.
+        let fixed = Graph::new(&s, (from, Vec3::Y), from, end).unwrap();
+        let warm = super::super::alone(|w| cover(&fixed, end, w, Some(&mut cut))).unwrap();
+        assert_eq!(warm.len(), 2);
+        assert!(cut.last.as_ref().unwrap().contains(start, end));
         let graph = Graph::new(&s, (from, Vec3::Z), from, end).unwrap();
-        let places = super::super::alone(|w| cover(&graph, end, w)).unwrap();
+        let places = super::super::alone(|w| cover(&graph, end, w, Some(&mut cut))).unwrap();
+        let fresh = super::super::alone(|w| cover(&graph, end, w, None)).unwrap();
+        assert_eq!(places, fresh);
         assert_eq!(places.len(), count);
         for place in &places[1..count - 1] {
             let p = place.at.unwrap();

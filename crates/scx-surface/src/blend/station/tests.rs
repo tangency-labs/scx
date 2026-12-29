@@ -2837,7 +2837,7 @@ fn a_crease_far_out_in_the_parameters_is_crossed_where_it_stands() {
         let from = Vec3::new(-1.0, 0.0, 0.0);
         let foot = Point2::new(k + 0.003_906_25, 0.0);
         let g = super::cover::Graph::new(&sheet, (Vec3::ZERO, Vec3::Y), from, foot).unwrap();
-        let places = super::alone(|w| super::cover::cover(&g, foot, w)).unwrap();
+        let places = super::alone(|w| super::cover::cover(&g, foot, w, None)).unwrap();
         assert_eq!(places.len(), 3, "{k}: {places:?}");
         assert!((places[1].tau - 2.0 / 4.0625).abs() < 1e-12, "{places:?}");
         assert_eq!(places[1].at, Some(Point2::new(k, 0.0)), "{places:?}");

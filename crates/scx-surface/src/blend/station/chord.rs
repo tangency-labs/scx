@@ -304,6 +304,7 @@ impl Leg<'_> {
             self.from,
             self.uv,
             &mut work,
+            None,
             |tau, _, p, v| read.push((tau, side(p), v.dot(across))),
         );
         if let Some(end) = work.why() {
