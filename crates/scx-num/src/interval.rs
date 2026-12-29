@@ -526,6 +526,18 @@ impl Sub for Ivl {
     }
 }
 
+// perf: subtracting the encoding of 2^-256 leaves exponents 0..512 for magnitudes
+// in [2^-256, 2^256). The sign has no effect on the low 63 bits.
+// A smaller exponent wraps in those bits. A larger one (also NaN
+// and infinity) sets at least one of bits 61 and 62. Check the
+// union of these bits once for all factors.
+const OUTSIDE_PRODUCT_RANGE: u64 = 3 << 61;
+
+#[inline]
+fn product_bits(x: f64) -> u64 {
+    x.to_bits().wrapping_sub(pow2(-256).to_bits())
+}
+
 impl Mul for Ivl {
     type Output = Self;
     #[inline]
@@ -534,36 +546,37 @@ impl Mul for Ivl {
         // relative widening is normal as well. Evaluate all four
         // products without branching on signs, preserving ties as in
         // four_products. There are no NaNs or infinities to handle.
-        // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
-        // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
-        // A constant: written in the closure, an incremental build can call pow2 for both
-        // cutoffs on each end.
-        const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
-        let ordinary = |x: f64| ORDINARY.contains(&x.abs().to_bits());
-        if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
+        let bits =
+            product_bits(self.lo) | product_bits(self.hi) | product_bits(b.lo) | product_bits(b.hi);
+        if bits & OUTSIDE_PRODUCT_RANGE == 0 {
             let (p, q) = (self.lo * b.lo, self.lo * b.hi);
             let (r, s) = (self.hi * b.lo, self.hi * b.hi);
             let lo = cmin(cmin(p, q), cmin(r, s));
             let hi = cmax(cmax(p, q), cmax(r, s));
             return Self::new(
-                lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
-                hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
+                lo - direct_widening(lo.abs()),
+                hi + direct_widening(hi.abs()),
             );
         }
-        // A point factor (an exact net coordinate, a weight): the four products are two,
-        // each twice. The min and max, the NaN test and the signed zeros come out as the four
-        // give them, bit for bit (`point_times` the order argument).
-        if b.lo == b.hi {
-            return point_times(self, b.lo);
-        }
-        if self.lo == self.hi {
-            return point_times(b, self.lo);
-        }
-        self.general_product(b)
+        self.slow_product(b)
     }
 }
 
 impl Ivl {
+    #[inline(never)]
+    fn slow_product(self, b: Self) -> Self {
+        // A point factor (an exact net coordinate, a weight): the four products are two,
+        // each twice. The min and max, the NaN test and the signed zeros come out as the four
+        // give them, bit for bit (`point_times` the order argument).
+        if b.lo == b.hi {
+            return slow_point_product(self, b.lo);
+        }
+        if self.lo == self.hi {
+            return slow_point_product(b, self.lo);
+        }
+        self.general_product(b)
+    }
+
     /// `self * Ivl::from(c)`, bit for bit, for every `c`: a number takes the product's own
     /// point case, and a NaN `c` gives NaN end products and the whole line either way.
     #[must_use]
@@ -660,6 +673,22 @@ impl Ivl {
 /// and any NaN among them is a NaN among these (a NaN `c` makes every one NaN).
 #[inline]
 fn point_times(x: Ivl, c: f64) -> Ivl {
+    // As in the interval product, stay in the normal range for both
+    // products and both relative widenings. The endpoints need not
+    // be ordered, so keep the two comparisons even for a positive c.
+    if (product_bits(x.lo) | product_bits(x.hi) | product_bits(c)) & OUTSIDE_PRODUCT_RANGE == 0 {
+        let (p, q) = (x.lo * c, x.hi * c);
+        let (lo, hi) = (cmin(p, q), cmax(p, q));
+        return Ivl::new(
+            lo - direct_widening(lo.abs()),
+            hi + direct_widening(hi.abs()),
+        );
+    }
+    slow_point_product(x, c)
+}
+
+#[inline(never)]
+fn slow_point_product(x: Ivl, c: f64) -> Ivl {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
     // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
     // it the whole line there; one test for both says the same.
@@ -748,7 +777,7 @@ mod tests {
             f64::NEG_INFINITY,
             f64::NAN,
         ];
-        for p in [pow2(-480), pow2(480)] {
+        for p in [pow2(-480), pow2(-256), pow2(256), pow2(480)] {
             for x in [p.next_down(), p, p.next_up()] {
                 ends.extend([x, -x]);
             }
@@ -852,6 +881,11 @@ mod tests {
             state
         };
         let mut pool: Vec<f64> = specials.to_vec();
+        for p in [pow2(-256), pow2(256)] {
+            for x in [p.next_down(), p, p.next_up()] {
+                pool.extend([x, -x]);
+            }
+        }
         for _ in 0..60 {
             let m = (next() >> 11) as f64 / (1_u64 << 53) as f64 - 0.5;
             let e = (next() % 80) as i32 - 40;
