@@ -4508,3 +4508,45 @@ fn a_point_path_that_crosses_itself_is_united() {
     full(&body, "tube");
     near(volume(&body), 3.0 * 60.0 - 5.0, 1e-9, "tube");
 }
+
+/// A tube swept as a sheet along a line, a sharp corner, a second line, three quarters of a turn and
+/// a last line that comes back through the second one beside the corner: every wall stays whole, so
+/// the area is the circle's length times the path's. The mitre at the corner cuts only the two runs
+/// that meet there.
+#[test]
+fn a_sheet_swept_back_beside_a_sharp_corner_keeps_its_walls() {
+    for (r, second, turn) in [(1.0, 6.0, 3.5), (0.5, 6.0, 3.5), (1.0, 6.0, 4.0)] {
+        let y = 18.0;
+        let back = second - turn;
+        let quarter_turns = -1.5 * PI;
+        let path = PointPath {
+            pieces: vec![PathPiece::Segs(vec![
+                PathSeg::Line {
+                    a: Point3::ORIGIN,
+                    b: p3(0.0, y, 0.0),
+                },
+                PathSeg::Line {
+                    a: p3(0.0, y, 0.0),
+                    b: p3(second, y, 0.0),
+                },
+                PathSeg::Arc {
+                    a: p3(second, y, 0.0),
+                    centre: p3(second, y - turn, 0.0),
+                    axis: Vec3::Z,
+                    angle: quarter_turns,
+                },
+                PathSeg::Line {
+                    a: p3(back, y - turn, 0.0),
+                    b: p3(back, y - turn + 14.0, 0.0),
+                },
+            ])],
+        };
+        let ring = vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+        let chain = Polycurve::new(ring, doc().resolution()).unwrap();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let (body, _, area) = sheet_of(&chain, &at, &path);
+        assert_eq!(body.faces().count(), 4, "one wall a piece");
+        let length = y + second - quarter_turns * turn + 14.0;
+        near(area, 2.0 * PI * r * length, 1e-9, "walls");
+    }
+}

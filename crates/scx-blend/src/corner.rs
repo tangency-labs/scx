@@ -5753,6 +5753,7 @@ fn held(
         let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
         let onto = -out;
         let mut held: Vec<Vec3> = Vec::new();
+        let mut tangent_side = None;
         let mut contacts = Vec::new();
         for (k, &face) in run.faces().iter().enumerate() {
             // the rail's distance from the edge at the vertex
@@ -5843,6 +5844,23 @@ fn held(
                 let met = met_on_end(curve, interval, near)?;
                 let dir = (met - point).normalized().map_or(d, |u| *u);
                 if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
+                    // A chord of a conic cuts across the side before the
+                    // foot. If it points back into the round, that plane
+                    // cannot close the end. A plane through the tangent
+                    // holds the conic on one side instead. Require room
+                    // for a distinct spoke and keep two-sided caps fixed.
+                    if held.is_empty()
+                        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                        && matches!(run.blend().section(), Section::Circle)
+                        && matches!(run.blend().size(), scx_surface::blend::Size::Constant(_))
+                        && matches!(body.face(face)?.surface(), Surface::Cylinder(_))
+                        && let Some(chord) = (out - dir * out.dot(dir)).normalized()
+                        && d.dot(*chord) < -LEAN
+                        && let Some(n) = (out - d * out.dot(d)).normalized()
+                        && (met - point).dot(*n) > body.resolution().zone().mm()
+                    {
+                        tangent_side = Some(d);
+                    }
                     held.push(dir);
                 }
             }
@@ -5859,7 +5877,10 @@ fn held(
         let tangent = out;
         let through = match held.as_slice() {
             [] => return None,
-            [d] => tangent - *d * tangent.dot(*d),
+            [d] => {
+                let d = tangent_side.unwrap_or(*d);
+                tangent - d * tangent.dot(d)
+            }
             [d0, d1, ..] => {
                 let both = d0.cross(*d1);
                 if both.length() <= 1e-12 {

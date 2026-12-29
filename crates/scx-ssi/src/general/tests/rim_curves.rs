@@ -1329,7 +1329,10 @@ fn sampled_with(
         &survey,
         false,
         search,
-        std::slice::from_ref(t),
+        crate::general::Near {
+            ends: std::slice::from_ref(t),
+            met: &[],
+        },
         None,
         None,
         rule,

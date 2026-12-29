@@ -70,7 +70,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
@@ -78,6 +78,7 @@ use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
@@ -1736,15 +1737,112 @@ enum On {
     Kin,
 }
 
-/// [`supports_of`] with how each wall lies on its support. The one place the records are
-/// compared, in the body's frame: what is decided from how they matched reads it here, for a
-/// second comparison would have to place the supports again.
+/// [`supports_of`] with how each wall lies on its support.
 fn matched(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
     surface: &BlendSurface,
 ) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    match beside(body, own, (f, surface), &mut |_| Ok(()))? {
+        Some(walls) => one_each(f, &walls),
+        None => Ok(None),
+    }
+}
+
+/// The faces across a stored blend's edges that lie on each of its two supports.
+type Walls = [BTreeMap<FaceId, On>; 2];
+
+/// The one wall on each support: `None` where one has none, so that it is not this body's blend but
+/// an ordinary face.
+fn one_each(f: FaceId, [a, b]: &Walls) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
+        return Ok(None);
+    };
+    if a.len() != 1 || b.len() != 1 || s1 == s2 {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
+    Ok(Some([(s1, on1), (s2, on2)]))
+}
+
+/// What reading a surface's record costs: its control points, or its net's, one for a closed form.
+fn record(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        Surface::Procedural(p) => p.net().points().points().len(),
+        _ => 1,
+    }
+}
+
+/// The control points a pcurve is stored with, a chart's those of its curve in space; one for a closed
+/// form.
+fn poles(c: &Curve2) -> usize {
+    match c {
+        Curve2::Nurbs(n) => n.points().len(),
+        Curve2::OnChart(c) => match c.curve() {
+            Curve::Nurbs(n) => n.points().len(),
+            _ => 1,
+        },
+        _ => 1,
+    }
+}
+
+/// The spans of the pcurve that a use's one enclosure reads, a chart's those of its curve in space.
+fn spans(u: &UseGeom) -> usize {
+    let UseGeom::Pcurve { curve, interval } = u else {
+        return 1;
+    };
+    match curve {
+        Curve2::Nurbs(n) => {
+            let past = n.knots().partition_point(|&k| k <= interval.min());
+            1 + (n.knots().partition_point(|&k| k < interval.max())).saturating_sub(past)
+        }
+        Curve2::OnChart(c) => c.spans_over(interval.min(), interval.max()),
+        _ => 1,
+    }
+}
+
+/// Asked for the work of each step before it is done; its error ends the read.
+type Pay<'a> = dyn FnMut(usize) -> Result<(), OffsetError> + 'a;
+
+/// [`scx_brep::Face::uv_box`], paid for: the outline loop by loop, each use with its pcurve's control
+/// points, then the parts of it that are enclosed. One read before costs the same.
+fn paid_uv(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
+    for l in g.loops() {
+        pay(1 + l.len())?;
+        for u in l.uses() {
+            if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                pay(poles(curve))?;
+            }
+        }
+    }
+    g.uv_box_by(|n| pay(usize::try_from(n).unwrap_or(usize::MAX)))
+}
+
+/// [`scx_brep::Face::bounding_box`], paid for: [`paid_uv`], and what the surface holds over that. The
+/// loops are paid for before the box asks each use for its accuracy, which a box read before does too.
+fn paid_box(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent3d>, OffsetError> {
+    let Some(uv) = paid_uv(g, pay)? else {
+        return Ok(None);
+    };
+    pay(g.surface().box_work(uv))?;
+    Ok(g.bounding_box())
+}
+
+/// The [`Walls`] of the stored blend `f`. The one place the records are compared, in the body's
+/// frame: what is decided from how they matched reads it here, for a second comparison would have to
+/// place the supports again. `pay` is asked before each step for the control points and the uses it
+/// reads.
+///
+/// Each face across is read once, however many edges it has with the blend, and only for what its kind
+/// leaves open: its run in uv where the two records can be on each other ([`can_be_on`]), its box where
+/// two of one kind are compared.
+fn beside(
+    body: &Brep,
+    own: &OwnSurfaces,
+    (f, surface): (FaceId, &BlendSurface),
+    pay: &mut Pay<'_>,
+) -> Result<Option<Walls>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -1752,6 +1850,12 @@ fn matched(
         return Ok(None);
     }
     let blend = surface.base().blend();
+    let mut supports = 0;
+    for s in blend.supports() {
+        supports += record(s.surface());
+        pay(poles(s.rail()))?;
+    }
+    pay(supports)?;
     // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
     // placement apart: its supports are compared where the body stands, each rail in the
     // parameters its placed support has.
@@ -1777,36 +1881,72 @@ fn matched(
             Extent2d::from_bounds(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
         });
     }
-    let mut on: [BTreeMap<FaceId, On>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut on: Walls = [BTreeMap::new(), BTreeMap::new()];
     let res = body.resolution();
-    let reach = face.bounding_box();
+    let mut reach: Option<Option<Extent3d>> = None;
+    let mut seen = BTreeSet::from([f]);
     for u in face.uses() {
-        for n in u.edge().fins().filter(|n| n.face != f) {
+        pay(1 + u.edge().fins().len())?;
+        for n in u.edge().fins() {
+            if !seen.insert(n.face) {
+                continue;
+            }
             let Some(g) = body.face(n.face) else { continue };
-            // The two faces' reach: where a support's surface must agree with the face's.
-            // Without a box only the same record is the same surface.
-            let over = g.bounding_box().zip(reach).map(|(a, b)| a.union(b));
             let wall = own.get(&n.face).unwrap_or_else(|| g.surface());
+            pay(2 * record(g.surface()) + record(wall) + supports)?;
+            let mut ran: Option<Option<Extent2d>> = None;
+            let mut over: Option<Option<Extent3d>> = None;
             for (k, s) in blend.supports().iter().enumerate() {
                 let surface = placed
                     .as_ref()
                     .and_then(|v| v.get(k))
                     .map_or_else(|| s.surface(), |(placed, _)| placed);
+                let mut kin = false;
+                if let Some(rail) = rails.get(k).copied().flatten()
+                    && can_be_on(g.surface(), surface)
+                {
+                    let uv = match ran {
+                        Some(uv) => uv,
+                        None => *ran.insert(ran_over(g, pay)?),
+                    };
+                    kin = uv.is_some_and(|uv| on_support((g.surface(), uv), surface, rail, res));
+                }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
-                let how = if (rails.get(k).copied().flatten())
-                    .zip(ran_over(g))
-                    .is_some_and(|(rail, uv)| on_support((g.surface(), uv), surface, rail, res))
-                {
-                    On::Kin
-                } else if over.as_ref().map_or_else(
-                    || wall == surface,
-                    |o| same_surface(wall, surface, o, res) || one_sweep(wall, surface),
-                ) {
-                    On::Same
-                } else {
+                let same = if kin {
+                    false
+                } else if core::mem::discriminant(wall) != core::mem::discriminant(surface) {
+                    // two kinds are never one record
                     continue;
+                } else if matches!(wall, Surface::Nurbs(_)) {
+                    // nor are two nets ever one but as records, whatever they are read over
+                    wall == surface
+                } else {
+                    // The two faces' reach: where a support's surface must agree with the face's.
+                    // Without a box only the same record is the same surface.
+                    let over = if let Some(over) = over {
+                        over
+                    } else {
+                        let reach = match reach {
+                            Some(reach) => reach,
+                            None => *reach.insert(paid_box(face, pay)?),
+                        };
+                        let all = match reach {
+                            Some(reach) => paid_box(g, pay)?.map(|b| b.union(reach)),
+                            None => None,
+                        };
+                        *over.insert(all)
+                    };
+                    over.as_ref().map_or_else(
+                        || wall == surface,
+                        |o| same_surface(wall, surface, o, res) || one_sweep(wall, surface),
+                    )
+                };
+                let how = match (kin, same) {
+                    (true, _) => On::Kin,
+                    (false, true) => On::Same,
+                    (false, false) => continue,
                 };
                 if let Some(set) = on.get_mut(k) {
                     set.insert(n.face, how);
@@ -1814,15 +1954,7 @@ fn matched(
             }
         }
     }
-    let [a, b] = on;
-    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
-        // Its supports are not beside it: not this body's blend; an ordinary face.
-        return Ok(None);
-    };
-    if a.len() != 1 || b.len() != 1 || s1 == s2 {
-        return Err(unsupported(f, BlendWhy::Supports));
-    }
-    Ok(Some([(s1, on1), (s2, on2)]))
+    Ok(Some(on))
 }
 
 /// Whether the wall `g` lies on `support`, a round's stored support, though the two records
@@ -1885,19 +2017,38 @@ fn on_support(
     }
 }
 
+/// Whether [`on_support`] compares two records of these kinds at all: it says no to any other pair.
+fn can_be_on(g: &Surface, support: &Surface) -> bool {
+    match (g, support) {
+        (Surface::Plane(_), Surface::Nurbs(_))
+        | (Surface::Nurbs(_), Surface::Plane(_) | Surface::Nurbs(_)) => true,
+        (Surface::Nurbs(_), Surface::Procedural(p)) => {
+            !matches!(p.definition(), Definition::Blend(_))
+        }
+        _ => false,
+    }
+}
+
 /// A box of the parameters the face `g` runs over, as its uses run: [`scx_brep::Face::uv_box`]
-/// is cut to the ends of the surface's domain and drops what a use runs past them.
-fn ran_over(g: scx_brep::Face<'_>) -> Option<Extent2d> {
-    g.uses().try_fold(g.uv_box()?, |all, u| {
+/// is cut to the ends of the surface's domain and drops what a use runs past them. `pay` is asked for
+/// the box ([`paid_uv`]), and for the spans of each use before it is enclosed.
+fn ran_over(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
+    let Some(mut all) = paid_uv(g, pay)? else {
+        return Ok(None);
+    };
+    for u in g.uses() {
+        pay(spans(u.geom()))?;
         let run = match u.geom() {
             UseGeom::Pcurve { curve, interval } => {
                 let p = curve.enclose_boxed_over(interval.min(), interval.max());
-                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?
+                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
             }
-            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
         };
-        Some(all.union(run))
-    })
+        let Some(run) = run else { return Ok(None) };
+        all = all.union(run);
+    }
+    Ok(Some(all))
 }
 
 /// What a sum of the control values of `n` (the net of `s`) can grow to over the box `at` of
@@ -3521,6 +3672,19 @@ fn carried_mitres(
     turns
 }
 
+/// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
+fn tallied<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    work: &mut u64,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let made = charged(cx, budget, f);
+    *work += budget.used() - before;
+    made
+}
+
 fn rebuild<K>(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3776,12 +3940,10 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
         // before the blend: one blend of rounds made one after another is another corner
-        let spent = budget.used();
-        let parted = link::parted(body, &moved, &blend_asks, whose, &mut budget, cx.stop);
-        let read = budget.used() - spent;
-        cx.scratch.note_charged(read);
-        styling += read;
-        if let Some((f, why)) = parted? {
+        let parted = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            link::parted(body, &moved, &blend_asks, whose, budget, stop)
+        })?;
+        if let Some((f, why)) = parted {
             return Err(unsupported(f, why));
         }
         let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
@@ -3849,32 +4011,34 @@ fn rebuild<K>(
             let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
             new.push((*f, of.copied().collect()));
         }
+        let next = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::onto_next(
+                (body, carried),
+                (&moved, &changes),
+                &blend_asks,
+                (&done, &new),
+                (budget, stop),
+            )
+        })?;
+        if let Some((asked, edge)) = next {
+            let whose = owners.get(&asked).or_else(|| stretched.get(&asked));
+            let whose = whose.and_then(|of| of.first().copied());
+            if let Some(face) = whose.or_else(|| carried.first().map(|c| c.face)) {
+                return Err(unsupported(face, BlendWhy::RunsOn { edge }));
+            }
+        }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
-        let ends = flat_end::name_square(body, carried, &new, &mut out, cx)?;
-        let before = budget.used();
-        let held = cuts::held(
-            body,
-            carried,
-            &new,
-            (&out.body, &out.changes),
-            (&mut budget, cx.stop),
-        );
-        let held = held.and_then(|()| {
-            hanging::refused(
-                body,
-                carried,
-                &new,
-                (&out.body, &out.changes),
-                (&mut budget, cx.stop),
-            )
-        });
-        let work = budget.used() - before;
-        cx.scratch.note_charged(work);
-        out.report
-            .extend(scx_brep::op::Report::empty(work + styling));
-        held?;
+        let ends = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::name_square(body, carried, &new, &mut out, (budget, stop))
+        })?;
+        tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            let built = (&out.body, &out.changes);
+            cuts::held(body, carried, &new, built, (&mut *budget, stop))?;
+            hanging::refused(body, carried, &new, built, (budget, stop))
+        })?;
+        out.report.extend(scx_brep::op::Report::empty(styling));
         restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);
         out
@@ -5139,7 +5303,7 @@ mod pf4434 {
             draft.face_mut(id).unwrap().surface = Surface::from(short.unwrap());
             let body = draft.finish(&doc).unwrap().0;
             let g = body.face(id).unwrap();
-            let ran = ran_over(g).unwrap();
+            let ran = ran_over(g, &mut |_| Ok(())).unwrap().unwrap();
             assert!(g.uv_box().unwrap().x_max() <= cut, "the box is cut");
             assert!(ran.x_max() >= u.max(), "the uses run on");
             // 4e-6 under the edges: the net is 9e-6 over it at its end, 1.15e-5 at the edge

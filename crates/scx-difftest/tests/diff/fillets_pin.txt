@@ -1,4 +1,4 @@
-# pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94 driver d7323f3f575e5a1f
+# pin 6589c047a1de203725af9c08baec97b0453d1bdb driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -77,16 +77,16 @@
 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart%233 07ec7ce1e3f1f4a6 built ok 40b361740dc1e5be ok
 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart%233 254deb1c9add3ec9 built ok 40b3617b410ae168 ok
 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart%233 09df08e8ef671e6f built ok 40b361740dc1892c ok
-18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused%233 b9f26f60ff25d092 refused no%20room
+18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused%233 b9f26f60ff25d092 refused no%20room:%20one%20blend%20runs%20inside%20the%20band%20another%20takes%20off%20a%20face%20they%20share
 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart%233 c6615bfbb046f37c built ok 40b36182542eb13c ok
 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart%233 3942945891b2734d built ok 40b3618da46ff2f2 ok
 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart%233 8f8a438ab6e49cb9 built ok 40b361740dc15ae2 ok
-18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused%233 bf78a6f3c88aae09 refused no%20room
+18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused%233 bf78a6f3c88aae09 refused no%20room:%20one%20blend%20runs%20inside%20the%20band%20another%20takes%20off%20a%20face%20they%20share
 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart%233 cfc3c7e0f16ca042 built ok 40b361740dc12c98 ok
 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart%233 4a1681a4368a930d built ok 40b3618a6cfd4275 ok
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart%233 3d4090c908fe35ff built ok 40b361740dc0fe4f ok
-18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused%233 0442a0557cef96b8 refused no%20room
-18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused%233 24fc6876ede8fcd9 refused no%20room
+18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused%233 0442a0557cef96b8 refused no%20room:%20one%20blend%20runs%20inside%20the%20band%20another%20takes%20off%20a%20face%20they%20share
+18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused%233 24fc6876ede8fcd9 refused no%20room:%20one%20blend%20runs%20inside%20the%20band%20another%20takes%20off%20a%20face%20they%20share
 18823-chamfer-slot-wall-edge-running-on-into-a-round%233 f7bfdd0a8d94636d built ok 40b36191bff4e58c ok
 190-fillet-disc-rim-past-its-2mm-wall%233 8f67cda65c59f9cd built ok 408e2c4b47ceae45 ok
 190-fillet-rim-as-tall-as-wall%233 c2caab9fab30a140 built ok 408f11370cc34640 ok
@@ -206,6 +206,11 @@
 3868-chamfer-concave-edge-adds-material%233 2b30caf8703798a2 built ok 40aa7bfffffffffe ok
 38749-chamfer-round-a-slanted-hole-rim%232 c415d92d8ae144d2 built ok 40d342a1b22d0e57 ok
 38749-chamfer-round-a-slanted-hole-rim%236 93e22d7d43daa532 built ok 40d317399da05a58 ok
+39425-chamfer-rod-rim-wall-leaning-1-3e-9%232 5cc6ebc528decd90 built ok 41058fe8c280d5b7 ok
+39425-chamfer-rod-rim-wall-leaning-minus-1-4e-9%232 6fc2b9641666ea5d built ok 41058fe8befcae97 ok
+39425-chamfer-slanted-rod-rim-sketch-off-square%232 9c97d75c1427da02 built ok 41058fe8bd39ea1f ok
+39425-round-rod-rim-wall-leaning-1-4e-9%232 fe90cdbeee916728 built ok 410591496f21457d ok
+39425-round-slanted-rod-rim-sketch-off-square%232 ea7c9f62203e4598 built ok 4105914970e3bf11 ok
 4055-chamfer-bar-edge-over-joined-pin%233 b5b3c7e28469c6ae built ok 40e15fbb73dffd47 ok
 4101-chamfer-tapered-plug-corners%233 42a0be88df5ec2f6 built ok 40919867f1b8a765 ok
 41389-fillet-inside-a-shelled-curved-wall%2312 4fbf1c630ba66597 built ok 40f8f2bfa7337231 ok
@@ -268,7 +273,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-4%2313 e6481116fa20da60 built o
 chamfer-slot-back-wall-across-a-rounded-groove-0-4%2325 baf083fcbd210bde built ok 40befbd3aa6fc359 ok
 cov-chamfer-concave-edge-through-up-down-joined-squares%233 01930df8fb6b08c0 built ok 40b77a0000000000 ok
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip%233 5d83888bca0b9a6a built ok 40d5f24000000002 ok
-cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02ad6 ok
+cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02afa ok
 cov-fillet-exact-coaxial-cones-r2%233 8043ce13bcb7ad3c built ok 409a47e1330e83d5 ok
 cov-fillet-exact-cone-cylinder-sharing-a-ball-r1%233 c223d8cee4e9dc15 built ok 40d5416d45cd9767 ok
 cov-fillet-exact-cylinders-touching-at-a-point-r1%233 0b532e9104707d4d built ok 40ca415a002edcf9 ok
@@ -342,7 +347,7 @@ every-chamfer-pocket-rim-5-5-past-the-floor%233 0d9104aeeae6ea9b built ok 40d2d0
 every-chamfer-pocket-rim-5-full-depth%233 b40b3cc6e9fe3d93 built ok 40d31fd555555555 ok
 every-chamfer-pocket-rim-two-distances-2-1%233 8fa757d676ad4275 built ok 40d467aaaaaaaaaa ok
 every-fillet-after-fillet-curvature-front-then-side-r3%233 53359d5aa20ab71c refused too%20large
-every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain%233 34daa7e0d99b41c9 refused no%20room
+every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain%233 34daa7e0d99b41c9 refused no%20room:%20the%20blend%27s%20contact%20line%20runs%20past%20the%20end%20of%20its%20end%20face%27s%20edge%2c%20where%20the%20end%20face%20runs%20on%20smoothly%20into%20the%20next%20face%2c%20and%20an%20end%20across%20both%20faces%20is%20not%20built%20yet
 every-fillet-after-fillet-front-r3-then-vertical-r2%233 e98b2d6a0b25dfd0 built ok 40d75261f5f673b2 ok
 every-fillet-after-fillet-front-then-vertical-r2%233 c25463fc99709427 built ok 40d75d0548e0b5cc ok
 every-fillet-after-fillet-vertical-then-front-r2%233 8df7f037cbfa2b53 built ok 40d75d0548e0b5ce ok

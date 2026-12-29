@@ -95,9 +95,9 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, UseGeom, UvSide, VertexId,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges, FaceId,
+    FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId,
+    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_local::{
@@ -1535,6 +1535,40 @@ pub(crate) fn hollow_on(
     ) {
         return answer;
     }
+    // A thread from end to end whose land the wall takes whole has the cavity of the body with the
+    // thread turned off (row `PF11388`, `crate::thread_bands::turned_off`).
+    // perf: every shell reads its procedural and net faces for flanks once here.
+    if t < 0.0 && join == Join::Extend {
+        let work = &mut crate::thread_bands::Work {
+            budget: &mut *look,
+            stop: cx.stop,
+        };
+        if let Some(made) = crate::thread_bands::turned_off(body, &opened, thickness, work, cx)? {
+            let (plain, left) = (made.done, made.open);
+            let report = plain.report;
+            let joined = match outer.joined {
+                Some(j) => (j.clone()).then(plain.changes.clone(), &plain.body, |o| o),
+                None => plain.changes.clone(),
+            };
+            let outer = Outer {
+                joined: Some(&joined),
+                ..outer
+            };
+            let mut done = hollow_on(
+                &plain.body,
+                &left,
+                thickness,
+                join,
+                choose,
+                Some(outer),
+                look,
+                cx,
+            )
+            .inspect_err(|_| cx.scratch.note_unreported(report.work))?;
+            done.report.extend(report.kind());
+            return Ok(done);
+        }
+    }
     // An inset whose edge passes the opening's plane, the body reaching past it: each side's
     // cavity is made apart and the two united (the pin's `past_opening`, row PF4621),
     // decided up front from the faces' closed forms.
@@ -2472,6 +2506,59 @@ pub(crate) fn by_boolean(
     before: Report<Shelled>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    // A piece of a joined face may lie clear of the opening: nothing is stated of it.
+    let (whole, read) = match outer.joined {
+        Some(joined) => cx.own_budget(|budget, cx| {
+            let work = &mut crate::thread_bands::Work {
+                budget,
+                stop: cx.stop,
+            };
+            let whole = left_whole(outer.opened, &joined.faces, work)
+                .map_err(crate::thread_bands::halted)?;
+            Ok::<_, OffsetError>((Some(whole), budget.used()))
+        })?,
+        None => (None, 0),
+    };
+    let mut done = cut_by(outer, other, t, whole.as_ref(), before, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))?;
+    done.report.extend(Report::empty(read));
+    Ok(done)
+}
+
+/// The faces of `opened` that stay themselves through the changes `joined` and that no other of them goes
+/// into. A unit for each record of the changes, each opening and each face one became.
+fn left_whole(
+    opened: &BTreeSet<FaceId>,
+    joined: &EntityChanges<FaceId>,
+    work: &mut crate::thread_bands::Work<'_>,
+) -> Result<BTreeSet<FaceId>, scx_surface::one_to_one::Halted> {
+    let kept = joined.kept_index(|n| work.pay(n as u64))?;
+    // each face the openings became, with the one opening it is of, if it is of one
+    let mut of: BTreeMap<FaceId, Option<FaceId>> = BTreeMap::new();
+    for &face in opened {
+        work.pay(1)?;
+        for left in kept.of(face) {
+            work.pay(1)?;
+            of.entry(left)
+                .and_modify(|one| *one = None)
+                .or_insert(Some(face));
+        }
+    }
+    Ok(of
+        .into_iter()
+        .filter_map(|(left, one)| (one == Some(left)).then_some(left))
+        .collect())
+}
+
+/// [`by_boolean`], with the openings the join left `whole` where there was one.
+fn cut_by(
+    outer: Outer<'_>,
+    other: &Done<Offset>,
+    t: f64,
+    whole: Option<&BTreeSet<FaceId>>,
+    before: Report<Shelled>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
     let other_report = other.report.clone().kind();
     let Outer {
         body,
@@ -2483,18 +2570,10 @@ pub(crate) fn by_boolean(
     let composed = joined.map(|j| j.clone().then(other.changes.clone(), &other.body, |o| o));
     let other_changes = composed.as_ref().unwrap_or(&other.changes);
     let ch = &other.changes.faces;
-    // A piece of a joined face may lie clear of the opening: nothing is stated of it.
-    let whole = |o: FaceId| {
-        joined.is_none_or(|j| {
-            opened
-                .iter()
-                .all(|&p| (p == o) == j.faces.kept(p).contains(&o))
-        })
-    };
     let facts: Incidences = opened
         .iter()
         .filter(|&&o| {
-            whole(o)
+            whole.is_none_or(|w| w.contains(&o))
                 && other.body.face(o).is_some()
                 && ch.split_of(o).is_none()
                 && ch.removed.binary_search(&o).is_err()
@@ -4157,6 +4236,44 @@ mod tests {
     use scx_num::budget::Stop;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+
+    /// An opening is whole where it stays itself and no other goes into it, as `kept` says face by face,
+    /// for a unit a record and a face, however many of either.
+    #[test]
+    fn the_openings_a_join_leaves_whole_are_read_once() {
+        let ids = |of: core::ops::Range<u32>| of.map(FaceId::from_raw);
+        let opened: BTreeSet<FaceId> = ids(300..600).collect();
+        let mut joined = EntityChanges::default();
+        joined.removed = ids(0..300).collect();
+        // two openings in one, and one that goes into a face that isn't open
+        for (survivor, gone) in [(310, 311), (700, 320)] {
+            joined.merged.push(scx_brep::Merge {
+                survivor: FaceId::from_raw(survivor),
+                absorbed: vec![FaceId::from_raw(gone)],
+                taken: vec![],
+            });
+        }
+        let read = |grant: Option<u64>, stop: &Stop| {
+            let mut budget = grant.map_or_else(Budget::unlimited, Budget::new);
+            let work = &mut crate::thread_bands::Work {
+                budget: &mut budget,
+                stop,
+            };
+            (left_whole(&opened, &joined, work), budget.used())
+        };
+        let stop = Stop::new();
+        let (whole, took) = read(None, &stop);
+        let by_kept = |o: FaceId| (opened.iter()).all(|&p| (p == o) == joined.kept(p).contains(&o));
+        let right: BTreeSet<FaceId> = opened.iter().copied().filter(|&o| by_kept(o)).collect();
+        assert_eq!(right.len(), 297);
+        assert_eq!(whole.ok(), Some(right));
+        assert_eq!(took, 300 + 4 + 2 * 300);
+        for grant in [0, 299, 304, took - 1] {
+            assert!(read(Some(grant), &stop).0.is_err(), "{grant}");
+        }
+        stop.set();
+        assert!(read(None, &stop).0.is_err());
+    }
 
     /// A ball's pieces go on one sphere all of them, or the shell is refused at the one that does not:
     /// its fit unavailable, unproved, or with its edge raised, whichever piece it is, the one between the

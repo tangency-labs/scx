@@ -535,7 +535,8 @@ pub(crate) fn without<K>(
             .collect();
         let lifted = match crate::join::offset_faces_by(&part.body, &under, Join::Extend, cx) {
             Ok(l) => l,
-            Err(e) if e.spent() => {
+            // A pair of faces the budget left open is no answer either.
+            Err(e) if e.spent() || open(&e) => {
                 return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
             }
             Err(_) => return Ok(None),
@@ -561,6 +562,14 @@ pub(crate) fn without<K>(
         .then(moved.report)
         .then(whole.report.kind());
     Ok(Some(Done::new(whole.body, changes, report)))
+}
+
+/// Whether `e` is of two faces that the caller's budget, not the search's own limit, left undecided.
+const fn open(e: &OffsetError) -> bool {
+    let OffsetError::FacesUndecided { why, .. } = e else {
+        return false;
+    };
+    matches!(why, scx_check::Why::Exhausted)
 }
 
 /// A block on the plane over all of `standing`, with room around and above it.

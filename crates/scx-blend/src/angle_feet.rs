@@ -376,7 +376,11 @@ impl Settled {
 
 /// The refusal of an angle at `edge` that nothing holds.
 fn not_held(edge: EdgeId) -> InsertError {
-    let cause = SizeError::AngleNotHeld { edge };
+    of_size(edge, SizeError::AngleNotHeld { edge })
+}
+
+/// The refusal of the size asked at `edge`.
+fn of_size(edge: EdgeId, cause: SizeError) -> InsertError {
     InsertError::Plan(PlanError::Read {
         edge,
         cause: TraceError::Size { edge, cause },
@@ -394,11 +398,7 @@ fn refusal(edge: EdgeId, angle: f64, fits: f64, wedge: f64) -> InsertError {
     if angle < room {
         return not_held(edge);
     }
-    let cause = SizeError::AngleTooLarge { edge, angle, room };
-    InsertError::Plan(PlanError::Read {
-        edge,
-        cause: TraceError::Size { edge, cause },
-    })
+    of_size(edge, SizeError::AngleTooLarge { edge, angle, room })
 }
 
 /// `asks` with each chamfer of a distance and an angle whose feet stand past the faces beside its
@@ -408,8 +408,8 @@ fn refusal(edge: EdgeId, angle: f64, fits: f64, wedge: f64) -> InsertError {
 ///
 /// [`InsertError::TooLarge`] where the line ends on no face of the other side, or the distance runs
 /// past the end of its own, with an estimate of a distance that does not;
-/// [`SizeError::AngleTooLarge`] where no smaller distance has a chamfer at the angle either; the
-/// budget's and the stop's.
+/// [`SizeError::AngleTooLarge`] where no smaller distance has a chamfer at the angle either;
+/// [`SizeError::AngleOutOfRange`] for an angle not inside `(0, π)`; the budget's and the stop's.
 // perf: for a chamfer of a distance and an angle only: the edge read once at its middle, and each
 // edge of the faces its section crosses met with the plane there
 pub(crate) fn settled(
@@ -425,13 +425,20 @@ pub(crate) fn settled(
         }) if a.section == Section::Chord
             && distance.mm().is_finite()
             && distance.mm() > 0.0
-            && angle > 0.0
-            && angle < PI =>
+            && crate::size::angle_in_range(angle).is_ok() =>
         {
             Some((distance, angle, along))
         }
         _ => None,
     };
+    // every route reads the angle's sine or cosine, so one out of range is refused before them
+    for a in asks {
+        if let (Size::Chamfer(Chamfer::DistanceAngle { angle, .. }), Some(&edge)) =
+            (&a.size, a.edges.first())
+        {
+            crate::size::angle_in_range(*angle).map_err(|cause| of_size(edge, cause))?;
+        }
+    }
     if !asks.iter().any(|a| angled(a).is_some()) {
         return Ok(None);
     }

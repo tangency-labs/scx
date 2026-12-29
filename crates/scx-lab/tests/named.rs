@@ -11,11 +11,18 @@ use scx_lab::run::{Mode, NotMade, blend_targets, run_mode_body, shown_body};
 use scx_lab::{Point, load};
 
 /// A 2 x 2 x 1 block `a` with a 1 x 1 x 1 block `b` standing on the middle of its top (0.5
-/// of `a`'s top showing round `b`), united; then `op` of the joint between them at `size`.
-fn step(op: &str, size: f64) -> String {
+/// of `a`'s top showing round `b`), united; then `op` of the joint between them at `size`. Where
+/// `notched`, `a` has a notch 0.3 wide in a corner.
+fn step(op: &str, size: f64, notched: bool) -> String {
+    let corner = if notched {
+        "[2.0, 1.7], [1.7, 1.7], [1.7, 2.0]"
+    } else {
+        "[2.0, 2.0]"
+    };
     format!(
         "describe(\"step\", \"a box on a box, the joint blended\");\n\
-         let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+         let a = tapered(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),\n\
+             polygon([[0.0, 0.0], [2.0, 0.0], {corner}, [0.0, 2.0]]), 1.0, 0.0);\n\
          let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
          let u = union(a, b);\n\
          show({op}(u, between(a, b), {size:?}));"
@@ -68,16 +75,17 @@ fn span(body: &Brep, face: FaceId, axis: usize) -> (f64, f64) {
 /// A round or chamfer too large for the step: refused, naming the edge of the ask that
 /// limits and the face its rail runs off, both in the blend's input (the union, node 2):
 /// one of the edges the blend took, and one of that edge's two faces. The step's top shows 0.5
-/// round the upper block, so a round of 0.9 is too large as 3 is (row PF6362); the chamfer's
-/// refusal names no size.
+/// round the upper block, so a round of 0.9 is too large as 3 is (row PF6362). A chamfer of 0.9
+/// is cut by the sides of a whole step ([`a_chamfer_past_the_step_is_cut_by_its_sides`]) but not
+/// where the step turns in; its refusal names no size.
 #[test]
 fn a_blend_too_large_names_an_edge_it_took_and_the_face_it_runs_off() {
-    for (op, size, name) in [
-        ("round", 3.0, "blend_too_large"),
-        ("round", 0.9, "blend_too_large"),
-        ("chamfer", 0.9, "blend_unrolled"),
+    for (op, size, notched, name) in [
+        ("round", 3.0, false, "blend_too_large"),
+        ("round", 0.9, false, "blend_too_large"),
+        ("chamfer", 0.9, true, "blend_unrolled"),
     ] {
-        let (case, fails) = failed(&step(op, size));
+        let (case, fails) = failed(&step(op, size, notched));
         for (mode, e) in fails {
             let tag = format!("{op} {size} {mode:?}: {e:?}");
             assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
@@ -92,6 +100,21 @@ fn a_blend_too_large_names_an_edge_it_took_and_the_face_it_runs_off() {
                 "{tag}: {face} off {edge}"
             );
         }
+    }
+}
+
+/// A chamfer of 0.9 round the upper block, 0.5 of the step showing: built, cut by the step's four
+/// sides carried on up (row PF10771). It adds 3 x 0.4 up to where it comes in from the sides, and
+/// above that the integral of (1 + 2 u)^2 - 1 over u from 0 to 0.5, which is 2/3.
+#[test]
+fn a_chamfer_past_the_step_is_cut_by_its_sides() {
+    let case = load(&step("chamfer", 0.9, false), &Point::new())
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    for mode in Mode::BOTH {
+        let (m, _) = run_mode_body(&case, mode);
+        let (got, _) = m.volume.unwrap_or_else(|| panic!("{mode:?}: {m:?}"));
+        let want = 5.0 + 1.2 + 2.0 / 3.0;
+        assert!((got - want).abs() < 1e-9, "{mode:?}: {got} for {want}");
     }
 }
 

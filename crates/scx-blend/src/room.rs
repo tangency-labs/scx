@@ -122,6 +122,9 @@ use scx_surface::blend::{Section, Size};
 
 use crate::{InsertError, MadeBlend, MadeCorner, MadeFace};
 
+mod rings;
+use rings::{Meter, Passed, inside_out};
+
 /// The new face that breaks through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Breaker {
@@ -715,6 +718,20 @@ pub(crate) fn room(
                 face: face.id(),
                 loops: face.loops().len(),
             });
+        }
+        match inside_out(
+            face,
+            made,
+            &made_ids,
+            zone,
+            &mut Meter::new(budget, cx.stop),
+        )? {
+            Passed::None => {}
+            Passed::Refused(e) => return Err(e),
+            Passed::Doubt => {
+                cx.scratch
+                    .rest_on_at(Owed::RimsApart, Some(Entity::Face(face.id())));
+            }
         }
     }
     breaks(out, changes, made, corners, budget, cx)

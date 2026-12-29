@@ -686,6 +686,325 @@ fn a_style_in_the_context_of_a_body_or_a_layer_is_the_parts_own() {
     }
 }
 
+// Two synthetic 10 × 8 mm sheets, 3 mm apart, with the upper face styled in
+// the context of the lower sheet.
+const SHEETS: &str = include_str!("../data/local_spline_style.step");
+
+/// A bad control point on the lower sheet
+/// must not make the upper face a member of the lower sheet for colour or hiding.
+#[test]
+fn a_bad_control_point_cannot_colour_or_hide_a_face_on_another_sheet() {
+    use scx_step::{BuildError, LocalSplineFault};
+
+    for bad_point in [false, true] {
+        for context in [10, 1010] {
+            let mut text = SHEETS.replace("(#9006),#10)", &format!("(#9006),#{context})"));
+            if bad_point {
+                text = text.replace("(#910,#911,#912,#913)", "(#1012,#911,#912,#913)");
+            }
+            let ex = parse(&text).unwrap().exchange;
+            let look = presentation(&ex);
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            assert_eq!(imp.presentation, look);
+            assert!(look.occurrences.is_empty());
+            if context == 10 {
+                assert_eq!(look.unresolved.len(), 1);
+                assert_eq!(look.unresolved[&9008], [10]);
+                assert!(look.styles.is_empty() && look.invisible.is_empty());
+            } else {
+                assert!(look.unresolved.is_empty());
+                assert_eq!(look.styles[&1012].colour, RED);
+                assert!(look.invisible.contains(&1012));
+            }
+
+            let upper = imp.built.iter().find(|b| b.entity == 1010).unwrap();
+            let [(1012, face)] = upper.faces[..] else {
+                panic!("expected face #1012 on sheet #1010");
+            };
+            assert!(upper.body.face(face).is_some());
+            if bad_point {
+                assert_eq!(imp.built.len(), 1);
+                assert_eq!(imp.unbuilt.len(), 1);
+                assert_eq!(imp.unbuilt[0].entity, 10);
+                assert!(matches!(
+                    imp.unbuilt[0].why,
+                    BuildError::LocalSpline {
+                        face: 12,
+                        surface: 920,
+                        cause: LocalSplineFault::Support,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(imp.unbuilt.is_empty());
+                let lower = imp.built.iter().find(|b| b.entity == 10).unwrap();
+                assert!(matches!(lower.faces[..], [(12, _)]));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_control_point_list_makes_a_point_part_of_a_local_patch() {
+    // #910 is a control point. Name the upper sheet's #1100 in place of
+    // a basis function: its type alone cannot make it a control point.
+    let text = SHEETS.replacen("(#901,#902,", "(#1100,#902,", 1);
+    for point in [910, 1100] {
+        let file = text.replace("(#9007),#1012", &format!("(#9007),#{point}"));
+        let look = presentation(&parse(&file).unwrap().exchange);
+        if point == 910 {
+            assert_eq!(look.styles[&point].colour, RED);
+            assert!(look.invisible.contains(&point));
+        } else {
+            assert_eq!(look.unresolved[&9008], [10]);
+            assert!(look.styles.is_empty() && look.invisible.is_empty());
+        }
+    }
+}
+
+/// The same with an ordinary spline, a plane and an edge's line on the lower sheet: whatever
+/// refers wrongly to the upper face there, a style in the lower sheet's context is not the face's.
+#[test]
+fn no_wrong_reference_in_a_curve_or_surface_makes_another_sheets_face_its_own() {
+    let start = SHEETS.find("#920=").unwrap();
+    let end = SHEETS.find("#1010=").unwrap();
+    let on = |surface: &str| format!("{}{surface}\n{}", &SHEETS[..start], &SHEETS[end..]);
+    let spline = |first: u64| {
+        on(&format!(
+            "#920=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{first},#912),(#911,#913)),.UNSPECIFIED.,
+.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);"
+        ))
+    };
+    let rational = |first: u64| {
+        on(&format!(
+            "#920=(BOUNDED_SURFACE() B_SPLINE_SURFACE(1,1,((#{first},#912),(#911,#913)),
+.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)
+GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(((1.,1.),(1.,1.)))
+REPRESENTATION_ITEM('') SURFACE());"
+        ))
+    };
+    let plane = |origin: u64| {
+        on(&format!(
+            "#920=PLANE('',#921);\n#921=AXIS2_PLACEMENT_3D('',#{origin},#1922,#1923);"
+        ))
+    };
+    let line = |start: u64| SHEETS.replace("LINE('',#100,", &format!("LINE('',#{start},"));
+    type File<'a> = &'a dyn Fn(u64) -> String;
+    let files: [(&str, File<'_>, u64); 4] = [
+        ("spline", &spline, 910),
+        ("rational spline", &rational, 910),
+        ("plane", &plane, 100),
+        ("line", &line, 100),
+    ];
+    for (kind, file, good) in files {
+        for wrong in [good, 1012, 1106] {
+            let text = file(wrong);
+            if wrong == good {
+                // The point the good file has there is the lower sheet's own.
+                let point = text.replace("(#9007),#1012", &format!("(#9007),#{good}"));
+                let look = presentation(&parse(&point).unwrap().exchange);
+                assert_eq!(look.styles[&good].colour, RED, "{kind}");
+            }
+            let targets: &[u64] = if wrong == good {
+                &[1012]
+            } else {
+                &[1012, wrong]
+            };
+            for target in targets {
+                let text = text.replace("(#9007),#1012", &format!("(#9007),#{target}"));
+                let ex = parse(&text).unwrap().exchange;
+                let look = presentation(&ex);
+                assert_eq!(look.unresolved[&9008], [10], "{kind} #{wrong} #{target}");
+                assert!(look.styles.is_empty() && look.invisible.is_empty());
+                let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+                assert_eq!(imp.presentation, look, "{kind} #{wrong} #{target}");
+                assert!(imp.built.iter().any(|b| b.entity == 1010), "{kind}");
+                assert_eq!(imp.built.iter().any(|b| b.entity == 10), wrong == good);
+            }
+        }
+    }
+}
+
+/// A face of the upper sheet named where a number, a point, a surface or a knot stands, or
+/// through a solid swept from it: none makes it, or its corner, a part of the lower sheet.
+#[test]
+fn no_detour_from_the_lower_sheet_reaches_the_upper_face() {
+    let start = SHEETS.find("#920=").unwrap();
+    let end = SHEETS.find("#1010=").unwrap();
+    let on = |surface: &str| format!("{}{surface}\n{}", &SHEETS[..start], &SHEETS[end..]);
+    let knots = |wrong: &str| {
+        on(&format!(
+            "#920=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#910,#912),(#911,#913)),.UNSPECIFIED.,
+.F.,.F.,.F.,(2,2),(2,2),({wrong},1.),(0.,1.),.UNSPECIFIED.);"
+        ))
+    };
+    let swapped = |from: &str, to: &str| {
+        assert_eq!(SHEETS.matches(from).count(), 1, "{from}");
+        SHEETS.replace(from, to)
+    };
+    let body = |body: &str| {
+        let lower = "SHELL_BASED_SURFACE_MODEL('',(#11));";
+        swapped(&format!("#10={lower}"), &format!("#10={body};"))
+    };
+    let shell = |shell: &str| {
+        swapped(
+            "#11=OPEN_SHELL('',(#12))",
+            &format!("#11=OPEN_SHELL({shell})"),
+        )
+    };
+    let turned = |derived: &str| {
+        let shell = format!(
+            "#11=({derived} ORIENTED_OPEN_SHELL(#9911,.T.) REPRESENTATION_ITEM('')
+TOPOLOGICAL_REPRESENTATION_ITEM());\n#9911=OPEN_SHELL('',(#12));"
+        );
+        swapped("#11=OPEN_SHELL('',(#12));", &shell)
+    };
+    for (kind, text, target) in [
+        (
+            "a control point's coordinate",
+            swapped(
+                "#910=CARTESIAN_POINT('',(0.,",
+                "#910=CARTESIAN_POINT('',(#1012,",
+            ),
+            1012,
+        ),
+        (
+            "an edge's direction",
+            swapped("#102=DIRECTION('',(1.,", "#102=DIRECTION('',(#1012,"),
+            1012,
+        ),
+        (
+            "a plane on a solid",
+            on("#920=PLANE('',#921);\n#921=EXTRUDED_FACE_SOLID('',#1012,#1922,3.);"),
+            1012,
+        ),
+        (
+            "a placement on a solid",
+            on(
+                "#920=PLANE('',#921);\n#921=AXIS2_PLACEMENT_3D('',#922,#1922,#1923);
+#922=REVOLVED_FACE_SOLID('',#1012,#923,1.);\n#923=AXIS1_PLACEMENT('',#100,#1922);",
+            ),
+            1012,
+        ),
+        ("a knot, the face", knots("#1012"), 1012),
+        ("a knot, a point", knots("#1100"), 1100),
+        (
+            "a face's surface",
+            swapped("(#13),#920,", "(#13),#1012,"),
+            1012,
+        ),
+        (
+            "a face's surface, a solid",
+            on("#920=EXTRUDED_FACE_SOLID('',#1012,#1922,3.);"),
+            1012,
+        ),
+        ("the root of a tree", body("CSG_SOLID('',#1012)"), 1012),
+        (
+            "what a replica is of",
+            body("SOLID_REPLICA('',#1012,#1920)"),
+            1012,
+        ),
+        ("a shell's name", shell("#1012,(#12)"), 1012),
+        (
+            "which way a turned face lies",
+            shell("'',(#12,#15));\n#15=ORIENTED_FACE('',*,#12,#1012"),
+            1012,
+        ),
+        (
+            "which way, in a complex instance",
+            shell("'',(#12,#15));\n#15=(FACE(*) ORIENTED_FACE(#12,#1012) REPRESENTATION_ITEM('')"),
+            1012,
+        ),
+        (
+            "the faces of a turned shell, all in their own record",
+            turned("CONNECTED_FACE_SET('',(#1012)) OPEN_SHELL()"),
+            1012,
+        ),
+        (
+            "the faces of a turned shell, in the record between",
+            turned("CONNECTED_FACE_SET(*) OPEN_SHELL('',(#1012))"),
+            1012,
+        ),
+        ("the name of an operator", moved("#1100", "1."), 1100),
+        ("the scale of an operator", moved("''", "#1100"), 1100),
+        (
+            "a body's name",
+            body("SHELL_BASED_SURFACE_MODEL(#1012,(#11))"),
+            1012,
+        ),
+    ] {
+        let text = text.replace("(#9007),#1012", &format!("(#9007),#{target}"));
+        let ex = parse(&text).unwrap().exchange;
+        let look = presentation(&ex);
+        assert_eq!(look.unresolved.get(&9008), Some(&vec![10]), "{kind}");
+        assert!(
+            look.styles.is_empty() && look.invisible.is_empty(),
+            "{kind}"
+        );
+        let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+        assert_eq!(imp.presentation, look, "{kind}");
+        // The lower sheet is built or refused as before: a wrong name does not stop it.
+        let upper = imp.built.iter().find(|b| b.entity == 1010).unwrap();
+        assert!(matches!(upper.faces[..], [(1012, _)]), "{kind}");
+    }
+}
+
+/// The lower sheet as a replica of a solid swept from its face, moved by an operator of this
+/// name and scale.
+fn moved(name: &str, scale: &str) -> String {
+    let lower = "#10=SHELL_BASED_SURFACE_MODEL('',(#11));";
+    assert_eq!(SHEETS.matches(lower).count(), 1);
+    let replica = format!(
+        "#10=SOLID_REPLICA('',#9901,#9902);\n#9901=EXTRUDED_FACE_SOLID('',#12,#102,2.);
+#9902=CARTESIAN_TRANSFORMATION_OPERATOR_3D({name},#102,$,#100,{scale},$);"
+    );
+    SHEETS.replace(lower, &replica)
+}
+
+/// What a body has by the right attribute is its own, through each kind of body and shell.
+#[test]
+fn a_face_that_a_body_has_by_its_own_attributes_takes_its_style() {
+    for (kind, from, to) in [
+        ("a shell", "(#12));", "(#1012));"),
+        (
+            "a turned face",
+            "(#12));",
+            "(#15));\n#15=ORIENTED_FACE('',*,#1012,.F.);",
+        ),
+        (
+            "a turned face, complex",
+            "(#12));",
+            "(#15));\n#15=(FACE(*) ORIENTED_FACE(#1012,.F.) REPRESENTATION_ITEM(''));",
+        ),
+        (
+            "a turned shell",
+            "(#11));",
+            "(#16));\n#16=ORIENTED_OPEN_SHELL('',*,#1011,.F.);",
+        ),
+    ] {
+        assert_eq!(SHEETS.matches(from).count(), 1, "{from}");
+        let look = presentation(&parse(&SHEETS.replace(from, to)).unwrap().exchange);
+        assert!(look.unresolved.is_empty(), "{kind}");
+        assert_eq!(look.styles[&1012].colour, RED, "{kind}");
+        assert!(look.invisible.contains(&1012), "{kind}");
+    }
+    // The origin of an operator is the body's.
+    let origin = moved("''", "1.").replace("(#9007),#1012", "(#9007),#100");
+    let look = presentation(&parse(&origin).unwrap().exchange);
+    assert!(look.unresolved.is_empty());
+    assert_eq!(look.styles[&100].colour, RED);
+    let lower = "#10=SHELL_BASED_SURFACE_MODEL('',(#11));";
+    assert_eq!(SHEETS.matches(lower).count(), 1);
+    for body in [
+        "#10=EXTRUDED_FACE_SOLID('',#1012,#1922,3.);",
+        "#10=SOLID_REPLICA('',#17,#1920);\n#17=EXTRUDED_FACE_SOLID('',#1012,#1922,3.);",
+    ] {
+        let look = presentation(&parse(&SHEETS.replace(lower, body)).unwrap().exchange);
+        assert!(look.unresolved.is_empty(), "{body}");
+        assert_eq!(look.styles[&1012].colour, RED, "{body}");
+    }
+}
+
 /// Placement colours as Open CASCADE writes them: each usage has a `SHAPE_REPRESENTATION` of
 /// its own, which holds an axis system alone, and an `OVER_RIDING_STYLED_ITEM` over the
 /// block's colour has its style by context in it. A is green, B red, and the block blue.

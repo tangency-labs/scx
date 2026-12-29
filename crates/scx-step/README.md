@@ -38,6 +38,8 @@ them.
   `write::Written::into_point_files` writes such a pair in memory. The application chooses
   and limits the files, and gives `bind_points` a budget and a stop. A point takes its units from the representation using it.
 - Tessellated shapes, kept as meshes beside the bodies.
+- AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
+  the part's frame, however often the part is placed. It contributes no body or volume.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
@@ -60,6 +62,22 @@ them.
 
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
+
+## Writing a scan
+
+Give `write::Scan::new` the name, part index and local points in millimetres. Set
+`normals`, `colours` or `intensities` to `Some` with one entry per point, in point order.
+Leave an absent channel at `None`. A zero reading, a black sample and a zero direction
+are all supplied values. Nonzero direction ratios give unit normals on read. A short
+or long list, a non-finite direction ratio or a non-finite intensity refuses the write
+with the scan index and the affected channel.
+
+`WriteOptions::with_scans` takes the scans and a total limit. Three points with all
+three channels cost twelve entries, even if the part occurs twice. All files of a
+split export share the limit. The reader's separate ceiling on points still applies.
+AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
+1 leaves out the entire scan and reports it, or refuses the write in strict mode or
+if no geometry would remain. Acquisition device records are outside this interface.
 
 ## How it fits
 

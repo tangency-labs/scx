@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Plain point clouds (AP242 editions 2 to 4). Only scanned data items belong in a
+//! Point clouds (AP242 editions 2 to 4). Only scanned data items belong in a
 //! `SCAN_DATA_SHAPE_REPRESENTATION`, and a `SCANNED_DATA_ITEM` may only be used in such a
 //! representation (WR1). The part's shape carries the placements.
 
@@ -7,9 +7,9 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use scx_num::error::ErrorKind;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Writer;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::protocol::Ap242Edition;
 
 use super::{WriteError, WriteOptions, r, refs, s};
@@ -18,7 +18,7 @@ use crate::tessellated::{MAX_CLOUD_POINTS, MAX_COORDINATE};
 /// The first edition with both `POINT_CLOUD_DATASET` and `SCAN_DATA_SHAPE_REPRESENTATION`.
 pub(super) const FIRST: Ap242Edition = Ap242Edition::Second;
 
-/// A plain point cloud in a part's frame. To place it independently of a body, give it
+/// A point cloud in a part's frame. To place it independently of a body, give it
 /// a part of its own and place that part with one or more [children](super::Child).
 /// Each occurrence shares the same local samples. A scan contributes no body or volume.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,13 @@ pub struct Scan {
     pub part: usize,
     /// The samples in order, in local millimetres.
     pub points: Vec<Point3>,
+    /// Local direction ratios, one triple per sample. The reader normalizes nonzero
+    /// directions and keeps a zero triple as zero. `None` means no normal channel.
+    pub normals: Option<Vec<Vec3>>,
+    /// Red, green and blue, one triple per sample. Black is distinct from no channel.
+    pub colours: Option<Vec<[u8; 3]>>,
+    /// One finite value per sample. Zero is distinct from no channel.
+    pub intensities: Option<Vec<f64>>,
 }
 
 impl Scan {
@@ -40,7 +47,32 @@ impl Scan {
             name: name.into(),
             part,
             points,
+            normals: None,
+            colours: None,
+            intensities: None,
         }
+    }
+}
+
+/// A list supplied alongside the points of a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScanChannel {
+    /// Direction ratios.
+    Normals,
+    /// RGB triples.
+    Colours,
+    /// Intensity readings.
+    Intensities,
+}
+
+impl fmt::Display for ScanChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Normals => "normals",
+            Self::Colours => "colours",
+            Self::Intensities => "intensities",
+        })
     }
 }
 
@@ -57,9 +89,25 @@ pub enum ScanCause {
         /// The sample, counted from zero.
         point: usize,
     },
-    /// The dataset exceeds the remaining point budget.
+    /// A supplied channel must have exactly one entry per point.
+    ChannelLength {
+        /// The mismatched list.
+        channel: ScanChannel,
+        /// How many values were supplied.
+        count: usize,
+        /// How many points the dataset has.
+        points: usize,
+    },
+    /// A direction ratio or intensity is not finite.
+    ChannelValue {
+        /// Which list holds the bad value.
+        channel: ScanChannel,
+        /// The sample, counted from zero.
+        point: usize,
+    },
+    /// The dataset exceeds the remaining budget for points or for all values together.
     TooMany {
-        /// How many samples it has.
+        /// How many entries it needs from that budget.
         count: usize,
         /// How many more are allowed.
         left: usize,
@@ -89,6 +137,8 @@ impl ScanCause {
             Self::NotAPart => "step_write_scan_not_a_part",
             Self::Empty => "step_write_scan_empty",
             Self::Coordinate { .. } => "step_write_scan_coordinate",
+            Self::ChannelLength { .. } => "step_write_scan_channel_length",
+            Self::ChannelValue { .. } => "step_write_scan_channel_value",
             Self::TooMany { .. } => "step_write_scan_too_many",
             Self::Edition { .. } => "step_write_scan_edition",
         }
@@ -104,7 +154,17 @@ impl fmt::Display for ScanCause {
                 f,
                 "sample {point} has a non-finite coordinate or one of magnitude 1e9 mm or more"
             ),
-            Self::TooMany { count, left } => write!(f, "it has {count} points with {left} left"),
+            Self::ChannelLength {
+                channel,
+                count,
+                points,
+            } => {
+                write!(f, "it has {count} {channel} for {points} points")
+            }
+            Self::ChannelValue { channel, point } => {
+                write!(f, "its {channel} have a non-finite value at sample {point}")
+            }
+            Self::TooMany { count, left } => write!(f, "it needs {count} entries with {left} left"),
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
         }
     }
@@ -133,7 +193,8 @@ pub(super) fn check(
     stopped: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<usize, Vec<usize>>, WriteError> {
     let mut by_part = BTreeMap::<_, Vec<_>>::new();
-    let mut left = opts.max_scan_points.min(MAX_CLOUD_POINTS);
+    let mut points_left = MAX_CLOUD_POINTS;
+    let mut left = opts.max_scan_points;
     for (scan, cloud) in opts.scans.iter().enumerate() {
         go_on(stopped)?;
         let fault = |cause| WriteError::Scan { scan, cause };
@@ -146,21 +207,173 @@ pub(super) fn check(
         if count == 0 {
             return Err(fault(ScanCause::Empty));
         }
-        if count > left {
-            return Err(fault(ScanCause::TooMany { count, left }));
-        }
-        left -= count;
-        let inside = |p: &Point3| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE);
-        for (k, block) in cloud.points.chunks(BLOCK).enumerate() {
-            go_on(stopped)?;
-            if let Some(at) = block.iter().position(|p| !inside(p)) {
-                let point = k * BLOCK + at;
-                return Err(fault(ScanCause::Coordinate { point }));
+        let mut entries = count;
+        for (channel, len) in [
+            (ScanChannel::Normals, cloud.normals.as_ref().map(Vec::len)),
+            (ScanChannel::Colours, cloud.colours.as_ref().map(Vec::len)),
+            (
+                ScanChannel::Intensities,
+                cloud.intensities.as_ref().map(Vec::len),
+            ),
+        ] {
+            if let Some(len) = len {
+                if len != count {
+                    return Err(fault(ScanCause::ChannelLength {
+                        channel,
+                        count: len,
+                        points: count,
+                    }));
+                }
+                entries = entries.saturating_add(len);
             }
+        }
+        // The reader limits coordinates. The caller budgets for the channels too.
+        if count > points_left {
+            return Err(fault(ScanCause::TooMany {
+                count,
+                left: points_left,
+            }));
+        }
+        if entries > left {
+            return Err(fault(ScanCause::TooMany {
+                count: entries,
+                left,
+            }));
+        }
+        points_left -= count;
+        left -= entries;
+        validate(
+            &cloud.points,
+            stopped,
+            |p| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE),
+            |point| fault(ScanCause::Coordinate { point }),
+        )?;
+        let bad = |channel| move |point| fault(ScanCause::ChannelValue { channel, point });
+        if let Some(normals) = &cloud.normals {
+            validate(
+                normals,
+                stopped,
+                |n| n.is_finite(),
+                bad(ScanChannel::Normals),
+            )?;
+        }
+        if let Some(intensities) = &cloud.intensities {
+            validate(
+                intensities,
+                stopped,
+                |i| i.is_finite(),
+                bad(ScanChannel::Intensities),
+            )?;
         }
         by_part.entry(cloud.part).or_default().push(scan);
     }
     Ok(by_part)
+}
+
+/// Check one list in order, naming the first bad sample. RGB bytes are valid by construction.
+fn validate<T>(
+    values: &[T],
+    stopped: &dyn Fn() -> bool,
+    valid: impl Fn(&T) -> bool,
+    fault: impl Fn(usize) -> WriteError,
+) -> Result<(), WriteError> {
+    for (k, block) in values.chunks(BLOCK).enumerate() {
+        go_on(stopped)?;
+        if let Some(at) = block.iter().position(|v| !valid(v)) {
+            return Err(fault(k * BLOCK + at));
+        }
+    }
+    Ok(())
+}
+
+/// Keep the same stop interval when copying a scan into a split file and forming
+/// each of its Part 21 lists.
+fn mapped<T, U>(
+    values: &[T],
+    stopped: &dyn Fn() -> bool,
+    map: impl Fn(&T) -> U,
+) -> Result<Vec<U>, WriteError> {
+    go_on(stopped)?;
+    let mut rows = Vec::with_capacity(values.len());
+    for (i, block) in values.chunks(BLOCK).enumerate() {
+        if i != 0 {
+            go_on(stopped)?;
+        }
+        rows.extend(block.iter().map(&map));
+    }
+    Ok(rows)
+}
+
+impl Scan {
+    /// Copy one checked scan. Its first block of points is always nonempty.
+    pub(super) fn for_file(&self, stopped: &dyn Fn() -> bool) -> Result<Self, WriteError> {
+        fn copy<T: Copy>(
+            values: Option<&[T]>,
+            stopped: &dyn Fn() -> bool,
+        ) -> Result<Option<Vec<T>>, WriteError> {
+            values.map(|v| mapped(v, stopped, |x| *x)).transpose()
+        }
+        Ok(Self {
+            points: mapped(&self.points, stopped, |p| *p)?,
+            name: self.name.clone(),
+            part: self.part,
+            normals: copy(self.normals.as_deref(), stopped)?,
+            colours: copy(self.colours.as_deref(), stopped)?,
+            intensities: copy(self.intensities.as_deref(), stopped)?,
+        })
+    }
+}
+
+fn list<T>(
+    values: &[T],
+    stopped: &dyn Fn() -> bool,
+    param: impl Fn(&T) -> Param,
+) -> Result<Param, WriteError> {
+    mapped(values, stopped, param).map(Param::List)
+}
+
+/// AP242 editions 2–4 allow any combination of the three subtypes. A single leaf
+/// inherits the name and coordinates in order. With several leaves each declaring
+/// type supplies its own attributes once (Part 21 external mapping).
+fn dataset(scan: &Scan, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteError> {
+    let triple = |xyz: [f64; 3]| Param::List(xyz.map(Param::Real).to_vec());
+    let points = list(&scan.points, stopped, |p| triple(p.to_array()))?;
+    let mut channels = Vec::new();
+    if let Some(rgb) = &scan.colours {
+        let values = list(rgb, stopped, |c| {
+            Param::List(c.map(|v| Param::Int(i64::from(v))).to_vec())
+        })?;
+        channels.push(("POINT_CLOUD_DATASET_WITH_COLOURS", values));
+    }
+    if let Some(intensities) = &scan.intensities {
+        let values = list(intensities, stopped, |i| Param::Real(*i))?;
+        channels.push(("POINT_CLOUD_DATASET_WITH_INTENSITIES", values));
+    }
+    if let Some(normals) = &scan.normals {
+        let values = list(normals, stopped, |n| triple(n.to_array()))?;
+        channels.push(("POINT_CLOUD_DATASET_WITH_NORMALS", values));
+    }
+    let name = s(&scan.name);
+    if channels.is_empty() {
+        return Ok(Instance::simple("POINT_CLOUD_DATASET", vec![name, points]));
+    }
+    if channels.len() == 1
+        && let Some((kind, values)) = channels.pop()
+    {
+        return Ok(Instance::simple(kind, vec![name, points, values]));
+    }
+    let mut records = vec![
+        Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]),
+        Record::new("POINT_CLOUD_DATASET", vec![points]),
+        Record::new("REPRESENTATION_ITEM", vec![name]),
+        Record::new("SCANNED_DATA_ITEM", vec![]),
+    ];
+    records.extend(
+        channels
+            .into_iter()
+            .map(|(kind, values)| Record::new(kind, vec![values])),
+    );
+    Ok(Instance::complex(records))
 }
 
 /// Write distinct datasets, even for two equal lists. Their context gives millimetres. Hears a
@@ -177,19 +390,7 @@ pub(super) fn write(
     let mut written = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
         go_on(stopped)?;
-        let mut points = Vec::with_capacity(scan.points.len());
-        for block in scan.points.chunks(BLOCK) {
-            go_on(stopped)?;
-            points.extend(
-                block
-                    .iter()
-                    .map(|p| Param::List(p.to_array().map(Param::Real).to_vec())),
-            );
-        }
-        let id = w.add_distinct(Instance::simple(
-            "POINT_CLOUD_DATASET",
-            vec![s(&scan.name), Param::List(points)],
-        ))?;
+        let id = w.add_distinct(dataset(scan, stopped)?)?;
         written.push((k, id));
     }
     let items: Vec<_> = written.iter().map(|&(_, id)| id).collect();
@@ -255,6 +456,24 @@ mod tests {
         let (got, looks) = stopping(3, |stopped| check(&opts, &[false], stopped));
         assert!(got.unwrap().is_empty());
         assert_eq!(looks, 3);
+    }
+
+    #[test]
+    fn a_stop_in_a_channel_ends_check_copy_and_write() {
+        let mut scan = large(0, 1.);
+        scan.intensities = Some(vec![0.; scan.points.len()]);
+        let opts = WriteOptions::default().with_scans([scan.clone()], 6 * BLOCK);
+        // Allow all three point blocks and the first channel block. The check and
+        // write also poll once before the scan. The copy starts at the first block.
+        let (got, _) = stopping(5, |stop| check(&opts, &[true], stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        let (got, _) = stopping(4, |stop| scan.for_file(stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        let mut w = Writer::new();
+        let (got, _) = stopping(5, |stop| {
+            write(&mut w, &opts.scans, &[0], "part", 1, 2, stop)
+        });
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
     }
 
     #[test]

@@ -269,9 +269,8 @@ fn both_ways(up: Up, toward: f64, away: f64) -> Brep {
 /// the other keeps it, a quarter ring of radius `2 + away`: the section is `section(toward) +
 /// outer(away)`. The area: the far layer's floor, bend and wall (`160 + 4 pi (2 + away)`), the
 /// near layer's floor and wall (`12 - toward` long), the two side walls and the two end walls
-/// (`toward + away` by 8). The pin, its sheet's normal away from the axis, gives these by -4 and
-/// -6 symmetric (740.530964914873, 1109.079632679490, 9 faces); by 4 and 6 it loses the bend (768
-/// and 1152): the solidcore bug `symmetric-thicken-past-a-bend-loses-the-bend`.
+/// (`toward + away` by 8). The pin (6589c047a1) gives the same volumes by 4 and 6 symmetric, at
+/// either sign.
 #[test]
 fn a_bent_sheet_grown_both_ways_past_its_bends_radius_fills_behind_it_either_way_up() {
     close(8.0 * (section(2.0) + outer(2.0)), 740.530964914873);

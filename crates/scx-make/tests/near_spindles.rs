@@ -397,3 +397,40 @@ fn an_edge_read_on_the_form_is_owed_away_from_the_nodes() {
         }
     }
 }
+
+/// Two spindles square to each other and joined, the pair leaning so that a tip stands half a
+/// millimetre off the axes, with a copy of itself turned `turn` degrees about z (PF11523), against
+/// the union's, the common part's and the difference's volume. Each is an integral outside the kernel,
+/// over the rays from the centre: each ray leaves a pair by the spindle whose axis is nearest.
+fn crossed_with_a_copy(turn: f64, [union, common, less]: [f64; 3]) {
+    let doc = Document::default();
+    let lean = 0.05_f64.asin();
+    let square = std::f64::consts::FRAC_PI_2;
+    let pair = |turn: f64| {
+        let [up, along] = [lean, lean + square].map(|l| spindle(l, turn, doc));
+        sampled(&up, &along, BooleanOp::Union, false)
+    };
+    let (a, b) = (pair(0.0), pair(turn.to_radians()));
+    for (op, want, faces) in [
+        (BooleanOp::Union, union, 8),
+        (BooleanOp::Intersect, common, 16),
+        (BooleanOp::Subtract, less, 12),
+    ] {
+        // The difference is not checked: it touches itself at two of the points all four pass
+        // through, whatever the turn, and the check names both.
+        let got = sampled(&a, &b, op, !matches!(op, BooleanOp::Subtract));
+        assert_eq!(got.faces().len(), faces, "{turn} {op:?}");
+        let v = volume(&got);
+        assert!(
+            (v - want).abs() <= 1e-7,
+            "{turn} {op:?}: {v} against {want}"
+        );
+    }
+}
+
+/// The two upright spindles, a degree apart, touch where the others have cut them away: each tip's
+/// extent ends at the touch and the tip itself does not reach it. The march between them stalled.
+#[test]
+fn spindles_that_touch_where_both_are_cut_away_join() {
+    crossed_with_a_copy(20.0, [563.598560012, 399.598998372, 81.999780820]);
+}

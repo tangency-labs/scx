@@ -13,11 +13,11 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # Base crates only (PF1667): the tessellator stays in scx-tess, which re-exports every type
 # here, so a non-scx kernel adapter can name `TessPlan` without scx-brep.
 [dependencies]
-scx-interchange = { path = "../scx-interchange", version = "=0.1.0" }
-scx-num = { path = "../scx-num", version = "=0.1.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
-scx-surface = { path = "../scx-surface", version = "=0.1.0" }
+scx-interchange = { path = "../scx-interchange", version = "=0.2.0" }
+scx-num = { path = "../scx-num", version = "=0.2.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.2.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.2.0" }
+scx-surface = { path = "../scx-surface", version = "=0.2.0" }
 
 [lints]
 workspace = true

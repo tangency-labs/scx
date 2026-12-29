@@ -59,7 +59,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::one_to_one::Halted;
-use scx_surface::{FlankLine, OverRadii, Surface, ThreadGroove, as_screw_within};
+use scx_surface::{Cylinder, FlankLine, OverRadii, Surface, ThreadGroove, as_screw_within};
 
 use crate::error::OffsetError;
 
@@ -116,13 +116,13 @@ pub(crate) struct Work<'a> {
 }
 
 impl Work<'_> {
-    fn pay(&mut self, units: u64) -> Result<(), Halted> {
+    pub(crate) fn pay(&mut self, units: u64) -> Result<(), Halted> {
         self.stop.check().map_err(|_| Halted::Stopped)?;
         self.budget.charge(units).map_err(Halted::Exhausted)
     }
 }
 
-const fn halted(h: Halted) -> OffsetError {
+pub(crate) const fn halted(h: Halted) -> OffsetError {
     match h {
         Halted::Stopped => OffsetError::Stopped,
         Halted::Exhausted(_) => OffsetError::Exhausted,
@@ -213,7 +213,7 @@ fn allowed(line: &FlankLine, gaps: Gaps, far: f64, fit: f64) -> f64 {
     gaps.input + fit + gaps.net * (1.0 + far / least)
 }
 
-/// The radii about the screw of `line` of the cylinders beside `face`, each moved as `moved`
+/// The cylinders beside `face` with their radii about the screw of `line`, each moved as `moved`
 /// says a face goes out of the solid, and how far from those a point of the cylinder beside the
 /// thread may be: its axis need not be the screw's to the last bit.
 fn beside(
@@ -223,13 +223,10 @@ fn beside(
     moved: &impl Fn(FaceId) -> f64,
     zone: f64,
     work: &mut Work<'_>,
-) -> Result<(Vec<f64>, f64), Halted> {
-    let (origin, axis) = (line.origin, line.axis.as_vec());
+) -> Result<(Vec<(FaceId, f64)>, f64), Halted> {
     let mut seen = BTreeSet::new();
     let mut radii = Vec::new();
     let mut off = 0.0_f64;
-    let turn = line.turn;
-    let rise = line.pitch.abs() * (turn.min().abs().max(turn.max().abs()) / TAU + 1.0);
     for x in face.uses().flat_map(|u| u.edge().fins()) {
         work.pay(1)?;
         if x.face == face.id() || !seen.insert(x.face) {
@@ -241,31 +238,43 @@ fn beside(
         let Surface::Cylinder(c) = other.surface() else {
             continue;
         };
-        let along = c.frame().z().as_vec();
-        let w = c.frame().origin() - origin;
-        let (tilt, aside) = (
-            // and what the cross of two all but equal directions rounds
-            along.cross(axis).length() + 4.0 * f64::EPSILON,
-            (w - axis * w.dot(axis)).length(),
-        );
-        if tilt > 1.0e-9 || aside > zone {
+        let Some(by) = off_axis(line, c, zone) else {
             continue;
-        }
-        let reach = (line.points.iter())
-            .map(|&p| (p - c.frame().origin()).length())
-            .fold(rise + c.radius().mm(), |a, b| a + b);
-        off = off.max(aside + 2.0 * tilt * reach);
+        };
+        off = off.max(by);
         let out = if crate::features::hollow_round(other) {
             -1.0
         } else {
             1.0
         };
-        radii.push(c.radius().mm() + out * moved(x.face));
+        radii.push((x.face, c.radius().mm() + out * moved(x.face)));
     }
+    Ok((radii, off + zone))
+}
+
+/// How far from its radius about the screw of `line` a point of `c` beside the thread may be; `None`
+/// where the two have not one axis.
+fn off_axis(line: &FlankLine, c: &Cylinder, zone: f64) -> Option<f64> {
+    let (origin, axis, turn) = (line.origin, line.axis.as_vec(), line.turn);
+    let w = c.frame().origin() - origin;
+    let (tilt, aside) = (
+        // and what the cross of two all but equal directions rounds
+        c.frame().z().as_vec().cross(axis).length() + 4.0 * f64::EPSILON,
+        (w - axis * w.dot(axis)).length(),
+    );
+    let rise = line.pitch.abs() * (turn.min().abs().max(turn.max().abs()) / TAU + 1.0);
+    let reach = (line.points.iter())
+        .map(|&p| (p - c.frame().origin()).length())
+        .fold(rise + c.radius().mm(), |a, b| a + b);
+    (tilt <= 1.0e-9 && aside <= zone).then_some(aside + 2.0 * tilt * reach)
+}
+
+/// The radii of cylinders [`beside`] a flank, the lesser of two within a zone, in order.
+fn apart_by(zone: f64, beside: Vec<(FaceId, f64)>) -> Vec<f64> {
+    let mut radii: Vec<f64> = beside.into_iter().map(|x| x.1).collect();
     radii.sort_by(f64::total_cmp);
     radii.dedup_by(|a, b| (*a - *b).abs() <= zone);
-    // of two radii within a zone the lesser is kept
-    Ok((radii, off + zone))
+    radii
 }
 
 /// The turns of the thread in `body` once each face `f` has moved `moved(f)` out of the solid;
@@ -312,6 +321,7 @@ fn read(
         None => Ok((Vec::new(), 0.0)),
     };
     let ((of_a, off_a), (of_b, off_b)) = (near(&a)?, near(&b)?);
+    let (of_a, of_b) = (apart_by(zone, of_a), apart_by(zone, of_b));
     let ([r0, r1], [s0, s1]) = (of_a.as_slice(), of_b.as_slice()) else {
         return Ok(None);
     };
@@ -470,6 +480,11 @@ pub(crate) fn band_of(
     });
     Ok(moves.collect())
 }
+
+mod meeting;
+pub(crate) use meeting::{Land, Meeting, flank_faces, flanks_meet};
+mod turned;
+pub(crate) use turned::turned_off;
 
 #[cfg(test)]
 mod tests;

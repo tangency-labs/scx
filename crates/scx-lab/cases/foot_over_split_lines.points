@@ -85,8 +85,7 @@ point triangle_over_inner
   expect ahead
 
 point triangle_past_the_top
-  note Measured failure: with no lines drawn, the two walls' rounds meet 5.498 out from the triangle's corner, where the cube's top has 4. No true volume derived.
-  row PF10771
+  note With no lines drawn, the two walls' rounds meet 5.498 out from the triangle's corner, where the cube's top has 4: the mitred round, cut off by the cube's side. True volume 8402.530465, by heights.
   mode sample
   param boss triangle
   param lines none
@@ -94,8 +93,7 @@ point triangle_past_the_top
   param outer 16.0
   param r 3.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point square_inside_the_lines
   note The round ends at 6.916, inside the outer square at 8: a line it does not reach stays as drawn. True volume 9248.869784.

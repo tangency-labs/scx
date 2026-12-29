@@ -12,7 +12,7 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Layer 0 depends only on the base layer (`scx-base`) and nothing outside the workspace.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-base = { path = "../scx-base", version = "=0.2.0" }
 
 # The test kit's references (layers.txt [testkit]: a dev-dependency only, never published).
 [dev-dependencies]

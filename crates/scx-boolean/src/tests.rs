@@ -33,7 +33,7 @@ mod corner_cut;
 mod end_cuts;
 mod face_face;
 mod films;
-mod flat_walls;
+pub(crate) mod flat_walls;
 mod hinged;
 mod imprint;
 mod joins;

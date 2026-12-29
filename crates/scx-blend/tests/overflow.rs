@@ -512,11 +512,13 @@ fn two_rounds_on_a_narrow_flat_round_the_corner_as_one() {
 }
 
 #[test]
-fn a_concave_rail_leaving_partway_is_refused_naming_the_size_that_stays() {
+fn a_concave_rail_leaving_partway_is_kept_within_the_plate_s_slanting_side() {
     // the same narrowing floor, 2 high, against a wall 5 high along y = 0: the inside edge
-    // rounded at 2 adds material, which the crease trim does not take: refused naming the
-    // largest whose rail stays on the floor, 1 at its narrow end, less the fit margin (the
-    // pin's fit of a concave overflow, row PF6362)
+    // rounded at 2 and at 2.9 adds the full round, cut by the floor's slanting side carried
+    // on up (row PF10771; the pin refuses it, naming the largest whose rail stays on the
+    // floor, row PF6362). Truth: the round's section r^2 (1 - pi / 4) all along the 10, less
+    // what hangs over the slanting side, the integral of (r - sqrt(r^2 - u^2)) (c - u) 10 / 3
+    // over u from 0 to c = r - 1
     let doc = Document::default();
     let floor = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 4.0]], 2.0);
     let frame = Frame::new(
@@ -528,18 +530,35 @@ fn a_concave_rail_leaving_partway_is_refused_naming_the_size_that_stays() {
     let wall = made::block(&frame, [10.0, 1.0, 5.0].map(mm), &doc)
         .unwrap()
         .body;
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_boolean::boolean(&floor, &wall, scx_boolean::BooleanOp::Union, &mut cx)
-        .unwrap()
-        .body;
-    let e = edge_at(&body, p(5.0, 0.0, 2.0));
-    let err = run(&body, e, 2.0).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = err else {
-        panic!("{err:?}");
-    };
-    assert!((fits - 0.99).abs() < 1e-6, "{fits}");
-    assert!(run(&body, e, fits).is_ok());
+    for proofs in [scx_brep::op::Proofs::Prove, scx_brep::op::Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_boolean::boolean(&floor, &wall, scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let e = edge_at(&body, p(5.0, 0.0, 2.0));
+        for r in [2.0, 2.9] {
+            let asks = [BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let out =
+                blend(&body, &asks, &mut cx).unwrap_or_else(|x| panic!("{proofs:?} {r}: {x:?}"));
+            let c = r - 1.0;
+            let s = (r * r - c * c).sqrt();
+            let under =
+                c * (c * s + r * r * fmath::asin(c / r)) / 2.0 - (r * r * r - s * s * s) / 3.0;
+            let over = (r * c * c / 2.0 - under) * 10.0 / 3.0;
+            let want = 100.0 + 10.0 * r * r * (1.0 - PI / 4.0) - over;
+            let got = vol(&out.done.body);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{proofs:?} {r}: {got} for {want}"
+            );
+        }
+    }
 }
 
 #[test]

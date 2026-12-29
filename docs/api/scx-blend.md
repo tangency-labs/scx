@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 601 (601 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 602 (602 with a doc comment)
 
 ### Entry-point functions
 
@@ -39,6 +39,7 @@
 | `scx_blend::fit_search::fit_step` | `fn fit_step(size: f64) -> f64` | [fit_search.rs](../../crates/scx-blend/src/fit_search.rs) | The grid step of `largest_that_fits` for `size`: three significant digits of it. |
 | `scx_blend::fit_search::largest_that_fits` | `fn largest_that_fits<B, E>(size: f64, hint: Option<f64>, budget: usize, mut blend: impl FnMut(f64) -> Result<B, E>, refusal: impl Fn(&E) -> FitRefusal) -> Result<FitSearch<B, E>, E>` | [fit_search.rs](../../crates/scx-blend/src/fit_search.rs) | The largest size `n q` below `size` (`q` its `fit_step`) at which `blend` builds, over at most `budget` blends (the pin's `largest_that_fits`). |
 | `scx_blend::flat_ends` | `fn flat_ends(body: &Brep, blend: FaceId, supports: [FaceId; 2], budget: &mut Budget, stop: &Stop) -> Result<Vec<FlatEnd>, BodyqError>` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | The flat ends of the face `blend` of `body`, a blend of the edge of `supports`, by face (module docs). A tangency is proved only for a plane that stands as a flat end does. |
+| `scx_blend::folds_back` | `fn folds_back(body: &Brep, end: &SquareEnd, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | Whether a support of the blend is seen to fold back along `end`: from the tip, a side of the end and another edge of the support it stands on run one on the other. |
 | `scx_blend::full_exact::plan` | `fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Refusal>` | [full_exact.rs](../../crates/scx-blend/src/full_exact.rs) | Read a complete annulus or a straight-sided wedge. Each side is one wall. A caller can dispatch `Refusal::Other` to the ordinary parallel or traced construction. |
 | `scx_blend::full_trace::trace` | `fn trace(body: &Brep, ask: &FullAsk, budget: &mut Budget, stop: &Stop) -> Result<Trace, Failure>` | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) | Trace the ball between the two sides and the middle of `FullAsk`. |
 | `scx_blend::g1_scale` | `fn g1_scale(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner, opts: &BlendOptions, grid: ScaleGrid, budget: &mut Budget, stop: &Stop) -> Result<ScaleSearch, FillError>` | [fill.rs](../../crates/scx-blend/src/fill.rs) | The least scale on `grid` of the setbacks at `corner` under `opts` at which the hole has a fill that builds and is G1 (`setback_fill`, `SetbackFill::is_g1`): `BL14a`'s `search_scale` with that predicate as it is. |
@@ -869,6 +870,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::faces_under` | `faces_under` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::fill_past_rim` | `fill_past_rim` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::flat_ends` | `flat_ends` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::folds_back` | `folds_back` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::g1_scale` | `g1_scale` | [fill.rs](../../crates/scx-blend/src/fill.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::kept` | `kept` | [kept.rs](../../crates/scx-blend/src/kept.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::law_at_wedge` | `law_at_wedge` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |

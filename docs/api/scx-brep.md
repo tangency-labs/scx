@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 789 (789 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 790 (790 with a doc comment)
 
 ### Entry-point functions
 
@@ -465,6 +465,7 @@
 | `PaidRegion::record` | `const fn record(&self) -> &FaceRecord` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The record. |
 | `PaidRegion::into_record` | `fn into_record(self) -> FaceRecord` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The record, the boundary dropped. |
 | `PaidRegion::is_bounded` | `fn is_bounded(&self) -> Option<bool>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | `FaceRecord::is_bounded_region`. |
+| `PaidRegion::drawn_box` | `fn drawn_box(&self) -> Option<Extent2d>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies whole turns away, the loops wind round nothing. |
 | `PaidRegion::use_ends` | `fn use_ends(&self) -> &[(Point2<Ivl>, Point2<Ivl>)]` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Enclosures of where each use starts and ends, the uses in the loops' order and each in its loop's direction: what the boundary itself joins. |
 | `PaidRegion::side_cell` | `fn side_cell<E>(&self, cell: Extent2d, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<Option<UvSide>, E>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Where the whole of `cell` lies: `UvSide::Inside` or `UvSide::Outside` where the boundary is proved off it, `UvSide::Near` where it may meet it, `None` where that is not told. |
 | `scx_brep::Pinch` | `struct Pinch` | [pinch.rs](../../crates/scx-brep/src/pinch.rs) | A vertex whose link is in more than one piece. |

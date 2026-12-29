@@ -1199,7 +1199,9 @@ fn take_off(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
-    stop::collect_ends(body, faces, &mut carried, cx)?;
+    charged(cx, &mut budget, |budget, halt| {
+        stop::collect_ends(body, faces, &mut carried, (budget, halt))
+    })?;
     cx.metered(&mut budget, |cx| {
         stop::under_square_ends(body, faces, &mut carried, &asks, cx)
     })?;

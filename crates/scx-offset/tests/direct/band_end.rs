@@ -7,6 +7,7 @@
 use super::bar::in_both;
 use super::*;
 use scx_boolean::{BooleanOp, boolean};
+use scx_offset::{Join, offset_faces};
 
 /// The block cut by the drum, before any round: each slice square to Y is a rectangle cut by a
 /// rectangle, integrated over Y.
@@ -245,4 +246,50 @@ fn a_round_deleted_is_refused_where_one_band_alone_could_close_it() {
             spent(limit);
         }
     }
+}
+
+/// A drum's wall is moved in with the round on its lower rim, and the round deleted then (row PF10396).
+/// The stop's edge with the cap crosses the wall twice, about as far from the gap on either side, and
+/// the nearer crossing was the far corner: the faces crossed. The body is the drum with the wall moved
+/// and no round.
+#[test]
+fn a_round_deleted_after_its_wall_moved_ends_at_the_near_corner() {
+    in_both(|cx| {
+        let (s, c) = scx_num::fmath::sin_cos(0.7);
+        let lean = (-0.02, Vec3::X * c + Vec3::Y * s);
+        let stock = drum_in_block(lean, Point3::new(0.5, 2., 0.4), 10.6, cx);
+        let curved = |b: &Brep, f: FaceId| {
+            let s = b.face(f).unwrap().surface();
+            !matches!(s, Surface::Plane(_))
+        };
+        let lower = |e: &scx_brep::Edge<'_>| {
+            let ends = [e.start().point(), e.end().point()];
+            ends.iter().all(|p| p.z < -7.)
+                && ends.iter().any(|p| p.x < -9.9)
+                && ends.iter().any(|p| p.y > 11.8)
+                && e.fins().any(|f| curved(&stock, f.face))
+        };
+        let edge = stock.edges().find(lower).unwrap();
+        let wall = edge.fins().map(|f| f.face).find(|&f| curved(&stock, f));
+        let moved = [(wall.unwrap(), mm(-0.2))];
+        let ask = BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Radius(mm(0.8)),
+            section: Section::Circle,
+        };
+        let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+        let on = offset_faces(&rounded, &moved, Join::Extend, cx)
+            .unwrap()
+            .body;
+        let round = on
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap()
+            .id();
+        let made = direct::delete_faces(&on, &[round], cx).unwrap().body;
+        let sharp = offset_faces(&stock, &moved, Join::Extend, cx).unwrap().body;
+        let error = valid(&made, cx) - valid(&sharp, cx);
+        assert!(error.abs() < 1e-5, "{error}");
+        assert_eq!(made.faces().count(), sharp.faces().count());
+    });
 }

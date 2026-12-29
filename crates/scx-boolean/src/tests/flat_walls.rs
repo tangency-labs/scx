@@ -25,7 +25,7 @@ use crate::points::{flat, in_plane};
 const REACH: f64 = 1e-5;
 
 /// A face on `surface` over the box from `lo` to `hi` in uv.
-fn sheet(surface: Surface, lo: [f64; 2], hi: [f64; 2]) -> (Draft, FaceId) {
+pub(crate) fn sheet(surface: Surface, lo: [f64; 2], hi: [f64; 2]) -> (Draft, FaceId) {
     let mut d = Draft::new();
     let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let ring = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(|[u, v]| Point2::new(u, v));

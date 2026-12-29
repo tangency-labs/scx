@@ -5,7 +5,8 @@
 //! the difference is the first piece.
 //!
 //! **Truth.** Pappus: a section turned by `w` has `w` times the integral of `r^2 / 2` over its
-//! height.
+//! height. A dome 5 high on a rod of radius 10 adds `(2/3) pi 10^2 5`, a spherical one
+//! `pi 5 / 6 (3 10^2 + 5^2)`.
 
 #![allow(
     missing_docs,
@@ -15,18 +16,23 @@
     clippy::disallowed_methods
 )]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::{Turn, revolve};
+use scx_local::{DomeShape, Profile, dome};
+use scx_make::{Turn, cylinder, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
 
 const BOTH: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 
@@ -241,5 +247,77 @@ fn sectors_cut_by_a_leaning_ball_mill_join_over_its_seam() {
         let (a, b) = (sector(&cut, from, wide), sector(&cut, from + wide, wide));
         let what = format!("latitude {latitude}, {wide} wide");
         beside(&what, &a, &b, &[BooleanOp::Union]);
+    }
+}
+
+/// A rod of radius 10, 20 long, with a top 5 high, its walls' seam at `seam` degrees, and its volume.
+#[derive(Clone, Copy, Debug)]
+enum Top {
+    Dome(Profile),
+    /// The elliptical one, turned with the rod from one section.
+    Turned,
+}
+
+fn rod(top: Top, seam: f64) -> (Brep, f64) {
+    let mm = Length::from_mm;
+    let ellipse = 2000.0 * PI + 2.0 / 3.0 * PI * 100.0 * 5.0;
+    let profile = match top {
+        Top::Dome(profile) => profile,
+        Top::Turned => {
+            let arc = Segment::Ellipse {
+                centre: p(0.0, 20.0),
+                major: Vec2::new(10.0, 0.0),
+                ratio: 0.5,
+                start: p(10.0, 20.0),
+                end: p(0.0, 25.0),
+                sense: Sense::Forward,
+            };
+            let mut v = lines(&[p(0.0, 0.0), p(10.0, 0.0), p(10.0, 20.0)]);
+            v.push(arc);
+            v.extend(lines(&[p(0.0, 25.0), p(0.0, 0.0)]));
+            return (turned(v, Turn::Full, seam), ellipse);
+        }
+    };
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, toward(seam)).unwrap();
+    let made = with(Proofs::Prove, |cx| cylinder(&frame, mm(10.0), mm(20.0), cx)).unwrap();
+    let shape = DomeShape::Outward(profile);
+    let domed = with(Proofs::Prove, |cx| {
+        dome(&made.body, made.faces.top, mm(5.0), shape, cx)
+    });
+    let volume = match profile {
+        Profile::Spherical => 2000.0 * PI + PI * 5.0 / 6.0 * 325.0,
+        Profile::Elliptical => ellipse,
+    };
+    (domed.unwrap().body, volume)
+}
+
+/// A domed rod parted by the plane x = 0 through its axis joins again, its seam on the plane, square
+/// to it, a degree beside it and between.
+#[test]
+fn a_domed_rod_s_halves_join_wherever_its_seam_lies() {
+    let doc = Document::default();
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap());
+    let plane = Surface::Plane(plane);
+    for (top, seam) in [
+        (Top::Dome(Profile::Elliptical), 1.0),
+        (Top::Dome(Profile::Elliptical), 45.0),
+        (Top::Dome(Profile::Elliptical), 90.0),
+        (Top::Dome(Profile::Spherical), 35.128),
+        (Top::Turned, 0.0),
+        (Top::Turned, 91.0),
+    ] {
+        let (whole, volume) = rod(top, seam);
+        let cut = with(Proofs::Prove, |cx| {
+            split(&whole, &Tool::Surface(&plane), cx)
+        });
+        let cut = cut.unwrap().done.body;
+        let halves: Vec<_> = cut
+            .lumps()
+            .map(|l| (cut.part(&[l], &doc).unwrap().0, 0.5 * volume))
+            .collect();
+        let [a, b] = &halves[..] else {
+            panic!("{top:?} at {seam}: {} pieces", halves.len());
+        };
+        beside(&format!("{top:?}, seam at {seam}"), a, b, &ALL);
     }
 }

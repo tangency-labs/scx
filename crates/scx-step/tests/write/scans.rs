@@ -1,12 +1,14 @@
 // Written for solidcorex. Apache-2.0.
-//! Plain scans stay in local millimetres. Only the product tree places them.
+//! Scans stay in local millimetres. Only the product tree places them.
 
 use scx_p21::protocol::{
     Ap242Edition::{First, Fourth, Second, Third},
     Protocol, of_exchange,
 };
 use scx_step::tessellated::{Counted, MeshKind, TessellatedError};
-use scx_step::write::{Element, FileNames, Need, Scan, ScanCause, plan, plan_files, write_files};
+use scx_step::write::{
+    Element, FileNames, Need, Scan, ScanCause, ScanChannel, plan, plan_files, write_files,
+};
 
 use super::*;
 
@@ -363,5 +365,353 @@ fn a_stop_ends_the_scans() {
         ] {
             assert!(matches!(err, WriteError::Cancelled), "{err:?}");
         }
+    }
+}
+
+fn measured(part: usize) -> Scan {
+    let mut scan = Scan::new("skin", part, points());
+    scan.normals = Some(vec![Vec3::ZERO, Vec3::X, -Vec3::Y]);
+    scan.colours = Some(vec![[0, 0, 0], [255, 7, 0], [3, 5, 129]]);
+    scan.intensities = Some(vec![0., 0.25, -2.]);
+    scan
+}
+
+#[test]
+fn reversed_samples_keep_their_readings_in_both_placements() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let turned = frame([30., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
+    let parts = assembly(&body, &[at([20., 0., 0.]), turned]);
+    let mut scan = measured(1);
+    for reverse in [false, true] {
+        if reverse {
+            scan.points.reverse();
+            scan.normals.as_mut().unwrap().reverse();
+            scan.colours.as_mut().unwrap().reverse();
+            scan.intensities.as_mut().unwrap().reverse();
+        }
+        let opts = WriteOptions::default().with_scans([scan.clone()], 12);
+        let preview = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+        assert_eq!(preview.edition, Second);
+        assert!(preview.omitted.is_empty());
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert_eq!(preview.needing, w.needing);
+        assert!(w.omitted.is_empty());
+        let [(0, id)] = w.scans[..] else {
+            panic!("{:?}", w.scans)
+        };
+        let (_, imp) = read_back(&w.into_parts().0.text);
+        only_box(&imp);
+        let [cloud] = &imp.meshes[..] else {
+            panic!("{:?}", imp.meshes)
+        };
+        assert_eq!(cloud.entity, id);
+        let mesh = cloud.mesh.as_ref().unwrap();
+        let [group] = &mesh.points[..] else {
+            panic!("{:?}", mesh.points)
+        };
+        assert_eq!(mesh.positions, scan.points);
+        let samples: Vec<_> = group
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, &point)| {
+                (
+                    mesh.positions[point as usize],
+                    group.normals[i],
+                    group.colours[i],
+                    group.intensities[i],
+                )
+            })
+            .collect();
+        let mut expected = [
+            (Point3::ORIGIN, Vec3::ZERO, [0, 0, 0], 0.),
+            (Point3::new(3., 0., 0.), Vec3::X, [255, 7, 0], 0.25),
+            (Point3::new(0., 4., 0.), -Vec3::Y, [3, 5, 129], -2.),
+        ];
+        if reverse {
+            expected.reverse();
+        }
+        assert_eq!(samples, expected);
+        // Use an end of the list so reversing it also changes the index we look up.
+        let (p, n, ..) = samples[if reverse { 0 } else { 2 }];
+        let world: Vec<_> = imp
+            .read
+            .products
+            .placements_of_mesh(id)
+            .map(|pmt| {
+                let at = pmt.world.placed().unwrap();
+                (at.apply(p).to_array(), at.apply_vec(n))
+            })
+            .collect();
+        assert_eq!(world, [([20., 4., 0.], -Vec3::Y), ([26., 0., 0.], Vec3::X)]);
+    }
+}
+
+/// Check the actual Part 21 mapping independently of what the cloud reader accepts.
+#[test]
+fn each_channel_subset_has_one_dataset_and_no_invented_values() {
+    const COLOURS: &str = "POINT_CLOUD_DATASET_WITH_COLOURS";
+    const INTENSITIES: &str = "POINT_CLOUD_DATASET_WITH_INTENSITIES";
+    const NORMALS: &str = "POINT_CLOUD_DATASET_WITH_NORMALS";
+    let parts = [Part::default()];
+    for kinds in [
+        &[COLOURS][..],
+        &[INTENSITIES],
+        &[NORMALS],
+        &[COLOURS, INTENSITIES],
+        &[COLOURS, NORMALS],
+        &[INTENSITIES, NORMALS],
+        &[COLOURS, INTENSITIES, NORMALS],
+    ] {
+        let p = Param::List(vec![Param::Real(0.); 3]);
+        let xyz = Param::List(vec![p]);
+        let name = Param::Str("zero".into());
+        let mut scan = Scan::new("zero", 0, vec![Point3::ORIGIN]);
+        scan.colours = kinds.contains(&COLOURS).then(|| vec![[0; 3]]);
+        scan.intensities = kinds.contains(&INTENSITIES).then(|| vec![0.]);
+        scan.normals = kinds.contains(&NORMALS).then(|| vec![Vec3::ZERO]);
+        let values = |kind: &str| match kind {
+            COLOURS => Param::List(vec![Param::List(vec![Param::Int(0); 3])]),
+            INTENSITIES => Param::List(vec![Param::Real(0.)]),
+            NORMALS => xyz.clone(),
+            _ => unreachable!(),
+        };
+        for edition in [Second, Third, Fourth] {
+            let opts = WriteOptions::default()
+                .with_scans([scan.clone()], 1 + kinds.len())
+                .in_edition(edition)
+                .refusing_unwritable();
+            let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+            assert!(w.omitted.is_empty());
+            let [(0, id)] = w.scans[..] else {
+                panic!("{:?}", w.scans)
+            };
+            let (ex, imp) = read_back(&w.into_parts().0.text);
+            assert_eq!(of_exchange(&ex).protocol, Protocol::Ap242(Some(edition)));
+            let entity = ex.get(id).unwrap();
+            if let [kind] = kinds {
+                assert_eq!(
+                    *entity,
+                    Instance::simple(*kind, vec![name.clone(), xyz.clone(), values(kind)])
+                );
+            } else {
+                assert!(entity.is_complex());
+                assert_eq!(entity.records().len(), kinds.len() + 4);
+                assert_eq!(entity.record("GEOMETRIC_REPRESENTATION_ITEM").unwrap(), []);
+                assert_eq!(entity.record("SCANNED_DATA_ITEM").unwrap(), []);
+                assert_eq!(
+                    entity.record("REPRESENTATION_ITEM").unwrap(),
+                    std::slice::from_ref(&name)
+                );
+                assert_eq!(
+                    entity.record("POINT_CLOUD_DATASET").unwrap(),
+                    std::slice::from_ref(&xyz)
+                );
+                for kind in kinds {
+                    assert_eq!(entity.record(kind).unwrap(), [values(kind)]);
+                }
+            }
+            let [cloud] = &imp.meshes[..] else {
+                panic!("{:?}", imp.meshes)
+            };
+            assert_eq!(cloud.name, "zero");
+            let group = &cloud.mesh.as_ref().unwrap().points[0];
+            assert_eq!(group.colours, scan.colours.as_deref().unwrap_or_default());
+            assert_eq!(group.normals, scan.normals.as_deref().unwrap_or_default());
+            assert_eq!(
+                group.intensities,
+                scan.intensities.as_deref().unwrap_or_default()
+            );
+        }
+    }
+}
+
+/// Each of the seven combinations on a scan placed twice, in one file and split into two: the
+/// readings come back with their points, large and tiny ones too, and a channel that was not
+/// given stays absent.
+#[test]
+fn every_channel_subset_comes_back_from_shared_places_and_split_files() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let parts = assembly(&body, &[at([20., 0., 0.]), at([30., 0., 0.])]);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let mut all = measured(1);
+    all.normals = Some(vec![
+        Vec3::ZERO,
+        Vec3::new(3e200, 0., -4e200),
+        Vec3::new(0., 1e-300, 0.),
+    ]);
+    all.intensities = Some(vec![0., -1e300, 1e-300]);
+    let normals = [Vec3::ZERO, Vec3::new(0.6, 0., -0.8), Vec3::Y];
+    for subset in 1..8_usize {
+        let mut scan = all.clone();
+        scan.normals = scan.normals.filter(|_| subset & 1 != 0);
+        scan.colours = scan.colours.filter(|_| subset & 2 != 0);
+        scan.intensities = scan.intensities.filter(|_| subset & 4 != 0);
+        let limit = 3 * (1 + subset.count_ones() as usize);
+        let opts = WriteOptions::default().with_scans([scan.clone()], limit);
+        let whole = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+        for text in [
+            whole.into_parts().0.text,
+            split.structure.into_parts().0.text,
+        ] {
+            let ex = parse(&text).unwrap().exchange;
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            let [cloud] = &imp.meshes[..] else {
+                panic!("{subset}: {:?}", imp.meshes)
+            };
+            let places = imp.read.products.placements_of_mesh(cloud.entity);
+            assert_eq!(places.count(), 2, "{subset}");
+            let mesh = cloud.mesh.as_ref().unwrap();
+            assert_eq!(mesh.positions, points(), "{subset}");
+            let [group] = &mesh.points[..] else {
+                panic!("{subset}: {:?}", mesh.points)
+            };
+            let want = if subset & 1 != 0 { &normals[..] } else { &[] };
+            assert_eq!(group.normals.len(), want.len(), "{subset}");
+            for (n, want) in group.normals.iter().zip(want) {
+                assert!((*n - *want).length() < 1e-15, "{subset}: {n:?}");
+            }
+            let colours = scan.colours.as_deref().unwrap_or_default();
+            assert_eq!(group.colours, colours, "{subset}");
+            let intensities = scan.intensities.as_deref().unwrap_or_default();
+            assert_eq!(group.intensities, intensities, "{subset}");
+        }
+    }
+}
+
+fn refused_channel(scan: Scan, cause: ScanCause) {
+    let parts = [Part::default()];
+    let names = FileNames::of_parts("survey.stp", &parts);
+    let opts = WriteOptions::default().with_scans([Scan::new("ok", 0, points()), scan], 15);
+    for err in [
+        run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(),
+        run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(),
+        run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+        run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+    ] {
+        assert_eq!(err, WriteError::Scan { scan: 1, cause });
+    }
+}
+
+#[test]
+fn a_present_channel_must_have_exactly_one_value_per_sample() {
+    use ScanChannel::{Colours, Intensities, Normals};
+    for channel in [Normals, Colours, Intensities] {
+        for count in [0, 2, 4] {
+            let mut scan = measured(0);
+            match channel {
+                Normals => scan.normals = Some(vec![Vec3::X; count]),
+                Colours => scan.colours = Some(vec![[0; 3]; count]),
+                Intensities => scan.intensities = Some(vec![0.; count]),
+                _ => unreachable!(),
+            }
+            refused_channel(
+                scan,
+                ScanCause::ChannelLength {
+                    channel,
+                    count,
+                    points: 3,
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn a_non_finite_reading_names_the_channel_and_sample() {
+    let mut scan = measured(0);
+    scan.normals.as_mut().unwrap()[2] = Vec3::new(1., f64::INFINITY, 0.);
+    refused_channel(
+        scan,
+        ScanCause::ChannelValue {
+            channel: ScanChannel::Normals,
+            point: 2,
+        },
+    );
+    let mut scan = measured(0);
+    scan.intensities.as_mut().unwrap()[1] = f64::NAN;
+    refused_channel(
+        scan,
+        ScanCause::ChannelValue {
+            channel: ScanChannel::Intensities,
+            point: 1,
+        },
+    );
+}
+
+#[test]
+fn the_limit_includes_channels_across_files_but_counts_a_shared_scan_once() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let parts = assembly(&body, &[at([20., 0., 0.]), at([30., 0., 0.])]);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let mut second = Scan::new("other", 2, points());
+    second.intensities = Some(vec![5., 6., 7.]);
+    // The structure file needs 3 points and 9 channel entries. The part needs 3 + 3.
+    let mut opts = WriteOptions::default().with_scans([measured(1), second], 17);
+    for err in [
+        run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(),
+        run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(),
+        run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+        run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+    ] {
+        assert_eq!(
+            err,
+            WriteError::Scan {
+                scan: 1,
+                cause: ScanCause::TooMany { count: 6, left: 5 }
+            }
+        );
+    }
+    opts.max_scan_points = 18;
+    let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    assert!(matches!(files.structure.scans[..], [(0, _)]));
+    let [part] = files.parts.try_into().unwrap();
+    assert!(matches!(part.written.scans[..], [(1, _)]));
+    let (_, imp) = read_back(&part.written.into_parts().0.text);
+    only_box(&imp);
+    let group = &imp.meshes[0].mesh.as_ref().unwrap().points[0];
+    assert_eq!(group.intensities, [5., 6., 7.]);
+    assert!(group.normals.is_empty() && group.colours.is_empty());
+    let ex = parse(&files.structure.into_parts().0.text)
+        .unwrap()
+        .exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let cloud = &imp.meshes[0];
+    assert_eq!(
+        imp.read.products.placements_of_mesh(cloud.entity).count(),
+        2
+    );
+    let group = &cloud.mesh.as_ref().unwrap().points[0];
+    assert_eq!(group.normals[1], Vec3::X);
+    assert_eq!(group.colours[1], [255, 7, 0]);
+    assert_eq!(group.intensities[1], 0.25);
+}
+
+#[test]
+fn edition_one_reports_the_whole_measured_scan_or_refuses_it() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let parts = assembly(&body, &[at([20., 0., 0.])]);
+    let opts = WriteOptions::default()
+        .with_scans([measured(1)], 12)
+        .in_edition(First);
+    let cause = ScanCause::Edition { first: Second };
+    let omitted = [(1, Omitted::Scan { scan: 0, cause })];
+    let preview = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(preview.omitted, omitted);
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(w.omitted, omitted);
+    assert!(w.scans.is_empty());
+    let text = w.into_parts().0.text;
+    assert!(!text.contains("POINT_CLOUD_DATASET"));
+    let (_, imp) = read_back(&text);
+    only_box(&imp);
+    assert!(imp.meshes.is_empty());
+    let strict = opts.refusing_unwritable();
+    for err in [
+        run(|cx| plan(&parts, 0, &strict, cx)).unwrap_err(),
+        run(|cx| write(&parts, 0, &strict, cx)).unwrap_err(),
+    ] {
+        assert_eq!(err, WriteError::Scan { scan: 0, cause });
     }
 }

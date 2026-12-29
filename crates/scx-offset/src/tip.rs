@@ -54,7 +54,7 @@ use crate::error::OffsetError;
 use crate::join::Offset;
 use crate::lens::{apart, bends, clear_of, dot, enclosed, length, refused, shut};
 use crate::shell::{operands_as, solid_boolean};
-use crate::used_up::shut_among_planes;
+use crate::used_up::{End, shut_among_planes};
 
 pub(crate) mod end;
 
@@ -80,7 +80,11 @@ pub(crate) fn joined(
         return Ok(None);
     };
     let tol = body.resolution().xsect().mm();
-    let Some(shape) = shut_among_planes(body, face, asks, tol) else {
+    let mut end = End::of(body, asks);
+    let mut budget = cx.budget();
+    let shape = shut_among_planes(&mut end, face, tol, &mut budget, cx.stop);
+    cx.scratch.note_unreported(budget.used());
+    let Some(shape) = shape? else {
         return Ok(None);
     };
     let side = shape.side;
@@ -109,7 +113,10 @@ pub(crate) fn joined(
         return Err(refused(id));
     }
     let (mut done, _) = tip.with(body, id, op, cx)?;
-    done.report.closed = shut(body, face, asks).into_iter().collect();
+    let mut budget = cx.budget();
+    let closed = shut(&mut end, face, &mut budget, cx.stop);
+    cx.scratch.note_unreported(budget.used());
+    done.report.closed = closed?.into_iter().collect();
     // Walls that met in a point no longer do where it is inside the arm, or out in the open.
     let level = |at: Point3| shape.n.dot(at.to_vec()) + tol;
     let mut left = false;

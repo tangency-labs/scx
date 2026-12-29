@@ -12,6 +12,17 @@ point ends_disc
   pin {"area":4604.294486237046,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":17473.491515076064}
   expect match
 
+point ends_disc_low_ramp
+  note The groove's end on the disc's side at ramp 38, where the ramp's edge runs on over the seam between the disc and the tip's flat and is two edges (PF11511). truth=16818.4346 tol=1e-3, the removed volume 72.3006 integrated apart from both kernels.
+  mode sample
+  param edges ends_disc
+  param lean 5.0
+  param nurbs off
+  param r 3.0
+  param ramp 38.0
+  pin {"area":4452.711594469634,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":16818.434579367986}
+  expect match
+
 point ends_disc_nurbs
   note NURBS twin of ends_disc: The groove's floor and ramp ends on the disc's side.
   mode sample

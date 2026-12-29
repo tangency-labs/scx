@@ -26,15 +26,16 @@ pub(super) type End = (usize, usize);
 pub(super) type Marked = BTreeMap<FaceId, usize>;
 
 /// Charges `work` and asks the stop.
-fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+pub(super) fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     budget.charge(work as u64)?;
     stop.check()?;
     Ok(())
 }
 
 /// The vertices of `plan` where a round runs on smoothly into the next of its chain. At a turn (a
-/// boss's upright edge) this trim cuts both rounds on their mitre plane, past the ball, whose
-/// corner there is swept round the edge ([`crate::TurnKind::Swept`]): no such vertex.
+/// boss's upright edge) this trim cuts both rounds on their mitre plane. That is right only where
+/// the turn is the mitre, which the caller says ([`super::crease_routed`]): round an edge square to the
+/// floor the ball swings ([`crate::TurnKind::Swept`]).
 pub(super) fn plain_joins(
     plan: &Plan,
     budget: &mut Budget,
@@ -51,9 +52,10 @@ pub(super) fn plain_joins(
 }
 
 /// Each end of `rounds` (their chain and their end vertices, in order) with the one end it shares
-/// a section with: at a vertex of `joins` where just two ends of two rounds of one chain meet.
+/// a section with: where just two ends of two rounds meet, at a vertex of `joins` in one chain, or
+/// at a turn of `mitred`, whose section both are cut at (row PF10771).
 pub(super) fn pairs(
-    joins: &BTreeSet<VertexId>,
+    (joins, mitred): (&BTreeSet<VertexId>, &BTreeSet<VertexId>),
     rounds: impl Iterator<Item = (usize, [VertexId; 2])>,
     budget: &mut Budget,
     stop: &Stop,
@@ -62,15 +64,15 @@ pub(super) fn pairs(
     for (i, (chain, ends)) in rounds.enumerate() {
         pay(1, budget, stop)?;
         for (k, v) in ends.into_iter().enumerate() {
-            if joins.contains(&v) {
+            if joins.contains(&v) || mitred.contains(&v) {
                 at.entry(v).or_default().push((chain, (i, k)));
             }
         }
     }
     let mut out = BTreeMap::new();
-    for ends in at.values() {
+    for (v, ends) in &at {
         if let [(c, a), (d, b)] = ends[..]
-            && c == d
+            && (c == d || mitred.contains(v))
             && a.0 != b.0
         {
             out.insert(a, b);
@@ -110,9 +112,14 @@ pub(super) fn sections(
             continue;
         };
         let (into, _, _) = at_end(r, *v);
-        *slot = c.plain().map(|(at, _)| Section {
+        // (a mitre's plane leans off the square of the edge)
+        *slot = c.plain().map(|(at, normal)| Section {
             at,
-            out: -into,
+            out: if normal.dot(into) > 0.0 {
+                -normal
+            } else {
+                normal
+            },
             about: r.turned.map(|t| (t.centre, t.axis)),
         });
     }
@@ -433,7 +440,7 @@ mod tests {
     fn ring(n: usize, budget: &mut Budget, stop: &Stop) -> Result<BTreeMap<End, End>, InsertError> {
         let joins = (0..n).map(v).collect();
         let links = (0..n).map(|k| (0, [v(k), v((k + 1) % n)]));
-        pairs(&joins, links, budget, stop)
+        pairs((&joins, &BTreeSet::new()), links, budget, stop)
     }
 
     /// A half ring about z, from (6, 0) over y > 0 to (-6, 0), 2 wide and 1 high.
@@ -553,7 +560,13 @@ mod tests {
             } else {
                 [(0, [v(1), v(2)]), (0, [v(0), v(1)])]
             };
-            let pairs = pairs(&joins, ends.into_iter(), &mut budget, &stop).unwrap();
+            let pairs = pairs(
+                (&joins, &BTreeSet::new()),
+                ends.into_iter(),
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
             assert_eq!(pairs.get(&(half, 1)), Some(&(next, 0)));
             assert_eq!(pairs.len(), 2);
             let own = cut(&[(1, (half, 1))]);
@@ -589,7 +602,13 @@ mod tests {
         let s = Steps::new();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let links = [(0, [v(0), v(1)]), (0, [v(1), v(2)]), (1, [v(3), v(4)])];
-        let pairs = pairs(&[v(1)].into(), links.into_iter(), &mut budget, &stop).unwrap();
+        let pairs = pairs(
+            (&[v(1)].into(), &BTreeSet::new()),
+            links.into_iter(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
         let waiting = || {
             let mut w = Waiting::new(&pairs);
             let c = s.changes(&[(0, vec![tool(1)])], &[]);

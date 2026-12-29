@@ -562,7 +562,8 @@ impl Face<'_> {
 
     /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
     /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
-    /// has filled it or not: 1 for each use, and the control points of its pcurve.
+    /// has filled it or not: 1 for each use, and the control points of its pcurve, then what [`Face::uv_box_by`]
+    /// tells.
     ///
     /// perf: with no meter those are not counted, so a box that is filled and not cut is read off.
     fn net_cover_past_by<E, F: FnMut(u64) -> Result<(), E>>(
@@ -576,6 +577,7 @@ impl Face<'_> {
             for u in self.uses() {
                 charge(1 + u.geom().stored_points())?;
             }
+            self.uv_box_by(&mut *charge)?;
         }
         let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
         let Some(reach) = self.uv_reach_by(&mut charge)? else {
@@ -632,8 +634,8 @@ impl Face<'_> {
     /// that is read for the plane already, and to read it again costs the loops' stored numbers once more.
     ///
     /// `charge` is told before each read how much it is. A plane costs nothing. A net costs 1 for each use of the
-    /// face and the control points of its pcurve, for the loops' box; what [`Face::uv_reach_by`] tells; and the
-    /// net's own weights, where the face runs on past it, and control points. All that is the same whether an earlier read has
+    /// face and the control points of its pcurve, for the loops' box, and what [`Face::uv_box_by`] tells of finding it;
+    /// what [`Face::uv_reach_by`] tells; and the net's own weights, where the face runs on past it, and control points. All that is the same whether an earlier read has
     /// filled the box or not.
     ///
     /// # Errors

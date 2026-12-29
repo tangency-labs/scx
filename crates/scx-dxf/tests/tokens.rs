@@ -95,6 +95,11 @@ fn binary(groups: &[(i32, V)], wide: bool) -> Vec<u8> {
             b.push(*c as u8);
         }
         match (value_kind(*c).unwrap(), v) {
+            // a binary chunk: a length, then the bytes themselves
+            (ValueKind::Text, V::T(t)) if matches!(c, 310..=319 | 1004) => {
+                b.push(u8::try_from(t.len()).unwrap());
+                b.extend(t.as_bytes());
+            }
             (ValueKind::Text, V::T(t)) => {
                 b.extend(t.as_bytes());
                 b.push(0);
@@ -318,6 +323,80 @@ fn lines_and_causes_are_typed() {
         m(1, Malformed::BadCode).kind(),
         scx_num::error::ErrorKind::Refused
     );
+}
+
+/// A binary chunk (310 to 319 and 1004) of a binary file is a length byte and that many bytes,
+/// zeros and what would be group codes among them, in both code widths; the group after it is
+/// read where the chunk ends. A code beside them is text up to its zero, as before.
+#[test]
+fn a_binary_chunk_is_its_length_and_its_bytes() {
+    let head = b"AutoCAD Binary DXF\r\n\x1a\0";
+    let all: Vec<u8> = (0..=254).rev().collect();
+    let chunks: [&[u8]; 6] = [
+        b"",
+        b"\0",
+        // the first bytes of a bitmap's header
+        &[40, 0, 0, 0, 180, 0, 0, 0],
+        b"\0\0ENDSEC\0",
+        &[255; 17],
+        &all,
+    ];
+    for wide in [true, false] {
+        let code = |b: &mut Vec<u8>, c: u16| match (wide, u8::try_from(c)) {
+            (false, Ok(c)) if c != 255 => b.push(c),
+            (false, _) => {
+                b.push(255);
+                b.extend(c.to_le_bytes());
+            }
+            (true, _) => b.extend(c.to_le_bytes()),
+        };
+        let text = |b: &mut Vec<u8>, c: u16, t: &[u8]| {
+            code(b, c);
+            b.extend(t);
+            b.push(0);
+        };
+        let mut b = head.to_vec();
+        let mut want: Vec<(i32, Vec<u8>)> = Vec::new();
+        text(&mut b, 0, b"SECTION");
+        want.push((0, b"SECTION".to_vec()));
+        for c in [310_u16, 311, 319, 1004] {
+            for chunk in chunks {
+                code(&mut b, c);
+                b.push(u8::try_from(chunk.len()).unwrap());
+                b.extend(chunk);
+                want.push((i32::from(c), chunk.to_vec()));
+            }
+        }
+        for c in [309_u16, 320, 1003, 1005] {
+            text(&mut b, c, b"8F");
+            want.push((i32::from(c), b"8F".to_vec()));
+        }
+        text(&mut b, 0, b"EOF");
+        want.push((0, b"EOF".to_vec()));
+        let mut t = Tokens::new(&b).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut got = Vec::new();
+        while let Some(Group { code, value }) = t.next_group(&mut budget, &stop).unwrap() {
+            let Value::Text(v) = value else {
+                panic!("{code} {value:?}");
+            };
+            got.push((code, v.to_vec()));
+        }
+        assert_eq!(got, want, "wide: {wide}");
+
+        // cut before the length, and before the last byte it counts
+        for tail in [&[][..], &[3], &[3, 1, 2]] {
+            let mut b = head.to_vec();
+            text(&mut b, 0, b"SECTION");
+            code(&mut b, 310);
+            b.extend(tail);
+            let cut = DxfError {
+                line: 2,
+                cause: DxfCause::Malformed(Malformed::Truncated),
+            };
+            assert_eq!(err(&b), cut, "wide: {wide}, {tail:?}");
+        }
+    }
 }
 
 #[test]
@@ -647,9 +726,9 @@ proptest! {
     #[test]
     fn any_recipe_round_trips_in_every_form(
         recipe in proptest::collection::vec(
-            (0usize..10, any::<i32>(), any::<f64>(), "[ -~]{0,12}"), 0..40),
+            (0usize..12, any::<i32>(), any::<f64>(), "[ -~]{0,12}"), 0..40),
     ) {
-        const CODES: [i32; 10] = [0, 1, 10, 20, 70, 90, 160, 290, 1000, 1071];
+        const CODES: [i32; 12] = [0, 1, 10, 20, 70, 90, 160, 290, 1000, 1071, 310, 1004];
         let groups: Vec<(i32, V)> = recipe
             .iter()
             .map(|(k, i, r, t)| {

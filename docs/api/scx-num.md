@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1143 (1143 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1145 (1145 with a doc comment)
 
 ### Entry-point functions
 
@@ -185,7 +185,9 @@
 | `scx_num::tol::is_zero_speed` | `fn is_zero_speed(speed: f64, max_pos_dimension: f64) -> bool` | [tol.rs](../../crates/scx-num/src/tol.rs) | True when `speed` is zero relative to the size `max_pos_dimension`: `\|speed\| < SM_EFF_ZERO * (1 + \|max\|)` (`SmTol::IsZeroSpeed`; its override pointer, which no caller passes, is gone). |
 | `scx_num::tol::is_zero_squared` | `fn is_zero_squared(a: f64) -> bool` | [tol.rs](../../crates/scx-num/src/tol.rs) | `SM_IS_ZERO_SQUARED(a)`: `\|a\| <=` `EFF_ZERO_SQ` (`SmMath.h`). |
 | `scx_num::tol::is_zero_to_tol` | `fn is_zero_to_tol(a: f64, tol: f64) -> bool` | [tol.rs](../../crates/scx-num/src/tol.rs) | `SM_IS_ZERO_TO_TOL(a, tol)`: `\|a\| <= \|tol\|` (`SmMath.h`). |
+| `scx_num::tol::least_apart_along` | `fn least_apart_along(res: Resolution, n: Vec3, at: [f64; 3]) -> Option<Length>` | [tol.rs](../../crates/scx-num/src/tol.rs) | The least distance at which two places parted along `n` are two: the resolution, less the rounding of both (`rounding_along`, twice). |
 | `scx_num::tol::map_to_1d` | `fn map_to_1d(tol: Length, deriv: Vec3, natural_interval: &Extent1d) -> ParamTol` | [tol.rs](../../crates/scx-num/src/tol.rs) | Maps the 3D tolerance `tol` to a curve's parameter space at a point with first derivative `deriv`: `tol / \|deriv\|`, or `natural_interval.length() / 100` where the derivative is (near) zero (`SmTol::MapTo1d(SmTol3d&, SmVector3d&, const SmExtent1d&)`). |
+| `scx_num::tol::rounding_along` | `fn rounding_along(n: Vec3, at: [f64; 3]) -> Length` | [tol.rs](../../crates/scx-num/src/tol.rs) | `rounding_of_copies` along one direction: how far the distance between two places parted along `n` can stand off the true one by the rounding of both. |
 | `scx_num::tol::rounding_of_copies` | `fn rounding_of_copies(size: f64) -> Length` | [tol.rs](../../crates/scx-num/src/tol.rs) | How far a distance read off two copies of the same geometry can stand past the true one by rounding alone: `γ_32` of `size`, the largest coordinate a point of either copy has (`within_contact_tol` derives it). |
 | `scx_num::tol::scaled_zero` | `fn scaled_zero<I: IntoIterator<Item = f64>>(magnitudes: I) -> f64` | [tol.rs](../../crates/scx-num/src/tol.rs) | The largest scaled zero of `magnitudes`: `SM_EFF_ZERO * (1 + max \|m\|)` (the nullary to quaternary `SmTol::GetScaledZero` overloads in one). |
 | `scx_num::tol::within_coincidence_tol` | `fn within_coincidence_tol(res: Resolution, distance: f64, a: Accuracy, b: Accuracy, size: f64) -> bool` | [tol.rs](../../crates/scx-num/src/tol.rs) | Whether two places `distance` apart, on objects of accuracies `a` and `b`, coincide at resolution `res`: `distance` is within `coincidence_reach_3d`. |

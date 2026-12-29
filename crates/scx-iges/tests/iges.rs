@@ -2196,3 +2196,141 @@ fn an_ellipse_arc_bounds_its_own_sector() {
         }
     }
 }
+
+/// `m` (rows `[R | t]`) of `p`.
+fn mapped(m: &[f64; 12], p: V) -> V {
+    [0, 4, 8].map(|r| m[r] * p[0] + m[r + 1] * p[1] + m[r + 2] * p[2] + m[r + 3])
+}
+
+/// A sector of the origin's circle or ellipse (semi-axes `ra`, `rb`), from the angle `from` over
+/// `sweep`, on a patch: the arc in its own plane, everything placed by `m`, the arc by a 124 of
+/// it (or by the chain `m` = `chain[0]` after `chain[1]`).
+fn sector(typ: i64, [ra, rb]: [f64; 2], [from, sweep]: [f64; 2], chain: &[[f64; 12]]) -> String {
+    let on = |t: f64| [ra * fmath::cos(t), rb * fmath::sin(t), 0.0];
+    let place = |q: V| chain.iter().rev().fold(q, |q, m| mapped(m, q));
+    let (s, e) = (on(from), on(from + sweep));
+    let mut f = Iges::default();
+    let base = f.patch(
+        [
+            [-9.0, -9.0, 0.0],
+            [9.0, -9.0, 0.0],
+            [-9.0, 9.0, 0.0],
+            [9.0, 9.0, 0.0],
+        ]
+        .map(place),
+    );
+    let xf = chain
+        .iter()
+        .fold(0, |outer, m| f.add(124, 0, outer, &Iges::reals(m)));
+    let arc = if typ == 100 {
+        f.add(
+            100,
+            0,
+            xf,
+            &Iges::reals(&[0.0, 0.0, 0.0, s[0], s[1], e[0], e[1]]),
+        )
+    } else {
+        let conic = [1.0 / (ra * ra), 0.0, 1.0 / (rb * rb), 0.0, 0.0, -1.0, 0.0];
+        let mut q = Iges::reals(&conic);
+        q.extend(Iges::reals(&[s[0], s[1], e[0], e[1]]));
+        f.add(104, 1, xf, &q)
+    };
+    let (o, s, e) = (place([0.0; 3]), place(s), place(e));
+    let (out, back) = (f.line(o, s), f.line(e, o));
+    let ring = f.add(
+        102,
+        0,
+        0,
+        &[
+            "3".into(),
+            out.to_string(),
+            arc.to_string(),
+            back.to_string(),
+        ],
+    );
+    let on_face = [
+        "1".into(),
+        base.to_string(),
+        "0".into(),
+        ring.to_string(),
+        "2".into(),
+    ];
+    let outer = f.add(142, 0, 0, &on_face);
+    f.add(
+        144,
+        0,
+        0,
+        &[base.to_string(), "1".into(), "0".into(), outer.to_string()],
+    );
+    f.text()
+}
+
+/// A circle's or an ellipse's arc keeps its own side of the curve under every placement, a
+/// mirroring one (a 124 of determinant -1) included: the sector it bounds has the area
+/// `ra rb sweep / 2`, less than half a turn or more, not that of the rest of the turn.
+#[test]
+fn an_arc_placed_by_a_mirror_keeps_its_side() {
+    let (c, s) = (0.6, 0.8);
+    let placements: [(&str, Vec<[f64; 12]>); 9] = [
+        (
+            "as it is",
+            vec![[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+        ),
+        (
+            "a turn",
+            vec![[c, -s, 0., 3., s, c, 0., -2., 0., 0., 1., 5.]],
+        ),
+        (
+            "a half turn about x",
+            vec![[1., 0., 0., 0., 0., -1., 0., 0., 0., 0., -1., 0.]],
+        ),
+        (
+            "a mirror in x",
+            vec![[-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+        ),
+        (
+            "a mirror in y",
+            vec![[1., 0., 0., 4., 0., -1., 0., 0., 0., 0., 1., 0.]],
+        ),
+        (
+            "a mirror in the arc's plane",
+            vec![[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 2.]],
+        ),
+        (
+            "through a point",
+            vec![[-1., 0., 0., 1., 0., -1., 0., 2., 0., 0., -1., 3.]],
+        ),
+        (
+            "a mirror, tilted",
+            vec![[c, 0., s, 1., 0., -1., 0., 2., -s, 0., c, 3.]],
+        ),
+        (
+            "two mirrors",
+            vec![
+                [-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+                [c, s, 0., 0., s, -c, 0., 1., 0., 0., 1., 0.],
+            ],
+        ),
+    ];
+    for (name, chain) in &placements {
+        for (typ, axes) in [(100, [3.0, 3.0]), (104, [2.0, 1.0]), (104, [1.0, 2.0])] {
+            for turn in [
+                [0.0, 0.5 * PI],
+                [0.4, 1.0],
+                [2.0, 1.5 * PI],
+                [5.5, 1.2 * PI],
+            ] {
+                let text = sector(typ, axes, turn, chain);
+                let got = imported_area(&text);
+                let want = 0.5 * axes[0] * axes[1] * {
+                    // the angle the sector's area goes by is the ellipse's own
+                    turn[1]
+                };
+                assert!(
+                    (got - want).abs() < 1e-7 * want,
+                    "{name}, {typ} {axes:?} {turn:?}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}

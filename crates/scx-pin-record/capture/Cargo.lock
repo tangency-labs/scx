@@ -218,11 +218,13 @@ checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 name = "scx-pin-capture"
 version = "0.1.0"
 dependencies = [
+ "cad-geom",
  "flate2",
  "serde",
  "serde_json",
  "solidcore",
  "solidcore-convert",
+ "solidcore-nurbs",
  "solidcore-ops",
  "solidcore-record",
 ]

@@ -1617,7 +1617,7 @@ impl Pair<'_> {
             &survey,
             self.swap,
             true,
-            &[],
+            super::Near::default(),
             None,
             None,
             self.rule,

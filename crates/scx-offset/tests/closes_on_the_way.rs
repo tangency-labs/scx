@@ -374,7 +374,7 @@ fn a_blind_hole_passed_by_every_face_moved_is_said_once() {
 
 /// The look at the shape, the deletion, the planes' offset and its check spend one grant: whatever it
 /// is, the answer is the same body or `Exhausted`, and the meter passes the grant by no more than
-/// the charge that ran out. Where the look declines the wall, the join has what is left.
+/// the charge that ran out, the edges of one face. Where the look declines the wall, the join has what is left.
 #[test]
 fn a_closing_wall_spends_its_grant_once() {
     let hole = post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.);
@@ -417,7 +417,7 @@ fn a_closing_wall_spends_its_grant_once() {
                     // Past the 12 of the look, the join a declined wall is left to has its own ways of
                     // looking for a reason once it has failed.
                     if builds || asks.len() == 1 || grant <= 12 {
-                        assert!(used <= grant + 1, "{grant} {used}");
+                        assert!(used <= grant + 8, "{grant} {used}");
                     }
                 }
             }
@@ -1033,7 +1033,9 @@ fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
             picks.push(end);
         }
         let width = if both { 0.125 } else { 0.25 };
-        for d in [-0.3, width - 1e-5, width, width + 1e-5, 0.5] {
+        // 0.9 of a zone short, two walls leave legs of 1.8 zones, and a bevel 2.5 wide.
+        let near = if both { width - 9e-6 } else { width - 1e-5 };
+        for d in [-0.3, width - 1e-5, near, width, width + 1e-5, 0.5] {
             let y = if both { d } else { 0. };
             let lower = if cap { d } else { 0. };
             let left = (0.25_f64 - d - y).max(0.);
@@ -1051,9 +1053,17 @@ fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
                             (got - want).abs() < 1e-6,
                             "{picks:?} by {d}: {got} for {want}"
                         );
-                        // Two walls take the bevel out already the zone short of the closing.
-                        let gone = d >= width || both && d > 0.;
+                        // Up to a zone short of the closing the bevel is 1.4 zones wide or more: it stays.
+                        let gone = d >= width;
                         assert_eq!(out.body.faces().len(), if gone { 8 } else { 9 });
+                        for f in out.changes.faces.kept(bevel) {
+                            let f = out.body.face(f).unwrap();
+                            let long = f
+                                .uses()
+                                .map(|u| (u.end().point() - u.start().point()).length());
+                            let wide = long.fold(f64::INFINITY, f64::min);
+                            assert!((wide - left * 2.0_f64.sqrt()).abs() < 1e-9, "{wide}");
+                        }
                         assert_eq!(out.changes.faces.kept(bevel).is_empty(), gone);
                         assert_eq!(out.report.warnings.len(), usize::from(gone));
                         for &id in &picks {

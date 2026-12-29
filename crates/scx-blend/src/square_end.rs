@@ -26,13 +26,28 @@
 //! told from another blend beside it by the edge between the two, which goes from the one support to
 //! the line the other two meet in, and by the tip, which lies on the first support still.
 //!
+//! **Up to a stop.** On a round part whose rim runs into a slanting wall, the stop, the edge ends at
+//! the stop, and between the plane square to it there and the stop a sliver of the part is left. Two
+//! ends of the kind are read (row `PF10396`, first found and described in pull request #832):
+//!
+//! - the stop cuts the end's own arc: it takes the sharp edge off first, and the blend runs on under
+//!   it to where it comes closest, the plane square to the line of the stop and the other support. One
+//!   foot lies on the stop, and the end stands on the stop and on one support. It is an end of the
+//!   blend on both supports where the blend's edge on the stop leads from that foot to its rail on the
+//!   other one, and the tip is not outside that one ([`square_ends`], which is told the supports);
+//! - the end is a triangle that touches the stop at the tip alone, as after the wall is turned, or
+//!   along its side from the wall's foot to the tip, where the stop holds a line of the wall. No sharp
+//!   edge goes on from the tip: both supports end there on the one stop (`stops_at`). Its plane is
+//!   the builder's own, or leans on it where a support was turned since.
+//!
 //! An end wall drawn on the part has no sharp edge going on through it, and a face that a later
 //! operation cut has lost its foot or its tip. Neither is read, and the caller does what it did before.
 
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::{Brep, FaceId, VertexId};
+use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -56,7 +71,9 @@ pub struct SquareEnd {
     pub at: Point3,
     /// The unit direction out of the blend there, the end's normal.
     pub away: Vec3,
-    /// How far from the tip the blend's rail on each support ends: a chamfer's setbacks.
+    /// How far from the sharp edge the blend's foot on each support is, square to the edge: a chamfer's
+    /// setbacks. Where a stop cuts the arc and [`square_ends`] names the support instead of the stop,
+    /// the foot is still the one on the stop, and this is its distance, not that of the support's rail.
     pub setbacks: [f64; 2],
     /// The last piece of the blend, between it and the flat, where a support goes on smoothly into
     /// another face just before the end (module docs).
@@ -102,6 +119,9 @@ pub fn square_ends(
         if let Some(Read::End(mut end)) = whole(body, face, last, budget, stop)?
             && end.blend == blend
         {
+            if let Some(on) = cut_by_stop(body, &end, supports, budget, stop)? {
+                end.supports = on;
+            }
             let [a, b] = supports;
             if end.supports == [b, a] {
                 end.supports.swap(0, 1);
@@ -113,6 +133,304 @@ pub fn square_ends(
         }
     }
     Ok(out)
+}
+
+/// The supports of `end` with the stop that cuts its arc put back for the one of `supports` it
+/// stands in for (module docs, *Up to a stop*); `None` where the end is not cut so. Only the name is
+/// put back: the feet and [`SquareEnd::setbacks`] stay as read, one of them on the stop.
+fn cut_by_stop(
+    body: &Brep,
+    end: &SquareEnd,
+    supports: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BodyqError> {
+    let tol = body.resolution().approx().mm();
+    let [a, b] = end.supports;
+    for (kept, cuts) in [(b, a), (a, b)] {
+        let Some(&own) = supports.iter().find(|&&f| f != kept) else {
+            continue;
+        };
+        if !supports.contains(&kept) || supports.contains(&cuts) {
+            continue;
+        }
+        let mut step = |n| paid(budget, stop, n);
+        if runs_under(body, end, (cuts, own), &mut step)?
+            && within(body, own, end.at, tol, budget, stop)?
+        {
+            return Ok(Some(if kept == b { [own, b] } else { [a, own] }));
+        }
+    }
+    Ok(None)
+}
+
+/// A step of a walk: takes the units of its work, or tells to end it.
+type Step<'a> = dyn FnMut(u64) -> Result<(), BodyqError> + 'a;
+
+/// The step of a walk under `budget` and `stop`.
+fn paid(budget: &mut Budget, stop: &Stop, work: u64) -> Result<(), BodyqError> {
+    stop.check().map_err(|_| BodyqError::Cancelled)?;
+    Ok(budget.charge(work)?)
+}
+
+/// Whether the edge `e` is between the faces `a` and `b`. One unit for the edge and one a fin.
+fn between(
+    e: scx_brep::Edge<'_>,
+    [a, b]: [FaceId; 2],
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    let mut on = [false; 2];
+    step(1)?;
+    for fin in e.fins() {
+        step(1)?;
+        on = [on[0] || fin.face == a, on[1] || fin.face == b];
+        if on == [true; 2] {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `a` and `b` meet in an edge at `v`. One unit an edge and a fin looked at, a wire too.
+fn meet_at(
+    v: scx_brep::Vertex<'_>,
+    on: [FaceId; 2],
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    for e in v.edges() {
+        if between(e, on, step)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the blend of `end` runs on under the stop `cuts`: whether its edge on the stop leads from
+/// its foot on the end to its rail on the support `own`. Read from the feet on, so the rest of the
+/// blend's rim costs nothing. One unit an edge and a fin looked at, misses too.
+fn runs_under(
+    body: &Brep,
+    end: &SquareEnd,
+    (cuts, own): (FaceId, FaceId),
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    let uses = body
+        .face(end.face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses);
+    for arc in uses.map(scx_brep::Use::edge) {
+        step(1)?;
+        if !between(arc, [end.blend, end.face], step)? {
+            continue;
+        }
+        for foot in [arc.start(), arc.end()] {
+            for e in foot.edges() {
+                if !between(e, [end.blend, cuts], step)? {
+                    continue;
+                }
+                let far = if e.start().id() == foot.id() {
+                    e.end()
+                } else {
+                    e.start()
+                };
+                if meet_at(far, [end.blend, own], step)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p` is on the surface of `face` or on the side of it where the material is.
+fn within(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let Some(surface) = body.face(face).map(scx_brep::Face::surface) else {
+        return Ok(false);
+    };
+    let foot = match surface.invert(p, None, None, budget, stop) {
+        Ok(i) => i.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+        Err(SurfaceError::Stopped) => return Err(BodyqError::Cancelled),
+        Err(_) => return Ok(false),
+    };
+    let out = surface
+        .normal(foot, [Approach::Above; 2])
+        .and_then(|n| crate::chain::outward(body, face, n.as_vec()));
+    Ok(out.is_some_and(|n| (p - surface.point(foot)).dot(n) <= tol))
+}
+
+/// Whether both of `supports`, each with its foot, end by `v`, a corner of the triangle `end`, on one
+/// and the same plane that goes through it: the stop the blended edge ended at (module docs, *Up to a
+/// stop*). A support ends on it at `v` itself, or at its foot where the end's side from there to `v`
+/// is on the stop.
+///
+/// One unit a fin looked at, and for a net as the stop one a control point.
+fn stops_at(
+    body: &Brep,
+    end: FaceId,
+    v: scx_brep::Vertex<'_>,
+    supports: [(FaceId, VertexId); 2],
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    if body.face(end).is_none_or(|f| f.uses().take(4).count() != 3) || v.edges().take(5).count() > 4
+    {
+        return Ok(false);
+    }
+    let tol = body.resolution().approx().mm();
+    let mut beside = BTreeSet::new();
+    for fin in v.edges().flat_map(scx_brep::Edge::fins) {
+        step(1)?;
+        beside.insert(fin.face);
+    }
+    let mut found = false;
+    for s in beside {
+        if s == end || supports.iter().any(|(f, _)| *f == s) {
+            continue;
+        }
+        let mut both = true;
+        for (f, foot) in supports {
+            both = meet_at(v, [f, s], step)?
+                || match body.vertex(foot) {
+                    Some(x) => {
+                        meet_at(v, [end, s], step)?
+                            && meet_at(x, [f, s], step)?
+                            && meet_at(x, [end, s], step)?
+                    }
+                    None => false,
+                };
+            if !both {
+                break;
+            }
+        }
+        let Some(surface) = body.face(s).map(scx_brep::Face::surface).filter(|_| both) else {
+            continue;
+        };
+        if let Surface::Nurbs(net) = surface {
+            step(net.points().points().len() as u64)?;
+        }
+        if plane_of(surface, tol).is_none() {
+            continue;
+        }
+        if found {
+            return Ok(false);
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+/// Whether a support of the blend is seen to fold back along `end`: from the tip, a side of the end and
+/// another edge of the support it stands on run one on the other. The blend then took the end's side
+/// off the support and left the edge it lies on whole, so the support's outline goes out and back
+/// along it, and bounds nothing there.
+///
+/// A screen to refuse by: the middle and the far end of the shorter edge are held to half the
+/// resolution of the longer. That is no proof that they overlap all along.
+///
+/// # Errors
+///
+/// [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`]. One unit an edge and a fin looked at at the
+/// tip, and for each of the two feet the control points of both edges' curves.
+pub fn folds_back(
+    body: &Brep,
+    end: &SquareEnd,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    folds(body, end, &mut |work| paid(budget, stop, work))
+}
+
+/// [`folds_back`], paid by `step`.
+fn folds(body: &Brep, end: &SquareEnd, step: &mut Step<'_>) -> Result<bool, BodyqError> {
+    let Some(tip) = body.vertex(end.tip) else {
+        return Ok(false);
+    };
+    // each edge at the tip on a support: which, and whether the end is on it too
+    let mut sides = Vec::new();
+    let mut others = Vec::new();
+    for e in tip.edges() {
+        step(1)?;
+        let (mut on, mut of_end) = (Vec::new(), false);
+        for fin in e.fins() {
+            step(1)?;
+            of_end |= fin.face == end.face;
+            if end.supports.contains(&fin.face) {
+                on.push(fin.face);
+            }
+        }
+        if of_end {
+            sides.push((e, on));
+        } else {
+            others.push((e, on));
+        }
+    }
+    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point());
+    for (side, on) in &sides {
+        for (other, at) in &others {
+            step(1)?;
+            if !on.iter().any(|f| at.contains(f)) {
+                continue;
+            }
+            let (short, whole) = if long(*side) <= long(*other) {
+                (*side, *other)
+            } else {
+                (*other, *side)
+            };
+            if lies_on(body, short, whole, end.tip, step)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the middle of `short` and its end away from `tip` are on `whole`, to half the resolution.
+fn lies_on(
+    body: &Brep,
+    short: scx_brep::Edge<'_>,
+    whole: scx_brep::Edge<'_>,
+    tip: VertexId,
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: along,
+            interval: over,
+        },
+    ) = (short.shape(), whole.shape())
+    else {
+        return Ok(false);
+    };
+    // a look at a net's curve walks its spans
+    let price = |c: &Curve| match c {
+        Curve::Nurbs(net) => net.points().len() as u64,
+        _ => 1,
+    };
+    let tol = body.resolution().approx().mm();
+    let far = if short.start().id() == tip {
+        interval.max()
+    } else {
+        interval.min()
+    };
+    for t in [interval.mid(), far] {
+        step(price(curve) + price(along))?;
+        let on = matches!(
+            along.invert(curve.point(t), Some(over)),
+            Ok(Inversion::Inside(foot)) if foot.distance <= tol
+        );
+        if !on {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The square ends of whichever blends are among `faces`, that stand on none of `faces` themselves:
@@ -131,6 +449,25 @@ pub fn square_ends_of(
     ends_and_supports_of(body, faces, budget, stop).map(|(ends, _)| ends)
 }
 
+/// Whether one of `supports` is among `faces`, which are made a set in `among` when that is first
+/// asked: a unit a face, before it is put in, and nothing where no end is found to ask it of.
+fn on_asked(
+    supports: [FaceId; 2],
+    faces: &[FaceId],
+    among: &mut Option<BTreeSet<FaceId>>,
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    if among.is_none() {
+        let mut set = BTreeSet::new();
+        for &f in faces {
+            step(1)?;
+            set.insert(f);
+        }
+        *among = Some(set);
+    }
+    Ok((among.iter()).any(|set| supports.iter().any(|s| set.contains(s))))
+}
+
 /// [`square_ends_of`], and those of `faces` with a flat support that only the smooth way they leave it
 /// tells from an end ([`leads_off`]).
 pub(crate) fn ends_and_supports_of(
@@ -141,18 +478,25 @@ pub(crate) fn ends_and_supports_of(
 ) -> Result<(Vec<SquareEnd>, Vec<FaceId>), BodyqError> {
     let mut out: Vec<SquareEnd> = Vec::new();
     let mut on_supports = Vec::new();
+    let mut among = None;
+    let mut known: BTreeSet<FaceId> = BTreeSet::new();
     for &blend in faces {
+        stop.check().map_err(|_| BodyqError::Cancelled)?;
         for (end, last) in ends_about(body, blend) {
             let Some(read) = whole(body, end, last, budget, stop)? else {
                 continue;
             };
             let (Read::End(one) | Read::Support(one)) = read;
-            if one.blend != blend || one.supports.iter().any(|s| faces.contains(s)) {
+            if one.blend != blend
+                || on_asked(one.supports, faces, &mut among, &mut |n| {
+                    paid(budget, stop, n)
+                })?
+            {
                 continue;
             }
             if matches!(read, Read::Support(_)) {
                 on_supports.push(blend);
-            } else if !out.iter().any(|o| o.face == end) {
+            } else if known.insert(end) {
                 out.push(one);
             }
         }
@@ -407,16 +751,26 @@ fn read(
         } else {
             line.as_vec()
         };
-        if !goes_on(v, &|way| crate::chain::within_tangency(way, line)) {
+        let on = [(a, feet[0]), (b, feet[1])];
+        let stopped = stops_at(body, end, v, on, &mut |n| paid(budget, stop, n))?;
+        if !stopped && !goes_on(v, &|way| crate::chain::within_tangency(way, line)) {
             continue;
         }
-        let Some((built, setbacks)) = built_plane(
-            body,
-            (end, blend),
-            [(a, feet[0]), (b, feet[1])],
-            (at, line),
-            tol,
-        ) else {
+        // the builder's plane within the resolution over the end's own size
+        let built = built_plane(body, (end, blend), on, (at, line), tol)
+            .filter(|(built, back)| built.cross(n).length() * back[0].max(back[1]) <= tol)
+            .map(|(_, back)| back);
+        // Up to a stop the plane may lean: where a support was turned since, the blend is made again on
+        // it and cut by the plane as it was. The tip is still where both supports meet the stop, so
+        // without the two the edge ends at a corner that is there already.
+        // The setbacks are square to the edge, as the builder's own are (`built_plane`): a chamfer is
+        // made again from them.
+        let setback = |foot| {
+            let from = body.vertex(foot)?.point() - at;
+            Some((from - line * from.dot(line)).length())
+        };
+        let leaning = || Some([setback(feet[0])?, setback(feet[1])?]);
+        let Some(setbacks) = built.or_else(|| stopped.then(leaning).flatten()) else {
             continue;
         };
         // The feet lie into the supports from the sharp edge, one like the other: a cut's off a convex
@@ -428,25 +782,21 @@ fn read(
         if !turned.iter().all(|&t| t != 0.0 && (t > 0.0) == fills) {
             continue;
         }
-        // the builder's plane within the resolution over the end's own size
-        let size = setbacks.iter().copied().fold(0.0, f64::max);
-        if built.cross(n).length() * size <= tol {
-            let one = SquareEnd {
-                face: end,
-                blend,
-                supports: [a, b],
-                tip: v.id(),
-                at,
-                away,
-                setbacks,
-                over: None,
-            };
-            return Ok(Some(if leaves {
-                Read::End(one)
-            } else {
-                Read::Support(one)
-            }));
-        }
+        let one = SquareEnd {
+            face: end,
+            blend,
+            supports: [a, b],
+            tip: v.id(),
+            at,
+            away,
+            setbacks,
+            over: None,
+        };
+        return Ok(Some(if leaves {
+            Read::End(one)
+        } else {
+            Read::Support(one)
+        }));
     }
 }
 
@@ -538,8 +888,291 @@ fn natural_normal(
 
 #[cfg(test)]
 mod tests {
-    use super::leads_off;
-    use scx_num::vector3d::Vec3;
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
+    use super::{SquareEnd, leads_off, runs_under, square_ends, stops_at};
+    use scx_bodyq::BodyqError;
+    use scx_brep::{Brep, Document, FaceId, op::PlainCx};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+
+    fn solid(corners: &[[f64; 3]], rings: &[Vec<usize>]) -> Brep {
+        let corners: Vec<Point3> = corners.iter().map(|&p| Point3::from(p)).collect();
+        scx_make::polyhedron(
+            &corners,
+            rings,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The face with just these corners.
+    fn face(b: &Brep, corners: &[[f64; 3]]) -> FaceId {
+        let is = |p: Point3| corners.iter().any(|&c| p.distance(Point3::from(c)) < 1e-9);
+        b.faces()
+            .find(|f| f.uses().count() == corners.len() && f.uses().all(|u| is(u.start().point())))
+            .unwrap()
+            .id()
+    }
+
+    const TIP: [f64; 3] = [0.0; 3];
+    const FEET: [[f64; 3]; 2] = [[1.0, 0.0, 0.5], [0.0, 1.0, 0.25]];
+
+    /// The corner x, y >= 0 of a block under the slanting stop z = 2(x + y), its upright edge chamfered
+    /// 1 by 1 up to a plane that leans: z = x/2 + y/4.
+    fn corner() -> Brep {
+        let at = [
+            TIP,
+            FEET[0],
+            FEET[1],
+            [1.0, 0.0, -5.0],
+            [0.0, 1.0, -5.0],
+            [4.0, 0.0, -5.0],
+            [4.0, 4.0, -5.0],
+            [0.0, 4.0, -5.0],
+            [4.0, 0.0, 8.0],
+            [4.0, 4.0, 16.0],
+            [0.0, 4.0, 8.0],
+        ];
+        let rings = [
+            vec![1, 2, 4, 3],
+            vec![0, 2, 1],
+            vec![0, 8, 9, 10],
+            vec![0, 1, 3, 5, 8],
+            vec![4, 2, 0, 10, 7],
+            vec![3, 4, 7, 6, 5],
+            vec![5, 6, 9, 8],
+            vec![6, 7, 10, 9],
+        ];
+        solid(&at, &rings)
+    }
+
+    /// The faces of `corner`: the end, the chamfer, the supports y = 0 and x = 0, the stop.
+    fn named(b: &Brep) -> (FaceId, FaceId, [FaceId; 2], FaceId) {
+        let [p, q] = FEET;
+        let low = |x, y| [x, y, -5.0];
+        let far = [[4.0, 0.0, 8.0], [0.0, 4.0, 8.0]];
+        (
+            face(b, &[TIP, p, q]),
+            face(b, &[p, q, low(0.0, 1.0), low(1.0, 0.0)]),
+            [
+                face(b, &[TIP, p, low(1.0, 0.0), low(4.0, 0.0), far[0]]),
+                face(b, &[TIP, q, low(0.0, 1.0), low(0.0, 4.0), far[1]]),
+            ],
+            face(b, &[TIP, far[0], [4.0, 4.0, 16.0], far[1]]),
+        )
+    }
+
+    /// Every shorter grant, and a stop at every step, ends `walk` with that answer. Gives its steps.
+    fn ends_early(
+        mut walk: impl FnMut(&mut super::Step<'_>) -> Result<bool, BodyqError>,
+        answer: bool,
+    ) -> u64 {
+        let mut costs = Vec::new();
+        let got = walk(&mut |n| {
+            costs.push(n);
+            Ok(())
+        });
+        assert_eq!(got.unwrap(), answer);
+        let whole: u64 = costs.iter().sum();
+        let go = Stop::new();
+        for grant in 0..whole {
+            let mut budget = Budget::new(grant);
+            let got = walk(&mut |n| super::paid(&mut budget, &go, n));
+            assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{grant}");
+        }
+        for at in 0..costs.len() {
+            let (stop, mut budget, mut used) = (Stop::new(), Budget::unlimited(), 0);
+            let got = walk(&mut |n| {
+                if used == at {
+                    stop.set();
+                }
+                used += 1;
+                super::paid(&mut budget, &stop, n)
+            });
+            assert!(matches!(got, Err(BodyqError::Cancelled)), "{at}");
+            assert_eq!(used, at + 1);
+        }
+        whole
+    }
+
+    /// A long list of faces is made a set where an end is found to ask it of, a unit each: with the
+    /// chamfer last, and with its support last, which makes the end none of theirs. Out of money, or
+    /// stopped, on the way, that is the answer and no more of it is read. With no end nothing is made
+    /// or paid, and the stop is asked all the same.
+    #[test]
+    fn a_long_list_of_faces_is_paid_where_an_end_asks_it() {
+        const N: u32 = 200;
+        let b = corner();
+        let (end, chamfer, [support, _], _) = named(&b);
+        let absent: Vec<FaceId> = (0..N).map(|k| FaceId::from_raw(1000 + k)).collect();
+        let list = |last: &[FaceId]| [&absent, last].concat();
+        for (faces, found) in [
+            (list(&[chamfer]), vec![end]),
+            (list(&[chamfer, support]), vec![]),
+            (list(&[]), vec![]),
+        ] {
+            let go = Stop::new();
+            let mut all = Budget::new(u64::MAX);
+            let ends = super::square_ends_of(&b, &faces, &mut all, &go).unwrap();
+            assert_eq!(ends.iter().map(|e| e.face).collect::<Vec<_>>(), found);
+            if faces.contains(&chamfer) {
+                assert!(all.used() >= faces.len() as u64);
+            } else {
+                assert_eq!(all.used(), 0);
+            }
+            for grant in 0..all.used() {
+                let short = super::square_ends_of(&b, &faces, &mut Budget::new(grant), &go);
+                assert!(
+                    matches!(short, Err(BodyqError::Exhausted { .. })),
+                    "{grant}"
+                );
+            }
+            let halt = Stop::new();
+            halt.set();
+            let halted = super::square_ends_of(&b, &faces, &mut Budget::new(u64::MAX), &halt);
+            assert!(matches!(halted, Err(BodyqError::Cancelled)));
+        }
+        // and at every entry of the set in turn
+        for (faces, hit) in [(list(&[support]), true), (list(&[]), false)] {
+            let on = [support, chamfer];
+            let ask = |step: &mut super::Step<'_>| super::on_asked(on, &faces, &mut None, step);
+            assert_eq!(ends_early(ask, hit), faces.len() as u64);
+        }
+        // made once: asked again it costs nothing
+        let mut among = None;
+        for costs in [u64::from(N), 0] {
+            let mut paid = 0;
+            let miss = super::on_asked([end, chamfer], &absent, &mut among, &mut |n| {
+                paid += n;
+                Ok(())
+            });
+            assert!(!miss.unwrap());
+            assert_eq!(paid, costs);
+        }
+    }
+
+    /// Row PF10396. A chamfer of 1 by 1 whose end leans reads as 1 by 1, whichever support is named
+    /// first: its feet are 1.118 and 1.031 from the tip.
+    #[test]
+    fn a_leaning_end_tells_the_chamfers_own_setbacks() {
+        let b = corner();
+        let (end, blend, [a, c], _) = named(&b);
+        for supports in [[a, c], [c, a]] {
+            let read = square_ends(&b, blend, supports, &mut Budget::unlimited(), &Stop::new());
+            let read = read.unwrap();
+            assert_eq!(read.len(), 1);
+            assert_eq!((read[0].face, read[0].supports), (end, supports));
+            for back in read[0].setbacks {
+                assert!((back - 1.0).abs() < 1e-12, "{back}");
+            }
+        }
+    }
+
+    /// The look for the stop pays for each fin, and for a net as the stop its control points first.
+    #[test]
+    fn the_look_for_the_stop_is_paid_and_stopped() {
+        let b = corner();
+        let (end, _, supports, top) = named(&b);
+        let cost = |b: &Brep| {
+            let at = |p: [f64; 3]| {
+                b.vertices()
+                    .find(|v| v.point().distance(Point3::from(p)) < 1e-9)
+                    .unwrap()
+            };
+            let on = [
+                (supports[0], at(FEET[0]).id()),
+                (supports[1], at(FEET[1]).id()),
+            ];
+            ends_early(|step| stops_at(b, end, at(TIP), on, step), true)
+        };
+        let plain = cost(&b);
+        let mut draft = b.clone().into_draft();
+        let net = {
+            let f = b.face(top).unwrap();
+            f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap()
+        };
+        let points = net.points().points().len() as u64;
+        draft.face_mut(top).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        let (b, _) = draft.finish(&Document::default()).unwrap();
+        assert_eq!(cost(&b), plain + points);
+    }
+
+    /// The blend's edge on the stop is looked for from the end's feet: a foot where 200 edges meet is
+    /// paid edge by edge when none of them is it, and a rim of 200 edges elsewhere costs nothing.
+    #[test]
+    fn a_late_miss_under_the_stop_is_paid_and_a_long_rim_is_not_walked() {
+        let n = 200;
+        let mut at = vec![[0.0, 0.0, 30.0]];
+        at.extend((0..n).map(|i| {
+            let (s, c) =
+                scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / f64::from(n));
+            [50.0 * c, 50.0 * s, 0.0]
+        }));
+        let n = at.len() - 1;
+        let next = |i: usize| i % n + 1;
+        let mut rings: Vec<Vec<usize>> = (1..=n).map(|i| vec![0, i, next(i)]).collect();
+        rings.push((1..=n).rev().collect());
+        let b = solid(&at, &rings);
+        let side = |i: usize| face(&b, &[at[0], at[i], at[next(i)]]);
+        let base = face(&b, &at[1..]);
+        let end = |end: FaceId, blend: FaceId| SquareEnd {
+            face: end,
+            blend,
+            supports: [base, side(50)],
+            tip: b.vertices().next().unwrap().id(),
+            at: Point3::ORIGIN,
+            away: Vec3::Z,
+            setbacks: [1.0; 2],
+            over: None,
+        };
+        let late = end(side(1), side(2));
+        let on = (side(100), base);
+        let cost = ends_early(|step| runs_under(&b, &late, on, step), false);
+        assert!(cost >= 2 * n as u64, "{cost}");
+        // the base is a blend with a rim of 200 edges here
+        let rim = end(side(1), base);
+        let on = (side(100), side(50));
+        let cost = ends_early(|step| runs_under(&b, &rim, on, step), false);
+        assert!(cost < 40, "{cost}");
+    }
+
+    /// The screen for a support that folds back pays for each edge and fin at the tip, a miss as well.
+    #[test]
+    fn the_screen_for_a_fold_is_paid_and_stopped() {
+        let n = 60;
+        let mut at = vec![[0.0, 0.0, 30.0]];
+        at.extend((0..n).map(|i| {
+            let (s, c) =
+                scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / f64::from(n));
+            [50.0 * c, 50.0 * s, 0.0]
+        }));
+        let n = at.len() - 1;
+        let next = |i: usize| i % n + 1;
+        let mut rings: Vec<Vec<usize>> = (1..=n).map(|i| vec![0, i, next(i)]).collect();
+        rings.push((1..=n).rev().collect());
+        let b = solid(&at, &rings);
+        let side = |i: usize| face(&b, &[at[0], at[i], at[next(i)]]);
+        let tip = b.vertices().find(|v| v.point().z > 20.0).unwrap().id();
+        let end = SquareEnd {
+            face: side(1),
+            blend: side(30),
+            supports: [side(2), side(n)],
+            tip,
+            at: Point3::ORIGIN,
+            away: Vec3::Z,
+            setbacks: [1.0; 2],
+            over: None,
+        };
+        let cost = ends_early(|step| super::folds(&b, &end, step), false);
+        assert!(cost >= 3 * n as u64, "{cost}");
+    }
 
     /// The limit is what an edge gains on the flat over its own length. The same small angle counts on
     /// a long edge and is smooth on a short one, and a very short edge square to the flat counts.

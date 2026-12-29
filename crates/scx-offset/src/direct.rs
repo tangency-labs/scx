@@ -1594,24 +1594,97 @@ fn construct(
     // Where a side of the bar is a net that is no plane, the edge it shares with the next one is
     // read as it comes out. perf: every edit of a body with round walls reads its own edges.
     let shared = end::corner::shared::of(body, faces, cx, &mut remaining)?;
-    let mut made = without_corners(body, faces, request, closes, cx, &mut remaining)?;
+    let mut hairs = Vec::new();
+    let mut made = without_corners(body, faces, request, closes, &mut hairs, cx, &mut remaining)?;
     let before = remaining.used();
     end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut remaining)?;
+    if !hairs.is_empty()
+        && let Some(asks) = levels(body, faces, request)
+    {
+        hairs_stand(&hairs, &asks, &made, &mut remaining, cx)?;
+    }
     made.report = made.report.plus_work(remaining.used() - before);
     Ok(made)
 }
 
-/// Whether the move of `asks` is made in the steps of `crate::between`. What the reading costs is
-/// charged to the scratch too, whose count the edit reports ([`evaluate`]).
+/// Asks whether the `hairs`, faces that the move of `asks` leaves a hair wider than nothing
+/// ([`crate::between::Closings`]), cross another face of `made`. A wedge exactly the resolution high lies on
+/// the face beside it as coincidence is read, and a body with that finding is not given. Nor is one with a
+/// corner of a hair off its planes ([`crate::between::hairs_held`]).
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] naming the hair; [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+// perf: only where a face is left between nothing and the resolution of the move: the history of the move and
+// the faces' boxes once, each hair against the boxes, and one check of the pairs whose boxes meet.
+pub(crate) fn hairs_stand(
+    hairs: &[FaceId],
+    asks: &[(FaceId, Length)],
+    made: &Done<Moved>,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let spent = budget.used();
+    let of = crate::between::hairs_held(hairs, asks, made, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - spent);
+    let of = of?;
+    if of.is_empty() {
+        return Ok(());
+    }
+    let mut noted = |budget: &mut scx_num::budget::Budget, n: usize| {
+        cx.scratch.note_charged(n as u64);
+        crate::between::read(budget, n, cx.stop)
+    };
+    let all = made.body.faces().len();
+    // The boxes of all faces are made with the first one asked.
+    noted(budget, all + made.body.edges().len())?;
+    let mut pairs = BTreeSet::new();
+    for f in of.keys().filter_map(|&f| made.body.face(f)) {
+        noted(budget, all)?;
+        let beside: Vec<FaceId> = match f.bounding_box() {
+            Some(b) => made.body.faces_meeting(b).map(scx_brep::Face::id).collect(),
+            None => made.body.faces().map(scx_brep::Face::id).collect(),
+        };
+        let others = beside.into_iter().filter(|&g| g != f.id());
+        pairs.extend(others.map(|g| (g.min(f.id()), g.max(f.id()))));
+    }
+    let found = cx.metered(budget, |cx| {
+        scx_check::faces_cross_of(&made.body, &pairs, cx)
+    });
+    let found = found.map_err(|e| match e {
+        scx_check::CheckError::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })?;
+    let crossing = found.list.iter().find_map(|x| match x {
+        scx_check::Finding::FacesCross { a, b, .. } => of.get(a).or_else(|| of.get(b)).copied(),
+        _ => None,
+    });
+    if let Some(hair) = crossing {
+        return Err(crate::between::closes(Some(hair), asks));
+    }
+    // A pair the budget did not reach is not a pair that stands.
+    if found.undecided.iter().any(scx_check::Undecided::ran_short) {
+        return Err(OffsetError::Exhausted);
+    }
+    Ok(())
+}
+
+/// Whether the move of `asks` is made in the steps of `crate::between`, or closes a slit, whose walls
+/// the face offset joins. What the reading costs is
+/// charged to the scratch too, whose count the edit reports ([`evaluate`]). `hairs` takes the faces it leaves
+/// a hair wide.
 fn walked(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    hairs: &mut Vec<FaceId>,
     remaining: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let (used, charged) = (remaining.used(), cx.scratch.charged());
-    let walked = crate::between::first(body, asks, remaining, cx.stop)
-        .and_then(|next| next.walked(body, asks, remaining, cx));
+    let walked = crate::between::first(body, asks, remaining, cx.stop).and_then(|mut next| {
+        hairs.append(&mut next.hairs);
+        Ok(next.slit_alone() || next.walked(body, asks, remaining, cx)?)
+    });
     let noted = cx.scratch.charged().saturating_sub(charged);
     let read = remaining.used().saturating_sub(used);
     cx.scratch.note_charged(read.saturating_sub(noted));
@@ -1624,6 +1697,7 @@ fn without_corners(
     faces: &[FaceId],
     request: Request<'_>,
     closes: Option<&[Closure]>,
+    hairs: &mut Vec<FaceId>,
     cx: &mut Cx<'_>,
     remaining: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
@@ -1697,7 +1771,7 @@ fn without_corners(
     // perf: the offset finds those faces again.
     // And so does a move that closes a flat face between others moved with it (row `PF10121`).
     if let Some(asks) = levels(body, faces, request)
-        && (walked(body, &asks, remaining, cx)?
+        && (walked(body, &asks, hairs, remaining, cx)?
             || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
@@ -2270,7 +2344,12 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
-    let prior = scan.charged();
+    // And the search for what closes on the way.
+    let mut walk = scx_num::budget::Budget::unlimited();
+    let go = scx_num::budget::Stop::new();
+    let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
+    assert!(nothing.unwrap().shut.is_empty());
+    let prior = scan.charged() + walk.used();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
     let start = edit.charged();
@@ -2369,12 +2448,18 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
+    let mut walk = scx_num::budget::Budget::unlimited();
+    let go = scx_num::budget::Stop::new();
+    let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
+    assert!(nothing.unwrap().shut.is_empty());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         made.report,
-        local.report.plus_work(scan.charged() + discovery)
+        local
+            .report
+            .plus_work(scan.charged() + walk.used() + discovery)
     );
 }
 

@@ -37,6 +37,18 @@ fn ring(shape, r, t, a, b) {
             let area = if shape == "square" {
                 let half = if far < 10.0 { far } else { 10.0 };
                 4.0 * (half * half - near * near)
+            } else if shape == "triangle" {
+                // `out` from the axis to a side, `tip` to the corner over it; from `full` down it is
+                // wider than the cube
+                let out = far - 3.0;
+                let inn = near - 3.0;
+                let tip = 2.0 * out;
+                let low = if out < 10.0 { -out } else { -10.0 };
+                let top = if tip < 10.0 { tip } else { 10.0 };
+                let full = tip - 10.0 * sqrt(3.0);
+                let full = if full > low { full } else { low };
+                20.0 * (full - low) + ((tip - full) * (tip - full) - (tip - top) * (tip - top)) / sqrt(3.0)
+                    - 3.0 * sqrt(3.0) * inn * inn
             } else {
                 let off = if far <= 10.0 { 0.0 } else if far * far >= 200.0 { pi() * far * far - 400.0 } else {
                     let over = sqrt(far * far - 100.0);
@@ -113,18 +125,29 @@ if r > 0.0 {
         let moment = r * t * t * (3.0 - sin_deg(5.0)) / 6.0
             - sector * (t - 2.0 * r * sin(phi) / (3.0 * phi) * sin_deg(42.5));
         expect(out, #{ check: "clean", volume: [volume + foot[1] * area + foot[2] * moment, 0.0001] });
-    } else if shape == "round" || shape == "square" {
+    } else if shape != "ellipse" {
         // past the cube's edges: from the top up to the wall, parted where the round comes in over
-        // the edge and where the round boss's passes the cube's corners
-        let last = 2.0 * phi;
-        let edge = asin((t - 4.0) / r);
-        let past = 6.0 + t - 10.0 * sqrt(2.0);
-        let first = if shape == "round" && past > 0.0 { asin(past / r) } else { 0.0 };
-        let adds = ring(shape, r, t, 0.0, first) + ring(shape, r, t, first, edge) + ring(shape, r, t, edge, last);
+        // each place `past` it: the round boss's passes the edges and then the cube's corners, the
+        // triangle's its one corner over an edge, its other two, and its side
+        let past = switch shape {
+            "round"    => [10.0 * sqrt(2.0) - 6.0, 4.0],
+            "triangle" => [7.0, 10.0 / sqrt(3.0) - 3.0, 2.0],
+            _          => [4.0],
+        };
+        let from = 0.0;
+        let adds = 0.0;
+        for p in past {
+            if t > p {
+                let to = asin((t - p) / r);
+                adds += ring(shape, r, t, from, to);
+                from = to;
+            }
+        }
+        adds += ring(shape, r, t, from, 2.0 * phi);
         expect(out, #{ check: "clean", volume: [volume + adds, 0.0001] });
     } else {
-        // the triangle and the ellipse past the cube's edges: no volume is derived here, so a clean
-        // body is all that is asked, and a wrong size would pass
+        // the ellipse past the cube's edges: no volume is derived here, so a clean body is all that is
+        // asked, and a wrong size would pass
         expect(out, #{ check: "clean" });
     }
     show(out);

@@ -29,6 +29,8 @@ doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
+doubt twisted_bar design
+doubt twisted_bar end_small_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
@@ -245,6 +247,7 @@ scx foot_over_split_lines over_inner
 scx foot_over_split_lines over_outer
 scx foot_over_split_lines square_over_outer
 scx foot_over_split_lines triangle_over_inner
+scx foot_over_split_lines triangle_past_the_top
 scx groove_tip_in_sphere chamfer_runs_round
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
@@ -569,6 +572,9 @@ scx tube_window_seam chamfer_convex
 scx tube_window_seam seam_clear
 scx tube_window_seam seam_clear_nurbs
 scx tube_window_seam seam_on_corner
+scx twisted_bar along
+scx twisted_bar along_nurbs
+scx twisted_bar end_small
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
 scx twisted_star_sweeps arc9_hole_vertex

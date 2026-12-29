@@ -5,7 +5,7 @@
 
 **Purpose:** Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89).
 
-**Layer:** 11 · **Path:** `scx_prismatic` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 63 (63 with a doc comment)
+**Layer:** 11 · **Path:** `scx_prismatic` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 64 (64 with a doc comment)
 
 ### Entry-point functions
 
@@ -39,7 +39,7 @@
 | `Feature::name` | `const fn name(self) -> &'static str` | [params.rs](../../crates/scx-prismatic/src/params.rs) | The feature's stable name: lowercase letters, digits and `_`. |
 | `scx_prismatic::Featured` | `type Featured<C = crate::Cause> = scx_check::Featured<C>` | [exit.rs](../../crates/scx-prismatic/src/exit.rs) | What a feature returns: `scx_check::Featured`, with this crate's `crate::Cause` as the default cause. |
 | `scx_prismatic::Hole` | `struct Hole` | [hole.rs](../../crates/scx-prismatic/src/hole.rs) | A hole: where, what shape, how deep. |
-| `scx_prismatic::Layout` | `enum Layout<'a>` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | Where the instances lie. Counts include the seed. |
+| `scx_prismatic::Layout` | `enum Layout<'a>` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | Where the instances lie. Counts include the seed, and are at most `MOST_INSTANCES`. |
 | `Layout::maps` | `fn maps(&self, zone: f64) -> Result<Vec<Affine>, PatternCause>` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | The maps that place each instance from the seed, instance 0 the identity, in instance order. |
 | `scx_prismatic::Leg` | `enum Leg` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | One leg of a path, from where the last leg ended (or the path's start). |
 | `scx_prismatic::LegFault` | `enum LegFault` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | What is wrong with one leg of a path. |
@@ -94,6 +94,7 @@
 | `scx_prismatic::CAP_ANGLE` | `const CAP_ANGLE: f64` | [extrude_to_next.rs](../../crates/scx-prismatic/src/extrude_to_next.rs) | How far a face's outward normal may be off the extrude's direction, or square to it, and still count as along or square (radians): a prism's cap is a plane whose normal the kernel gives to rounding. |
 | `scx_prismatic::MAGIC` | `const MAGIC: Magic` | [params.rs](../../crates/scx-prismatic/src/params.rs) | The magic of a feature's parameter record: `SCXF`. |
 | `scx_prismatic::MAX_BODIES` | `const MAX_BODIES: usize` | [extrude_to_next.rs](../../crates/scx-prismatic/src/extrude_to_next.rs) | The most bodies `prism_to_next` takes. The pin's `MAX_BODIES`. |
+| `scx_prismatic::MOST_INSTANCES` | `const MOST_INSTANCES: u32` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | The most instances a layout has, its seed included, in all of its directions together: more are refused (`PatternCause::Count`) before any is laid out, since a map takes memory for each and a count is only a number. |
 
 ### Re-exports
 
@@ -119,6 +120,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_prismatic::LegFault` | `LegFault` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
 | `scx_prismatic::MAGIC` | `MAGIC` | [params.rs](../../crates/scx-prismatic/src/params.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
 | `scx_prismatic::MAX_BODIES` | `MAX_BODIES` | [extrude_to_next.rs](../../crates/scx-prismatic/src/extrude_to_next.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
+| `scx_prismatic::MOST_INSTANCES` | `MOST_INSTANCES` | [pattern.rs](../../crates/scx-prismatic/src/pattern.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
 | `scx_prismatic::Next` | `Next` | [extrude_to_next.rs](../../crates/scx-prismatic/src/extrude_to_next.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
 | `scx_prismatic::NextFace` | `NextFace` | [extrude_to_next.rs](../../crates/scx-prismatic/src/extrude_to_next.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |
 | `scx_prismatic::ON_PAST` | [`scx-boolean`](scx-boolean.md) `ON_PAST` | [stop.rs](../../crates/scx-boolean/src/stop.rs) | [lib.rs](../../crates/scx-prismatic/src/lib.rs) |

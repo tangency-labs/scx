@@ -1,4 +1,4 @@
-# pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94 driver c061f788f94bc5b5
+# pin 6589c047a1de203725af9c08baec97b0453d1bdb driver c061f788f94bc5b5
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused WallLeavesNoRoom
@@ -91,7 +91,7 @@ wr567-disc-rounded-z0-open-z-5-shell-in-1.6 35577aa63d7fe4a7 truth 1
 wr567-disc-rounded-z0-open-z-5-shell-in-2 50d70ca991b4e62e truth 1
 wr657-all-chamfered-offset--1 bdc59a3117f49e68 truth 1
 wr657-all-chamfered-offset-1 4d33b8d618a15f05 truth 1
-wr657-all-chamfered-shell--1-open-chamfer0-refused b216a6dbf65aa896 refused OffsetRefused
+wr657-all-chamfered-shell--1-open-chamfer0-refused b216a6dbf65aa896 differs 3ff0000000000000
 wr657-all-chamfered-shell--1-open-x30 2b4f39f2e4818b2e truth 1
 wr657-all-chamfered-shell--1-open-z10 d02d6f490c004511 truth 1
 wr657-all-chamfered-shell-1-open-chamfer0 d2b07761e13d3333 truth 1

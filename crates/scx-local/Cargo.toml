@@ -13,29 +13,29 @@ autotests = false
 
 [dependencies]
 # The tangency of the faces across an edge: a move that would break it touches a blend (LO4).
-scx-base = { path = "../scx-base", version = "=0.1.0" }
-scx-bodyq = { path = "../scx-bodyq", version = "=0.1.0" }
+scx-base = { path = "../scx-base", version = "=0.2.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.2.0" }
 # A deleted face's wedge taken away or added where its walls would run through the part
 # (#23071, `wedge`).
-scx-algo = { path = "../scx-algo", version = "=0.1.0" }
-scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-algo = { path = "../scx-algo", version = "=0.2.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.2.0" }
 # The Draft every operation writes, and the bodies it reads.
-scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.2.0" }
 # A net edit's result: whether a face it moved passes through another (PF6870).
-scx-check = { path = "../scx-check", version = "=0.1.0" }
-scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-check = { path = "../scx-check", version = "=0.2.0" }
+scx-curve = { path = "../scx-curve", version = "=0.2.0" }
 # The faces' natural boundaries (MK15, MK15b): an untrimmed outer loop is made there.
-scx-make = { path = "../scx-make", version = "=0.1.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
-scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.2.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.2.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.2.0" }
+scx-num = { path = "../scx-num", version = "=0.2.0" }
 # An extended plane face's loops are checked for crossings as a region (LO8).
-scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.2.0" }
 # The closed-form intersections a replaced face's new edges come from (LO3).
-scx-ssi = { path = "../scx-ssi", version = "=0.1.0" }
+scx-ssi = { path = "../scx-ssi", version = "=0.2.0" }
 # Two faces extended at each other are sewn back into the sheet (#31078).
-scx-stitch = { path = "../scx-stitch", version = "=0.1.0" }
-scx-surface = { path = "../scx-surface", version = "=0.1.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.2.0" }
+scx-surface = { path = "../scx-surface", version = "=0.2.0" }
 
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }

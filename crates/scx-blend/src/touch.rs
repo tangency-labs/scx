@@ -37,8 +37,9 @@
 //! [`RailMeetings`](scx_num::cert::Owed::RailMeetings) (row `PF853`), as it does where none is
 //! found.
 //!
-//! **Search.** Such a pair is sampled at [`SAMPLES`] points each; a pair whose nearest samples
-//! lie further apart than the two
+//! **Search.** For two whole circles on a plane, [`whole_crossing`] first looks for a
+//! crossing independently of where either circle starts. Otherwise the search uses
+//! [`SAMPLES`] points per rail. A pair whose nearest samples lie further apart than the two
 //! sample spacings cannot meet, and one whose nearest samples are an end of both within the
 //! reach (neighbours on a chain, a corner's rails) meets there and is not searched for a
 //! touch. Otherwise the nearest pair is refined by golden-section
@@ -1485,14 +1486,90 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     (p + e * t).length() > reach
 }
 
+/// How much less than `TAU` the interval of a whole turn may measure: the last digits of its two
+/// ends, for ends within a few turns of zero. A turn that starts farther out and rounds down by
+/// more goes to the ordinary search.
+const TURN_ROUNDING: f64 = 16.0 * f64::EPSILON * core::f64::consts::TAU;
+
+/// One crossing of two complete circular rails on a plane (#649). The neighbours of
+/// the nearest pair of samples need not bracket either crossing. The seams decide
+/// where the samples fall and the nearest pair can lie between the crossings.
+///
+/// The distances from one centre to the other circle range from `|d - r|` to
+/// `d + r`. Both sides of the other rail must be reached by more than `reach`,
+/// i.e. `|r - s| + reach < d < r + s - reach`. Either crossing then witnesses the
+/// pair, even at a seam. The crease trim takes both complete regions. A partial
+/// arc, a possible touch or an uncertain point still goes to the ordinary search.
+fn whole_crossing(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    plane: &scx_surface::Plane,
+    reach: f64,
+) -> Option<Point3> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::sketch_geom::Circle as Disc;
+
+    let (Curve::Circle(c), Curve::Circle(e)) = (a.curve, b.curve) else {
+        return None;
+    };
+    // a turn from a start past zero may round to a hair less than one, by its two ends' last
+    // digits and no more: a rail trimmed on purpose, by however little, may leave out the very
+    // crossing found. What is left out stays below the join along the circle too
+    let whole = |rail: &Sampled<'_>, k: &Circle| {
+        let turn = Ivl::from(rail.over.max()) - Ivl::from(rail.over.min());
+        let left = Ivl::from(core::f64::consts::TAU) - turn;
+        left.hi <= TURN_ROUNDING && (Ivl::from(k.radius().mm()) * left).hi <= reach
+    };
+    if !(whole(a, c) && whole(b, e)) {
+        return None;
+    }
+    let f = plane.frame();
+    // seen along the plane's normal, a circle whose own axis leans off it by an angle lies
+    // within its radius times that angle's sine of the round circle taken below
+    let lean = |k: &Circle| {
+        let [u, n] = [k.frame().z(), f.z()].map(|z| z.as_vec().map(Ivl::from));
+        let across = u.cross(n);
+        Ivl::from(k.radius().mm()) * across.dot(across).sqrt()
+    };
+    let origin = c.frame().origin();
+    let v = e.frame().origin().map(Ivl::from) - origin.map(Ivl::from);
+    let (x, y) = (
+        v.dot(f.x().as_vec().map(Ivl::from)),
+        v.dot(f.y().as_vec().map(Ivl::from)),
+    );
+    let d = (x.square() + y.square()).sqrt();
+    let (r, s) = (Ivl::from(c.radius().mm()), Ivl::from(e.radius().mm()));
+    let margin = Ivl::from(reach) + lean(c) + lean(e);
+    if !(d.lo > (Ivl::from((r - s).mag()) + margin).hi && d.hi < (r + s - margin).lo) {
+        return None;
+    }
+    let first = Disc {
+        centre: Point2::ORIGIN,
+        radius: c.radius().mm(),
+    };
+    let second = Disc {
+        centre: Point2::new(x.mid(), y.mid()),
+        radius: e.radius().mm(),
+    };
+    let at = scx_planar::loop_corner::circles_cross(first, second, 0.0, first.centre)?;
+    let point = origin + *f.x() * at.x + *f.y() * at.y;
+    let p = point.map(Ivl::from);
+    ((circle_distance(p, c) + circle_distance(p, e)).hi <= reach).then_some(point)
+}
+
 /// Where rails `a` and `b` touch, if they do, or the point they cross at. `on` is their
-/// support, asked only for a pair that may cross.
+/// support, with how it closes on itself.
 fn judge(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     on: Option<(&Surface, &Homing)>,
     reach: f64,
 ) -> Result<Option<Meeting>, Point3> {
+    if let Some((Surface::Plane(plane), _)) = on
+        && let Some(p) = whole_crossing(a, b, plane, reach)
+    {
+        return Err(p);
+    }
     let near = Near::of(a, b);
     let (met, judged) = meet(a, b, &near, reach);
     if judged
@@ -2092,7 +2169,7 @@ mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, TouchError,
         Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle, only_touch,
-        rail_in_band, reach_band_clear, runs_along, straight_band_clear,
+        rail_in_band, reach_band_clear, runs_along, straight_band_clear, whole_crossing,
     };
     use crate::unroll::Homing;
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
@@ -2151,6 +2228,113 @@ mod tests {
         let two = judge(&t, &s, Some((&plane, &Homing::read(&plane))), REACH);
         assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
         one
+    }
+
+    /// The two rails on the flat of #649, in either order. The last seam pair
+    /// puts the start of each rail at the same crossing.
+    #[test]
+    fn a_crossing_of_whole_circles_is_not_a_meeting_of_two_ends() {
+        use core::f64::consts::{PI, TAU};
+
+        let circle = |x, r| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let (r, s) = (14.5, 5.5);
+        for d in [9.4, 9.49] {
+            let x = (d * d + r * r - s * s) / (2.0 * d);
+            let u = scx_num::fmath::acos(x / r);
+            let v = scx_num::fmath::acos((x - d) / s);
+            for (lo, from) in [(PI, 0.0), (PI, PI), (u, v)] {
+                let a = rail(circle(0.0, r), lo, lo + TAU);
+                let b = rail(circle(d, s), from, from + TAU);
+                let hit = both(&a, &b).unwrap_err();
+                assert!((hit.distance(p(0.0, 0.0)) - r).abs() < 1e-12);
+                assert!((hit.distance(p(d, 0.0)) - s).abs() < 1e-12);
+            }
+            // The same circles, but neither crossing lies on this half of the disc.
+            let half = rail(circle(0.0, r), 0.5 * PI, 1.5 * PI);
+            let hole = rail(circle(d, s), 0.0, TAU);
+            assert!(both(&half, &hole).unwrap().is_none());
+        }
+        // A touch and an overlap within the join still go to the touch search.
+        let disc = rail(circle(0.0, r), 0.0, TAU);
+        for d in [r - s, r - s + 0.5 * REACH] {
+            let hole = rail(circle(d, s), 0.0, TAU);
+            assert!(both(&disc, &hole).is_ok());
+        }
+    }
+
+    /// A turn from a start past zero may be a hair short of `TAU`, and a turned body's circle may
+    /// lean off its flat by a rounding: still whole circles. A lean of more than the reach is not.
+    #[test]
+    fn whole_circles_cross_though_their_turns_and_axes_are_rounded() {
+        use core::f64::consts::TAU;
+
+        let circle = |x, r, lean| {
+            let f = Frame::new(p(x, 0.0), Vec3::new(lean, 0.0, 1.0), Vec3::Y).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let from = (1..1000)
+            .map(|k| f64::from(k) * 0.01)
+            .find(|t| (t + TAU) - t < TAU)
+            .expect("a start whose turn rounds down");
+        let hole = rail(circle(9.4, 5.5, 0.0), 0.3, 0.3 + TAU);
+        let plane = Plane::new(Frame::WORLD);
+        let found = |lo: f64, hi: f64, lean: f64| {
+            let disc = rail(circle(0.0, 14.5, lean), lo, hi);
+            let (s, t) = (Sampled::of([0; 3], &disc), Sampled::of([1, 0, 0], &hole));
+            whole_crossing(&s, &t, &plane, REACH).is_some()
+        };
+        assert!(found(from, from + TAU, 0.0));
+        assert!(found(from, from + TAU, 1e-16));
+        // a trim is no rounding, however far below the reach
+        assert!(!found(from, from + TAU - 1e-6 * REACH, 0.0));
+        assert!(!found(from, from + TAU - 0.5 * REACH / 14.5, 0.0));
+        assert!(!found(from, from + TAU, 0.1));
+    }
+
+    /// An arc whose parameters start far out, where a unit in the last place is a quarter: 5.5 of a
+    /// turn is no whole circle, and it holds neither crossing of the two circles.
+    #[test]
+    fn an_arc_far_out_in_its_parameter_is_no_whole_circle() {
+        use core::f64::consts::TAU;
+
+        let circle = |x: f64| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+        };
+        let far = f64::from(1 << 25) * f64::from(1 << 25);
+        let arc = rail(circle(0.0), far, far + 5.5);
+        let other = rail(circle(1.98), 0.0, TAU);
+        let plane = Plane::new(Frame::WORLD);
+        let (s, t) = (Sampled::of([0; 3], &arc), Sampled::of([1, 0, 0], &other));
+        assert!(s.points.iter().all(|q| q.x < 0.98));
+        assert!(whole_crossing(&s, &t, &plane, 1e-5).is_none());
+        assert!(whole_crossing(&t, &s, &plane, 1e-5).is_none());
+    }
+
+    /// Two unit circles, each trimmed by `8e-6` round a crossing of its own: what is left has no
+    /// crossing, though each leaves out less than the reach. Whole, they cross.
+    #[test]
+    fn rails_trimmed_at_their_crossings_are_no_whole_circles() {
+        use core::f64::consts::{PI, TAU};
+
+        let circle = |x: f64| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+        };
+        let from = scx_num::fmath::acos(0.99);
+        let plane = Plane::new(Frame::WORLD);
+        for (h, crosses) in [(4e-6, false), (0.0, true)] {
+            let a = rail(circle(0.0), from + h, from + TAU - h);
+            let b = rail(circle(1.98), PI + from + h, PI + from + TAU - h);
+            let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
+            for (s, t) in [(&s, &t), (&t, &s)] {
+                let found = whole_crossing(s, t, &plane, 1e-5);
+                assert_eq!(found.is_some(), crosses, "{h}");
+            }
+        }
     }
 
     /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -

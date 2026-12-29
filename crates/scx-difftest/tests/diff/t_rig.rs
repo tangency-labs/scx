@@ -839,6 +839,10 @@ struct ResultTruth {
 /// to the front wall and passes through the rim's front edge `y = 0`, `z = 30`, its centre at `(-0.792591582, 26.079311466)`,
 /// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
 /// 144533.333333333.
+///
+/// The five pockets and holes filled by a boss (row `PF11372`): the cases state a closed form and
+/// no tolerance. Worked out again, the block with the pocket full and the boss over it; what the
+/// lean of a wall adds or takes is under 2e-8 of the whole.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     // t_fillets `TRUTHS`, with its derivation
     ResultTruth {
@@ -1038,6 +1042,36 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 106_969.547_419_167,
         rel: 1e-9,
         row: "PF7411",
+    },
+    ResultTruth {
+        case: "booleans/36787-fill-a-pocket-15e-6-wider",
+        volume: 18_417.542_061_191,
+        rel: 1e-7,
+        row: "PF11372",
+    },
+    ResultTruth {
+        case: "booleans/36787-fill-a-tapered-pocket",
+        volume: 17_498.738_804_988,
+        rel: 1e-7,
+        row: "PF11372",
+    },
+    ResultTruth {
+        case: "booleans/36787-raise-floor-of-a-leaning-hole",
+        volume: 12_265.486_677_646,
+        rel: 1e-7,
+        row: "PF11372",
+    },
+    ResultTruth {
+        case: "booleans/36787-raise-floor-of-two-holes-leaning-apart",
+        volume: 8_281.973_361_909,
+        rel: 1e-7,
+        row: "PF11372",
+    },
+    ResultTruth {
+        case: "booleans/36787-raise-pocket-floor-between-leaning-walls",
+        volume: 8_285.097_335_529,
+        rel: 1e-7,
+        row: "PF11372",
     },
 ];
 

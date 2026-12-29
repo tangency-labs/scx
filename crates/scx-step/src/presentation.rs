@@ -30,6 +30,7 @@
 //! Membership searches below bodies and mesh containers share a limit of 10 million visits.
 //! A target whose membership cannot be established stays in [`Presentation::unresolved`].
 
+mod holds;
 mod occurrence;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

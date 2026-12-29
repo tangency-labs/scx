@@ -611,8 +611,7 @@ impl<'a, 'b> Split<'a, 'b> {
         let own = self.opts.clone().named(name).identifying(ids);
         let mut scans = Vec::with_capacity(held.scans.len());
         for scan in held.scans.iter().filter_map(|&k| self.scans.get(k)) {
-            scan::go_on(stopped)?;
-            scans.push(scan.clone());
+            scans.push(scan.for_file(stopped)?);
         }
         Ok(own
             .with_meshes(meshes.cloned())

@@ -795,7 +795,48 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-97225bb2a3 --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-6589c047a1 --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target
+
+  # The 47 crates of crates.io as packages (docs/16-releases.md): packed, their manifests read, and a program built that
+  # uses every one of them. On main and the gate branches, so that a packing fault stops a join and not a release, and
+  # on branches with `pack-check` in the name. It has no secret and uploads nothing to crates.io: the packages and their
+  # checksums are left as an artifact for the tests against SolidCraft and for the publisher, who compares them.
+  pack:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/gate-') || (github.event_name == 'push' && contains(github.ref, 'pack-check'))
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target # the program's too, so that its outside crates are in the cache
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pack
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # --main: a push to main that came through no gate may change a crate whose version is out; that is no release
+      - id: pack
+        run: |
+          python3 .github/scripts/pack_release.py "$RUNNER_TEMP/SUMS" ${{ github.ref == 'refs/heads/main' && '--main' || '' }}
+          [ ! -f "$RUNNER_TEMP/SUMS" ] || echo "release=true" >> "$GITHUB_OUTPUT"
+      - name: Gather the packages
+        if: steps.pack.outputs.release == 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/packages"
+          cp "$RUNNER_TEMP/SUMS" "$RUNNER_TEMP/PUBLISHED" "$RUNNER_TEMP/packages/"
+          tail -n +2 "$RUNNER_TEMP/SUMS" | while read -r _ file; do cp "target/package/$file" "$RUNNER_TEMP/packages/"; done
+          cd "$RUNNER_TEMP/packages" && tail -n +2 SUMS | sha256sum --check --quiet && du -sh .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pack.outputs.release == 'true'
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true # when the job is run again

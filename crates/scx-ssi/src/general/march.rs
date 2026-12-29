@@ -368,7 +368,7 @@ impl Rule {
 }
 
 /// The largest turn of the tangent over one step (radians), as the pin's (`max_turn`).
-const THETA_MAX: f64 = 0.06;
+pub(super) const THETA_MAX: f64 = 0.06;
 
 /// `cos(2 THETA_MAX)`: a step whose tangent turns by more is rejected.
 const COS_TURN: f64 = 0.992_808_635_853_866_3;
@@ -383,7 +383,7 @@ const LONGEST: f64 = 10.0;
 
 /// The fraction of the coincidence a step's Hermite span is sized for: its deviation is
 /// about `kappa^3 h^4 / 384` (module docs).
-const FIT: f64 = 0.125;
+pub(super) const FIT: f64 = 0.125;
 
 /// A traced point [`through`] solves may move by this many coincidences: the trace's own
 /// bound on a point (its sag at a seam cut) is within the bar, eight of them.

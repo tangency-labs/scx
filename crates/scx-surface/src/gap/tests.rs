@@ -2655,6 +2655,39 @@ fn circles_that_touch_are_proved_no_distance_apart() {
     }
 }
 
+/// Row PF11386: how far a circle reaches past another in its plane, against 720 of its points: one
+/// inside the other, crossing it in a lens, round it, and beside it.
+#[test]
+fn a_circle_s_reach_past_another_is_bounded_and_met() {
+    for f in [tilted(), frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X)] {
+        let b = circle(&f, (0.0, 0.0, 0.0), 10.0);
+        for (off, r) in [
+            (0.0, 9.0),
+            (0.3, 9.70003),
+            (0.0, 10.5),
+            (2.0, 13.0),
+            (25.0, 4.0),
+        ] {
+            let a = circle(&f, (off, 0.0, 0.0), r);
+            let (lo, hi) = circle_beyond(&a, &b).unwrap();
+            let centre = at(&f, 0.0, 0.0, 0.0);
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for k in 0..720 {
+                let past = (a.point(f64::from(k) * TAU / 720.0) - centre).length() - 10.0;
+                (least, most) = (least.min(past), most.max(past));
+            }
+            assert!(
+                lo <= least + 1e-13 && lo > least - 1e-11,
+                "{off} {r}: {lo} {least}"
+            );
+            assert!(
+                hi >= most - 1e-13 && hi < most + 1e-11,
+                "{off} {r}: {hi} {most}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_point_against_a_curve() {
     let f = tilted();

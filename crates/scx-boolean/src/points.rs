@@ -122,6 +122,14 @@ impl Sets {
 /// each other than the resolution where the lens is no thicker; made one, they pinch it.
 fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -> bool {
     let apart = touched.apart();
+    // Two seams that cross each other's walls at one place are at one place there.
+    let one_place = |e: EdgeId, c: &Contact, d: &Contact, side: Side| {
+        let (own, theirs) = (member(c, side), member(d, side.other()));
+        let On::Edge { edge: x, .. } = theirs.on else {
+            return false;
+        };
+        apart.cross_at_one(ops, side, [e, x], own.point, c.reach.min(d.reach))
+    };
     let one = |c: &Contact, d: &Contact, side: Side| {
         let body = ops.of(side.other());
         let bounds = |e: EdgeId| {
@@ -143,7 +151,9 @@ fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -
         };
         match member(c, side).on {
             On::Vertex(v) => apart.vertex(side, v, walls()),
-            On::Edge { edge, .. } => apart.edge(side, edge, walls()),
+            On::Edge { edge, .. } => {
+                apart.edge(side, edge, walls()) && !one_place(edge, c, d, side)
+            }
             On::Face { .. } => false,
         }
     };

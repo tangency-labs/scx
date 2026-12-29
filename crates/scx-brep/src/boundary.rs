@@ -173,6 +173,14 @@ impl PaidRegion {
         (self.boundary.is_decided()).then(|| self.boundary.is_bounded_region())
     }
 
+    /// The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies
+    /// whole turns away, the loops wind round nothing. `None` where one has no enclosure, and of a
+    /// record with no loop.
+    #[must_use]
+    pub fn drawn_box(&self) -> Option<Extent2d> {
+        self.boundary.tree.as_ref()?.hull
+    }
+
     /// Enclosures of where each use starts and ends, the uses in the loops' order and each in its
     /// loop's direction: what the boundary itself joins. Empty where a use has none, and none for
     /// those of a loop of points alone.

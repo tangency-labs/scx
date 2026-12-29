@@ -79,7 +79,7 @@ fn crossed_cylinders_rounded_differ_only_by_the_round_faces_kind() {
 }
 
 /// The sphere's seam near the box's corner: scx builds the round, the pin refuses it at the
-/// round (node 3) with `NoRoom`.
+/// round (node 3) with `NoRoomBecause`.
 #[test]
 fn seam_near_the_corner_is_built_by_scx_alone() {
     let s = case(
@@ -93,7 +93,7 @@ fn seam_near_the_corner_is_built_by_scx_alone() {
     let n = s.pin.not_made.as_ref().unwrap();
     assert_eq!(
         (n.node, n.kind.as_str(), n.name.as_str()),
-        (3, "pin", "NoRoom")
+        (3, "pin", "NoRoomBecause")
     );
     assert_eq!(s.pin.outcome.rank, 0);
 }

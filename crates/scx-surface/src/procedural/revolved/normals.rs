@@ -67,7 +67,7 @@ use super::super::dual::D1;
 use super::{Meridian, NurbsRevolution, PositiveCheck};
 
 /// A few roundings of a point's coordinates, or of a weight.
-const ROUNDING: f64 = 4.0 * f64::EPSILON;
+pub(super) const ROUNDING: f64 = 4.0 * f64::EPSILON;
 
 /// How often a knot span of the meridian is halved for its least speed, at most: down to the
 /// pieces the regularity check may cut it to ([`MAX_PIECES`](super::MAX_PIECES)). A waisted

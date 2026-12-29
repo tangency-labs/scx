@@ -25,7 +25,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
@@ -514,12 +514,7 @@ fn drilled(outer: f64, inner: f64) -> Brep {
     )
 }
 
-fn both_rims(
-    body: &Brep,
-    z: f64,
-    radius: f64,
-    proofs: Proofs,
-) -> Result<Brep, scx_blend::InsertError> {
+fn both_rims(body: &Brep, z: f64, radius: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let edges: Vec<_> = body
         .edges()
         .filter(|e| {
@@ -580,7 +575,7 @@ fn the_two_rounds_meet_whatever_the_tube_seams() {
         for r in [2.0001, 2.5] {
             let err = both_rims(&body, 10., r, Proofs::Prove).unwrap_err();
             assert!(
-                matches!(err, scx_blend::InsertError::TooLarge { fits, .. } if (fits-2.).abs() < 1e-9),
+                matches!(err, InsertError::TooLarge { fits, .. } if (fits-2.).abs() < 1e-9),
                 "{outer}/{inner}, r={r}: {err:?}"
             );
         }
@@ -820,6 +815,298 @@ fn a_ring_as_wide_as_the_reach_goes_at_turned_seams() {
                     let there = equivariant(&body, &far(), |x, _| Ok(made(x)));
                     assert!(matches!(there, Outcome::Holds), "{what}: {there:?}");
                 }
+            }
+        }
+    }
+}
+
+/// One call for `asks` on `body` in the mode `proofs`.
+fn try_in(body: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Brep, InsertError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, asks, &mut cx).map(|b| b.done.body)
+}
+
+/// The two rims of [`drilled`]'s wall of 4, each round taking half of what the two need past it.
+fn past_the_wall(
+    body: &Brep,
+    outer: (f64, Section),
+    bore: (f64, Section),
+    over: f64,
+) -> [BlendAsk; 2] {
+    [(14., outer), (10., bore)].map(|(r, (s, section))| BlendAsk {
+        edges: rim(body, r, 10.),
+        size: Size::Radius(mm(s + over / 2.)),
+        section,
+    })
+}
+
+/// `asks` are refused by name on `body`: two of one size with a size that fits, which is returned,
+/// others with both rims.
+fn refused_by_name(body: &Brep, asks: &[BlendAsk; 2], proofs: Proofs) -> Option<f64> {
+    let named = [asks[0].edges[0], asks[1].edges[0]];
+    let same = asks[0].size == asks[1].size;
+    match try_in(body, asks, proofs).err() {
+        Some(InsertError::TooLarge { edge, fits, .. }) if same => {
+            assert!(named.contains(&edge), "{proofs:?}: {edge:?}");
+            assert!(fits > 1.9 && fits <= 2. + 1e-9, "{proofs:?}: {fits}");
+            Some(fits)
+        }
+        Some(InsertError::BandsCross { edges, .. }) if !same => {
+            assert!(named.iter().all(|e| edges.contains(e)), "{proofs:?}");
+            None
+        }
+        other => panic!("{proofs:?} {asks:?}: {other:?}"),
+    }
+}
+
+/// Row `PF11386`: rounds of a tube's two rims that need more than the wall holds, by more than the
+/// 2e-5 within which two rims are one, are refused by name, whatever their sizes and seams and in
+/// either order of the picks. The rails have passed each other: the loop that was outside is the
+/// inside one, and a body came out with nothing between them. A size named as fitting builds. Up to
+/// 2e-5 the rounds end on one circle, and a wall with room for both keeps its flat ring.
+#[test]
+fn rounds_that_need_more_than_the_wall_holds_are_refused() {
+    let c = Section::Circle;
+    for inner in [0., 37.] {
+        let body = drilled(0., inner);
+        for (so, si) in [(1.4, 2.6), (2., 2.)] {
+            for over in [2.02e-5, 3e-5, 1e-3] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let mut asks = past_the_wall(&body, (so, c), (si, c), over);
+                    for _ in 0..2 {
+                        if let Some(fits) = refused_by_name(&body, &asks, proofs) {
+                            let mut fit = asks.clone();
+                            for ask in &mut fit {
+                                ask.size = Size::Radius(mm(fits));
+                            }
+                            sound(&try_in(&body, &fit, proofs).unwrap());
+                        }
+                        asks.reverse();
+                    }
+                }
+            }
+            for (over, faces) in [(2e-5, 5), (-2.02e-5, 6)] {
+                let b = run(&body, &past_the_wall(&body, (so, c), (si, c), over));
+                let b = b.done.body;
+                sound(&b);
+                assert_eq!(b.faces().len(), faces, "{inner} {so} {si} {over:e}");
+                let (so, si) = (so + over / 2., si + over / 2.);
+                let v = 960. * PI - off_rim(14., -1., so, false) - off_rim(10., 1., si, false);
+                close(vol(&b), v);
+            }
+        }
+    }
+}
+
+/// Row `PF11386`: the same of curvature-continuous rounds, whose rails are nets, and of one beside a
+/// plain round.
+#[test]
+fn smooth_rounds_that_need_more_than_the_wall_holds_are_refused() {
+    let c = Section::Circle;
+    for (inner, outer, bore, over, proofs, turned) in [
+        (0., (2., G2), (2., G2), 3e-5, Proofs::Prove, false),
+        (37., (1.4, G2), (2.6, G2), 2.02e-5, Proofs::Sample, true),
+        (0., (1.4, G2), (2.6, G2), 1e-3, Proofs::Prove, false),
+        (37., (2., G2), (2., c), 3e-5, Proofs::Sample, true),
+    ] {
+        let body = drilled(0., inner);
+        let mut asks = past_the_wall(&body, outer, bore, over);
+        if turned {
+            asks.reverse();
+        }
+        refused_by_name(&body, &asks, proofs);
+    }
+}
+
+/// Row `PF11386`: the size named for two curvature-continuous rounds is built.
+#[test]
+fn the_size_named_for_two_smooth_rounds_is_built() {
+    let body = drilled(0., 0.);
+    let mut asks = past_the_wall(&body, (2., G2), (2., G2), 3e-5);
+    let fits = refused_by_name(&body, &asks, Proofs::Sample).unwrap();
+    for ask in &mut asks {
+        ask.size = Size::Radius(mm(fits));
+    }
+    sound(&try_in(&body, &asks, Proofs::Sample).unwrap());
+}
+
+/// A tube 10 high, `r` about the origin, its hole `ri` about the place `(x, y)`; the edges of its
+/// top; and the volume left of it by plain rounds of `s` on both, each by itself.
+fn off_axis(r: f64, ri: f64, [x, y]: [f64; 2], s: f64) -> (Brep, Vec<EdgeId>, f64) {
+    let doc = Document::default();
+    let rod = |x: f64, y: f64, z: f64, r: f64, h: f64| {
+        let mut plain = PlainCx::new();
+        let made = cylinder(&upright(x, y, z, 0.), mm(r), mm(h), &mut plain.cx(&doc));
+        made.unwrap().body
+    };
+    let hole = rod(x, y, -1., ri, 12.);
+    let body = combine(&rod(0., 0., 0., r, 10.), &hole, BooleanOp::Subtract);
+    let top = body.edges().filter(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let ts = [interval.min(), interval.mid()];
+        ts.iter().all(|&t| (curve.point(t).z - 10.).abs() < 1e-9)
+    });
+    let top: Vec<_> = top.map(scx_brep::Edge::id).collect();
+    assert_eq!(top.len(), 2);
+    let v = 10. * PI * (r * r - ri * ri) - off_rim(r, -1., s, false) - off_rim(ri, 1., s, false);
+    (body, top, v)
+}
+
+/// The loops of the flat ring left at the top.
+fn flat_loops(b: &Brep) -> usize {
+    let top = |f: &scx_brep::Face<'_>| f.bounding_box().is_some_and(|b| b.z_min() > 9.9);
+    b.faces().find(top).unwrap().loops().len()
+}
+
+/// Row `PF11386`: the rails of a tube's two rims cross in a narrow lens where the hole stands off
+/// the axis, the wall too thin at one place alone. With the seam beside the deepest place the two
+/// were made to touch there, one loop, though 3e-5 past each other: refused by name, as where they
+/// pass all the way round, and like those one at 1.5e-5. Where the rounds end on their own crossing the flat is a crescent, a right
+/// body (row `PF11501`: not at every seam). With more wall the flat ring stays whole.
+#[test]
+fn rounds_that_cross_at_one_place_of_a_tube_off_its_axis_are_refused() {
+    let c = Section::Circle;
+    for (at, off, section, over, loops) in [
+        (0.3, 0.1, c, 3e-5, None),
+        (0.3, 0.1, c, 1.5e-5, Some(1)),
+        (217., 1e-3, c, 3e-5, None),
+        (100., 0.1, c, 3e-5, Some(1)),
+        (100., 0.1, G2, 3e-5, Some(1)),
+        (100., 0.1, c, -1e-4, Some(2)),
+    ] {
+        let (y, x) = scx_num::fmath::sin_cos(f64::to_radians(at));
+        let (body, edges, v) = off_axis(14., 10. - off + over, [off * x, off * y], 2.);
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(2.)),
+            section,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{at} {off} {section:?} {over:e} {proofs:?}");
+            match try_in(&body, core::slice::from_ref(&ask), proofs) {
+                Ok(b) => {
+                    assert_eq!(
+                        (Some(flat_loops(&b)), b.faces().len()),
+                        (loops, 6),
+                        "{what}"
+                    );
+                    sound(&b);
+                    if section == c {
+                        close(vol(&b), v);
+                    }
+                }
+                Err(e) => assert!(
+                    loops.is_none() && matches!(e, InsertError::TooLarge { .. }),
+                    "{what}: {e:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// Rows `PF11386`, `PF11501`: with a seam in the lens, 1e-3 deep, the two rounds end on their own
+/// crossing there and the flat is a crescent of one loop: a right body, which the test of the two
+/// rings leaves alone. (Seams elsewhere: refused, row `PF11501`.)
+#[test]
+fn rounds_that_meet_in_a_lens_at_a_seam_leave_a_crescent() {
+    // two rounds of 1.7 on a wall of 3.399 at its thinnest, the hole 0.1 off the axis
+    let (body, edges, v) = off_axis(15., 11.501, [0.1, 0.], 1.7);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.7)),
+        section: Section::Circle,
+    };
+    let b = try_in(&body, &[ask], Proofs::Prove).unwrap();
+    assert_eq!((b.faces().len(), flat_loops(&b)), (6, 1));
+    close(vol(&b), v);
+}
+
+/// Row `PF11386`: a bore's rim and the straight side beside it, both rounded, the two rounds just
+/// touching. With curvature-continuous rounds the rails are nets, and the straight one is not read as
+/// a line: the body is right, and says that the two rails are not proved apart, under Prove too. With
+/// circular rounds, or 1e-3 of flat between them, it owes nothing of the kind.
+#[test]
+fn smooth_rounds_of_a_bore_and_the_side_beside_it_that_touch_say_what_they_owe() {
+    use scx_brep::op::{WarningKind, sampled_warnings};
+    use scx_num::cert::Owed;
+    let block = |x: f64| {
+        let (doc, mut plain) = (Document::default(), PlainCx::new());
+        let at = Frame::new(Point3::new(0., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at, [mm(30.), mm(20.), mm(10.)], &mut plain.cx(&doc));
+        let bore = cylinder(
+            &upright(x, 10., -1., 0.),
+            mm(4.),
+            mm(12.),
+            &mut plain.cx(&doc),
+        );
+        combine(
+            &block.unwrap().body,
+            &bore.unwrap().body,
+            BooleanOp::Subtract,
+        )
+    };
+    let edges = |b: &Brep, on: &dyn Fn(Point3) -> bool| -> Vec<EdgeId> {
+        let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = [interval.min(), interval.mid(), interval.max()];
+                let mut at = at.iter().map(|&t| curve.point(t));
+                at.all(|p| (p.z - 10.).abs() < 1e-9 && on(p))
+            }
+            EdgeShape::Collapsed => false,
+        };
+        b.edges().filter(on).map(scx_brep::Edge::id).collect()
+    };
+    for (section, wall, owes) in [
+        (G2, 0., true),
+        (G2, 1e-3, false),
+        (Section::Circle, 0., false),
+    ] {
+        let x = 4. + 2. * 1.7 + wall;
+        let body = block(x);
+        let side = edges(&body, &|p| p.x.abs() < 1e-9);
+        let mouth = edges(&body, &|p| {
+            (scx_num::fmath::hypot(p.x - x, p.y - 10.) - 4.).abs() < 1e-9
+        });
+        assert!(side.len() == 1 && !mouth.is_empty());
+        let asks = [side, mouth].map(|edges| BlendAsk {
+            edges,
+            size: Size::Radius(mm(1.7)),
+            section,
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = try_in(&body, &asks, proofs).unwrap();
+            assert_eq!(b.faces().len(), 9, "{section:?} {wall} {proofs:?}");
+            sound(&b);
+            let owed = sampled_warnings(&b);
+            let said = |w: &&scx_brep::op::Warning| {
+                matches!(
+                    w.kind,
+                    WarningKind::Sampled {
+                        owed: Owed::RimsApart
+                    }
+                )
+            };
+            let said: Vec<_> = owed.iter().filter(said).collect();
+            assert_eq!(
+                said.len(),
+                usize::from(owes),
+                "{section:?} {wall}: {owed:?}"
+            );
+            // it stands on an edge of the top, between the two rounds
+            for w in said {
+                let scx_brep::Entity::Edge(e) = w.entity else {
+                    panic!("{w:?}");
+                };
+                let mut sides = b.edge(e).unwrap().fins();
+                assert!(sides.any(|f| {
+                    let top = b.face(f.face).unwrap();
+                    matches!(top.surface(), Surface::Plane(_))
+                        && top.bounding_box().unwrap().z_min() > 9.9
+                }));
             }
         }
     }

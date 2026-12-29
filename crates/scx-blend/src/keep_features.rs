@@ -222,14 +222,10 @@ const PARTS_MOST: usize = 4096;
 /// The units of one such enclosure, a refined one of a cubic taking some 10 us.
 const UNITS_PER_PART: u64 = 8;
 
-/// The units of what enclosing `l` reads whatever comes of it: one for each use, and its pcurves' stored
-/// poles, those of a curve seen through a chart too, whatever part of them the use takes. `None` past
-/// [`LOOP_MOST`], the poles of a loop of more uses than that not counted.
-fn loop_work(l: &scx_brep::LoopRecord) -> Option<usize> {
-    if l.uses.len() > LOOP_MOST {
-        return None;
-    }
-    let poles = |u: &scx_brep::EdgeUse| match &u.geom {
+/// The poles the pcurve of `u` stores, those of a curve seen through a chart too, whatever part of them the
+/// use takes.
+pub(crate) fn stored(u: &scx_brep::EdgeUse) -> usize {
+    match &u.geom {
         UseGeom::Pcurve { curve, .. } => match curve {
             Curve2::Nurbs(n) => n.points().len(),
             Curve2::OnChart(on) => match on.curve() {
@@ -239,8 +235,17 @@ fn loop_work(l: &scx_brep::LoopRecord) -> Option<usize> {
             _ => 0,
         },
         UseGeom::Point(_) => 0,
-    };
-    let poles: usize = l.uses.iter().map(poles).sum();
+    }
+}
+
+/// The units of what enclosing `l` reads whatever comes of it: one for each use, and its pcurves' stored
+/// poles, those of a curve seen through a chart too, whatever part of them the use takes. `None` past
+/// [`LOOP_MOST`], the poles of a loop of more uses than that not counted.
+fn loop_work(l: &scx_brep::LoopRecord) -> Option<usize> {
+    if l.uses.len() > LOOP_MOST {
+        return None;
+    }
+    let poles: usize = l.uses.iter().map(stored).sum();
     Some(l.uses.len() + poles.div_ceil(POLES_PER_UNIT)).filter(|work| *work <= LOOP_MOST)
 }
 

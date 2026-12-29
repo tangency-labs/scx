@@ -10052,7 +10052,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod chained;
-mod clear;
+pub(crate) mod clear;
 pub(crate) mod end_panel;
 mod net_floor;
 mod old_ends;
@@ -14895,6 +14895,11 @@ fn overflow_first(
     // over a flat beside it: cut first, it would leave the other's circle broken where they cross
     // perf: PF7338: on a plan about to be split only, one section read an arc of a ball's rims
     if crate::crease::rings_meet(body, plan, asks, budget, cx)? {
+        return Ok(None);
+    }
+    // On an eccentric bore (#649) the first foot of just one of the two rounds can be
+    // off the flat. Cutting that round first would break the other's whole circle.
+    if crate::crease::unequal_rims_meet(body, plan, asks, budget, cx)? {
         return Ok(None);
     }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
@@ -20627,10 +20632,26 @@ fn once(
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
             let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            let judged = cx.scratch.owed_mark();
             if !groove
                 && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
             {
-                return Err(refused);
+                // nor of concave bands on a plate, meeting on mitres, running on into each other or
+                // ending on a face: the trim cuts them at the plate's sides, which the pin does not
+                // build where they pass them (row PF10771)
+                // perf: PF10771: only where the pin's class refuses: the plate's rims, each corner
+                // of it against each of its walls
+                let tol = cx.doc.resolution().approx().mm();
+                let plate = match overflow {
+                    Overflow::Off { face, .. } => {
+                        crate::crease::plate(body, plan, routes, face, tol, budget, cx.stop)?
+                    }
+                    _ => false,
+                };
+                if !plate {
+                    return Err(refused);
+                }
+                drop(cx.scratch.take_owed(judged));
             }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
             // face across sharp edges (pin #17016): the run's net whole round the edge,
@@ -20652,7 +20673,9 @@ fn once(
             // where the crease trim refuses, the pin's retry with the concave-overflow trim
             // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
             // rail fill its face
-            let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+            let made = match crate::crease::crease_routed(
+                body, plan, asks, overflow, routes, budget, cx,
+            ) {
                 // no later route: carried on past its ends, the fill follows one wing's end face
                 // and hangs past the other's ([`carries_on`])
                 Err(refused @ (InsertError::Unrolled { .. } | InsertError::Crease { .. }))
@@ -20753,7 +20776,7 @@ fn once(
             if hollow && let Some(e) = no_room(body, plan, asks, routes, opts, budget, cx)? {
                 return Err(e);
             }
-            match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            match crate::crease::crease_routed(body, plan, asks, o, routes, budget, cx) {
                 Err(e @ (InsertError::Unrolled { .. } | InsertError::Crease { .. })) if !hollow => {
                     Err(no_room(body, plan, asks, routes, opts, budget, cx)?.unwrap_or(e))
                 }
@@ -24644,6 +24667,12 @@ impl Insert<'_> {
                             crest,
                         } => {
                             let [cut, section] = &**two;
+                            // Fix D at the section's crossing of the end face before a
+                            // traced cut can claim it with its fitted endpoint. Both
+                            // the section and the cap side end at this crossing.
+                            if cut.sampled.is_some() {
+                                self.vertex_or_new(*vertex, crest.foot, *face, budget)?;
+                            }
                             let id = self.cut_rib(*vertex, cut, &[*face], budget)?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.ran_on(c, *face, id, cut)?;

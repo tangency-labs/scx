@@ -268,7 +268,7 @@ fn answer(
         be,
         &survey,
         swap,
-        &[],
+        super::Near::default(),
         None,
         None,
         Rule::CERTIFIED.under(proofs),
