@@ -528,7 +528,9 @@ fn a_layout_has_a_largest_count() {
     let most = MOST_INSTANCES;
     for count in [u32::MAX, 1 << 31, most + 1] {
         for l in layouts(count).iter().flatten() {
-            assert_eq!(l.maps(zone).unwrap_err(), PatternCause::Count, "{l:?}");
+            let e = l.maps(zone).unwrap_err();
+            let asked = u64::from(count);
+            assert_eq!(e, PatternCause::TooMany { count: asked }, "{l:?}");
         }
     }
     let grid = |n, m| Layout::Grid {
@@ -536,6 +538,12 @@ fn a_layout_has_a_largest_count() {
         counts: [n, m],
     };
     for (n, m) in [(65_535, 65_537), (1 << 16, 1 << 16), (1025, 1024)] {
+        let count = u64::from(n) * u64::from(m);
+        let e = grid(n, m).maps(zone).unwrap_err();
+        assert_eq!(e, PatternCause::TooMany { count });
+    }
+    // none along one direction is a count of zero, however many there are along the other
+    for (n, m) in [(0, u32::MAX), (u32::MAX, 0)] {
         assert_eq!(grid(n, m).maps(zone).unwrap_err(), PatternCause::Count);
     }
     for l in [
@@ -560,7 +568,11 @@ fn bad_layouts_are_refused_with_their_cause() {
         steps: [Vec3::new(1.0, 0.0, 0.0); 2],
         counts: [u32::MAX, 2],
     };
-    assert_eq!(grid.maps(zone).unwrap_err(), PatternCause::Count);
+    let count = 2 * u64::from(u32::MAX);
+    assert_eq!(
+        grid.maps(zone).unwrap_err(),
+        PatternCause::TooMany { count }
+    );
     let circ = |axis, spacing| {
         Layout::Circular {
             origin: Point3::ORIGIN,
@@ -651,6 +663,27 @@ fn bad_layouts_are_refused_with_their_cause() {
 fn causes_have_kinds_and_names() {
     use scx_prismatic::Caused;
     assert_eq!(PatternCause::Misses.kind(), ErrorKind::Refused);
+    // asking for none is a mistake in the input, asking for too many runs into a limit
+    let many = PatternCause::TooMany { count: 1 << 21 };
+    assert_eq!(
+        (PatternCause::Count.kind(), PatternCause::Count.name()),
+        (ErrorKind::Refused, "count")
+    );
+    assert_eq!(
+        (many.kind(), many.name()),
+        (ErrorKind::Exhausted, "too_many")
+    );
+    // and the pattern itself says the same as its layout
+    let p = Pattern {
+        seed: through(10.0, 10.0, 4.0),
+        layout: Layout::Linear {
+            step: Vec3::new(1.0, 0.0, 0.0),
+            count: 1 << 21,
+        },
+    };
+    let e = twice(&slab(), &p).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted);
+    assert_eq!(refused(&slab(), &p, Stage::Params), many);
     assert_eq!(PatternCause::Misses.name(), "misses");
     assert_eq!(
         PatternCause::Leg {
