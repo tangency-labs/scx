@@ -280,6 +280,142 @@ fn turned_plane_rotates() {
     }
 }
 
+/// Every way to read the control: swapped or not, each coordinate flipped or not.
+fn matches() -> [UvMatch; 8] {
+    core::array::from_fn(|i| UvMatch {
+        swap: i & 1 != 0,
+        flip_u: i & 2 != 0,
+        flip_v: i & 4 != 0,
+    })
+}
+
+/// Where the share `(a, b)` of the base's domain lies on the control's: swapped, then flipped.
+fn read(m: UvMatch, (a, b): (f64, f64)) -> (f64, f64) {
+    let (a, b) = if m.swap { (b, a) } else { (a, b) };
+    (
+        if m.flip_u { 1.0 - a } else { a },
+        if m.flip_v { 1.0 - b } else { b },
+    )
+}
+
+/// The map between two squares, with every match and either side of the control up: each
+/// point's image, and the block's. A match that turns the square is a rotation, and the block
+/// stays exact; one that mirrors it turns the block inside out, and is refused.
+#[test]
+fn every_match_between_planes_is_its_closed_form() {
+    let d = square(0.0, 10.0);
+    for m in matches() {
+        for up in [true, false] {
+            let side = if up { 1.0 } else { -1.0 };
+            let control = Reference::new(
+                plane_at(Point3::new(30.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 0.0)),
+                d,
+                up,
+            )
+            .unwrap();
+            let map = SurfaceMorph::new(
+                reference(xy(), d),
+                control,
+                Projection::Normal,
+                Carry::NormalToNormal,
+                m,
+                1.0,
+            )
+            .unwrap();
+            let image = |p: Point3| {
+                let (a, b) = read(m, (p.x / 10.0, p.y / 10.0));
+                Point3::new(30.0 + 10.0 * a, 10.0 * b, 5.0 + side * p.z)
+            };
+            for p in [
+                Point3::new(1.0, 2.0, 0.0),
+                Point3::new(7.0, 3.0, 2.0),
+                Point3::new(0.0, 10.0, -1.0),
+            ] {
+                near(at(&map, p).unwrap(), image(p), 1e-12);
+            }
+            let body = made::block(
+                &Frame::new(
+                    Point3::new(1.0, 2.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                [6.0, 3.0, 2.0].map(mm),
+                &Document::default(),
+            )
+            .unwrap()
+            .body;
+            let mirrored = (m.swap != (m.flip_u != m.flip_v)) == up;
+            let got = run(&body, &map, Faces::All, 1e-3);
+            if mirrored {
+                let e = got.map(|b| (vol(&b), kinds(&b))).unwrap_err();
+                assert!(
+                    matches!(e, MorphError::Refused(MorphRefusal::Inverted { .. })),
+                    "{m:?}, {up}: {e}"
+                );
+                continue;
+            }
+            let out = got.unwrap_or_else(|e| panic!("{m:?}, {up}: {e}"));
+            assert!(kinds(&out).iter().all(|k| *k == "plane"), "{m:?}, {up}");
+            assert!((vol(&out) - 36.0).abs() <= 1e-9, "{m:?}, {up}");
+            for (p, q) in points(&body).into_iter().zip(points(&out)) {
+                near(q, image(p), 1e-12);
+            }
+        }
+    }
+}
+
+/// A sheet carried onto a hill that is not the same any two ways round, with every match, whole
+/// and by half: its corners, and points all over its new surface, lie where the closed form puts
+/// them, and every record of the fit is certified. The certificate reads the match for itself.
+#[test]
+fn every_match_onto_a_hill_is_its_closed_form() {
+    let d = square(0.0, 1.0);
+    // z = 6 a^2 b (1 - b) at (10 a, 10 b)
+    let hill = nurbs(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |i, j| {
+        let z = if i == 2 && j == 1 { 3.0 } else { 0.0 };
+        [i as f64 * 5.0, j as f64 * 5.0, z]
+    });
+    // [1, 5] x [2, 4]
+    let (body, _) = sheet(nurbs(1, &[0.0, 0.0, 1.0, 1.0], |i, j| {
+        [1.0 + i as f64 * 4.0, 2.0 + j as f64 * 2.0, 0.0]
+    }));
+    for m in matches() {
+        for scale in [1.0, 0.5] {
+            let map = SurfaceMorph::new(
+                reference(Surface::Nurbs(flat(10.0).into()), d),
+                reference(Surface::Nurbs(hill.clone().into()), d),
+                Projection::Normal,
+                Carry::Translate,
+                m,
+                scale,
+            )
+            .unwrap();
+            let image = |x: f64, y: f64| {
+                let (a, b) = read(m, (x / 10.0, y / 10.0));
+                let full = Point3::new(10.0 * a, 10.0 * b, 6.0 * a * a * b * (1.0 - b));
+                let from = Point3::new(x, y, 0.0);
+                from + (full - from) * scale
+            };
+            let out = run(&body, &map, Faces::All, 1e-3)
+                .unwrap_or_else(|e| panic!("{m:?}, {scale}: {e}"));
+            assert_eq!(certified(&out).1, 0, "{m:?}, {scale}");
+            for (p, q) in points(&body).into_iter().zip(points(&out)) {
+                near(at(&map, p).unwrap(), image(p.x, p.y), 1e-9);
+                near(q, image(p.x, p.y), 1e-3);
+            }
+            let face = out.faces().next().unwrap();
+            for i in 0..=8 {
+                for j in 0..=8 {
+                    let (u, v) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    let q = face.surface().point(Point2::new(u, v));
+                    near(q, image(1.0 + 4.0 * u, 2.0 + 2.0 * v), 2e-3);
+                }
+            }
+        }
+    }
+}
+
 /// The pin's `dome_control_surface_shapes_box_and_sheet`: the centre rises to the peak; the
 /// normal carry grows the block (Steiner); the shear keeps its volume by Cavalieri's
 /// principle, to the fits' reach (each face within a quarter of the aim of the true sheared
