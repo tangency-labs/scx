@@ -2521,6 +2521,15 @@ impl Grow<'_, '_> {
         };
         let tol = self.work.tol;
         if !closed && p0.distance(p1) <= tol {
+            // A mate can trim a side down to nothing. In outward growth
+            // the old periodic span must instead be retained. Read its
+            // directed range first so a whole turn is reported as Wraps.
+            if self.mating.is_none()
+                && (new.is_none() || matches!(runs, Runs::Round))
+                && let Some(per) = old.domain().period()
+            {
+                self.grown_round(e, old, interval, per, [p0, p1])?;
+            }
             return Err(ExtendRefusal::Flips(e).into());
         }
         if let (None, Some(per), false) = (new, old.domain().period(), closed) {

@@ -422,13 +422,18 @@ fn one_section_tolerance_is_no_room_for_one_face_or_two() {
     let s = tube(false);
     for n in [1, 2] {
         let b = cut_round(&s, [0.0, PI], [0.0, H], n);
-        let e = [edge_through(&b, on(&s, 0.0, 5.0))];
-        for left in [1e-6, 1.5e-5] {
-            wraps(&b, &e, PI * R - left, Measure::AllAlong);
-        }
-        for left in [2.5e-5, 1e-3] {
-            let d = PI * R - left;
-            grows(&b, &e, d, Measure::AllAlong, (PI * R + d) * H);
+        let one = [edge_through(&b, on(&s, 0.0, 5.0))];
+        let two = [one[0], edge_through(&b, on(&s, PI, 5.0))];
+        // The chord between the new ends is short even when both ends
+        // grew outward. It is the remaining arc that limits the growth.
+        for (edges, k) in [(&one[..], 1.0), (&two[..], 2.0)] {
+            for left in [1e-6, 1.5e-5] {
+                wraps(&b, edges, (PI * R - left) / k, Measure::AllAlong);
+            }
+            for left in [2.5e-5, 1e-3] {
+                let d = PI * R - left;
+                grows(&b, edges, d / k, Measure::AllAlong, (PI * R + d) * H);
+            }
         }
     }
 }
