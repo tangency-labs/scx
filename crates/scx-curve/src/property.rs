@@ -1379,6 +1379,12 @@ impl Search<'_> {
                 continue;
             }
             if !(lo < mid && mid < hi) {
+                if hi == b
+                    && e.touch.is_none()
+                    && self.clear_at_knot(lo, hi, to_positive, budget, stop)?
+                {
+                    continue;
+                }
                 out.push(Zero::Near(mid.clamp(lo, hi)));
                 continue;
             }
@@ -1387,6 +1393,44 @@ impl Search<'_> {
         }
         self.end_zeros(a, b, ends, first, out);
         Ok(false)
+    }
+
+    /// Enclosing derivatives on both sides of a knot together may
+    /// lose their correlation. A property of that hull can contain
+    /// zero even though the property on each side stays clear of it.
+    /// At the last subdivision, prove the property over the entire
+    /// closed left interval on its own piece and at the right limit
+    /// separately. Never step the endpoint back by one float.
+    fn clear_at_knot(
+        &self,
+        lo: f64,
+        hi: f64,
+        to_positive: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let Curve::Nurbs(n) = self.curve else {
+            return Ok(false);
+        };
+        let knots = n.knots();
+        let k = knots.partition_point(|&x| x <= lo);
+        if k == 0 || knots.get(k) != Some(&hi) || hi >= n.domain().max() {
+            return Ok(false);
+        }
+        // perf: only for an unresolved end at the limit of precision.
+        charge_units(budget, stop, 2 * enclosure_units(self.curve))?;
+        let Some((p, d)) = n.jet_on_piece::<Ivl, 5>(k - 1, Ivl::new(lo, hi)) else {
+            return Ok(false);
+        };
+        let left = self
+            .encl(&frame(Point3::from(p), d.map(Vec3::from), self.about))
+            .f;
+        let right = self
+            .encl(&frame_ivl_at(self.curve, hi, Approach::Above, self.about))
+            .f;
+        // A positive value must still be reported in a search up to a violation.
+        Ok((left.hi < -self.tol && right.hi < -self.tol)
+            || (!to_positive && left.lo > self.tol && right.lo > self.tol))
     }
 
     /// The ends of the piece `[a, b]` that are zeros to rounding but were not found, added to

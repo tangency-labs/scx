@@ -390,6 +390,7 @@ mod groups;
 pub(crate) use groups::EndSlots;
 mod other_way;
 mod plane_side;
+mod rail_knots;
 mod sampled;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -4634,6 +4635,48 @@ fn ready(
         }
     }
     let [[e00, e01], [e10, e11]] = run.ends();
+    if blend.held_along() && blend.section() == Section::Chord && run.exact().is_none() {
+        for (end, ((v, t), kind)) in [verts.0, verts.1]
+            .into_iter()
+            .zip(tv)
+            .zip(kinds)
+            .enumerate()
+        {
+            if kind != Some(CornerKind::Turn) {
+                continue;
+            }
+            let Some(corner) = plan.corner(v) else {
+                continue;
+            };
+            let ([a, b], [_]) = (corner.blended(), corner.others()) else {
+                continue;
+            };
+            let Some(plane) = crate::turn::transverse(body, [*a, *b], v) else {
+                continue;
+            };
+            // A rail that never left the shared support was traced to
+            // the limit of the search. That limit is not a trim. Keep
+            // through a whole section past the turn, as at an end cut.
+            // A witnessed crossing on the side wall stays untouched.
+            let ends = run.ends();
+            let inner = blend.spine().point(tv[0].midpoint(tv[1]));
+            for ((rail, traced), face) in runs.iter_mut().zip(ends).zip(run.faces()) {
+                if !matches!(traced.get(end), Some(TraceEnd::RunsOut { .. }))
+                    || ![*a, *b].iter().all(|id| {
+                        body.edge(*id)
+                            .is_some_and(|edge| edge.fins().any(|f| f.face == face))
+                    })
+                {
+                    continue;
+                }
+                if let Some(to) = planned_until(blend, run.spans(), t, end, &[plane], inner)
+                    && let Some(stop) = rail.get_mut(end)
+                {
+                    *stop = if end == 0 { stop.max(to) } else { stop.min(to) };
+                }
+            }
+        }
+    }
     let [[r00, r01], [r10, r11]] = runs;
     let at_ends = [
         (0, verts.0, e00, e10, r00, r10),
@@ -6556,6 +6599,7 @@ impl NetFeet {
                 }),
         );
         nodes.sort_by(|a, b| a.t.total_cmp(&b.t));
+        rail_knots::split_rates(cx.blend, j, &mut nodes, &breaks, zone, budget)?;
         let at = |x: &[f64; 4], i: usize| x.get(i).copied().unwrap_or(0.0);
         let Some(first) = nodes.first() else {
             return Ok(None);

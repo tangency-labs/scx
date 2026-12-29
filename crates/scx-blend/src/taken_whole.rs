@@ -252,6 +252,46 @@ pub(crate) fn used_up(made: &Blended, spent: u64, cx: &mut Cx<'_>) -> Result<u64
     }
 }
 
+/// A point of one rail farther than the allowance from the entire
+/// other rail disproves the directed gap test. Bound each half of
+/// the other rail separately so a bent rail need not fit one box.
+/// An overlapping box proves nothing: keep the full gap search.
+///
+/// perf: the two long spline arcs of a lens often have common ends
+/// but face opposite ways. Searching for the closest point on one
+/// from the middle of the other can have many equal minima.
+fn separated(
+    (a, s): (&Curve, Extent1d),
+    (b, t): (&Curve, Extent1d),
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    if !(matches!(b, Curve::Nurbs(_))
+        && s.min() < s.mid()
+        && s.mid() < s.max()
+        && t.min() < t.mid()
+        && t.mid() < t.max())
+    {
+        return Ok(false);
+    }
+    stop.check()?;
+    budget.charge(1)?;
+    let p = a.point_over(Ivl::from(s.mid()));
+    for (lo, hi) in [(t.min(), t.mid()), (t.mid(), t.max())] {
+        stop.check()?;
+        budget.charge(1)?;
+        let d = p - b.enclose_over(lo, hi);
+        if ![d.x, d.y, d.z]
+            .iter()
+            .any(|x| x.lo > width || x.hi < -width)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The asked edge of a blend face beside such a part.
 fn between_rails(
     made: &Blended,
@@ -298,6 +338,9 @@ fn between_rails(
                         continue;
                     };
                     let one = |of, from, budget: &mut Budget| {
+                        if separated(of, from, width.mm(), budget, stop)? {
+                            return Ok::<_, InsertError>(false);
+                        }
                         crate::strip::unresolved(of, from, width, budget, stop)
                     };
                     if a.id() != b.id()
@@ -3177,6 +3220,30 @@ mod tests {
     /// Straight stretches on one wall are over one another by what their ends say, however their
     /// parameters run: `1` and `9` for weights put the middle parameter at nine tenths. In both orders,
     /// each run either way, and on a leaned wall.
+    #[test]
+    fn opposite_rails_are_apart_but_a_shared_or_near_midpoint_is_inconclusive() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let bowed = |y| {
+            let k = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+            let points = vec![[-2., 0., 0.], [0., y, 0.], [2., 0., 0.]];
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(k, points, Some(vec![1., 2., 1.])).unwrap(),
+            ))
+        };
+        let a = bowed(3.);
+        let other = bowed(-3.);
+        let apart = |b: &Curve, width, budget: &mut Budget| {
+            separated((&a, over), (b, over), width, budget, &Stop::new())
+        };
+        let mut budget = Budget::new(100);
+        assert!(apart(&other, 0.01, &mut budget).unwrap());
+        assert!(!apart(&a, 0.01, &mut budget).unwrap());
+        assert!(!apart(&bowed(3.001), 0.01, &mut budget).unwrap());
+        assert!(!apart(&other, 4., &mut budget).unwrap());
+        assert!(apart(&other, 0.01, &mut Budget::new(0)).is_err());
+    }
+
     #[test]
     fn stretches_over_one_another_are_read_by_their_ends() {
         use scx_num::frame::Frame;

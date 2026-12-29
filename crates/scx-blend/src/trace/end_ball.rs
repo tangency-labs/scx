@@ -200,6 +200,91 @@ pub(super) fn solved(
     ball
 }
 
+/// Choose the starting chart of a centre march. A foot on a closed net can
+/// be found just inside either end. From the outgoing end the first local
+/// projection can fail before reaching the boundary, leaving no stopped
+/// foot for `over_seam`. Only the seed changes: the corrector must still
+/// solve the new ball and establish both contacts.
+pub(super) fn start_on(
+    supports: &[Support; 2],
+    feet: &mut [Point2; 2],
+    centre: Point3,
+    tangent: Vec3,
+    aim: f64,
+) {
+    for (s, at) in supports.iter().zip(feet) {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            if let Some(seed) = inward(s.surface(), *at, axis, centre, tangent, aim) {
+                *at = seed;
+            }
+        }
+    }
+}
+
+/// Both ends must represent the same contact, with matching normals.
+/// The inward component is measured across the seam, not along a
+/// parameter line: the net need not have orthogonal coordinates.
+fn inward(
+    surface: &Surface,
+    at: Point2,
+    axis: ParamAxis,
+    centre: Point3,
+    tangent: Vec3,
+    aim: f64,
+) -> Option<Point2> {
+    let Surface::Nurbs(net) = surface else {
+        return None;
+    };
+    let (lo, hi) = net.knot_vector(axis).ends();
+    let on = |t| match axis {
+        ParamAxis::U => Point2::new(t, at.y),
+        ParamAxis::V => Point2::new(at.x, t),
+    };
+    let (a, b) = (on(lo), on(hi));
+    let p = surface.point(a);
+    if !((surface.point(b) - p).length() <= aim) {
+        return None;
+    }
+    let t = match axis {
+        ParamAxis::U => at.x,
+        ParamAxis::V => at.y,
+    };
+    let upper = (t - hi).abs() < (t - lo).abs();
+    let end = if upper { b } else { a };
+    // A close point alone need not be the same foot. Use the same
+    // distance intervals as edge_contact, without widening the seam.
+    if at != end
+        && (!((surface.point(at) - surface.point(end)).length() <= aim)
+            || !super::as_near(
+                super::squared_distance(surface, at, centre),
+                super::squared_distance(surface, end, centre),
+            ))
+    {
+        return None;
+    }
+    let across = |q| {
+        let j = surface.jet::<1>(q, ABOVE);
+        let (u, v) = (j.get(1, 0)?, j.get(0, 1)?);
+        let normal = u.cross(v).normalized()?.as_vec();
+        let d = match axis {
+            ParamAxis::U => v.cross(normal),
+            ParamAxis::V => normal.cross(u),
+        };
+        Some((normal, d.dot(tangent)))
+    };
+    let ((n0, d0), (n1, d1)) = (across(a)?, across(b)?);
+    if !(n0.dot(n1) >= ONE_FOOT) {
+        return None;
+    }
+    if d0 > 0.0 && d1 > 0.0 && upper {
+        Some(a)
+    } else if d0 < 0.0 && d1 < 0.0 && !upper {
+        Some(b)
+    } else {
+        None
+    }
+}
+
 /// The same point of a net from the other end of its domain, where `at` stands on an end and
 /// the net closes there (the two ends' points within `aim`); `None` elsewhere.
 fn over_seam(surface: &Surface, at: Point2, aim: f64) -> Option<Point2> {
@@ -515,6 +600,37 @@ mod tests {
             on(Surface::Plane(plane)),
             on(Surface::Nurbs(Arc::new(graph))),
         ]
+    }
+
+    #[test]
+    fn a_march_leaves_a_closed_net_on_the_incoming_chart() {
+        let wall = |tail| {
+            wedge(
+                false,
+                &[(0., 0.), (1., 0.), (0., 1.), tail, (0., 0.)],
+                &[0.25, 0.5, 0.75],
+            )
+        };
+        let smooth = wall((-1., 0.));
+        let x = Point3::new(0., 1., 20.);
+        let from = |pair: &[Support; 2], u, direction| {
+            let at = Point2::new(u, 0.5);
+            let mut feet = [at; 2];
+            start_on(pair, &mut feet, x, direction, AIM);
+            assert_eq!(feet[0], at);
+            feet[1].x
+        };
+        let hi = 1.0 - 64.0 * f64::EPSILON;
+        let lo = 64.0 * f64::EPSILON;
+        assert_eq!(from(&smooth, hi, Vec3::X), 0.);
+        assert_eq!(from(&smooth, lo, -Vec3::X), 1.);
+        assert_eq!(from(&smooth, hi, -Vec3::X), hi);
+        assert_eq!(from(&smooth, lo, Vec3::Z), lo);
+        // Close in space, but distinguishable in squared distance.
+        let inside = 1.0 - AIM / 5.0;
+        assert_eq!(from(&smooth, inside, Vec3::X), inside);
+        assert_eq!(from(&wall((-1., 1.)), hi, Vec3::X), hi);
+        assert_eq!(from(&section(false), hi, Vec3::X), hi);
     }
 
     /// The wedge's edge, by way of its parameter interval; `back` runs it the other way.

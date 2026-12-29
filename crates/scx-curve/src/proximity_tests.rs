@@ -76,3 +76,62 @@ fn a_stop_ends_the_reading_of_the_cuts() {
     assert!(cuts.is_err());
     assert_eq!(asked, 2);
 }
+
+use scx_num::interval::Ivl;
+
+// Reference insertion rebuilding every row, including the unchanged tail.
+fn insert(knots: &mut Vec<f64>, points: &mut Vec<[Ivl; 4]>, p: usize, u: f64) -> Option<()> {
+    let n = points.len();
+    if !(*knots.get(p)? < u && u < *knots.get(n)?) {
+        return None;
+    }
+    let k = knots.iter().rposition(|&x| x <= u)?;
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        out.push(if i + p <= k {
+            *points.get(i)?
+        } else if i > k {
+            *points.get(i - 1)?
+        } else {
+            let (ui, up) = (Ivl::from(*knots.get(i)?), Ivl::from(*knots.get(i + p)?));
+            let alpha = Ivl::from(u).sub_ulp(ui).div_ulp(up.sub_ulp(ui));
+            let beta = Ivl::from(1.0).sub_ulp(alpha);
+            let mix = |x: Ivl, y: Ivl| alpha.mul_ulp(x).add_ulp(beta.mul_ulp(y));
+            let ([x0, x1, x2, x3], [y0, y1, y2, y3]) = (*points.get(i)?, *points.get(i - 1)?);
+            [mix(x0, y0), mix(x1, y1), mix(x2, y2), mix(x3, y3)]
+        });
+    }
+    knots.insert(k + 1, u);
+    *points = out;
+    Some(())
+}
+
+#[test]
+fn streamed_refinement_matches_successive_single_insertions() {
+    for p in 1..=8 {
+        let mut knots = vec![0.; p + 1];
+        knots.extend([0.25, 0.75]);
+        knots.extend(vec![1.; p + 1]);
+        let mut other = vec![0.; p + 1];
+        other.extend(
+            [0.125, 0.5, 0.875]
+                .into_iter()
+                .flat_map(|u| std::iter::repeat_n(u, p)),
+        );
+        other.extend(vec![1.; p + 1]);
+        let points: Vec<_> = (0..knots.len() - p - 1)
+            .map(|i| {
+                let t = i as f64;
+                [t, -t * t, t + 0.1, 1. + t * 0.1].map(Ivl::from)
+            })
+            .collect();
+        let extra = super::missing(&knots, &other);
+        assert_eq!(extra.len(), 3 * p);
+        let got = super::refine(&knots, points.clone(), p, extra.clone()).unwrap();
+        let mut want = points;
+        for u in extra {
+            insert(&mut knots, &mut want, p, u).unwrap();
+        }
+        assert_eq!(got, (knots, want));
+    }
+}

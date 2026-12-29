@@ -2205,3 +2205,59 @@ fn an_order_zero_expansion_has_no_partial_across() {
         assert!(got.lo <= want && want <= got.hi, "{across:?}: {got:?}");
     }
 }
+
+#[test]
+fn the_linear_ruling_keeps_the_interval_table_bit_for_bit() {
+    for knots in [[0., 0., 1., 1.], [-5., -4., 2., 3.], [0., 0., 1e-12, 1e-12]] {
+        for x in [
+            IZ,
+            Ivl::from(-3.),
+            Ivl::new(-0.02, 0.02),
+            Ivl::from(1.),
+            Ivl::from(5.),
+        ] {
+            for n in 0..=2 {
+                let (mut got, mut expected) = ([IZ; 4], [IZ; 4]);
+                ders_basis(&knots, 1, 1, n, x, &mut got, &mut [IZ; 12]);
+                basis_table(&knots, 1, 1, n, x, &mut expected, &mut [IZ; 12]);
+                for (a, b) in got.into_iter().zip(expected) {
+                    assert_eq!(
+                        (a.lo.to_bits(), a.hi.to_bits()),
+                        (b.lo.to_bits(), b.hi.to_bits())
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A cubic has the same rows with exact and general scratch lengths.
+/// Exercise both sides of repeated knots, extrapolation and zero spans.
+#[test]
+fn cubic_rows_match_the_general_interval_table() {
+    let sentinel = Ivl::new(-8., 7.);
+    let knots = [0., 0., 0., 0., 0.125, 0.125, 0.5, 0.5, 0.5, 1., 1., 1., 1.];
+    for k in 3..knots.len() - 4 {
+        for x in [
+            Ivl::from(knots[k]),
+            Ivl::from(knots[k + 1]),
+            Ivl::new(-0.02, 0.02),
+            Ivl::from(1.25),
+        ] {
+            for n in 0..=4 {
+                let (mut got, mut expected) = ([sentinel; 20], [sentinel; 20]);
+                let mut scratch = [sentinel; 36];
+                ders_basis(&knots, k, 3, n, x, &mut got, &mut scratch);
+                basis_table(&knots, k, 3, n, x, &mut expected, &mut [IZ; 32]);
+                assert_eq!(&scratch[32..], &[sentinel; 4]);
+                for (a, b) in got.into_iter().zip(expected) {
+                    assert_eq!(
+                        (a.lo.to_bits(), a.hi.to_bits()),
+                        (b.lo.to_bits(), b.hi.to_bits()),
+                        "span {k}, order {n}, x {x:?}"
+                    );
+                }
+            }
+        }
+    }
+}

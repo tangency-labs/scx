@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A NURBS support's point over a ring of series, by the piece's Taylor form about a home
-//! point ([`point`]). The series certificate needs it ([`super::surface_series`]).
+//! point ([`Piece::point`]). The series certificate needs it ([`super::foot_series`]).
 //!
 //! The basis-sum form (`NurbsSurface::point_over`) encloses each basis function apart, so
 //! the enclosure widens by the points' size times the share of the span the run sweeps; de
@@ -20,107 +20,131 @@ use super::super::corrected::Off;
 use super::ser::{D1, Ser};
 use crate::patch::OnCopy;
 
-/// The point of `n`'s piece holding `home` (its knot spans taken from `sides` where `home`
-/// lies on a knot line, as [`crate::patch::Patch::at_from`] takes them) at the series `(u, v)`, with its first partials,
-/// by the piece's Taylor form about `home` ([`NurbsSurface::expansion`]): `Σ H^(a,b) / (a!
-/// b!) du^a dv^b` in homogeneous coordinates about the piece's point `c` at `home`, `du = u -
-/// home.x`, `dv = v - home.y`, each `H^(a,b)` the piece's exact partial at `home` enclosed.
-/// The form is exact for the polynomial piece, and continues it past the piece (research 80,
-/// `BL8n` decision 1). With `off`, the partials are widened to hold those of the corrected wall
-/// beside the piece too (row PF6407).
-///
-/// Why not de Boor's triangle over the series (the route before row PF2589): a step `b + alpha (c - b)` on a knot interval of
-/// length `w` takes `alpha`'s coefficients `u_k / w` and the difference `c - b` of two
-/// enclosures that do not know they move together, so each order past the first carries
-/// the points' widths over `w` once more. On a lofted wall whose sections' knots were put on
-/// one vector (knot intervals of 1e-5 among intervals of 0.1) the feet's fourth coefficient
-/// came out 1e9 to 1e12 times the true one (4th differences of solved stations), and the
-/// rail's march, which sizes its steps by it, crept to its span cap (row PF2589,
-/// SolidCraft's six-section loft's foot round). In the Taylor form the coefficients are the
-/// piece's own partials, tight, and only the powers of `du`, `dv` (the feet's own series,
-/// small about `home`) carry the run.
-pub(super) fn point(
-    n: &NurbsSurface<3>,
+/// One Taylor expansion per support and station. All orders of the
+/// implicit solve share this knot span, its side, copy and correction.
+pub(super) struct Piece<'a> {
+    surface: &'a NurbsSurface<3>,
+    copy: OnCopy,
     home: Point2,
-    sides: [Approach; 2],
-    off: Option<&Off>,
-    u: Ser,
-    v: Ser,
-) -> Option<[D1<Ser>; 3]> {
-    // the centre: any point serves (the form is exact about it); the piece's own at `home`
-    // keeps the homogeneous coordinates small
-    let c = n.point([home.x, home.y], sides).ok()?;
-    let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-    // on the net's own copy, where the piece's formula is (row PF7502)
-    let piece = OnCopy::of(n, home, sides)?;
-    let (mut u, mut v) = (u, v);
-    let [u0, v0] = piece.own(n, [u.value(), v.value()]);
-    let ([cu, ..], [cv, ..]) = (&mut u.c, &mut v.c);
-    (*cu, *cv) = (u0, v0);
-    let home = piece.home(n, home);
-    let (p, q) = (ku.degree(), kv.degree());
-    let at = [Ivl::from(home.x), Ivl::from(home.y)];
-    // a point box holds the orders to `N` only: to the degree, every order there is
-    let ex = n
-        .formula()
-        .expansion::<{ scx_nurbs::MAX_ORDER }>(piece.spans, at, About::Point(c))
-        .ok()?;
-    let du = u - Ser::lift(home.x);
-    let dv = v - Ser::lift(home.y);
-    let fact = |k: usize| (1..=k).fold(Ivl::from(1.0), |f, i| f * Ivl::from(i as f64));
-    // per homogeneous coordinate (x, y, z less c w; w): the value and its two partials
-    let zero = Ser::lift(0.0);
-    let mut h = [[zero; 3]; 4];
-    // The polynomial case never divides by w, so only accumulate the three coordinates.
-    let mut any_w = !n.is_rational();
-    let coords = if n.is_rational() { 4 } else { 3 };
-    monomials(du, dv, p, q, |a, b, mono, mono_u, mono_v| {
-        let (mut x, w) = ex.homogeneous(a, b)?;
-        if let Some(off) = off {
-            for (x, e) in x.iter_mut().zip(off.homogeneous(a, b)) {
-                *x = *x + e;
+    centre: [f64; 3],
+    terms: Vec<[Ivl; 4]>,
+}
+
+impl<'a> Piece<'a> {
+    /// The point of `n`'s piece holding `home` (its knot spans taken from `sides` where `home`
+    /// lies on a knot line, as [`crate::patch::Patch::at_from`] takes them) at the series `(u, v)`, with its first partials,
+    /// by the piece's Taylor form about `home` ([`NurbsSurface::expansion`]): `Σ H^(a,b) / (a!
+    /// b!) du^a dv^b` in homogeneous coordinates about the piece's point `c` at `home`, `du = u -
+    /// home.x`, `dv = v - home.y`, each `H^(a,b)` the piece's exact partial at `home` enclosed.
+    /// The form is exact for the polynomial piece, and continues it past the piece (research 80,
+    /// `BL8n` decision 1). With `off`, the partials are widened to hold those of the corrected wall
+    /// beside the piece too (row PF6407).
+    ///
+    /// Why not de Boor's triangle over the series (the route before row PF2589): a step `b + alpha (c - b)` on a knot interval of
+    /// length `w` takes `alpha`'s coefficients `u_k / w` and the difference `c - b` of two
+    /// enclosures that do not know they move together, so each order past the first carries
+    /// the points' widths over `w` once more. On a lofted wall whose sections' knots were put on
+    /// one vector (knot intervals of 1e-5 among intervals of 0.1) the feet's fourth coefficient
+    /// came out 1e9 to 1e12 times the true one (4th differences of solved stations), and the
+    /// rail's march, which sizes its steps by it, crept to its span cap (row PF2589,
+    /// SolidCraft's six-section loft's foot round). In the Taylor form the coefficients are the
+    /// piece's own partials, tight, and only the powers of `du`, `dv` (the feet's own series,
+    /// small about `home`) carry the run.
+    pub(super) fn new(
+        n: &'a NurbsSurface<3>,
+        home: Point2,
+        sides: [Approach; 2],
+        off: Option<&Off>,
+    ) -> Option<Self> {
+        // the centre: any point serves (the form is exact about it); the piece's own at `home`
+        // keeps the homogeneous coordinates small
+        let c = n.point([home.x, home.y], sides).ok()?;
+        let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
+        // on the net's own copy, where the piece's formula is (row PF7502)
+        let piece = OnCopy::of(n, home, sides)?;
+        let home = piece.home(n, home);
+        let (p, q) = (ku.degree(), kv.degree());
+        let at = [Ivl::from(home.x), Ivl::from(home.y)];
+        // a point box holds the orders to `N` only: to the degree, every order there is
+        let ex = n
+            .formula()
+            .expansion::<{ scx_nurbs::MAX_ORDER }>(piece.spans, at, About::Point(c))
+            .ok()?;
+        let fact = |k: usize| (1..=k).fold(Ivl::from(1.0), |f, i| f * Ivl::from(i as f64));
+        let mut terms = Vec::with_capacity((p + 1) * (q + 1));
+        for a in 0..=p {
+            for b in 0..=q {
+                let (mut x, w) = ex.homogeneous(a, b)?;
+                if let Some(off) = off {
+                    for (x, e) in x.iter_mut().zip(off.homogeneous(a, b)) {
+                        *x = *x + e;
+                    }
+                }
+                let k = fact(a) * fact(b);
+                terms.push([x[0], x[1], x[2], w].map(|z| z / k));
             }
         }
-        let k = fact(a) * fact(b);
-        for (e, (slot, value)) in h
-            .iter_mut()
-            .take(coords)
-            .zip([x[0], x[1], x[2], w])
-            .enumerate()
-        {
-            let ce = value / k;
-            if ce.lo == 0.0 && ce.hi == 0.0 {
-                continue;
-            }
-            any_w |= e == 3;
-            slot[0] = slot[0].plus(mono.scaled(ce));
-            if let Some(m) = mono_u {
-                slot[1] = slot[1].plus(m.scaled(ce));
-            }
-            if let Some(m) = mono_v {
-                slot[2] = slot[2].plus(m.scaled(ce));
-            }
-        }
-        Some(())
-    })?;
-    if !any_w {
-        return None;
+        Some(Self {
+            surface: n,
+            copy: piece,
+            home,
+            centre: c,
+            terms,
+        })
     }
-    let dual = |s: [Ser; 3]| D1 {
-        f: s[0],
-        u: s[1],
-        v: s[2],
-    };
-    let [hx, hy, hz, hw] = h.map(dual);
-    let lift = |x: f64| D1::<Ser>::lift(x);
-    let back = |x: D1<Ser>, o: f64| {
-        if n.is_rational() {
-            x / hw + lift(o)
-        } else {
-            x + lift(o)
+
+    pub(super) fn point(&self, u: Ser, v: Ser) -> Option<[D1<Ser>; 3]> {
+        let (n, piece, home, c) = (self.surface, self.copy, self.home, self.centre);
+        let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+        let (mut u, mut v) = (u, v);
+        let [u0, v0] = piece.own(n, [u.value(), v.value()]);
+        let ([cu, ..], [cv, ..]) = (&mut u.c, &mut v.c);
+        (*cu, *cv) = (u0, v0);
+        let du = u - Ser::lift(home.x);
+        let dv = v - Ser::lift(home.y);
+        let mut terms = self.terms.iter();
+        // per homogeneous coordinate (x, y, z less c w; w): the value and its two partials
+        let zero = Ser::lift(0.0);
+        let mut h = [[zero; 3]; 4];
+        // The polynomial case never divides by w, so only accumulate the three coordinates.
+        let mut any_w = !n.is_rational();
+        let coords = if n.is_rational() { 4 } else { 3 };
+        monomials(du, dv, p, q, |_, _, mono, mono_u, mono_v| {
+            let coeff = terms.next()?;
+            for (e, (slot, &ce)) in h.iter_mut().take(coords).zip(coeff).enumerate() {
+                if ce.lo == 0.0 && ce.hi == 0.0 {
+                    continue;
+                }
+                any_w |= e == 3;
+                slot[0].add_scaled(&mono, ce);
+                if let Some(m) = mono_u {
+                    slot[1].add_scaled(&m, ce);
+                }
+                if let Some(m) = mono_v {
+                    slot[2].add_scaled(&m, ce);
+                }
+            }
+            Some(())
+        })?;
+        if !any_w {
+            return None;
         }
-    };
-    Some([back(hx, c[0]), back(hy, c[1]), back(hz, c[2])])
+        let dual = |s: [Ser; 3]| D1 {
+            f: s[0],
+            u: s[1],
+            v: s[2],
+        };
+        let [hx, hy, hz, hw] = h.map(dual);
+        let lift = |x: f64| D1::<Ser>::lift(x);
+        let back = |x: D1<Ser>, o: f64| {
+            if n.is_rational() {
+                x / hw + lift(o)
+            } else {
+                x + lift(o)
+            }
+        };
+        Some([back(hx, c[0]), back(hy, c[1]), back(hz, c[2])])
+    }
 }
 
 /// Visit du^a dv^b and its two partials in summation order. Before column b is

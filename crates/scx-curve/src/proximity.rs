@@ -729,14 +729,8 @@ impl Reparam {
                 if kt.first() != ka.first() || kt.last() != ka.last() {
                     return None;
                 }
-                let (mut xa, mut pa) = (ka.to_vec(), homogeneous(a, false)?);
-                let (mut xb, mut pb) = (kt.clone(), homogeneous(b, reversed)?);
-                for u in missing(ka, &kt) {
-                    insert(&mut xa, &mut pa, p, u)?;
-                }
-                for u in missing(&kt, ka) {
-                    insert(&mut xb, &mut pb, p, u)?;
-                }
+                let (xa, pa) = refine(ka, homogeneous(a, false)?, p, missing(ka, &kt))?;
+                let (xb, pb) = refine(&kt, homogeneous(b, reversed)?, p, missing(&kt, ka))?;
                 (xa == xb && pa.len() == pb.len()).then_some(())?;
                 Some((map, refined_gap(&pa, &pb)))
             })
@@ -770,41 +764,63 @@ fn homogeneous(c: &NurbsCurve<3>, reversed: bool) -> Option<Vec<[Ivl; 4]>> {
 fn missing(x: &[f64], y: &[f64]) -> Vec<f64> {
     let mut out = Vec::new();
     let mut rest = y;
+    let mut have = x.iter().copied().peekable();
     while let Some(&v) = rest.first() {
         let many = rest.iter().take_while(|&&k| k == v).count();
-        let have = x.iter().filter(|&&k| k == v).count();
-        out.extend(std::iter::repeat_n(v, many.saturating_sub(have)));
+        while have.next_if(|&k| k < v).is_some() {}
+        let mut count = 0;
+        while have.next_if(|&k| k == v).is_some() {
+            count += 1;
+        }
+        out.extend(std::iter::repeat_n(v, many.saturating_sub(count)));
         rest = rest.get(many..).unwrap_or_default();
     }
     out
 }
 
-/// Boehm's insertion of the knot `u` once into a curve of degree `p` with these knots and
-/// homogeneous points, enclosed; `None` where `u` is not inside the knot range.
-fn insert(knots: &mut Vec<f64>, points: &mut Vec<[Ivl; 4]>, p: usize, u: f64) -> Option<()> {
-    let n = points.len();
-    if !(*knots.get(p)? < u && u < *knots.get(n)?) {
-        return None;
+/// Insert the missing knots in increasing order. Boehm's rule at span k
+/// keeps rows through k-p, mixes the following p rows and shifts the tail.
+/// Keep the tail unread instead of shifting it on every insertion. The
+/// upper knots i+p of all the mixes are in that untouched tail. Updating
+/// backwards preserves both inputs and the interval rounding at each mix.
+fn refine(
+    knots: &[f64],
+    points: Vec<[Ivl; 4]>,
+    p: usize,
+    extra: Vec<f64>,
+) -> Option<(Vec<f64>, Vec<[Ivl; 4]>)> {
+    if extra.is_empty() {
+        return Some((knots.to_vec(), points));
     }
-    let k = knots.iter().rposition(|&x| x <= u)?;
-    let mut out = Vec::with_capacity(n + 1);
-    for i in 0..=n {
-        out.push(if i + p <= k {
-            *points.get(i)?
-        } else if i > k {
-            *points.get(i - 1)?
-        } else {
-            let (ui, up) = (Ivl::from(*knots.get(i)?), Ivl::from(*knots.get(i + p)?));
+    let (lo, hi) = (*knots.get(p)?, *knots.get(points.len())?);
+    let mut xa = Vec::with_capacity(knots.len() + extra.len());
+    let mut pa = Vec::with_capacity(points.len() + extra.len());
+    let mut remaining = points.into_iter();
+    let mut rest = knots;
+    for u in extra {
+        if !(lo < u && u < hi) {
+            return None;
+        }
+        let count = rest.iter().take_while(|&&v| v <= u).count();
+        xa.extend_from_slice(rest.get(..count)?);
+        rest = rest.get(count..)?;
+        let k = xa.len().checked_sub(1)?;
+        pa.extend(remaining.by_ref().take((k + 1).checked_sub(pa.len())?));
+        pa.push(*pa.last()?);
+        for i in (k.checked_sub(p)? + 1..=k).rev() {
+            let ui = Ivl::from(*xa.get(i)?);
+            let up = Ivl::from(*rest.get(i + p - k - 1)?);
             let alpha = Ivl::from(u).sub_ulp(ui).div_ulp(up.sub_ulp(ui));
             let beta = Ivl::from(1.0).sub_ulp(alpha);
             let mix = |x: Ivl, y: Ivl| alpha.mul_ulp(x).add_ulp(beta.mul_ulp(y));
-            let ([x0, x1, x2, x3], [y0, y1, y2, y3]) = (*points.get(i)?, *points.get(i - 1)?);
-            [mix(x0, y0), mix(x1, y1), mix(x2, y2), mix(x3, y3)]
-        });
+            let ([x0, x1, x2, x3], [y0, y1, y2, y3]) = (*pa.get(i)?, *pa.get(i - 1)?);
+            *pa.get_mut(i)? = [mix(x0, y0), mix(x1, y1), mix(x2, y2), mix(x3, y3)];
+        }
+        xa.push(u);
     }
-    knots.insert(k + 1, u);
-    *points = out;
-    Some(())
+    xa.extend_from_slice(rest);
+    pa.extend(remaining);
+    Some((xa, pa))
 }
 
 /// [`Reparam::stray_bounds`]' bound from the two curves' homogeneous points on one basis:

@@ -91,6 +91,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::borrow::Cow;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
@@ -639,11 +640,58 @@ struct Enclosed {
     origin: Vec3,
     /// The box the feet's parameters were proved in, with the arcs about them.
     root: [Ivl; 4],
+    /// Rates in the same home as root, for the residual certificate.
+    slope: Option<[Ivl; 4]>,
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
-    /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
-    /// span's remainder from its ends.
-    high: Vec<[Hom<Ivl>; KNOT_ORDER - FOURTH]>,
+    /// Higher terms for the direct Taylor bound. Only a regular
+    /// residual knot can defer these until a span asks for them.
+    high: Option<Vec<High>>,
+}
+
+type High = [Hom<Ivl>; KNOT_ORDER - FOURTH];
+
+enum Remainder<'a> {
+    Residual(Vec<Hom<Ivl>>),
+    Direct(Cow<'a, [High]>, Cow<'a, [High]>),
+}
+
+fn residual_arc(blend: &Blend, layout: Layout) -> bool {
+    layout == Layout::Arc
+        && matches!(blend.size(), Size::Constant(_))
+        && !blend.touches()
+        && station::spline_offset(blend)
+}
+
+fn high_terms(c: &[Hom<Ser>]) -> Vec<High> {
+    c.iter()
+        .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
+        .collect()
+}
+
+impl Enclosed {
+    /// A residual certificate reads only the feet and their slopes at
+    /// the ends. For a span that needs the direct proof instead, solve
+    /// on the same piece, with the original origin and proved root.
+    fn higher(
+        &self,
+        blend: &Blend,
+        knot: &Knot,
+        memo: &mut SectionMemo,
+    ) -> Option<Cow<'_, [High]>> {
+        if let Some(high) = &self.high {
+            return Some(Cow::Borrowed(high));
+        }
+        let ts = Ivl::from(knot.t);
+        let side = Approach::Above;
+        let ov = station::over_met_on(blend, ts, side, knot.x, OFF_LINES).ok()?;
+        if ov.root != self.root {
+            return None;
+        }
+        let sol = station_solved(blend, ts, side, knot.x, &ov, KNOT_ORDER)?;
+        let c = exact_controls(blend, Layout::Arc, &sol, self.origin, Radii::Common, memo).ok()?;
+        Some(Cow::Owned(high_terms(&c)))
+    }
 }
 
 /// A scalar the sections' formulas run in: `f64` at a station, [`Ser`] over a span.
@@ -1777,7 +1825,20 @@ fn section_controls(
 
 /// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
 /// The box must stay in the home piece, also on a corrected wall.
+#[cfg(test)]
 fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+    foot_series_on(s, home, u, v, &PieceCache::new())
+}
+
+type PieceCache<'a> = core::cell::OnceCell<Option<taylor::Piece<'a>>>;
+
+fn foot_series_on<'a>(
+    s: &'a super::Support,
+    home: Home,
+    u: Ser,
+    v: Ser,
+    cache: &PieceCache<'a>,
+) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
     let sign = s.side().sign();
     let (corrected, s) = (s.corrected(), s.surface());
     if !home.holds(s, u.value(), v.value()) {
@@ -1809,10 +1870,13 @@ fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<S
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => {
-            let off = Off::of(s, corrected, near, home.sides).ok()?;
-            taylor::point(n, near, home.sides, off.as_ref(), u, v)?
-        }
+        Surface::Nurbs(n) => cache
+            .get_or_init(|| {
+                let off = Off::of(s, corrected, near, home.sides).ok()?;
+                taylor::Piece::new(n, near, home.sides, off.as_ref())
+            })
+            .as_ref()?
+            .point(u, v)?,
         Surface::Procedural(p) => return Some(oriented(procedural_series(p, near, u, v))),
     };
     let [x, y, z] = p;
@@ -1971,8 +2035,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
 
 /// The station's system at the feet's series `x`: its value and the feet;
 /// [`Unenclosed`] where a series is not finite.
-fn system_series(
-    blend: &Blend,
+fn system_series<'a>(
+    blend: &'a Blend,
+    pieces: &[PieceCache<'a>; 2],
     homes: [Home; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
@@ -1982,8 +2047,9 @@ fn system_series(
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
-    let (p1, m1) = foot_series(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
-    let (p2, m2) = foot_series(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
+    let [a, b] = pieces;
+    let (p1, m1) = foot_series_on(s1, h1, u1, v1, a).ok_or(Unenclosed::Other)?;
+    let (p2, m2) = foot_series_on(s2, h2, u2, v2, b).ok_or(Unenclosed::Other)?;
     // the spine's series to the feet's order: no coefficient past it is read
     let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;
@@ -2239,8 +2305,9 @@ fn station_solved_on(
 ) -> Option<Solved> {
     let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    let x = feet_series(blend, on, &spine, ov, order, Centres::Joined).ok()?;
-    system_series(blend, on, &x, &spine, ov.held, Centres::Joined)
+    let pieces = Default::default();
+    let x = feet_series(blend, &pieces, on, &spine, ov, order, Centres::Joined).ok()?;
+    system_series(blend, &pieces, on, &x, &spine, ov.held, Centres::Joined)
         .ok()
         .map(|(_, feet)| Solved {
             x,
@@ -2280,8 +2347,16 @@ pub(super) fn feet_coefficients_on(
 ) -> Result<[[Ivl; K]; 4], Unenclosed> {
     let homes = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    feet_series(blend, homes, &spine, ov, order, Centres::Apart)
-        .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
+    feet_series(
+        blend,
+        &Default::default(),
+        homes,
+        &spine,
+        ov,
+        order,
+        Centres::Apart,
+    )
+    .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
@@ -2296,20 +2371,29 @@ pub(super) fn system_slope(
 ) -> Option<[Ivl; 4]> {
     let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
-    let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine, held, Centres::Joined).ok()?;
+    // Only the coefficient of sigma in the system is requested. Products and
+    // compositions through first order depend only on the first two coefficients.
+    // The derivative of the circle centre is in the discarded feet, not the system.
+    let xs = x.map(|v| Ser::constant(Ivl::from(v)).to_order(2));
+    let (f, _) = system_series(
+        blend,
+        &Default::default(),
+        homes,
+        &xs,
+        &spine,
+        held,
+        Centres::Joined,
+    )
+    .ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
-/// The feet's parameters as series (module docs, step 2).
-fn feet_series(
-    blend: &Blend,
-    homes: [Home; 2],
-    spine: &SpineSer,
+/// Enclose the solution of J x = -c with the same preconditioner
+/// for all coefficients over this station box.
+fn linear_solver(
     ov: &Over,
-    order: usize,
-    centres: Centres,
-) -> Result<[Ser; 4], Unenclosed> {
+    refine: bool,
+) -> Result<impl Fn([Ivl; 4]) -> Result<[Ivl; 4], Unenclosed>, Unenclosed> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))
@@ -2339,13 +2423,7 @@ fn feet_series(
     if !(norm < 1.0) && scaled.is_none() {
         return Err(Unenclosed::Other);
     }
-    let order = order.clamp(1, K);
-    let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
-    for k in 1..order {
-        // the coefficient `k` reads the series to `sigma^k` only
-        let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, homes, &held, spine, ov.held, centres)?;
-        let ck = f.map(|s| s.at(k));
+    Ok(move |ck| {
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
         let radius = |d: Option<&[f64; 4]>, norm: f64| -> [f64; 4] {
@@ -2362,15 +2440,210 @@ fn feet_series(
             }
         }
         let ball = reach.map(|r| Ivl::new(-r, r));
-        for ((xi, yci), er) in x.iter_mut().zip(yc).zip(&e) {
-            let spread = er
-                .iter()
-                .zip(ball)
-                .fold(Ivl::from(0.0), |s, (&eik, b)| s + eik * b);
-            let v = -yci + spread;
-            if !v.is_finite() {
+        // A coefficient solves x = -Y c + (I - Y J) x. Both the
+        // original enclosure and its image contain every solution.
+        // Intersect before computing the next coefficient.
+        let image = |row: [Ivl; 4], b: [Ivl; 4], yci: Ivl| {
+            -yci + row
+                .into_iter()
+                .zip(b)
+                .fold(Ivl::from(0.0), |s, (eik, x)| s + eik * x)
+        };
+        let mut first = [Ivl::from(0.0); 4];
+        for ((slot, er), yci) in first.iter_mut().zip(e).zip(yc) {
+            *slot = image(er, ball, yci);
+            if !slot.is_finite() {
                 return Err(Unenclosed::Other);
             }
+        }
+        let mut answer = first;
+        for (((xi, old), er), yci) in answer.iter_mut().zip(first).zip(e).zip(yc) {
+            let v = if refine {
+                let next = image(er, first, yci);
+                if !next.is_finite() {
+                    return Err(Unenclosed::Other);
+                }
+                let lo = old.lo.max(next.lo);
+                let hi = old.hi.min(next.hi);
+                if lo > hi {
+                    return Err(Unenclosed::Other);
+                }
+                Ivl::new(lo, hi)
+            } else {
+                old
+            };
+            *xi = v;
+        }
+        Ok(answer)
+    })
+}
+
+/// A cubic H interpolates the exact feet and their first derivatives.
+/// F(t,H(t)) and its first derivative therefore vanish at both ends.
+/// Apply the Hermite bound to that residual (one series evaluation)
+/// and pull it back with the interval Jacobian, instead of recursively
+/// solving for four derivatives of the implicit feet. The mean-value
+/// matrix integrates J along the segment from H to the solution, so
+/// this needs every control point inside the same proved root box.
+pub(super) fn residual_fourth(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ov: &Over,
+    exact: [[Ivl; 4]; 4],
+    h: Ivl,
+) -> Option<[f64; 4]> {
+    residual_system(blend, ts, mid, ov, exact, h).map(|(_, v)| v)
+}
+
+/// The same residual also supplies the feet along H, for the section
+/// controls. Both uses are restricted to ordinary spline/plane offsets
+/// where Joined and Apart are the same system.
+fn residual_system(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ov: &Over,
+    exact: [[Ivl; 4]; 4],
+    h: Ivl,
+) -> Option<(Feet<Ser>, [f64; 4])> {
+    if !(h.lo > 0.)
+        || !station::spline_offset(blend)
+        || !exact.iter().all(|&row| breaks::within(row, ov.root))
+    {
+        return None;
+    }
+    let solve = linear_solver(ov, true).ok()?;
+    let x = core::array::from_fn(|i| {
+        let [a, b, c, d] = exact.map(|p| p.get(i).copied().unwrap_or_else(Ivl::whole));
+        // Derivative control polygons, divided by the factorial.
+        let first = |p: Ivl, q: Ivl| Ivl::from(3.) * (q - p) / h;
+        let (e, f, g) = (first(a, b), first(b, c), first(c, d));
+        let (l, r) = ((f - e) / h, (g - f) / h);
+        let mut s = Ser::constant(a.hull(b).hull(c).hull(d)).to_order(FOURTH + 1);
+        let [_, one, two, three, ..] = &mut s.c;
+        *one = e.hull(f).hull(g);
+        *two = l.hull(r);
+        *three = (r - l) / (Ivl::from(3.) * h);
+        s
+    });
+    let homes = station::homes_on(mid, OFF_LINES);
+    let spine = spine_series(blend, ts, Approach::Above);
+    let (f, feet) = system_series(
+        blend,
+        &Default::default(),
+        homes,
+        &x,
+        &spine,
+        ov.held,
+        Centres::Apart,
+    )
+    .ok()?;
+    let v = solve(f.map(|s| s.at(FOURTH))).ok()?.map(Ivl::mag);
+    v.iter().all(|x| x.is_finite()).then_some((feet, v))
+}
+
+/// Values on the true root box and bounds on the Hermite error
+/// divided by h^4/16, one homogeneous coordinate at a time.
+struct ResidualControls {
+    values: Vec<Hom<Ser>>,
+    error: Vec<Hom<Ivl>>,
+}
+
+/// C(t,H(t)) matches the exact controls and their first derivatives
+/// at the ends. Add its Hermite error to the change from H to the true
+/// feet. The latter is bounded by the directional derivative of C on
+/// the root box with time held fixed, in every displacement direction
+/// enclosed by `residual_system`. Both terms carry the same `h^4/16`.
+fn residual_controls(
+    blend: &Blend,
+    ts: Ivl,
+    mid: [f64; 4],
+    ends: [(&Knot, &Enclosed); 2],
+    ov: &Over,
+    o: Vec3,
+) -> Option<ResidualControls> {
+    let [(a, ea), (b, eb)] = ends;
+    let h = Ivl::from(b.t) - Ivl::from(a.t);
+    let homes = breaks::homes(blend, mid);
+    let at = |k: &Knot, e: &Enclosed| {
+        breaks::carried(homes, breaks::homes(blend, k.x), e.root, e.slope?)
+    };
+    let (a, da) = at(a, ea)?;
+    let (b, db) = at(b, eb)?;
+    let add = |mut p: [Ivl; 4], d: [Ivl; 4], step: Ivl| {
+        for (x, v) in p.iter_mut().zip(d) {
+            *x = *x + step * v;
+        }
+        p
+    };
+    let step = h / Ivl::from(3.);
+    let exact = [a, add(a, da, step), add(b, db, -step), b];
+    let (feet, err) = residual_system(blend, ts, mid, ov, exact, h)?;
+    let cubic = controls(Layout::Arc, &feet, o)?;
+    let mut path = ov.root.map(|v| Ser::constant(v).to_order(2));
+    for (s, r) in path.iter_mut().zip(err) {
+        let [_, one, ..] = &mut s.c;
+        *one = Ivl::new(-r, r);
+    }
+    let spine = spine_series(blend, ts, Approach::Above);
+    let fix = |s: Ser| Ser::constant(s.value()).to_order(2);
+    let fixed = (spine.0.map(fix), spine.1.map(fix), fix(spine.2));
+    let on = station::homes_on(mid, OFF_LINES);
+    let (_, segment) = system_series(
+        blend,
+        &Default::default(),
+        on,
+        &path,
+        &fixed,
+        ov.held,
+        Centres::Apart,
+    )
+    .ok()?;
+    let values = controls(Layout::Arc, &segment, o)?;
+    let error = cubic
+        .into_iter()
+        .zip(&values)
+        .map(|(h, s)| {
+            let mut row = h.map(|v| v.at(FOURTH));
+            for (c, v) in row.iter_mut().zip(s) {
+                let r = (Ivl::from(c.mag()) + Ivl::from(v.at(1).mag())).hi;
+                *c = Ivl::new(-r, r);
+            }
+            row
+        })
+        .collect();
+    Some(ResidualControls { values, error })
+}
+
+/// The feet's parameters as series (module docs, step 2).
+fn feet_series<'a>(
+    blend: &'a Blend,
+    pieces: &[PieceCache<'a>; 2],
+    homes: [Home; 2],
+    spine: &SpineSer,
+    ov: &Over,
+    order: usize,
+    centres: Centres,
+) -> Result<[Ser; 4], Unenclosed> {
+    // On cubic and higher patches the varying basis contributes
+    // through the third derivative and beyond. Width lost in the
+    // first corrections propagates to all those coefficients. Pay
+    // for a second inclusion there. Keep the existing subdivision
+    // on elementary walls and their linear or conic spline forms:
+    // a different end span can change the rib at a shallow joint.
+    let refine = blend.supports().iter().any(|s| {
+        matches!(s.surface(), Surface::Nurbs(n) if n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3)
+    });
+    let solve = linear_solver(ov, refine)?;
+    let order = order.clamp(1, K);
+    let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
+    for k in 1..order {
+        // the coefficient `k` reads the series to `sigma^k` only
+        let held = x.map(|s| s.to_order(k + 1));
+        let (f, _) = system_series(blend, pieces, homes, &held, spine, ov.held, centres)?;
+        let ck = f.map(|s| s.at(k));
+        for (xi, v) in x.iter_mut().zip(solve(ck)?) {
             if let Some(slot) = xi.c.get_mut(k) {
                 *slot = v;
             }
@@ -2497,16 +2770,66 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
-    let frame = if how.samples() {
-        None
-    } else {
-        mitre::frame(blend, layout)
-    };
-    knot_with(blend, layout, t, memo, how, frame.as_ref(), Radii::Common)
+    SpanStation::new(blend).knot(layout, t, memo, how)
+}
+
+/// The certified midpoint and a subdivision knot can ask for the same
+/// station. Keep it only for the current span of this blend, and only
+/// reuse an identical parameter (even when division computes the
+/// midpoint by a different formula). Sampled knots never read it.
+struct SpanStation<'a> {
+    blend: &'a Blend,
+    mid: Option<(Station, Result<Over, station::Miss>)>,
+}
+
+impl<'a> SpanStation<'a> {
+    fn new(blend: &'a Blend) -> Self {
+        Self { blend, mid: None }
+    }
+
+    fn solve(&self, t: f64) -> Result<(Station, Result<Over, station::Miss>), StationError> {
+        let [a, b] = self.blend.supports();
+        let [p, q] = [a.rail().point(t), b.rail().point(t)];
+        station::solve_over(self.blend, t, [p.x, p.y, q.x, q.y])
+    }
+
+    fn middle(&mut self, t: f64) -> Result<Station, StationError> {
+        let value = self.solve(t)?;
+        let st = value.0;
+        self.mid = Some(value);
+        Ok(st)
+    }
+
+    fn take(&mut self, t: f64) -> Result<(Station, Result<Over, station::Miss>), StationError> {
+        if self
+            .mid
+            .as_ref()
+            .is_some_and(|(s, _)| s.t().to_bits() == t.to_bits())
+            && let Some(s) = self.mid.take()
+        {
+            return Ok(s);
+        }
+        self.solve(t)
+    }
+
+    fn knot(
+        &mut self,
+        layout: Layout,
+        t: f64,
+        memo: &mut SectionMemo,
+        how: How,
+    ) -> Result<Knot, NetError> {
+        let frame = if how.samples() {
+            None
+        } else {
+            mitre::frame(self.blend, layout)
+        };
+        knot_with(self, layout, t, memo, how, frame.as_ref(), Radii::Common)
+    }
 }
 
 fn knot_with(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     t: f64,
     memo: &mut SectionMemo,
@@ -2514,20 +2837,21 @@ fn knot_with(
     frame: Option<&mitre::Mitre>,
     radii: Radii,
 ) -> Result<Knot, NetError> {
+    let blend = read.blend;
     let proved = !how.samples();
-    let (near, x, origin) = if proved {
-        let s = station::solve(blend, t).map_err(NetError::Station)?;
+    let (near, x, origin, above_box) = if proved {
+        let (s, over) = read.take(t).map_err(NetError::Station)?;
         let x = station_x(&s);
         // enclosed about the station's centre (row `MR1z`): an enclosure about the world's
         // origin carries each weight's width times the distance, so far out it is wider than
         // any allowance; the stored points are the middles moved back by their weights
         let origin = s.centre() - Point3::ORIGIN;
-        (s.near(), x, origin)
+        (s.near(), x, origin, over.ok())
     } else {
         let s = station::sampled(blend, t).map_err(NetError::Station)?;
         let x = feet_x(&s);
         let origin = s.centre - Point3::ORIGIN;
-        (s, x, origin)
+        (s, x, origin, None)
     };
     // Where a sampled net's foot stands on a crease of its wall its derivative along `t` takes
     // two values, one on each piece, and each span reads its own (the pin's stations on a knot
@@ -2559,6 +2883,9 @@ fn knot_with(
     if held && !proved && !(at_spine && on_line) {
         return sampled_knot(blend, layout, &near, x, two, memo, how);
     }
+    // Keep both pieces at every one-sided station. Only a single,
+    // unpinned side can be reconstructed from the stored knot alone.
+    let defer = proved && !two && frame.is_none() && residual_arc(blend, layout);
     let mut side = |a| {
         series_side(
             blend,
@@ -2568,7 +2895,17 @@ fn knot_with(
             origin,
             a,
             if a == Approach::Below { below } else { above },
-            proved,
+            if !proved {
+                KnotBox::Sampled
+            } else if a == Approach::Above
+                && above == OFF_LINES
+                && let Some(ov) = &above_box
+            {
+                KnotBox::Station(ov)
+            } else {
+                KnotBox::Prove
+            },
+            defer,
             frame,
             radii,
             memo,
@@ -2602,10 +2939,20 @@ fn knot_with(
 /// The control points on one side of a span end, and that side's derivatives.
 type SeriesSide = (Vec<Hom<f64>>, Side);
 
+/// The station proof already contains the point box for the
+/// unpinned upper piece. A different side or a pinned coordinate
+/// still needs the ordinary one-sided enclosure.
+#[derive(Clone, Copy)]
+enum KnotBox<'a> {
+    Sampled,
+    Prove,
+    Station(&'a Over),
+}
+
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
 /// side: the control points and what the span on that side reads. A foot on one of `lines`
 /// (at a knot of the spine, [`knot_lines`]) is read on that side's piece.
-/// `proved`: the series about the box Krawczyk's test proves there
+/// For a proved station take the series about the box Krawczyk's test proves there
 /// ([`station::over_met_on`]), with what it encloses; else about the point
 /// ([`point_over`]), enclosing nothing. `None` where the series is not reached.
 #[expect(
@@ -2620,38 +2967,52 @@ fn series_side(
     origin: Vec3,
     approach: Approach,
     lines: Lines,
-    proved: bool,
+    proof: KnotBox<'_>,
+    defer: bool,
     frame: Option<&mitre::Mitre>,
     radii: Radii,
     memo: &mut SectionMemo,
 ) -> Result<Option<SeriesSide>, NetError> {
     let ts = Ivl::from(t);
-    // about a point nothing is proved to stand at, two forms need not meet
+    let proved = !matches!(proof, KnotBox::Sampled);
     let radii = if proved { radii } else { Radii::Apart };
-    let ov = if proved {
-        station::over_met_on(blend, ts, approach, x, lines).ok()
+    let own;
+    let ov = if let KnotBox::Station(ov) = proof {
+        ov
     } else {
-        point_over(blend, t, approach, x, lines)
-    };
-    let Some(ov) = ov else {
-        return Ok(None);
+        own = if proved {
+            station::over_met_on(blend, ts, approach, x, lines).ok()
+        } else {
+            point_over(blend, t, approach, x, lines)
+        };
+        let Some(ov) = own.as_ref() else {
+            return Ok(None);
+        };
+        ov
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
+    let mut slope = None;
     let c = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ov.root, x, t); 2], ts, origin) else {
             return Ok(None);
         };
         c
     } else {
-        let order = if proved {
+        // Keep the quadratic term too: evaluating a reciprocal or
+        // square root with a linear series alone can turn its Horner
+        // product into constant scaling and shift the stored tangent.
+        let order = if defer {
+            3
+        } else if proved {
             KNOT_ORDER
         } else {
             sampled_order(blend, layout)
         };
-        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, &ov, order) else {
+        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, ov, order) else {
             return Ok(None);
         };
+        slope = Some(sol.x.map(|t| t.at(1)));
         match exact_controls(blend, layout, &sol, origin, radii, memo) {
             Ok(c) => c,
             Err(smooth::Fail::Apart) => return Err(NetError::EnclosuresApart { t: [t, t] }),
@@ -2661,12 +3022,10 @@ fn series_side(
     let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
         root: ov.root,
+        slope,
         q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
         dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
-        high: c
-            .iter()
-            .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
-            .collect(),
+        high: (!defer).then(|| high_terms(c)),
     };
     if c.len() != layout.controls() {
         return Ok(None);
@@ -2706,7 +3065,16 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
             let ov = point_over(blend, t, approach, x, on)?;
             let homes = station::homes_on(x, on);
             let spine = spine_series(blend, Ivl::from(t), approach);
-            let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
+            let rate = feet_series(
+                blend,
+                &Default::default(),
+                homes,
+                &spine,
+                &ov,
+                2,
+                Centres::Joined,
+            )
+            .ok()?;
             return Some(rate.map(|s| s.at(1).mid()));
         }
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
@@ -3428,17 +3796,34 @@ fn closed_controls(
     agree.then(|| sq.controls_over(blend, ts, corner, o))
 }
 
-/// The station's series over the span `a..b` (`ts`), about the home `x` of its middle
+/// Start the interval test from the sweep of the two proved ends,
+/// as for a contact rail. The ordinary enclosure can
+/// cross a nearby knot line when a nearly stationary offset amplifies
+/// a wide initial residual. The centred start projects the change of
+/// the section plane through the inverse Jacobian before widening.
+/// Only the seed is estimated. The complete span must still prove a
+/// unique solution in this box, with both ends on that branch.
+fn swept_box(blend: &Blend, ends: [&Enclosed; 2], x: [f64; 4], ts: Ivl) -> Option<Over> {
+    let [a, b] = ends;
+    let mut radius = [0.; 4];
+    for (((r, p), q), m) in radius.iter_mut().zip(a.root).zip(b.root).zip(x) {
+        let reach = (p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs());
+        *r = super::rail::sweep(reach, m);
+    }
+    let ov = station::over_box_met(blend, ts, x, radius, station::Held::Read).ok()?;
+    (breaks::within(a.root, ov.region) && breaks::within(b.root, ov.region)).then_some(ov)
+}
+
+/// The station's enclosure over the span `a..b` (`ts`), about the home `x` of its middle
 /// station, on the branch of the ends' sections `ea` and `eb`; else the certificate's answer
-/// for the span: a break where the span crosses one, else over. With it, how far its balls
-/// stand on the corrected wall from the stored one's ([`station::beside`]).
-fn span_solved(
+/// for the span: a break where the span crosses one, else over.
+fn span_box(
     blend: &Blend,
     [a, b]: [&Knot; 2],
     [ea, eb]: [&Enclosed; 2],
     x: [f64; 4],
     ts: Ivl,
-) -> Result<(Solved, f64), Cert> {
+) -> Result<Over, Cert> {
     let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
         return Err(if crosses(blend, a, b, x) {
             Cert::Failed(Undecided::Break)
@@ -3457,6 +3842,17 @@ fn span_solved(
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
     }
+    Ok(ov)
+}
+
+fn span_solved(
+    blend: &Blend,
+    [a, b]: [&Knot; 2],
+    [ea, eb]: [&Enclosed; 2],
+    x: [f64; 4],
+    ts: Ivl,
+) -> Result<(Solved, f64), Cert> {
+    let ov = span_box(blend, [a, b], [ea, eb], x, ts)?;
     let solved = || {
         let sol = station_solved(blend, ts, Approach::Above, x, &ov, K)?;
         let beside = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov)?;
@@ -3497,7 +3893,7 @@ fn certify(
 ) -> Cert {
     let frame = mitre::frame(blend, layout);
     certify_with(
-        blend,
+        &mut SpanStation::new(blend),
         layout,
         [a, b],
         stored,
@@ -3509,7 +3905,7 @@ fn certify(
 }
 
 fn certify_with(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     [a, b]: [&Knot; 2],
     stored: &[Vec<Hom<f64>>],
@@ -3518,6 +3914,7 @@ fn certify_with(
     frame: Option<&mitre::Mitre>,
     radii: Radii,
 ) -> Cert {
+    let blend = read.blend;
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
@@ -3535,13 +3932,14 @@ fn certify_with(
         return Cert::Over(f64::INFINITY);
     }
     let mid = 0.5 * (a.t + b.t);
-    let Ok(sm) = station::solve(blend, mid) else {
+    let Ok(sm) = read.middle(mid) else {
         return Cert::Over(f64::INFINITY);
     };
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
     let mut beside = 0.0;
+    let mut residual = None;
     let exact = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
             return Cert::Over(f64::INFINITY);
@@ -3550,19 +3948,47 @@ fn certify_with(
     } else if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
     } else {
-        let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {
-            Ok((sol, off)) => {
-                beside = off;
-                sol
+        let ov = match span_box(blend, [a, b], [ea, eb], x, ts) {
+            Ok(ov) => ov,
+            // Retain every existing proof, including those read from
+            // earlier records. A real piece crossing is still a break.
+            Err(e @ Cert::Over(_)) if residual_arc(blend, layout) && !crosses(blend, a, b, x) => {
+                let Some(ov) = swept_box(blend, [ea, eb], x, ts) else {
+                    return e;
+                };
+                ov
             }
-            Err(cert) => return cert,
+            Err(e) => return e,
         };
-        match exact_controls(blend, layout, &sol, o, radii, memo) {
-            Ok(c) => c,
-            Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
-            Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
-            Err(smooth::Fail::Apart) => return Cert::Apart,
+        let Some(off) = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov) else {
+            return Cert::Over(f64::INFINITY);
+        };
+        beside = off;
+        if residual_arc(blend, layout)
+            && let Some(bound) = residual_controls(blend, ts, x, [(a, ea), (b, eb)], &ov, o)
+        {
+            residual = Some(bound.error);
+            bound.values
+        } else {
+            let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
+                return Cert::Over(f64::INFINITY);
+            };
+            match exact_controls(blend, layout, &sol, o, radii, memo) {
+                Ok(c) => c,
+                Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
+                Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+                Err(smooth::Fail::Apart) => return Cert::Apart,
+            }
         }
+    };
+    let remainder = if let Some(err) = residual {
+        Remainder::Residual(err)
+    } else {
+        let (Some(left), Some(right)) = (ea.higher(blend, a, memo), eb.higher(blend, b, memo))
+        else {
+            return Cert::Over(f64::INFINITY);
+        };
+        Remainder::Direct(left, right)
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
@@ -3605,17 +4031,25 @@ fn certify_with(
             return Cert::Over(f64::INFINITY);
         }
         reach = reach.hull(mag3([x / w, y / w, z / w]));
-        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb), Some(&a4), Some(&b4)) = (
-            ea.q.get(j),
-            ea.dq.get(j),
-            eb.q.get(j),
-            eb.dq.get(j),
-            ea.high.get(j),
-            eb.high.get(j),
-        ) else {
+        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb)) =
+            (ea.q.get(j), ea.dq.get(j), eb.q.get(j), eb.dq.get(j))
+        else {
             return Cert::Failed(Undecided::Break);
         };
-        let [x4, y4, z4, w4] = fourth_over(q, &a4.map(sa), &b4.map(sb), half);
+        let [x4, y4, z4, w4] = match &remainder {
+            Remainder::Residual(err) => {
+                let Some(&v) = err.get(j) else {
+                    return Cert::Over(f64::INFINITY);
+                };
+                v
+            }
+            Remainder::Direct(left, right) => {
+                let (Some(a4), Some(b4)) = (left.get(j), right.get(j)) else {
+                    return Cert::Failed(Undecided::Break);
+                };
+                fourth_over(q, &a4.map(sa), &b4.map(sb), half)
+            }
+        };
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
         interp_x = interp_x.max(e4x.hi);
@@ -4667,14 +5101,13 @@ impl Blend {
             return Err(NetError::EndSliver { t });
         }
         meet_at_ends(&mut knots, tolerance, [true, true]);
-        let pieces = Open::between(&knots).collect();
         finish(
             self,
             along,
             tolerance,
             fit,
             layout,
-            (pieces, &held),
+            (&knots, &held),
             budget,
             stop,
             &mut memo,
@@ -4868,7 +5301,7 @@ impl Blend {
         let mut spend = Spend::new(budget, stop);
         let mut each: Vec<(usize, Laid)> = Vec::new();
         for ((k, spans), tight) in done.into_iter().zip(&tights) {
-            let spans = bend::bent(tight, spans, &[], &mut spend, &mut memo)?;
+            let spans = bend::bent(tight, spans, &[], &[], &mut spend, &mut memo)?;
             each.extend(spans.into_iter().map(|l| (k, l)));
         }
         let done: Vec<Laid> = cut_run_ons(&tights, each, &mut spend, &mut memo)?
@@ -5357,14 +5790,24 @@ fn finish(
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    pieces: (Vec<Piece>, &[f64]),
+    (knots, held): (&[Knot], &[f64]),
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<BlendNet, NetError> {
+    let pieces = Open::between(knots).collect();
     let done = decide(
-        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
+        blend,
+        along,
+        tolerance,
+        fit,
+        layout,
+        (pieces, held),
+        budget,
+        stop,
+        memo,
+        how,
     )?;
     let tight = Tight {
         blend,
@@ -5375,7 +5818,7 @@ fn finish(
         how,
     };
     let mut spend = Spend::new(budget, stop);
-    let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
+    let done = bend::bent(&tight, done, &[], knots, &mut spend, memo)?;
     let done = cut_run_on(tight, done, &mut spend, memo)?;
     build(
         blend,
@@ -5470,7 +5913,7 @@ fn decide(
             if over
                 && (crease.is_some() || p.depth < MAX_DEPTH || nearer)
                 && bisect(
-                    blend,
+                    &mut SpanStation::new(blend),
                     layout,
                     (p.lo.clone(), p.hi.clone()),
                     crease,
@@ -5501,11 +5944,22 @@ fn decide(
             ends.push(Some((p.lo, p.hi)));
             continue;
         }
+        let mut read = SpanStation::new(blend);
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
         } else {
             let rows = coefs(&p.lo, &p.hi);
-            certify(blend, layout, &p.lo, &p.hi, &rows, allow, memo)
+            let frame = mitre::frame(blend, layout);
+            certify_with(
+                &mut read,
+                layout,
+                [&p.lo, &p.hi],
+                &rows,
+                allow,
+                memo,
+                frame.as_ref(),
+                Radii::Common,
+            )
         };
         let split = |why: Undecided, sampled: f64| -> bool {
             p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= allow)
@@ -5517,7 +5971,7 @@ fn decide(
                 // an interior station, the proved span is still valid.
                 if p.depth < MAX_DEPTH
                     && divide(
-                        blend,
+                        &mut read,
                         layout,
                         &p.lo,
                         &p.hi,
@@ -5546,13 +6000,13 @@ fn decide(
                     let parts = parts_for(bound / allow, p.depth);
                     (parts > 2
                         && divide(
-                            blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
+                            &mut read, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
                         )
                         .is_some())
                     .then_some(None)
                     .or_else(|| {
                         bisect(
-                            blend,
+                            &mut read,
                             layout,
                             (p.lo.clone(), p.hi.clone()),
                             None,
@@ -5578,7 +6032,7 @@ fn decide(
                 let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 if split(why, s) {
                     match bisect(
-                        blend,
+                        &mut read,
                         layout,
                         (p.lo.clone(), p.hi.clone()),
                         None,
@@ -6008,7 +6462,7 @@ fn parts_for(ratio: f64, depth: usize) -> usize {
 /// reached, for the caller to halve instead.
 #[allow(clippy::too_many_arguments)]
 fn divide(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     lo: &Knot,
     hi: &Knot,
@@ -6025,7 +6479,7 @@ fn divide(
         if !(t > lo.t && t < hi.t) || inner.last().is_some_and(|k: &Knot| !(t > k.t)) {
             return None;
         }
-        inner.push(knot(blend, layout, t, memo, How::Certified).ok()?);
+        inner.push(read.knot(layout, t, memo, How::Certified).ok()?);
     }
     let deeper = depth + (parts - 1).bit_width() as usize;
     let mut ends = Vec::with_capacity(parts + 1);
@@ -6169,7 +6623,7 @@ fn jumps_beside(
 /// row left spans of 0.85 mm no halving).
 #[allow(clippy::too_many_arguments)]
 fn bisect(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     (lo, hi): (Knot, Knot),
     at: Option<Knot>,
@@ -6178,6 +6632,7 @@ fn bisect(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<(), Option<SpanProof>> {
+    let blend = read.blend;
     let halved = at.is_none();
     let mid = at.as_ref().map_or(0.5 * (lo.t + hi.t), |m| m.t);
     if !(mid > lo.t && mid < hi.t) {
@@ -6187,7 +6642,7 @@ fn bisect(
             why: Undecided::Floor,
         }));
     }
-    let Ok(m) = at.map_or_else(|| knot(blend, layout, mid, memo, how), Ok) else {
+    let Ok(m) = at.map_or_else(|| read.knot(layout, mid, memo, how), Ok) else {
         let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
@@ -6814,7 +7269,7 @@ impl BlendNet {
                 }
                 let mut at_knot = |t| {
                     knot_with(
-                        blend,
+                        &mut SpanStation::new(blend),
                         self.layout,
                         t,
                         &mut memo,
@@ -6834,7 +7289,7 @@ impl BlendNet {
                 let hi = at_knot(b)?;
                 let same = frame.is_none() || span.rows == coefs(&lo, &hi);
                 let proof = certify_with(
-                    blend,
+                    &mut SpanStation::new(blend),
                     self.layout,
                     [&lo, &hi],
                     &span.rows,
@@ -7758,7 +8213,7 @@ impl BlendNet {
         let mut spend = Spend::new(budget, stop);
         // a crease the net stores stays one
         let stay = bend::creases(self.laid(), self.layout, self.tolerance);
-        let done = bend::bent(&tight, done, &stay, &mut spend, &mut memo)?;
+        let done = bend::bent(&tight, done, &stay, &[], &mut spend, &mut memo)?;
         let done = cut_run_on(tight, done, &mut spend, &mut memo)?;
         build(
             blend,

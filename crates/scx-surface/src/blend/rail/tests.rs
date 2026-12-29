@@ -3549,3 +3549,96 @@ fn a_kink_of_a_closed_support_turns_on_every_copy() {
         assert!((foot - 8.0 * lift).abs() <= 1e-12, "{lift}: {foot}");
     }
 }
+/// A plane with a nonuniform cubic parameter x(u), against a second
+/// plane. The inverse parameter on the rail is not itself cubic.
+#[test]
+fn the_rail_of_a_cubic_parameter_keeps_its_certified_bound() {
+    let points = [0., 1., 2., 4.]
+        .into_iter()
+        .flat_map(|x| [[x, 0., 2.], [x, 0., 0.]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap(),
+        KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let b = blend(
+        [plane(Point3::ORIGIN, UP, Vec3::X), Surface::Nurbs(n.into())],
+        Curve::Line(Line::new(Point3::new(0., 1., 1.), Vec3::X).unwrap()),
+        1.,
+    );
+    let at = |t| {
+        knot(
+            &b,
+            t,
+            [Point2::new(t, 1.), Point2::new(0.5, 0.5)],
+            Approach::Above,
+        )
+    };
+    let a = at(1.625);
+    let z = at(1.645);
+    let s = b.rail_span(&a, &z).unwrap();
+    let (dev, gap, _) = seen(&b, &a, &s);
+    assert!(dev <= 1. && gap <= 1., "{dev} {gap}");
+}
+
+/// A periodic cylinder, degree elevated in homogeneous coordinates.
+/// The offset has only 1/20 of the original circumferential speed.
+/// Both orderings must enclose the rail, including its non-linear
+/// parameter on the spline, across a single nontrivial span.
+#[test]
+fn tight_round_on_a_rational_wall_keeps_both_rail_bounds() {
+    let q = 2.0_f64.sqrt();
+    let w = (1.0 + q) / 3.0;
+    let a = 2.0 * q / (1.0 + q);
+    let mut row = [[2., 0.], [2., a], [a, 2.]];
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for _ in 0..4 {
+        for ([x, y], weight) in row.into_iter().zip([1., w, w]) {
+            points.extend([[x, y, 4.], [x, y, 0.]]);
+            weights.extend([weight; 2]);
+        }
+        row = row.map(|[x, y]| [-y, x]);
+    }
+    points.extend([[2., 0., 4.], [2., 0., 0.]]);
+    weights.extend([1.; 2]);
+    let wall = Surface::Nurbs(
+        NurbsSurface::new(
+            KnotVector::new(
+                3,
+                vec![
+                    0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 4., 4., 4., 4.,
+                ],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            Net::new(13, 2, points).unwrap(),
+            Some(Net::new(13, 2, weights).unwrap()),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap()
+        .into(),
+    );
+    let cap = plane(Point3::ORIGIN, UP, Vec3::X);
+    let frame = Frame::new(Point3::ORIGIN, UP, Vec3::X).unwrap();
+    let spine = Curve::Circle(Circle::new(frame, mm(2.), Sense::Forward).unwrap());
+    for (first, u) in [(true, 0.5), (false, 0.5), (true, 4.5), (false, -3.5)] {
+        let mut sides = [wall.clone(), cap.clone()];
+        let mut seed = [Point2::new(u, 0.525), Point2::new(0.07, 0.07)];
+        if !first {
+            sides.swap(0, 1);
+            seed.swap(0, 1);
+        }
+        let b = blend(sides, spine.clone(), 1.9);
+        let start = knot(&b, 0.785, seed, Approach::Above);
+        let end = knot(&b, 0.787, seed, Approach::Below);
+        let span = b.rail_span(&start, &end).unwrap();
+        let (dev, gap, _) = seen(&b, &start, &span);
+        assert!(dev <= 1. && gap <= 1., "{dev} {gap}");
+        assert!(span.bound().into_iter().all(|v| v < 5e-6));
+    }
+}

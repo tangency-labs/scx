@@ -849,6 +849,21 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// Third partials of a single spline piece, for the change in
+    /// the first derivatives of a normal offset on that piece.
+    pub(crate) fn spline_jet3(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 3>> {
+        let (Surface::Nurbs(n), Home::Span(span)) = (self.surface, self.home) else {
+            return None;
+        };
+        let jet = n
+            .formula()
+            .partials_over_piece::<3>(span.spans, span.cell(n, [u, v]), About::Middle)
+            .ok()?;
+        jet.iter()
+            .all(|(_, p)| p.iter().all(|x| x.is_finite()))
+            .then_some(jet)
+    }
+
     /// The point and partials to total order 4 over `u x v`, as [`Patch::jet`] encloses
     /// them: a NURBS piece through `partials_over_piece::<4>`, an analytic kind's formula in
     /// [`BoxJet`] (each coefficient over the box, scaled back to the partial). For a proof

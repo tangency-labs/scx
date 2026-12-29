@@ -510,6 +510,19 @@ pub(super) fn section_arc(
     work: &mut Work<'_>,
 ) -> Option<f64> {
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
+    section_between(s, c, d, [from, f], uv, work, None)
+}
+
+/// The same walk with the endpoint already evaluated at `uv`.
+fn section_between(
+    s: &Surface,
+    c: Vec3,
+    d: Vec3,
+    [from, f]: [Vec3; 2],
+    uv: Point2,
+    work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
+) -> Option<f64> {
     let ee = (f - from).dot(f - from);
     if matches!(s, Surface::Plane(_)) {
         return Some(ee.sqrt());
@@ -520,7 +533,7 @@ pub(super) fn section_arc(
         return Some(chord);
     }
     let mut len = 0.0;
-    walk_section(s, (c, d), from, uv, work, |_, weight, _, along| {
+    walk_section(s, (c, d), from, uv, work, cut, |_, weight, _, along| {
         len += weight * along.length();
     })?;
     len.is_finite().then_some(len)
@@ -553,10 +566,11 @@ fn walk_section(
     from: Vec3,
     uv: Point2,
     work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
     mut see: impl FnMut(f64, f64, Vec3, Vec3),
 ) -> Option<Point2> {
     let graph = cover::Graph::new(s, at, from, uv)?;
-    let places = cover::cover(&graph, uv, work)?;
+    let places = cover::cover(&graph, uv, work, cut)?;
     // the side of a line the span towards `to` is on
     let side = |at: Point2, to: Option<Point2>| {
         let to = to.unwrap_or(at);
@@ -710,6 +724,33 @@ fn held_at<T: Ring>(
     held: Held,
     work: &mut Work<'_>,
 ) -> Result<SizeAt<T>, usize> {
+    held_with(
+        blend,
+        size,
+        t,
+        c,
+        d,
+        uv,
+        held,
+        work,
+        &mut SectionReads::default(),
+    )
+}
+
+/// Carry the exact quadratures at Newton's accepted feet through
+/// the interval proof and final point evaluation. The spine
+/// parameter and heading stay fixed for the lifetime of the reads.
+fn held_with<T: Ring>(
+    blend: &Blend,
+    size: SizeAt<T>,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: Held,
+    work: &mut Work<'_>,
+    reads: &mut SectionReads,
+) -> Result<SizeAt<T>, usize> {
     if let SizeAt::Angled {
         d: ask,
         cos,
@@ -717,7 +758,7 @@ fn held_at<T: Ring>(
         on,
     } = size
     {
-        let (short, slope) = held_length(blend, on, t, c, d, uv, work)?;
+        let (short, slope) = reads.one(blend, on, t, (c, d), uv, work)?;
         return Ok(SizeAt::Angled {
             d: ask - T::lift(short),
             cos,
@@ -728,7 +769,7 @@ fn held_at<T: Ring>(
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
-    let lengths = held_lengths(blend, t, c, d, uv, work)?;
+    let lengths = reads.lengths(blend, t, (c, d), uv, work)?;
     let [(h1, _), (h2, _)] = lengths;
     let bind = match held {
         Held::Read => taper_bind(blend, t, c, d, uv, lengths, work),
@@ -758,9 +799,79 @@ fn held_lengths(
     work: &mut Work<'_>,
 ) -> Result<[(f64, Vec3); 2], usize> {
     Ok([
-        held_length(blend, 0, t, c, d, uv, work)?,
-        held_length(blend, 1, t, c, d, uv, work)?,
+        held_length(blend, 0, t, (c, d), uv, work, None)?,
+        held_length(blend, 1, t, (c, d), uv, work, None)?,
     ])
+}
+
+/// One Newton solve, at a single spine station. A held distance and
+/// its slope read only their own foot. In particular one side often
+/// settles before the other, and the wedge asks again at the accepted
+/// root. A correction near the rounding limit can alternate between
+/// two feet on one side while the other side is still moving.
+/// perf: keep both successful quadratures per side, with exact
+/// keys. No shared state, and no reuse at a different station.
+#[derive(Default)]
+struct SectionReads {
+    last: [[Option<SectionRead>; 2]; 2],
+    // The same immutable support on every iterate of this root.
+    cuts: [Option<Box<cover::Cut>>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct SectionRead {
+    key: [u64; 2],
+    value: (f64, Vec3),
+}
+
+impl SectionReads {
+    fn one(
+        &mut self,
+        blend: &Blend,
+        k: usize,
+        t: f64,
+        (c, d): (Vec3, Vec3),
+        uv: [Point2; 2],
+        work: &mut Work<'_>,
+    ) -> Result<(f64, Vec3), usize> {
+        let [last, before] = self.last.get_mut(k).ok_or(k)?;
+        let p = uv.get(k).ok_or(k)?;
+        let key = [p.x.to_bits(), p.y.to_bits()];
+        if !work.ended() {
+            if let Some(old) = last
+                && old.key == key
+            {
+                return Ok(old.value);
+            }
+            if let Some(old) = before
+                && old.key == key
+            {
+                return Ok(old.value);
+            }
+        }
+        let slot = self.cuts.get_mut(k).ok_or(k)?;
+        let s = blend.supports().get(k).ok_or(k)?;
+        if slot.is_none() && s.lead_at(t).is_none() && matches!(s.surface(), Surface::Nurbs(_)) {
+            *slot = cover::Cut::of(s.surface()).map(Box::new);
+        }
+        let value = held_length(blend, k, t, (c, d), uv, work, slot.as_deref_mut())?;
+        *before = last.replace(SectionRead { key, value });
+        Ok(value)
+    }
+
+    fn lengths(
+        &mut self,
+        blend: &Blend,
+        t: f64,
+        at: (Vec3, Vec3),
+        uv: [Point2; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[(f64, Vec3); 2], usize> {
+        Ok([
+            self.one(blend, 0, t, at, uv, work)?,
+            self.one(blend, 1, t, at, uv, work)?,
+        ])
+    }
 }
 
 /// [`held_lengths`] of support `k` alone.
@@ -768,19 +879,33 @@ fn held_length(
     blend: &Blend,
     k: usize,
     t: f64,
-    c: Vec3,
-    d: Vec3,
+    (c, d): (Vec3, Vec3),
     uv: [Point2; 2],
     work: &mut Work<'_>,
+    cut: Option<&mut cover::Cut>,
 ) -> Result<(f64, Vec3), usize> {
     let s = blend.supports().get(k).ok_or(k)?;
     let uv = *uv.get(k).ok_or(k)?;
-    let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
-    let length = match s.lead_at(t) {
-        None => section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv)),
-        Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
+    let surface = s.surface();
+    if let Some(lead) = s.lead_at(t) {
+        let f = surface.jet::<0>(uv, ABOVE).point();
+        let (l, g) = led_arc(lead, surface, t, c, d, uv, work).ok_or(k)?;
+        return Ok((l - (f - c).length(), g));
+    }
+
+    // perf: the chord, its correction and the slope all need this
+    // endpoint. A successful NURBS first jet contains the point of
+    // order zero bit for bit. Keep the original value evaluation
+    // for other kinds and when the derivative is unavailable.
+    let j = surface.jet::<1>(uv, ABOVE);
+    let f = if matches!(surface, Surface::Nurbs(_)) && vec_finite(j.point()) {
+        j.point()
+    } else {
+        surface.jet::<0>(uv, ABOVE).point()
     };
-    length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
+    let l = section_between(surface, c, d, [c, f], uv, work, cut).ok_or(k)?;
+    let g = arc_slope(surface, d, c, j).ok_or(k)?;
+    Ok((l - (f - c).length(), g))
 }
 
 /// The sign that points `d x m` along support `k`'s section to the edge, at its foot at `uv`
@@ -879,8 +1004,12 @@ pub(super) fn held_to(
 /// where `P = F` (the root, where it is exact; off it the step's first order): `e / (e . t)`.
 /// A plane's length is its chord, whose gradient is `e / |e|`. `None` where a jet is missing or
 /// the section runs square to its chord (`e . t = 0`, as [`section_arc`]).
-fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
-    let j = s.jet::<1>(uv, ABOVE);
+fn arc_slope(
+    s: &Surface,
+    d: Vec3,
+    from: Vec3,
+    j: scx_num::jet::SurfaceJet<Vec3, 1>,
+) -> Option<Vec3> {
     let (f, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
     let e = f - from;
     let ee = e.dot(e);
@@ -1672,7 +1801,7 @@ fn led_arc(
     work: &mut Work<'_>,
 ) -> Option<(f64, Vec3)> {
     let Crossing::At(x, x_uv, s_at) = seam_crossing(lead, s, t, c, d, uv, work)? else {
-        return section_arc(s, c, d, c, uv, work).zip(arc_slope(s, d, c, uv));
+        return section_arc(s, c, d, c, uv, work).zip(arc_slope(s, d, c, s.jet::<1>(uv, ABOVE)));
     };
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let on = lead_on(lead, x_uv, s_at, d)?;
@@ -2359,7 +2488,7 @@ fn root_near(
     (c, d): (Vec3, Vec3),
     settle: Settle,
     work: &mut Work<'_>,
-) -> Result<[f64; 4], StationError> {
+) -> Result<([f64; 4], SectionReads), StationError> {
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
@@ -2374,13 +2503,14 @@ fn root_near(
     // why the iterate read last has no value: a step's end that had none, and was then halved into
     // one that has, says nothing of why Newton ended (t2 1245A)
     let mut missing = None;
+    let mut reads = SectionReads::default();
     // row PF5703 (t2 1218zzHD): Newton settles within a system ([`linearised_with`] names each
     // iterate's): at a switch the taper's first correction can exceed the distances' last step,
     // and a settling test across the switch returned the iterate before taking it
     let Ok(root) = newton_in_systems(start, settle, |x| {
         missing = None;
         Ok::<_, Infallible>(
-            match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work) {
+            match linearised_with(blend, t, x, (c, d), [ABOVE; 2], work, &mut reads) {
                 Ok(((f, columns), system, _)) => Some((f, columns, system)),
                 Err(m) => {
                     missing = m;
@@ -2405,7 +2535,8 @@ fn root_near(
     // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
     // chosen system's
     if size.from_edge() {
-        let held = held_lengths(blend, t, c, d, uvs(root), work)
+        let held = reads
+            .lengths(blend, t, (c, d), uvs(root), work)
             .map_err(|support| unread(t, support, work))?;
         let accepted = wedge_accepts(blend, t, c, d, uvs(root), held, work);
         if work.ended() {
@@ -2415,7 +2546,7 @@ fn root_near(
             return Err(StationError::Undecided { t, residual: None });
         }
     }
-    Ok(root)
+    Ok((root, reads))
 }
 
 /// The station's system's value and its Jacobian's columns in the feet ([`linearised`]).
@@ -2460,6 +2591,7 @@ fn linearised_with(
     (c, d): (Vec3, Vec3),
     pieces: [[Approach; 2]; 2],
     work: &mut Work<'_>,
+    reads: &mut SectionReads,
 ) -> Result<(System, u8, [Vec3; 2]), Option<Missing>> {
     let [a, b] = feet_on(blend, x, pieces)?;
     let at = size_at(blend.size(), t);
@@ -2476,8 +2608,9 @@ fn linearised_with(
     } = at
     {
         // the distance and the angle's own way to the edge, read on the foot they are held at
-        let (short, g) =
-            held_length(blend, on, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+        let (short, g) = reads
+            .one(blend, on, t, (c, d), uvs(x), work)
+            .map_err(|k| Some(Missing::Section(k)))?;
         let to_edge = edgeward(blend, on, uvs(x), g, d).map_err(|k| Some(Missing::Section(k)))?;
         let h = ask - short;
         let at = SizeAt::Angled {
@@ -2498,7 +2631,9 @@ fn linearised_with(
     let SizeAt::Chords(d1, d2) = at else {
         return read(system(&a, &b, at, c, d), 0);
     };
-    let held = held_lengths(blend, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+    let held = reads
+        .lengths(blend, t, (c, d), uvs(x), work)
+        .map_err(|k| Some(Missing::Section(k)))?;
     let [(short1, g1), (short2, g2)] = held;
     // row PF5703: where the wedge limits the chord the iterate solves the taper's
     // equations ([`taper_bind`], as [`held_at`] picks them)
@@ -2534,7 +2669,17 @@ pub(super) fn linearised(
     }
     let [a, b, c, d] = pieces;
     let at = heading_from(blend, t, side);
-    let read = alone(|work| linearised_with(blend, t, x, at, [[a, b], [c, d]], work));
+    let read = alone(|work| {
+        linearised_with(
+            blend,
+            t,
+            x,
+            at,
+            [[a, b], [c, d]],
+            work,
+            &mut SectionReads::default(),
+        )
+    });
     read.ok().map(|(system, ..)| system)
 }
 
@@ -2565,7 +2710,17 @@ pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4
         _ => return (Held::Read, [0.0; 4]),
     };
     let (c, d) = heading(blend, t);
-    let read = alone(|work| linearised_with(blend, t, x, (c, d), [ABOVE; 2], work));
+    let read = alone(|work| {
+        linearised_with(
+            blend,
+            t,
+            x,
+            (c, d),
+            [ABOVE; 2],
+            work,
+            &mut SectionReads::default(),
+        )
+    });
     let Ok(((_, columns), system, [p1, p2])) = read else {
         return (held_picked(blend, t, x), [0.0; 4]);
     };
@@ -2704,13 +2859,14 @@ fn value_at(
     x: [f64; 4],
     c: Vec3,
     d: Vec3,
+    reads: &mut SectionReads,
 ) -> Option<([Point3; 2], Point3, Value<f64>)> {
     let [s1, s2] = blend.supports();
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
     let held = alone(|work| {
-        held_at(
+        held_with(
             blend,
             size_at(blend.size(), t),
             t,
@@ -2719,6 +2875,7 @@ fn value_at(
             [h1, h2],
             Held::Read,
             work,
+            reads,
         )
     })
     .ok()?;
@@ -2849,9 +3006,9 @@ fn feet_until(
         return Err(StationError::ParamNotFinite { t });
     }
     let (c, d) = heading_from(blend, t, side);
-    let x = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
+    let (x, mut reads) = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
     let undecided = StationError::Undecided { t, residual: None };
-    let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
+    let (feet, centre, v) = value_at(blend, t, x, c, d, &mut reads).ok_or(undecided)?;
     if !value_finite(&v) || other_root(blend.size(), v.radii) {
         return Err(undecided);
     }
@@ -3023,7 +3180,8 @@ fn proved_from(
         return Ok(first.answer());
     }
     let settle = Settle::Residual;
-    let Ok(on) = alone(|work| root_near(blend, t, feet, heading(blend, t), settle, work)) else {
+    let Ok((on, _)) = alone(|work| root_near(blend, t, feet, heading(blend, t), settle, work))
+    else {
         return Ok(first.answer());
     };
     if !holds(&station.proved, on) {
@@ -3099,11 +3257,11 @@ fn proved_at_newtons(
     let (c, d) = heading(blend, t);
     let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
-    let x = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
+    let (x, mut reads) = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
     let at_t = alone(|work| {
-        held_at(
+        held_with(
             blend,
             size_at(size, Ivl::from(t)),
             t,
@@ -3112,6 +3270,7 @@ fn proved_at_newtons(
             uvs(x),
             Held::Read,
             work,
+            &mut reads,
         )
     })
     .map_err(|support| StationError::NoSection { t, support })?;
@@ -3179,7 +3338,7 @@ fn proved_at_newtons(
     };
 
     // the value at Newton's root, and the bound over the proved box
-    let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
+    let Some((feet, centre, v)) = value_at(blend, t, x, c, d, &mut reads) else {
         return Err(undecided);
     };
     let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
@@ -3361,15 +3520,29 @@ pub(super) fn over_met_on(
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
     let start = centred_value(blend, ts, x, lines, at_x.f, held);
+    // Over a spline span a ball near the curvature radius can leave
+    // almost no travel in its offset. Use the same intersection as
+    // box_and_centre, including on the final root box. Its formula
+    // uses the ordinary home and the spine's right-hand heading.
+    let sharpen =
+        ts.lo < ts.hi && side == Approach::Above && lines == OFF_LINES && spline_offset(blend);
+    let read = |y| -> Result<_, Miss> {
+        Ok(value(y)?.map(|mut v| {
+            if sharpen {
+                let _ = centred_columns(blend, ts, x, y, &at_x, &mut v);
+            }
+            v.columns
+        }))
+    };
     let proof = krawczyk_region_refined(
         x,
         c_inv,
         |_| Ok(Some(start)),
-        |y| Ok(value(y)?.map(|v| v.columns)),
+        read,
         |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
     )?
     .ok_or(Miss::NoBox)?;
-    let mut columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    let mut columns = read(proof.root)?.ok_or(Miss::NoBox)?;
     if ts.lo < ts.hi {
         station_columns(blend, ts, side, lines, x, proof.root, &mut columns);
     }
@@ -4178,6 +4351,118 @@ pub(super) fn over_box_met(
     box_and_centre(blend, ts, x, radius, held).map(|(ov, _)| ov)
 }
 
+/// An uncorrected cubic spline against a plane, at constant offsets.
+///
+/// Use the same span selection for tracing and fitting. A residual bound
+/// can change the accepted end span even when both fits prove the distance
+/// tolerance. This changes the end normals read at a subsequent shallow
+/// joint. Keep the direct series on linear and conic pieces and on higher
+/// degrees, where the homogeneous patch itself has terms past the cubic.
+pub(super) fn spline_offset(blend: &Blend) -> bool {
+    if !matches!(blend.size(), Size::Constant(_) | Size::Offsets(_))
+        || blend.supports().iter().any(|s| s.corrected().is_some())
+    {
+        return false;
+    }
+    let [a, b] = blend.supports();
+    let ((Surface::Nurbs(n), Surface::Plane(_)) | (Surface::Plane(_), Surface::Nurbs(n))) =
+        (a.surface(), b.surface())
+    else {
+        return false;
+    };
+    n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) == 3
+}
+
+/// For an inward offset close to the curvature radius, `S_i` and `r m_i`
+/// can nearly cancel. Enclose their *sum* at x and bound its change
+/// over the segment to y with the Hessian of S + r m. Both boxes have
+/// already passed the same piece test. Only intersect an independent
+/// enclosure with the ordinary columns, never replace a failed test.
+fn centred_columns(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    y: [Ivl; 4],
+    at: &Value<Ivl>,
+    v: &mut Value<Ivl>,
+) -> Option<()> {
+    if !spline_offset(blend) {
+        return None;
+    }
+    let homes = homes_on(x, OFF_LINES);
+    let [a, b] = blend.supports();
+    let [u, vv, w, q] = y;
+    let [h, k] = homes;
+    let [r, s] = at.radii;
+    let (surf, home, u, vv, r, first) = match (a.surface(), b.surface()) {
+        (Surface::Nurbs(_), Surface::Plane(_)) => (a, h, u, vv, r, true),
+        (Surface::Plane(_), Surface::Nurbs(_)) => (b, k, w, q, s, false),
+        _ => return None,
+    };
+
+    let patch = Patch::at_from(surf.surface(), home.at, home.sides)?;
+    let (du, dv) = (u - Ivl::from(home.at.x), vv - Ivl::from(home.at.y));
+    let t = patch.spline_jet3(u.hull(Ivl::from(home.at.x)), vv.hull(Ivl::from(home.at.y)))?;
+    let read = |i, j| t.get(i, j).map(Vec3::from);
+    let (a, b) = (read(1, 0)?, read(0, 1)?);
+    let (aa, ab, bb) = (read(2, 0)?, read(1, 1)?, read(0, 2)?);
+    let (aaa, aab, abb, bbb) = (read(3, 0)?, read(2, 1)?, read(1, 2)?, read(0, 3)?);
+    let n = a.cross(b);
+    let len = n.norm();
+    if len.lo <= 0. || !len.is_finite() {
+        return None;
+    }
+    let inv = Ivl::from(1.) / len;
+    let m = n * inv;
+    let nu = aa.cross(b) + a.cross(ab);
+    let nv = ab.cross(b) + a.cross(bb);
+    let (lu, lv) = (m.dot(nu), m.dot(nv));
+    let mu = (nu - m * lu) * inv;
+    let mv = (nv - m * lv) * inv;
+    let two = Ivl::from(2.);
+    let nuu = aaa.cross(b) + aa.cross(ab) * two + a.cross(aab);
+    let nuv = aab.cross(b) + aa.cross(bb) + a.cross(abb);
+    let nvv = abb.cross(b) + ab.cross(bb) * two + a.cross(bbb);
+    let reach = r * Ivl::from(surf.side().sign());
+    // n = len m and m.m = 1. Project n_ij onto the tangent plane,
+    // subtract len_i m_j + len_j m_i, and use m.m_ij = -m_i.m_j.
+    let offset = |d: Vec3<Ivl>, nij: Vec3<Ivl>, mi: Vec3<Ivl>, mj: Vec3<Ivl>, li: Ivl, lj: Ivl| {
+        d + ((nij - m * nij.dot(m) - mi * lj - mj * li) * inv - m * mi.dot(mj)) * reach
+    };
+    let uu = offset(aa, nuu, mu, mu, lu, lu);
+    let uv = offset(ab, nuv, mu, mv, lu, lv);
+    let v2 = offset(bb, nvv, mv, mv, lv, lv);
+    // Hold the spine parameter fixed for the parameter-space difference.
+    let (_, d) = heading_over(blend, ts, Approach::Above);
+    let dir = if first { Ivl::from(1.) } else { Ivl::from(-1.) };
+    for (i, dv) in [uu * du + uv * dv, uv * du + v2 * dv]
+        .into_iter()
+        .enumerate()
+    {
+        let j = if first { i } else { i + 2 };
+        let off = dv * dir;
+        let change = [
+            off.x,
+            off.y,
+            off.z,
+            if first { dv.dot(d) } else { Ivl::from(0.) },
+        ];
+        for ((wide, &base), e) in v
+            .columns
+            .get_mut(j)?
+            .iter_mut()
+            .zip(at.columns.get(j)?)
+            .zip(change)
+        {
+            let t = base + e;
+            if t.lo <= wide.hi && t.hi >= wide.lo {
+                *wide = Ivl::new(t.lo.max(wide.lo), t.hi.min(wide.hi));
+            }
+        }
+    }
+    Some(())
+}
+
 /// The final system evaluation at the enclosed root gives both the
 /// Jacobian and the first support's offset point. Keep the point for
 /// [`centre_over`] so it need not build and evaluate the same system again.
@@ -4200,7 +4485,9 @@ fn box_and_centre(
             return Err(Miss::NoBox);
         }
         let y = boxed(x, radius);
-        let rows = rows_of(&value(y)?.ok_or(Miss::NoBox)?.columns);
+        let mut wide = value(y)?.ok_or(Miss::NoBox)?;
+        let _ = centred_columns(blend, ts, x, y, &at_x, &mut wide);
+        let rows = rows_of(&wide.columns);
         let (cm, _) = contraction(&c_inv, &rows);
         let delta: [Ivl; 4] = core::array::from_fn(|i| {
             y.get(i).copied().unwrap_or_else(Ivl::whole) - Ivl::from(at(x, i))
@@ -4215,7 +4502,8 @@ fn box_and_centre(
                 (Some(a), Some(b)) => Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)),
                 _ => Ivl::whole(),
             });
-            let v = value(root)?.ok_or(Miss::NoBox)?;
+            let mut v = value(root)?.ok_or(Miss::NoBox)?;
+            let _ = centred_columns(blend, ts, x, root, &at_x, &mut v);
             let [centre, _] = v.centres;
             let ov = Over {
                 root,
@@ -4234,6 +4522,39 @@ fn box_and_centre(
         }
     }
     Err(Miss::NoBox)
+}
+
+/// At fixed parameters, two constant offsets on uncorrected supports
+/// do not move along the spine. Only the section plane moves. Its
+/// equation uses the first offset point even away from a root.
+/// Reuse its enclosure from the midpoint evaluation at the same feet.
+fn slope_at(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    lines: Lines,
+    held: Held,
+    value: &Value<Ivl>,
+) -> Option<[Ivl; 4]> {
+    if !spline_offset(blend) {
+        return super::net::system_slope(blend, ts, x, lines, held);
+    }
+    let spine = spine_over::<2>(blend, ts, Approach::Above);
+    let p = spine.point;
+    let c = Vec3::new(p.x, p.y, p.z);
+    let [dc, ddc] = spine.d;
+    let (d, dd) = match blend.lead_over(ts) {
+        Some(lead) => {
+            let j = lead.over::<1>(ts, Approach::Above);
+            let p = j.point;
+            (Vec3::new(p.x, p.y, p.z), pick1(&j.d))
+        }
+        None => (dc, ddc),
+    };
+    let [a, _] = value.centres;
+    let slope = (a - c).dot(dd) - dc.dot(d);
+    let zero = Ivl::from(0.);
+    slope.is_finite().then_some([zero, zero, zero, slope])
 }
 
 /// The system at the feet `x` over the run `ts`, the tighter of `wide`, its value with the
@@ -4263,8 +4584,10 @@ fn centred_value(
     let tm = Ivl::from(ts.mid());
     let at_mid = system_over_on(blend, tm, Approach::Above, x, lines, held)
         .and_then(|(value, _)| value(x.map(Ivl::from)).ok().flatten());
-    let slope = super::net::system_slope(blend, ts, x, lines, held);
-    let (Some(at_mid), Some(slope)) = (at_mid, slope) else {
+    let Some(at_mid) = at_mid else {
+        return wide;
+    };
+    let Some(slope) = slope_at(blend, ts, x, lines, held, &at_mid) else {
         return wide;
     };
     let dt = ts - tm;
@@ -4294,13 +4617,11 @@ fn centred_start(
     let mid = x.map(Ivl::from);
     let wide = start_minus_y(mid, c_inv, &wide);
     let tm = ts.mid();
-    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid)
-        .ok()??
-        .f;
-    let slope = super::net::system_slope(blend, ts, x, OFF_LINES, held)?;
+    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid).ok()??;
+    let slope = slope_at(blend, ts, x, OFF_LINES, held, &at_mid)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
-    let centred = start_minus_y(mid, c_inv, &at_mid);
+    let centred = start_minus_y(mid, c_inv, &at_mid.f);
     Some(core::array::from_fn(|i| {
         let get = |v: &[Ivl; 4]| v.get(i).copied().unwrap_or_else(Ivl::whole);
         let (w, c, r) = (get(&wide), get(&centred), get(&rate));
@@ -4331,7 +4652,17 @@ pub(super) fn contraction_over(
     let c_inv = point_columns(at_x.as_ref())
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let rows = rows_of(&value(boxed(x, radius))?.ok_or(Miss::NoBox)?.columns);
+    let y = boxed(x, radius);
+    let mut wide = value(y)?.ok_or(Miss::NoBox)?;
+    let _ = centred_columns(
+        blend,
+        ts,
+        x,
+        y,
+        at_x.as_ref().ok_or(Miss::NoBox)?,
+        &mut wide,
+    );
+    let rows = rows_of(&wide.columns);
     let (cm, plain) = contraction(&c_inv, &rows);
     let q = scales.map_or(plain, |d| plain.min(scaled_contraction(&cm, &d)));
     if q.is_finite() {

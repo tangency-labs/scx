@@ -3017,10 +3017,22 @@ pub struct Plan {
     rolls_owed: Option<Owed>,
 }
 
+/// A plan already charged to this operation when checking a closed
+/// chain for turns of its rails. Borrowed only for this pass.
+#[derive(Debug)]
+pub(crate) struct Prepared<'a> {
+    pub(crate) body: &'a Brep,
+    pub(crate) asks: &'a [BlendAsk],
+    pub(crate) reads: Reads<'a>,
+    pub(crate) promotes: bool,
+    pub(crate) plan: Plan,
+}
+
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
 /// of one blend, never an End with its own cap between them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Earlier<'a> {
+    pub(crate) prepared: Option<&'a Prepared<'a>>,
     /// The faces an earlier pass made (row `PF2368`).
     pub(crate) faces: &'a [FaceId],
     /// The ends, an asked edge at a vertex, where the edge's band meets the band of another
@@ -3050,6 +3062,7 @@ impl<'a> Earlier<'a> {
             faces,
             ends,
             stops: true,
+            prepared: None,
         }
     }
 }
@@ -3216,6 +3229,7 @@ impl Plan {
             faces: &self.made,
             ends: &self.meets,
             stops: true,
+            prepared: None,
         }
     }
 

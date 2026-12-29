@@ -1206,6 +1206,34 @@ fn bent_wall() -> NurbsSurface<3> {
     NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
 }
 
+#[test]
+fn station_cache_keeps_orders_independent_on_either_side_of_a_knot() {
+    use super::{Home, K, PieceCache, Ser, foot_series, foot_series_on};
+
+    let wall = Surface::Nurbs(Arc::new(bent_wall()));
+    let support = Support::new(Arc::new(wall), Side::Front, edge_rail());
+    for side in [Approach::Below, Approach::Above] {
+        let home = Home {
+            at: Point2::new(0.5, 0.25),
+            sides: [side, Approach::Above],
+            on_line: [true, false],
+        };
+        let cache = PieceCache::new();
+        for order in (1..=K).chain((1..=K).rev()) {
+            let mut u = [Ivl::from(0.015 * order as f64); K];
+            let mut v = [Ivl::from(-0.02); K];
+            u[0] = Ivl::from(home.at.x);
+            v[0] = Ivl::from(home.at.y);
+            let u = Ser::of(u).to_order(order);
+            let v = Ser::of(v).to_order(order);
+            let expected = foot_series(&support, home, u, v).unwrap();
+            let found = foot_series_on(&support, home, u, v, &cache).unwrap();
+            assert!(matches!(cache.get(), Some(Some(_))));
+            assert_eq!(found, expected);
+        }
+    }
+}
+
 /// A ball of `r` on [`bent_wall`] and against the upright plane square to `n`, its centre at
 /// `(1/2, r, r)`, over the wall's knot line, at 0 of its spine along `way`.
 fn over_the_bend(wall: NurbsSurface<3>, r: f64, n: Vec3, way: Vec3) -> Blend {
@@ -2156,7 +2184,7 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
             for t in [0.01, 0.1, 0.3, 0.6, 0.9, 1., 1.05, 1.1, 1.3, 1.5, 1.56] {
                 for t in [-t, t] {
                     let k = knot_with(
-                        &b,
+                        &mut super::SpanStation::new(&b),
                         layout,
                         t,
                         &mut memo,
@@ -2212,7 +2240,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     let mut memo = SectionMemo::new();
     let mut spans = Vec::new();
     let mut lo = knot_with(
-        &b,
+        &mut super::SpanStation::new(&b),
         layout,
         -0.08,
         &mut memo,
@@ -2224,7 +2252,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     for i in 1..=32 {
         let t = 0.0025 * f64::from(i - 32);
         let hi = knot_with(
-            &b,
+            &mut super::SpanStation::new(&b),
             layout,
             t,
             &mut memo,
@@ -2235,7 +2263,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         .unwrap();
         let rows = super::coefs(&lo, &hi);
         let Cert::Within(bound) = certify_with(
-            &b,
+            &mut super::SpanStation::new(&b),
             layout,
             [&lo, &hi],
             &rows,
@@ -6432,7 +6460,16 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
     let knots: Vec<_> = (0..=spans)
         .map(|i| {
             let how = How::Certified;
-            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+            knot_with(
+                &mut super::SpanStation::new(b),
+                layout,
+                at(i),
+                &mut memo,
+                how,
+                None,
+                Radii::Apart,
+            )
+            .unwrap()
         })
         .collect();
     let laid: Vec<_> = knots
@@ -6441,7 +6478,16 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
             let [lo, hi] = w else { unreachable!() };
             let rows = super::coefs(lo, hi);
             let by = Radii::Apart;
-            let cert = certify_with(b, layout, [lo, hi], &rows, tol, &mut memo, None, by);
+            let cert = certify_with(
+                &mut super::SpanStation::new(b),
+                layout,
+                [lo, hi],
+                &rows,
+                tol,
+                &mut memo,
+                None,
+                by,
+            );
             let Cert::Within(bound) = cert else {
                 panic!("a span the radii apart certify");
             };
@@ -6564,4 +6610,306 @@ fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
     let none = &mut Budget::new(0);
     let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
     assert!(matches!(ended, Err(NetError::Exhausted(_))));
+}
+
+/// A cubic representation of z = 0.8 (x - 1/2)^2 extruded along y.
+fn cubic_bend() -> NurbsSurface<3> {
+    let ku = KnotVector::new(3, [vec![0.0; 4], vec![1.0; 4]].concat()).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [0.2, -0.2 / 3., -0.2 / 3., 0.2]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, z)| [-1., 2.].map(|y| [i as f64 / 3., y, z]))
+        .collect();
+    NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+#[test]
+fn residual_knots_recover_the_direct_bound_on_demand() {
+    use super::{How, Layout, OFF_LINES, SectionMemo, knot, series_side};
+    let mut memo = SectionMemo::new();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(cubic_bend(), r, Vec3::Y, Vec3::X);
+        for t in [-0.032, 0., 0.037] {
+            let k = knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap();
+            let e = k.after.exact.as_ref().unwrap();
+            assert!(e.high.is_none());
+            let (_, full) = series_side(
+                &b,
+                Layout::Arc,
+                t,
+                k.x,
+                e.origin,
+                Approach::Above,
+                OFF_LINES,
+                super::KnotBox::Prove,
+                false,
+                None,
+                super::Radii::Common,
+                &mut memo,
+            )
+            .unwrap()
+            .unwrap();
+            let direct = full.exact.as_ref().unwrap();
+            assert_eq!(e.root, direct.root);
+            assert_eq!(e.slope, direct.slope);
+            assert_eq!(
+                e.higher(&b, &k, &mut memo).unwrap().as_ref(),
+                direct.high.as_deref().unwrap()
+            );
+            // A station from a different branch cannot supply the remainder.
+            let mut other = e.clone();
+            other.root[0] = Ivl::whole();
+            assert!(other.higher(&b, &k, &mut memo).is_none());
+        }
+    }
+}
+
+/// The same midpoint can become an end only in the same blend, at
+/// the same parameter and with the ordinary above-side box.
+#[test]
+fn a_midpoint_keeps_its_certified_station_for_only_its_own_knot() {
+    use super::{How, Layout, SectionMemo, SpanStation};
+    let mut memo = SectionMemo::new();
+    let b = over_the_bend(cubic_bend(), 0.5, Vec3::Y, Vec3::X);
+    let mut read = SpanStation::new(&b);
+    for t in [-0.025, 0., 0.03125] {
+        let station = read.middle(t).unwrap();
+        assert_eq!(station, super::station::solve(&b, t).unwrap());
+        for other in [t.next_up(), t.next_down()] {
+            read.knot(Layout::Arc, other, &mut memo, How::Certified)
+                .unwrap();
+            assert!(read.mid.is_some());
+        }
+        let stored = read
+            .knot(Layout::Arc, t, &mut memo, How::Certified)
+            .unwrap();
+        assert!(read.mid.is_none());
+        let fresh = super::knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap();
+        assert_eq!(stored, fresh);
+        let direct = super::station::over_met(&b, Ivl::from(t), Approach::Above, stored.x).unwrap();
+        let (_, got) = read.solve(t).unwrap();
+        let got = got.unwrap();
+        assert_eq!(direct.root, got.root);
+        assert_eq!(direct.region, got.region);
+        assert_eq!(direct.columns, got.columns);
+    }
+}
+
+#[test]
+fn the_swept_box_holds_both_ends_and_proves_the_record_again() {
+    use super::{How, Layout, SectionMemo, knot, station, station_x, swept_box};
+    let mut memo = SectionMemo::new();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(cubic_bend(), r, Vec3::Y, Vec3::X);
+        let x = station_x(&station::solve(&b, 0.).unwrap());
+        let h = 0.0001;
+        let [a, z] = [-h, h].map(|t| knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap());
+        let ends = [
+            a.after.exact.as_ref().unwrap(),
+            z.below().exact.as_ref().unwrap(),
+        ];
+        let span = swept_box(&b, ends, x, Ivl::new(-h, h)).unwrap();
+        for end in ends {
+            assert!(super::breaks::within(end.root, span.region));
+        }
+        let mut unrelated = ends[0].clone();
+        unrelated.root[0] = Ivl::whole();
+        assert!(swept_box(&b, [&unrelated, ends[1]], x, Ivl::new(-h, h)).is_none());
+        let n = net(&b, run(-0.04, 0.04), 1e-6);
+        let read = BlendNet::from_parts(parts(&n)).unwrap();
+        assert_eq!(n.spans(), read.spans());
+        let edit = read
+            .edited(run(-0.031, 0.037), &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!(
+            edit.spans()
+                .iter()
+                .all(|s| matches!(s.proof(),SpanProof::Certified{bound} if bound<=1e-6))
+        );
+    }
+}
+
+/// The offset's transverse speed at the middle is only 1 - 1.6 r.
+/// Check the residual proof on a whole run, including its slowest point.
+#[test]
+fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
+    let wall = cubic_bend();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(
+            wall.clone(),
+            r,
+            Vec3::new(0., 1., 0.),
+            Vec3::new(1., 0., 0.),
+        );
+        let n = net(&b, run(-0.04, 0.04), 1e-6);
+        let mut memo = super::SectionMemo::new();
+        let mut used = 0;
+        for span in n.spans() {
+            let SpanProof::Certified { bound } = span.proof() else {
+                panic!("unproven {span:?}")
+            };
+            let [lo, hi] = [span.along().min(), span.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            assert!(bound <= 1e-6);
+            // Independent oracle. For a contact at x = 1/2 + u the
+            // ball centre is r up the parabola's unit normal. Its x
+            // increases strictly in u, so invert it by bisection and
+            // check the net against that sphere throughout the span.
+            for i in 0..=6 {
+                let t = lo.t + (hi.t - lo.t) * f64::from(i) / 6.;
+                let rise = |u: f64| r / (1. + (1.6 * u) * (1.6 * u)).sqrt();
+                let (mut l, mut h) = (-0.5, 0.5);
+                for _ in 0..60 {
+                    let u = 0.5 * (l + h);
+                    if u - 1.6 * u * rise(u) < t {
+                        l = u;
+                    } else {
+                        h = u;
+                    }
+                }
+                let centre = Point3::new(t + 0.5, r, 0.8 * l * l + rise(l));
+                for j in 0..=6 {
+                    let p = Point3::from(n.net().point([t, f64::from(j) / 6.], ABOVE).unwrap());
+                    let seen = ((p - centre).length() - r).abs();
+                    assert!(seen <= bound, "{seen} > {bound}");
+                }
+            }
+            let a = lo.after.exact.as_ref().unwrap();
+            let z = hi.below().exact.as_ref().unwrap();
+            let ts = Ivl::new(lo.t, hi.t);
+            let sm = super::station::solve(&b, ts.mid()).unwrap();
+            let x = super::station_x(&sm);
+            if let Ok(ov) = super::span_box(&b, [&lo, &hi], [a, z], x, ts)
+                && super::residual_controls(
+                    &b,
+                    ts,
+                    x,
+                    [(&lo, a), (&hi, z)],
+                    &ov,
+                    sm.centre() - Point3::ORIGIN,
+                )
+                .is_some()
+            {
+                used += 1;
+            }
+        }
+        assert!(used > 0, "no residual certificate at {r}");
+    }
+}
+
+/// Building from fresh stations and planning from the rows alone must give the same
+/// spans, including the proofs on each side of the change in curvature.
+#[test]
+fn reusing_a_chamfer_station_keeps_the_bend_and_its_bounds() {
+    use super::{How, Layout, Open, SectionMemo, Spend, Tight, bend, decide, knot};
+    let blend = cove(0.2);
+    let along = run(0., 2.);
+    let tolerance = 5e-6;
+    let layout = Layout::Chord;
+    let stop = Stop::new();
+    for how in [How::Sampled, How::Deferred] {
+        let mut memo = SectionMemo::new();
+        let mut budget = Budget::unlimited();
+        let knots = [0., 1., 2.].map(|t| knot(&blend, layout, t, &mut memo, how).unwrap());
+        let fit = NetFit::Exact;
+        let pieces = Open::between(&knots).collect();
+        let spans = decide(
+            &blend,
+            along,
+            tolerance,
+            fit,
+            layout,
+            (pieces, &[]),
+            &mut budget,
+            &stop,
+            &mut memo,
+            how,
+        )
+        .unwrap();
+        let tight = Tight {
+            blend: &blend,
+            layout,
+            tolerance,
+            fit,
+            along,
+            how,
+        };
+        let plan = |known: &[super::Knot]| {
+            let mut budget = Budget::unlimited();
+            let mut spend = Spend::new(&mut budget, &stop);
+            bend::bent(
+                &tight,
+                spans.clone(),
+                &[],
+                known,
+                &mut spend,
+                &mut SectionMemo::new(),
+            )
+            .unwrap()
+        };
+        let cold = plan(&[]);
+        let fresh = plan(&knots);
+        assert!(cold.len() > spans.len());
+        assert_eq!(cold.len(), fresh.len());
+        for (a, b) in cold.iter().zip(fresh) {
+            assert_eq!(a.t, b.t);
+            assert_eq!(a.rows, b.rows);
+            assert_eq!(a.proof, b.proof);
+        }
+    }
+}
+
+/// For a straight unit spine and a fixed radius both offset points stay
+/// fixed when the feet are held. Only the section plane advances.
+#[test]
+fn the_station_slope_encloses_the_moving_plane_on_a_spline_support() {
+    use super::{
+        station::{Held, OFF_LINES},
+        system_slope,
+    };
+    let b = over_the_bend(bent_wall(), 0.2, Vec3::Y, Vec3::X);
+    for u in [0.25, 0.5, 0.75] {
+        let x = [u, 0.4, u - 0.5, 0.];
+        for ts in [Ivl::new(-0.3, 0.2), Ivl::from(0.)] {
+            let slope = system_slope(&b, ts, x, OFF_LINES, Held::Read).unwrap();
+            for (bound, expected) in slope.into_iter().zip([0., 0., 0., -1.]) {
+                assert!(bound.lo <= expected && expected <= bound.hi);
+                assert!(bound.hi - bound.lo < 1e-10);
+            }
+        }
+    }
+}
+
+/// Elevation alone should leave the contact circle within the two nets'
+/// certified bounds, even where tracing and fitting use different proofs
+/// for the two representations.
+#[test]
+fn a_round_on_an_elevated_cubic_keeps_its_contact_circle() {
+    let wall = bent_wall().elevate(ParamAxis::U, 1).unwrap();
+    let along = run(-0.15, -0.02);
+    let at = |degree: usize| {
+        let w = wall.elevate(ParamAxis::U, degree - 3).unwrap();
+        let b = over_the_bend(w, 0.2, Vec3::Y, Vec3::X);
+        assert_eq!(super::station::spline_offset(&b), degree == 3);
+        let n = net(&b, along, 1e-6);
+        for span in n.spans() {
+            assert!(matches!(span.proof(), SpanProof::Certified { bound } if bound <= 1e-6));
+        }
+        n
+    };
+    let reference = at(3);
+    for degree in [4, 5] {
+        let elevated = at(degree);
+        for span in elevated.spans() {
+            for i in 0..=4 {
+                let t = span.along().min() + span.along().length() * f64::from(i) / 4.;
+                for v in [0., 0.25, 0.5, 0.75, 1.] {
+                    let p = Point3::from(reference.net().point([t, v], ABOVE).unwrap());
+                    let q = Point3::from(elevated.net().point([t, v], ABOVE).unwrap());
+                    assert!(p.distance(q) <= 2e-6);
+                }
+            }
+        }
+    }
 }

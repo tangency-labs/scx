@@ -307,11 +307,15 @@ struct Plan {
 /// region's end. A net edited over a new run ([`super::BlendNet::edited`]) comes with spans a
 /// bend was built on: such a side is taken as it is, and where the bend no longer stands (the
 /// new run ends inside it) it goes back to its exact derivatives, so both sides say the same.
-// perf: at each such knot one station solved again, and two more with four proofs where it bends
+///
+/// A fresh fit passes its original knots. The interior ones still have their exact
+/// derivatives on both sides. A region boundary or an edit may have only the stored
+/// rows, which are insufficient to recover those derivatives.
 pub(super) fn bent(
     tight: &Tight<'_>,
     mut done: Vec<Laid>,
     stay: &[f64],
+    original: &[Knot],
     spend: &mut Spend<'_>,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Laid>, NetError> {
@@ -325,7 +329,7 @@ pub(super) fn bent(
         .windows(2)
         .filter_map(|w| match w {
             [_, b] if stay.contains(&b.t[0]) => None,
-            [a, b] => plan(tight, a, b, memo),
+            [a, b] => plan(tight, a, b, original, memo),
             _ => None,
         })
         .collect();
@@ -372,14 +376,32 @@ pub(super) fn creases(
 }
 
 /// What to do at the knot between the neighbouring spans `a` and `b`; `None` for nothing.
-fn plan(tight: &Tight<'_>, a: &Laid, b: &Laid, memo: &mut SectionMemo) -> Option<Plan> {
+fn plan(
+    tight: &Tight<'_>,
+    a: &Laid,
+    b: &Laid,
+    original: &[Knot],
+    memo: &mut SectionMemo,
+) -> Option<Plan> {
     let (blend, tolerance) = (tight.blend, tight.tolerance);
     let t = b.t[0];
     let closing = |s: &Laid| matches!(s.proof, SpanProof::Closing { .. });
     if !breaks::at_spine_knot(blend.spine(), t) || closing(a) || closing(b) {
         return None;
     }
-    let mut at = knot(blend, tight.layout, t, memo, tight.how).ok()?;
+    // Dropping a sliver can transfer its derivatives to an end. Use only a
+    // bit-identical parameter strictly inside this run, before bending.
+    let known = match original {
+        [_, inner @ .., _] => inner
+            .binary_search_by(|k| k.t.total_cmp(&t))
+            .ok()
+            .and_then(|i| inner.get(i)),
+        _ => None,
+    };
+    let mut at = match known {
+        Some(k) => k.clone(),
+        None => knot(blend, tight.layout, t, memo, tight.how).ok()?,
+    };
     // the row the neighbours share stays as stored
     at.q.clone_from(b.rows.first()?);
     let turn_at = |k: &Knot| Turn::of(&k.q, &k.before.as_ref()?.dq, &k.after.dq);

@@ -89,6 +89,7 @@ pub(super) const WALKED: f64 = 1e-9;
 /// The section of `s` by the plane through `c` square to `d`, from `from`, as a graph over its chord
 /// `e`: the point at `tau` solves `(P - c) . d = 0`, `(P - from) . e = tau |e|^2`.
 pub(super) struct Graph<'a> {
+    spans: [usize; 2],
     pub(super) s: &'a Surface,
     c: Vec3,
     d: Vec3,
@@ -110,10 +111,21 @@ impl<'a> Graph<'a> {
     ) -> Option<Self> {
         // the chord in the section's plane: a foot off it, as one of Newton's starts is, would
         // else ask for nodes the surface has no point at
-        let e = s.jet::<1>(uv, ABOVE).get(0, 0)? - from;
+        let mut spans = [0; 2];
+        let foot = if let Surface::Nurbs(n) = s {
+            Vec3::from(
+                n.jet_near::<1>(uv.to_array(), ABOVE, &mut spans)
+                    .ok()?
+                    .point(),
+            )
+        } else {
+            s.jet::<1>(uv, ABOVE).get(0, 0)?
+        };
+        let e = foot - from;
         let e = e - d * (e.dot(d) / d.dot(d));
         let ee = e.dot(e);
         Some(Self {
+            spans,
             s,
             c,
             d,
@@ -134,6 +146,7 @@ impl<'a> Graph<'a> {
     ) -> Option<Vec3> {
         let (e, ee) = (on, on.dot(on));
         let g = Self {
+            spans: [0; 2],
             s,
             c,
             d,
@@ -146,7 +159,31 @@ impl<'a> Graph<'a> {
 
     /// The system at `uv` for the node `tau`, on the piece `side` picks.
     pub(super) fn read(&self, uv: Point2, tau: f64, side: [Approach; 2]) -> Option<Read> {
-        let j = self.s.jet::<1>(uv, side);
+        let mut hint = self.spans;
+        self.read_near(uv, tau, side, &mut hint)
+    }
+
+    // perf: inlining lets Newton keep just the residual and inverse
+    // between reads. With only the previous parameters kept below,
+    // walks on ruled spline walls took 3-5% less time.
+    #[expect(clippy::inline_always, reason = "measured inner Newton loop above")]
+    #[inline(always)]
+    fn read_near(
+        &self,
+        uv: Point2,
+        tau: f64,
+        side: [Approach; 2],
+        hint: &mut [usize; 2],
+    ) -> Option<Read> {
+        // Newton usually stays in the same knot rectangle. Keep its
+        // indices local to this section; the basis still checks both
+        // sides, including crossings and periodic wraparound.
+        let j = if let Surface::Nurbs(n) = self.s {
+            let j = n.jet_near::<1>(uv.to_array(), side, hint).ok()?;
+            j.map(Vec3::from)
+        } else {
+            self.s.jet::<1>(uv, side)
+        };
         let (p, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
         let Self {
             c, d, from, e, ee, ..
@@ -172,24 +209,111 @@ impl<'a> Graph<'a> {
     /// A step small beside the parameters ends it only on the section: where one parameter is large
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
-        for _ in 0..8 {
-            let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
+        let mut hint = self.spans;
+        // Keep only the point. In the exceptional case of an even
+        // two-cycle we can recover its exact read with the same side.
+        let mut prior = None;
+        let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
+        for step in 1..=8 {
+            let at = self.read_near(x, node, ABOVE, &mut hint)?;
+            let Read { g, inv, .. } = at;
+            let previous = x;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
+            // perf: a rounded fixed point already has its exact jet.
+            // Repeating the same correction cannot change the residual.
+            if x.x.to_bits() == previous.x.to_bits() && x.y.to_bits() == previous.y.to_bits() {
+                return self.landed(x, node, at);
+            }
             if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
-                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+                && let Some(at) = self.landed(x, node, self.read_near(x, node, ABOVE, &mut hint)?)
             {
                 return Some(at);
             }
+            // Both transitions of an exact two-cycle have now been
+            // tested, including their stopping conditions. Newton would
+            // alternate to step eight. Return its very same last read.
+            if let Some(old) = prior
+                && bits(old) == bits(x)
+            {
+                return if step % 2 == 0 {
+                    self.landed(x, node, self.read_near(x, node, ABOVE, &mut hint)?)
+                } else {
+                    self.landed(previous, node, at)
+                };
+            }
+            prior = Some(previous);
         }
-        self.landed(x, node, self.read(x, node, ABOVE)?)
+        self.landed(x, node, self.read_near(x, node, ABOVE, &mut hint)?)
     }
 
     /// The place `at`, read at `x`, where its point is the node's.
     fn landed(&self, x: Point2, node: f64, at: Read) -> Option<Place> {
         let off = (at.g[0].abs() / self.d.length()).max(at.g[1].abs() / self.ee.sqrt());
         (off <= WALKED + 64.0 * f64::EPSILON * at.p.length()).then_some((node, x, at))
+    }
+
+    /// One solution branch throughout the chord. When the edge itself
+    /// is fitted, its miss can exceed the distance to the first node.
+    /// Enclose the fixed-point map x - B F(x,tau) for *all* tau in [0,1],
+    /// preconditioning with the inverse at the start. Strict inclusion
+    /// and contraction on the same closed box give existence, uniqueness
+    /// and continuous dependence on tau. A periodic jump is not smooth.
+    pub(super) fn one_branch(
+        &self,
+        start: &Place,
+        near: Point2,
+        foot: Point2,
+        work: &mut Work<'_>,
+    ) -> Option<()> {
+        let (_, a, read) = *start;
+        let width = (a.x - foot.x).abs().max((a.y - foot.y).abs());
+        if !(width.is_finite() && width > 0.) {
+            return None;
+        }
+        let ends = |p: f64, q: f64| {
+            let room = (p - q).abs() * 0.5 + width * 0.125;
+            Ivl::new(p.min(q) - room, p.max(q) + room)
+        };
+        let (u, v) = (ends(a.x, foot.x), ends(a.y, foot.y));
+        if !((u.lo..u.hi).contains(&near.x) && (v.lo..v.hi).contains(&near.y)) {
+            return None;
+        }
+        let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        work.charge(1)?;
+        // A continuous net has the same mean-value bound across
+        // internal knot lines (piecewise derivatives). Never use a
+        // periodic net here: its two ends can have a recorded gap.
+        match self.s {
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {}
+            Surface::Nurbs(n) => {
+                for axis in [ParamAxis::U, ParamAxis::V] {
+                    let k = n.knot_vector(axis);
+                    work.charge(k.knots().len() as u64)?;
+                    if n.period(axis).is_some() || k.check_continuous().is_err() {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let j = self.s.jet1_over(over)?;
+        let p = Patch::at(self.s, a)?
+            .jet1(Ivl::from(a.x), Ivl::from(a.y))?
+            .p;
+        let [c, d, from, e] = [self.c, self.d, self.from, self.e].map(|w| w.map(Ivl::from));
+        let f = (p - c).dot(d);
+        let g = (p - from).dot(e) - Ivl::new(0., self.ee);
+        let [xx, xy, yx, yy] = read.inv.map(Ivl::from);
+        let [x, y] = [a.x, a.y].map(Ivl::from);
+        let row = |b: Ivl, h: Ivl, diag: [f64; 2], z: Ivl, range: Ivl| {
+            let r = Ivl::from(diag[0]) - (b * j.su.dot(d) + h * j.su.dot(e));
+            let s = Ivl::from(diag[1]) - (b * j.sv.dot(d) + h * j.sv.dot(e));
+            let image = z - (b * f + h * g) + r * (u - x) + s * (v - y);
+            r.mag() + s.mag() < 1. && range.lo < image.lo && image.hi < range.hi
+        };
+        (row(xx, xy, [1., 0.], x, u) && row(yx, yy, [0., 1.], y, v)).then_some(())
     }
 
     /// The parameters the tangent at `now` runs to at the node `to`.
@@ -225,13 +349,18 @@ impl<'a> Graph<'a> {
     ) -> Option<[Ivl; 2]> {
         let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
         let [d, e] = [self.d, self.e].map(|w| w.map(Ivl::from));
-        let ee = Ivl::from(self.ee);
         let slopes = match by {
             Slopes::Boxed => (cut.partials(self.s, over, work)?.into_iter())
                 .map(|(su, sv)| [su.dot(d), sv.dot(d), su.dot(e), sv.dot(e)])
                 .collect(),
             Slopes::Centred => cut.centred(self.s, over, [d, e], work)?,
         };
+        self.rates_on(slopes)
+    }
+
+    /// Enclose the speed on each piece before taking their hull.
+    fn rates_on(&self, slopes: impl IntoIterator<Item = [Ivl; 4]>) -> Option<[Ivl; 2]> {
+        let ee = Ivl::from(self.ee);
         let (mut out, mut sign): (Option<[Ivl; 2]>, Option<bool>) = (None, None);
         // span by span, and their hull last: the speeds of a thin span and of the wide one beside it
         // have no quotient worth reading once they are one interval (t2 1246W)
@@ -574,9 +703,72 @@ pub(super) struct Cut {
     period: [Option<f64>; 2],
     /// The net the surface's points are exactly, where that is not the surface as given.
     net: Option<Surface>,
+    last: Option<SpanBox>,
+}
+
+/// First partials on a box of one non-periodic polynomial piece of this support.
+/// Only the partials are reusable. Every new chord has its own Jacobian.
+struct SpanBox {
+    domain: [Ivl; 2],
+    su: Vec3<Ivl>,
+    sv: Vec3<Ivl>,
+}
+
+impl SpanBox {
+    fn over(g: &Graph<'_>, at: Point2, domain: [Ivl; 2]) -> Option<Self> {
+        let [u, v] = domain;
+        let j = Patch::at(g.s, at)?.jet1(u, v)?;
+        Some(Self {
+            domain,
+            su: j.su,
+            sv: j.sv,
+        })
+    }
+
+    fn contains(&self, a: Point2, b: Point2) -> bool {
+        let [u, v] = self.domain;
+        let inside = |t: Ivl, x: f64| t.lo < x && x < t.hi;
+        inside(u, a.x) && inside(u, b.x) && inside(v, a.y) && inside(v, b.y)
+    }
+
+    fn rates(&self, g: &Graph<'_>) -> Option<[Ivl; 2]> {
+        let [d, e] = [g.d, g.e].map(|w| w.map(Ivl::from));
+        let (u, v) = (self.su, self.sv);
+        g.rates_on([[u.dot(d), v.dot(d), u.dot(e), v.dot(e)]])
+    }
 }
 
 impl Cut {
+    /// The open knot rectangle containing both ends on a non-repeating net.
+    /// A point on a line or an extension past the end needs the usual line tests.
+    fn rectangle(&self, a: Point2, b: Point2) -> Option<[Ivl; 2]> {
+        if self.period != [None; 2] {
+            return None;
+        }
+        let span = |lines: &[(f64, f64)], p: f64, q: f64| {
+            let at = lines.partition_point(|(k, _)| *k < p);
+            let lo = lines.get(at.checked_sub(1)?)?.0;
+            let hi = lines.get(at)?.0;
+            (lo < p && p < hi && lo < q && q < hi).then_some(Ivl::new(lo, hi))
+        };
+        let [u, v] = &self.lines;
+        Some([span(u, a.x, b.x)?, span(v, a.y, b.y)?])
+    }
+
+    /// The end pieces continue beyond a non-periodic domain. Only
+    /// interior knots split them. Keep even a touch of one such knot
+    /// on the ordinary path, which selects the incident pieces.
+    fn single_piece(&self, domain: [Ivl; 2]) -> bool {
+        self.period == [None; 2]
+            && self.lines.iter().zip(domain).all(|(keys, t)| {
+                let [_, interior @ .., _] = keys.as_slice() else {
+                    return false;
+                };
+                let index = interior.partition_point(|(k, _)| *k < t.lo);
+                t.is_finite() && t.lo <= t.hi && interior.get(index).is_none_or(|(k, _)| t.hi < *k)
+            })
+    }
+
     /// Of `s`; `None` where it is one span.
     pub(super) fn of(s: &Surface) -> Option<Self> {
         let lines = |kv: &KnotVector| {
@@ -605,6 +797,14 @@ impl Cut {
         let lines = match s {
             Surface::Nurbs(n) => {
                 period = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
+                if period == [None; 2]
+                    && [ParamAxis::U, ParamAxis::V].into_iter().all(|axis| {
+                        let k = n.knot_vector(axis);
+                        k.point_count() == k.degree() + 1
+                    })
+                {
+                    return None;
+                }
                 both(n)
             }
             Surface::Procedural(p) => match p.definition() {
@@ -630,7 +830,12 @@ impl Cut {
             _ => return None,
         };
         let inside = lines.iter().any(|l| l.len() > 2) || period.iter().any(Option::is_some);
-        inside.then_some(Self { lines, period, net })
+        inside.then_some(Self {
+            lines,
+            period,
+            net,
+            last: None,
+        })
     }
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
@@ -1047,7 +1252,7 @@ impl Crossed {
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
 fn stretch(
     g: &Graph<'_>,
-    cut: &Cut,
+    cut: &mut Cut,
     a: &Place,
     b: &Place,
     work: &mut Work<'_>,
@@ -1064,15 +1269,60 @@ fn stretch(
     });
     let back = Ivl::new(-step, 0.0);
     let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
+    // perf: a previous iterate often enclosed this whole stretch. Check
+    // both endpoints, the new determinant and strict containment afresh.
+    // No result about crossings, signs or speeds travels with the box.
+    if let Some(old) = &cut.last
+        && old.contains(a.1, b.1)
+        && let Some(rates) = old.rates(g)
+        && reached(rates)
+            .iter()
+            .zip(old.domain)
+            .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
+    {
+        work.charge(1)?;
+        return Some(Vec::new());
+    }
+    // A whole knot rectangle has the same enclosure from one station to the next.
+    // If even those rates keep the graph strictly inside it, no line can be met.
+    // A wide bound, a possible turn or a weight not proved positive on that rectangle
+    // says nothing about the smaller box: try it as usual.
+    if matches!(g.s, Surface::Nurbs(_))
+        && let Some(rect) = cut.rectangle(a.1, b.1)
+    {
+        work.charge(1)?;
+        if let Some(bounds) = SpanBox::over(g, a.1, rect)
+            && let Some(rates) = bounds.rates(g)
+            && reached(rates)
+                .iter()
+                .zip(rect)
+                .all(|(t, h)| h.lo < t.lo && t.hi < h.hi)
+        {
+            cut.last = Some(bounds);
+            return Some(Vec::new());
+        }
+    }
     let mut run = None;
     for _ in 0..2 {
-        let rates = g.rates(cut, held, Slopes::Boxed, work)?;
+        let single = matches!(g.s, Surface::Nurbs(_)) && cut.single_piece(held);
+        let rates = if single {
+            work.charge(1)?;
+            let bounds = SpanBox::over(g, a.1, held)?;
+            let rates = bounds.rates(g)?;
+            cut.last = Some(bounds);
+            rates
+        } else {
+            g.rates(cut, held, Slopes::Boxed, work)?
+        };
         let to = reached(rates);
         let inside = to
             .iter()
             .zip(&held)
             .all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
         if inside {
+            if single {
+                return Some(Vec::new());
+            }
             run = Some((rates, to));
             break;
         }
@@ -1196,9 +1446,20 @@ fn apart(
 /// no parameters of its own where the section ends at a pole. `None` where the section is not
 /// followed to its start, where two lines are crossed too near each other to read the span between
 /// them ([`apart`]), or `work` ended first.
-pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Vec<Crossed>> {
+pub(super) fn cover(
+    g: &Graph<'_>,
+    uv: Point2,
+    work: &mut Work<'_>,
+    saved: Option<&mut Cut>,
+) -> Option<Vec<Crossed>> {
     let mut out = vec![Crossed::located(1.0, Some(uv))];
-    let Some(cut) = Cut::of(g.s) else {
+    let mut own;
+    let cut = if let Some(cut) = saved {
+        cut
+    } else if let Some(cut) = Cut::of(g.s) {
+        own = cut;
+        &mut own
+    } else {
         out.push(Crossed::located(0.0, None));
         return Some(out);
     };
@@ -1224,10 +1485,10 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
             now.0 - step
         };
         let next = g.settled(g.ahead(&now, to), to);
-        let taken = next.and_then(|b| Some((stretch(g, &cut, &now, &b, work)?, b)));
+        let taken = next.and_then(|b| Some((stretch(g, cut, &now, &b, work)?, b)));
         if let Some((crossed, b)) = taken {
             for next in crossed {
-                if apart(g, &cut, &out, next, work)? {
+                if apart(g, cut, &out, next, work)? {
                     out.push(next);
                 }
             }
@@ -1272,7 +1533,7 @@ pub(super) fn cover(g: &Graph<'_>, uv: Point2, work: &mut Work<'_>) -> Option<Ve
         now = g.node(&now, now.0 - over, work)?;
     }
     let start = Crossed::located(0.0, (now.0 == 0.0).then_some(now.1));
-    ended(g, &cut, out, start, work)
+    ended(g, cut, out, start, work)
 }
 
 /// `out` with the section's `start` behind it, in place of a line met at the start itself, which has no

@@ -87,6 +87,7 @@ fn values_with<const M: usize, const N: usize>(
 ///
 /// The values and the derivatives are separate so that a caller can hold `D` derivative rows
 /// beside the values, which stable Rust cannot size as one `[_; D + 1]`.
+#[inline]
 pub(crate) fn derivs_into<const N: usize>(
     window: (&[f64], &[f64]),
     u: f64,
@@ -96,6 +97,16 @@ pub(crate) fn derivs_into<const N: usize>(
     // As in `values_into`: a `FULL × FULL` table is 8 KiB to clear, so it is [`MEDIUM`]
     // wide where that holds the degree (the same arithmetic on the same entries).
     let p = window.1.len();
+    // perf: a first jet on a ruled or bicubic patch reads these short
+    // windows at every Newton iterate. Keep only the previous column.
+    if derivs.len() == 1 && matches!(p, 1..=3) {
+        let row = derivs.first_mut()?;
+        return match p {
+            1 => first_column::<1>(window, u, values, row),
+            2 => first_column::<2>(window, u, values, row),
+            _ => first_column::<3>(window, u, values, row),
+        };
+    }
     if p < SMALL {
         derivs_with::<SMALL, N>(window, u, values, derivs)
     } else if p < MEDIUM && MEDIUM <= N {
@@ -103,6 +114,66 @@ pub(crate) fn derivs_into<const N: usize>(
     } else {
         derivs_with::<N, N>(window, u, values, derivs)
     }
+}
+
+/// Last step of A2.3 for a first derivative. Its two contributions
+/// come from adjacent values in the penultimate column. Accumulate in
+/// the order of `first_derivs`, including the leading positive zero.
+#[inline]
+fn first_column<const P: usize>(
+    (below, above): (&[f64], &[f64]),
+    u: f64,
+    values: &mut [f64],
+    row: &mut [f64],
+) -> Option<()> {
+    let below: &[f64; P] = below.try_into().ok()?;
+    let above: &[f64; P] = above.try_into().ok()?;
+    let mut prev = [0.; P];
+    // Double knots on each side of a cubic span give the same
+    // left and right distances in both leading columns of A2.3.
+    // Share their two divisions. Keep the two rounded factors (one
+    // is not reconstructed as the complement of the other), the
+    // additions and even the signs of zeros in the same order.
+    if let ([_, l, ll], [r, rr, _], [a, b, c]) = (&below[..], &above[..], &mut prev[..])
+        && l.to_bits() == ll.to_bits()
+        && r.to_bits() == rr.to_bits()
+    {
+        let (left, right) = (u - l, r - u);
+        let den = right + left;
+        let (lo, hi) = (right / den, left / den);
+        let v = 0.0 + lo;
+        *a = 0.0 + v * lo;
+        *b = v * hi + hi * lo;
+        *c = hi * hi;
+    } else {
+        *prev.first_mut()? = 1.;
+        for j in 1..P {
+            let mut saved = 0.;
+            for (r, value) in prev.iter_mut().take(j).enumerate() {
+                let rr = above.get(r)? - u;
+                let ll = u - below.get(P - j + r)?;
+                let den = rr + ll;
+                let old = *value;
+                *value = saved + old * (rr / den);
+                saved = old * (ll / den);
+            }
+            *prev.get_mut(j)? = saved;
+        }
+    }
+    let factor = P as f64;
+    let (mut saved, mut left) = (0., 0.);
+    for (r, old) in prev.into_iter().enumerate() {
+        let rr = above.get(r)? - u;
+        let ll = u - below.get(r)?;
+        let den = rr + ll;
+        *values.get_mut(r)? = saved + old * (rr / den);
+        saved = old * (ll / den);
+        *row.get_mut(r)? = (left + (-1. / den) * old) * factor;
+        left = (1. / den) * old;
+    }
+    *values.get_mut(P)? = saved;
+    *row.get_mut(P)? = left * factor;
+    Some(())
 }
 
 /// [`derivs_into`] with scratch arrays of `M > p` entries.
@@ -442,6 +513,56 @@ impl KnotVector {
         BasisJet::at(self, u, side)
     }
 
+    /// The first active index, values and first derivatives in two rows
+    /// of exactly `M` entries. Returns `None` if `M` is not the span width
+    /// (degree plus one), or if [`Self::basis_jet`] would fail.
+    /// This keeps the short rows on the stack in tensor product evaluation.
+    #[inline]
+    #[must_use]
+    pub fn first_rows<const M: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+    ) -> Option<(usize, [f64; M], [f64; M])> {
+        self.first_rows_near(u, side, &mut 0)
+    }
+
+    /// As [`Self::first_rows`], trying the previous span before searching.
+    /// The hint is checked against the parameter and side on every call.
+    #[inline]
+    pub fn first_rows_near<const M: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+        hint: &mut usize,
+    ) -> Option<(usize, [f64; M], [f64; M])> {
+        if self.degree() + 1 != M || !u.is_finite() {
+            return None;
+        }
+        let span = if self.point_count() == M {
+            self.degree()
+        } else if *hint >= self.degree() && *hint < self.point_count() {
+            self.span_near(u, side, *hint)
+        } else {
+            self.span_of(u, side)
+        };
+        *hint = span;
+        let mut v = [0.; M];
+        let mut d = [0.; M];
+        let window = self.window(span)?;
+        // Dispatch by the caller's row width, known at compile time.
+        match M {
+            2 => first_column::<1>(window, u, &mut v, &mut d),
+            3 => first_column::<2>(window, u, &mut v, &mut d),
+            4 => first_column::<3>(window, u, &mut v, &mut d),
+            _ => derivs_into(window, u, &mut v, core::slice::from_mut(&mut d)),
+        }?;
+        v.iter()
+            .chain(&d)
+            .all(|x| x.is_finite())
+            .then_some((span - self.degree(), v, d))
+    }
+
     /// [`KnotVector::basis_jet`] with `near`, a span read before ([`BasisJet::span`]),
     /// tried first: the same basis bit for bit, found without a search where `u` lies in
     /// that span. For parameters that move little from one to the next.
@@ -654,6 +775,26 @@ mod tests {
         assert_eq!(d.row(3).unwrap(), [-6.0, 18.0, -18.0, 6.0]);
         assert_eq!(d.row(4).unwrap(), [0.0; 4]);
         assert!(d.row(5).is_none());
+    }
+
+    #[test]
+    fn double_knots_preserve_both_rows_on_either_side() {
+        let kv = KnotVector::new(
+            3,
+            vec![0., 0., 0., 0., 0.25, 0.25, 0.75, 0.75, 1., 1., 1., 1.],
+        )
+        .unwrap();
+        for u in [0., 0.13, 0.25, 0.49, 0.75, 0.91, 1.] {
+            for side in [Approach::Above, Approach::Below] {
+                let (_, v, d) = kv.first_rows::<4>(u, side).unwrap();
+                let all = kv.basis_derivs::<3>(u, side).unwrap();
+                for (j, row) in [v, d].into_iter().enumerate() {
+                    for (a, b) in row.into_iter().zip(all.row(j).unwrap()) {
+                        assert_eq!(a.to_bits(), b.to_bits(), "{u} {side} {j}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

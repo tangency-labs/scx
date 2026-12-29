@@ -316,6 +316,7 @@ impl KnotVector {
     ///
     /// At a knot, `side` picks the span ([`Approach`]). At or past an end of the domain the end
     /// span is returned, so a parameter outside the domain evaluates the end piece.
+    #[inline]
     pub fn span(&self, u: f64, side: Approach) -> Result<usize> {
         if !u.is_finite() {
             return Err(NurbsError::ParameterNotFinite { parameter: u });
@@ -323,21 +324,25 @@ impl KnotVector {
         Ok(self.span_of(u, side))
     }
 
-    /// [`KnotVector::span`] for a finite `u`, trying `near` first: where `u` lies inside the
-    /// domain and in that span (on the side `side` picks at its knots), it is the span with
-    /// no search.
+    /// [`KnotVector::span`] for a finite `u`, trying `near` first, including
+    /// on the end pieces continued outside the domain.
     pub(crate) fn span_near(&self, u: f64, side: Approach, near: usize) -> usize {
-        let (low, high) = (self.domain.min(), self.domain.max());
-        if let (true, Some(&a), Some(&b)) = (
-            low < u && u < high,
-            self.knots.get(near),
-            self.knots.get(near + 1),
-        ) {
-            // Sorted knots: every knot up to `near` is at most `a`, every one after it at
-            // least `b`, so the counts `span_of` takes are `near + 1`.
-            let inside = match side {
-                Approach::Above => a <= u && u < b,
-                Approach::Below => a < u && u <= b,
+        if let Some(&[a, b, ..]) = self.knots.get(near..) {
+            let (low, high) = (self.domain.min(), self.domain.max());
+            // perf: section walks on extended walls often stay past
+            // an end for every Newton step at every integration node.
+            // At either end both approaches select the same nonempty
+            // span. Test the actual pair of knots: repeated end knots
+            // need not leave the span at the first or last index.
+            let inside = if u <= low {
+                a == low && b > low
+            } else if u >= high {
+                a < high && b == high
+            } else {
+                match side {
+                    Approach::Above => a <= u && u < b,
+                    Approach::Below => a < u && u <= b,
+                }
             };
             if inside {
                 return near;
@@ -347,7 +352,17 @@ impl KnotVector {
     }
 
     /// [`KnotVector::span`] for a finite `u`.
+    #[inline]
     pub(crate) fn span_of(&self, u: f64, side: Approach) -> usize {
+        // A single span also owns both extensions and both sides of
+        // each end. This is the ruling of every two-row patch.
+        if self.point_count() == self.degree + 1 {
+            return self.degree;
+        }
+        self.find_span(u, side)
+    }
+
+    fn find_span(&self, u: f64, side: Approach) -> usize {
         let (low, high) = (self.domain.min(), self.domain.max());
         // Each count below is at least p + 1 (U[p] = low <= the bound) and at most m - p
         // (U[m-p] = high > the bound), so the span is in p..m-p.
@@ -368,6 +383,7 @@ impl KnotVector {
 
     /// The knots `U[span+1-p..=span]` and `U[span+1..=span+p]` the basis at `span` reads:
     /// `p` each.
+    #[inline]
     pub(crate) fn window(&self, span: usize) -> Option<(&[f64], &[f64])> {
         let p = self.degree;
         let below = self.knots.get(span + 1 - p..=span)?;
@@ -651,6 +667,25 @@ mod tests {
             k.breakpoints().collect::<Vec<_>>(),
             [(0.0, 3), (1.0, 1), (2.0, 2), (3.0, 3)]
         );
+    }
+
+    #[test]
+    fn end_hints_skip_empty_spans_and_ignore_exterior_knots() {
+        // An unclamped quadratic. The first and last admissible
+        // indices contain zero-width spans, and the exterior knots
+        // bound spans of their own outside the domain.
+        let k = kv(2, &[-2., -1., 0., 0., 1., 2., 2., 3., 4.]);
+        for side in [Approach::Above, Approach::Below] {
+            for hint in (0..=k.knots().len()).chain([usize::MAX]) {
+                for (u, span) in [(-3., 3), (-0.5, 3), (-0., 3), (2., 4), (2.5, 4), (5., 4)] {
+                    assert_eq!(k.span_near(u, side, hint), span);
+                    assert_eq!(
+                        k.basis_jet_near::<2>(u, side, hint),
+                        k.basis_jet::<2>(u, side)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

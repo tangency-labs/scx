@@ -7113,7 +7113,52 @@ fn blend_turning(
 ) -> Result<Blended, InsertError> {
     // looking for the turns is part of the operation's work, whether or not one is found
     let mut budget = cx.budget();
-    let cut = crate::rail_split::cut(body, asks, &mut budget, cx);
+    // perf: a closed ring can cost as much to trace edge by edge
+    // as to plan the whole ring. Prepare the real plan only if a
+    // support actually has curvature jumps. Credit its work here.
+    let prepared = std::cell::OnceCell::new();
+    let cut = crate::rail_split::cut(body, asks, &mut budget, cx, |work, cx| {
+        prepared
+            .get_or_init(|| {
+                let [ask] = asks else {
+                    return None;
+                };
+                if ask.edges.len() < 2 || !earlier.faces.is_empty() || !earlier.ends.is_empty() {
+                    return None;
+                }
+                let mut degree = BTreeMap::new();
+                for &e in &ask.edges {
+                    for v in body.edge(e)?.ends() {
+                        *degree.entry(v).or_insert(0usize) += 1;
+                    }
+                }
+                if degree.values().any(|&count| count != 2) {
+                    return None;
+                }
+                let reads = opts.reads(cx.settings.proofs);
+                let promotes = cx.promotes();
+                let plan = crate::plan::plan_after(
+                    body,
+                    asks,
+                    earlier,
+                    cx.doc.resolution().approx(),
+                    work,
+                    cx.stop,
+                    reads,
+                    promotes,
+                )
+                .ok()?;
+                Some(crate::plan::Prepared {
+                    body,
+                    asks,
+                    reads,
+                    promotes,
+                    plan,
+                })
+            })
+            .as_ref()
+            .map(|p| &p.plan)
+    });
     let spent = budget.used();
     let cut = match cut {
         Ok(cut) => cut,
@@ -7123,6 +7168,10 @@ fn blend_turning(
         }
     };
     let Some(cut) = cut else {
+        let earlier = Earlier {
+            prepared: prepared.get().and_then(Option::as_ref),
+            ..earlier
+        };
         return after_spending(spent, cx, |cx| blend_uncut(body, asks, opts, earlier, cx));
     };
     let made = after_spending(spent, cx, |cx| {
@@ -9353,7 +9402,12 @@ fn blend_meeting(
     // the rule before D166 meets the chamfers of the other passes alone
     let stops = opts.ends.stops();
     let faces = if stops { faces } else { &[] };
-    let earlier = Earlier { faces, ends, stops };
+    let earlier = Earlier {
+        faces,
+        ends,
+        stops,
+        prepared: None,
+    };
     blend_turned(body, asks, opts, earlier, cx)
 }
 
@@ -13523,6 +13577,171 @@ enum Stand {
     Unsettled(Result<Bracket, GapError>),
 }
 
+/// A rail can inherit an overestimate from the entire fitted strip.
+/// Its support pcurve gives a cheaper witness than globally minimizing
+/// the distance at every knot: the nearest point is no farther than
+/// this particular point. Only a certified upper bound can settle it.
+/// A miss says nothing about the nearest point.
+fn rail_lift_within(
+    surface: &Surface,
+    pc: &Curve2,
+    written: &Curve,
+    over: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_nurbs_surface::ParamAxis;
+    let (Surface::Nurbs(n), Curve2::Nurbs(path)) = (surface, pc) else {
+        return Ok(false);
+    };
+    // Neither a polynomial continuation of the path nor a lift on
+    // the continuation of an open support proves a distance to the
+    // bounded surface. On its own domain a polynomial spline lies
+    // in the convex hull of its controls. An exactly tiled direction
+    // may use any copy, including a crossing at the seam.
+    if path.is_rational() || over.min() < path.domain().min() || over.max() > path.domain().max() {
+        return Ok(false);
+    }
+    let inside = [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let domain = n.knot_vector(axis).domain();
+        let tiled = n
+            .period(axis)
+            .is_some_and(|p| scx_num::eft::two_sum(domain.min(), p) == (domain.max(), 0.0));
+        move |x: f64| tiled || (domain.min() <= x && x <= domain.max())
+    });
+    let [u, v] = inside;
+    // perf: cap this optional proof at linear work in the path size.
+    // Charge its scan and its actual spend, even on an inconclusive
+    // answer. Leave the global search alone on a short budget.
+    let points = path.points();
+    let limit = points.len() as u64;
+    let scan = limit.div_ceil(256);
+    if budget.remaining() <= limit.saturating_add(scan) {
+        return Ok(false);
+    }
+    for chunk in points.chunks(256) {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        if !chunk.iter().all(|&[a, b]| u(a) && v(b)) {
+            return Ok(false);
+        }
+    }
+    let mut local = Budget::new(limit);
+    let result = scx_surface::pcurve_edge_gap(
+        surface,
+        pc,
+        written,
+        &over,
+        Aim::near(zone),
+        &mut local,
+        stop,
+    );
+    budget
+        .charge(local.used())
+        .map_err(InsertError::Exhausted)?;
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(result.is_ok_and(|g| g.upper() <= zone))
+}
+
+/// A loose lift does not imply a loose rail. Remove the tangential part of the
+/// residual at the Greville parameters and interpolate those guesses in uv.
+/// This curve is only a witness for distance to the support. It is never
+/// installed on the body, and no sample here establishes a distance bound.
+fn rail_witness(
+    surface: &scx_nurbs_surface::NurbsSurface<3>,
+    path: &scx_nurbs::NurbsCurve<2>,
+    written: &Curve,
+    stop: &Stop,
+) -> Option<Curve2> {
+    use scx_nurbs::fit::{End, interpolate_on};
+    let kv = path.knot_vector();
+    let degree = kv.degree();
+    let count = path.points().len();
+    let mut params = Vec::with_capacity(count);
+    let mut data = Vec::with_capacity(count);
+    let mut hint = [0; 2];
+    let domain = surface.domain();
+    let clip = |[u, v]: [f64; 2]| {
+        [
+            u.clamp(domain.min().x, domain.max().x),
+            v.clamp(domain.min().y, domain.max().y),
+        ]
+    };
+    for i in 0..count {
+        if stop.is_set() {
+            return None;
+        }
+        let t = if i == 0 {
+            path.domain().min()
+        } else if i + 1 == count {
+            path.domain().max()
+        } else {
+            kv.knots().get(i + 1..=i + degree)?.iter().sum::<f64>() / degree as f64
+        };
+        if !(path.domain().min() <= t && t <= path.domain().max()) {
+            return None;
+        }
+        let uv = path.point(t, Approach::Above).ok()?;
+        let j = surface.jet_near::<1>(uv, ABOVE, &mut hint).ok()?;
+        let [x, y, z] = j.point();
+        let err = written.point(t) - Point3::new(x, y, z);
+        let (u, v) = (Vec3::from(j.get(1, 0)?), Vec3::from(j.get(0, 1)?));
+        let (a, b, c) = (u.dot(u), u.dot(v), v.dot(v));
+        let det = a * c - b * b;
+        if !(det > 0. && det.is_finite()) {
+            return None;
+        }
+        let (f, g) = (u.dot(err), v.dot(err));
+        let q = [uv[0] + (c * f - b * g) / det, uv[1] + (a * g - b * f) / det];
+        if !q.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        params.push(t);
+        data.push(clip(q));
+    }
+    let spline = interpolate_on(kv, &data, &params, &End::Point, &End::Point).ok()?;
+    // Clipping the control points keeps the *whole* polynomial candidate
+    // inside the patch, even when the unconstrained interpolant overshoots.
+    let points = spline.points().iter().copied().map(clip).collect();
+    let curve = scx_nurbs::NurbsCurve::new(kv.clone(), points, None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(curve)))
+}
+
+/// Try an independent lift before the global search. As with the rail's
+/// own lift, only the upper bound proved over the entire interval counts.
+fn rail_witness_within(
+    surface: &Surface,
+    pc: &Curve2,
+    written: &Curve,
+    over: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let (Surface::Nurbs(n), Curve2::Nurbs(path)) = (surface, pc) else {
+        return Ok(false);
+    };
+    if path.is_rational() || path.domain() != over {
+        return Ok(false);
+    }
+    // A band solve of fixed degree and one projection per control.
+    // Keep room for the bounded lift check. A short budget goes directly
+    // to the usual distance search.
+    let count = path.points().len() as u64;
+    if budget.remaining() <= count.saturating_mul(2).saturating_add(count.div_ceil(256)) {
+        return Ok(false);
+    }
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(count).map_err(InsertError::Exhausted)?;
+    let candidate = rail_witness(n, path, written, stop);
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let Some(witness) = candidate else {
+        return Ok(false);
+    };
+    rail_lift_within(surface, &witness, written, over, zone, budget, stop)
+}
+
 /// `upper` as an edge's accuracy, a certified bound on its distance from its surfaces.
 fn stands_at(upper: f64) -> Option<Recorded> {
     let bound = Length::from_mm(upper);
@@ -14424,17 +14643,31 @@ pub(crate) fn checked_plan(
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Plan, InsertError> {
-    let plan = crate::plan::plan_after(
-        body,
-        asks,
-        earlier,
-        tolerance,
-        budget,
-        cx.stop,
-        opts.reads(cx.settings.proofs),
-        cx.promotes(),
-    )
-    .map_err(InsertError::Plan)?;
+    // Other routes can replace the body, the asks or the end rules.
+    // References to the original immutable inputs stay live through this call.
+    let plan = if let Some(p) = earlier.prepared
+        && core::ptr::eq(p.body, body)
+        && core::ptr::eq(p.asks, asks)
+        && earlier.faces.is_empty()
+        && earlier.ends.is_empty()
+        && p.reads == opts.reads(cx.settings.proofs)
+        && p.promotes == cx.promotes()
+    {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        p.plan.clone()
+    } else {
+        crate::plan::plan_after(
+            body,
+            asks,
+            earlier,
+            tolerance,
+            budget,
+            cx.stop,
+            opts.reads(cx.settings.proofs),
+            cx.promotes(),
+        )
+        .map_err(InsertError::Plan)?
+    };
     let plan = across_seams(
         body,
         asks,
@@ -15157,6 +15390,7 @@ pub(crate) fn after_lead(
         };
         let earlier = Earlier {
             faces: &earlier,
+            prepared: None,
             ends: &[],
             stops: opts.ends.stops(),
         };
@@ -22730,24 +22964,38 @@ fn refuse_ends(
         for end in f.ends() {
             match end {
                 FaceEnd::Corner { vertex } => {
-                    // an unsettled overflow is at the run's open ends (row PF2207): a corner
-                    // at an end whose crossings are read keeps its route, where every open
-                    // end is a corner of this face, which its own route answers for
-                    let corner_at = |v: VertexId| {
-                        f.ends()
-                            .iter()
-                            .any(|x| matches!(x, FaceEnd::Corner { vertex: c } if *c == v))
+                    // A missing crossing belongs to one open end (PF2207).
+                    // A corner at the opposite end keeps its own route if
+                    // this piece terminates on a smooth cap there. The cap
+                    // has its section and is solved separately below (BL10),
+                    // just as when that edge is picked alone. Never infer a
+                    // cap from the route alone, or across a valley.
+                    let answered = |v: VertexId, cause: &crate::TraceError| {
+                        f.ends().iter().any(|x| match x {
+                            FaceEnd::Corner { vertex: c } => *c == v,
+                            FaceEnd::Capped { vertex: c, .. } => {
+                                *c == v
+                                    && matches!(cause, crate::TraceError::NoCrossing { .. })
+                                    && matches!(
+                                        route(v),
+                                        Some(CornerRoute::Built(CornerEvent::End(
+                                            EndKind::AtSmooth { .. }
+                                        )))
+                                    )
+                            }
+                            _ => false,
+                        })
                     };
                     let unsettled = plan.overflows().iter().find(|o| match o {
                         Overflow::Unsettled {
                             chain: c,
                             run: r,
                             open,
-                            ..
+                            cause,
                         } if *c == chain && *r == run => open
                             .iter()
                             .flatten()
-                            .any(|&v| v == *vertex || !corner_at(v)),
+                            .any(|&v| v == *vertex || !answered(v, cause)),
                         _ => false,
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
@@ -26164,7 +26412,7 @@ impl Insert<'_> {
     /// then found `EdgeOffFace`; the pin's healing gain on it (1.1) still falls short. A
     /// distance that is not bracketed is left unrecorded: the check then reads the edge
     /// against the zone, as before.
-    // perf: one certified curve-surface gap search per rail whose use is bounded past the
+    // perf: one certified gap search where the lift cannot settle a rail bounded past the
     // zone, in every mode (row PF5260: the turned lobe at r 9.99 under Sample 11.4G -> 20.8G
     // instructions, the pin 72G; the time is the interval enclosure of the NURBS wall)
     fn rail_stands(
@@ -26175,6 +26423,12 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Option<Arc<Recorded>>, InsertError> {
         if r.bound().is_none_or(|b| b <= self.res.zone().mm()) {
+            return Ok(None);
+        }
+        let (pc, over, zone) = (r.on_support(), r.over(), self.res.zone().mm());
+        if rail_lift_within(surface, pc, written, over, zone, budget, self.stop)?
+            || rail_witness_within(surface, pc, written, over, zone, budget, self.stop)?
+        {
             return Ok(None);
         }
         Ok(match self.stand_on(written, &r.over(), surface, budget)? {
@@ -44343,6 +44597,153 @@ mod tests {
         is(reach(&block.body, side), 1.0);
     }
 
+    #[test]
+    fn a_rail_needs_a_certified_lift_on_the_bounded_support() {
+        use super::{Budget, Curve, Curve2, Stop, Surface, rail_lift_within};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        use std::sync::Arc;
+        let linear = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let plane = NurbsSurface::new(
+            linear(),
+            linear(),
+            Net::new(
+                2,
+                2,
+                vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(plane));
+        let path = |x| {
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(linear(), vec![[x, 0.], [x, 1.]], None).unwrap(),
+            ))
+        };
+        let edge = |x, z| {
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(linear(), vec![[x, 0., z], [x, 1., z]], None).unwrap(),
+            ))
+        };
+        let over = linear().domain();
+        let check = |s, x, y, z| {
+            rail_lift_within(
+                s,
+                &path(x),
+                &edge(y, z),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(check(&s, 0.5, 0.5, 0.));
+        assert!(!check(&s, 0.5, 0.5, 1e-4));
+        assert!(!check(&s, 0.5, 0.25, 0.));
+        // Tangential drift can move the supplied lift outside the zone even
+        // though the whole edge lies on the patch. A new witness may close
+        // that gap, never one along the normal or beyond the patch.
+        let witness = |x, y, z| {
+            super::rail_witness_within(
+                &s,
+                &path(x),
+                &edge(y, z),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(witness(0.5, 0.25, 0.));
+        assert!(witness(-f64::EPSILON, 0., 0.));
+        assert!(!witness(0.5, 0.25, 1e-4));
+        assert!(!witness(1.5, 1.5, 0.));
+        // A straight witness's two samples miss this bulge on the edge.
+        let hump = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![[0.25, 0., 0.], [0.25, 0.5, 1e-3], [0.25, 1., 0.]],
+                None,
+            )
+            .unwrap(),
+        ));
+        assert!(
+            !super::rail_witness_within(
+                &s,
+                &path(0.5),
+                &hump,
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        );
+        let mut short = Budget::new(1);
+        assert!(
+            !super::rail_witness_within(
+                &s,
+                &path(0.5),
+                &edge(0.25, 0.),
+                over,
+                1e-5,
+                &mut short,
+                &Stop::new(),
+            )
+            .unwrap()
+        );
+        assert_eq!(short.used(), 0);
+        // The continuation contains this line exactly, the patch does not.
+        assert!(!check(&s, 1.5, 1.5, 0.));
+        let stop = Stop::new();
+        let mut budget = Budget::new(1);
+        assert!(
+            !rail_lift_within(&s, &path(0.), &edge(0., 0.), over, 1e-5, &mut budget, &stop)
+                .unwrap()
+        );
+        assert_eq!(budget.used(), 0);
+        stop.set();
+        assert!(matches!(
+            rail_lift_within(
+                &s,
+                &path(0.),
+                &edge(0., 0.),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &stop
+            ),
+            Err(super::InsertError::Stopped)
+        ));
+        // A whole turn on a closed net names the same ruling.
+        let folded = NurbsSurface::new(
+            KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap(),
+            linear(),
+            Net::new(
+                3,
+                2,
+                vec![
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                    [1., 0., 0.],
+                    [1., 1., 0.],
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        assert!(check(&Surface::Nurbs(Arc::new(folded)), 1.25, 0.5, 0.));
+    }
+
     /// The patch `(1 + v)(1 - u^2, 2 u, 0)` over `u` in `[-2, 2]`, `v` in `[0, 1]` (t2's review
     /// 1222zB), or the same with `u` run the other way: regular, its natural normal down (up the
     /// other way), and the cross of its corners' chords the opposite.
@@ -49726,6 +50127,53 @@ mod turning_tests {
         }]
     }
 
+    #[test]
+    fn a_closed_end_uses_its_own_complete_trace_to_check_for_turns() {
+        let (body, end) = bar(0.0);
+        let [mut ask] = asked(end, 1.0);
+        ask.edges = body
+            .edges()
+            .filter_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .all(|t| curve.point(t).x.abs() < 1e-4)
+                    .then_some(e.id())
+            })
+            .collect();
+        assert!(ask.edges.contains(&end) && ask.edges.len() >= 3);
+        let asks = [ask];
+        let opts = BlendOptions::default();
+        with_cx(Proofs::Prove, |cx| {
+            let mut plain = cx.budget();
+            let cut = crate::rail_split::cut(&body, &asks, &mut plain, cx, |_, _| None).unwrap();
+            assert!(cut.is_none());
+            let plan = crate::plan::plan_after(
+                &body,
+                &asks,
+                Earlier::default(),
+                cx.doc.resolution().approx(),
+                &mut cx.budget(),
+                cx.stop,
+                opts.reads(cx.settings.proofs),
+                cx.promotes(),
+            )
+            .unwrap();
+            let mut reused = cx.budget();
+            let cut =
+                crate::rail_split::cut(&body, &asks, &mut reused, cx, |_, _| Some(&plan)).unwrap();
+            assert!(cut.is_none());
+            assert!(
+                reused.used() < plain.used(),
+                "{} vs {}",
+                reused.used(),
+                plain.used()
+            );
+        });
+    }
+
     /// Row PF9437: a bar whose top's curvature jumps, its square end's edge rounded: the rail does
     /// not turn, no edge is cut, and the blend carries what looking for the turn took.
     #[test]
@@ -49734,7 +50182,7 @@ mod turning_tests {
         let (asks, opts) = (asked(end, 1.0), BlendOptions::default());
         with_cx(Proofs::Prove, |cx| {
             let mut budget = cx.budget();
-            let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx).unwrap();
+            let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx, |_, _| None).unwrap();
             let spent = budget.used();
             assert!(cut.is_none() && spent > 100, "{spent}");
             let whole = blend_turning(&body, &asks, &opts, Earlier::default(), cx).unwrap();

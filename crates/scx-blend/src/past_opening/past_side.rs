@@ -2302,10 +2302,15 @@ mod tests {
         assert_eq!(wide, round);
     }
 
+    // Both fault-injection tests set and consume the same FAILS slot.
+    // The slot lock alone does not cover the operation between them.
+    static INJECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// On a part said to be filled already a rail that passes an edge is refused by name, and no
     /// second column is made; one that passes none is blended.
     #[test]
     fn no_column_is_made_on_a_filled_part() {
+        let _guard = INJECTION.lock().unwrap();
         let filled = BlendOptions {
             past_side: PastSide::Filled,
             ..BlendOptions::default()
@@ -2330,6 +2335,7 @@ mod tests {
     /// cause, not a refusal of the round and not another route's body.
     #[test]
     fn a_defect_at_each_step_is_the_answer() {
+        let _guard = INJECTION.lock().unwrap();
         let (body, opts) = (plate(1, 0), BlendOptions::default());
         let fails = |what: &'static str, after: usize| {
             let got = blends(&body, 5.5, &opts, u64::MAX, Some((what, after)));

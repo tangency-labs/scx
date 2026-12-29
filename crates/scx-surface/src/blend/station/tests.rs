@@ -2837,7 +2837,7 @@ fn a_crease_far_out_in_the_parameters_is_crossed_where_it_stands() {
         let from = Vec3::new(-1.0, 0.0, 0.0);
         let foot = Point2::new(k + 0.003_906_25, 0.0);
         let g = super::cover::Graph::new(&sheet, (Vec3::ZERO, Vec3::Y), from, foot).unwrap();
-        let places = super::alone(|w| super::cover::cover(&g, foot, w)).unwrap();
+        let places = super::alone(|w| super::cover::cover(&g, foot, w, None)).unwrap();
         assert_eq!(places.len(), 3, "{k}: {places:?}");
         assert!((places[1].tau - 2.0 / 4.0625).abs() < 1e-12, "{places:?}");
         assert_eq!(places[1].at, Some(Point2::new(k, 0.0)), "{places:?}");
@@ -3856,4 +3856,94 @@ fn a_box_past_a_region_in_one_unknown_is_not_within_it() {
             assert!(!super::within(&root, &region), "{i}: {past:?}");
         }
     }
+}
+
+/// On a unit circle C, D = C' and C.D vanishes, so the slope
+/// of (O - C).D for a fixed offset point O is -O.C. The two
+/// offset points deliberately differ here, away from a root.
+#[test]
+fn the_section_plane_uses_the_first_fixed_offset_in_both_orders() {
+    use super::{Held, OFF_LINES, slope_at, system_over};
+    use scx_curve::Circle;
+
+    let Surface::Nurbs(p) = plate(0.) else {
+        unreachable!()
+    };
+    let p = Surface::Nurbs(Arc::new(p.elevate(ParamAxis::U, 2).unwrap()));
+    let spline = Support::new(Arc::new(p), Side::Front, rail());
+    let plane = Support::new(Arc::new(wall()), Side::Front, rail());
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(f, Length::from_mm(1.), Sense::Forward).unwrap();
+    let mut supports = [spline, plane];
+    let mut x = [0.25, 0.5, 0.36, -R];
+    for [ox, oy] in [[0.25, 0.5], [0.36, R]] {
+        let b = Blend::new(
+            supports.clone(),
+            Curve::Circle(circle),
+            Size::Constant(Length::from_mm(R)),
+            Section::Circle,
+        )
+        .unwrap();
+        assert!(super::spline_offset(&b));
+        for ts in [Ivl::from(0.3), Ivl::new(0.22, 0.31)] {
+            let at = system_over(&b, Ivl::from(ts.mid()), Approach::Above, x, Held::Read)
+                .unwrap()
+                .0(x.map(Ivl::from))
+            .unwrap()
+            .unwrap();
+            let [a, b, c, dir] = slope_at(&b, ts, x, OFF_LINES, Held::Read, &at).unwrap();
+            assert_eq!([a, b, c], [Ivl::from(0.); 3]);
+            for t in [ts.lo, ts.mid(), ts.hi] {
+                let v = -ox * scx_num::fmath::cos(t) - oy * sin(t);
+                assert!(dir.lo <= v && v <= dir.hi, "{dir:?} {v}");
+            }
+            if ts.lo == ts.hi {
+                assert!(dir.hi - dir.lo < 1e-10);
+            }
+        }
+        supports.reverse();
+        x.rotate_left(2);
+    }
+}
+
+/// A Newton correction can alternate between two positions on
+/// the same support. Only those exact positions can be reused.
+#[test]
+fn the_two_last_section_lengths_belong_to_one_station() {
+    use scx_num::budget::{Budget, Stop};
+
+    let t = 0.25;
+    let c = Vec3::new(t, 0., 0.);
+    let at = (c, Vec3::X);
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(plate(0.)), Side::Front, rail()),
+            Support::new(Arc::new(wall()), Side::Front, rail()),
+        ],
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+        Size::Chords([Length::from_mm(0.5); 2]),
+        Section::Chord,
+    )
+    .unwrap();
+    let mut reads = super::SectionReads::default();
+    let stop = Stop::new();
+    let uv = |v| [Point2::new(t, v), Point2::new(t, 0.5)];
+    let mut budget = Budget::unlimited();
+    let mut work = super::Work::new(&mut budget, &stop);
+    let a = reads.one(&b, 0, t, at, uv(0.5), &mut work).unwrap();
+    let z = reads.one(&b, 0, t, at, uv(0.2), &mut work).unwrap();
+    assert_ne!(a.1, z.1);
+    let used = work.budget.used();
+    assert!(used > 0);
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.5), &mut work), Ok(a));
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.2), &mut work), Ok(z));
+    assert_eq!(work.budget.used(), used);
+    let _ = reads
+        .one(&b, 0, t, at, uv(0.5_f64.next_up()), &mut work)
+        .unwrap();
+    assert!(work.budget.used() > used);
+    let mut none = Budget::new(0);
+    let mut ended = super::Work::new(&mut none, &stop);
+    assert!(ended.charge(1).is_none());
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.2), &mut ended), Err(0));
 }
