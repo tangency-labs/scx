@@ -1788,3 +1788,151 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
         }
     }
 }
+
+/// The B-spline curve (126) of degree `knots`' own over `span`, its point at `t` the plane point
+/// `(t, t^2)`: the control points are the blossoms of the homogeneous curve
+/// `(t w, t^2 w, w)`, with `w = 1` at degree 2 and `w = 1 + t` at degree 3. Its parameter is
+/// `scale t`.
+fn parabola(f: &mut Iges, degree: usize, knots: &[f64], span: [f64; 2], scale: f64) -> i64 {
+    let n = knots.len() - degree - 1;
+    let (mut weights, mut points) = (vec![], vec![]);
+    for i in 0..n {
+        let k = &knots[i + 1..=i + degree];
+        let (x, y, w) = if degree == 2 {
+            (0.5 * (k[0] + k[1]), k[0] * k[1], 1.0)
+        } else {
+            let one = (k[0] + k[1] + k[2]) / 3.0;
+            let two = (k[0] * k[1] + k[0] * k[2] + k[1] * k[2]) / 3.0;
+            (one + two, two + k[0] * k[1] * k[2], 1.0 + one)
+        };
+        weights.push(w);
+        points.extend([x / w, y / w, 0.0]);
+    }
+    let mut q: Vec<String> = [n - 1, degree, 1, 0, usize::from(degree == 2), 0]
+        .map(|v| v.to_string())
+        .to_vec();
+    q.extend(Iges::reals(
+        &knots.iter().map(|k| k * scale).collect::<Vec<_>>(),
+    ));
+    q.extend(Iges::reals(&weights));
+    q.extend(Iges::reals(&points));
+    q.extend(Iges::reals(&[
+        span[0] * scale,
+        span[1] * scale,
+        0.0,
+        0.0,
+        1.0,
+    ]));
+    f.add(126, 0, 0, &q)
+}
+
+/// The area read, and the trim gaps left open, for the region under the parabola from `a` to
+/// `b`, whose upper side is a [`parabola`]: named in the loop from `a` to `b` or, `turned`, the
+/// loop running the other way round.
+fn under_parabola(
+    degree: usize,
+    knots: &[f64],
+    span: [f64; 2],
+    scale: f64,
+    [a, b]: [f64; 2],
+    turned: bool,
+) -> (f64, usize) {
+    let mut f = Iges::default();
+    let base = f.patch([
+        [-1.0, -1.0, 0.0],
+        [9.0, -1.0, 0.0],
+        [-1.0, 70.0, 0.0],
+        [9.0, 70.0, 0.0],
+    ]);
+    let top = parabola(&mut f, degree, knots, span, scale);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut ring = [
+        f.line(at(a, 0.0), at(b, 0.0)),
+        f.line(at(b, 0.0), at(b, b * b)),
+        top,
+        f.line(at(a, a * a), at(a, 0.0)),
+    ];
+    if turned {
+        ring.reverse();
+    }
+    let mut c = vec!["4".to_owned()];
+    c.extend(ring.iter().map(i64::to_string));
+    let c = f.add(102, 0, 0, &c);
+    let on_face = [1, base, 0, c, 2].map(|v| v.to_string());
+    let outer = f.add(142, 0, 0, &on_face);
+    f.add(144, 0, 0, &[base, 1, 0, outer].map(|v| v.to_string()));
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let area = imp.built.iter().map(|b| surface_area(&b.body)).sum();
+    (area, tr.open_gaps)
+}
+
+/// A B-spline curve (126) is the part of its spline from its start to its end parameter (V0,
+/// V1): a longer spline of which a face's side is a part bounds the face by that part, wherever
+/// the ends lie among the knots, whatever the knots' scale, clamped or not, rational or not.
+#[test]
+fn a_spline_curve_runs_from_its_start_to_its_end_parameter() {
+    let two = [0., 0., 0., 1., 2., 2., 5., 8., 8., 8.];
+    let open = [-2., -1., 0., 1., 2., 5., 8., 9., 11.];
+    let three = [0., 0., 0., 0., 1., 2., 5., 5., 8., 8., 8., 8.];
+    for (name, degree, knots) in [
+        ("degree 2", 2, &two[..]),
+        ("not clamped", 2, &open[..]),
+        ("rational, degree 3", 3, &three[..]),
+    ] {
+        for [a, b] in [
+            [0.0, 8.0],
+            [0.5, 0.75],
+            [0.5, 6.0],
+            [1.0, 5.0],
+            [0.0, 3.0],
+            [2.5, 8.0],
+            [2.0, 8.0],
+        ] {
+            for scale in [1.0, 1e-7, 1e-15, 1e3] {
+                for turned in [false, true] {
+                    let (got, gaps) = under_parabola(degree, knots, [a, b], scale, [a, b], turned);
+                    let want = (b * b * b - a * a * a) / 3.0;
+                    let what = format!("{name}, [{a}, {b}] of {scale}, turned {turned}");
+                    assert_eq!(gaps, 0, "{what}");
+                    assert!(
+                        (got - want).abs() < 1e-7 * want,
+                        "{what}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Start and end parameters that name no part of the spline leave it whole: absent (both 0), the
+/// wrong way round, or past its knots' ends. An end within rounding of a knot is that knot.
+#[test]
+fn a_spline_curve_with_no_range_of_its_own_is_whole() {
+    let knots = [2., 2., 2., 3., 4., 4., 4.];
+    let whole = (64.0 - 8.0) / 3.0;
+    for span in [
+        [2.0, 4.0],
+        [0.0, 0.0],
+        [3.0, 3.0],
+        [4.0, 2.0],
+        [-5.0, 50.0],
+        [2.0 + 1e-13, 4.0 - 1e-13],
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [2.0, 4.0], false);
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!((got - whole).abs() < 1e-7 * whole, "{span:?}: {got}");
+    }
+    for (span, [a, b]) in [
+        ([3.0 - 1e-13, 50.0], [3.0, 4.0]),
+        ([-5.0, 3.0 + 1e-13], [2.0, 3.0]),
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [a, b], false);
+        let want = (b * b * b - a * a * a) / 3.0;
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!(
+            (got - want).abs() < 1e-7 * want,
+            "{span:?}: {got}, not {want}"
+        );
+    }
+}

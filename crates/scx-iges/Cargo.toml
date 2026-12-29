@@ -14,6 +14,7 @@ publish.workspace = true
 scx-base = { path = "../scx-base" }
 scx-brep = { path = "../scx-brep" }
 scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
 scx-p21 = { path = "../scx-p21" }
 scx-step = { path = "../scx-step" }
 
@@ -28,7 +29,6 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-surface = { path = "../scx-surface" }
 scx-curve = { path = "../scx-curve" }
-scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 
 [lints]

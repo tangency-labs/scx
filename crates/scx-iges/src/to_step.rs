@@ -37,7 +37,9 @@ use std::sync::Arc;
 
 use scx_base::union_find;
 use scx_brep::op::Cx;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::{
     Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, Placement, Surface,
@@ -196,6 +198,50 @@ impl Nurbs {
             self.knots.get(self.deg).copied().unwrap_or(0.0),
             self.knots.get(self.pts.len()).copied().unwrap_or(0.0),
         )
+    }
+    /// The part from `v0` to `v1`, an entity's start and end parameters: an end past the knots'
+    /// is the knots' end, one within rounding of a knot is that knot. Parameters that name no part
+    /// (absent, equal or the wrong way round) leave the whole curve; `None` where the knots are
+    /// not those of a curve that can be cut.
+    fn between(self, v0: f64, v1: f64) -> Option<Nurbs> {
+        /// An end is a knot within this share of the whole range: a cut beside a knot would
+        /// leave a span too short to tell from none.
+        const AT_KNOT: f64 = 1e-9;
+        let (lo, hi) = self.range();
+        let near = AT_KNOT * (hi - lo);
+        let end = |v: f64| {
+            let v = v.clamp(lo, hi);
+            let gap = |k: &f64| (k - v).abs();
+            self.knots
+                .iter()
+                .copied()
+                .filter(|k| gap(k) <= near && (lo..=hi).contains(k))
+                .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+                .unwrap_or(v)
+        };
+        if v0.is_nan() || v1.is_nan() || v0 >= v1 {
+            return Some(self);
+        }
+        let (a, b) = (end(v0), end(v1));
+        if a >= b || (a <= lo && b >= hi) {
+            return Some(self);
+        }
+        let knots = KnotVector::new(self.deg, self.knots).ok()?;
+        let (points, weights) = self.pts.iter().map(|h| ([h[0], h[1], h[2]], h[3])).unzip();
+        let part = NurbsCurve::from_homogeneous(knots, points, weights)
+            .ok()?
+            .trimmed(Extent1d::new(a, b)?)
+            .ok()?;
+        Some(Nurbs {
+            deg: part.degree(),
+            knots: part.knots().to_vec(),
+            pts: part
+                .weighted_points()?
+                .iter()
+                .zip(part.weights()?)
+                .map(|(p, &w)| [p[0], p[1], p[2], w])
+                .collect(),
+        })
     }
     /// As a STEP B-spline curve.
     fn curve(&self) -> Curve {
@@ -646,7 +692,8 @@ impl<'f> Tr<'f> {
         })
     }
 
-    /// A rational B-spline curve (126), points scaled by `unit` and placed by `x`.
+    /// A rational B-spline curve (126) from its start to its end parameter, points scaled by
+    /// `unit` and placed by `x`.
     fn nurbs_curve(&self, seq: i64, x: &Xf, unit: f64) -> R<Nurbs> {
         /// Knot spans shorter than this are moved onto (0, 1).
         const MIN_KNOT_SPAN: f64 = 1e-4;
@@ -681,6 +728,12 @@ impl<'f> Tr<'f> {
         if b.is_nan() || a.is_nan() || b <= a {
             return Err(bad());
         }
+        // V0 and V1 follow the points.
+        let v = base_p + 3 * (k + 1);
+        if let (Ok(v0), Ok(v1)) = (self.n(seq, v), self.n(seq, v + 1)) {
+            nb = nb.between(v0, v1).ok_or_else(bad)?;
+        }
+        let (a, b) = nb.range();
         // Some exporters write a curve over a knot span of 1e-7 or less, which the STEP side
         // reads as a single value. Moving the knots onto (0, 1) keeps the curve's shape; nothing
         // else refers to its parameters.
