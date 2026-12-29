@@ -198,7 +198,7 @@ impl Work<'_, '_> {
                 .then(|| [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
             })
             .collect();
-        let grid = Grid::new(&reach, pad);
+        let grid = scx_algo::box_grid2d::BoxGrid2d::new(&reach, pad);
         let mut found = Vec::new();
         let mut near_bands = Vec::new();
         let mut scratch = Vec::new();
@@ -220,7 +220,7 @@ impl Work<'_, '_> {
                 continue;
             };
             found.clear();
-            grid.near(near, &mut found);
+            grid.near(*near, &mut found);
             found.retain(|&b| {
                 b != a
                     && covers.get(b) == Some(&Cover::Drawn)
@@ -263,7 +263,7 @@ impl Work<'_, '_> {
             // it (a band's segment box grown by its distance and the coincidence), found by a
             // grid over the bands; a band outside that box is more than its distance from every
             // point of the piece and so holds none of it (PF2569).
-            let index = Grid::new(
+            let index = scx_algo::box_grid2d::BoxGrid2d::new(
                 &bands
                     .iter()
                     .map(|&(c, e, r)| {
@@ -349,7 +349,7 @@ const fn hidden(s: &Open) -> bool {
 /// The coverers' bands and a grid of them by their reach.
 struct Near<'a> {
     bands: &'a [Band],
-    index: &'a Grid,
+    index: &'a scx_algo::box_grid2d::BoxGrid2d,
 }
 
 impl Near<'_> {
@@ -366,7 +366,7 @@ impl Near<'_> {
     ) -> bool {
         found.clear();
         self.index.near(
-            &[p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)],
+            [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)],
             found,
         );
         out.clear();
@@ -478,107 +478,6 @@ fn hull(parts: &[Part]) -> [f64; 4] {
     b
 }
 
-/// Things found by the cells of a grid their boxes meet: about one cell a thing, at least
-/// the coincidence wide (the pin's grid in `cover`). It holds the spans that can cover
-/// another (each box its span's grown by the coincidence), and a span's coverers' bands (each
-/// its segment's box grown by its reach). A box that is not finite is in every cell, and a
-/// box that is not finite meets every thing, so the grid only ever leaves out things whose
-/// box misses the one asked about.
-struct Grid {
-    lo: [f64; 2],
-    cell: [f64; 2],
-    n: usize,
-    cells: Vec<Vec<usize>>,
-    /// The things whose box is not finite, found by every box.
-    everywhere: Vec<usize>,
-    /// How many things there are (every one is found by a box that is not finite).
-    count: usize,
-}
-
-impl Grid {
-    /// The grid of `boxes`, `None` for a thing left out; a cell is at least `least` wide.
-    fn new(boxes: &[Option<[f64; 4]>], least: f64) -> Self {
-        let finite = |b: &[f64; 4]| b.iter().all(|v| v.is_finite());
-        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for b in boxes.iter().flatten().filter(|b| finite(b)) {
-            lo = [lo[0].min(b[0]), lo[1].min(b[1])];
-            hi = [hi[0].max(b[2]), hi[1].max(b[3])];
-        }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )] // a cell count: any rounding will do
-        let n = ((boxes.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
-        #[allow(clippy::cast_precision_loss)]
-        let k = n as f64;
-        let cell = [
-            ((hi[0] - lo[0]) / k).max(least),
-            ((hi[1] - lo[1]) / k).max(least),
-        ];
-        let mut grid = Self {
-            lo,
-            cell,
-            n,
-            cells: vec![Vec::new(); n * n],
-            everywhere: Vec::new(),
-            count: boxes.len(),
-        };
-        let laid =
-            lo[0].is_finite() && lo[1].is_finite() && cell[0].is_finite() && cell[1].is_finite();
-        for (i, b) in boxes.iter().enumerate() {
-            let Some(b) = b else { continue };
-            if !(laid && finite(b)) {
-                grid.everywhere.push(i);
-                continue;
-            }
-            let ([x0, y0], [x1, y1]) = grid.range(b);
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    if let Some(c) = grid.cells.get_mut(y * n + x) {
-                        c.push(i);
-                    }
-                }
-            }
-        }
-        grid
-    }
-
-    /// The cells a box meets, `[x0, y0]` to `[x1, y1]`.
-    fn range(&self, b: &[f64; 4]) -> ([usize; 2], [usize; 2]) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // clamped into the grid first
-        let at = |v: f64, k: usize| {
-            let (lo, cell) = (
-                self.lo.get(k).copied().unwrap_or(0.0),
-                self.cell.get(k).copied().unwrap_or(1.0),
-            );
-            (((v - lo) / cell).floor().max(0.0) as usize).min(self.n - 1)
-        };
-        ([at(b[0], 0), at(b[1], 1)], [at(b[2], 0), at(b[3], 1)])
-    }
-
-    /// The things whose cells meet box `b` (every thing if `b` is not finite), each once,
-    /// in order, into `out`.
-    fn near(&self, b: &[f64; 4], out: &mut Vec<usize>) {
-        if !b.iter().all(|v| v.is_finite()) {
-            out.extend(0..self.count);
-            return;
-        }
-        out.extend_from_slice(&self.everywhere);
-        let ([x0, y0], [x1, y1]) = self.range(b);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if let Some(c) = self.cells.get(y * self.n + x) {
-                    out.extend_from_slice(c);
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -625,7 +524,7 @@ mod tests {
                 ])
             })
             .collect();
-        let index = Grid::new(&boxes, pad);
+        let index = scx_algo::box_grid2d::BoxGrid2d::new(&boxes, pad);
         let near = Near {
             bands: &bands,
             index: &index,

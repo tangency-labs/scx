@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 838 (838 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 849 (849 with a doc comment)
 
 ### Entry-point functions
 
@@ -305,6 +305,12 @@
 | `scx_step::external::join::Place` | `enum Place` | [join.rs](../../crates/scx-step/src/external/join.rs) | Where something sits in the main file's world frame. |
 | `Place::placed` | `const fn placed(&self) -> Option<&Affine>` | [join.rs](../../crates/scx-step/src/external/join.rs) | The placement, when there is one. |
 | `scx_step::external::join::ReadFile` | `struct ReadFile<'a>` | [join.rs](../../crates/scx-step/src/external/join.rs) | A file the caller has read. |
+| `scx_step::external::points::Bound` | `struct Bound<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | A working copy for `crate::read()` or `crate::import()`, with the findings for this member. |
+| `scx_step::external::points::Delivery` | `struct Delivery<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | One member to read and the caller's index of supplied exchanges. |
+| `Delivery::new` | `fn new(name: &'a str, files: BTreeMap<&'a str, &'a Exchange>) -> Option<Self>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Index the supplied files once. None if the caller did not supply the root. |
+| `Delivery::bind_points` | `fn bind_points(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Take each entity reference of the root as a point. |
+| `scx_step::external::points::Finding` | `struct Finding<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Where a point reference failed. |
+| `scx_step::external::points::Problem` | `enum Problem<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Why a point could not be supplied. |
 | `scx_step::ids::FileTarget` | `enum FileTarget` | [ids.rs](../../crates/scx-step/src/ids.rs) | What an identifier stands on, by its entity id. |
 | `scx_step::ids::Identifier` | `struct Identifier` | [ids.rs](../../crates/scx-step/src/ids.rs) | One identifier of a file. |
 | `scx_step::ids::Note` | `enum Note` | [ids.rs](../../crates/scx-step/src/ids.rs) | What `read` did not take, or took with a doubt. |
@@ -468,6 +474,7 @@
 | `Standard::ALL` | `const ALL: [Self; 3]` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | Every standard RP 4.1 §4 names. |
 | `Standard::product` | `fn product(&self) -> &str` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | The document's product id. |
 | `Standard::edition` | `fn edition(&self) -> Option<&str>` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | The edition, the id of the product's formation; ISO has none and no formation. |
+| `scx_step::pmi::StandardSource` | `struct StandardSource` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | A dimensioning standard of a `Skip::StandardConflict`, and where the file states it. |
 | `scx_step::pmi::Symbol` | `enum Symbol` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | A surface texture or a weld symbol. |
 | `Symbol::is_one` | `fn is_one(text: &str) -> bool` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | Whether `text` has a symbol's keyword, so that `Self::parse` is to read it. |
 | `Symbol::parse` | `fn parse(text: &str) -> Result<Self, SymbolError>` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | The symbol `text` is. A line break counts as `\n`. |
@@ -736,8 +743,9 @@
 | `WriteOptions::keeping` | `fn keeping(mut self, nets: KeptNets) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file carrying `nets` too. |
 | `WriteOptions::named` | `fn named(mut self, name: impl Into<String>) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file's name, the part-21 `FILE_NAME` name. |
 | `scx_step::write::Written` | `struct Written` | [write.rs](../../crates/scx-step/src/write.rs) | What a write gives. The file comes out only with what in it is not certified (`Written::into_parts`, research 105 §5.3): a sampled, deferred or decided body is written, and says so. |
-| `Written::into_parts` | `fn into_parts(self) -> (File, Provenance)` | [write.rs](../../crates/scx-step/src/write.rs) | The file and what in it is not certified: the only way to the file. |
+| `Written::into_parts` | `fn into_parts(self) -> (File, Provenance)` | [write.rs](../../crates/scx-step/src/write.rs) | The file and what in it is not certified: for a split delivery see `Self::into_point_files`. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-step/src/write.rs) | What in the file is not certified. |
+| `Written::into_point_files` | `fn into_point_files(self, name: &str, stop: &Stop) -> Result<(File, File, Provenance), WriteError>` | [files.rs](../../crates/scx-step/src/write/files.rs) | Write a pair of Part 21 files, the model and its Cartesian points, and return the same provenance as `Self::into_parts`. |
 | `scx_step::write::WrittenNet` | `struct WrittenNet` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A net that is in the file. |
 | `scx_step::write::WrittenNets` | `struct WrittenNets` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | What of the nets is in the file (`Written::nets`). |
 | `scx_step::write::composite::Angle` | `struct Angle<'a>` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | A fibre angle. |
@@ -783,6 +791,9 @@
 | `scx_step::composite::TableFault` | `struct TableFault` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | A table whose layers could not be followed. |
 | `TableFault::kind` | `const fn kind(&self) -> ErrorKind` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The class of the error (01 §5). |
 | `TableFault::name` | `const fn name(&self) -> &'static str` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The stable name of the cause. |
+| `scx_step::external::points::Unbound` | `enum Unbound` | [points.rs](../../crates/scx-step/src/external/points.rs) | Why `Delivery::bind_points` ended without a copy. |
+| `Unbound::kind` | `const fn kind(&self) -> ErrorKind` | [points.rs](../../crates/scx-step/src/external/points.rs) | The class of the cause (01 §5). |
+| `Unbound::name` | `const fn name(&self) -> &'static str` | [points.rs](../../crates/scx-step/src/external/points.rs) | The stable name of the cause. |
 | `scx_step::nets::LoadError` | `enum LoadError` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | Why a text gives no `Nets` (`Nets::from_text`). |
 | `LoadError::kind` | `fn kind(&self) -> ErrorKind` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | The class of the error (01 §5). |
 | `LoadError::name` | `const fn name(&self) -> &'static str` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | The stable name of the cause. |
@@ -879,6 +890,7 @@
 | `scx_step::curves` | [curves.rs](../../crates/scx-step/src/curves.rs) | The curves and points a part's shape lists beside its bodies or without any: the sets of the wireframe representations (ISO 10303-42 and the AP203, AP214 and AP242 `..._WIREFRAME_...` representations) and of any other shape representation. |
 | `scx_step::external` | [external.rs](../../crates/scx-step/src/external.rs) | The external files a part is defined or documented by, as the file names them. |
 | `scx_step::external::join` | [join.rs](../../crates/scx-step/src/external/join.rs) | Files the caller has already read, joined into one assembly. |
+| `scx_step::external::points` | [points.rs](../../crates/scx-step/src/external/points.rs) | Part 21 deliveries whose REFERENCE entries supply Cartesian points (issue 931). |
 | `scx_step::ids` | [ids.rs](../../crates/scx-step/src/ids.rs) | The persistent identifiers of AP242 edition 4 (ISO 10303-41, `uuid_attribute`), read as the CAx-IF recommended practice *Persistent IDs for Design Iteration and Downstream Exchange* 1.8 gives them: which UUID stands on which product, version, face, edge, supplemental geometry, PMI record or attribute, and the relationships a file states between UUIDs. |
 | `scx_step::material` | [material.rs](../../crates/scx-step/src/material.rs) | The physical materials a STEP file states for its parts (the CAx-IF recommended practices for material identification and density, "material as property", their section 4): a material's name and its density, which the writing system adds so that a reader can weigh what it built. |
 | `scx_step::nets` | [nets.rs](../../crates/scx-step/src/nets.rs) | The records of a file that an import does not use, for a caller to keep with the design and write back: its requirements, documents, saved views or ply tables. |

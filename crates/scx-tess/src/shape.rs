@@ -37,16 +37,35 @@
 //! a point that would cut one has it halved in the face, on the crease, by the same
 //! [`SHORTEST`] rule as an edge's segment, never asked of the edges.
 //!
+//! **Held to the chord** ([`Shaping::held`], PF11286). A flip may break the chord two triangles
+//! hold; a point put into what it made mends that, and most faces reach their angle through such
+//! states. Where a face is thinner than its triangles are long (a slender cone's point, a narrow
+//! bump), the flips join its two sheets, and the points that part them are flipped together again
+//! without end. The sign of it is in the triangles that miss the chord: the face's normals at two
+//! corners stand at a right angle or more. A point put in for one such parts them, or the next is
+//! put in beside it for a shorter one, and so on down to the chord, for which the first ones'
+//! length gives a scale ([`most_descent`]). A longer descent is taken for the flips' own doing: it
+//! ends ([`Shaped::Joins`]), and the caller has the face shaped again from its start, held: no
+//! flip and no point for an angle breaks a chord that holds, no point for an angle lies nearer
+//! a corner than the triangle's shortest side, and no segment under `sqrt(2)` of that is cut
+//! for one. That keeps the points for an angle from crowding where it is out of reach. It
+//! bounds nothing by itself: half of such a segment may be shorter than that side, a cap's ring
+//! side is halved by its own rule, and points for the chord go in as ever. What ends a held
+//! face is what ends any (**Ending**).
+//!
 //! **Ending.** Every loop is bounded: the points added ([`MOST_POINTS`] a face, the pin's
 //! `MAX_MESH_REFINE`, named [`ShapeLimit::Points`]), the flips of the first pass
 //! ([`FLIPS_PER_TRIANGLE`] a triangle) and after each point ([`FLIPS_PER_POINT`]), the steps of
 //! each walk ([`WALK_STEPS`]), and a unit of the budget for every triangle taken from the queue,
-//! every step walked and every flip. What is left sharper is named, never hidden
-//! ([`crate::PlanStats::unshaped`]). A triangle left failing the chord (its point held back, or
-//! the points spent) is not left in the mesh: the face is the triangulation it started from,
-//! held to the chord, named unshaped ([`Shaped::Short`]), where the pin would leave the
-//! triangle off the surface by more than the chord.
+//! every step walked and every flip, made or, on a face held to the chord, tried and turned down.
+//! The caller's stop is read every [`STOP_EVERY`] triangles taken and sides looked at. What is
+//! left sharper is named, never hidden ([`crate::PlanStats::unshaped`]). A triangle left
+//! failing the chord (its point held back, or the points spent) is not left in the mesh: the
+//! face is the triangulation it started from, held to the chord, named unshaped
+//! ([`Shaped::Short`]), where the pin would leave the triangle off the surface by more than the
+//! chord.
 
+use core::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use std::collections::{BTreeSet, VecDeque};
 use std::hash::BuildHasherDefault;
 
@@ -54,7 +73,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath::{atan2, tan};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, sqrt};
+use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
@@ -121,6 +140,9 @@ pub(crate) struct Shaping<'a> {
     pub(crate) zone: f64,
     pub(crate) chord: f64,
     pub(crate) surface: &'a Surface,
+    /// Whether what is done for an angle may not break a chord that holds (the module's **Held
+    /// to the chord**).
+    pub(crate) held: bool,
     /// The grid [`foot`] searches from where the guess misses, made on first use: one face's
     /// surface only.
     pub(crate) starts: Starts,
@@ -163,6 +185,10 @@ pub(crate) enum Shaped {
     /// A triangle was left failing the chord: the face keeps the triangulation shaping started
     /// from. The points shaping added stay in the face's points, on no triangle.
     Short,
+    /// Not held, its points for triangles that join two sheets of the face descend from one
+    /// another further than such triangles can shrink: the flips make them again. To be shaped
+    /// again from its start, held.
+    Joins,
 }
 
 /// Why shaping stopped short of an answer.
@@ -192,7 +218,8 @@ impl From<Stopped> for Halt {
     }
 }
 
-/// How often the queue checks the caller's stop: every this many triangles taken.
+/// How often the caller's stop is checked: every this many triangles taken from the queue, and
+/// every this many sides [`Mesh::flip`] looks at.
 const STOP_EVERY: u32 = 1024;
 
 /// Shapes the triangles `tris` of `s` (held to the chord in the scaled `uv`, the caps' fans
@@ -212,10 +239,19 @@ pub(crate) fn shape(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Shaped, Halt> {
+    stop.check()?;
     let min = sh.min;
     let mut fans = s.fans.clone();
     fans.sort_unstable();
     let mut m = Mesh::new(s, tris, |t| fans.binary_search(&t).is_ok())?;
+    if sh.held {
+        m.twin = Some(twins(s));
+    }
+    // For each point put in for a triangle that joins two sheets, how far it descends from others
+    // put in so, and the longest side of the triangles they were for; zeros for any other point
+    // (past the end too).
+    // perf: the corners' normals of each triangle that fails the chord, on a face not held to it.
+    let mut descent: Vec<(u32, f64)> = Vec::new();
     // The surface's Delaunay triangulation of the points the `uv` one was made of.
     let mut all: Vec<(u32, u32)> = m
         .sides
@@ -225,7 +261,8 @@ pub(crate) fn shape(
         .collect();
     all.sort_unstable();
     let first = FLIPS_PER_TRIANGLE.saturating_mul(m.tris.len().max(1));
-    m.flip(s, all, first, budget)?;
+    let mut boundary = None;
+    m.flip(s, all, first, (read, &mut boundary), budget, stop)?;
     let floor = if sh.chord.is_finite() && sh.chord > 0.0 {
         let least = FLOOR * sh.chord;
         least * least
@@ -234,7 +271,6 @@ pub(crate) fn shape(
     };
     let most = MOST_POINTS.saturating_sub(s.uv.len());
     let mut added = 0usize;
-    let mut boundary = None;
     let mut edge_sides = None;
     // The triangles (their corners, sorted) given up on for a point crowded or a ring side they
     // may not split: they stay given up whatever changes round them (the pin's `dead`).
@@ -323,6 +359,20 @@ pub(crate) fn shape(
             .length()
             .max((pc - pb).length())
             .max((pa - pc).length());
+        let shortest = (pb - pa)
+            .length()
+            .min((pc - pb).length())
+            .min((pa - pc).length());
+        // The circumradius of a triangle sharper than the angle (30 degrees at most,
+        // [`crate::MAX_MESH_MIN_ANGLE`]) is over its shortest side, and the triangles are
+        // Delaunay, so no corner lies nearer its circumcentre than that. A point nearer one is
+        // not its circumcentre: where the face is thinner than the triangle is long the closest
+        // point of the surface is on the sheet across, or a flip was held back.
+        let crowd = if fails || !sh.held {
+            CROWDED * longest
+        } else {
+            shortest.max(CROWDED * longest)
+        };
         let unscaled = |q: Point2| sh.chart.uv(q);
         // The circumcentre is in the triangle's plane, off the surface, and the affine guess in
         // `uv` carries it a long way past the triangle where the triangle is thin: its closest
@@ -358,7 +408,14 @@ pub(crate) fn shape(
                 && let Some((made, facing)) = m.split_ring(s, e, sh, CROWDED * longest)?
             {
                 added += 1;
-                let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+                let flipped = m.flip(
+                    s,
+                    facing,
+                    FLIPS_PER_POINT,
+                    (read, &mut boundary),
+                    budget,
+                    stop,
+                )?;
                 queue.extend(made);
                 queue.extend(flipped);
                 queue.push_back(ti);
@@ -385,6 +442,24 @@ pub(crate) fn shape(
             };
             (located, cc, at) = (to, q, p);
             near.clear();
+        }
+        if sh.held && !near.is_empty() && !fails {
+            // A point in a side's diametral ball lies within `1/sqrt(2)` of the side's length of
+            // one of its ends: a side shorter than `sqrt(2)` of the triangle's shortest has no
+            // circumcentre in its ball, by the same reading, and is not cut for this one.
+            let mut kept = Vec::with_capacity(near.len());
+            for &(i, j) in &near {
+                if ring_depth(s, (i, j)).is_some() || side_length(s, i, j)? >= SQRT_2 * shortest {
+                    kept.push((i, j));
+                }
+            }
+            if kept.is_empty() {
+                dead.insert(sorted(t));
+                s.limit(ShapeLimit::Crowded);
+                m.give_up(ti);
+                continue;
+            }
+            near = kept;
         }
         if !near.is_empty() {
             let narrow = narrower_than([pa, pb, pc], sh.chord)
@@ -428,7 +503,14 @@ pub(crate) fn shape(
             }
             if let Some((made, facing)) = halved {
                 added += 1;
-                let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+                let flipped = m.flip(
+                    s,
+                    facing,
+                    FLIPS_PER_POINT,
+                    (read, &mut boundary),
+                    budget,
+                    stop,
+                )?;
                 queue.extend(made);
                 queue.extend(flipped);
                 queue.push_back(ti);
@@ -449,7 +531,7 @@ pub(crate) fn shape(
                 continue;
             }
         };
-        if m.crowds(s, landed, at, CROWDED * longest)? {
+        if m.crowds(s, landed, at, crowd)? {
             // A triangle that fails the chord is not left failing for its circumcentre's
             // crowding (the face would go back to its unshaped triangulation): its middle is
             // put in instead, as refinement puts it, where that crowds and encroaches on
@@ -468,14 +550,52 @@ pub(crate) fn shape(
             (located, cc, at) = (to, q, p);
         }
         let n = u32::try_from(s.uv.len()).map_err(|_| CdtError::Lost)?;
-        let Some((made, facing)) = m.insert(located, n, false)? else {
+        if fails && !sh.held && joins(s, sh.surface, t).ok_or(CdtError::Lost)? {
+            let from = t.iter().filter_map(|&k| descent.get(k as usize));
+            let (depth, longest) = from.fold((0, longest), |(d, l), &(e, m)| (d.max(e), l.max(m)));
+            let depth = depth + 1;
+            if depth > most_descent(longest, sh.chord) {
+                return Ok(Shaped::Joins);
+            }
+            descent.resize(s.uv.len(), (0, 0.0));
+            descent.push((depth, longest));
+        }
+        s.push(unscaled(cc), at, None, false);
+        s.xy.push(cc);
+        let reads = if sh.held {
+            m.parts_read(s, located, n, read, &mut boundary)?
+        } else {
+            Vec::new()
+        };
+        let breaks = !fails && !reads.iter().all(|r| matches!(r, Read::Holds(_)));
+        let put = if breaks {
+            dead.insert(sorted(t));
+            s.limit(ShapeLimit::Crowded);
+            None
+        } else {
+            m.insert(located, n, false)?
+        };
+        let Some((made, facing)) = put else {
+            s.pop();
+            s.xy.pop();
+            descent.truncate(s.uv.len());
             m.give_up(ti);
             continue;
         };
-        s.push(unscaled(cc), at, None, false);
-        s.xy.push(cc);
+        for (&ti, r) in made.iter().zip(reads) {
+            if let Some(slot) = m.read.get_mut(ti as usize) {
+                *slot = Some(r);
+            }
+        }
         added += 1;
-        let flipped = m.flip(s, facing, FLIPS_PER_POINT, budget)?;
+        let flipped = m.flip(
+            s,
+            facing,
+            FLIPS_PER_POINT,
+            (read, &mut boundary),
+            budget,
+            stop,
+        )?;
         queue.extend(made);
         queue.extend(flipped);
     }
@@ -500,6 +620,51 @@ pub(crate) fn shape(
         worst,
         leaning,
     })
+}
+
+/// The face's normals at the corners of `t`, `None` at one without (a pole's). The outer `None`
+/// for an index out of range.
+fn normals(s: &Points, surface: &Surface, t: [u32; 3]) -> Option<[Option<Vec3>; 3]> {
+    let mut out = [None; 3];
+    for (n, k) in out.iter_mut().zip(t) {
+        let uv = *s.uv.get(k as usize)?;
+        *n = surface.normal(uv, [Approach::Above; 2]).map(Vec3::from);
+    }
+    Some(out)
+}
+
+/// Whether the face's normals at two corners of `t` stand at a right angle or more: a triangle
+/// from one sheet of a thin face to the other. `None` for an index out of range.
+fn joins(s: &Points, surface: &Surface, t: [u32; 3]) -> Option<bool> {
+    let [a, b, c] = normals(s, surface, t)?;
+    let apart = |p: Option<Vec3>, q: Option<Vec3>| p.zip(q).is_some_and(|(p, q)| p.dot(q) <= 0.0);
+    Some(apart(a, b) || apart(b, c) || apart(c, a))
+}
+
+/// The most points put in one beside another for ever shorter triangles that join two sheets of
+/// the face and miss the chord, where the longest of them has a side `longest`, before the face is
+/// shaped held instead. A scale, not a bound: after `j` bisections of its longest side a
+/// triangle's diameter is at most `sqrt(3) 2^(-j/2)` of the first one's (Stynes 1980), and this is
+/// the `j` that brings it under two chords, the side over which a half circle sags the chord.
+/// Points are not put in at the middles of sides, and a triangle of shorter sides can join two
+/// sheets and miss the chord (under a narrow parabola's top the sag has no such share of the
+/// side). A face taken for one whose flips never settle that would have reached its angle comes
+/// out held, maybe sharper and then named; its chord is checked all the same.
+fn most_descent(longest: f64, chord: f64) -> u32 {
+    let least = 2.0 * chord;
+    let mut diameter = sqrt(3.0) * longest;
+    let mut points = 0;
+    while least > 0.0 && diameter >= least && diameter.is_finite() {
+        diameter *= FRAC_1_SQRT_2;
+        points += 1;
+    }
+    points
+}
+
+/// The length in space of the side `i j`.
+fn side_length(s: &Points, i: u32, j: u32) -> Result<f64, CdtError> {
+    let at = |k: u32| s.at.get(k as usize).copied().ok_or(CdtError::Lost);
+    Ok((at(j)? - at(i)?).length())
 }
 
 /// The middle (in the scaled `uv`) of the triangle `ti` with corners `xy`, located, with its
@@ -568,6 +733,28 @@ fn collapsed(s: &Points, [a, b, c]: [u32; 3]) -> bool {
     }
 }
 
+/// Each point's other copy in the face ([`Mesh::twin`]); a pole's copies are not told apart by
+/// their triangles, and have none.
+fn twins(s: &Points) -> Vec<u32> {
+    let mut named: Vec<(u32, u32)> = (0u32..)
+        .zip(s.mesh.iter().zip(&s.pole))
+        .filter_map(|(k, (m, pole))| Some((m.filter(|_| !pole)?, k)))
+        .collect();
+    named.sort_unstable();
+    let mut twin = vec![NONE; s.mesh.len()];
+    for w in named.windows(2) {
+        let &[(m, i), (n, j)] = w else { continue };
+        if m == n {
+            for (a, b) in [(i, j), (j, i)] {
+                if let Some(t) = twin.get_mut(a as usize) {
+                    *t = b;
+                }
+            }
+        }
+    }
+    twin
+}
+
 /// The depth of the ring side `e` (how often it was halved), `None` for a side on no ring.
 fn ring_depth(s: &Points, (i, j): (u32, u32)) -> Option<u8> {
     s.ring
@@ -583,12 +770,17 @@ struct Mesh {
     tris: Vec<[u32; 3]>,
     sides: SideMap,
     kept: SideSet,
+    /// Of a face held to the chord, the other copy of each point its boundary has twice (a
+    /// seam's, a period apart in `uv`, one point of the mesh), [`NONE`] for any other.
+    twin: Option<Vec<u32>>,
     /// A pole cap's fan: never flipped or refined.
     frozen: Vec<bool>,
     /// Given up on until it changes.
     stuck: Vec<bool>,
     /// Its chord reading, once read, until it changes.
     read: Vec<Option<Read>>,
+    /// The sides [`Mesh::flip`] has looked at, for the caller's stop ([`STOP_EVERY`]).
+    looked: u32,
 }
 
 impl Mesh {
@@ -605,9 +797,11 @@ impl Mesh {
             tris: tris.to_vec(),
             sides: SideMap::with_capacity_and_hasher(n * 2, BuildHasherDefault::default()),
             kept,
+            twin: None,
             frozen: tris.iter().map(|&t| fan(t)).collect(),
             stuck: vec![false; n],
             read: vec![None; n],
+            looked: 0,
         };
         for ti in 0..n {
             m.link(u32::try_from(ti).map_err(|_| CdtError::Lost)?);
@@ -729,6 +923,20 @@ impl Mesh {
         e.iter().copied().find(|&x| x != ti && x != NONE)
     }
 
+    /// Whether a side `a b` would be another side's twin: the same two points of the mesh,
+    /// joined across the seam. Both sheets of a face thinner than its triangles are long would
+    /// have it, four triangles on one chord.
+    fn doubles(&self, a: u32, b: u32) -> bool {
+        let Some(twins) = &self.twin else {
+            return false;
+        };
+        let twin = |i: u32| twins.get(i as usize).copied().unwrap_or(NONE);
+        let (ta, tb) = (twin(a), twin(b));
+        [(ta, b), (a, tb), (ta, tb)]
+            .into_iter()
+            .any(|(p, q)| p != NONE && q != NONE && self.sides.contains_key(&key(p, q)))
+    }
+
     /// The next slot.
     fn next(&self, ahead: usize) -> Result<u32, CdtError> {
         u32::try_from(self.tris.len() + ahead).map_err(|_| CdtError::Lost)
@@ -737,21 +945,32 @@ impl Mesh {
     /// Flips the sides in `queue` that break the surface's Delaunay rule, and those that then
     /// do, at most `left` times (the pin's `Mesh::flip`): a side on no kept line, between two
     /// triangles of no fan, whose two opposite corners see it in space at more than half a turn
-    /// together (past [`FLIP_MARGIN`]), where both new triangles keep their turn in `uv`. A unit
-    /// of `budget` a flip. The triangles changed.
+    /// together (past [`FLIP_MARGIN`]), where both new triangles keep their turn in `uv` and, on
+    /// a face held to it, the chord the two old ones hold. A unit of `budget` a flip, paid before
+    /// the triangles are read and so for one turned down too. The triangles changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`shape`]'s.
     fn flip(
         &mut self,
         s: &Points,
         mut queue: Vec<(u32, u32)>,
         mut left: usize,
+        (read, boundary): (&Reader<'_>, &mut Option<Vec<[u32; 2]>>),
         budget: &mut Budget,
-    ) -> Result<Vec<u32>, CdtError> {
+        stop: &Stop,
+    ) -> Result<Vec<u32>, Halt> {
         let at = |k: u32| s.at.get(k as usize).copied().ok_or(CdtError::Lost);
         let xy = |k: u32| s.xy.get(k as usize).copied().ok_or(CdtError::Lost);
         let mut changed = Vec::new();
         while let Some(e) = queue.pop() {
             if left == 0 {
                 break;
+            }
+            self.looked = self.looked.wrapping_add(1);
+            if self.looked.is_multiple_of(STOP_EVERY) {
+                stop.check()?;
             }
             if self.kept(e) {
                 continue;
@@ -764,7 +983,7 @@ impl Mesh {
             }
             let (Some(&ta), Some(&tb)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize))
             else {
-                return Err(CdtError::Lost);
+                return Err(CdtError::Lost.into());
             };
             // `ta` as `a b c` with the side `a b`, and `d` the far corner of `tb`.
             let Some([a, b, c]) = (0..3)
@@ -776,7 +995,11 @@ impl Mesh {
             let Some(d) = tb.into_iter().find(|&x| x != a && x != b) else {
                 continue;
             };
-            if c == d || self.sides.contains_key(&key(c, d)) || collapsed(s, ta) || collapsed(s, tb)
+            if c == d
+                || self.sides.contains_key(&key(c, d))
+                || self.doubles(c, d)
+                || collapsed(s, ta)
+                || collapsed(s, tb)
             {
                 continue;
             }
@@ -788,17 +1011,40 @@ impl Mesh {
             if orient(qa, qd, qc) <= 0.0 || orient(qd, qb, qc) <= 0.0 || pc == pd {
                 continue;
             }
+            // Paid before the readings below, at most four: a flip turned down for them is work.
             budget.charge(1)?;
+            let new = [[a, d, c], [d, b, c]];
+            let mut made = [None, None];
+            // Held to the chord: not where two triangles that hold it would make one that does
+            // not. Where the face is thinner than its triangles are long, the corners facing a
+            // side are on the sheet across, and the triangle to them leaves the surface.
+            // perf: a chord reading of both new triangles for each flip; the queue reads them
+            // no more.
+            if self.twin.is_some() {
+                for (r, t) in made.iter_mut().zip(new) {
+                    *r = Some(read.read(s, t, boundary).ok_or(CdtError::Lost)?);
+                }
+                let holds = |r: &Read| matches!(r, Read::Holds(_));
+                if !made.iter().flatten().all(holds)
+                    && holds(&self.reading(t1, s, read, boundary)?)
+                    && holds(&self.reading(t2, s, read, boundary)?)
+                {
+                    continue;
+                }
+            }
             left -= 1;
             // Both taken out before either is put back: a side of one new triangle is on the
             // other old one till then.
             self.unlink(t1);
             self.unlink(t2);
-            for (ti, t) in [(t1, [a, d, c]), (t2, [d, b, c])] {
+            for ((ti, t), r) in [t1, t2].into_iter().zip(new).zip(made) {
                 if let Some(slot) = self.tris.get_mut(ti as usize) {
                     *slot = t;
                 }
                 self.renew(ti);
+                if let Some(slot) = self.read.get_mut(ti as usize) {
+                    *slot = r;
+                }
                 self.link(ti);
             }
             changed.extend([t1, t2]);
@@ -862,6 +1108,48 @@ impl Mesh {
             }
         }
         Ok(Located::Lost)
+    }
+
+    /// The triangles [`Mesh::insert`] makes of the point `n` put at `at`, in its order.
+    fn parts(&self, at: Located, n: u32) -> Result<Vec<[u32; 3]>, CdtError> {
+        match at {
+            Located::Inside(ti) => {
+                let [a, b, c] = *self.tris.get(ti as usize).ok_or(CdtError::Lost)?;
+                Ok(vec![[a, b, n], [b, c, n], [c, a, n]])
+            }
+            Located::OnSide(ti, x, y) => {
+                let far = |t: u32| -> Result<u32, CdtError> {
+                    let tri = self.tris.get(t as usize).ok_or(CdtError::Lost)?;
+                    let v = tri.iter().copied().find(|&v| v != x && v != y);
+                    v.ok_or(CdtError::Lost)
+                };
+                let c = far(ti)?;
+                let mut out = vec![[x, n, c], [n, y, c]];
+                if let Some(tj) = self.across(x, y, ti) {
+                    let d = far(tj)?;
+                    out.extend([[y, n, d], [n, x, d]]);
+                }
+                Ok(out)
+            }
+            Located::Beyond(..) | Located::Lost => Ok(Vec::new()),
+        }
+    }
+
+    /// The chord readings of the triangles [`Mesh::parts`] tells of.
+    // perf: a reading of each triangle a point makes, on a face held to the chord alone; the
+    // queue reads them no more.
+    fn parts_read(
+        &self,
+        s: &Points,
+        at: Located,
+        n: u32,
+        read: &Reader<'_>,
+        boundary: &mut Option<Vec<[u32; 2]>>,
+    ) -> Result<Vec<Read>, CdtError> {
+        self.parts(at, n)?
+            .into_iter()
+            .map(|t| read.read(s, t, boundary).ok_or(CdtError::Lost))
+            .collect()
     }
 
     /// Puts the point `n` in triangle `ti`, or on its side `x y` (a kept one only where `kept`
@@ -1732,6 +2020,7 @@ mod tests {
     use crate::cdt::CdtError;
     use crate::chart::Chart;
     use crate::curved::{Corners, Held, Points, Reader};
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
     /// The chord the shaping here is run at: below every triangle's height, so none is narrow.
     const CHORD: f64 = 1e-3;
@@ -1785,9 +2074,15 @@ mod tests {
             zone: 1e-6,
             chord,
             surface: on,
+            held: false,
             starts: super::Starts::default(),
         };
-        let read = Reader {
+        shape(s, tris, &sh, &reader(on, bound), budget, &Stop::new())
+    }
+
+    /// Triangles on `on` read as `bound` says.
+    fn reader<'a>(on: &'a Surface, bound: &'a dyn Fn(&Corners) -> Option<Held>) -> Reader<'a> {
+        Reader {
             bound,
             side: &never,
             rims: false,
@@ -1795,8 +2090,7 @@ mod tests {
             size: 0.0,
             surface: on,
             stored: None,
-        };
-        shape(s, tris, &sh, &read, budget, &Stop::new())
+        }
     }
 
     /// The triangles of a shaping that ended with every triangle holding the chord.
@@ -1902,11 +2196,18 @@ mod tests {
 
     /// A square in `uv` that is a flat rhombus in space, cut along its long diagonal: the corners
     /// facing that side see it at 254 degrees together, so it is flipped to the short one (the
-    /// pin's `Mesh::flip`), unless it is a boundary segment or one triangle is a fan's.
+    /// pin's `Mesh::flip`), unless it is a boundary segment, one triangle is a fan's, or a
+    /// triangle on the short one would miss the chord that both on the long one hold, on a face
+    /// held to it (PF11286).
     #[test]
     fn a_side_not_delaunay_in_space_is_flipped_unless_kept() {
-        for (kept, fan) in [(false, false), (true, false), (false, true)] {
-            let (mut s, _) = flat(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        for (kept, fan, off) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let (mut s, on) = flat(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
             s.at = vec![
                 Point3::new(0.0, 0.0, 0.0),
                 Point3::new(2.0, -1.0, 0.0),
@@ -1917,16 +2218,36 @@ mod tests {
                 s.segments.push([0, 2]);
             }
             let mut m = Mesh::new(&s, &[[0, 1, 2], [0, 2, 3]], |t| fan && t == [0, 2, 3]).unwrap();
+            if off {
+                m.twin = Some(super::twins(&s));
+            }
             let budget = &mut Budget::unlimited();
-            let changed = m.flip(&s, vec![key(0, 2)], 8, budget).unwrap();
-            let want = if kept || fan {
+            // The short diagonal's triangles are those with a corner at each end of it.
+            let bound = |c: &Corners| {
+                let short = [1.0, -1.0].iter().all(|&y| c.at.iter().any(|p| p.y == y));
+                if off && short { None } else { holds(c) }
+            };
+            let read = &reader(&on, &bound);
+            let changed = m
+                .flip(
+                    &s,
+                    vec![key(0, 2)],
+                    8,
+                    (read, &mut None),
+                    budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+            let stays = kept || fan || off;
+            let want = if stays {
                 [[0, 1, 2], [0, 2, 3]]
             } else {
                 [[2, 3, 1], [3, 0, 1]]
             };
-            assert_eq!(m.tris, want, "{kept} {fan}");
-            assert_eq!(changed.len(), if kept || fan { 0 } else { 2 });
-            assert_eq!(budget.used(), changed.len() as u64 / 2);
+            assert_eq!(m.tris, want, "{kept} {fan} {off}");
+            assert_eq!(changed.len(), if stays { 0 } else { 2 });
+            // The one turned down for the chord is paid for as well.
+            assert_eq!(budget.used(), u64::from(!(kept || fan)));
         }
     }
 
@@ -2191,6 +2512,29 @@ mod tests {
         assert!(matches!(r, Err(Halt::Cdt(CdtError::Exhausted(_)))), "{r:?}");
     }
 
+    /// Points may descend as many as bisections of the longest side bring a triangle's diameter
+    /// under two chords: from a side of 15 at a chord of 0.5, `2 log2(15 sqrt(3)) = 9.4`, so the
+    /// tenth is the last. None for a side far under the chord or without a chord (PF11286).
+    #[test]
+    fn the_descent_allowed_is_the_bisections_down_to_the_chord() {
+        let far = f64::INFINITY;
+        for (longest, chord, most) in [
+            (15.0, 0.5, 10),
+            (48.0, 0.5, 13),
+            (0.85, 0.06, 8),
+            (30.0, 30.0, 0),
+            (30.0, far, 0),
+            (30.0, 0.0, 0),
+            (far, 0.5, 0),
+        ] {
+            assert_eq!(
+                super::most_descent(longest, chord),
+                most,
+                "{longest} {chord}"
+            );
+        }
+    }
+
     /// The point shaping adds for a thin triangle is the closest point of the surface to its
     /// circumcentre (the pin's `project`): on a cylinder of radius 10 (its `u` the arc length)
     /// the circumcentre `(14, 0, 5)` is 4 off it, and its closest point is `u = 0`, `v = 5`
@@ -2207,6 +2551,7 @@ mod tests {
             zone: 1e-9,
             chord: 0.1,
             surface: &on,
+            held: false,
             starts: super::Starts::default(),
         };
         let centre = Point3::new(14.0, 0.0, 5.0);
@@ -2275,6 +2620,7 @@ mod tests {
             zone: 1e-12,
             chord: 0.01,
             surface: &on,
+            held: false,
             starts: super::Starts::default(),
         };
         // On the upper sheet at x = 1: u = 2/3 + 3/12.
@@ -2428,7 +2774,7 @@ mod tests {
         let uv = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         let mut xy = uv.to_vec();
         xy.extend(uv.iter().map(|&(x, y)| (x + 5.0, y)));
-        let (mut s, _) = flat(&xy);
+        let (mut s, on) = flat(&xy);
         s.at = rhombus(0.0)
             .into_iter()
             .chain(rhombus(10.0))
@@ -2442,7 +2788,9 @@ mod tests {
                     &s,
                     vec![key(0, 2), key(4, 6)],
                     left,
+                    (&reader(&on, &holds), &mut None),
                     &mut Budget::unlimited(),
+                    &Stop::new(),
                 )
                 .unwrap();
             assert_eq!(changed.len(), flipped, "{left}");
@@ -2450,6 +2798,77 @@ mod tests {
             assert_eq!(m.tris[..2] == tris[..2], left < 2, "{left}");
             assert_eq!(m.tris[2..] == tris[2..], left == 0, "{left}");
         }
+    }
+
+    /// Flips turned down for the chord are paid for before their triangles are read, and the
+    /// caller's stop is seen among them: on a face held to the chord of many rhombi apart, each cut
+    /// along its long diagonal and each short one missing the chord, no flip is made, so nothing
+    /// later pays for the readings (PF11286).
+    #[test]
+    fn flips_turned_down_are_paid_for_and_stopped() {
+        let n = 3 * super::STOP_EVERY;
+        let (mut xy, mut at) = (Vec::new(), Vec::new());
+        let (mut tris, mut sides) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let dx = 10.0 * f64::from(i);
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                xy.push((u + dx, v));
+            }
+            for (x, y) in [(0.0, 0.0), (2.0, -1.0), (4.0, 0.0), (2.0, 1.0)] {
+                at.push(Point3::new(x + dx, y, 0.0));
+            }
+            let k = 4 * i;
+            tris.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
+            sides.push(key(k, k + 2));
+        }
+        let (mut s, on) = flat(&xy);
+        s.at = at;
+        let stop = &Stop::new();
+        let read = AtomicU32::new(0);
+        // The pass with `grant`, stopped after `last` readings: how it ends, what it paid, and the
+        // triangles read.
+        let pass = |grant: u64, last: u32| {
+            read.store(0, Relaxed);
+            let bound = |c: &Corners| {
+                if read.fetch_add(1, Relaxed) + 1 == last {
+                    stop.set();
+                }
+                let short = [1.0, -1.0].iter().all(|&y| c.at.iter().any(|p| p.y == y));
+                if short { None } else { holds(c) }
+            };
+            let mut m = Mesh::new(&s, &tris, |_| false).unwrap();
+            m.twin = Some(super::twins(&s));
+            let budget = &mut Budget::new(grant);
+            let on = (&reader(&on, &bound), &mut None);
+            let r = m.flip(&s, sides.clone(), usize::MAX, on, budget, stop);
+            assert_eq!(m.tris, tris);
+            (r, budget.used(), read.load(Relaxed))
+        };
+        let (r, used, all) = pass(u64::MAX, u32::MAX);
+        assert_eq!(r, Ok(Vec::new()));
+        assert_eq!(used, u64::from(n));
+        assert!(all >= n && all <= 4 * n, "{all}");
+        let (r, _, few) = pass(10, u32::MAX);
+        assert!(matches!(r, Err(Halt::Cdt(CdtError::Exhausted(_)))), "{r:?}");
+        assert!(few <= 40, "{few}");
+        let (r, used, _) = pass(u64::MAX, 1);
+        assert_eq!(r, Err(Halt::Stopped));
+        assert!(used <= u64::from(super::STOP_EVERY), "{used}");
+        // Set before the walk, shaping does not begin.
+        let (mut s, _) = flat(&xy);
+        let sh = Shaping {
+            min: 25f64.to_radians(),
+            chart: &Chart::Scaled(1.0, 1.0),
+            zone: 1e-6,
+            chord: CHORD,
+            surface: &on,
+            held: true,
+            starts: super::Starts::default(),
+        };
+        let budget = &mut Budget::unlimited();
+        let r = shape(&mut s, &tris, &sh, &reader(&on, &holds), budget, stop);
+        assert!(matches!(r, Err(Halt::Stopped)), "{r:?}");
+        assert_eq!(budget.used(), 0);
     }
 
     /// With the face's points already at the most a face may have, shaping adds none: the

@@ -43,6 +43,7 @@ use scx_brep::{Brep, Changes};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use scx_algo::cdt::{CdtError, triangulate};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Outcome};
 use scx_make::Span;
@@ -52,7 +53,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::cdt::{CdtError, triangulate};
 
 use crate::distance::{Fit, Proof, prove_fit};
 use crate::error::{MeshError, MeshRefusal};

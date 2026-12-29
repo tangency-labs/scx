@@ -263,22 +263,7 @@ fn replaced(
     if held != 1 {
         return None;
     }
-    let given = rec
-        .loops
-        .iter()
-        .flat_map(|lp| lp.uses.iter())
-        .filter(|u| !run.contains(&u.edge))
-        .filter_map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => Some(Given {
-                edge: u.edge,
-                sense: u.sense,
-                pcurve: curve.clone(),
-                interval: *interval,
-                bound: u.bound.clone(),
-            }),
-            UseGeom::Point(_) => None,
-        })
-        .collect();
+    let given = rec.given_where(|e| !run.contains(&e));
     Some((loops, given))
 }
 

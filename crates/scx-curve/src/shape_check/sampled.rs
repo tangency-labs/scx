@@ -100,13 +100,18 @@ pub(super) struct Tests<'a> {
     pub(super) every: bool,
 }
 
+/// The scan's own answer to a failure ([`tests_12_14`]).
+type Fail<'a> =
+    dyn FnMut(ShapeTest, f64, bool, &mut Budget) -> Result<Option<[f64; 2]>, super::Ended> + 'a;
+
 /// Tests 12 and 14 by the pin's sampled minimiser (module docs). `fail(test, at, kept)` is the
-/// scan's: `Some` is its answer; `None` where the failure was listed (`every`) or passed over.
+/// scan's: `Err` is its answer; `Ok` where the failure was listed (`every`) or passed over, with
+/// the stretch it was passed over with, if with one ([`super::Pass`]).
 pub(super) fn tests_12_14(
     licence: &Licence<'_>,
     check: &ShapeCheck,
     tests: &Tests<'_>,
-    fail: &mut dyn FnMut(ShapeTest, f64, bool) -> Option<ShapeVerdict>,
+    fail: &mut Fail<'_>,
     note: &mut dyn FnMut(ShapeTest, Undecided),
     budget: &mut Budget,
     stop: &Stop,
@@ -141,7 +146,7 @@ pub(super) fn tests_12_14(
     let speeds = if speed_clears {
         Vec::new()
     } else {
-        least(licence, &curve, Least::Speed, sep, budget, stop)?
+        least(licence, &curve, Least::Speed, domain, sep, budget, stop)?
     };
     for (at, _) in speeds {
         if (at - lo_t).abs() <= edge || (at - hi_t).abs() <= edge {
@@ -156,8 +161,8 @@ pub(super) fn tests_12_14(
         if speed.is_ok_and(|s| s >= tests.tol) {
             continue;
         }
-        if let Some(v) = fail(ShapeTest::Speed, at, true) {
-            return Ok(Some(v));
+        if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
+            return v.answer().map(Some);
         }
         // listed: the pin reports one problem
         if tests.every {
@@ -168,7 +173,7 @@ pub(super) fn tests_12_14(
     let radii = if radius_clears {
         Vec::new()
     } else {
-        least(licence, &curve, Least::Radius, sep, budget, stop)?
+        least(licence, &curve, Least::Radius, domain, sep, budget, stop)?
     };
     // The objective has no value at a stop, so the search cannot answer there: a straight stop
     // whose limit radius is proved below the tolerance is read by itself (row `PF6634`).
@@ -178,8 +183,8 @@ pub(super) fn tests_12_14(
                 && check.stops_straight(end)
                 && check.tight_stop(end, tests.radius_tol)
             {
-                if let Some(v) = fail(ShapeTest::Radius, at, true) {
-                    return Ok(Some(v));
+                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
+                    return v.answer().map(Some);
                 }
                 // listed: the pin reports one problem
                 if tests.every {
@@ -190,10 +195,10 @@ pub(super) fn tests_12_14(
     }
     // Test 14: the first answer not inside a zero-speed end's stretch. The stretches are read
     // only where an answer is below the tolerance (perf: `grows` is a certified search).
-    let mut stretch = [None; 2];
+    let mut grown = [None; 2];
     let mut open = [None, None];
     if radii.first().is_some_and(|&(_, r)| r < tests.radius_tol) {
-        for (end, slot) in stretch.iter_mut().enumerate() {
+        for (end, slot) in grown.iter_mut().enumerate() {
             if !tests.stops.get(end).copied().unwrap_or(false) {
                 continue;
             }
@@ -222,9 +227,10 @@ pub(super) fn tests_12_14(
         }
     }
     let growth = |at: f64| {
-        stretch[0].is_some_and(|s| (at - lo_t).abs() <= s)
-            || stretch[1].is_some_and(|s| (at - hi_t).abs() <= s)
+        grown[0].is_some_and(|s| (at - lo_t).abs() <= s)
+            || grown[1].is_some_and(|s| (at - hi_t).abs() <= s)
     };
+    let mut passed = Vec::new();
     for (at, radius) in radii {
         if radius < tests.radius_tol && growth(at) {
             continue;
@@ -256,11 +262,54 @@ pub(super) fn tests_12_14(
         if radius >= tests.radius_tol {
             break;
         }
-        if let Some(v) = fail(ShapeTest::Radius, at, true) {
-            return Ok(Some(v));
+        match fail(ShapeTest::Radius, at, true, budget) {
+            Ok(stretch) => passed.extend(stretch),
+            Err(v) => return v.answer().map(Some),
         }
         if tests.every {
             break;
+        }
+    }
+    // The search answers one least a piece, so a piece that holds an end of a stretch passed over
+    // is searched again beside it (row PF11407).
+    if passed.is_empty() {
+        return Ok(None);
+    }
+    let cuts = pieces(&curve, domain)?;
+    let mut sides = Vec::new();
+    for [from, to] in passed {
+        // each end's own piece, where the end is inside it
+        for (at, before) in [(from, true), (to, false)] {
+            let next = cuts.partition_point(|&k| k <= at);
+            let piece = (
+                next.checked_sub(1).and_then(|i| cuts.get(i)),
+                cuts.get(next),
+            );
+            if let (Some(&a), Some(&b)) = piece
+                && a < at
+            {
+                let (x, y) = if before { (a, at) } else { (at, b) };
+                sides.extend(Extent1d::new(x, y));
+            }
+        }
+    }
+    while let Some(over) = sides.pop() {
+        for (at, radius) in least(licence, &curve, Least::Radius, over, sep, budget, stop)? {
+            if radius >= tests.radius_tol {
+                break;
+            }
+            if growth(at) {
+                continue;
+            }
+            let stretch = match fail(ShapeTest::Radius, at, true, budget) {
+                Ok(stretch) => stretch,
+                Err(v) => return v.answer().map(Some),
+            };
+            if let Some([from, to]) = stretch {
+                let beside = [(over.min(), from), (to, over.max())];
+                let real = beside.into_iter().filter(|(a, b)| a < b);
+                sides.extend(real.filter_map(|(a, b)| Extent1d::new(a, b)));
+            }
         }
     }
     Ok(None)
@@ -354,13 +403,14 @@ fn objective(
     }
 }
 
-/// The pin's `GlobalPropertyAnalysis` minimising `which` over the curve (module docs): its
+/// The pin's `GlobalPropertyAnalysis` minimising `which` on `curve` over `over` (module docs): its
 /// answers as `(parameter, value)` (a range's start), in its order. One piece's units of the
 /// budget per piece, and the walks over the answers held.
 fn least(
     licence: &Licence<'_>,
     curve: &Curve,
     which: Least,
+    over: Extent1d,
     sep: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -368,12 +418,11 @@ fn least(
     let Curve::Nurbs(c) = curve else {
         return Ok(Vec::new());
     };
-    let domain = c.domain();
-    let named = Named(domain);
+    let named = Named(c.domain());
     let mut looks = Looks::new();
     let mut found = Accumulator::new(SolveOptions::new(Operation::Minimize, sep));
     let units = enclosure_units(curve);
-    let cuts = pieces(curve, domain)?;
+    let cuts = pieces(curve, over)?;
     for w in cuts.windows(2) {
         let [a, b] = *w else { continue };
         let Some(piece) = Extent1d::new(a, b) else {

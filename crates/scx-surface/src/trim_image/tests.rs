@@ -6,6 +6,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -14,7 +15,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{ImageBound, ImageRefusal, STRETCH_SLIVER_ULPS, certify_image, certify_stretch};
+use super::{
+    HEADING_PIECES, ImageBound, ImageRefusal, STRETCH_SLIVER_ULPS, certify_heading, certify_image,
+    certify_stretch,
+};
 use crate::{Plane, Sphere, Surface};
 
 /// The bilinear NURBS patch over the unit square spanning `x` by `y`.
@@ -622,4 +626,67 @@ fn a_trim_on_a_seam_told_by_a_rounding_meets_both_sides() {
     let speed = |u: f64| super::jacobian_over(&net, Ivl::from(u), Ivl::from(0.5)).unwrap();
     assert!((speed(0.52) - scx_num::fmath::hypot(25.0, 1.0)).abs() < 1e-6);
     assert!((speed(0.5) - scx_num::fmath::hypot(250.0, 1.0)).abs() < 1e-6);
+}
+
+/// Spans one and two ulps long round their middle onto a knot of the next span (PF11407): the piece is
+/// read on its own side of it. The trim goes back over `[a, b]` alone, between the rounded middles of
+/// either parity, and over a span long enough to have one.
+#[test]
+fn a_heading_is_read_on_the_pieces_own_span() {
+    use crate::one_to_one::Halted;
+    let e = f64::EPSILON;
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let trim = |a: f64, b: f64, c: f64, there: f64| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, a, b, c, 2.0, 2.0]).unwrap();
+        let points = [0.0, 0.6, there, 0.8, 1.0].map(|x| [x, 0.5]).to_vec();
+        NurbsCurve::new(knots, points, None).unwrap()
+    };
+    let arms = [Vec3::X; 2];
+    for [a, b, c] in [
+        [1.0 + e, 1.0 + 2.0 * e, 1.0 + 4.0 * e],
+        [1.0 + 2.0 * e, 1.0 + 3.0 * e, 1.0 + 5.0 * e],
+        [1.0 + e, 1.25, 1.5],
+    ] {
+        for (there, held) in [(0.4, false), (0.7, true)] {
+            let trim = trim(a, b, c, there);
+            let ask = |budget: &mut Budget, stop: &Stop| {
+                certify_heading(&trim, &plane, [a, c], arms, 0.1, budget, stop)
+            };
+            let mut budget = Budget::unlimited();
+            let got = ask(&mut budget, &Stop::new()).unwrap();
+            assert_eq!(got.is_ok(), held, "{a} {b} {c} {there}: {got:?}");
+            // one unit short is a cut-off, not an answer
+            let used = budget.used();
+            assert_eq!(ask(&mut Budget::new(used), &Stop::new()), Ok(got));
+            let short = ask(&mut Budget::new(used - 1), &Stop::new());
+            assert!(matches!(short, Err(Halted::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = ask(&mut Budget::unlimited(), &stop);
+            assert_eq!(stopped, Err(Halted::Stopped));
+        }
+    }
+}
+
+/// The cap counts the pieces that wait too: where none clears, half of them are enclosed when their
+/// halves would be more than it.
+#[test]
+fn pieces_that_wait_count_towards_the_cap() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let trim = bezier(&[[0.0, 0.0], [1.0, 0.0]]);
+    let mut budget = Budget::unlimited();
+    // against the way it runs
+    let arms = [-Vec3::X; 2];
+    let got = certify_heading(
+        &trim,
+        &plane,
+        [0.0, 1.0],
+        arms,
+        0.1,
+        &mut budget,
+        &Stop::new(),
+    );
+    assert_eq!(got, Ok(Err(ImageRefusal::TooManyPieces)));
+    let points = 2;
+    assert_eq!(budget.used(), points + HEADING_PIECES as u64 / 2);
 }
