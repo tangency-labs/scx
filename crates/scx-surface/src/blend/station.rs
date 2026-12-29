@@ -4462,6 +4462,39 @@ fn box_and_centre(
     Err(Miss::NoBox)
 }
 
+/// At fixed parameters, two constant offsets on uncorrected supports
+/// do not move along the spine. Only the section plane moves. Its
+/// equation uses the first offset point even away from a root.
+/// Reuse its enclosure from the midpoint evaluation at the same feet.
+fn slope_at(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    lines: Lines,
+    held: Held,
+    value: &Value<Ivl>,
+) -> Option<[Ivl; 4]> {
+    if !spline_offset(blend) {
+        return super::net::system_slope(blend, ts, x, lines, held);
+    }
+    let spine = spine_over::<2>(blend, ts, Approach::Above);
+    let p = spine.point;
+    let c = Vec3::new(p.x, p.y, p.z);
+    let [dc, ddc] = spine.d;
+    let (d, dd) = match blend.lead_over(ts) {
+        Some(lead) => {
+            let j = lead.over::<1>(ts, Approach::Above);
+            let p = j.point;
+            (Vec3::new(p.x, p.y, p.z), pick1(&j.d))
+        }
+        None => (dc, ddc),
+    };
+    let [a, _] = value.centres;
+    let slope = (a - c).dot(dd) - dc.dot(d);
+    let zero = Ivl::from(0.);
+    slope.is_finite().then_some([zero, zero, zero, slope])
+}
+
 /// The system at the feet `x` over the run `ts`, the tighter of `wide`, its value with the
 /// spine enclosed over `ts`, and the centred form `F(x, t_m) + F_t(x, ts) (ts - t_m)`, `t_m`
 /// the middle: what [`centred_start`] reads for a rail's step, here for a net's span. For a ball
@@ -4489,8 +4522,10 @@ fn centred_value(
     let tm = Ivl::from(ts.mid());
     let at_mid = system_over_on(blend, tm, Approach::Above, x, lines, held)
         .and_then(|(value, _)| value(x.map(Ivl::from)).ok().flatten());
-    let slope = super::net::system_slope(blend, ts, x, lines, held);
-    let (Some(at_mid), Some(slope)) = (at_mid, slope) else {
+    let Some(at_mid) = at_mid else {
+        return wide;
+    };
+    let Some(slope) = slope_at(blend, ts, x, lines, held, &at_mid) else {
         return wide;
     };
     let dt = ts - tm;
@@ -4520,13 +4555,11 @@ fn centred_start(
     let mid = x.map(Ivl::from);
     let wide = start_minus_y(mid, c_inv, &wide);
     let tm = ts.mid();
-    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid)
-        .ok()??
-        .f;
-    let slope = super::net::system_slope(blend, ts, x, OFF_LINES, held)?;
+    let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid).ok()??;
+    let slope = slope_at(blend, ts, x, OFF_LINES, held, &at_mid)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
-    let centred = start_minus_y(mid, c_inv, &at_mid);
+    let centred = start_minus_y(mid, c_inv, &at_mid.f);
     Some(core::array::from_fn(|i| {
         let get = |v: &[Ivl; 4]| v.get(i).copied().unwrap_or_else(Ivl::whole);
         let (w, c, r) = (get(&wide), get(&centred), get(&rate));

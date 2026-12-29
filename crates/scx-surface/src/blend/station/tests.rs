@@ -3857,3 +3857,51 @@ fn a_box_past_a_region_in_one_unknown_is_not_within_it() {
         }
     }
 }
+
+/// On a unit circle C, D = C' and C.D vanishes, so the slope
+/// of (O - C).D for a fixed offset point O is -O.C. The two
+/// offset points deliberately differ here, away from a root.
+#[test]
+fn the_section_plane_uses_the_first_fixed_offset_in_both_orders() {
+    use super::{Held, OFF_LINES, slope_at, system_over};
+    use scx_curve::Circle;
+
+    let Surface::Nurbs(p) = plate(0.) else {
+        unreachable!()
+    };
+    let p = Surface::Nurbs(Arc::new(p.elevate(ParamAxis::U, 2).unwrap()));
+    let spline = Support::new(Arc::new(p), Side::Front, rail());
+    let plane = Support::new(Arc::new(wall()), Side::Front, rail());
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(f, Length::from_mm(1.), Sense::Forward).unwrap();
+    let mut supports = [spline, plane];
+    let mut x = [0.25, 0.5, 0.36, -R];
+    for [ox, oy] in [[0.25, 0.5], [0.36, R]] {
+        let b = Blend::new(
+            supports.clone(),
+            Curve::Circle(circle),
+            Size::Constant(Length::from_mm(R)),
+            Section::Circle,
+        )
+        .unwrap();
+        assert!(super::spline_offset(&b));
+        for ts in [Ivl::from(0.3), Ivl::new(0.22, 0.31)] {
+            let at = system_over(&b, Ivl::from(ts.mid()), Approach::Above, x, Held::Read)
+                .unwrap()
+                .0(x.map(Ivl::from))
+            .unwrap()
+            .unwrap();
+            let [a, b, c, dir] = slope_at(&b, ts, x, OFF_LINES, Held::Read, &at).unwrap();
+            assert_eq!([a, b, c], [Ivl::from(0.); 3]);
+            for t in [ts.lo, ts.mid(), ts.hi] {
+                let v = -ox * scx_num::fmath::cos(t) - oy * sin(t);
+                assert!(dir.lo <= v && v <= dir.hi, "{dir:?} {v}");
+            }
+            if ts.lo == ts.hi {
+                assert!(dir.hi - dir.lo < 1e-10);
+            }
+        }
+        supports.reverse();
+        x.rotate_left(2);
+    }
+}
