@@ -103,6 +103,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod clearance;
+mod crease_turn;
 mod cross;
 mod curves;
 mod error;
@@ -155,7 +156,7 @@ pub use findings::{
     pairs_since, pairs_taken, radius_failures, radius_failures_read, shapes, trim_shape,
     tube_clearance, vertex_clearance,
 };
-pub use knee::{Knee, reads_knees, true_knee};
+pub use knee::{Knee, knees_pass, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 pub use loops::loops_crossed;
 pub use nest::{Placed, shells_placed};

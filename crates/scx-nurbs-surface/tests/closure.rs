@@ -1833,3 +1833,59 @@ fn the_box_of_the_poles_holds_a_net_past_its_open_ends() {
         );
     }
 }
+
+/// PF11373: whether a closed net steps at its cut is known from the moment its period is, on a dense
+/// net too, whose rows no later question reads: rows equal to the bit do not step, and one late point a
+/// rounding off, or one late weight, does. A net made from it that keeps the period has its own answer.
+#[test]
+fn a_closed_net_knows_whether_it_steps_at_its_cut() {
+    let many = 5_000_u32;
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let mut across = vec![0.0];
+    across.extend((0..many).map(f64::from));
+    across.push(f64::from(many - 1));
+    let across = KnotVector::new(1, across).unwrap();
+    let at = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let closed = |off: f64, weight: Option<f64>| {
+        let points = at
+            .iter()
+            .flat_map(|&[x, y]| (0..many).map(move |j| [x, y, f64::from(j) / 1024.0]));
+        let mut points: Vec<_> = points.collect();
+        points.last_mut().unwrap()[1] += off;
+        let n = points.len();
+        let weights = weight.map(|last| {
+            let mut w = vec![1.0; n];
+            *w.last_mut().unwrap() = last;
+            Net::new(5, many as usize, w).unwrap()
+        });
+        let points = Net::new(5, many as usize, points).unwrap();
+        let net = NurbsSurface::new(u.clone(), across.clone(), points, weights).unwrap();
+        assert!(!net.steps_at_cut(ParamAxis::U));
+        net.with_period(ParamAxis::U).unwrap()
+    };
+    let one = 1.0_f64;
+    for (net, steps) in [
+        (closed(0.0, None), false),
+        (closed(1e-13, None), true),
+        (closed(0.0, Some(1.0)), false),
+        (closed(0.0, Some(one.next_up())), true),
+    ] {
+        assert_eq!(net.steps_at_cut(ParamAxis::U), steps);
+        assert!(!net.steps_at_cut(ParamAxis::V));
+        assert_eq!(net.cut_gap(ParamAxis::U) != Some(0.0), steps);
+        assert_eq!(net.clone().steps_at_cut(ParamAxis::U), steps);
+        assert_eq!(net.reversed(ParamAxis::U).steps_at_cut(ParamAxis::U), steps);
+        assert_eq!(net.reversed(ParamAxis::V).steps_at_cut(ParamAxis::U), steps);
+        let swapped = net.swapped();
+        assert_eq!(swapped.steps_at_cut(ParamAxis::V), steps);
+        assert!(!swapped.steps_at_cut(ParamAxis::U));
+        let finer = net.insert_knot(ParamAxis::U, 0.5, 1).unwrap();
+        assert_eq!(finer.steps_at_cut(ParamAxis::U), steps);
+        let open = net.clone().opened([true, false]);
+        assert!(!open.steps_at_cut(ParamAxis::U));
+    }
+    // moved far off the gap is lost in the rounding, and the ends are one row there
+    let far = closed(1e-13, None).less([0.0, 1e6, 0.0]).unwrap().0;
+    assert_eq!(far.period(ParamAxis::U), Some(4.0));
+    assert!(!far.steps_at_cut(ParamAxis::U));
+}

@@ -124,6 +124,7 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
             construction: Vec::new(),
             curves: Vec::new(),
             attributes: p.attributes.iter().map(OwnAttribute::given).collect(),
+            ..Part::default()
         })
         .collect();
     let opts = WriteOptions::default()

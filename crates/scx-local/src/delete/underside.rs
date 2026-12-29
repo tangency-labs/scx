@@ -164,7 +164,7 @@ fn failed(
         stop,
         Distances::Automatic,
     );
-    let mut round = cycles(&bounds(&work, &of)?)?;
+    let mut round = cycles(&bounds(&work, &of)?.0)?;
     if let Gap::At(v) = gap {
         round.retain(|c| c.iter().any(|b| b.from == *v));
         if round.len() != 1 {

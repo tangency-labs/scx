@@ -27,7 +27,7 @@
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -109,21 +109,46 @@ fn normal_on(
             _ => return Ok(NormalOn::Off),
         }
     };
+    let n = outward_at(f, foot.uv)?;
+    Ok(n.map_or(NormalOn::Singular, |n| NormalOn::Unit(n, band)))
+}
+
+/// Face `f`'s normal at `uv` as [`normal_on`] turns it; `None` where the surface has none
+/// proved.
+fn outward_at(f: Face<'_>, uv: Point2) -> Result<Option<Vec3>, BodyqError> {
     let (front, back) = (
         f.shell(FaceSide::Front).region().is_solid(),
         f.shell(FaceSide::Back).region().is_solid(),
     );
     if front && back {
+        let face = f.id();
         return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
     }
     let sign = if front { -1.0 } else { 1.0 };
     let surface = f.surface();
     Ok(surface
-        .normal(foot.uv, ABOVE)
-        .filter(|n| proved_within_one(surface, foot.uv, n.as_vec()))
-        .map_or(NormalOn::Singular, |n| {
-            NormalOn::Unit(n.as_vec() * sign, band)
-        }))
+        .normal(uv, ABOVE)
+        .filter(|n| proved_within_one(surface, uv, n.as_vec()))
+        .map(|n| n.as_vec() * sign))
+}
+
+/// [`face_normal_at`] at the face's own corner `v`, read where the corner lies on its surface
+/// ([`Face::uv_at_corner`]). `None` where the surface has no normal there or the face has no
+/// such corner.
+///
+/// # Errors
+///
+/// Refused for a face the body does not have and one solid on both sides.
+pub fn face_normal_at_corner(
+    body: &Brep,
+    face: FaceId,
+    v: VertexId,
+) -> Result<Option<Vec3>, BodyqError> {
+    let f = body.face(face).ok_or_else(|| no_face(face))?;
+    match f.uv_at_corner(v) {
+        Some(uv) => outward_at(f, uv),
+        None => Ok(None),
+    }
 }
 
 /// Whether the exact unit normal of `surface` at `uv` is proved within 1 of `n`: the pin's
@@ -564,7 +589,7 @@ pub fn face_plane_normal(
 
 /// The accuracy a face is read within: its own, or the body's resolution where none is recorded. Its
 /// edges' and vertices' records are not about its surface (research 98, PF2329 S3).
-fn own_accuracy(body: &Brep, f: scx_brep::Face<'_>) -> Accuracy {
+fn own_accuracy(body: &Brep, f: Face<'_>) -> Accuracy {
     f.accuracy()
         .unwrap_or_else(|| Accuracy::new(body.resolution().zone()).unwrap_or(Accuracy::ZERO))
 }
@@ -581,7 +606,7 @@ struct ReadPlane {
 /// The plane a face lies in within `accuracy` (the pin's `IsPlanar`): its own, or the one its net is
 /// recognized as over the face, with the proved bound of the net's distance from it.
 fn read_plane(
-    f: scx_brep::Face<'_>,
+    f: Face<'_>,
     accuracy: Accuracy,
     budget: &mut Budget,
     stop: &Stop,

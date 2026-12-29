@@ -476,6 +476,68 @@ fn a_taper_after_an_equal_span_has_the_volume_of_its_swept_section() {
     }
 }
 
+/// Bars 12 deep and 10, 10 and 20 wide, `l = 10 pi` apart up a straight line, along a rail up the side
+/// they share, with joints put into it: the loft of PF10908 wherever they are, and drawn either way (PF11442).
+///
+/// Of the wall's five control points, its first corner again last, three go 10 aside as well where that
+/// corner does, two where it does not (drawn back), and the others straight up. The middle section is at
+/// the mean `m` over the five of `l / (l + sqrt(l^2 + 100))` and `1 / 2`, so the second span is as wide as
+/// `h = l (1 - m) / m` to the first's `l`. At its share `s` the width is `10 + 10 H`, `H = (3 s^2 - s^3) / 2`,
+/// at the height `h s + (l - h) H`: with the prism's `120 l` that is `120 [2 l + 3 h / 8 + (l - h) / 2]`,
+/// 8939.70, or 8944.36 drawn back. A rail that asks for no station gives that. One that asks for some puts
+/// the wires at their way along it, and the skin between them is the loft's to 0.1 %. Without a station the
+/// taper was a parabola: 8788.55.
+#[test]
+fn a_free_taper_after_an_equal_span_does_not_hang_on_the_rail_s_joints() {
+    let l = 10.0 * PI;
+    let wide = |w: f64| {
+        let p = [[5.0 - w, -6.0], [5.0, -6.0], [5.0, 6.0], [5.0 - w, 6.0]]
+            .map(|[x, y]| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect()
+    };
+    for (back, aside) in [(false, 3.0), (true, 2.0)] {
+        let m = ((5.0 - aside) * 0.5 + aside * l / (l + (l * l + 100.0).sqrt())) / 5.0;
+        let h = l * (1.0 - m) / m;
+        let right = 120.0 * (2.0 * l + 3.0 * h / 8.0 + (l - h) / 2.0);
+        let mut sections = [
+            level(0.0, 0.0, wide(10.0)),
+            level(0.0, l, wide(10.0)),
+            level(0.0, 2.0 * l, wide(20.0)),
+        ];
+        if back {
+            sections.reverse();
+        }
+        for joints in [
+            &[][..],
+            &[1.0],
+            &[0.5, 1.0],
+            &[1.5],
+            &[1.0, 1.5],
+            &[1.0, 1.25, 1.5],
+        ] {
+            let mut rail = vec![[5.0, 0.0, 0.0]];
+            rail.extend(joints.iter().map(|&at| [5.0, 0.0, at * l]));
+            rail.push([5.0, 0.0, 2.0 * l]);
+            if back {
+                rail.reverse();
+            }
+            let made = lofted(&sections, &chords(&rail), 6e-3);
+            let v = volume(&made);
+            let off = if made.faces.certificate.wires == 3 {
+                1e-6
+            } else {
+                1e-3
+            };
+            assert!(
+                (v - right).abs() < off * right,
+                "{joints:?} {back}: {v} for {right}"
+            );
+        }
+    }
+}
+
 /// The same squares along a rail straight from section to section: a prism and a ruled piece, `12 (100 +
 /// 36 + 60) / 3 = 784`. Past the corner nothing of the equal span is held on.
 #[test]

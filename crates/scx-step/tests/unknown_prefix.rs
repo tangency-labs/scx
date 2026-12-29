@@ -43,7 +43,7 @@ fn figures(ex: &Exchange) -> (Option<f64>, Option<f64>, Option<f64>) {
         _ => None,
     });
     let density = material::read(ex).iter().find_map(|m| m.density);
-    let length = elements::stated(ex).iter().find_map(|s| s.length);
+    let length = elements::stated(ex).stated.iter().find_map(|s| s.length);
     (volume, density, length)
 }
 

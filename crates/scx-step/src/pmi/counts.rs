@@ -10,12 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
-use scx_p21::product::representation_params;
 
+use super::property::{Checks, checks};
 use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Record, Tolerance};
-
-/// The name every PMI validation property carries.
-pub(super) const PROPERTY: &str = "pmi validation property";
+use crate::validation;
 
 /// One of the part-level counts of RP 4.1 Tables 22 and 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,61 +188,29 @@ pub struct Stated {
     pub value: u64,
 }
 
-/// Every count the file's PMI validation properties state, in file order of the properties and,
-/// within one, of its items. A count a property gives twice is read twice; an item that is not
-/// one of Table 22's, or not a whole non-negative number, is not read.
+/// Every count the file's PMI validation properties state, in the order of the ids of the links
+/// that give the properties their values, whatever `DATA` section each is in, and within one of its
+/// items. A count a property gives twice is read twice; an item that is not
+/// one of Table 22's, or not a whole non-negative number, is not read. A property is one by its
+/// name or its description. The properties of a file may list a million items together, or as
+/// many as it has entities: one that would pass that is in [`Checks::left_out`].
 #[must_use]
-pub fn stated(ex: &Exchange) -> Vec<Stated> {
-    use crate::validation;
-
-    let mut out = Vec::new();
-    for (_, link) in ex.in_id_order().iter() {
-        let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
-            continue;
-        };
-        let (Some(property), Some(rep)) = (
-            link.first().and_then(Param::as_ref_id),
-            link.get(1).and_then(Param::as_ref_id),
-        ) else {
-            continue;
-        };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
-            continue;
-        };
-        let named = p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(PROPERTY));
-        let shape = p
-            .get(2)
-            .and_then(Param::as_ref_id)
-            .filter(|&s| ex.get(s).is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE")));
-        let (true, Some(shape)) = (named, shape) else {
-            continue;
-        };
-        let items = ex
-            .get(rep)
-            .and_then(representation_params)
-            .and_then(|r| r.get(1))
-            .and_then(Param::as_list)
-            .unwrap_or(&[]);
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(e) = ex.get(item) else { continue };
+pub fn stated(ex: &Exchange) -> Checks<Stated> {
+    let shape = |id| ex.get(id)?.has("PRODUCT_DEFINITION_SHAPE").then_some(id);
+    checks(ex, shape, |given, out| {
+        for e in given.items.iter().filter_map(|i| ex.get(i.as_ref_id()?)) {
             if let (Some(count), Some(value)) =
                 (Count::of(validation::item_name(e)), validation::count(e))
             {
                 out.push(Stated {
-                    shape,
+                    shape: given.on,
                     count,
                     value,
                 });
             }
         }
-    }
-    out
+        true
+    })
 }
 
 /// A stated count that is not the number of records read for its part.
@@ -349,17 +315,27 @@ impl Figures {
     }
 }
 
+/// What [`check`] finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Each stated count that is not what was read.
+    pub mismatches: Vec<Mismatch>,
+    /// The properties (entity ids) whose counts were not all compared ([`Checks::left_out`]).
+    pub left_out: Vec<u64>,
+}
+
 /// Each stated count of `ex` that is not the number of `read`'s records of its part
 /// (`read` is [`read`](super::read) of the same file); a part with no record has none read.
 #[must_use]
-pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
+pub fn check(ex: &Exchange, read: &Read) -> Checked {
     let figures = Figures::new(ex, read);
-    let mut out = Vec::new();
-    for s in stated(ex) {
+    let Checks { stated, left_out } = stated(ex);
+    let mut mismatches = Vec::new();
+    for s in stated {
         let read_n = figures.of(s.shape, s.count);
         if read_n != s.value {
             let skipped = figures.skipped.get(&(s.shape, s.count));
-            out.push(Mismatch {
+            mismatches.push(Mismatch {
                 shape: s.shape,
                 count: s.count,
                 stated: s.value,
@@ -368,7 +344,10 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             });
         }
     }
-    out
+    Checked {
+        mismatches,
+        left_out,
+    }
 }
 
 /// Whether a note on the record `e` that is not read is on its items: a datum feature's or a

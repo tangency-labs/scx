@@ -559,9 +559,10 @@ impl EndPanels {
         mut done: Done<Deleted>,
         body: &Brep,
         picked: &[FaceId],
-    ) -> Done<Deleted> {
+        stop: &Stop,
+    ) -> Result<Done<Deleted>, LocalError> {
         if self.closing.is_empty() {
-            return done;
+            return Ok(done);
         }
         // Nothing moved, so no distance; each triangle is an event of its own.
         let closed = self.closing.iter().map(|(&face, p)| Closure {
@@ -574,7 +575,9 @@ impl EndPanels {
             after: None,
         });
         done.report.closed.extend(closed);
-        done.say_used_up(body, picked)
+        done.say_used_up(body, picked, || {
+            stop.check().map_err(|_| LocalError::Stopped)
+        })
     }
 
     /// `refused`, the refusal of deleting `gone`, or where the gap that failed is that of a

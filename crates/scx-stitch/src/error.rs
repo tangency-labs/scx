@@ -314,7 +314,8 @@ pub enum NestingPending {
     /// another, or it meets a face of the solid where no vertex they share holds it.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
-    /// not joined to: made material, the space would bury it (row PF6547).
+    /// not joined to: made material, the space would bury it (row PF6547). The same of a closed
+    /// sheet in a solid's material, or about a solid (row PF11389).
     Buried,
 }
 

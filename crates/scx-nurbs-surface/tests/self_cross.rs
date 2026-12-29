@@ -11,9 +11,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::self_cross::Crossing;
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 const ZONE: f64 = 1.0e-5;
 
@@ -60,6 +60,37 @@ fn strip(count: u32, turned: bool) -> NurbsSurface<3> {
             .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
             .collect();
         NurbsSurface::new(long_knots, short, Net::new(rows, 2, points).unwrap(), None).unwrap()
+    }
+}
+
+/// `s` with its `u` range in `count` spans, the same surface.
+fn cut(s: &NurbsSurface<3>, count: u32) -> NurbsSurface<3> {
+    let mut out = s.clone();
+    for k in 1..count {
+        out = out
+            .insert_knot(ParamAxis::U, f64::from(k) / f64::from(count), 1)
+            .unwrap();
+    }
+    out
+}
+
+/// Cut in more spans than the mesh has room for, the sheet that crosses itself is found by the
+/// search of any number of them, and the one that is simple is not.
+#[test]
+fn a_crossing_is_found_on_any_number_of_spans() {
+    let anywhere = |s: &NurbsSurface<3>| {
+        s.crosses_itself_anywhere(ZONE, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    };
+    let (crossed, simple) = (sheet(1.0, [0.0; 3]), sheet(-0.1, [0.0; 3]));
+    assert_eq!(anywhere(&crossed), asked(&crossed));
+    for count in [63, 64, 700] {
+        let s = cut(&crossed, count);
+        assert_eq!(asked(&s).is_some(), count < 64, "{count}");
+        let found = anywhere(&s).unwrap();
+        let [x, y, _] = s.point(found.at[0], [Approach::Above; 2]).unwrap();
+        assert!((x * x + y * y).sqrt() < 0.1, "{count}: {x} {y}");
+        assert_eq!(anywhere(&cut(&simple, count)), None, "{count}");
     }
 }
 

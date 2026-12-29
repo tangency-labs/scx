@@ -256,6 +256,7 @@ mod hole_rim_on_round;
 mod hole_rims_far_apart;
 mod holed_block_round;
 mod hollow;
+mod hollow_back;
 mod hollow_roof;
 mod housing_port;
 mod identify;

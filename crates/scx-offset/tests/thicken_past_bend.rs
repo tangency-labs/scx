@@ -394,7 +394,8 @@ fn least_budget(sheet: &Brep, how: Thicken) -> u64 {
 /// it builds within is the work it charges a caller metering across it, the union's
 /// included. (t2 measured 43704 for both with the union's 33 more units on a budget of its
 /// own, so a limit of 43704 built 43737 units of work. Five more since PF10246: the search for
-/// the nearest face pays for the faces' boxes and leaves out the far faces.)
+/// the nearest face pays for the faces' boxes and leaves out the far faces.
+/// Nine more since PF9496: one for each use of an edge, 1 + 4 + 4, as the sheet's faces are walked.)
 #[test]
 fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
     let sheet = cup(4.0, 2.0, 10.0);
@@ -413,5 +414,5 @@ fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
     assert!(union > 0);
     let least = least_budget(&sheet, how);
     assert_eq!(least, outer.used());
-    assert_eq!(least, 43_709 + union, "union {union}");
+    assert_eq!(least, 43_718 + union, "union {union}");
 }

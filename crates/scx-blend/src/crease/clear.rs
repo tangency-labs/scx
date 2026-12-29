@@ -173,6 +173,7 @@ pub(super) fn window_cuts(x: &Round, at: Point3, reach: f64) -> [Cut; 2] {
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     };

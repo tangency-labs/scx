@@ -14,7 +14,7 @@
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::need::reach;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, Finished, RegionId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, Finished, RegionId, ShellRecord, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -35,7 +35,7 @@ use crate::stitch::Build;
 const MAX_PARTS: usize = 4096;
 
 /// A piece of a body with no face.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Loose {
     /// A lone vertex.
     Vertex(VertexId),
@@ -49,11 +49,15 @@ impl Loose {
     pub(super) fn of(body: &Brep) -> Vec<Self> {
         let mut out = Vec::new();
         for s in body.shells() {
-            let rec = s.record();
-            out.extend(rec.lone_vertices.iter().map(|&v| Self::Vertex(v)));
-            out.extend(rec.wires.iter().map(|&e| Self::Wire(e)));
+            out.extend(Self::in_shell(s.record()));
         }
         out
+    }
+
+    /// Those of one shell.
+    pub(super) fn in_shell(rec: &ShellRecord) -> impl Iterator<Item = Self> {
+        let lone = rec.lone_vertices.iter().map(|&v| Self::Vertex(v));
+        lone.chain(rec.wires.iter().map(|&e| Self::Wire(e)))
     }
 
     /// Its box in `body`: a vertex's, grown by its record; a wire's, and both its end
@@ -80,6 +84,17 @@ pub(super) fn side_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, BodyqError> {
+    Ok(place_of(alone, body, v, budget, stop)?.map(|r| r == region))
+}
+
+/// The region of `alone` the vertex `v` of `body` is in; `None` as for [`side_of`].
+pub(super) fn place_of(
+    alone: &Brep,
+    body: &Brep,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BodyqError> {
     let Some(v) = body.vertex(v) else {
         return Ok(None);
     };
@@ -99,7 +114,7 @@ pub(super) fn side_of(
             return Ok(None);
         }
     }
-    Ok(Some(r == region))
+    Ok(Some(r))
 }
 
 /// What holds a part of a wire, or a lone vertex.
@@ -298,6 +313,47 @@ impl Build<'_> {
                 Some(false) => {}
             }
         }
+        self.off_the_faces(alone, body, x, budget, stop)
+    }
+
+    /// Whether `x` of `body` lies in the solid `region` of `alone`, all of it. Refuses where it
+    /// is not proved clear of the faces: an end on one, or a wire through one.
+    pub(super) fn stands_in(
+        &self,
+        alone: &Brep,
+        region: RegionId,
+        body: &Brep,
+        x: Loose,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, StitchError> {
+        let ends = match x {
+            Loose::Vertex(v) => [v, v],
+            Loose::Wire(e) => body.edge(e).ok_or_else(lost)?.geometry().ends,
+        };
+        let mut at = [None; 2];
+        for (at, v) in at.iter_mut().zip(ends) {
+            *at = side_of(alone, region, body, v, budget, stop)
+                .map_err(|e| self.nesting_error(e, self.name_loose(x), v))?;
+        }
+        match at {
+            [Some(a), Some(b)] if a == b => {
+                self.off_the_faces(alone, body, x, budget, stop)?;
+                Ok(a)
+            }
+            _ => Err(self.loose_pending(x, NestingPending::Touching)),
+        }
+    }
+
+    /// Refuses where `x`, a wire, is not proved clear of every face of `alone`.
+    fn off_the_faces(
+        &self,
+        alone: &Brep,
+        body: &Brep,
+        x: Loose,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StitchError> {
         let Loose::Wire(e) = x else { return Ok(()) };
         let edge = body.edge(e).ok_or_else(lost)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -306,7 +362,7 @@ impl Build<'_> {
         let res = body.resolution();
         let by = reach(edge.geometry().accuracy.as_deref(), res);
         if runs_clear(alone, curve, *interval, by, res, budget, stop)
-            .map_err(|e| self.nesting_error(e, self.name_loose(x), v))?
+            .map_err(|e| self.nesting_error(e, self.name_loose(x), edge.geometry().ends[0]))?
         {
             Ok(())
         } else {

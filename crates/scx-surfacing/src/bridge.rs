@@ -1415,6 +1415,9 @@ fn between_pairs(
 /// into the face ([`Leave::Along`]). The support face's tangent plane must hold at
 /// least [`MIN_IN_PLANE`] of the direction towards the other chain (or the `align` point): one
 /// face that bounds the whole chain and does, or each edge's own that holds most of it.
+/// Without an `align` point, the face of a chain that runs once round a free boundary of it (a
+/// ring's edge) needs no minimum projection, so the other chain's middle may be right above its
+/// own (row PF11492).
 ///
 /// **Corners.** The blend is one face between two chains that turn no corner (a run of tangent
 /// lines and arcs, a round rim), closed along closed chains without a crease at its seam

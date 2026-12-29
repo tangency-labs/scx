@@ -27,7 +27,9 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_stitch::{Left, Seam, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along};
+use scx_stitch::{
+    Left, Seam, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along, stitch_within,
+};
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
 
@@ -1137,4 +1139,52 @@ fn faces_with_area_are_not_slivers() {
     let out = run(&[&a]).unwrap();
     assert!(out.report.removed.is_empty());
     assert_eq!(out.done.body.faces().count(), 1);
+}
+
+/// #2386: facing sides of two edges each, 2^-13 apart at the middle and the top and half that at
+/// the bottom. The upper edges are out of line by 2^-40, so they are farther apart than 2^-13 by
+/// less than a distance can say. The lower edges join with both their ends; the top stays open.
+/// Mirrored, the vertices come in the other order.
+#[test]
+fn an_edge_that_fits_the_gap_joins_whole_beside_one_that_does_not() {
+    let (g, over) = (1.0 / 8192.0, 1.0 / 1_099_511_627_776.0);
+    let chain = |p: [[f64; 2]; 5], reversed: bool| {
+        let mut p = p.map(|[x, y]| Point3::new(x, if reversed { -y } else { y }, 0.0));
+        if reversed {
+            p.reverse();
+        }
+        let edges = (0..5)
+            .map(|i| (line(p[i], p[(i + 1) % 5]), [0.0, 1.0], [i, (i + 1) % 5]))
+            .collect();
+        face_sheet(&p, edges, &[0, 1, 2, 3, 4].map(|i| (i, Sense::Forward)))
+    };
+    for reversed in [false, true] {
+        let left = [
+            [0.0, -1.0],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+        ];
+        let right = [
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [g, 1.0 + over],
+            [g, 0.0],
+            [g / 2.0, -1.0],
+        ];
+        let (a, b) = (chain(left, reversed), chain(right, reversed));
+        for sheets in [[&a, &b], [&b, &a]] {
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = stitch_within(&sheets, Length::from_mm(g), Want::Sheets, &mut cx).unwrap();
+            let body = &out.done.body;
+            assert_eq!(out.report.joined.len(), 1, "reversed {reversed}");
+            assert_eq!(out.report.identified.len(), 2, "reversed {reversed}");
+            assert_eq!((body.vertices().len(), body.edges().len()), (8, 9));
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_proved(), "reversed {reversed}: {found:?}");
+        }
+    }
 }

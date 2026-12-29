@@ -1903,10 +1903,13 @@ pub(super) fn seam_point(
 }
 
 /// The point of the intersection on the plane across the chord from `a` to `b` at its middle
-/// (each its uv on both surfaces and its point), solved from the middle of their uvs at the
-/// coincidence `tol`: its uv on both surfaces. `None` where it will not solve, or solves no
-/// nearer the chord's middle than a quarter of the chord (another stretch of the curve). A unit of
-/// the budget, and what a net's copies cost where its extent is off its own knots.
+/// (each its uv on both surfaces and its point), solved from the middle of their uvs, to the
+/// rounding of its size where the corrections get there and at least to the coincidence `tol`:
+/// its uv on both surfaces. Held to the coincidence alone, a short chord's own middle passes
+/// where the surfaces cross at a small angle, and the point is left on the chord, not the curve
+/// (row PF11281). `None` where it will not solve, or solves no nearer the chord's middle than a
+/// quarter of the chord (another stretch of the curve). A unit of the budget, and what a net's
+/// copies cost where its extent is off its own knots.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn middle_point(
     surfaces: [&Surface; 2],
@@ -1927,10 +1930,20 @@ pub(super) fn middle_point(
     let ([ua, va], [ub, vb]) = (a.0, b.0);
     let uv = [ua + (ub - ua) * 0.5, va + (vb - va) * 0.5];
     let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop)?;
-    Ok(match m.correct(uv, Fix::Plane { x0, n }) {
-        Corr::Done(st) if (st.p - x0).length() <= 0.25 * chord.length() => Some(st.uv),
-        _ => None,
-    })
+    let mut at = uv;
+    let mut found = None;
+    // nearer in turn, each from the last: the corrections may stall on their own rounding short
+    // of the points', where the last point that solved stands
+    for part in [1.0, 1.0 / 256.0, 1.0 / 65_536.0, 0.0] {
+        let Corr::Done(st) = m.correct_to(at, Fix::Plane { x0, n }, tol, part * tol) else {
+            break;
+        };
+        at = st.uv;
+        found = Some(st);
+    }
+    Ok(found
+        .filter(|st| (st.p - x0).length() <= 0.25 * chord.length())
+        .map(|st| st.uv))
 }
 
 /// A march over `surfaces` that only reads: what [`span_residuals`] asks its enclosures of.

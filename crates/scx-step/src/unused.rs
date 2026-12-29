@@ -426,10 +426,7 @@ impl<'a> Kinds<'a> {
             // Only a face takes a local patch. Keep reporting free patches,
             // even those outside a representation, unless used by a body.
             if let Some(group) = surfaces
-                && matches!(
-                    e.name(),
-                    crate::geom::refined::LOCAL | crate::geom::refined::RATIONAL
-                )
+                && crate::geom::refined::is_local(e)
             {
                 self.placed.entry(id).or_insert(Group::Table(group));
             }

@@ -45,6 +45,11 @@ fn mm(x: f64) -> Length {
 }
 
 fn prism(profile: &[[f64; 2]]) -> Brep {
+    prism_of(L, profile)
+}
+
+/// [`prism`], `len` long.
+fn prism_of(len: f64, profile: &[[f64; 2]]) -> Brep {
     let doc = Document::default();
     let n = profile.len();
     let segs = (0..n)
@@ -54,14 +59,19 @@ fn prism(profile: &[[f64; 2]]) -> Brep {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(len)), &doc)
         .unwrap()
         .body
 }
 
 /// The edge whose curve passes nearest `(x, y, L/2)` at its middle.
 fn edge_at(body: &Brep, x: f64, y: f64) -> EdgeId {
-    let q = Point3::new(x, y, L / 2.0);
+    edge_along(body, L, x, y)
+}
+
+/// [`edge_at`] on a body `len` long.
+fn edge_along(body: &Brep, len: f64, x: f64, y: f64) -> EdgeId {
+    let q = Point3::new(x, y, len / 2.0);
     let mut best = (f64::INFINITY, None);
     for e in body.edges() {
         if let EdgeShape::Curve { curve, interval } = e.shape() {
@@ -551,7 +561,7 @@ fn a_held_chamfer_that_rolls_short_of_the_middle_is_built_and_past_it_refused() 
             .unwrap()
             .body
     };
-    let rim = slanted(&step, 3.0, 4.5);
+    let rim = slanted(&step, L, 3.0, 4.5);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let run = |d: f64| {
             let settings = Settings::new().with_proofs(proofs);
@@ -584,15 +594,23 @@ fn a_held_chamfer_that_rolls_short_of_the_middle_is_built_and_past_it_refused() 
 /// `x < w0 + k z` (`k = (w1 - w0) / L`), so the strip is `w0 + k z` wide, then that rim rounded
 /// at 1.
 fn slanted_step(w0: f64, w1: f64) -> Brep {
-    let body = prism(&[
-        [-10.0, -5.0],
-        [8.0, -5.0],
-        [8.0, 0.0],
-        [0.0, 0.0],
-        [0.0, 10.0],
-        [-10.0, 10.0],
-    ]);
-    slanted(&body, w0, w1)
+    slanted_step_of(L, w0, w1)
+}
+
+/// [`slanted_step`], `len` long.
+fn slanted_step_of(len: f64, w0: f64, w1: f64) -> Brep {
+    let body = prism_of(
+        len,
+        &[
+            [-10.0, -5.0],
+            [8.0, -5.0],
+            [8.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 10.0],
+            [-10.0, 10.0],
+        ],
+    );
+    slanted(&body, len, w0, w1)
 }
 
 /// Row `PF1171` with a cylinder: [`slanted_step`] with its wall `x = 0` replaced by the arc of
@@ -614,22 +632,22 @@ fn slanted_arc_step(w0: f64, w1: f64) -> Brep {
     let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
         .unwrap()
         .body;
-    slanted(&body, w0, w1)
+    slanted(&body, L, w0, w1)
 }
 
 /// `body`'s strip rim cut slanted by the half-space `x < w0 + k z` (`k = (w1 - w0) / L`),
 /// then that rim rounded at 1 ([`slanted_step`]).
-fn slanted(body: &Brep, w0: f64, w1: f64) -> Brep {
+fn slanted(body: &Brep, len: f64, w0: f64, w1: f64) -> Brep {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::vector3d::Vec3;
     let doc = Document::default();
-    let k = (w1 - w0) / L;
+    let k = (w1 - w0) / len;
     // the half-space as a prism along y over its (x, z) quad (the frame's x is z, its y is x)
     let pts = [
         [-20.0, 5.0],
         [w0 - 5.0 * k, 5.0],
-        [w0 + (L + 5.0) * k, -L - 5.0],
-        [-20.0, -L - 5.0],
+        [w0 + (len + 5.0) * k, -len - 5.0],
+        [-20.0, -len - 5.0],
     ];
     let segs = (0..4)
         .map(|i| {
@@ -652,7 +670,7 @@ fn slanted(body: &Brep, w0: f64, w1: f64) -> Brep {
     let body = boolean(body, &cut, BooleanOp::Intersect, &mut cx)
         .unwrap()
         .body;
-    run(&body, edge_at(&body, 0.5 * (w0 + w1), 0.0), 1.0)
+    run(&body, edge_along(&body, len, 0.5 * (w0 + w1), 0.0), 1.0)
         .unwrap()
         .done
         .body
@@ -708,7 +726,12 @@ fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64, panels: u32) -> f64 {
 /// - Composite Gauss-Legendre throughout: `x = u^2` at the wall, panels cut at the flat's end
 ///   and at the `z` where the roll starts; each minimum by golden section.
 fn partial_roll_truth(w0: f64, w1: f64, r: f64) -> f64 {
-    let k = (w1 - w0) / L;
+    partial_roll_truth_of(L, w0, w1, r)
+}
+
+/// [`partial_roll_truth`] of [`slanted_step_of`].
+fn partial_roll_truth_of(len: f64, w0: f64, w1: f64, r: f64) -> f64 {
+    let k = (w1 - w0) / len;
     let s = (1.0 + k * k).sqrt();
     let w = |z: f64| w0 + k * z;
     let c = |t: f64| {
@@ -761,14 +784,14 @@ fn partial_roll_truth(w0: f64, w1: f64, r: f64) -> f64 {
         Some((r + s - w0) / k)
     };
     let mut cuts = vec![0.0];
-    cuts.extend(zt.filter(|z| 0.0 < *z && *z < L));
-    cuts.push(L);
+    cuts.extend(zt.filter(|z| 0.0 < *z && *z < len));
+    cuts.push(len);
     let added: f64 = cuts
         .windows(2)
         .map(|ab| integral(area, ab[0], ab[1], 4))
         .sum();
-    let cut = 5.0 * integral(|z| 8.0 - w(z), 0.0, L, 1);
-    190.0 * L - cut - L * s * (1.0 - PI / 4.0) + added
+    let cut = 5.0 * integral(|z| 8.0 - w(z), 0.0, len, 1);
+    190.0 * len - cut - len * s * (1.0 - PI / 4.0) + added
 }
 
 /// The truth's closed-form part against the rim-rounded body, and the truth of a ball that
@@ -819,6 +842,73 @@ fn a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
         assert!(
             (v - truth).abs() <= 1e-7 * truth,
             "{w0}->{w1} r{r}: {v} vs truth {truth}"
+        );
+    }
+}
+
+/// Row `PF11284`: the same partial roll on an edge longer than twice the reach its first feet are
+/// looked for in (6 at `r` 2). The run starts at the end on the strip, and those feet were
+/// measured from the edge's middle, so past 12 long the start was dropped and the round refused.
+/// The volume is the independent truth of the shorter body, at each length.
+#[test]
+fn a_round_past_a_long_slanted_strip_rolls_onto_the_rim_part_way() {
+    for (len, w0, w1) in [
+        (12.5, 2.0, 4.0),
+        (40.0, 2.0, 4.0),
+        (40.0, 4.0, 2.0),
+        (200.0, 2.5, 3.5),
+    ] {
+        let rim = slanted_step_of(len, w0, w1);
+        let got = run(&rim, edge_along(&rim, len, 0.0, 0.0), 2.0)
+            .unwrap_or_else(|e| panic!("{len} long, {w0}->{w1}: {e:?}"));
+        sound(&got.done.body);
+        let truth = partial_roll_truth_of(len, w0, w1, 2.0);
+        let v = vol(&got.done.body);
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "{len} long, {w0}->{w1}: {v} vs truth {truth}"
+        );
+    }
+}
+
+/// Row `PF11284`: a round of 2 off both its faces, the top 1.5 wide to a sharp edge and the side
+/// 1 high to a round of 4. The plan names one of the two, the top either way round, and the
+/// crease trim cut the round straight through the side's round: 122.328434, clean. It is refused,
+/// naming the smooth edge.
+///
+/// What the ball leaves is 113.407258, by hand in the section: it touches the top's line and the
+/// round of 4 from inside, so its centre is 2 under the top and 2 from that round's centre
+/// `(4, -1)`, and it takes what lies between the old outline and its circle, from its touch on
+/// the round to the wall at x = 1.5. The new arc ends on that wall, 0.153 under the top: short of
+/// x = 4 - sqrt 3 = 2.268, where the circle touches the top's line carried on. Building it
+/// is row `PF11327`.
+#[test]
+fn a_round_off_a_sharp_face_and_a_smooth_one_does_not_cut_the_smooth_one_s_round() {
+    for turned in [false, true] {
+        let at = |x: f64, y: f64| if turned { [y, x] } else { [x, y] };
+        let body = prism(&[
+            at(0.0, -5.0),
+            at(6.0, -5.0),
+            at(6.0, -3.0),
+            at(1.5, -3.0),
+            at(1.5, 0.0),
+            at(0.0, 0.0),
+        ]);
+        let [x, y] = at(0.0, -5.0);
+        let rim = run(&body, edge_at(&body, x, y), 4.0).unwrap().done.body;
+        // the smooth edge between the side and its round, 1 down
+        let [x, y] = at(0.0, -1.0);
+        let smooth = edge_at(&rim, x, y);
+        let got = run(&rim, edge_at(&rim, 0.0, 0.0), 2.0).map(|b| vol(&b.done.body));
+        assert!(
+            matches!(
+                &got,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::Rollover { edge },
+                    ..
+                }) if *edge == smooth
+            ),
+            "{got:?}"
         );
     }
 }

@@ -42,7 +42,7 @@ use scx_surface::{Extrusion, Offset, Procedural, Surface};
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as,
+    Opened, at, block, cells, cube_with_a_flap, described, file, frame, gaps_inside, open, open_as,
     round_in_a_cube, run, sheet,
 };
 
@@ -1609,4 +1609,54 @@ fn values_past_a_number_are_no_match() {
     limits.centre = Near::new(f64::MAX, 0.0);
     let report = compare(&opened.ex, &opened.found().within(limits));
     assert_eq!(stated_outcome(&report), not(Why::TooLarge));
+}
+
+/// The values of a part, its body, its faces and its edges are found where each property says what
+/// it is of in its name and that it is a check in its description, as NIST `stc_09` states those of
+/// its shape aspects: the same bodies are asked for, the same faces and edges measured and the same
+/// answers given. A wrong one of a body, a face and an edge differs.
+#[test]
+fn values_of_aspects_described_as_checks_are_compared() {
+    let block = block([10.0, 20.0, 30.0]);
+    let text = part(&[&block], ItemValidation::ALL);
+    let (other, n) = described(&text, "geometric");
+    // Each value has a property: four of the part, three of its body, one of a face or an edge.
+    assert_eq!(n, 4 + 3 + 6 + 12);
+    let (as_named, as_described) = (open(&text), open(&other));
+    assert_eq!(as_described.sizes, as_named.sizes);
+    assert_eq!(as_described.sizes.len(), 6 + 12);
+    let bodies = |o: &Opened| needed(&o.ex, &o.parts, Some(&o.import.read.products));
+    assert_eq!(bodies(&as_described), bodies(&as_named));
+    assert_eq!(bodies(&as_described), [0]);
+    let report = as_described.compare();
+    assert_eq!(report, as_named.compare());
+    assert_eq!(report.answers.len(), 4 + 3 + 6 + 12);
+    assert_eq!(report.outcome(), Outcome::Matches);
+
+    let anchors = anchors(&[&block]);
+    let [shape, _, mm] = anchors;
+    let written = stating(&[&block], "");
+    let ex = scx_p21::parse(&written).unwrap().exchange;
+    let first = |name: &str| all(&ex, name)[0];
+    for (item, value, kind) in [
+        ("MANIFOLD_SOLID_BREP", volume(7000.0), Kind::Volume),
+        ("ADVANCED_FACE", area(1.0), Kind::Area),
+        ("EDGE_CURVE", length(1.0, mm), Kind::Length),
+    ] {
+        let item = first(item);
+        let aspect = format!(
+            "#9020={value};\n#9030=SHAPE_ASPECT('','',#{shape},.F.);\n\
+             #9031=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9030,{},#{item});\n",
+            format_args!("#{}", the(&written, "ADVANCED_BREP_SHAPE_REPRESENTATION")),
+        );
+        let [_, context, mm] = anchors;
+        let entities = property([9030, context, mm], "#9020", &aspect);
+        let (entities, n) = described(&entities, "geometric");
+        assert_eq!(n, 1);
+        let report = open(&stating(&[&block], &entities)).compare();
+        let [(On::Aspect(9030), of, Outcome::Differs { .. })] = stated(&report)[..] else {
+            panic!("{kind:?}: {report:?}")
+        };
+        assert_eq!(of, kind);
+    }
 }

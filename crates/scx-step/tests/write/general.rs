@@ -181,7 +181,7 @@ fn a_tolerance_of_the_whole_part_is_on_its_shape() {
     let got = read_pmi(&ex);
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
-    assert_eq!(counts::check(&ex, &got), []);
+    assert_eq!(counts::check(&ex, &got).mismatches, []);
     assert_eq!(pmi.counts().map(|c| c.1), [3, 0, 0, 2, 1, 1, 0]);
     for (_, t) in named(&ex, "SURFACE_PROFILE_TOLERANCE") {
         let on = rid(&t.record("GEOMETRIC_TOLERANCE").unwrap()[3]);

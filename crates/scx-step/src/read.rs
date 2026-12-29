@@ -808,9 +808,11 @@ pub(crate) fn read_with(
     // Protocol declarations do not change the geometry read. Report a local
     // surface outside the declared edition once, with its first face.
     if declared.protocol == protocol::Protocol::Ap242(Some(protocol::Ap242Edition::First)) {
-        use crate::geom::refined::{LOCAL, RATIONAL};
         let mut faces = read.clone().flat_map(|b| &b.shells).flat_map(|s| &s.faces);
-        if let Some(f) = faces.find(|f| matches!(f.surface_kind.as_str(), LOCAL | RATIONAL)) {
+        if let Some(f) = faces.find(|f| {
+            ex.get(f.surface)
+                .is_some_and(crate::geom::refined::is_local)
+        }) {
             warnings.push(ImportWarning::LocalSplineInFirstEdition {
                 face: f.entity,
                 surface: f.surface,

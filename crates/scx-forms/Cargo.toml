@@ -1,27 +1,29 @@
 # Written for solidcorex.
 [package]
 name = "scx-forms"
-description = "solidcorex core: Forms geometry (cages and their subdivision limits, pipes, guide curves, fills, matching, surface replacement, view queries), research 92"
+description = "Forms geometry: control cages and their subdivision limits, pipes, guide curves, fills, matching, surface replacement and view queries"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Plain geometry over numbers, NURBS and surfaces (research 92 §3): no Brep.
 [dependencies]
 # Guide curves take scx's analytic curves and their exact NURBS forms (the pin's
 # `geometry::Curve` and `form::curve`).
-scx-curve = { path = "../scx-curve" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
 # The cage and its subdivision (PF2556), re-exported as `cage` and `subdivision`.
-scx-forms-model = { path = "../scx-forms-model" }
-scx-num = { path = "../scx-num" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-forms-model = { path = "../scx-forms-model", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
 # The linkage jet reads any surface kind's partials (`fill::linkage`), rechart::chart takes
 # the certified nearest point (`Surface::invert`), and `surface_replace` qualifies supports
 # of every surface kind.
-scx-surface = { path = "../scx-surface" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [lints]
 workspace = true

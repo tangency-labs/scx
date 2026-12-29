@@ -54,8 +54,10 @@ pub fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// is shorter in throughput but longer in latency, and the Horner loops that use `two_prod`
 /// are latency bound). Elsewhere (wasm32), where `mul_add` is a software `fma` (about 15 ns
 /// against 2), it is Dekker's product of Veltkamp halves ([`two_prod_split`]) whenever that
-/// is exact, and the `mul_add` otherwise. Both give the exact `a * b - p` (one number) with a
-/// zero as `+0`, so the bits do not depend on the path.
+/// is exact, and the `mul_add` otherwise. The checked implementation gives the pair of the fused
+/// instruction, so the bits do not depend on the path (research note 70, section 4.0). The
+/// identity `a * b = p + e` is exact under the module's range assumptions, not for every double.
+/// An exactly zero residual is `+0`.
 #[inline]
 #[must_use]
 pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
@@ -177,7 +179,9 @@ fn split(a: f64) -> (f64, f64) {
 }
 
 /// Dekker's two-product (Ogita, Rump and Oishi's `TwoProduct`): exact where
-/// [`split_is_exact`] holds; a zero error is `+0`, as the `mul_add` gives.
+/// [`split_is_exact`] holds; a zero error is `+0`, as the `mul_add` gives. A proof covers this
+/// (research note 70, section 4.0). The error is also exact in the range of [`two_prod_err`],
+/// which is a little larger at the top and permits a zero.
 #[inline]
 #[must_use]
 #[cfg_attr(
@@ -197,10 +201,20 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     (p, e + 0.0)
 }
 
-/// `a * b - p` exactly, for `p = fl(a * b)` and factors that [`split_is_exact`] takes: the
-/// error of [`two_prod`] without its test of the range, for callers whose factors are known
-/// to lie in it (`fmath`'s `exp`, all in `[2^-1, 2^2]`). One `mul_add` on the targets where
-/// [`two_prod`] takes it, else [`two_prod_split`].
+/// `a * b - p` for `p = fl(a * b)`: the error of [`two_prod`] without its test of the range. It
+/// is one `mul_add` on the targets where [`two_prod`] takes it, else [`two_prod_split`].
+///
+/// The two forms give the same bits, and the error is exact, in this range:
+///
+/// - each factor is a zero, or a normal number below `2^996` in size;
+/// - the product is 0, or its size is from `2^-966` to `3 2^1020`.
+///
+/// Below that range, for `|a| <= 2^-900` and `|b| <= 1`, the error can be inexact. But it is at
+/// most `2^-800` in size, and `p` plus the error is within `2^-800` of the product.
+///
+/// The callers are the fast paths of `fmath`. A proof covers the two cases, and that each result
+/// that a caller uses is in one of them (research note 70, section 4.0). Only `exp2` needs the
+/// second case, for a tiny argument.
 #[inline]
 #[must_use]
 pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
@@ -415,6 +429,78 @@ mod tests {
         for &a in &xs {
             for &b in &xs {
                 same_bits(a, b);
+            }
+        }
+    }
+
+    /// The error of the split against that of the `mul_add`, bit for bit, in the range of
+    /// [`two_prod_err`]. That function is the `mul_add` on x86-64, so this calls the split itself.
+    fn same_error(a: f64, b: f64) {
+        let (p, e) = two_prod_fma(a, b);
+        let split = two_prod_split(a, b).1;
+        assert_eq!(
+            split.to_bits(),
+            e.to_bits(),
+            "{a:e} {b:e}: {split:e}, {e:e}"
+        );
+        assert_eq!(two_prod_err(a, b, p).to_bits(), e.to_bits(), "{a:e} {b:e}");
+    }
+
+    #[test]
+    fn the_error_of_the_split_is_exact_to_the_ends_of_its_range() {
+        let (least, most) = (p2(-966), 3.0 * p2(1020));
+        let below = p2(996).next_down();
+        let mut r = scx_base::hash::Rng::new(0x5EED_0996);
+        let (mut low, mut high) = (0, 0);
+        for i in 0..100_000 {
+            // products near an end, with factors to the smallest normal and to `2^996`
+            let ea = [-1022, -1000, -500, 0, 25, 500, 995][(r.next_u64() % 7) as usize];
+            let sum = if i % 2 == 0 { -966 } else { 1019 } + (r.next_u64() % 2) as i32;
+            let eb = (sum - ea).clamp(-1022, 995);
+            let a = (1.0 + r.next_f64()) * p2(ea);
+            let b = -(1.0 + r.next_f64()) * p2(eb);
+            let size = (a * b).abs();
+            if a < p2(996) && -b < p2(996) && least < size && size < most {
+                same_error(a, b);
+                same_error(b, a);
+                low += usize::from(size < p2(-963));
+                high += usize::from(size > p2(1019));
+            }
+        }
+        assert!(low > 20_000 && high > 20_000, "{low} and {high} products");
+        // the ends themselves
+        for (a, b) in [
+            (f64::MIN_POSITIVE, p2(56)),
+            (f64::MIN_POSITIVE.next_up(), p2(56).next_up()),
+            (p2(995), 3.0 * p2(25)),
+            (below, 3.0 * p2(24)),
+            (below, f64::MIN_POSITIVE),
+        ] {
+            same_error(a, b);
+            same_error(-b, a);
+        }
+        // zeros of both signs: the error is `+0`
+        for zero in [0.0, -0.0] {
+            for x in [0.0, 1.5, 0.1, f64::MIN_POSITIVE, below] {
+                for (a, b) in [(zero, x), (zero, -x), (x, zero), (-x, zero)] {
+                    same_error(a, b);
+                    assert_eq!(two_prod_split(a, b).1.to_bits(), 0, "{a:e} {b:e}");
+                }
+            }
+        }
+    }
+
+    /// Below the range, the error of the split is not always exact, but it is small.
+    #[test]
+    fn the_error_of_the_split_stays_small_for_a_small_factor() {
+        let mut r = scx_base::hash::Rng::new(0x5EED_0900);
+        for _ in 0..100_000 {
+            // each size from 0 to `2^-900`, subnormal numbers too, and from 0 to 1
+            let a = f64::from_bits(r.next_u64() % (p2(-900).to_bits() + 1));
+            let b = f64::from_bits(r.next_u64() % (1.0_f64.to_bits() + 1));
+            for (a, b) in [(a, b), (-a, b), (a, 1.0), (a, -0.7)] {
+                let (p, e) = two_prod_split(a, b);
+                assert!(p.abs() <= p2(-900) && e.abs() <= p2(-800), "{a:e} {b:e}");
             }
         }
     }

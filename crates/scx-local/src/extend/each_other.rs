@@ -591,42 +591,7 @@ const fn plain(e: Entity) -> Origin {
 /// `c` with each origin naming another operand's entity replaced by what `of` says it stands
 /// for in the sheet, and the operands' coincidences dropped: an edit of the body it edited.
 fn retag(mut c: Changes, of: impl Fn(Operand, Entity) -> Vec<Origin>) -> Changes {
-    let map = |os: &[Origin]| -> Vec<Origin> {
-        let mut out: Vec<Origin> = os
-            .iter()
-            .flat_map(|o| match *o {
-                Origin::Operand(op, e) => of(op, e),
-                o => vec![o],
-            })
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        if out.len() > 1 {
-            out.retain(|o| *o != Origin::Free);
-        }
-        out
-    };
-    for (_, os) in &mut c.faces.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for (_, os) in &mut c.edges.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for (_, os) in &mut c.vertices.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for m in &mut c.faces.merged {
-        m.taken = map(&m.taken);
-    }
-    for m in &mut c.edges.merged {
-        m.taken = map(&m.taken);
-    }
-    for m in &mut c.vertices.merged {
-        m.taken = map(&m.taken);
-    }
-    c.faces.coincident.clear();
-    c.edges.coincident.clear();
-    c.vertices.coincident.clear();
+    c.map_operand_origins(of);
     c
 }
 

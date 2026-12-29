@@ -76,13 +76,13 @@ fn cast(b: &Brep) -> (usize, u64) {
 
 /// A block 28 x 28 x 22 on a plane square to (1, 2, 2), less what lies outside a ball 35 about
 /// its middle: 400 rays down pick the same 281 rays, and the picks' work is the count of the
-/// faces' crossings and boundary approaches, and the two ends of each ray that crosses the
-/// sphere outside the face (340 units of the 12916; 35016 when every such ray also searched it
-/// for a dip).
+/// faces' crossings and boundary approaches. The ends of the rays, far above and below, are told
+/// clear of the sphere without a search (340 units more when each was looked up), and no ray
+/// that crosses the sphere outside the face searches it for a dip (22100 more).
 #[test]
 fn rays_crossing_a_ball_outside_its_face_search_no_dip() {
     let (part, _, _) = askew_ball_part();
-    assert_eq!(cast(&part), (281, 12916));
+    assert_eq!(cast(&part), (281, 12576));
 }
 
 /// The block askew in the ball, its frame and the ball's centre.

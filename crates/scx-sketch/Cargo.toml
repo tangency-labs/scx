@@ -1,22 +1,24 @@
 # Written for solidcorex.
 [package]
 name = "scx-sketch"
-description = "solidcorex layer 4: the sketch constraint residuals over f64, intervals and gradient duals, and the Levenberg-Marquardt solve over them"
+description = "The sketch constraint residuals over f64, intervals and gradient duals, and the Levenberg-Marquardt solve over them"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 autotests = false
 
 # SK1 needs the rings, the exact predicates, fmath and frames (scx-num). The solver (SK2)
 # and the profile hand-off (SK3) add scx-planar, which layers.txt already orders below this
 # crate.
 [dependencies]
-scx-base = { path = "../scx-base" }
-scx-num = { path = "../scx-num" }
+scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
 # The 3-D wire fillet (PT40) takes its corner geometry from `scx_planar::wire3d`.
-scx-planar = { path = "../scx-planar" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
 
 [lints]
 workspace = true

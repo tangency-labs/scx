@@ -48,7 +48,14 @@ pub(super) struct HeldSections {
     slopes: Vec<[Across<3>; 2]>,
     /// Of each span, whether it runs straight between two equal sections.
     straight: Vec<bool>,
+    /// Of each span, whether its two sections are equal.
+    equal: Vec<bool>,
+    /// The sections it turns a corner at, each with its share.
+    corners: Vec<(usize, f64)>,
 }
+
+/// The way a loft comes into a section and the way it leaves it.
+type Sides = [Way; 2];
 
 /// One section's control points and weights.
 type Row<'a> = (&'a [[f64; 3]], Option<&'a [f64]>);
@@ -87,66 +94,24 @@ impl HeldSections {
         if !equal.contains(&true) || equal.iter().all(|e| *e) {
             return Ok(None);
         }
-        let ways: Vec<Way> = paid(sections.points().len(), budget, stop, || {
-            rows.windows(2)
-                .zip(v.windows(2))
-                .filter_map(|(r, v)| Some(Way::of(r.first()?, r.get(1)?, v.get(1)? - v.first()?)))
-                .collect()
-        })?;
-        let bad = LoftError::Defect(LoftDefect::Matching);
-        let inner = |k: usize| -> Result<Way, LoftError> {
-            let (a, b) = (ways.get(k - 1).ok_or(bad)?, ways.get(k).ok_or(bad)?);
-            let part = match (equal.get(k - 1), equal.get(k)) {
-                (Some(true), Some(false)) => [1.0, 0.0],
-                (Some(false), Some(true)) => [0.0, 1.0],
-                _ => shares(a, b),
-            };
-            Ok(Way::through(a, b, part))
-        };
-        // As the loft comes into inner section `k`, and as it leaves it.
-        let sides = |k: usize| -> Result<[Way; 2], LoftError> {
-            let through = inner(k)?;
-            let turned = corners.binary_search_by_key(&k, |&(c, _)| c).ok();
-            Ok(match turned.and_then(|i| corners.get(i)) {
-                Some(&(_, s)) => [
-                    through.toward(ways.get(k - 1).ok_or(bad)?, s),
-                    through.toward(ways.get(k).ok_or(bad)?, s),
-                ],
-                None => [through.clone(), through],
-            })
-        };
-        let last = rows.len().saturating_sub(1);
-        let mut out = Vec::with_capacity(rows.len());
-        for (k, row) in rows.iter().enumerate() {
-            pay(width, budget, stop)?;
-            // The one span at an end ends straight there, as a natural cubic does.
-            let [into, on] = if k == 0 {
-                let [beside, _] = sides(1)?;
-                let end = ways.first().ok_or(bad)?.natural(&beside);
-                [end.clone(), end]
-            } else if k == last {
-                let [_, beside] = sides(last - 1)?;
-                let end = ways.last().ok_or(bad)?.natural(&beside);
-                [end.clone(), end]
-            } else {
-                sides(k)?
-            };
-            out.push((into, on, row));
-        }
+        let (ways, sides) = ways_through(&rows, v, &equal, corners, budget, stop)?;
         let straight = ways
             .iter()
             .zip(&equal)
-            .zip(out.windows(2))
+            .zip(sides.windows(2))
             .map(|((way, &e), w)| {
-                e && matches!(w, [(_, a, _), (b, _, _)] if a.along(way) && b.along(way))
+                e && matches!(w, [[_, a], [b, _]] if a.along(way) && b.along(way))
             })
             .collect();
         Ok(Some(Self {
-            slopes: out
+            slopes: sides
                 .iter()
-                .map(|(a, b, row)| [a.homogeneous(row), b.homogeneous(row)])
+                .zip(&rows)
+                .map(|(sides, row)| sides.each_ref().map(|way| way.homogeneous(row)))
                 .collect(),
             straight,
+            equal,
+            corners: corners.to_vec(),
         }))
     }
 
@@ -166,8 +131,15 @@ impl HeldSections {
     /// every span between equal sections whose stations, if any, lie on it within `zone`, and beside
     /// it a skin of its own that leaves it by its tangent. It turns a corner at each of the wires
     /// `corners`. `places` are the wires' spans and shares of them ([`Start`](super::guide::Start)).
-    /// `None` where no span runs straight. The wires are paid for as they are looked at, and all of them
-    /// again for the skin.
+    /// `None` where no span runs straight.
+    ///
+    /// A span with no station has the plain loft's own derivatives at its two sections, so its shape is the
+    /// one its stations are read from. Through its sections alone the skin would be of a lower degree: a
+    /// taper after an equal span was a parabola, 1.8 % too small, until the rail asked for a station
+    /// (PF11442).
+    ///
+    /// The wires are paid for as they are looked at, the sections twice for a span without a station, and
+    /// all of the wires again for the skin.
     #[allow(clippy::too_many_arguments)] // the wires, where they are and the run's
     pub(super) fn skin(
         &self,
@@ -190,9 +162,9 @@ impl HeldSections {
                 last
             }
         };
-        let mut joints: Vec<(usize, Joint<3>)> =
-            corners.iter().map(|&k| (k, Joint::Corner)).collect();
-        let mut any = false;
+        // How the skin comes into each wire and leaves it, where that is given.
+        let mut given: Vec<[Option<Across<3>>; 2]> = vec![[None, None]; rows.len()];
+        let mut runs = vec![false; self.straight.len()];
         for (span, _) in self.straight.iter().enumerate().filter(|(_, s)| **s) {
             let (a, b) = (wire(span), wire(span + 1));
             let (Some(from), Some(to), Some(&va), Some(&vb)) =
@@ -215,25 +187,137 @@ impl HeldSections {
             if !on {
                 continue;
             }
-            any = true;
-            for (k, beside) in [(a, span.checked_sub(1)), (b, Some(span + 1))] {
-                let beside = beside.and_then(|s| self.straight.get(s));
-                if k == 0 || k == last || beside == Some(&true) || corners.binary_search(&k).is_ok()
+            if let Some(runs) = runs.get_mut(span) {
+                *runs = true;
+            }
+            for (k, side) in [(a, 1), (b, 0)] {
+                if corners.binary_search(&k).is_err()
+                    && let (Some(row), Some(sides)) = (rows.get(k), given.get_mut(k))
+                    && let Some(to) = sides.get_mut(side)
                 {
-                    continue;
-                }
-                if let Some(row) = rows.get(k) {
-                    joints.push((k, Joint::Tangent(way.homogeneous(row))));
+                    *to = Some(way.homogeneous(row));
                 }
             }
         }
-        if !any {
+        if !runs.contains(&true) {
             return Ok(None);
         }
-        joints.sort_by_key(|&(k, _)| k);
+        // The spans that bend and have no station.
+        let at: Vec<usize> = (0..=self.straight.len()).map(wire).collect();
+        let bare: Vec<(usize, usize, usize)> = at
+            .windows(2)
+            .zip(&runs)
+            .enumerate()
+            .filter_map(|(span, (w, runs))| match w {
+                &[a, b] if !runs && a + 1 == b => Some((span, a, b)),
+                _ => None,
+            })
+            .collect();
+        if !bare.is_empty() {
+            let bad = LoftError::Defect(LoftDefect::Matching);
+            let sections: Vec<Row<'_>> = at.iter().filter_map(|&k| rows.get(k).copied()).collect();
+            let v: Vec<f64> = at.iter().filter_map(|&k| v.get(k).copied()).collect();
+            let (_, sides) = ways_through(&sections, &v, &self.equal, &self.corners, budget, stop)?;
+            for (span, a, b) in bare {
+                let (Some([_, on]), Some([into, _])) = (sides.get(span), sides.get(span + 1))
+                else {
+                    return Err(bad);
+                };
+                for (k, side, way) in [(a, 1, on), (b, 0, into)] {
+                    let (Some(row), Some(sides)) = (rows.get(k), given.get_mut(k)) else {
+                        return Err(bad);
+                    };
+                    if let Some(to) = sides.get_mut(side) {
+                        *to = Some(way.homogeneous(row));
+                    }
+                }
+            }
+        }
+        let mut joints: Vec<(usize, Joint<3>)> = Vec::new();
+        let mut ends = [None, None];
+        for (k, [into, on]) in given.into_iter().enumerate() {
+            if k == 0 {
+                ends[0] = on;
+            } else if k == last {
+                ends[1] = into;
+            } else if corners.binary_search(&k).is_ok() {
+                joints.push((k, Joint::Corner([into, on])));
+            } else if !(section_runs(&at, &runs, k)) {
+                joints.extend(into.or(on).map(|way| (k, Joint::Tangent(way))));
+            }
+        }
         pay(wires.points().len(), budget, stop)?;
-        Ok(Some(skin_joined(wires, v, MAX_DEGREE, &joints)?))
+        Ok(Some(skin_joined(wires, v, MAX_DEGREE, &joints, &ends)?))
     }
+}
+
+/// Whether wire `k` is a section, one of `at`, between two spans that run straight (`runs`): the skin is
+/// one piece there.
+fn section_runs(at: &[usize], runs: &[bool], k: usize) -> bool {
+    at.binary_search(&k)
+        .ok()
+        .and_then(|s| runs.get(s.checked_sub(1)?..=s))
+        .is_some_and(|r| r.iter().all(|&r| r))
+}
+
+/// The straight ways between the sections `rows` at `v`, and the ways the loft comes into and leaves each
+/// by, whose neighbours are `equal` or not and that turns the shares `corners` of a corner. The rows are
+/// paid for twice.
+fn ways_through(
+    rows: &[Row<'_>],
+    v: &[f64],
+    equal: &[bool],
+    corners: &[(usize, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Way>, Vec<Sides>), LoftError> {
+    let width = rows.first().map_or(0, |r| r.0.len());
+    let ways: Vec<Way> = paid(width * rows.len(), budget, stop, || {
+        rows.windows(2)
+            .zip(v.windows(2))
+            .filter_map(|(r, v)| Some(Way::of(r.first()?, r.get(1)?, v.get(1)? - v.first()?)))
+            .collect()
+    })?;
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    let inner = |k: usize| -> Result<Way, LoftError> {
+        let (a, b) = (ways.get(k - 1).ok_or(bad)?, ways.get(k).ok_or(bad)?);
+        let part = match (equal.get(k - 1), equal.get(k)) {
+            (Some(true), Some(false)) => [1.0, 0.0],
+            (Some(false), Some(true)) => [0.0, 1.0],
+            _ => shares(a, b),
+        };
+        Ok(Way::through(a, b, part))
+    };
+    // As the loft comes into inner section `k`, and as it leaves it.
+    let sides = |k: usize| -> Result<Sides, LoftError> {
+        let through = inner(k)?;
+        let turned = corners.binary_search_by_key(&k, |&(c, _)| c).ok();
+        Ok(match turned.and_then(|i| corners.get(i)) {
+            Some(&(_, s)) => [
+                through.toward(ways.get(k - 1).ok_or(bad)?, s),
+                through.toward(ways.get(k).ok_or(bad)?, s),
+            ],
+            None => [through.clone(), through],
+        })
+    };
+    let last = rows.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(rows.len());
+    for k in 0..rows.len() {
+        pay(width, budget, stop)?;
+        // The one span at an end ends straight there, as a natural cubic does.
+        out.push(if k == 0 {
+            let [beside, _] = sides(1)?;
+            let end = ways.first().ok_or(bad)?.natural(&beside);
+            [end.clone(), end]
+        } else if k == last {
+            let [_, beside] = sides(last - 1)?;
+            let end = ways.last().ok_or(bad)?.natural(&beside);
+            [end.clone(), end]
+        } else {
+            sides(k)?
+        });
+    }
+    Ok((ways, out))
 }
 
 /// The rows of `sections`.
@@ -489,8 +573,9 @@ mod tests {
         let plain: &Ask = &|b, stop| held.plain(&s, &v, b, stop).map(|_| true);
         let places = [(0, 0.0), (1, 0.0), (1, 1.0)];
         let skin: &Ask = &|b, stop| Ok(held.skin(&s, &v, &[], &places, 1e-5, b, stop)?.is_some());
-        // Rows of 5: two pairs, three rows, three rows; three rows; two wires, three rows.
-        for (ask, rows) in [(find, 8), (plain, 3), (skin, 5)] {
+        // Rows of 5: two pairs, three rows, three rows; three rows; two wires, three rows twice for the
+        // span without a station, three rows.
+        for (ask, rows) in [(find, 8), (plain, 3), (skin, 11)] {
             let mut budget = Budget::new(1 << 20);
             assert_eq!(ask(&mut budget, &Stop::new()), Ok(true));
             assert_eq!(budget.used(), 5 * rows);

@@ -42,8 +42,6 @@ use crate::geom::offset_distance;
 
 /// The nearest place of a stretch of a curve to a ray.
 pub(super) struct Least {
-    /// Its parameter.
-    pub(super) s: f64,
     pub(super) place: Place,
     /// Where the place's own distance and the least of the whole stretch lie.
     pub(super) within: Ivl,
@@ -295,11 +293,7 @@ impl Tied {
         self.last = self.last.max(place.depth);
         let before = |f: &Least| place.along(&f.place).is_lt();
         if self.first.as_ref().is_none_or(before) {
-            self.first = Some(Least {
-                s: m.s,
-                place,
-                within,
-            });
+            self.first = Some(Least { place, within });
         }
     }
 
@@ -313,7 +307,7 @@ impl Tied {
             if gap.lo <= self.level && self.first.as_ref().is_some_and(as_deep) {
                 let within = Ivl::new(self.low.min(gap.lo), gap.hi);
                 self.loose |= width(within) > self.zone;
-                self.first = Some(Least { s, place, within });
+                self.first = Some(Least { place, within });
                 return;
             }
         }
