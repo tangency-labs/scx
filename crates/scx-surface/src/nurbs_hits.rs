@@ -91,7 +91,9 @@
 //! **Reading.** As the analytic arms ([`crate::intersect`]): the stretches within `tol`
 //! (turning and monotone pieces, and a tolerance-wide stretch about each proved crossing) that
 //! touch in `t` form runs. A run reaching the curve's ends or the surface extent's edge at
-//! both of its ends is an [`CurveSurfaceHit::Overlap`]; otherwise a run with a turning piece is
+//! both of its ends is an [`CurveSurfaceHit::Overlap`]. So is a line's run along a straight piece
+//! of the surface that bends away smoothly past it, from the piece's one side to its other
+//! ([`straight`], #1980); otherwise a run with a turning piece is
 //! one [`Contact::Tangent`] at its nearest possible turning point (the crossings inside are
 //! the same touch at the tolerance); otherwise its crossings are [`Contact::Crossing`], a run
 //! that is only a curve end a crossing at that end. Crossings found twice (a knot line, the
@@ -158,6 +160,7 @@ mod over_seam;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;
+mod straight;
 mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
@@ -5388,6 +5391,20 @@ impl<'a> Search<'a> {
                 }
                 _ => (s_lo, s_hi),
             };
+            // #1980: a run that goes on past both ends of a straight piece of the surface, or past one
+            // of them, is the stretch along that piece and no touch: it ends where the surface
+            // starts to bend away, as at a crease. The run's crossings are that one contact, as
+            // they are a touch's: just past such an end the line stands off by the rounding alone,
+            // whose sign says nothing.
+            let along =
+                if !whole && (s_lo.is_none() || s_hi.is_none()) && run.iter().any(|s| s.turning) {
+                    self.lies_along(run, [s_lo.is_none(), s_hi.is_none()], budget)?
+                } else {
+                    None
+                };
+            let (s_lo, s_hi) = along.map_or((s_lo, s_hi), |[from, to]| {
+                (s_lo.or(Some(Some(from))), s_hi.or(Some(Some(to))))
+            });
             // PF2712: a run from the curve's end whose feet are proved past the extent wherever
             // the curve is beyond the end's coincidence leaves the surface there: no overlap,
             // the end's own contact (a G1 profile's edge leaving its vertex over a wall's corner,
@@ -5458,9 +5475,9 @@ impl<'a> Search<'a> {
                 let (low, high) = (met().fold(low, f64::min), met().fold(high, f64::max));
                 let t = Extent1d::new(low, high).ok_or(Halt::Undecided(low))?;
                 // Only the crossings the overlap holds are part of it: one past its ends stays
-                // a hit of its own.
+                // a hit of its own, but for a stretch along a straight piece (above).
                 for &(j, at, _) in &of_run {
-                    if (low..=high).contains(&at)
+                    if (along.is_some() || (low..=high).contains(&at))
                         && let Some(a) = absorbed.get_mut(j)
                     {
                         *a = true;
