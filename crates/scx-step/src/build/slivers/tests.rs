@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use scx_base::hash::Rng;
 use scx_p21::Exchange;
 
-use super::{FileFaces, Left, Sets, Use, file_faces};
+use super::{FileFaces, Left, Sets, Use, file_faces, made_one};
 use crate::{ImportedBody, ReadOptions};
 
 const VERTEX: u64 = 1_000_000;
@@ -360,4 +360,17 @@ fn a_collapse_is_judged_by_the_edges_at_its_vertices() {
     }
     // Two long edges, each met at both its ends: 4 a strip, where the body has 1600 edges.
     assert_eq!(asked, 4 * N as usize);
+}
+
+/// Short edges that already close on their vertex make no two vertices one: no edge of the
+/// others at that vertex is asked about, however many there are. One beside them that does join
+/// two vertices is told as before.
+#[test]
+fn an_edge_closed_on_its_vertex_asks_nothing() {
+    let (sets, joined) = made_one(&[[7, 7], [7, 7], [9, 9]]);
+    assert_eq!((sets.keys().count(), joined), (0, vec![]));
+    let (sets, joined) = made_one(&[[7, 7], [7, 3], [3, 7], [7, 7], [9, 9], [3, 5]]);
+    assert!(sets.keys().eq([3, 5, 7]));
+    assert_eq!(joined, [[3, 7], [3, 5]]);
+    assert_eq!([3, 5, 7, 9].map(|v| sets.root(v)), [3, 3, 3, 9]);
 }

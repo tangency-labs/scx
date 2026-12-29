@@ -324,6 +324,21 @@ impl Left {
     }
 }
 
+/// The vertices the collapse of edges between `ends` makes one, and the pairs of sets it joins,
+/// in turn. An edge that already closes on its vertex makes nothing one, and its vertex is held
+/// by no set: [`Left::broken_by`] asks every edge at a vertex that is.
+fn made_one(ends: &[[u64; 2]]) -> (Sets<u64>, Vec<[u64; 2]>) {
+    let mut sets = Sets::default();
+    let mut joined = Vec::new();
+    for &[p, q] in ends {
+        let (rp, rq) = (sets.root(p), sets.root(q));
+        if rp != rq && sets.join(p, q) {
+            joined.push([rp.min(rq), rp.max(rq)]);
+        }
+    }
+    (sets, joined)
+}
+
 impl Reading<'_> {
     /// Leaves out each sliver of `body` ([`Self::sliver`]), decided over the whole body before
     /// any edge is made, after the joins of edges no longer than the zone: its short edges
@@ -513,15 +528,8 @@ impl Reading<'_> {
             }
         }
         // The short edges' vertices, one class each.
-        let mut sets: Sets<u64> = Sets::default();
-        let mut joined = Vec::new();
-        for &e in &short {
-            let [p, q] = self.ends_of(e)?;
-            let (rp, rq) = (sets.root(p), sets.root(q));
-            if sets.join(p, q) {
-                joined.push([rp.min(rq), rp.max(rq)]);
-            }
-        }
+        let ends: Option<Vec<_>> = short.iter().map(|&e| self.ends_of(e)).collect();
+        let (sets, joined) = made_one(&ends?);
         let class = |v: u64| sets.root(v);
         // The long edges run in pairs between the same two vertices, once those are made one,
         // and not round to where they start: two edges to each pair of vertices, no more.
