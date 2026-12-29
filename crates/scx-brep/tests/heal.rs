@@ -3377,6 +3377,50 @@ mod dissolve {
     }
 
     #[test]
+    fn only_a_cut_of_the_whole_circular_net_can_rechart_the_rim() {
+        use scx_num::extent2d::Extent2d;
+        let old = generate(Kind::Cylinder, 0, 4)
+            .unwrap()
+            .draft
+            .finish(&doc())
+            .unwrap()
+            .0;
+        let mut d = old.edit();
+        let uv = Extent2d::from_bounds(0., 0., 2. * PI, 2.).unwrap();
+        for f in old.faces() {
+            if let Surface::Cylinder(c) = f.surface() {
+                let n = c.to_nurbs(&uv).unwrap();
+                d.edit_face(f.id(), |s| s.surface = Surface::Nurbs(n.into()))
+                    .unwrap();
+            }
+        }
+        let b = d.finish(&doc()).unwrap().0;
+        checked(&b.edit());
+        let seams: Vec<_> = b
+            .splits()
+            .into_iter()
+            .filter(|&e| b.is_nurbs_cut(e))
+            .collect();
+        assert_eq!(seams.len(), 1);
+        let edge = seams[0];
+        let [a, z] = b.edge_face_pair(edge).unwrap();
+        let chosen = BTreeSet::from([edge]);
+        let mut ask = Dissolve {
+            scope: DissolveScope::Edges(&chosen),
+            ..Default::default()
+        };
+        let joined = run(&b, &ask);
+        assert!(joined.edge(edge).is_none());
+        assert!(matches!(
+            joined.face(a.min(z)).unwrap().surface(),
+            Surface::Cylinder(_)
+        ));
+        assert_eq!(joined.faces().len(), b.faces().len() - 1);
+        ask.protected.insert(edge);
+        assert!(b.dissolve(&ask, &doc()).unwrap().result.is_none());
+    }
+
+    #[test]
     fn affine_cylinder_across_the_unmarked_cut() {
         use scx_nurbs_surface::ParamAxis::U;
         // The two end strips share the very same closed rational net.

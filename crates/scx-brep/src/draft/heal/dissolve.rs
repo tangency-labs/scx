@@ -11,6 +11,7 @@ use scx_num::{
     units::Resolution,
 };
 
+mod circular;
 mod continuation;
 mod overlap;
 
@@ -678,6 +679,31 @@ impl Draft {
         changed
     }
 
+    // Two trims can meet across the first and last parameter of the
+    // same net. Prefer an exact common chart when the wall is circular:
+    // translating a fitted trim does not make the opposite chart exact.
+    fn circular_pair(
+        &self,
+        body: &Brep,
+        a: FaceId,
+        b: FaceId,
+        doc: Document,
+    ) -> Option<[FaceRecord; 2]> {
+        let mut budget = Budget::new(65536);
+        let stop = Stop::new();
+        let x = Surface::Cylinder(body.circular_wall(a, &mut budget, &stop)?);
+        let y = Surface::Cylinder(body.circular_wall(b, &mut budget, &stop)?);
+        if same(body, a, b, &x, &y)? {
+            return None;
+        }
+        let chart = |id| {
+            let f = body.face(id)?.record();
+            let loops = self.chart(f, &x, false, doc)?;
+            Some(FaceRecord::new(x.clone(), f.sides, loops))
+        };
+        Some([chart(a)?, chart(b)?])
+    }
+
     fn chart(
         &self,
         f: &FaceRecord,
@@ -1015,7 +1041,11 @@ impl Draft {
                 && !sources.absorbed.contains_key(&a)
                 && !sources.absorbed.contains_key(&b)
                 && let Some([e]) = cuts.get(&pair(a, b)).map(Vec::as_slice)
-                && let Some([x, y]) = overlap::across_cut(body, a, b, *e)
+                && let Some([x, y]) = body
+                    .is_nurbs_cut(*e)
+                    .then(|| self.circular_pair(body, a, b, doc))
+                    .flatten()
+                    .or_else(|| overlap::across_cut(body, a, b, *e))
             {
                 changed.insert(a, x);
                 changed.insert(b, y);

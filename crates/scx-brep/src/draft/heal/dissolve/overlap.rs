@@ -616,21 +616,15 @@ pub(super) fn marked(body: &Brep, id: FaceId, to: &Surface) -> Option<FaceRecord
     None
 }
 
-// Identical nets can meet at opposite ends of the domain, even
-// without a recorded period. Keep every knot and control point in
-// place. Lift the low strip one period and certify all its trims.
-pub(super) fn across_cut(
-    body: &Brep,
-    first: FaceId,
-    second: FaceId,
-    e: EdgeId,
-) -> Option<[FaceRecord; 2]> {
+// A common station at opposite ends of the same parameter domain.
+// Require disjoint trims: a complete wrap needs its own seam.
+fn cut(body: &Brep, first: FaceId, second: FaceId, e: EdgeId) -> Option<(ParamAxis, f64, bool)> {
     let (a, b) = (body.face(first)?, body.face(second)?);
     let (x, y) = (a.record(), b.record());
     let Surface::Nurbs(n) = &x.surface else {
         return None;
     };
-    if !std::ptr::eq(n.as_ref(), n.formula()) {
+    if x.surface != y.surface || !std::ptr::eq(n.as_ref(), n.formula()) {
         return None;
     }
     for axis in [U, V] {
@@ -655,26 +649,63 @@ pub(super) fn across_cut(
         if end >= start || !n.closes(axis) || n.cut_gap(axis)? > zone {
             return None;
         }
-        let marked = n.as_ref().clone().with_period(axis).ok()?;
-        if !continuation::across(&marked, axis, zone) {
-            return None;
-        }
-        let target = Surface::Nurbs(marked.into());
-        let delta = match axis {
-            U => [period, 0.],
-            V => [0., period],
-        };
-        let [dx, dy] = if p < q {
-            [delta, [0.; 2]]
-        } else {
-            [[0.; 2], delta]
-        };
-        return Some([
-            transfer(body, x, &target, dx)?,
-            transfer(body, y, &target, dy)?,
-        ]);
+        return Some((axis, period, p < q));
     }
     None
+}
+
+impl Brep {
+    /// Whether this edge is the cut between disjoint trims at opposite
+    /// ends of the same smoothly closed spline. This tests the parameter
+    /// layout only. It does not certify geometric continuation on its own.
+    #[must_use]
+    pub fn is_nurbs_cut(&self, edge: EdgeId) -> bool {
+        let Some([a, b]) = self.edge_face_pair(edge) else {
+            return false;
+        };
+        if a == b {
+            return false;
+        }
+        let Some((axis, _, _)) = cut(self, a, b, edge) else {
+            return false;
+        };
+        matches!(self.face(a).map(crate::Face::surface), Some(Surface::Nurbs(n)) if n.closes_smoothly(axis))
+    }
+}
+
+// Identical nets can meet at opposite ends of the domain, even
+// without a recorded period. Keep every knot and control point in
+// place. Lift the low strip one period and certify all its trims.
+pub(super) fn across_cut(
+    body: &Brep,
+    first: FaceId,
+    second: FaceId,
+    e: EdgeId,
+) -> Option<[FaceRecord; 2]> {
+    let (axis, period, first_low) = cut(body, first, second, e)?;
+    let (x, y) = (body.face(first)?.record(), body.face(second)?.record());
+    let Surface::Nurbs(n) = &x.surface else {
+        return None;
+    };
+    let zone = body.resolution().zone().mm();
+    let marked = n.as_ref().clone().with_period(axis).ok()?;
+    if !continuation::across(&marked, axis, zone) {
+        return None;
+    }
+    let target = Surface::Nurbs(marked.into());
+    let delta = match axis {
+        U => [period, 0.],
+        V => [0., period],
+    };
+    let [dx, dy] = if first_low {
+        [delta, [0.; 2]]
+    } else {
+        [[0.; 2], delta]
+    };
+    Some([
+        transfer(body, x, &target, dx)?,
+        transfer(body, y, &target, dy)?,
+    ])
 }
 
 // A later pass may encounter exactly the knot the join just proved.
