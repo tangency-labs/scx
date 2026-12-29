@@ -6250,11 +6250,8 @@ fn vanishes_at(f: Face<'_>, vertex: VertexId) -> bool {
     })
 }
 
-/// The radius a band's run at `vertex` is graded to where face `f` vanishes there (module
-/// doc, "A face vanishing at the vertex"): `sqrt(2 rho allowed)`, `rho` the constant radius
-/// of the ball `f`'s blend rolls (any section: the feet are the ball's). `None` where `f`
-/// does not vanish at the vertex or is not such a blend. Sizing only.
-fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
+/// The rolling radius in body space and the section at that radius.
+fn rolling(f: Face<'_>) -> Option<(f64, scx_surface::blend::Section)> {
     let Surface::Procedural(p) = f.surface() else {
         return None;
     };
@@ -6264,10 +6261,25 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     let scx_surface::blend::Size::Constant(rho) = bs.base().blend().size() else {
         return None;
     };
+    Some((bs.scale()? * rho.mm(), bs.base().blend().section()))
+}
+
+/// A circular section has a known transverse radius even on a curved spine.
+pub(super) fn round_radius(f: Face<'_>) -> Option<f64> {
+    let (rho, section) = rolling(f)?;
+    matches!(section, scx_surface::blend::Section::Circle).then_some(rho)
+}
+
+/// The radius a band's run at `vertex` is graded to where face `f` vanishes there (module
+/// doc, "A face vanishing at the vertex"): `sqrt(2 rho allowed)`, `rho` the constant radius
+/// of the ball `f`'s blend rolls (any section: the feet are the ball's). `None` where `f`
+/// does not vanish at the vertex or is not such a blend. Sizing only.
+fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
+    let (rho, _) = rolling(f)?;
     if !vanishes_at(f, vertex) {
         return None;
     }
-    let r = (2.0 * bs.scale()? * rho.mm() * allowed).sqrt();
+    let r = (2.0 * rho * allowed).sqrt();
     (r.is_finite() && r > 0.0).then_some(r)
 }
 
