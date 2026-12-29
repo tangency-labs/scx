@@ -2777,7 +2777,9 @@ fn filled_clear(
         Surface::Cylinder(other) => {
             Ok(off_tube(&faces, other, tol) || in_tube(&faces, other, zone, tol))
         }
-        Surface::Plane(plane) => Ok(beside_plane(&faces, plane, zone, tol)),
+        Surface::Plane(plane) => {
+            Ok(beside_plane(&faces, plane, zone, tol) || beyond_fill(work, face, &faces, tol)?)
+        }
         Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
         Surface::Nurbs(net) => {
             if net_off_tube(work, face, net, &faces, tol)? {
@@ -3092,6 +3094,15 @@ fn off_axis(q: Vec3<Ivl>, z: Vec3<Ivl>) -> Ivl {
     (q - Vec3::new(z.x * h, z.y * h, z.z * h)).norm()
 }
 
+/// The loss in radial length from projecting a circle onto a plane
+/// normal to the axis. Bound the full axial component, including
+/// the frame errors, even for independently transformed trim circles.
+fn radial_error(circle: &Frame, axis: &Frame, radius: f64) -> Ivl {
+    let z = exact(axis.z().as_vec());
+    let by = circle_along(circle, radius, z) * z.norm();
+    by + (Ivl::from(skew(circle)) + Ivl::from(skew(axis))) * Ivl::from(radius)
+}
+
 /// How far the points of a circle of `radius` in `f`'s x and y axes are from its centre at most.
 fn round_reach(f: &Frame, radius: f64) -> Ivl {
     Ivl::from(radius) * (Ivl::from(1.0) + Ivl::from(skew(f)))
@@ -3373,6 +3384,91 @@ fn in_tube(faces: &[HeldFace<'_>], other: &Cylinder, zone: f64, tol: f64) -> boo
     })
 }
 
+/// A flat ledge around a recess can reach into every axial box and
+/// still be clear of the entire fill. Bound the hull by a cylinder.
+/// A parallel plane misses its interior if the axis is outside the trim
+/// and no point of the boundary can reach the cylinder.
+fn beyond_fill(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    faces: &[HeldFace<'_>],
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let Surface::Plane(p) = face.surface() else {
+        return Ok(false);
+    };
+    let Some(axis) = faces.iter().find_map(|(f, _)| match f.surface() {
+        Surface::Cylinder(c) if parallel(c.frame(), p.frame()) => Some(c.frame()),
+        _ => None,
+    }) else {
+        return Ok(false);
+    };
+    let Some(center) = work.held.hull([axis.origin()]) else {
+        return Ok(false);
+    };
+    if !outside_trim(work, face.id(), work.held, &center)? {
+        return Ok(false);
+    }
+    let at = |q: Point3| exact(q - Point3::ORIGIN);
+    let z = exact(axis.z().as_vec());
+    let o = at(axis.origin());
+    let mut radius = 0.0_f64;
+    let include = |far: &mut f64, d: Ivl| {
+        *far = far.max(d.hi);
+        d.is_finite()
+    };
+    for (f, _) in faces {
+        let (mut vertex, mut rim) = (radius, radius);
+        if !ruled_within(
+            *f,
+            work.res.zone().mm(),
+            |q, by| include(&mut vertex, off_axis(q - o, z) + by),
+            |c, by| {
+                include(
+                    &mut rim,
+                    off_axis(at(c.frame().origin()) - o, z)
+                        + round_reach(c.frame(), c.radius().mm())
+                        + by,
+                )
+            },
+        ) {
+            return Ok(false);
+        }
+        radius = vertex.max(rim);
+    }
+    let clear =
+        (Ivl::from(clearance(axis, faces, radius, tol)) + rim_slack(face, work.res.zone().mm())).hi;
+    for u in face.uses() {
+        let e = u.edge();
+        let outside = match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
+                let r = Ivl::from(c.radius().mm());
+                let d = off_axis(at(c.frame().origin()) - o, z);
+                let error = radial_error(c.frame(), axis, c.radius().mm());
+                let bound = Ivl::from(radius) + Ivl::from(clear) + error;
+                (d - r).lo > bound.hi || (r - d).lo > bound.hi
+            }
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => outside_cylinder(
+                axis,
+                radius,
+                &[at(e.start().point()) - o, at(e.end().point()) - o],
+                clear,
+            ),
+            _ => false,
+        };
+        if !outside {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether every face of `faces` (each with its points) lies on one side of the plane `other`, farther
 /// from it than `tol` ([`filled_clear`]), in intervals: with the plane's origin far off, the rounding of
 /// the way to it is more than `tol`, and nothing is cleared. A ruled face's reach is read on its edges
@@ -3413,8 +3509,8 @@ fn beside_plane(faces: &[HeldFace<'_>], other: &Plane, zone: f64, tol: f64) -> b
 fn ruled_within(
     face: scx_brep::Face<'_>,
     zone: f64,
-    point: impl Fn(Vec3<Ivl>, Ivl) -> bool,
-    round: impl Fn(&scx_curve::Circle, Ivl) -> bool,
+    mut point: impl FnMut(Vec3<Ivl>, Ivl) -> bool,
+    mut round: impl FnMut(&scx_curve::Circle, Ivl) -> bool,
 ) -> bool {
     let at = |p: Point3| exact(p - Point3::ORIGIN);
     let apex = match face.surface() {
@@ -5221,6 +5317,16 @@ fn close(
             outer.push(outer_loop(body, *nth(c, 0)?)?);
         }
         if outer.contains(&true) {
+            if limits.is_empty()
+                && let [a, b] = cycles
+                && let [x, y] = outer.as_slice()
+                && x != y
+            {
+                let (hole, island) = if *x { (b, a) } else { (a, b) };
+                if let Some(reach) = interrupted::nested(work, faces, hole, island, plan)? {
+                    return Ok(reach);
+                }
+            }
             // The rim of a ball's cap: the rest of the ball ([`across_seam`]).
             if let [c] = cycles
                 && let Some(reach) = across_seam::rest_of_ball(work, faces, c, limits, plan, cx)?

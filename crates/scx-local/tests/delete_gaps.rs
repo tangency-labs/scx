@@ -1581,3 +1581,34 @@ fn a_rim_closed_on_a_short_grant_is_exhausted() {
         assert!(run(total).0.is_ok());
     }
 }
+
+#[test]
+fn an_annular_cut_merges_the_surrounding_plane_and_its_island() {
+    for (bore, inner, outer, depth) in [(0., 3., 5., 1.), (1., 4., 5., 3.), (1., 2., 6., 0.25)] {
+        let b = turned(polygon(&[
+            [bore, 0.],
+            [8., 0.],
+            [8., 10.],
+            [outer, 10.],
+            [outer, 10. - depth],
+            [inner, 10. - depth],
+            [inner, 10.],
+            [bore, 10.],
+        ]));
+        let g = faces_in(&b, [-outer, -outer, 10. - depth], [outer, outer, 10.])
+            .into_iter()
+            .filter(|&f| b.face(f).unwrap().bounding_box().unwrap().min().z < 10. - depth / 2.)
+            .collect::<Vec<_>>();
+        assert_eq!(g.len(), 3);
+        let done = healed(&b, &g, PI * (64. - bore * bore) * 10.);
+        for &id in &g {
+            assert!(done.changes.faces.kept(id).is_empty());
+        }
+        let top = faces_in(&b, [-8., -8., 10.], [8., 8., 10.]);
+        assert_eq!(top.len(), 2);
+        let kept = done.changes.faces.kept(top[0]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept, done.changes.faces.kept(top[1]));
+        assert!(delete(&b, &g[..2]).is_err());
+    }
+}

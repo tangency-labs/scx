@@ -299,12 +299,13 @@ fn core(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     side: FaceId,
+    bound: f64,
 ) -> Result<Option<super::mouths::Core>, LocalError> {
     let Surface::Cylinder(c) = work.surface_of(side)? else {
         return Ok(None);
     };
     let axis = *c.frame();
-    let mut lo = c.radius().mm();
+    let mut lo = c.radius().mm().min(bound);
     let zone = work.res.zone().mm();
     let apart = |b: &super::Extent3d, o: Point3| {
         let x = (b.x_min() - o.x).max(o.x - b.x_max()).max(0.);
@@ -957,9 +958,104 @@ pub(super) fn rim(
         }
     }
     if added.core.is_none() {
-        added.core = core(work, faces, id)?;
+        added.core = core(work, faces, id, f64::INFINITY)?;
     }
     Ok(())
+}
+
+/// A closed recess can split a flat into a surrounding face and an island.
+/// Replace the surrounding face's hole by the island's outer rim, reversed.
+/// The usual same-support merge then removes that divider, retaining the
+/// island's other loops, their edges and the provenance of both faces.
+pub(super) fn nested(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    hole: &[super::Bound],
+    island: &[super::Bound],
+    plan: &mut Plan,
+) -> Result<Option<Reach>, LocalError> {
+    let a = *nth(hole, 0)?;
+    let b = *nth(island, 0)?;
+    let body = work.body;
+    let (Surface::Plane(p), Surface::Plane(q)) =
+        (work.surface_of(a.face)?, work.surface_of(b.face)?)
+    else {
+        return Ok(None);
+    };
+    // Imported parallel planes may name different points on the same
+    // support. Bound the separation exactly along their common normal.
+    let gap = super::dot_from(p.frame(), q.frame().origin());
+    let limit = scx_num::expansion::Expansion::of(work.res.zone().mm());
+    if a.face == b.face
+        || p.frame().z() != q.frame().z()
+        || gap.sub(&limit).sign() > 0
+        || gap.add(&limit).sign() < 0
+        || super::out_reversed(body, a.face)? != super::out_reversed(body, b.face)?
+    {
+        return Ok(None);
+    }
+    for _ in hole.iter().chain(island) {
+        pay(work)?;
+    }
+    let Some((Curve::Circle(base), _)) = super::bound_curves(body, island)?.into_iter().next()
+    else {
+        return Ok(None);
+    };
+    let axis = base.frame();
+    let inner = base.radius().mm();
+    let mut outer = f64::INFINITY;
+    for (cycle, inside) in [(island, true), (hole, false)] {
+        for (c, _) in super::bound_curves(body, cycle)? {
+            let Curve::Circle(rim) = c else {
+                return Ok(None);
+            };
+            if super::on_axis(axis, rim.frame()).is_none() {
+                return Ok(None);
+            }
+            if inside {
+                if rim.radius() != base.radius() {
+                    return Ok(None);
+                }
+            } else {
+                outer = outer.min(rim.radius().mm());
+            }
+        }
+    }
+    if outer - inner <= work.tol {
+        return Ok(None);
+    }
+    let rec = body
+        .face(a.face)
+        .ok_or_else(|| absent(a.face.into()))?
+        .record();
+    let lp = nth(&rec.loops, a.lp)?;
+    let patch = super::loop_cover(body, work.held, &rec.surface, lp)?;
+    let mut reach = Reach::whole(patch);
+    let side = super::gap_face(body, &faces.iter().copied().collect(), b)?;
+    if let Surface::Cylinder(c) = work.surface_of(side)? {
+        // The circle and its carrying cylinder may have rounded
+        // independently. Use only their common guaranteed interior.
+        let f = c.frame();
+        let delta = super::exact(axis.origin() - Point3::ORIGIN)
+            - super::exact(f.origin() - Point3::ORIGIN);
+        let error = super::off_axis(delta, super::exact(f.z().as_vec()))
+            + super::radial_error(axis, f, outer);
+        if error.hi <= work.res.zone().mm() && c.radius().mm() == inner {
+            let bound = (Ivl::from(inner) - error).lo;
+            reach.core = core(work, faces, side, bound)?;
+        }
+    }
+    let edit = plan.edits.entry((a.face, a.lp)).or_default();
+    edit.out.extend(hole.iter().map(|x| x.pos));
+    let back = edit.new.entry(a.pos).or_default();
+    for x in island.iter().rev() {
+        let u = bound_use(body, x)?;
+        back.push((Ins::Old(u.edge), u.sense.reversed()));
+        plan.kept.insert(u.edge);
+    }
+    plan.touched.insert(a.face);
+    plan.fuse.push((a.face, b.face));
+    Ok(Some(reach))
 }
 
 #[cfg(test)]
