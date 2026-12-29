@@ -18,7 +18,7 @@ use scx_surface::SurfaceError;
 use crate::blended_revolve::BlendedFault;
 use crate::cavity::CavityFault;
 use crate::circle_hull::{CircleHullRefusal, CircleHullShape};
-use crate::frames::FrameError;
+use crate::frames::{FrameError, Stop};
 use crate::loft::LoftError;
 use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
@@ -555,6 +555,28 @@ fn renumber_frame(
     }
 }
 
+/// `e` with the place along the path it names read as `corner` and `fraction` take it.
+fn renumber_law(e: &mut LawFault, corner: impl Fn(usize) -> usize, fraction: impl Fn(f64) -> f64) {
+    let stop = match e {
+        LawFault::Crossing { stop }
+        | LawFault::SizedPast { stop }
+        | LawFault::Folds { stop, .. }
+        | LawFault::AlongDirection { stop }
+        | LawFault::Rail { stop, .. }
+        | LawFault::RailsMeet { stop } => stop,
+        LawFault::Twist(_)
+        | LawFault::EndScale(_)
+        | LawFault::LeastCrossing(_)
+        | LawFault::LeastSine(_)
+        | LawFault::InPathPlane => return,
+    };
+    match stop {
+        Stop::At(f) => *f = fraction(*f),
+        Stop::Corner(k) => *k = corner(*k),
+        _ => {}
+    }
+}
+
 /// Why no body was made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -615,6 +637,7 @@ impl MakeError {
                     (*first, *second) = (a.min(b), a.max(b));
                 }
                 Refusal::Path(f) => renumber_frame(f, piece, corner),
+                Refusal::Law(e) => renumber_law(e, corner, fraction),
                 _ => {}
             },
             Self::Unsupported(u) => match u {

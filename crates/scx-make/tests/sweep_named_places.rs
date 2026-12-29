@@ -6,16 +6,19 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_make::{MakeError, Path, PathFrame, Piece, Shape, Stop, Unsupported, frames, sweep};
+use scx_make::{
+    LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, Stop, Unsupported,
+    frames, sweep, sweep_open,
+};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
 
 /// A step along a path that sets out from the origin along `+z`.
 #[derive(Clone, Copy)]
@@ -127,5 +130,112 @@ fn a_half_of_a_path_names_the_whole_paths_piece() {
         ];
         assert_eq!(wall_lost(&refusal(bar, &path, 3)), 2, "half {half}");
         assert_eq!(wall_lost(&refusal(bar, &path, 0)), 5, "half {half}");
+    }
+}
+
+/// A sheet leaning on its path is carried round a corner into a bend tighter than the sheet is
+/// wide, so its far side runs back through its plane: refused where the bend starts. The bend is
+/// swept as a run of its own, with a lead before it, and the refusal still names the corner by the
+/// length of the whole path.
+#[test]
+fn a_law_refused_past_a_corner_names_the_whole_paths_fraction() {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let (s, c) = fmath::sin_cos(0.3);
+    let plane = Vec3::new(c, s, 0.0);
+    let plane = Frame::new(Point3::ORIGIN, plane, Vec3::new(-s, c, 0.0)).unwrap();
+    let chain = [Segment::line(Point2::new(-4.0, 0.0), Point2::new(4.0, 0.0))];
+    let chain = Polycurve::new(chain.to_vec(), doc.resolution()).unwrap();
+    for (length, after) in [(20.0, 0.0), (5.0, 0.0), (20.0, 10.0)] {
+        let centre = p(length - 1.0, 0.0);
+        let mut steps = vec![
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: p(length, 0.0),
+            },
+            Piece::Arc {
+                centre,
+                axis: Vec3::Z.normalized().unwrap(),
+                start: p(length, 0.0),
+                angle: FRAC_PI_2,
+            },
+        ];
+        if after > 0.0 {
+            steps.push(Piece::Line {
+                from: centre + Vec3::Y,
+                to: centre + Vec3::Y - Vec3::X * after,
+            });
+        }
+        let path = Path::new(&steps, doc.resolution()).unwrap();
+        let plain = PathFrame::Shaped(Shape::PLAIN);
+        let made = sweep_open(&chain, &plane, &path, &plain, &mut PlainCx::new().cx(&doc));
+        let want = length / (length + FRAC_PI_2 + after);
+        match made.map(|_| ()).unwrap_err() {
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { stop: Stop::At(f) })) => {
+                assert!(
+                    (f - want).abs() < 1e-12,
+                    "{length}, {after}: {f}, not {want}"
+                );
+            }
+            other => panic!("{length}, {after}: {other:?}"),
+        }
+    }
+}
+
+/// A square carried parallel along runs between corners. A bend a little past a quarter turn dips
+/// under the square's plane just before the corner it ends at, and is refused there, by the length
+/// of the whole path: with a line after it, and as the second run, after a line and a corner.
+#[test]
+fn a_parallel_run_names_the_whole_paths_fraction() {
+    let doc = Document::default();
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let corners = corners.map(|[x, y]| Point2::new(x, y));
+    let sides = (0..4).map(|k| Segment::line(corners[k], corners[(k + 1) % 4]));
+    let square = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    let angle = FRAC_PI_2 + 0.001;
+    for before in [0.0, 12.0] {
+        // a slanted line first, so that the bend starts at a corner
+        let slant = Vec3::new(0.6, 0.0, 0.8) * before;
+        let start = Point3::ORIGIN + slant;
+        let bend = Piece::Arc {
+            centre: start + Vec3::X * 10.0,
+            axis: Vec3::Y.normalized().unwrap(),
+            start,
+            angle,
+        };
+        let (sin, cos) = fmath::sin_cos(angle);
+        let end = start + Vec3::new(10.0 * (1.0 - cos), 0.0, 10.0 * sin);
+        let up = Piece::Line {
+            from: end,
+            to: end + Vec3::Z * 10.0,
+        };
+        let line = Piece::Line {
+            from: Point3::ORIGIN,
+            to: start,
+        };
+        let steps = [line, bend, up];
+        let path = Path::new(&steps[usize::from(before == 0.0)..], doc.resolution()).unwrap();
+        let made = sweep(
+            &square,
+            &plane,
+            &path,
+            &parallel,
+            &mut PlainCx::new().cx(&doc),
+        );
+        let at = before + 10.0 * angle;
+        let want = at / (at + 10.0);
+        match made.map(|_| ()).unwrap_err() {
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { stop: Stop::At(f) })) => {
+                assert!((f - want).abs() < 1e-9, "{before}: {f}, not {want}");
+            }
+            other => panic!("{before}: {other:?}"),
+        }
     }
 }

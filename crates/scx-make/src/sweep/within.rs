@@ -126,7 +126,8 @@ mod tests {
 
     use super::*;
     use crate::error::{Defect, Refusal, Unsupported};
-    use crate::frames::{FrameError, Piece};
+    use crate::frames::{FrameError, Piece, Stop};
+    use crate::sweep::{LawFault, RailFault};
 
     /// The lines through `at`, in the plane `z = 0`.
     fn lines(at: &[[f64; 2]]) -> Vec<Piece> {
@@ -320,8 +321,29 @@ mod tests {
             FrameError::HelixCrossing { index: p },
             FrameError::NoCorner(k),
         ];
+        let laws = [Stop::At(f), Stop::Corner(k)].into_iter().flat_map(|stop| {
+            [
+                LawFault::Crossing { stop },
+                LawFault::SizedPast { stop },
+                LawFault::Folds {
+                    stop,
+                    radius: 1.0,
+                    reach: 2.0,
+                    needs: 3.0,
+                    crosses: true,
+                },
+                LawFault::AlongDirection { stop },
+                LawFault::Rail {
+                    rail: 1,
+                    stop,
+                    fault: RailFault::Short,
+                },
+                LawFault::RailsMeet { stop },
+            ]
+        });
         refused
             .into_iter()
+            .chain(laws.map(Refusal::Law))
             .map(MakeError::Refused)
             .chain(unsupported.into_iter().map(MakeError::Unsupported))
             .chain(frames.map(|e| MakeError::Refused(Refusal::Path(e))))
@@ -365,6 +387,11 @@ mod tests {
             MakeError::Refused(Refusal::Path(FrameError::Pieces(3))),
             MakeError::Refused(Refusal::Path(FrameError::Fraction(0.5))),
             MakeError::Refused(Refusal::Path(FrameError::Normal)),
+            MakeError::Refused(Refusal::Law(LawFault::Twist(0.5))),
+            MakeError::Refused(Refusal::Law(LawFault::EndScale(0.5))),
+            MakeError::Refused(Refusal::Law(LawFault::LeastCrossing(0.5))),
+            MakeError::Refused(Refusal::Law(LawFault::LeastSine(0.5))),
+            MakeError::Refused(Refusal::Law(LawFault::InPathPlane)),
             MakeError::Defect(Defect::Interval),
         ] {
             assert_eq!(e.clone().renumbered(|q| q + 7, |k| k + 7, |f| f + 0.5), e);
