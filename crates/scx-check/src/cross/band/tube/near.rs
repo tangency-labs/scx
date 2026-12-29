@@ -41,7 +41,7 @@ pub(super) struct Near {
     ends: [[f64; 4]; 2],
     /// Per axis, the largest magnitude of a box's ends.
     most: [f64; 2],
-    grid: Grid,
+    grid: scx_algo::box_grid2d::BoxGrid2d,
 }
 
 impl Near {
@@ -63,7 +63,12 @@ impl Near {
                 *m = m.max(lo.abs()).max(hi.abs());
             }
         }
-        let grid = Grid::new(&boxes, ends);
+        let grid = scx_algo::box_grid2d::BoxGrid2d::with_bounds(
+            &boxes,
+            [ends[0][0], ends[1][0]],
+            [ends[0][3], ends[1][3]],
+            f64::MIN_POSITIVE,
+        );
         Self {
             boxes,
             own: own.len(),
@@ -86,7 +91,7 @@ impl Near {
         clear: impl Fn(&Extent2d) -> bool,
     ) -> bool {
         let mut read = Vec::new();
-        self.grid.near(h, &mut read);
+        self.grid.near_extent(h, &mut read);
         if !self.read_clear(&read, &skip, &clear) {
             return false;
         }
@@ -100,7 +105,7 @@ impl Near {
         };
         read.clear();
         for q in moves {
-            self.grid.near(q, &mut read);
+            self.grid.near_extent(q, &mut read);
         }
         read.sort_unstable();
         read.dedup();
@@ -228,83 +233,6 @@ enum Moves {
     Every,
     /// `H` moved back by each move, widened by its rounding.
     Back(Vec<Extent2d>),
-}
-
-/// The boxes by the cells of a grid they meet: about one box a cell, as scx-hlr's cover
-/// grid lays its spans. A box meeting another shares a cell with it, since a coordinate's
-/// cell is monotone in it (clamped at the grid's edges, which is monotone too).
-struct Grid {
-    lo: [f64; 2],
-    cell: [f64; 2],
-    n: usize,
-    cells: Vec<Vec<usize>>,
-}
-
-impl Grid {
-    fn new(boxes: &[Extent2d], ends: [[f64; 4]; 2]) -> Self {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "a cell count: any rounding will do"
-        )]
-        let n = ((boxes.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
-        #[expect(clippy::cast_precision_loss, reason = "at most 1024")]
-        let k = n as f64;
-        let lo = ends.map(|e| e[0]);
-        let cell = ends.map(|e| ((e[3] - e[0]) / k).max(f64::MIN_POSITIVE));
-        let mut grid = Self {
-            lo,
-            cell,
-            n,
-            cells: vec![Vec::new(); n * n],
-        };
-        for (i, b) in boxes.iter().enumerate() {
-            let ([x0, y0], [x1, y1]) = grid.range(*b);
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    if let Some(c) = grid.cells.get_mut(y * n + x) {
-                        c.push(i);
-                    }
-                }
-            }
-        }
-        grid
-    }
-
-    /// The cells `b` meets, `[x0, y0]` to `[x1, y1]`.
-    fn range(&self, b: Extent2d) -> ([usize; 2], [usize; 2]) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped into the grid first"
-        )]
-        let at = |v: f64, k: usize| {
-            let (lo, cell) = (
-                self.lo.get(k).copied().unwrap_or(0.0),
-                self.cell.get(k).copied().unwrap_or(1.0),
-            );
-            (((v - lo) / cell).floor().max(0.0) as usize).min(self.n - 1)
-        };
-        (
-            [at(b.x_min(), 0), at(b.y_min(), 1)],
-            [at(b.x_max(), 0), at(b.y_max(), 1)],
-        )
-    }
-
-    /// The boxes whose cells meet `b`, appended to `out` sorted and once each.
-    fn near(&self, b: Extent2d, out: &mut Vec<usize>) {
-        let ([x0, y0], [x1, y1]) = self.range(b);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if let Some(c) = self.cells.get(y * self.n + x) {
-                    out.extend_from_slice(c);
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-    }
 }
 
 #[cfg(test)]

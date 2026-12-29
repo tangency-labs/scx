@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor).
 
-**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 690 (690 with a doc comment)
+**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 695 (695 with a doc comment)
 
 ### Entry-point functions
 
@@ -207,6 +207,11 @@
 | `scx_algo::bernstein::RootLimits` | `struct RootLimits` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | How far `bernstein_roots` searches: the deepest halving, and the most halvings in all. |
 | `RootLimits::DEFAULT` | `const DEFAULT: Self` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | Solidcore's limits for a rail crossing (`query::tangent_edge`'s `MAX_DEPTH` and `MAX_SUBDIVISIONS`). |
 | `scx_algo::bernstein::Roots` | `struct Roots` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The roots `bernstein_roots` found. |
+| `scx_algo::box_grid2d::BoxGrid2d` | `struct BoxGrid2d` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | A uniform 2D grid indexing axis-aligned boxes `[x_min, y_min, x_max, y_max]` (the pin's grid in its hidden-line `cover`). |
+| `BoxGrid2d::new` | `fn new(boxes: &[Option<[f64; 4]>], least: f64) -> Self` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | Builds a grid over `boxes` (`None` entries are omitted). Each cell is at least `least` wide (clamped to `f64::MIN_POSITIVE` if non-finite or non-positive). |
+| `BoxGrid2d::with_bounds` | `fn with_bounds(boxes: &[Extent2d], lo: [f64; 2], hi: [f64; 2], least: f64) -> Self` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | Builds a grid over `boxes` with the domain `[lo, hi]` the caller already has, and minimum cell width `least`. A box past the domain is held by the cells at its edge. |
+| `BoxGrid2d::near` | `fn near(&self, b: [f64; 4], out: &mut Vec<usize>)` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | Appends every present item whose cells meet `b` (or every present item when `b` is not finite) into `out`, sorted and deduplicated. |
+| `BoxGrid2d::near_extent` | `fn near_extent(&self, b: Extent2d, out: &mut Vec<usize>)` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | `Self::near` for an `Extent2d`. |
 | `scx_algo::box_tree::BoxTree` | `struct BoxTree<B>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | A static box tree over a slice of boxes. See the module documentation for the contract. |
 | `BoxTree::new` | `fn new(boxes: &[B]) -> Self` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The tree over `boxes`; item `i` is `boxes[i]`. |
 | `BoxTree::len` | `fn len(&self) -> usize` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The number of items. |
@@ -727,6 +732,7 @@
 | Module | Source | Description |
 |---|---|---|
 | `scx_algo::bernstein` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | Tensor-product Bernstein polynomials on the unit square: the exact algebra the offset certificates bound (products, derivatives, subdivision, coefficient bounds), and the roots of a polynomial in one variable in Bernstein form. |
+| `scx_algo::box_grid2d` | [box_grid2d.rs](../../crates/scx-algo/src/box_grid2d.rs) | Uniform 2D spatial grid for axis-aligned bounding boxes. |
 | `scx_algo::box_tree` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | A box tree: a static bounding-box hierarchy over a slice of boxes, for the candidate searches of the layers above (which faces may meet a box, which pairs of faces may meet). |
 | `scx_algo::cdt` | [cdt.rs](../../crates/scx-algo/src/cdt.rs) | A constrained Delaunay triangulation in the plane (research 72 D4): points and constraint segments in, the triangles of the region the constraints bound out, with no point added. |
 | `scx_algo::error` | [error.rs](../../crates/scx-algo/src/error.rs) | Errors of the local solvers and the ODE integrator, generic over the evaluator's error. |

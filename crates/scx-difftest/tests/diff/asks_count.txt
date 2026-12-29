@@ -1,0 +1,70 @@
+round-groove-on-a-rod/prove/nothing built faces=5 edges=9 -
+round-groove-on-a-rod/prove/crease_turns built faces=5 edges=9 answered=2 not=0 units=4956 turns-0:2
+round-groove-on-a-rod/prove/join built faces=5 edges=9 answered=9 not=0 units=2126 crease:9
+round-groove-on-a-rod/prove/continuity built faces=5 edges=9 answered=9 not=0 units=9437 Some(G0):9
+round-groove-on-a-rod/prove/tangent_all_along built faces=5 edges=9 answered=9 not=0 units=19 crease:9
+round-groove-on-a-rod/sample/nothing built faces=5 edges=9 -
+round-groove-on-a-rod/sample/crease_turns built faces=5 edges=9 answered=2 not=0 units=4956 turns-0:2
+round-groove-on-a-rod/sample/join built faces=5 edges=9 answered=9 not=0 units=1536 crease:9
+round-groove-on-a-rod/sample/continuity built faces=5 edges=9 answered=9 not=0 units=7481 Some(G0):9
+round-groove-on-a-rod/sample/tangent_all_along built faces=5 edges=9 answered=9 not=0 units=20 crease:9
+thread-on-a-rod/prove/nothing built faces=7 edges=14 -
+thread-on-a-rod/prove/crease_turns built faces=7 edges=14 answered=4 not=0 units=19062 turns-0:4
+thread-on-a-rod/prove/join built faces=7 edges=14 answered=14 not=0 units=2052 Some(G2):1 crease:13
+thread-on-a-rod/prove/continuity built faces=7 edges=14 answered=14 not=0 units=19284 Some(G0):13 Some(G4):1
+thread-on-a-rod/prove/tangent_all_along built faces=7 edges=14 answered=14 not=0 units=26 crease:13 smooth:1
+thread-on-a-rod/sample/nothing built faces=7 edges=14 -
+thread-on-a-rod/sample/crease_turns built faces=7 edges=14 answered=4 not=0 units=19062 turns-0:4
+thread-on-a-rod/sample/join built faces=7 edges=14 answered=14 not=0 units=2052 Some(G2):1 crease:13
+thread-on-a-rod/sample/continuity built faces=7 edges=14 answered=14 not=0 units=19284 Some(G0):13 Some(G4):1
+thread-on-a-rod/sample/tangent_all_along built faces=7 edges=14 answered=14 not=0 units=26 crease:13 smooth:1
+square-coil-on-a-block/prove/nothing built faces=12 edges=27 -
+square-coil-on-a-block/prove/crease_turns built faces=12 edges=27 answered=4 not=0 units=6436 turns-0:4
+square-coil-on-a-block/prove/join built faces=12 edges=27 answered=27 not=0 units=899 crease:27
+square-coil-on-a-block/prove/continuity built faces=12 edges=27 answered=27 not=0 units=7358 Some(G0):27
+square-coil-on-a-block/prove/tangent_all_along built faces=12 edges=27 answered=27 not=0 units=54 crease:27
+square-coil-on-a-block/sample/nothing built faces=12 edges=27 -
+square-coil-on-a-block/sample/crease_turns built faces=12 edges=27 answered=4 not=0 units=6436 turns-0:4
+square-coil-on-a-block/sample/join built faces=12 edges=27 answered=27 not=0 units=899 crease:27
+square-coil-on-a-block/sample/continuity built faces=12 edges=27 answered=27 not=0 units=7358 Some(G0):27
+square-coil-on-a-block/sample/tangent_all_along built faces=12 edges=27 answered=27 not=0 units=54 crease:27
+pipe-with-a-coil/prove/nothing built faces=9 edges=19 -
+pipe-with-a-coil/prove/crease_turns built faces=9 edges=19 answered=4 not=0 units=22902 turns-0:4
+pipe-with-a-coil/prove/join built faces=9 edges=19 answered=19 not=0 units=2112 Some(G2):3 crease:16
+pipe-with-a-coil/prove/continuity built faces=9 edges=19 answered=19 not=0 units=23620 Some(G0):16 Some(G4):3
+pipe-with-a-coil/prove/tangent_all_along built faces=9 edges=19 answered=19 not=0 units=32 crease:16 smooth:3
+pipe-with-a-coil/sample/nothing built faces=9 edges=19 -
+pipe-with-a-coil/sample/crease_turns built faces=9 edges=19 answered=4 not=0 units=22902 turns-0:4
+pipe-with-a-coil/sample/join built faces=9 edges=19 answered=19 not=0 units=2112 Some(G2):3 crease:16
+pipe-with-a-coil/sample/continuity built faces=9 edges=19 answered=19 not=0 units=23620 Some(G0):16 Some(G4):3
+pipe-with-a-coil/sample/tangent_all_along built faces=9 edges=19 answered=19 not=0 units=32 crease:16 smooth:3
+twisted-groove-in-a-hub/prove/nothing built faces=4 edges=8 -
+twisted-groove-in-a-hub/prove/crease_turns built faces=4 edges=8 answered=3 not=0 units=26642 turns-0:3
+twisted-groove-in-a-hub/prove/join built faces=4 edges=8 answered=8 not=0 units=6176 crease:8
+twisted-groove-in-a-hub/prove/continuity built faces=4 edges=8 answered=8 not=0 units=21279 Some(G0):8
+twisted-groove-in-a-hub/prove/tangent_all_along built faces=4 edges=8 answered=8 not=0 units=71 crease:8
+twisted-groove-in-a-hub/sample/nothing built faces=4 edges=8 -
+twisted-groove-in-a-hub/sample/crease_turns built faces=4 edges=8 answered=3 not=0 units=19873 turns-0:3
+twisted-groove-in-a-hub/sample/join built faces=4 edges=8 answered=8 not=0 units=3258 crease:8
+twisted-groove-in-a-hub/sample/continuity built faces=4 edges=8 answered=8 not=0 units=13158 Some(G0):8
+twisted-groove-in-a-hub/sample/tangent_all_along built faces=4 edges=8 answered=8 not=0 units=214 crease:8
+round-on-a-twisted-star/prove/nothing built faces=15 edges=39 -
+round-on-a-twisted-star/prove/crease_turns built faces=15 edges=39 answered=13 not=0 units=55047 turns-0:13
+round-on-a-twisted-star/prove/join built faces=15 edges=39 answered=39 not=0 units=61695 Some(G1):2 crease:37
+round-on-a-twisted-star/prove/continuity built faces=15 edges=39 answered=39 not=0 units=72196 Some(G0):37 Some(G1):2
+round-on-a-twisted-star/prove/tangent_all_along built faces=15 edges=39 answered=39 not=0 units=1122 crease:37 smooth:2
+round-on-a-twisted-star/sample/nothing built faces=15 edges=39 -
+round-on-a-twisted-star/sample/crease_turns built faces=15 edges=39 answered=13 not=0 units=20286 turns-0:13
+round-on-a-twisted-star/sample/join built faces=15 edges=39 answered=39 not=0 units=11102 Some(G1):2 crease:37
+round-on-a-twisted-star/sample/continuity built faces=15 edges=39 answered=39 not=0 units=20638 Some(G0):37 Some(G1):2
+round-on-a-twisted-star/sample/tangent_all_along built faces=15 edges=39 answered=39 not=0 units=452 crease:37 smooth:2
+crossed-rods/prove/nothing built faces=7 edges=12 -
+crossed-rods/prove/crease_turns built faces=7 edges=12 answered=4 not=0 units=9792 turns-0:4
+crossed-rods/prove/join built faces=7 edges=12 answered=12 not=0 units=72 Some(G2):4 crease:8
+crossed-rods/prove/continuity built faces=7 edges=12 answered=12 not=0 units=1040 Some(G0):8 Some(G4):4
+crossed-rods/prove/tangent_all_along built faces=7 edges=12 answered=12 not=0 units=16 crease:8 smooth:4
+crossed-rods/sample/nothing built faces=7 edges=12 -
+crossed-rods/sample/crease_turns built faces=7 edges=12 answered=4 not=0 units=2720 turns-0:4
+crossed-rods/sample/join built faces=7 edges=12 answered=12 not=0 units=72 Some(G2):4 crease:8
+crossed-rods/sample/continuity built faces=7 edges=12 answered=12 not=0 units=624 Some(G0):8 Some(G4):4
+crossed-rods/sample/tangent_all_along built faces=7 edges=12 answered=12 not=0 units=16 crease:8 smooth:4

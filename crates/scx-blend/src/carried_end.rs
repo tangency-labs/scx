@@ -562,7 +562,7 @@ fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3
 }
 
 /// How far the net of `face` is, at most, from the plane through `p` square to the unit `n`, over
-/// all of the face ([`crate::flat::whole`], the box [`crate::own_plane::of_net`] reads, on both sides
+/// all of the face ([`scx_brep::Face::uv_whole`], the box [`crate::own_plane::of_net`] reads, on both sides
 /// of a closed net's cut and past an open end): `0` for a surface that is no net, `None` where the net is not enclosed.
 ///
 /// The lesser of two bounds: by pieces of the box, near on a curved net, and by the control points as
@@ -582,7 +582,7 @@ pub(crate) fn departs<S: Stage>(face: Face<'_, S>, p: Point3, n: Vec3) -> Option
             Some(most.max(off(s.range_along(n, c)?)?))
         })
     };
-    let whole = crate::flat::whole(face)?;
+    let whole = face.uv_whole()?;
     let by_points = || {
         let inside = crate::flat::clipped(s, whole);
         let mut most = 0.0_f64;

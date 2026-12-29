@@ -646,12 +646,10 @@ impl Corner<'_> {
                     let (Some(a), Some(b)) = (na.quads.get(*ia), nb.quads.get(*ib)) else {
                         return false;
                     };
-                    let g = a.grad - b.grad;
-                    let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
-                    let round = 64.0 * f64::EPSILON * (a.grad.length() + b.grad.length());
-                    let here = if l.lo > round {
+                    let l = linear_term(a.grad, b.grad, x);
+                    let here = if l.lo > 0.0 {
                         1.0
-                    } else if l.hi < -round {
+                    } else if l.hi < 0.0 {
                         -1.0
                     } else {
                         return false;
@@ -738,16 +736,13 @@ impl Corner<'_> {
         for (ia, ha) in &qa {
             for (ib, hb) in &qb {
                 let (ga, gb) = (na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad);
-                let g = ga - gb;
-                let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
-                // The gradients' rounding, a few ulps of their size.
-                let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
+                let l = linear_term(ga, gb, x);
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
                 let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
-                let (lead, against) = if l.lo > round {
-                    (l.lo - round, -q.lo)
-                } else if l.hi < -round {
-                    (-l.hi - round, q.hi)
+                let (lead, against) = if l.lo > 0.0 {
+                    (l.lo, -q.lo)
+                } else if l.hi < 0.0 {
+                    (-l.hi, q.hi)
                 } else {
                     return None;
                 };
@@ -1109,6 +1104,16 @@ fn joint_jump(
 /// The length of `(a, b, c)`.
 fn len3(a: f64, b: f64, c: f64) -> f64 {
     hypot(hypot(a, b), c)
+}
+
+/// The first-order term `(ga - gb) . x` over unit directions `x`, widened by the gradients'
+/// rounding (`64 * EPSILON * (|ga| + |gb|)`).
+fn linear_term(ga: Vec2, gb: Vec2, x: [Ivl; 2]) -> Ivl {
+    let g = ga - gb;
+    let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
+    // The gradients' rounding, a few ulps of their size.
+    let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
+    l + Ivl::new(-round, round)
 }
 
 /// The square of an interval, never below zero.

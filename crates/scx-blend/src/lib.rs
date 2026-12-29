@@ -152,6 +152,7 @@ pub mod full_exact;
 pub mod full_trace;
 mod gap_under;
 mod geom;
+mod graze;
 mod groove_net;
 mod groove_rim;
 mod groove_ring;

@@ -53,11 +53,12 @@
 //! section's plane farther from the section than the resolution and the tolerance
 //! ([`LoftRefusal::OffSection`]); two rails at one point of a section; a station that
 //! shrinks to nothing (one rail through the middle without guiding every section at its
-//! middle, or two rails meeting); three or more
+//! middle, or two rails meeting); one rail found at the loft's middle between two sections,
+//! where a station stands or not ([`LoftRefusal::RailMeetsMiddle`]); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
-use scx_brep::Brep;
-use scx_brep::op::{Cx, note_owed};
+use scx_brep::op::{Cx, Warning, WarningKind, note_owed};
+use scx_brep::{Brep, Entity, RegionId};
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
@@ -79,8 +80,8 @@ use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
-    turned_sections, turned_skin,
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, any_lean, check_tolerance, guided, paid, pay,
+    rail_corners, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
@@ -90,7 +91,9 @@ use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
 use crate::error::MakeError;
-use crate::sweep::rail::{Meet, Meeting, Rail, RailFault, crossing_between, meeting_at};
+use crate::sweep::rail::{
+    Each, Meet, Meeting, Rail, RailFault, Span, Unread, crossing_between, meeting_at,
+};
 use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
@@ -276,6 +279,24 @@ fn ready(
         let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
         let tol = tolerance.length().mm();
         shares = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, plan.crossings.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|c| c.t).collect();
+            let normals: Vec<Vec3> = plan.placed.iter().map(|p| p.n).collect();
+            if any_lean(&normals) {
+                let mut middles = Vec::with_capacity(plan.placed.len());
+                for p in &plan.placed {
+                    middles.push(paid(p.pieces.len(), budget, stop, || p.centre())?);
+                }
+                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
+                if let Some(refusal) = step {
+                    return Err(LoftError::Refused(refusal));
+                }
+                let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
+                let smooth =
+                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
+                plan.warnings.extend(smooth.into_iter().map(may_straddle));
+            }
+        }
         plan.corners = shares.iter().map(|&(k, _)| k).collect();
     }
     if rails.len() >= 3 {
@@ -293,6 +314,15 @@ fn ready(
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
+}
+
+/// The warning of a section the loft runs through smooth where its rail may turn a corner
+/// ([`smooth_corners`]).
+pub(super) fn may_straddle(section: usize) -> Warning {
+    Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: WarningKind::SectionMayStraddleCorner { section },
+    }
 }
 
 /// The rails as their crossings are found.
@@ -398,7 +428,7 @@ impl Met {
 pub(super) enum Astray {
     /// The rail meets `section`'s plane again between its meetings with it and a section
     /// beside it: `fault` is [`RailFault::InPlane`] where a run of it lies in the plane,
-    /// else [`RailFault::Twice`] (the refusal [`crate::sweep::rail::crossing_at`] gives).
+    /// else [`RailFault::Twice`] (the refusal [`crossing_between`] gives).
     Plane { section: usize, fault: RailFault },
     /// Its meetings' parameters do not run one way along it.
     TurnsBack,
@@ -741,6 +771,8 @@ pub(super) struct Anchor {
 pub(super) struct Railed<'a> {
     rails: &'a [NurbsCurve<3>],
     crossed: Vec<Rail>,
+    /// The spans of each of `crossed`, made once: every station's plane is met with them.
+    spans: Vec<Result<Vec<Span>, RailFault>>,
     plain: NurbsSurface<3>,
     v: Vec<f64>,
     normals: Vec<Vec3>,
@@ -1141,7 +1173,16 @@ impl<'a> Railed<'a> {
         } else {
             None
         };
+        let mut spans = Vec::with_capacity(crossed.len());
+        for rail in &crossed {
+            spans.push(match rail.spans_by(&mut |n| pay(n, budget, stop)) {
+                Ok(spans) => Ok(spans),
+                Err(Unread::Fault(fault)) => Err(fault),
+                Err(Unread::Halted(halt)) => return Err(halt),
+            });
+        }
         let mut railed = Self {
+            spans,
             rolled,
             laid,
             rails,
@@ -1186,6 +1227,12 @@ impl<'a> Railed<'a> {
         if railed.axes.iter().any(upright) {
             // (a kept span is read by the direction its stations turn about)
             railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
+        }
+        let even: Vec<f64> = (0..=EIGHTHS)
+            .map(|i| f64::from(i) / f64::from(EIGHTHS))
+            .collect();
+        for span in 0..spans {
+            railed.meets_middle(span, &even, budget, stop)?;
         }
         Ok(railed)
     }
@@ -1445,6 +1492,16 @@ impl<'a> Railed<'a> {
 
     /// The station `f` of the way across `span`, before its map.
     fn placing(&self, span: usize, f: f64) -> Result<Placing, LoftError> {
+        self.placing_by(span, f, &mut |_| Ok(()))
+    }
+
+    /// [`Railed::placing`], with `each` before every piece of the walks over the rails.
+    fn placing_by(
+        &self,
+        span: usize,
+        f: f64,
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<Placing, LoftError> {
         let bad = LoftError::Refused(LoftRefusal::Guide { wire: span });
         let (Some(&v0), Some(&v1), Some(&n0), Some(&n1)) = (
             self.v.get(span),
@@ -1474,7 +1531,7 @@ impl<'a> Railed<'a> {
             Vec::with_capacity(count),
             Vec::with_capacity(count),
         );
-        for (rail, (r, anchors)) in self.crossed.iter().zip(&self.anchors).enumerate() {
+        for (rail, (r, anchors)) in self.spans.iter().zip(&self.anchors).enumerate() {
             let (Some(a0), Some(a1)) = (anchors.get(span), anchors.get(span + 1)) else {
                 return Err(bad);
             };
@@ -1486,14 +1543,18 @@ impl<'a> Railed<'a> {
             };
             let anchor = point_at(&row, u)?;
             let between = (a0.t, a1.t);
-            let (t, hit) =
-                crossing_between(r, anchor, normal, self.res, between).map_err(|fault| {
-                    LoftError::Refused(LoftRefusal::RailCrossing {
-                        rail,
-                        at: WireAt::Station { span, f },
-                        fault,
-                    })
-                })?;
+            let met = match r {
+                Ok(spans) => crossing_between(spans, anchor, normal, self.res, between, each),
+                Err(fault) => Err(Unread::Fault(*fault)),
+            };
+            let (t, hit) = met.map_err(|e| match e {
+                Unread::Halted(halt) => halt,
+                Unread::Fault(fault) => LoftError::Refused(LoftRefusal::RailCrossing {
+                    rail,
+                    at: WireAt::Station { span, f },
+                    fault,
+                }),
+            })?;
             us.push(u);
             ts.push(t);
             targets.push(hit + a0.nudge * (1.0 - f) + a1.nudge * f);
@@ -1577,6 +1638,60 @@ impl<'a> Railed<'a> {
             before = Some(after);
         }
         false
+    }
+
+    /// Refuses `span` where its one rail comes to the loft's middle ([`first_zero`]), looked for from the
+    /// shares `fs` of it, in order. A share where no station can be placed says nothing: the loop names it
+    /// if it asks for one there. A search that ends undecided says nothing either.
+    // perf: four rows of the plain loft and a walk over the rail's spans for each share and each half it
+    // is split to, charged before each piece, the ones that place nothing too.
+    fn meets_middle(
+        &self,
+        span: usize,
+        fs: &[f64],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), LoftError> {
+        if self.centred || self.crossed.len() != 1 {
+            return Ok(());
+        }
+        let columns = self.plain.knots(ParamAxis::U).len();
+        let tiny = 1e-6 * self.size.max(1e-9);
+        let at = |f: f64| {
+            pay(columns.saturating_mul(4), budget, stop)?;
+            match self.arm(span, f, &mut |n| pay(n, budget, stop)) {
+                Ok(arm) => Ok(arm.filter(|a| a.was > tiny)),
+                Err(halt @ (LoftError::Exhausted(_) | LoftError::Stopped(_))) => Err(halt),
+                Err(_) => Ok(None),
+            }
+        };
+        match first_zero(fs, self.res, at)? {
+            Search::Near(place) => Err(LoftError::Refused(LoftRefusal::RailMeetsMiddle {
+                span,
+                place,
+            })),
+            Search::Clear | Search::Undecided => Ok(()),
+        }
+    }
+
+    /// What the one rail sizes the station `f` of the way across `span` by.
+    fn arm(
+        &self,
+        span: usize,
+        f: f64,
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<Option<Arm>, LoftError> {
+        let p = self.placing_by(span, f, each)?;
+        let (Some(&u), Some(&to)) = (p.us.first(), p.targets.first()) else {
+            return Ok(None);
+        };
+        let (middle, dir) = self.middle(&p.row, p.v, span)?;
+        let flat = |v: Vec3| v - dir * v.dot(dir);
+        Ok(Some(Arm {
+            middle,
+            to: flat(to - middle),
+            was: flat(point_at(&p.row, u)? - middle).length(),
+        }))
     }
 
     /// The station `f` of the way across `span`, and whether it was made keeping the side planes.
@@ -1827,6 +1942,28 @@ impl Guides for Railed<'_> {
         }
     }
 
+    fn between(
+        &self,
+        places: &[(usize, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), LoftError> {
+        for wires in places.chunk_by(|a, b| a.0 == b.0) {
+            let Some(&(span, _)) = wires.first() else {
+                continue;
+            };
+            let mut fs: Vec<f64> = wires.iter().map(|&(_, f)| f).collect();
+            if fs.last().is_some_and(|&f| f < 1.0) {
+                fs.push(1.0);
+            }
+            // (without a station they are the ends the even shares began with)
+            if fs.len() > 2 {
+                self.meets_middle(span, &fs, budget, stop)?;
+            }
+        }
+        Ok(())
+    }
+
     fn wide(&self, span: usize, f: f64) -> bool {
         self.rolled
             .as_ref()
@@ -1848,6 +1985,126 @@ impl Guides for Railed<'_> {
         }
         Ok(curve)
     }
+}
+
+/// The even parts of a span its one rail is first read at ([`Railed::meets_middle`]).
+const EIGHTHS: u32 = 8;
+
+/// How often a part of a span is halved ([`first_zero`]).
+const HALVED: u32 = 50;
+
+/// How many places are read in one part of a span at most ([`first_zero`]). A touch takes under a hundred,
+/// and so does a size that the resolution only just tells from none.
+const READ: usize = 512;
+
+/// The size of a station, of its row's, at which one that the resolution hides is as good as none
+/// ([`first_zero`]).
+const LEAST: f64 = 1e-3;
+
+/// What one rail sizes a station by, across the direction it is turned about.
+#[derive(Clone, Copy, Debug)]
+struct Arm {
+    /// The loft's middle.
+    middle: Point3,
+    /// The way from there to the rail.
+    to: Vec3,
+    /// How far the point the rail guides was from it on the plain loft.
+    was: f64,
+}
+
+/// What [`first_zero`] found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Search {
+    /// The loft's middle at a place that was read, where the rail is at it.
+    Near(Point3),
+    /// No such place, every part told clear of one.
+    Clear,
+    /// No such place, and some part neither clear nor halved to an end within [`READ`] places.
+    Undecided,
+}
+
+/// The first place found where the rail, read by `at` as the share of a span, is within `res` of the
+/// loft's middle and the station's size at most [`LEAST`] of its row's: the loft would shrink there to
+/// almost nothing (PF11666).
+///
+/// A station has its size where it stands and says nothing of the way to the next: stations either side of
+/// such a place are sound and the skin between them narrows to almost a point. So the size, the way from
+/// the middle to the rail over how far the guided point was, is followed from each of `fs` to the next. It
+/// is clear over a part whose chord is farther from zero than what `res` is of the size and four times what
+/// the size halfway stands off that chord, and over one that reads the same at both ends and halfway; any
+/// other part is halved.
+///
+/// What is found was read. It says that the rail is at the middle, not that it goes through to the other
+/// side. That a part is clear is no proof (PF11685): a rail that goes to the middle and back within one part
+/// and shows nothing of it at the ends and halfway is missed, so the parts are also those between the last
+/// wires, where the skin is proved to follow the rail.
+///
+/// A rail and a guided point that come to the middle together leave the size as it is, and are not one.
+/// What `at` refuses, a grant spent or a stop, ends the search as it is; that is no answer of the search's.
+fn first_zero(
+    fs: &[f64],
+    res: f64,
+    mut at: impl FnMut(f64) -> Result<Option<Arm>, LoftError>,
+) -> Result<Search, LoftError> {
+    let gone = |a: &Option<Arm>| {
+        a.filter(|a| a.to.length() <= res && a.to.length() <= LEAST * a.was)
+            .map(|a| Search::Near(a.middle))
+    };
+    let size = |a: Arm| a.to * (1.0 / a.was);
+    let mut parts = Vec::new();
+    let mut before: Option<(f64, Option<Arm>)> = None;
+    for &f in fs {
+        let arm = at(f)?;
+        if let Some(found) = gone(&arm) {
+            return Ok(found);
+        }
+        if let Some(b) = before {
+            parts.push((b, (f, arm)));
+        }
+        before = Some((f, arm));
+    }
+    let mut end = Search::Clear;
+    for (a, b) in parts {
+        let mut halves = vec![(a, b, HALVED)];
+        let mut read = 0;
+        while let Some((a, b, left)) = halves.pop() {
+            let f = 0.5 * (a.0 + b.0);
+            if (a.1.is_none() && b.1.is_none()) || f <= a.0 || f >= b.0 {
+                continue;
+            }
+            if left == 0 {
+                // (two sizes that do not meet, as where the guided point goes through the middle)
+                continue;
+            }
+            if read == READ {
+                end = Search::Undecided;
+                break;
+            }
+            read += 1;
+            let arm = at(f)?;
+            if let Some(found) = gone(&arm) {
+                return Ok(found);
+            }
+            if let (Some(p), Some(m), Some(q)) = (a.1, arm, b.1) {
+                let least = (res / p.was.min(q.was)).min(LEAST);
+                let (p, m, q) = (size(p), size(m), size(q));
+                let chord = q - p;
+                let along = chord.dot(chord);
+                let foot = if along > 0.0 {
+                    p + chord * (-p.dot(chord) / along).clamp(0.0, 1.0)
+                } else {
+                    p
+                };
+                let same = p == m && m == q;
+                if same || foot.length() > least + 4.0 * (m - (p + q) * 0.5).length() {
+                    continue;
+                }
+            }
+            halves.push(((f, arm), b, left - 1));
+            halves.push((a, (f, arm), left - 1));
+        }
+    }
+    Ok(end)
 }
 
 /// How far it is from `u0` to `u1` round a closed loop of `n` pieces, signed, the shorter way
@@ -2086,12 +2343,22 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
 /// `centroid`); a station of no length, on `span`, is refused as shrinking.
 pub(super) fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
+    centroid_by(c, span, || Ok(()))
+}
+
+/// [`centroid`], `each` asked before the eight points of each knot span are read.
+pub(super) fn centroid_by(
+    c: &NurbsCurve<3>,
+    span: usize,
+    mut each: impl FnMut() -> Result<(), LoftError>,
+) -> Result<Point3, LoftError> {
     let (mut sum, mut length) = (Vec3::ZERO, 0.0);
     for w in c.knots().windows(2) {
         let [a, b] = *w else { continue };
         if b <= a {
             continue;
         }
+        each()?;
         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
         for (x, wt) in GAUSS_8 {
             let [p, dp] = c.derivs::<2>(mid + half * x, Approach::Above)?;
@@ -2218,15 +2485,229 @@ fn turn_map(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Accuracy, Length, Resolution};
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+    use scx_nurbs::NurbsCurve;
+    use scx_planar::Segment;
 
     use super::super::error::{LoftError, LoftRefusal};
     use super::super::nurbs::curves;
     use super::super::section::{Piece, Placed};
     use super::super::warp::point_at;
-    use super::{Turns, around, half_turned, heading, on_section, section_normals, turns};
+    use super::{
+        Arm, Holds, LoftEnd, Plan, Rail, RailFit, Search, Section, Turns, Unread, around,
+        crossing_between, first_zero, half_turned, heading, on_section, section_normals, turns,
+    };
+    use scx_num::budget::{Budget, Stop};
+
+    /// The way from the middle to a rail, across `f` in eighths: it is found where it goes through zero
+    /// between two of them, within a thousandth of the way from one, where it touches and where it stays
+    /// just inside the resolution; one that stays clear by twice the resolution, passes beside it, or
+    /// shrinks with the section's own point is none. No more than 200 are read, each is charged, and a stop
+    /// raised at the twentieth ends it there.
+    #[test]
+    fn a_way_to_nothing_is_found_between_the_places_read() {
+        let fs: Vec<f64> = (0..=8).map(|i| f64::from(i) / 8.0).collect();
+        let arm = |x: f64, y: f64, was: f64| Arm {
+            middle: Point3::ORIGIN,
+            to: Vec3::new(x, y, 0.0),
+            was,
+        };
+        let ask = |way: &dyn Fn(f64) -> Arm| {
+            let mut seen = 0;
+            let found = first_zero(&fs, 1e-5, |f| {
+                seen += 1;
+                Ok(Some(way(f)).filter(|a| a.was > 1e-6))
+            });
+            assert!(seen < 200, "{seen} places read");
+            match found.expect("read") {
+                Search::Near(_) => true,
+                Search::Clear => false,
+                Search::Undecided => panic!("undecided"),
+            }
+        };
+        for at in [0.0601, 0.1251, 0.43, 0.9999] {
+            assert!(ask(&|f| arm(5.0 * (f - at), 0.0, 5.0)), "{at}");
+        }
+        for (low, found) in [
+            (-1.0, true),
+            (-1e-3, true),
+            (0.0, true),
+            (5e-6, true),
+            (2e-5, false),
+            (0.1, false),
+        ] {
+            let dip = |f: f64| arm(40.0 * (f - 0.43) * (f - 0.43) + low, 0.0, 5.0);
+            assert_eq!(ask(&dip), found, "{low}");
+        }
+        assert!(!ask(&|f| arm(5.0 * (f - 0.43), 1e-3, 5.0)));
+        // (together at one end, and on the way)
+        assert!(!ask(&|f| arm(5.0 * f, 0.0, 4.0 * f)));
+        assert!(!ask(&|f| arm(
+            5.0 * (f - 0.43),
+            0.0,
+            4.0 * (f - 0.43).abs()
+        )));
+        // One size all along, a thousandth of a row whose size the resolution hides, and the doubles beside
+        // it: none leaves two halves like the whole.
+        let least = 1e-3 / 128.0;
+        for (to, found) in [
+            (f64::next_down(least), true),
+            (least, true),
+            (f64::next_up(least), false),
+        ] {
+            assert_eq!(ask(&|_| arm(to, 0.0, 1.0 / 128.0)), found, "{to:e}");
+        }
+        // And as long as the resolution, of a row where a thousandth is more.
+        for (to, found) in [(1e-5, true), (f64::next_up(1e-5), false)] {
+            assert_eq!(ask(&|_| arm(to, 0.0, 3.0)), found, "{to:e}");
+        }
+
+        let read = |budget: &mut Budget, stop: &Stop, raise: bool| {
+            let mut seen = 0;
+            let found = first_zero(&fs, 1e-5, |f| {
+                seen += 1;
+                if raise && seen == 20 {
+                    stop.set();
+                }
+                super::pay(1, budget, stop)?;
+                Ok(Some(arm(5.0 * (f - 0.43), 0.0, 5.0)))
+            });
+            (seen, found)
+        };
+        let mut budget = Budget::new(1 << 20);
+        let (seen, found) = read(&mut budget, &Stop::new(), false);
+        assert!(
+            matches!(found, Ok(Search::Near(_))) && seen > 20,
+            "{seen} {found:?}"
+        );
+        assert_eq!(budget.used(), seen);
+        let short = read(&mut Budget::new(seen - 1), &Stop::new(), false).1;
+        assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+        let (seen, stopped) = read(&mut Budget::new(1 << 20), &Stop::new(), true);
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+        assert_eq!(seen, 20);
+
+        // A size that never settles, a rounding from the limit either way: a part of it is given up after
+        // its share of places, and that is no spent grant.
+        let mut seen = 0_u32;
+        let rough = first_zero(&fs, 1e-5, |_| {
+            seen += 1;
+            let to = if seen.is_multiple_of(2) { 1.0 } else { -1.0 };
+            Ok(Some(arm(to, 0.0, 5.0)))
+        });
+        assert_eq!(rough, Ok(Search::Undecided));
+        assert!(seen <= 9 + 8 * 512, "{seen}");
+    }
+
+    /// The refusal names the two sections, and a section past every count without the next.
+    #[test]
+    fn a_rail_at_the_middle_is_told_with_its_sections() {
+        let told = |span: usize| {
+            let place = Point3::new(1.0, 2.0, 3.0);
+            LoftError::Refused(LoftRefusal::RailMeetsMiddle { span, place }).to_string()
+        };
+        assert!(told(1).contains("between sections 1 and 2, near (1, 2, 3)"));
+        let last = format!("after section {}, near", usize::MAX);
+        assert!(told(usize::MAX).contains(&last));
+    }
+
+    /// A rail of 10,000 spans in one line beside a round section: every reading of it goes over them all,
+    /// charged a span at a time and ended by a stop in the middle, and the search of a loft along it
+    /// passes on that its grant is spent.
+    #[test]
+    fn the_spans_of_a_dense_rail_are_charged_and_polled_at_every_reading() {
+        const SPANS: usize = 10_000;
+        let points: Vec<[f64; 3]> = (0..=SPANS)
+            .map(|i| [5.0, 0.0, 10.0 * i as f64 / SPANS as f64])
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(|i| i as f64));
+        knots.push(SPANS as f64);
+        let knots = scx_nurbs::KnotVector::new(1, knots).expect("knots");
+        let rail = NurbsCurve::new(knots, points, None).expect("a rail");
+        let one = Rail::Nurbs(Arc::new(rail.clone()));
+        let spans = one.spans().expect("spans");
+        let ends = (0.0, SPANS as f64);
+        let read = |halt: usize| {
+            let (stop, mut seen) = (Stop::new(), 0);
+            let at = Point3::new(0.0, 0.0, 6.0);
+            let got = crossing_between(&spans, at, UnitVec3::Z, 1e-5, ends, &mut |n| {
+                seen += 1;
+                if seen == halt {
+                    stop.set();
+                }
+                super::pay(n, &mut Budget::unlimited(), &stop)
+            });
+            (seen, got)
+        };
+        let (seen, got) = read(usize::MAX);
+        assert!(got.is_ok() && seen >= SPANS, "{seen} {got:?}");
+        // (the 5,000th call, about the 2,500th span: each is asked for before it is looked at, and
+        // again before it is read)
+        let (seen, got) = read(5000);
+        assert!(
+            matches!(got, Err(Unread::Halted(LoftError::Stopped(_)))),
+            "{got:?}"
+        );
+        assert_eq!(seen, 5000);
+        let mut seen = 0;
+        let made = one.spans_by(&mut |_| {
+            seen += 1;
+            if seen == 5000 { Err(()) } else { Ok(()) }
+        });
+        assert!(
+            matches!(made, Err(Unread::Halted(()))) && seen == 5000,
+            "{seen}"
+        );
+
+        let ring = |z: f64| {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).expect("a frame");
+            let ring = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+            Section::new(frame, vec![ring])
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let rails = core::slice::from_ref(&rail);
+        let crossed = super::crossed(rails);
+        let tolerance = Accuracy::new(Length::from_mm(4e-3)).expect("a tolerance");
+        let doc = scx_brep::Document::with_resolution(
+            Resolution::new(Length::from_mm(1e-5)).expect("a resolution"),
+        );
+        let holds = Holds {
+            rails: &crossed,
+            within: 4e-3,
+            ..Holds::default()
+        };
+        let sections = [ring(0.0), ring(10.0)];
+        let mut plan =
+            Plan::build(&sections, [LoftEnd::Free; 2], holds, doc, budget, stop).expect("a plan");
+        super::ready(&mut plan, rails, tolerance, budget, stop).expect("ready");
+        let reach = super::Reach::new(1e-5, tolerance);
+        let guides = super::Railed::new(
+            &plan,
+            rails,
+            crossed.clone(),
+            RailFit::Scale,
+            reach,
+            budget,
+            stop,
+        )
+        .expect("guides");
+        let ask = |budget: &mut Budget| guides.meets_middle(0, &[0.0, 0.5, 1.0], budget, stop);
+        let mut all = Budget::new(1 << 30);
+        ask(&mut all).expect("clear");
+        assert!(all.used() >= 5 * SPANS as u64, "{}", all.used());
+        // (in the first reading's walk, and in the last one's)
+        for grant in [SPANS as u64 / 2, all.used() - 1] {
+            let short = ask(&mut Budget::new(grant));
+            assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+        }
+    }
 
     /// The debt for the stations' axis is left out only for sections known to be their own half
     /// turn about one line along the normal, wherever they stand: squares 2 wide whose upper one
@@ -2392,7 +2873,7 @@ mod tests {
     #[test]
     fn a_closest_point_u_on_a_hyperbola_is_the_curves_own_parameter() {
         use super::super::free::Free;
-        let seg = scx_planar::Segment::rational(
+        let seg = Segment::rational(
             Point2::new(2.0, 0.0),
             Point2::new(0.0, 2.0),
             Point2::new(-2.0, 0.0),

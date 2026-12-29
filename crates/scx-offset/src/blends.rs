@@ -3467,7 +3467,7 @@ mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use mitre::Neighbour;
 pub(crate) use relied::Relied;
-pub(crate) use resting::lie_on;
+pub(crate) use resting::{each_side, lie_on};
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
     LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,

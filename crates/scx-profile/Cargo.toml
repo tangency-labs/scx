@@ -1,17 +1,19 @@
 # Written for solidcorex.
 [package]
 name = "scx-profile"
-description = "solidcorex layer 0b: loose profile data (segments, loops, regions) and loose sketch planes, holding any value; the checked forms are scx-planar's"
+description = "Loose profile data (segments, loops, regions) and loose sketch planes, holding any value; the checked forms are scx-planar's"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # scx-num only: an app or another kernel backend builds these from scx-num and this crate
 # (docs/07 §11).
 [dependencies]
-scx-num = { path = "../scx-num" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
 
 [lints]
 workspace = true

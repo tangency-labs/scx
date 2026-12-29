@@ -11,8 +11,8 @@ license.workspace = true
 # "Versions").
 version = "0.1.0"
 rust-version.workspace = true
-# The only crate of the workspace that may be published. LICENSE and NOTICE are copies of the
-# root's, so that the package holds them. `cargo xtask lint` checks both.
+# LICENSE and NOTICE are copies of the root's, so that the package holds them. `cargo xtask lint`
+# checks both, and which crates may be published (xtask/src/publish.rs).
 publish = ["crates-io"]
 
 # The standard library only, so that an application can name the model without a kernel.

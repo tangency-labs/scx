@@ -102,7 +102,7 @@ fn a_use_past_the_last_quarter_reads_the_next_ones_formula() {
         for sense in [Sense::Forward, Sense::Reversed] {
             let net = Form::of(&s).unwrap();
             let using = NetUse::new(net, &p, ext(0.0, 1.0), sense, 1.0);
-            let [suu, _, _] = using.read_at(0.0).unwrap().second.unwrap();
+            let [suu, _, _] = using.read_at(0.0, Ask::Bend).unwrap().second.unwrap();
             assert!(holds(suu.x, here) && !holds(suu.x, before), "{suu:?}");
             let along = using.read_over(0.0, HAIR, Ask::Bend).unwrap();
             let r = along.second.unwrap()[0].x.range();
@@ -129,7 +129,7 @@ fn a_rim_that_ends_at_a_quarter_keeps_its_formula_and_one_past_it_reads_both() {
         Sense::Forward,
         1.0,
     );
-    let [suu, _, _] = within.read_at(0.25).unwrap().second.unwrap();
+    let [suu, _, _] = within.read_at(0.25, Ask::Bend).unwrap().second.unwrap();
     assert!(holds(suu.x, below) && !holds(suu.x, above), "{suu:?}");
     let last = within.read_over(0.25 - HAIR, 0.25, Ask::Bend).unwrap();
     let r = last.second.unwrap()[0].x.range();
@@ -226,7 +226,7 @@ fn bent(points: Vec<[f64; 2]>, weights: Option<Vec<f64>>) -> Curve2 {
 
 /// The `x` of the unit normal a use reads at `t`, and over `[lo, hi]`.
 fn normal_x_at(using: &NetUse<'_>, t: f64) -> Option<Ivl> {
-    Some(using.normal(&using.read_at(t)?)?.x)
+    Some(using.normal(&using.read_at(t, Ask::Normal)?)?.x)
 }
 
 fn normal_x_over(using: &NetUse<'_>, lo: f64, hi: f64) -> Option<Ivl> {
@@ -360,7 +360,7 @@ fn a_rounded_piece_beside_a_run_does_not_say_its_side() {
         // a run whose own ends do not say which way it goes: a rounded piece does not say it
         let p = bent(vec![[up, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 1.0]], None);
         let using = use_of(&s, &p, ext(0.0, 3.0), sense);
-        assert!(using.read_at(1.5).is_none());
+        assert!(using.read_at(1.5, Ask::Bend).is_none());
         assert!(using.read_over(1.25, 1.75, Ask::Normal).is_none());
     }
 }
@@ -449,7 +449,7 @@ fn a_use_on_another_copy_reads_the_surface_there() {
             let same =
                 |r: Vec3<Ivl>, w: Vec3| holds(r.x, w.x) && holds(r.y, w.y) && holds(r.z, w.z);
             for t in [0.0, 0.125, 0.5] {
-                let r = using.read_at(t).unwrap();
+                let r = using.read_at(t, Ask::Bend).unwrap();
                 let (q, su, sv) = truth(t, using.approach(t));
                 let [ru, rv] = r.first.unwrap();
                 assert!(
@@ -524,10 +524,10 @@ fn a_use_past_knots_the_period_does_not_reach_reads_nothing() {
         };
         let p = at(h, h);
         let using = use_of(&s, &p, ext(0.0, 1.0), Sense::Forward);
-        assert!(holds(using.read_at(1.0).unwrap().point.z, 100.0));
+        assert!(holds(using.read_at(1.0, Ask::Bend).unwrap().point.z, 100.0));
         for p in [at(5.0 * h, h), at(-far - 2.0 * h, h), at(4.0 * h, h)] {
             let using = use_of(&s, &p, ext(0.0, 1.0), Sense::Forward);
-            assert!(using.read_at(0.5).is_none());
+            assert!(using.read_at(0.5, Ask::Bend).is_none());
             assert!(using.read_over(0.25, 0.75, Ask::Normal).is_none());
         }
     }

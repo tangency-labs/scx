@@ -1075,6 +1075,7 @@ fn march_piece(
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -1388,6 +1389,7 @@ fn march_piece(
             closes: [None, None],
             past: [false; 2],
             sampled: tracer.sampled,
+            held: tracer.held_walls(&run.held),
             exits: tracer.exits,
             exit_past_end: None,
             joined: run.joined,

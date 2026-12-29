@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 237 (237 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 242 (242 with a doc comment)
 
 ### Entry-point functions
 
@@ -129,7 +129,12 @@
 | `scx_p21::links::Reference` | `struct Reference<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity name supplied by a REFERENCE section. |
 | `scx_p21::links::Resolver` | `struct Resolver<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchanges supplied by the caller, their references bound. Build once for any number of lookups (the module's Work). |
 | `Resolver::new` | `fn new(exchanges: BTreeMap<&'a str, &'a Exchange>) -> Self` | [links.rs](../../crates/scx-p21/src/links.rs) | Index the names within each exchange separately, and bind each reference. |
+| `Resolver::into_root` | `fn into_root(self, document: &str) -> Option<Root<'a>>` | [links.rs](../../crates/scx-p21/src/links.rs) | This with `document` found once, for any number of lookups that start there; `None` for a key not supplied. |
 | `Resolver::resolve` | `fn resolve<'s>(&'s self, document: &'s str, source: u64) -> Result<Target<'a>, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Look up an entity by its local id. Follow references iteratively, including an anchor that names another reference. A DATA id is local to its exchange. |
+| `scx_p21::links::Root` | `struct Root<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A `Resolver` and the one document that lookups start in, found once by its key (`Resolver::into_root`). A lookup compares no names. |
+| `Root::ids` | `fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
+| `Root::gives` | `fn gives(&self, id: u64) -> bool` | [links.rs](../../crates/scx-p21/src/links.rs) | Whether its REFERENCE section gives `id`: one search among the ids. |
+| `Root::resolve` | `fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Resolver::resolve` from this document. |
 | `scx_p21::links::Target` | `struct Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchange and local DATA instance at the end of a reference chain. |
 | `scx_p21::part42::geom::Associated` | `enum Associated` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | An item of a `SURFACE_CURVE`'s `associated_geometry`. |
 | `scx_p21::part42::geom::Axis1` | `struct Axis1` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS1_PLACEMENT`: an origin and a direction, as the file writes them. |

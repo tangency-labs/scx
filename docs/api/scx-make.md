@@ -5,7 +5,7 @@
 
 **Purpose:** Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role.
 
-**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 588 (588 with a doc comment)
+**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 591 (591 with a doc comment)
 
 ### Entry-point functions
 
@@ -533,6 +533,7 @@
 | `Guides::nodes` | `fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Where each rail passes through `wire`, one node per rail in order. |
 | `Guides::station` | `fn station(&self, span: usize, f: f64, skin: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | The station between sections `span` and `span + 1` at the share `f` of the step, from `skin`, the skin's row there: a curve of `skin`'s form (its degree and knots), with segment `j` on `[j, j + 1]` as every wire's. |
 | `Guides::wide` | `fn wide(&self, _span: usize, _f: f64) -> bool` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Whether two wires `f` of the step between sections `span` and `span + 1` apart are too far apart for the skin to follow what the guide makes between them, the rails held or not; the loop then puts a station there. |
+| `Guides::between` | `fn between(&self, _places: &[(usize, f64)], _budget: &mut Budget, _stop: &Stop) -> Result<(), LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Refuses a loft that the guide does not make between the wires at `places`, in order, each the span and the share of it: asked of the last ones, whose skin every rail is held to. Never by default. |
 | `Guides::held` | `fn held(&self) -> Vec<RailHeld>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | The rails held through a section's point farther than the resolution from where they meet it (`LoftCertificate::held`); none by default. |
 
 ### Errors
@@ -597,6 +598,7 @@
 | `scx_make::MAX_FILL_POINTS` | `const MAX_FILL_POINTS: usize` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | Most points a fill passes through (the pin's `fill_general::MAX_FILL_POINTS`). |
 | `scx_make::MAX_HELIX_SKIN_STATIONS` | `const MAX_HELIX_SKIN_STATIONS: usize` | [mod.rs](../../crates/scx-make/src/sweep/mod.rs) | The most intervals `cover_helices` lets a skin with a helix take: twice `MAX_SKIN_STATIONS`, the general skin's, as a helix's turns need a station each `helix_step` of its own turn however little its tangent turns (forty turns of radius 10 take 2685; past about 61 turns of radius 10 or 101 of radius 1 a skin is refused). |
 | `scx_make::MAX_ISO_SPANS` | `const MAX_ISO_SPANS: usize` | [iso.rs](../../crates/scx-make/src/patch/iso.rs) | Most spans of the fill's space each way (the pin's `MAX_ISO_SPANS`). |
+| `scx_make::MAX_MATCHED_SIDES` | `const MAX_MATCHED_SIDES: usize` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | Most sides of `fill_matched`: its first round's stations are at most half the loop's most. |
 | `scx_make::MAX_MATCHED_SPANS` | `const MAX_MATCHED_SPANS: usize` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | Most spans of the height field across the box's longer side (the pin's). |
 | `scx_make::MAX_SIDES` | `const MAX_SIDES: usize` | [mod.rs](../../crates/scx-make/src/patch/mod.rs) | The most sides of an n-sided patch (the pin's limit). |
 | `scx_make::MAX_SKIN_STATIONS` | `const MAX_SKIN_STATIONS: usize` | [mod.rs](../../crates/scx-make/src/sweep/mod.rs) | The most stations `fractions` gives (SolidCraft's). |
@@ -606,6 +608,7 @@
 | `scx_make::MIN_SIDES` | `const MIN_SIDES: usize` | [mod.rs](../../crates/scx-make/src/patch/mod.rs) | The fewest sides of an n-sided patch. |
 | `scx_make::MIN_SKIN_STATIONS` | `const MIN_SKIN_STATIONS: usize` | [mod.rs](../../crates/scx-make/src/sweep/mod.rs) | The fewest stations `fractions` gives (SolidCraft's). |
 | `scx_make::MIN_STRENGTH` | `const MIN_STRENGTH: f64` | [across.rs](../../crates/scx-make/src/patch/across.rs) | The smallest tangent strength (the pin's `MIN_STRENGTH`): across two curves the section's curvature at the edge grows as `1 / strength^2`, so at 0.1 it turns 100 times as sharply as at strength 1, a crease to the eye. |
+| `scx_make::RING_LENGTH_SAMPLES` | `const RING_LENGTH_SAMPLES: usize` | [ring.rs](../../crates/scx-make/src/patch/ring.rs) | Chords an edge's length is measured by (the pin's `RING_LENGTH_SAMPLES`). |
 | `scx_make::SEW_FACES` | `const FACES: core::ops::RangeInclusive<usize>` | [sewn.rs](../../crates/scx-make/src/sewn.rs) | Fewest and most faces of a sewn solid (the pin's `sew_impl` bounds). |
 | `scx_make::TWIST_TOLERANCE` | `const TWIST_TOLERANCE: f64` | [bicubic.rs](../../crates/scx-make/src/patch/bicubic.rs) | How far apart, with `Corners::Checked`, the two twists at a corner may be (the pin's `100 MODEL_TOL`). |
 | `scx_make::loft::DRAFT_MOST_ANGLE` | `const DRAFT_MOST_ANGLE: f64` | [build.rs](../../crates/scx-make/src/loft/build.rs) | The largest draft a `LoftEnd::Drafted` takes either way: 85 degrees, in radians (the pin's `DRAFT_MOST_ANGLE`). |
@@ -720,6 +723,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_make::MAX_FILL_POINTS` | `MAX_FILL_POINTS` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::MAX_HELIX_SKIN_STATIONS` | `MAX_HELIX_SKIN_STATIONS` | [mod.rs](../../crates/scx-make/src/sweep/mod.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::MAX_ISO_SPANS` | `MAX_ISO_SPANS` | [iso.rs](../../crates/scx-make/src/patch/iso.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
+| `scx_make::MAX_MATCHED_SIDES` | `MAX_MATCHED_SIDES` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::MAX_MATCHED_SPANS` | `MAX_MATCHED_SPANS` | [matched.rs](../../crates/scx-make/src/patch/matched.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::MAX_PIECES` | [`scx-surface`](scx-surface.md) `MAX_PIECES` | [frames.rs](../../crates/scx-surface/src/frames.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::MAX_SIDES` | `MAX_SIDES` | [mod.rs](../../crates/scx-make/src/patch/mod.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
@@ -760,6 +764,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_make::PolyhedronFaces` | `PolyhedronFaces` | [polyhedron.rs](../../crates/scx-make/src/polyhedron.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::PolyhedronFault` | `PolyhedronFault` | [polyhedron.rs](../../crates/scx-make/src/polyhedron.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::PrismFaces` | `PrismFaces` | [prism.rs](../../crates/scx-make/src/prism.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
+| `scx_make::RING_LENGTH_SAMPLES` | `RING_LENGTH_SAMPLES` | [ring.rs](../../crates/scx-make/src/patch/ring.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::RadialCone` | `RadialCone` | [radial.rs](../../crates/scx-make/src/radial.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::RadialFaces` | `RadialFaces` | [radial.rs](../../crates/scx-make/src/radial.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |
 | `scx_make::Rail` | `Rail` | [rail.rs](../../crates/scx-make/src/sweep/rail.rs) | [lib.rs](../../crates/scx-make/src/lib.rs) |

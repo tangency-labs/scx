@@ -815,6 +815,9 @@ pub enum PatchUnsupported {
         /// Whether the patch folds.
         folded: bool,
     },
+    /// A solve of [`iso_fill`]'s inside met a pivot not positive and finite, or gave a result not
+    /// finite. It doesn't say why, nor that no fill exists.
+    IsoSingular,
     /// A loop [`iso_fill`] has no layout for: fewer than three corners not in four pieces
     /// (the pin's ring takes four); the sides given and the corners among them.
     IsoLayout {
@@ -960,6 +963,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
+            Self::Unsupported(PatchUnsupported::IsoSingular) => "patch_iso_singular",
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
             Self::Unsupported(PatchUnsupported::CrownRoom) => "patch_crown_room",
             Self::Unsupported(PatchUnsupported::CrownLoop { .. }) => "patch_crown_loop",
@@ -1031,12 +1035,12 @@ pub use iso::{
     IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, iso_fill,
 };
 pub use matched::{
-    Across as MatchedAcross, FADE_SHARE, FIRST_SIDE_STATIONS, MAX_FILL_POINTS, MAX_MATCHED_SPANS,
-    MatchedFill, MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn,
-    fill_matched, fill_matched_held, stands_as_height_field,
+    Across as MatchedAcross, FADE_SHARE, FIRST_SIDE_STATIONS, MAX_FILL_POINTS, MAX_MATCHED_SIDES,
+    MAX_MATCHED_SPANS, MatchedFill, MatchedSpec, Station as MatchedStation,
+    StationsFn as MatchedStationsFn, fill_matched, fill_matched_held, stands_as_height_field,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
-pub use ring::{RingBreak, RingEdge, ring_breaks};
+pub use ring::{RING_LENGTH_SAMPLES, RingBreak, RingEdge, ring_breaks};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];

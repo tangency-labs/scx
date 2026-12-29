@@ -1408,6 +1408,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     ];
     assert_eq!(files.len(), WANT.len(), "{files:?}");
     let mut words = std::collections::BTreeMap::<String, usize>::new();
+    // The documents that are not the part's dimensioning standard (#2344).
+    let mut documents = std::collections::BTreeMap::<&str, usize>::new();
     let mut kept = [0; 4];
     for (file, (short, tolerances, dimensions, counted, skipped)) in files.iter().zip(WANT) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -1458,6 +1460,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
                 Skip::CentreNotOfOneFace => found.skipped[1] += 1,
                 Skip::NoValue => found.skipped[2] += 1,
                 Skip::NoItems => found.skipped[3] += 1,
+                Skip::Standard { .. } => *documents.entry(short).or_default() += 1,
                 other => panic!("{name} #{} {other:?}", s.entity),
             }
         }
@@ -1480,6 +1483,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
             kept[3] += p.pmi.targets.len();
         }
     }
+    let passed = [("ctc_05", 1), ("ftc_07", 1), ("ftc_10", 1), ("stc_07", 3)];
+    assert_eq!(documents.into_iter().collect::<Vec<_>>(), passed);
     // The two of a whole part are `overall`'s, above.
     assert_eq!(kept, [102, 268, 358, 21]);
     assert!(words.is_empty(), "{words:?}");

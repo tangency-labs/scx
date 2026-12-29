@@ -720,6 +720,81 @@ pub(crate) fn room(
     breaks(out, changes, made, corners, budget, cx)
 }
 
+/// The most work the crossing test spends on one pair of a chamfer and a wall it was held at (row
+/// PF11295): these are few, and a pair left open is a debt on the result. Two that touch
+/// at a point take the most.
+const WALL_WORK: u64 = 1 << 16;
+
+/// What [`cross_beside`] found.
+#[derive(Debug, Default)]
+pub(crate) struct Beside {
+    /// The first pair proved to cross: its made face, and where.
+    pub(crate) crossed: Option<(FaceId, Point3)>,
+    /// The made face of each pair the test left open at its own cap, each once.
+    pub(crate) open: Vec<FaceId>,
+}
+
+/// Whether a pair of `pairs`, a made face and a face beside it, is proved to cross. The pairs share
+/// at most [`WALL_WORK`] each on average; one that this leaves open is listed, one that
+/// what is left of `budget` cuts short is the budget's end.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`]. What was asked before either is paid.
+pub(crate) fn cross_beside(
+    out: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside, InsertError> {
+    let mut beside = Beside::default();
+    let mut own = WALL_WORK.saturating_mul(pairs.len() as u64);
+    for &(made, wall) in pairs {
+        crate::insert::spend(budget, stop)?;
+        let short = budget.remaining() < own;
+        let mut share = Budget::new(own.min(budget.remaining()));
+        let asked = scx_check::faces_cross_pairs(out, &[(made, wall)], &mut share, stop);
+        // a charge that fails is recorded, so it leaves more used than the share holds
+        let used = share.used().min(share.limit());
+        budget.record(used);
+        own -= used;
+        let (found, undecided) = match asked {
+            Ok(answer) => answer,
+            Err(CheckError::Exhausted { .. }) if !short => {
+                beside.open.push(made);
+                continue;
+            }
+            Err(CheckError::Exhausted { .. }) => return Err(spent(budget)),
+            Err(e) => return Err(lift(e)),
+        };
+        if let Some(at) = found.iter().find_map(|f| match f {
+            Finding::FacesCross { witness, .. } => Some(*witness),
+            _ => None,
+        }) {
+            beside.crossed = Some((made, at));
+            return Ok(beside);
+        }
+        let mut open = undecided.iter().filter_map(left_open).peekable();
+        if open.peek().is_none() {
+            continue;
+        }
+        if short && open.any(|(_, lost)| lost) {
+            return Err(spent(budget));
+        }
+        beside.open.push(made);
+    }
+    beside.open.sort_unstable();
+    beside.open.dedup();
+    Ok(beside)
+}
+
+/// The refusal of a test that what was left of `budget` cut short.
+const fn spent(budget: &Budget) -> InsertError {
+    InsertError::Exhausted(Exhausted {
+        limit: budget.limit(),
+    })
+}
+
 /// The crossing half of [`room`]: whether a new face of `out` breaks through a wall. Asked
 /// alone of a trim that is not the result (`insert`'s `no_room`), where a loop left outside
 /// its face is what the crease trim is for.
@@ -1318,6 +1393,43 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_testkit::bodies::made;
     use std::sync::Arc;
+
+    /// Row PF11295: a pair is paid for as it is asked, and one the caller's budget cuts short is the
+    /// budget's end at every size, never a pair with no crossing.
+    #[test]
+    fn a_pair_beside_cut_short_by_the_caller_is_the_budgets_end() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(1.0, 2.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = made::cylinder(&frame, Length::from_mm(2.0), Length::from_mm(3.0), &doc)
+            .unwrap()
+            .body;
+        let side = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let caps = body.faces().map(Face::id).filter(|&f| f != side);
+        let pairs: Vec<_> = caps.map(|f| (side, f)).collect();
+        let stop = Stop::new();
+        let mut whole = Budget::new(1 << 40);
+        let found = cross_beside(&body, &pairs, &mut whole, &stop).unwrap();
+        assert!(
+            found.crossed.is_none() && found.open.is_empty(),
+            "{found:?}"
+        );
+        assert!(whole.used() >= pairs.len() as u64);
+        for limit in 0..whole.used() {
+            let mut short = Budget::new(limit);
+            let e = cross_beside(&body, &pairs, &mut short, &stop);
+            assert!(
+                matches!(e, Err(InsertError::Exhausted(_))),
+                "{limit}: {e:?}"
+            );
+            assert!(short.used() > 0, "{limit}");
+        }
+        stop.set();
+        let e = cross_beside(&body, &pairs, &mut Budget::unlimited(), &stop);
+        assert!(matches!(e, Err(InsertError::Stopped)), "{e:?}");
+    }
 
     /// Row PF9223: a net 51 long, all but 1 of it over its first 1e-9 of `u`. 6e-15 past its slow
     /// end is 6e-15 in space and is held; past its fast end it is 3e-4, and stays; as does a

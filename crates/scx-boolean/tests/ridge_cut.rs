@@ -282,3 +282,97 @@ fn a_cut_that_meets_only_the_corner_of_a_closed_wall() {
         }
     }
 }
+
+/// The creases a check lists, and the rest of its list.
+fn listed(found: scx_check::Findings) -> (usize, Vec<scx_check::Finding>) {
+    let all = found.list.len();
+    let crease = |f: &scx_check::Finding| match f {
+        scx_check::Finding::SurfaceFlaw { flaw, .. } => {
+            matches!(flaw, scx_surface::Flaw::Crease { .. })
+        }
+        _ => false,
+    };
+    let rest: Vec<_> = found.list.into_iter().filter(|f| !crease(f)).collect();
+    (all - rest.len(), rest)
+}
+
+/// The tent's own check names its crease, and so does the check of what a cut leaves of it; the new
+/// edges that cross the crease turn there as their crossing does and are not named (PF11407). The
+/// check of the cut as an edit of the tent does not name the crease again (PF11304): the tent had it.
+/// Against the other operand, which has not that surface, it is named.
+#[test]
+fn a_cut_over_a_crease_is_named_for_the_crease_alone() {
+    let block = block([4.0, 4.0, -1.0], [6.0, 6.0, 2.0]);
+    let (full, edited) = (scx_check::Scope::Full, scx_check::Scope::Feature);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for at in [0.3, 0.5] {
+            let tent = tent(at);
+            let alone = scx_check::check(&tent, &mut cx, full).unwrap();
+            assert_eq!(listed(alone), (1, vec![]));
+            for (a, b, op) in [
+                (&tent, &block, BooleanOp::Subtract),
+                (&tent, &block, BooleanOp::Union),
+                (&tent, &block, BooleanOp::Intersect),
+                // the tool's crease, on a face it gives the block
+                (&block, &tent, BooleanOp::Subtract),
+            ] {
+                let made = combined(a, b, op, proofs);
+                let whole = scx_check::check(&made, &mut cx, full).unwrap();
+                assert_eq!(listed(whole), (1, vec![]), "{proofs:?} {at} {op:?}");
+                let since_tent = scx_check::check_edit(&made, &tent, &mut cx, edited).unwrap();
+                assert_eq!(listed(since_tent), (0, vec![]), "{proofs:?} {at} {op:?}");
+                let since_block = scx_check::check_edit(&made, &block, &mut cx, edited).unwrap();
+                assert_eq!(listed(since_block), (1, vec![]), "{proofs:?} {at} {op:?}");
+            }
+        }
+    }
+}
+
+/// Two walls of the tool cross nine creases of the lens each, every one a turn of about a degree.
+#[test]
+fn a_cut_over_many_creases_is_named_for_the_crease_alone() {
+    let (body, _, _) = lens(50, &Frame::WORLD, 0.0);
+    let tool = block([4.1, 4.1, 0.8], [5.9, 5.9, 3.0]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = combined(&body, &tool, BooleanOp::Subtract, proofs);
+        let whole = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+        assert_eq!(listed(whole), (1, vec![]), "{proofs:?}");
+    }
+}
+
+/// Crossings that meet the crease aslant, on a turned box, and curved, on a rod.
+#[test]
+fn a_slanted_or_a_round_cut_over_a_crease_is_named_for_the_crease_alone() {
+    let aslant = Frame::new(
+        Point3::new(5.0, 5.0, 0.0),
+        Vec3::Z,
+        Vec3::new(3.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let turned = block_on(&aslant, [-1.0, -1.0, -1.0], [1.0, 1.0, 2.0]);
+    let foot = Frame::new(Point3::new(5.0, 4.7, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let [radius, height] = [1.5, 3.0].map(Length::from_mm);
+    let rod = scx_testkit::bodies::made::cylinder(&foot, radius, height, &Document::default())
+        .unwrap()
+        .body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for at in [0.3, 0.5] {
+            for (name, tool) in [("turned", &turned), ("rod", &rod)] {
+                for op in [BooleanOp::Subtract, BooleanOp::Union, BooleanOp::Intersect] {
+                    let made = combined(&tent(at), tool, op, proofs);
+                    let whole = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert_eq!(listed(whole), (1, vec![]), "{name} {proofs:?} {at} {op:?}");
+                }
+            }
+        }
+    }
+}

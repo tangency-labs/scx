@@ -15,11 +15,11 @@
 use scx_num::domain::ParamDomain;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::{Closed, Definition, Motion, Procedural, Profile, Shape, Sweep, TURN};
-use crate::approximate::BoxJet;
+use crate::approximate::{BoxJet, factorial};
 
 /// The highest total order [`Procedural::partials_over_piece`] gives: a proof's Taylor sum to
 /// order 6 of the second partials.
@@ -274,6 +274,17 @@ impl Profile {
             Shape::Meridian(m) => Some(m.carried(curve_on::<V, K>(m.source(), piece, t, axis)?)),
         }
     }
+
+    /// The Taylor coefficients of [`Profile::on_piece`] over `t`, to order `K`, `V = K + 1`.
+    fn series<const V: usize, const K: usize>(
+        &self,
+        piece: (f64, f64),
+        t: Ivl,
+    ) -> Option<Vec<Vec3<Ivl>>> {
+        let p = self.on_piece::<V, K>(None, piece, t, 0)?;
+        let at = |k: usize| Vec3::new(p.x.at(k, 0), p.y.at(k, 0), p.z.at(k, 0));
+        Some((0..=K).map(at).collect())
+    }
 }
 
 impl Sweep {
@@ -290,9 +301,19 @@ impl Sweep {
         if span != screw.span_of(along.1, Approach::Below) {
             return None;
         }
-        let g = (self.profile).on_piece::<W, MAX_WALL_ORDER>(None, across, v, 1)?;
-        let p = screw.on_span(span, BoxJet::<W>::variable(u, 0), g);
-        Some(BoxJet::partials(&[p.x, p.y, p.z]))
+        // no storage past the order asked: a normal's reading asks for 1, a bend's for 2
+        let of = match N {
+            0 | 1 => self.profile.series::<2, 1>(across, v)?,
+            2 => self.profile.series::<3, 2>(across, v)?,
+            _ => self.profile.series::<W, MAX_WALL_ORDER>(across, v)?,
+        };
+        let c = screw.coefficients::<N>(span, u, &of);
+        Some(SurfaceJet::from_fn(|i, j| {
+            let scale = Ivl::from(factorial(i) * factorial(j));
+            c.get(i, j).map_or([Ivl::whole(); 3], |c| {
+                [c.x * scale, c.y * scale, c.z * scale]
+            })
+        }))
     }
 }
 

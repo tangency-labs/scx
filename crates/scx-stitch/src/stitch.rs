@@ -14,7 +14,7 @@ use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
-use crate::edges::{Edges, Met, joined_ends, met_seams, set_joined};
+use crate::edges::{Edges, Met, joined_ends, match_ends_at_limit, met_seams, set_joined};
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::orient::Fill;
 use crate::own::Own;
@@ -427,6 +427,8 @@ fn stitched_on(
         }
         found = joined_ends(&tested);
         met = Some(tested);
+    } else if let Some(gap) = gap {
+        match_ends_at_limit(sheets, &ix, &mut found, gap, budget, cx.stop)?;
     }
     let groups = identify_pairs(&items, &found, cx.stop)?;
     ix.group_of = group_of(items.len(), &groups);

@@ -1,32 +1,34 @@
 # Written for solidcorex.
 [package]
 name = "scx-surfacing"
-description = "solidcorex feature family: fair, fill and bridge surfaces (research 88 PT31, PT32 and PT37, research 89)"
+description = "Fair, fill and bridge surfaces"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
-scx-bodyq = { path = "../scx-bodyq" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.1.0" }
 # A law extension up to a target trims its strip by it (KC-23).
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-check = { path = "../scx-check" }
-scx-curve = { path = "../scx-curve" }
+scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-check = { path = "../scx-check", version = "=0.1.0" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
 # Fairing edits faces through scx-local's control-net edit (PT31).
-scx-local = { path = "../scx-local" }
-scx-make = { path = "../scx-make" }
-scx-num = { path = "../scx-num" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-planar = { path = "../scx-planar" }
+scx-local = { path = "../scx-local", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
 # The hole a fill patches is scx-repair's selected loop (PT32).
-scx-repair = { path = "../scx-repair" }
-scx-stitch = { path = "../scx-stitch" }
+scx-repair = { path = "../scx-repair", version = "=0.1.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.1.0" }
 # A patch sheet's faces are on NURBS surfaces (KC-5).
-scx-surface = { path = "../scx-surface" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [dev-dependencies]
 # The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).

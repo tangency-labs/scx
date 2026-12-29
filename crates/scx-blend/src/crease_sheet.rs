@@ -80,8 +80,7 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
-    VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, UvSide, VertexId,
 };
 use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -1168,32 +1167,7 @@ impl Inside {
             };
             steps.push((f, step.wall));
         }
-        let map = |o: &Origin| match *o {
-            Origin::Operand(op, Entity::Face(f)) if op == Operand::from_raw(1) => {
-                piece_of(f).unwrap_or(Origin::Free)
-            }
-            Origin::Operand(..) => Origin::Free,
-            o => o,
-        };
-        let fix = |os: &mut Origins| *os = Origins::new(os.iter().map(map).collect());
-        stitched
-            .faces
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched
-            .edges
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched
-            .vertices
-            .created
-            .iter_mut()
-            .for_each(|(_, os)| fix(os));
-        stitched.faces.coincident.clear();
-        stitched.edges.coincident.clear();
-        stitched.vertices.coincident.clear();
+        of_the_body(&mut stitched, piece_of);
         let result = &done.body;
         let ib = &imprint.body;
         let mut faces: Vec<FaceId> = ib
@@ -3037,6 +3011,15 @@ fn ring_order(uses: &[RegionUse], edges: &[RegionEdge], rising: bool) -> Option<
     ])
 }
 
+/// The origins of a stitch of the lamina (operand 1) on the body, in the body's own terms: a piece
+/// of the lamina is what `piece_of` says it stands for, all else of an operand is new.
+fn of_the_body(stitched: &mut Changes, piece_of: impl Fn(FaceId) -> Option<Origin>) {
+    stitched.map_operand_origins(|op, e| match e {
+        Entity::Face(f) if op == Operand::from_raw(1) => piece_of(f).into_iter().collect(),
+        _ => Vec::new(),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3364,5 +3347,27 @@ mod tests {
             ]
         );
         assert!(loop_order(&[use_(0), use_(1)], &edges).is_none());
+    }
+
+    /// An edge that took in one of the lamina's names what the piece stands for in the body: a
+    /// link's edge, or nothing.
+    #[test]
+    fn what_an_edge_took_from_the_lamina_is_the_bodys() {
+        let lamina = |e: Entity| Origin::Operand(Operand::from_raw(1), e);
+        let (piece, other) = (FaceId::from_raw(4), FaceId::from_raw(5));
+        let link = Origin::Edge(EdgeId::from_raw(7));
+        let merge = |survivor, taken| Merge {
+            survivor: EdgeId::from_raw(survivor),
+            absorbed: Vec::new(),
+            taken,
+        };
+        let mut stitched = Changes::default();
+        stitched.edges.merged = vec![
+            merge(1, vec![lamina(Entity::Face(piece))]),
+            merge(2, vec![lamina(Entity::Face(other))]),
+            merge(3, vec![lamina(Entity::Edge(EdgeId::from_raw(8)))]),
+        ];
+        of_the_body(&mut stitched, |f| (f == piece).then_some(link));
+        assert_eq!(stitched.edges.merged, [merge(1, vec![link])]);
     }
 }
