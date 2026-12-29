@@ -54,13 +54,17 @@
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
 //! - **Local spline surfaces** on faces (AP242 editions 2–4) are read for open,
-//!   continuous degree-one products in both axes. The build expands explicit
-//!   `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE` terms on the same parameters,
+//!   continuous patches of degree one in both axes or two in both axes.
+//!   For quadratics, exact knot insertion retains double interior knots.
+//!   The build expands explicit `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE`
+//!   terms on the same parameters,
 //!   with positive weights and exact unity of the scaled basis. It reports
 //!   [loss of the local basis](Note::LocalRefinementLost) before recognition.
 //!   The grid is limited to 4096 nodes and 65,536 node-term pairs per face.
-//!   [Refusals](BuildError::LocalSpline) name the form and face. Locally
-//!   refined curves and volumes remain unread.
+//!   Conversion requires a simple instance used directly by a face. Complex
+//!   instances still count in the unused surface report and the AP242
+//!   edition 1 warning. [Refusals](BuildError::LocalSpline) name the form
+//!   and face. Locally refined curves and volumes remain unread.
 //!
 //! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it

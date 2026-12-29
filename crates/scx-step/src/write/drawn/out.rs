@@ -70,6 +70,7 @@ const fn key(record: Record) -> (u8, usize) {
         Record::General(k) => (5, k),
         Record::Overall(k) => (6, k),
         Record::Unspecified(k) => (7, k),
+        Record::Surface(k) => (8, k),
     }
 }
 

@@ -536,8 +536,9 @@ pub fn skin_turned<const D: usize, E: From<SkinError>>(
 /// How two pieces of a [`skin_joined`] meet at a section.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Joint<const D: usize> {
-    /// Each ends free: a corner.
-    Corner,
+    /// A corner. The piece before it comes in, and the one after it leaves, with this derivative of the
+    /// section's control points across the surface; free where it is `None`.
+    Corner([Option<Across<D>>; 2]),
     /// Both with this derivative of the section's control points across the surface.
     Tangent(Across<D>),
 }
@@ -545,7 +546,7 @@ pub enum Joint<const D: usize> {
 /// The open surface through `sections` at `params` in pieces that meet at the sections `joints` (inner
 /// ones, increasing) as each says, every piece the [`skin`] of its own sections as in
 /// [`skin_cornered`]. At a [`Joint::Tangent`] the parameter is a knot of multiplicity `degree - 1`.
-/// The ends are free.
+/// The surface starts and ends with the derivatives `ends`, free where one is `None`.
 ///
 /// # Errors
 ///
@@ -555,17 +556,29 @@ pub fn skin_joined<const D: usize>(
     params: &[f64],
     degree: usize,
     joints: &[(usize, Joint<D>)],
+    ends: &[Option<Across<D>>; 2],
 ) -> Result<Skinned<D>> {
     let at: Vec<_> = joints
         .iter()
-        .map(|(k, j)| (*k, matches!(j, Joint::Corner)))
+        .map(|(k, j)| (*k, matches!(j, Joint::Corner(_))))
         .collect();
-    pieces(sections, params, degree, &at, |k, _| {
+    let last = sections.count().saturating_sub(1);
+    let [start, end] = ends;
+    pieces(sections, params, degree, &at, |k, approach| {
         let here = joints.binary_search_by_key(&k, |(j, _)| *j).ok();
-        Ok(match here.and_then(|i| joints.get(i)) {
-            Some((_, Joint::Tangent((points, weights)))) => tangent(points, weights.as_deref()),
-            _ => Edge::Point,
-        })
+        let held = match here.and_then(|i| joints.get(i)) {
+            Some((_, Joint::Tangent(way))) => Some(way),
+            Some((_, Joint::Corner([into, on]))) => match approach {
+                Approach::Below => into.as_ref(),
+                Approach::Above => on.as_ref(),
+            },
+            None if k == 0 => start.as_ref(),
+            None if k == last => end.as_ref(),
+            None => None,
+        };
+        Ok(held.map_or(Edge::Point, |(points, weights)| {
+            tangent(points, weights.as_deref())
+        }))
     })
 }
 
@@ -729,7 +742,7 @@ fn across<const D: usize>(
 
 /// The open surface through `sections` at `params` in pieces that meet at the sections `corners`
 /// (inner ones, increasing), each made on its own ([`skin_cornered`]): it ends at a corner `k` as
-/// `edge(k, approach)` says, from below for the piece before it. Where a corner is given with `false`
+/// `edge(k, approach)` says, from below for the piece before it, and so at its first and last section. Where a corner is given with `false`
 /// the pieces have one tangent there, and its parameter is a knot of multiplicity `degree - 1`.
 fn pieces<const D: usize, E: From<SkinError>>(
     sections: &CompatibleCurves<D>,
@@ -757,16 +770,8 @@ fn pieces<const D: usize, E: From<SkinError>>(
             .ok_or_else(|| defect("a skin's corner is no inner section"))?;
         let piece = CompatibleCurves::from_curves(&curves)
             .map_err(|_| defect("the pieces of a skin with corners do not join"))?;
-        let start = if from == 0 {
-            Edge::Point
-        } else {
-            edge(from, Approach::Above)?
-        };
-        let end = if to == last {
-            Edge::Point
-        } else {
-            edge(to, Approach::Below)?
-        };
+        let start = edge(from, Approach::Above)?;
+        let end = edge(to, Approach::Below)?;
         let held = [&start, &end]
             .iter()
             .filter(|e| !matches!(e, Edge::Point))

@@ -26,7 +26,7 @@
 //! - **How a number is shown** ([`scx_step::pmi::Formats`]) is not in the document: it changes no
 //!   limit.
 //!
-//! Notes, general tolerances, and the tolerances of the whole part and of the faces without one
+//! Notes, surface requirements, general tolerances and tolerances of the part or faces without one
 //! of their own are left out and named ([`Omission::Kind`]), and so is a dimension or a tolerance
 //! that says more than is written of it ([`Omission::Unsaid`]).
 //!
@@ -142,6 +142,7 @@ pub(super) fn sections(
     };
     kind(pmi.notes.len(), Record::Note);
     kind(pmi.general.len(), Record::General);
+    kind(pmi.surfaces.len(), Record::Surface);
     kind(pmi.overall.len(), Record::Overall);
     kind(pmi.unspecified.len(), Record::Unspecified);
     // Once where everything is written, and once more for each time something is left out: what
@@ -294,6 +295,7 @@ fn items(pmi: &Pmi<On>, record: Record) -> Vec<On> {
             NoteOn::Record(record) => items(pmi, *record),
         }),
         Record::General(_) => None,
+        Record::Surface(k) => pmi.surfaces.get(k).map(|s| s.faces.clone()),
         Record::Overall(k) => pmi.overall.get(k).map(|t| t.items.clone()),
         Record::Unspecified(k) => pmi.unspecified.get(k).map(|t| t.items.clone()),
     };
@@ -311,6 +313,7 @@ const fn place(r: Record) -> (u8, usize) {
         Record::General(k) => (5, k),
         Record::Overall(k) => (6, k),
         Record::Unspecified(k) => (7, k),
+        Record::Surface(k) => (8, k),
     }
 }
 
@@ -329,7 +332,8 @@ fn marks<'a>(
             4 => pmi.notes.len(),
             5 => pmi.general.len(),
             6 => pmi.overall.len(),
-            _ => pmi.unspecified.len(),
+            7 => pmi.unspecified.len(),
+            _ => pmi.surfaces.len(),
         };
         if k >= count {
             return Err(QifError::NoSuchRecord { record: m.record });
@@ -458,6 +462,7 @@ impl<'a> Work<'a, '_> {
             general: _,
             overall: _,
             unspecified: _,
+            surfaces: _,
         } = pmi;
         let mark = |record: Record| marks.get(&place(record)).copied();
         let poll = || stop.check().map_err(|_| QifError::Cancelled);

@@ -1,0 +1,101 @@
+points 1
+pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94
+
+point apart
+  note The slot goes through the base: two pieces. 19.703703704 mm³. With s = |x - 3| the crown is y = 3 - s²/6 + s³/54; the slot takes 4 ∫ max(0, y - max(0, h)) ds from s = 0 to 1 off 31.5.
+  mode sample
+  param h -0.1
+  param nurbs off
+  param rim sharp
+  pin {"area":55.82041070363505,"edges":24,"faces":12,"outcome":"valid","rank":4,"vertices":16,"volume":19.703703703703706}
+  expect match
+
+point apart_round
+  note The cut's two edges on the crown rounded 0.1. One round on an edge of each piece. The slot goes through the base: two pieces. 19.687306532 mm³, from the section with the arc of a circle 0.1 from the crown and from the slot.
+  mode sample
+  param h -0.1
+  param nurbs off
+  param rim round
+  pin {"area":55.47910601732341,"edges":30,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":19.68730653151647}
+  expect match
+
+point joined
+  note The slot stops above the base: one piece with two straight slot walls. 21.703703704 mm³. With s = |x - 3| the crown is y = 3 - s²/6 + s³/54; the slot takes 4 ∫ max(0, y - max(0, h)) ds from s = 0 to 1 off 31.5.
+  mode sample
+  param h 0.5
+  param nurbs off
+  param rim sharp
+  pin {"area":63.820410703635034,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":21.703703703703706}
+  expect match
+
+point joined_nurbs
+  note NURBS twin of joined: The slot stops above the base: one piece with two straight slot walls. 21.703703704 mm³. With s = |x - 3| the crown is y = 3 - s²/6 + s³/54; the slot takes 4 ∫ max(0, y - max(0, h)) ds from s = 0 to 1 off 31.5.
+  mode sample
+  param h 0.5
+  param nurbs on
+  param rim sharp
+  pin {"area":63.82041070363504,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":21.703703703703706}
+  expect match
+
+point joined_round
+  note The cut's two edges on the crown rounded 0.1. The slot stops above the base: one piece with two straight slot walls. 21.687306532 mm³, from the section with the arc of a circle 0.1 from the crown and from the slot.
+  mode sample
+  param h 0.5
+  param nurbs off
+  param rim round
+  pin {"area":63.479106017323396,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":21.68730653151647}
+  expect match
+
+point joined_round_nurbs
+  note NURBS twin of joined_round: The cut's two edges on the crown rounded 0.1. The slot stops above the base: one piece with two straight slot walls. 21.687306532 mm³, from the section with the arc of a circle 0.1 from the crown and from the slot.
+  mode sample
+  param h 0.5
+  param nurbs on
+  param rim round
+  pin {"area":63.47910320425955,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":21.687306531516477}
+  expect match
+
+point joined_chamfer
+  note The cut's two edges on the crown chamfered 0.1. The slot stops above the base: one piece with two straight slot walls. D59 (each foot 0.1 along its face) gives 21.684422482 mm³. solidcore's feet are where a circle of radius 0.1 tan(a/2) touches both, a the angle at the edge: 21.683878525. Prove owes ChamferAlong.
+  mode sample
+  param h 0.5
+  param nurbs off
+  param rim chamfer
+  pin {"area":63.477065634714535,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":21.683878525312842}
+  expect truth 21.684422482 tol 0.00001 bug spline-wall-chamfer-feet-at-the-tangent
+
+point joined_chamfer_nurbs
+  note NURBS twin of joined_chamfer: The cut's two edges on the crown chamfered 0.1. The slot stops above the base: one piece with two straight slot walls. D59 (each foot 0.1 along its face) gives 21.684422482 mm³. solidcore's feet are where a circle of radius 0.1 tan(a/2) touches both, a the angle at the edge: 21.683878525. Prove owes ChamferAlong.
+  mode sample
+  param h 0.5
+  param nurbs on
+  param rim chamfer
+  pin {"area":63.477065634714535,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":21.68387852531284}
+  expect truth 21.684422482 tol 0.00001 bug spline-wall-chamfer-feet-at-the-tangent
+
+point crown
+  note The slot is cut in the crown alone: its floor runs out into the crown on both sides. 31.425193134 mm³. With s = |x - 3| the crown is y = 3 - s²/6 + s³/54; the slot takes 4 ∫ max(0, y - max(0, h)) ds from s = 0 to 1 off 31.5.
+  mode sample
+  param h 2.95
+  param nurbs off
+  param rim sharp
+  pin {"area":64.17908003042746,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":31.425193133648776}
+  expect match
+
+point crown_round
+  note The cut's two edges on the crown rounded 0.1. The slot is cut in the crown alone: its floor runs out into the crown on both sides. 31.425184824 mm³, from the section with the arc of a circle 0.1 from the crown and from the slot.
+  mode sample
+  param h 2.95
+  param nurbs off
+  param rim round
+  pin {"area":64.17890662284917,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":31.425184824461297}
+  expect match
+
+point crown_chamfer
+  note The cut's two edges on the crown chamfered 0.1. The slot is cut in the crown alone: its floor runs out into the crown on both sides. D59 (each foot 0.1 along its face) gives 31.421491201 mm³. solidcore's feet are where a circle of radius 0.1 tan(a/2) touches both, a the angle at the edge: 31.419813252. Prove owes ChamferAlong.
+  mode sample
+  param h 2.95
+  param nurbs off
+  param rim chamfer
+  pin {"area":64.16960866957864,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":31.41981325162578}
+  expect truth 31.421491201 tol 0.00001 bug spline-wall-chamfer-feet-at-the-tangent

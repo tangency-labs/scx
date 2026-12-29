@@ -129,6 +129,7 @@ mod intersect;
 mod invert;
 mod iso;
 mod joint;
+mod kept_side;
 mod match_side;
 mod meet;
 mod meet_curvature;
@@ -144,6 +145,7 @@ mod offset;
 mod on_plane;
 mod one_plane;
 pub mod one_to_one;
+mod part_foot;
 pub mod parting;
 pub mod patch;
 mod pcurve;
@@ -202,7 +204,7 @@ pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use drop_trace::trace_drop;
 pub use edit::UvMap;
-pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart};
+pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart, PastSteps};
 pub use error::{Size, SurfaceError};
 pub use extend::{
     ACROSS_STOP, AcrossOffset, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Held,
@@ -215,7 +217,8 @@ pub use extend::{
     ruled_short_of_crossing, short_of_poles, swept_along_net,
 };
 pub use fit_pcurve::{
-    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
+    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, PcurveStart, fit_pcurve,
+    spline_pcurve,
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
@@ -237,7 +240,7 @@ pub use health::{
     flat_corners, internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
     step_has_direction, step_rounding, step_turns_back,
 };
-pub use hull::{BezierPatch, Hull, Hulls};
+pub use hull::{BezierPatch, CutGaps, Hull, Hulls, Parts};
 pub use intersect::{
     ClosedCrossing, Contact, CurveSurfaceHit, MeetBy, OnSurface, PathPlaneError, PathPlaneMeet,
     PathPoint, closed_crossing, curve_on_surface, curve_within_nurbs, intersect_curve,
@@ -248,6 +251,7 @@ pub use intersect::{
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
+pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
@@ -261,9 +265,9 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_on_row, circle_row_gap,
     flat_projection, is_chart_image, is_projection, lifts_in_kind, near_form, pcurve_of,
-    pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
-    rounding_covers_radius, row_on_wall, row_path, ruling_past_apex, samples_bound_a_turn,
-    spline_off_plane, standing_of, standing_rounding, twin_pcurve,
+    pcurve_of_projection, pcurve_standing, pcurve_standing_from, pcurve_through, phased_helix,
+    phased_row, rounding_covers_radius, row_on_wall, row_path, ruling_past_apex,
+    samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;
@@ -306,7 +310,10 @@ pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
 pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
-pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
+pub use trim_image::{
+    HEADING_PIECES, ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_heading, certify_image,
+    certify_stretch, heads_within,
+};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};
 pub use volume_map::{

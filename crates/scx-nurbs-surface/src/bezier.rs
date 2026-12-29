@@ -570,6 +570,34 @@ pub fn patches_within(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Patch>> 
         .collect()
 }
 
+/// Each span of `n` along `axis` with a part of `lo..hi` of some width, and that part, in order, as
+/// [`patches_within`] reads them: what [`patch_on`] is asked with. `None` where there are more than
+/// `most`: the walk looks up that many knots and one more, however many the net has.
+#[must_use]
+pub fn spans_within(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+    most: usize,
+) -> Option<Vec<(usize, f64, f64)>> {
+    let t = n.knots(axis);
+    let (first, last) = n.knot_vector(axis).ends();
+    let (hi, mut from) = (hi.min(last), lo.max(first));
+    let mut out = Vec::new();
+    while from < hi {
+        if out.len() >= most {
+            return None;
+        }
+        // the first knot past `from`: a repeated knot is stepped over whole
+        let next = t.partition_point(|&k| k <= from);
+        let to = t.get(next)?.min(hi);
+        out.push((next.checked_sub(1)?, from, to));
+        from = to;
+    }
+    Some(out)
+}
+
 /// How far at most a point of `part`, a net taken for `n` over `uv` alone (its restriction there,
 /// cut in floating point), lies from `n`'s own at the same parameters: proved, so what is proved
 /// of `part` holds of `n` over `uv` but for this. `None` where the two do not have the same

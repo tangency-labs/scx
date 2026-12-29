@@ -211,6 +211,7 @@ fn given(pmi: &Pmi<On>, record: Record) -> bool {
         Record::General(k) => k < pmi.general.len(),
         Record::Overall(k) => k < pmi.overall.len(),
         Record::Unspecified(k) => k < pmi.unspecified.len(),
+        Record::Surface(k) => k < pmi.surfaces.len(),
     }
 }
 

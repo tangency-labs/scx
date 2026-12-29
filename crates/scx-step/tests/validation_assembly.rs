@@ -29,8 +29,8 @@ use scx_testkit::bodies::Kind as Shape;
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
-    round_in_a_cube, run, sheet, stood_off,
+    Opened, at, block, cells, cube_with_a_flap, described, file, frame, gaps_inside, open, open_as,
+    plate, round_in_a_cube, run, sheet, stood_off,
 };
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
@@ -1760,4 +1760,37 @@ fn of_an_assembly_that_was_cut_nothing_differs() {
         }
     }
     assert!(cut.iter().all(|&n| n > 0), "{cut:?}");
+}
+
+/// An assembly's values are found by the description of their property too, and those of the parts
+/// it places: the answers are the same ones, and a wrong number of children differs.
+#[test]
+fn an_assemblys_values_described_as_checks_are_compared() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let named = open(&text).compare();
+    let (other, n) = described(&text, "assembly");
+    assert_eq!(n, 2);
+    assert_eq!(open(&other).compare(), named);
+    let (both, n) = described(&other, "geometric");
+    // Each of the cube's four values has a property, and the centre of each of its four places.
+    assert_eq!(n, 4 + 4);
+    let opened = open(&both);
+    assert_eq!(opened.compare(), named);
+    let of = needed(
+        &opened.ex,
+        &opened.parts,
+        Some(&opened.import.read.products),
+    );
+    assert_eq!(of, [0]);
+    let wrong = replaced(
+        &both,
+        "('number of children',4.)",
+        "('number of children',5.)",
+    );
+    let children = of_kind(&open(&wrong).compare(), Kind::Children);
+    let (stated, found) = (Value::Count(5), Value::Count(4));
+    let [(On::Part(_), outcome)] = children[..] else {
+        panic!("{children:?}")
+    };
+    assert_eq!(outcome, Outcome::Differs { stated, found });
 }

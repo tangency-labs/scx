@@ -598,6 +598,11 @@ fn joined(rb: f64, q: f64) -> Brep {
 /// both radii, the seam at two places: closed, facing out, within its bounds, enclosing the body's
 /// volume to its bound times its area, and with no more triangles on one side than the other
 /// needs twice over (its frame scaled at the waist, 24.999 took four times 25.001's).
+///
+/// PF11279: the frame stretched at the waist turned triangles over where a side crosses one of
+/// its lines, and the face was refused. At 24.99 the corner has passed one triangle, at 25.001
+/// the triangles are flat in `uv` and fold on the surface, and at 24.9995 one lies between the
+/// rail and its chord, which is cut for it.
 #[test]
 fn rounded_junction_of_nearly_equal_cylinders_meshes() {
     use scx_tess::{TessSpec, tessellate};
@@ -605,7 +610,9 @@ fn rounded_junction_of_nearly_equal_cylinders_meshes() {
 
     let (chord, angle) = (0.1, 0.3);
     let mut counts = Vec::new();
-    for (rb, q) in [(24.999, 0.0), (25.001, 37.0)] {
+    let bodies = [(24.999, 0.0), (25.001, 37.0)];
+    let turned = [(24.99, 0.0), (25.001, 0.0), (24.9995, 1.0)];
+    for (rb, q) in bodies.into_iter().chain(turned) {
         let at = format!("radius {rb}, turned {q}");
         let body = joined(rb, q);
         let spec = TessSpec::new(Length::from_mm(chord), body.resolution())

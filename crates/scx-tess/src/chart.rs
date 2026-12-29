@@ -8,8 +8,11 @@
 //! throughout, so its Delaunay triangles join neighbouring lines, not points far apart in
 //! space that one scale puts near.
 //!
-//! The map is one to one and increasing along each axis, so a triangulation in the chart is
-//! one in `uv`; nothing is held to the chord in the chart (every bound reads `uv` and space).
+//! The map is one to one and increasing along each axis. Scaled, a triangulation in the chart
+//! is one in `uv`. Warped it need not be: a side straight in the chart bends in `uv` at each line
+//! it crosses, so three points nearly in line can run one way round in the chart and the other in
+//! `uv` ([`crate::curved::refine`] joins those triangles the other way). Nothing is held to the
+//! chord in the chart (every bound reads `uv` and space).
 
 use scx_num::vector2d::Point2;
 

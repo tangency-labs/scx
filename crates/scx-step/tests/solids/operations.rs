@@ -567,8 +567,8 @@ fn a_build_that_does_not_end() {
     assert_eq!(build(u64::MAX, true).0.unwrap_err(), BuildError::Cancelled);
     assert_eq!(build(all, false).0.unwrap().findings.undecided, []);
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
-    for part in 0..20 {
-        let why = match build(all * part / 20, false).0 {
+    for part in 0..80 {
+        let why = match build(all * part / 80, false).0 {
             Err(why) => why,
             // The tree is done, all of it, and the check of the body has what is left: where that is
             // too little, it says what it has not decided.

@@ -7,13 +7,14 @@
 //! The hulls themselves ([`Hull`], [`Hulls`]) and the certified Bézier extraction they read
 //! ([`scx_nurbs_surface::bezier`]) live with the NURBS surface, which keeps them.
 
+use core::cmp::Ordering;
 use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
 
-use scx_nurbs_surface::NurbsSurface;
-use scx_nurbs_surface::bezier::patches_over;
+use scx_nurbs_surface::bezier::{patch_on, patches_over, spans_within};
 pub use scx_nurbs_surface::hull::{Hull, Hulls};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -99,6 +100,148 @@ impl Surface {
 }
 
 impl Surface {
+    /// The Bézier patches of a NURBS surface, or of a procedural surface's net with its pad, over
+    /// `uv` alone, counted and not yet made ([`Parts::made`]): together their hulls hold the surface
+    /// over all of `uv`. Along a direction the net repeats in, `uv` may lie on any copy of it, and
+    /// each patch is given on the net's own, over every place a point of `uv` may be read there
+    /// ([`NurbsSurface::home_off`]). `None` for the analytic kinds, where `uv` has no width or runs
+    /// past the domain of a net that does not repeat, and where there are more than `most`: the
+    /// count stops there.
+    #[must_use]
+    pub fn bezier_parts_over(&self, uv: &Extent2d, most: usize) -> Option<Parts<'_>> {
+        let (net, pad) = net_of(self)?;
+        let (us, u_cut) = home_parts(net, ParamAxis::U, uv.x_min(), uv.x_max(), most)?;
+        let (vs, v_cut) = home_parts(net, ParamAxis::V, uv.y_min(), uv.y_max(), most)?;
+        let count = us.len().checked_mul(vs.len())?;
+        (count <= most).then_some(Parts {
+            net,
+            pad,
+            spans: [us, vs],
+            at_cut: [u_cut, v_cut],
+        })
+    }
+}
+
+/// The patches [`Surface::bezier_parts_over`] counted.
+#[derive(Clone, Debug)]
+pub struct Parts<'s> {
+    net: &'s NurbsSurface<3>,
+    pad: f64,
+    /// Each span met along `u` and along `v`, and the part of it.
+    spans: [Vec<(usize, f64, f64)>; 2],
+    /// Whether the box holds a parameter on the net's cut, along `u` and along `v`.
+    at_cut: [bool; 2],
+}
+
+/// How far apart one net's two sides are at its cuts ([`NurbsSurface::cut_gap`]), each read once:
+/// infinite where it has no bound.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CutGaps([Option<f64>; 2]);
+
+impl Parts<'_> {
+    /// How many patches there are, one at least.
+    #[must_use]
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        let [us, vs] = &self.spans;
+        us.len() * vs.len()
+    }
+
+    /// Each patch, `u` spans outer, put through `of`. A point on the cut may be read from either
+    /// side of it ([`NurbsSurface::home`]), on the net's own copy as on any other, and a patch has
+    /// one of the two: where the box holds the cut the patches are widened by how far apart the
+    /// sides are, kept in `gaps`, which are this net's alone.
+    ///
+    /// `pay` is asked for the units of each piece of work before it is done: one for a patch, and
+    /// one for each block of a cut's rows ([`NurbsSurface::cut_gap_paid`]), a rational net's asked
+    /// for once more, for nothing, before it is read again. A gap not read to its end is not kept.
+    /// `None` where a patch or a gap has no bound, or `of` gives none.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`; nothing more is done then.
+    pub fn made<T, E>(
+        &self,
+        gaps: &mut CutGaps,
+        mut pay: impl FnMut(u64) -> Result<(), E>,
+        mut of: impl FnMut(BezierPatch) -> Option<T>,
+    ) -> Result<Option<Vec<T>>, E> {
+        let n = self.net;
+        let mut pad = self.pad;
+        for (axis, (cut, kept)) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip(self.at_cut.into_iter().zip(&mut gaps.0))
+        {
+            if !cut {
+                continue;
+            }
+            let gap = if let Some(gap) = *kept {
+                gap
+            } else {
+                let gap = n.cut_gap_paid(axis, &mut pay)?;
+                *kept.insert(gap.unwrap_or(f64::INFINITY))
+            };
+            if !gap.is_finite() {
+                return Ok(None);
+            }
+            // nothing for sides equal to the bit, not the least outward rounding
+            if gap > 0.0 {
+                pad = (Ivl::from(pad) + Ivl::from(gap)).hi;
+            }
+        }
+        let [us, vs] = &self.spans;
+        let mut out = Vec::with_capacity(self.len());
+        for &(su, a, b) in us {
+            for &(sv, c, d) in vs {
+                pay(1)?;
+                let patch = patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, d));
+                let Some(x) = patch.and_then(|patch| of(BezierPatch { patch, pad })) else {
+                    return Ok(None);
+                };
+                out.push(x);
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+/// `lo..hi` along `axis` as parts of the net's own spans that hold every parameter of it moved home,
+/// wherever the rounding of the move takes it ([`NurbsSurface::home_off`]), and whether one of them
+/// lies on the net's cut. `None` where there is no such cover, or it has more than `most` parts
+/// ([`Surface::bezier_parts_over`]).
+#[allow(clippy::type_complexity)]
+fn home_parts(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+    most: usize,
+) -> Option<(Vec<(usize, f64, f64)>, bool)> {
+    let (a, b) = n.knot_vector(axis).ends();
+    if lo.partial_cmp(&hi) != Some(Ordering::Less) {
+        return None;
+    }
+    if a <= lo && hi <= b {
+        let cut = n.period(axis).is_some() && (lo == a || hi == b);
+        return Some((spans_within(n, axis, lo, hi, most)?, cut));
+    }
+    let off = Ivl::from(n.home_off(axis, lo, hi)?);
+    let (lo, hi) = ((Ivl::from(lo) - off).lo, (Ivl::from(hi) + off).hi);
+    let copies = n.copies_met(axis, lo, hi)?;
+    let mut out = Vec::new();
+    // One copy more each way: an end on the cut may be past it by the rounding of its move.
+    #[allow(clippy::cast_precision_loss)]
+    for m in (copies.start() - 1..=copies.end() + 1).map(|m| m as f64) {
+        let from = n.turned_home(axis, m, Ivl::from(lo)).lo.max(a);
+        let to = n.turned_home(axis, m, Ivl::from(hi)).hi.min(b);
+        if from < to {
+            out.extend(spans_within(n, axis, from, to, most - out.len())?);
+        }
+    }
+    (!out.is_empty()).then_some((out, true))
+}
+
+impl Surface {
     /// The one patch of [`Surface::bezier_patches`] whose knot-span rectangle holds `uv`, the
     /// same bits as there, made alone and kept with the net
     /// ([`NurbsSurface::kept_patch_holding`]): for a caller that reads a few patches of a net of
@@ -175,6 +318,12 @@ impl BezierPatch {
     pub fn uv(&self) -> Option<Extent2d> {
         let p = &self.patch;
         Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)
+    }
+
+    /// The patch's degrees along `u` and `v`.
+    #[must_use]
+    pub const fn degrees(&self) -> (usize, usize) {
+        self.patch.degrees
     }
 
     /// The patch's certified hull; `None` where a weight is not provably positive or a value
@@ -276,11 +425,12 @@ impl BezierPatch {
 mod tests {
     use super::*;
     use crate::{Sphere, Torus};
+    use scx_num::budget::Stop;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{Approach, KnotVector};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use std::sync::Arc;
 
@@ -295,6 +445,314 @@ mod tests {
 
     fn whole() -> Extent2d {
         Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("box"))
+    }
+
+    /// PF7284: a box on any copy of a closed net, over its cut too, is covered by the parts given:
+    /// each point of it lies in the hull of one, by the ranges along four directions. A box past the
+    /// end of a net that does not repeat has none.
+    #[test]
+    fn the_parts_over_a_box_hold_it_on_every_copy_of_a_closed_net() {
+        let Surface::Nurbs(n) = torus_nurbs() else {
+            panic!("a net")
+        };
+        let open = Surface::Nurbs(Arc::clone(&n));
+        let past = Extent2d::from_bounds(-0.4, 0.2, 0.3, 0.6).unwrap_or_else(|| panic!("box"));
+        assert!(open.bezier_parts_over(&past, 64).is_none());
+        let closed = Surface::Nurbs(n.with_smooth_periods());
+        let dirs = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(1.0, -2.0, 0.7)];
+        for (a, b, c, d) in [
+            (0.1, 0.2, 0.3, 0.9),
+            (-1.0, 0.0, -1.0, 0.0),
+            (-0.4, 0.3, 0.2, 0.6),
+            (7.3, 7.9, -3.2, -2.7),
+        ] {
+            let uv = Extent2d::from_bounds(a, c, b, d).unwrap_or_else(|| panic!("box"));
+            let parts = parts(&closed, &uv);
+            let hulls: Vec<Hull> = parts.iter().filter_map(BezierPatch::hull).collect();
+            assert_eq!(hulls.len(), parts.len());
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    let at = |lo: f64, hi: f64, k: i32| lo + (hi - lo) * f64::from(k) / 12.0;
+                    let p = closed.point(Point2::new(at(a, b, i), at(c, d, j)));
+                    let held = hulls.iter().any(|h| {
+                        dirs.iter().all(|&d| {
+                            let (r, x) = (h.range_along(d), (p - Point3::ORIGIN).dot(d));
+                            r.lo - 1e-12 <= x && x <= r.hi + 1e-12
+                        })
+                    });
+                    assert!(held, "{uv:?} {i} {j}");
+                }
+            }
+        }
+    }
+
+    /// Every part of `s` over `uv`, made with nothing to pay.
+    fn parts(s: &Surface, uv: &Extent2d) -> Vec<BezierPatch> {
+        let parts = (s.bezier_parts_over(uv, 64)).unwrap_or_else(|| panic!("parts"));
+        let free = |_| Ok::<_, ()>(());
+        (parts
+            .made(&mut CutGaps::default(), free, Some)
+            .ok()
+            .flatten())
+        .unwrap_or_else(|| panic!("made"))
+    }
+
+    /// PF7284: a net of four spans, closed along `axis` with its two sides `gap` apart at the cut:
+    /// a square of side 1 drawn along `y`, far out, where a stated period allows such a gap.
+    fn stepped(axis: ParamAxis, gap: f64, at: Vec3, quadratic: bool) -> Surface {
+        let round = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [gap, 0.0]];
+        let mut row: Vec<[f64; 2]> = round.to_vec();
+        let mut knots = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+        let mut degree = 1;
+        if quadratic {
+            // each side with its own middle point: the same square
+            row = round
+                .windows(2)
+                .flat_map(|w| [w[0], [0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1])]])
+                .chain([round[4]])
+                .collect();
+            knots = [
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ]
+            .to_vec();
+            degree = 2;
+        }
+        let points: Vec<[f64; 3]> = row
+            .iter()
+            .flat_map(|&[x, z]| [1.0e4, 10001.0].map(|y| [x + at.x, y + at.y, z + at.z]))
+            .collect();
+        let around = KnotVector::new(degree, knots).unwrap_or_else(|e| panic!("{e}"));
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let net = Net::new(row.len(), 2, points).unwrap_or_else(|e| panic!("{e}"));
+        let n = NurbsSurface::new(around, along, net, None).unwrap_or_else(|e| panic!("{e}"));
+        let n = if axis == ParamAxis::U { n } else { n.swapped() };
+        Surface::Nurbs(Arc::new(
+            n.with_stated_period(axis).unwrap_or_else(|e| panic!("{e}")),
+        ))
+    }
+
+    /// PF7284: a point on the cut of a closed net is read from either side, the net's own copy as
+    /// any other. The parts of a box that ends there hold both, at each end, along each axis, in
+    /// each degree, moved far off; a box clear of the cut is not widened.
+    #[test]
+    fn the_parts_over_a_box_ending_at_the_cut_hold_both_sides_of_it() {
+        let gap = 5e-6;
+        for (axis, quadratic, at) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .flat_map(|x| [false, true].map(|q| (x, q)))
+            .flat_map(|(x, q)| [Vec3::ZERO, Vec3::new(3.0, 500.0, -7.0)].map(|at| (x, q, at)))
+        {
+            let s = stepped(axis, gap, at, quadratic);
+            let over = |lo: f64, hi: f64| {
+                let uv = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(lo, 0.0, hi, 1.0),
+                    ParamAxis::V => Extent2d::from_bounds(0.0, lo, 1.0, hi),
+                };
+                let uv = uv.unwrap_or_else(|| panic!("box"));
+                let hulls = parts(&s, &uv).into_iter().map(|p| p.hull());
+                let ranges =
+                    hulls.map(|h| h.unwrap_or_else(|| panic!("hull")).range_along(Vec3::X));
+                ranges.reduce(Ivl::hull).unwrap_or_else(|| panic!("one"))
+            };
+            for (lo, hi) in [
+                (0.75, 1.0),
+                (0.0, 0.25),
+                (0.0, 1.0),
+                (1.75, 2.0),
+                (1.0, 1.25),
+                (-0.25, 0.0),
+                (0.9, 1.1),
+            ] {
+                let r = over(lo, hi);
+                assert!(
+                    r.lo <= at.x && at.x + gap <= r.hi,
+                    "{axis:?} {quadratic} {lo} {hi}: {r:?}"
+                );
+            }
+            // the last side but its end, 0.5 long and up to it
+            let r = over(0.75, 0.875);
+            assert!((r.lo - at.x - 0.5).abs() < 1e-5 && (r.hi - at.x - 1.0).abs() < 1e-12);
+            assert!((r.lo - at.x - 0.5 - 0.5 * gap).abs() < 1e-12, "{r:?}");
+        }
+    }
+
+    /// PF7284: parts are counted before one is made, no more than asked for, and each piece of work
+    /// is paid for before it is done.
+    #[test]
+    fn parts_are_counted_to_a_limit_and_paid_for_one_by_one() {
+        let s = stepped(ParamAxis::U, 5e-6, Vec3::ZERO, false);
+        let of = |lo: f64, hi: f64, most: usize| {
+            let uv = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap_or_else(|| panic!("box"));
+            s.bezier_parts_over(&uv, most).map(|p| p.len())
+        };
+        assert_eq!((of(0.0, 1.0, 4), of(0.0, 1.0, 3)), (Some(4), None));
+        assert_eq!((of(0.1, 0.2, 1), of(0.1, 0.2, 0)), (Some(1), None));
+        // a thousand turns, over the limit in the first of them
+        assert_eq!(of(0.1, 1000.0, 3), None);
+        // two turns from knot to knot: eight spans, and at each end a hair of the next, where the
+        // rounding of a move home may take the end's point
+        assert_eq!((of(0.5, 2.5, 9), of(0.5, 2.5, 10)), (None, Some(10)));
+        let uv = whole();
+        let parts = (s.bezier_parts_over(&uv, 4)).unwrap_or_else(|| panic!("parts"));
+        // the cut's one unit, then one a patch
+        for stop in 0..=5_u64 {
+            let (mut paid, mut made) = (0, 0);
+            let pay = |units: u64| {
+                if paid + units > stop {
+                    return Err(());
+                }
+                paid += units;
+                Ok(())
+            };
+            let got = parts.made(&mut CutGaps::default(), pay, |p| {
+                made += 1;
+                Some(p)
+            });
+            assert_eq!(got.is_ok(), stop == 5);
+            assert_eq!(made, stop.saturating_sub(1));
+        }
+        // the gap is read once for one net
+        let (mut gaps, mut paid) = (CutGaps::default(), Vec::new());
+        for _ in 0..2 {
+            let mut units = 0;
+            let pay = |u: u64| {
+                units += u;
+                Ok::<_, ()>(())
+            };
+            assert!(matches!(parts.made(&mut gaps, pay, Some), Ok(Some(p)) if p.len() == 4));
+            paid.push(units);
+        }
+        assert_eq!(paid, [5, 4]);
+    }
+
+    /// PF7284: the parts over a box whole periods away hold every point as it is read there, where the
+    /// net has a span at one end or the other no longer than the rounding of the move home.
+    #[test]
+    fn the_parts_over_a_far_box_hold_each_point_where_it_is_read() {
+        let round = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let points: Vec<[f64; 3]> = round
+            .iter()
+            .flat_map(|&[x, z]| [0.0, 1.0].map(|y| [x, y, z]))
+            .collect();
+        let mut past = 0;
+        for short in [two_to(-52), two_to(-40), two_to(-26)] {
+            let last = [short, 0.25, 0.5, 1.0, 1.0 + short];
+            let mut first = last.map(|t| -t);
+            first.reverse();
+            for at in [last, first, last.map(|t| 0.7 * t), first.map(|t| 0.7 * t)] {
+                let knots = [&at[..1], &at, &at[4..]].concat();
+                let around = KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e}"));
+                let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+                let along = along.unwrap_or_else(|e| panic!("{e}"));
+                let net = Net::new(5, 2, points.clone()).unwrap_or_else(|e| panic!("{e}"));
+                let n = NurbsSurface::new(around, along, net, None);
+                let n = n.and_then(|n| n.with_period(ParamAxis::U));
+                let n = Arc::new(n.unwrap_or_else(|e| panic!("{e}")));
+                let (s, p) = (Surface::Nurbs(Arc::clone(&n)), at[4] - at[0]);
+                for k in [
+                    -1.0e9,
+                    -1024.0,
+                    -3.0,
+                    -1.0,
+                    1.0,
+                    2.0,
+                    7.0,
+                    1.0e6,
+                    1_073_741_824.0,
+                ] {
+                    for (i, j) in [(0, 1), (2, 3), (3, 4), (1, 3)] {
+                        let (lo, hi) = (at[i] + k * p, at[j] + k * p);
+                        if lo >= hi {
+                            continue; // no box: the short span is lost in the shift
+                        }
+                        let uv = Extent2d::from_bounds(lo, 0.0, hi, 1.0);
+                        let uv = uv.unwrap_or_else(|| panic!("box"));
+                        let hulls: Vec<Hull> = parts(&s, &uv)
+                            .iter()
+                            .map(|p| p.hull().unwrap_or_else(|| panic!("hull")))
+                            .collect();
+                        let mid = 0.5 * (lo + hi);
+                        for t in [lo, lo.next_up(), mid, hi.next_down(), hi] {
+                            let p = s.point(Point2::new(t, 0.5));
+                            let held = hulls.iter().any(|h| {
+                                [Vec3::X, Vec3::Z, Vec3::new(1.0, 0.0, 1.0)]
+                                    .iter()
+                                    .all(|&d| {
+                                        let (r, x) =
+                                            (h.range_along(d), (p - Point3::ORIGIN).dot(d));
+                                        r.lo - 1e-12 <= x && x <= r.hi + 1e-12
+                                    })
+                            });
+                            assert!(held, "{short} {at:?} {k} {t}: {p:?}");
+                            // a point the exact move alone does not account for
+                            let home = n.home(ParamAxis::U, t, Approach::Above).0;
+                            let exact = (-1..=1).any(|m| {
+                                let own = n.turned_home(ParamAxis::U, k + f64::from(m), t.into());
+                                own.lo <= home && home <= own.hi
+                            });
+                            past += usize::from(!exact);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(past > 100, "{past}");
+    }
+
+    /// PF7284: a cut's rows are read a block at a time, `pay` asked before each, the net rational or
+    /// not: a stop inside them ends the walk there and keeps no gap.
+    #[test]
+    fn a_stop_inside_a_cuts_rows_ends_the_walk_there() {
+        let long = 1000_u32;
+        let Surface::Nurbs(n) = stepped(ParamAxis::U, 5e-6, Vec3::ZERO, false) else {
+            panic!("a net")
+        };
+        let row = |i: usize| *n.points().get(i, 0).unwrap_or_else(|| panic!("a row"));
+        let points: Vec<[f64; 3]> = (0..5)
+            .flat_map(|i| (0..long).map(move |j| (i, f64::from(j))))
+            .map(|(i, y)| [row(i)[0], 1.0e4 + y, row(i)[2]])
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..long).map(f64::from));
+        knots.push(f64::from(long - 1));
+        for (weights, asked) in [(None, 16), (Some(vec![2.0; points.len()]), 32)] {
+            let net = |p| Net::new(5, long as usize, p).unwrap_or_else(|e| panic!("{e}"));
+            let weights =
+                weights.map(|w| Net::new(5, long as usize, w).unwrap_or_else(|e| panic!("{e}")));
+            let along = KnotVector::new(1, knots.clone()).unwrap_or_else(|e| panic!("{e}"));
+            let s = NurbsSurface::new(
+                n.knot_vector(ParamAxis::U).clone(),
+                along,
+                net(points.clone()),
+                weights,
+            );
+            let s = s.and_then(|s| s.with_stated_period(ParamAxis::U));
+            let s = Surface::Nurbs(Arc::new(s.unwrap_or_else(|e| panic!("{e}"))));
+            let uv = Extent2d::from_bounds(0.75, 0.0, 1.0, 0.5).unwrap_or_else(|| panic!("box"));
+            let parts = (s.bezier_parts_over(&uv, 4)).unwrap_or_else(|| panic!("parts"));
+            assert_eq!(parts.len(), 1);
+            let mut gaps = CutGaps::default();
+            for last in 1..=asked {
+                let (stop, mut calls) = (Stop::new(), 0);
+                let pay = |_| {
+                    calls += 1;
+                    if calls == last {
+                        stop.set();
+                    }
+                    stop.check()
+                };
+                assert!(parts.made(&mut gaps, pay, Some).is_err());
+                assert_eq!((calls, gaps.0), (last, [None; 2]));
+            }
+            let mut units = 0;
+            let pay = |u: u64| {
+                units += u;
+                Ok::<_, ()>(())
+            };
+            assert!(matches!(parts.made(&mut gaps, pay, Some), Ok(Some(p)) if p.len() == 1));
+            assert_eq!(units, 17);
+            assert!(matches!(gaps.0, [Some(g), None] if (5e-6..5.1e-6).contains(&g)));
+        }
     }
 
     fn torus_nurbs() -> Surface {

@@ -171,7 +171,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp, Membership, NoItems, boolean, merge};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins, UseGeom};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, UseGeom};
 use scx_check::{Finding, Undecided};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_local::LocalError;
@@ -7576,43 +7576,7 @@ fn fill_heights(
 /// says that entity stands for, and the tool's coincidences dropped: the edit then names only
 /// the body it edited.
 pub(crate) fn operand_origins(mut c: Changes, of: impl Fn(Entity) -> Vec<Origin>) -> Changes {
-    let map = |os: &[Origin]| -> Vec<Origin> {
-        let mut out: Vec<Origin> = os
-            .iter()
-            .flat_map(|o| match *o {
-                Origin::Operand(op, e) if op.raw() == 1 => of(e),
-                Origin::Operand(..) => vec![Origin::Free],
-                o => vec![o],
-            })
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        if out.len() > 1 {
-            out.retain(|o| *o != Origin::Free);
-        }
-        out
-    };
-    for (_, os) in &mut c.faces.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for (_, os) in &mut c.edges.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for (_, os) in &mut c.vertices.created {
-        *os = Origins::new(map(os.as_slice()));
-    }
-    for m in &mut c.faces.merged {
-        m.taken = map(&m.taken);
-    }
-    for m in &mut c.edges.merged {
-        m.taken = map(&m.taken);
-    }
-    for m in &mut c.vertices.merged {
-        m.taken = map(&m.taken);
-    }
-    c.faces.coincident.clear();
-    c.edges.coincident.clear();
-    c.vertices.coincident.clear();
+    c.map_operand_origins(|op, e| if op.raw() == 1 { of(e) } else { Vec::new() });
     c
 }
 

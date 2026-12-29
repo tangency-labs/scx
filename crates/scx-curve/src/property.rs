@@ -45,7 +45,6 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{PI, TAU};
 
-use scx_algo::error::EvalError;
 use scx_algo::local_solve1d::{LocalSolve1d, Outcome};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::domain::ParamDomain;
@@ -904,7 +903,10 @@ impl Search<'_> {
         let mut serendipities = 0;
         let mut found = Vec::new();
         for (k, &guess) in guesses.iter().enumerate() {
-            let root = match solve.solve(|t| Ok::<_, Never>(self.at_slope(t, a, b)), guess) {
+            let root = match solve.solve(
+                |t| Ok::<_, core::convert::Infallible>(self.at_slope(t, a, b)),
+                guess,
+            ) {
                 Ok(Outcome::Root(t)) if (a..=b).contains(&t) => Some(t),
                 _ => None,
             };
@@ -1450,30 +1452,6 @@ impl Search<'_> {
                 out.push(Zero::At(t));
             }
         }
-    }
-}
-
-/// The error of an evaluation that cannot fail: the sampled search's `F` in floats.
-#[derive(Debug)]
-enum Never {}
-
-impl fmt::Display for Never {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
-    }
-}
-
-impl EvalError for Never {
-    fn ends_solve(&self) -> bool {
-        match *self {}
-    }
-
-    fn passes_through(&self) -> bool {
-        match *self {}
-    }
-
-    fn never_ignored(&self) -> bool {
-        match *self {}
     }
 }
 

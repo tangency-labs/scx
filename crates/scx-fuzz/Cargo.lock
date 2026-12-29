@@ -29,7 +29,6 @@ dependencies = [
  "scx-planar",
  "scx-ssi",
  "scx-surface",
- "scx-teeth",
 ]
 
 [[package]]
@@ -201,6 +200,9 @@ dependencies = [
 [[package]]
 name = "scx-num"
 version = "0.1.0"
+dependencies = [
+ "scx-base",
+]
 
 [[package]]
 name = "scx-nurbs"
@@ -345,16 +347,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-teeth"
-version = "0.1.0"
-dependencies = [
- "scx-algo",
- "scx-num",
- "scx-nurbs",
- "scx-planar",
-]
-
-[[package]]
 name = "scx-tess"
 version = "0.1.0"
 dependencies = [
@@ -362,7 +354,6 @@ dependencies = [
  "scx-base",
  "scx-brep",
  "scx-curve",
- "scx-interchange",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",

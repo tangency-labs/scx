@@ -49,9 +49,10 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId, FinishCause};
 use scx_num::domain::ParamDomain;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{ProceduralError, Surface, SurfaceError};
 
 /// Why a face of a twin keeps its own surface.
@@ -92,6 +93,20 @@ pub enum TwinError {
     },
     /// The rewritten body did not finish.
     Finish(FinishCause),
+    /// The body has no such face ([`nurbs_image`]).
+    NoFace(FaceId),
+}
+
+impl TwinError {
+    /// The kind: a face's image as its surface's refusal, a stop and a spent budget too.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Image { cause, .. } => cause.kind(),
+            Self::Finish(_) => ErrorKind::Defect,
+            Self::NoFace(_) => ErrorKind::Refused,
+        }
+    }
 }
 
 impl std::fmt::Display for TwinError {
@@ -101,6 +116,7 @@ impl std::fmt::Display for TwinError {
                 write!(f, "a face has no NURBS image over its uv box: {cause}")
             }
             Self::Finish(c) => write!(f, "the twin does not finish: {c}"),
+            Self::NoFace(_) => f.write_str("no such face in the body"),
         }
     }
 }
@@ -120,51 +136,13 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
     let mut kept: Vec<(FaceId, Kept)> = Vec::new();
     for f in body.faces() {
         let id = f.id();
-        let s = f.surface();
         if keep.contains(&id) {
             kept.push((id, Kept::Asked));
             continue;
         }
-        if matches!(s, Surface::Nurbs(_)) {
-            kept.push((id, Kept::Nurbs));
-            continue;
-        }
-        let Some(over) = f
-            .uv_box()
-            .and_then(|b| in_domain(s, b))
-            .map(|b| whole_bounded(s, b))
-        else {
-            kept.push((id, Kept::NoBox));
-            continue;
-        };
-        // A face spanning a period or more (PF5451, PF5973) is imaged over one whole turn,
-        // closed across its ends where its uvs run past that turn (`whole_turns`); the box
-        // and axes are chosen first and the image's answer is read once, so a sweep's face
-        // stays as `Kept::Inexact` whatever its box. perf: one image, where a face all round
-        // took two before.
-        let (over, axes) = whole_turns(s, over).unwrap_or((over, Vec::new()));
-        let image = |cause| TwinError::Image {
-            face: id,
-            over,
-            cause,
-        };
-        // the face's own reach, and how far its image may lie from it
-        let held = f.uv_extent().unwrap_or(over);
-        let zone = body.resolution().zone().mm();
-        let within = f.accuracy().map_or(zone, |a| a.length().mm().min(zone));
-        match s.to_nurbs_about(&over, &held, within) {
-            Ok(mut n) => {
-                for axis in axes {
-                    n = n
-                        .with_period(axis)
-                        .map_err(|e| image(SurfaceError::Nurbs(e)))?;
-                }
-                swaps.push((id, Surface::Nurbs(Arc::new(n))));
-            }
-            Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => {
-                kept.push((id, Kept::Inexact));
-            }
-            Err(cause) => return Err(image(cause)),
+        match nurbs_image(body, id)? {
+            Ok(n) => swaps.push((id, Surface::Nurbs(Arc::new(n)))),
+            Err(why) => kept.push((id, why)),
         }
     }
     let rewritten: Vec<FaceId> = swaps.iter().map(|(id, _)| *id).collect();
@@ -182,6 +160,52 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
         rewritten,
         kept,
     })
+}
+
+/// The exact NURBS image of face `face` of `body` over its uv box, in the face's own uv (module
+/// docs) and under `body`'s resolution: what [`nurbs_twin`] puts the face on; or why the face
+/// keeps its surface.
+///
+/// # Errors
+///
+/// [`TwinError::NoFace`] for a face `body` does not hold; [`TwinError::Image`] where the kind
+/// refuses its image over the box.
+pub fn nurbs_image(body: &Brep, face: FaceId) -> Result<Result<NurbsSurface<3>, Kept>, TwinError> {
+    let f = body.face(face).ok_or(TwinError::NoFace(face))?;
+    let s = f.surface();
+    if matches!(s, Surface::Nurbs(_)) {
+        return Ok(Err(Kept::Nurbs));
+    }
+    let Some(over) = f
+        .uv_box()
+        .and_then(|b| in_domain(s, b))
+        .map(|b| whole_bounded(s, b))
+    else {
+        return Ok(Err(Kept::NoBox));
+    };
+    // A face spanning a period or more (PF5451, PF5973) is imaged over one whole turn,
+    // closed across its ends where its uvs run past that turn (`whole_turns`); the box
+    // and axes are chosen first and the image's answer is read once, so a sweep's face
+    // stays as `Kept::Inexact` whatever its box. perf: one image, where a face all round
+    // took two before.
+    let (over, axes) = whole_turns(s, over).unwrap_or((over, Vec::new()));
+    let image = |cause| TwinError::Image { face, over, cause };
+    // the face's own reach, and how far its image may lie from it
+    let held = f.uv_extent().unwrap_or(over);
+    let zone = body.resolution().zone().mm();
+    let within = f.accuracy().map_or(zone, |a| a.length().mm().min(zone));
+    match s.to_nurbs_about(&over, &held, within) {
+        Ok(mut n) => {
+            for axis in axes {
+                n = n
+                    .with_period(axis)
+                    .map_err(|e| image(SurfaceError::Nurbs(e)))?;
+            }
+            Ok(Ok(n))
+        }
+        Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => Ok(Err(Kept::Inexact)),
+        Err(cause) => Err(image(cause)),
+    }
 }
 
 /// The twin of `body` with only `faces` rewritten: [`nurbs_twin`] keeping every other face
@@ -319,6 +343,7 @@ impl scx_brep::Located for TwinError {
         match self {
             Self::Image { face, .. } => face.loci(),
             Self::Finish(c0) => c0.loci(),
+            Self::NoFace(c0) => c0.loci(),
         }
     }
 }

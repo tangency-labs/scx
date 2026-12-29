@@ -41,6 +41,7 @@ use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
@@ -98,6 +99,36 @@ fn conic_reach(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
     out
 }
 
+/// [`conic_reach`] with nothing left to a rounded angle. The ends are read where they are stored. At a
+/// turning angle the value is `o` and all of the amplitude, which no point of the conic is past, and
+/// not the value at the angle's copy in the arc: far round, the copy is a rounding off and a point
+/// beside it is higher. The arc has a turning angle unless no whole number of turns, each quantity
+/// enclosed, leads from it into the arc.
+fn conic_bound(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
+    use core::f64::consts::{PI, TAU};
+    use scx_num::fmath::{atan2, cos, hypot, sin};
+    let amp = hypot(a, b);
+    let slack = 8.0 * f64::EPSILON * (o.abs() + amp);
+    let (lo, hi) = (interval.min(), interval.max());
+    // the two constants are rounded down
+    let (half, whole) = (Ivl::new(PI, PI.next_up()), Ivl::new(TAU, TAU.next_up()));
+    let top = atan2(b, a);
+    let top = Ivl::checked(top, top);
+    let holds = |turn: Ivl| {
+        let turns = (Ivl::new(lo, hi) - turn) / whole;
+        // not finite counts as held
+        !(turns.is_finite() && turns.lo.ceil() > turns.hi.floor())
+    };
+    let at = |t: f64| o + a * cos(t) + b * sin(t);
+    let mut out = vec![(at(lo), slack), (at(hi), slack)];
+    for (turn, high) in [(top, amp), (top + half, -amp)] {
+        if holds(turn) {
+            out.push((o + high, slack));
+        }
+    }
+    out
+}
+
 /// Bounds on `u · q` over every point `q` of `face` (module docs), or `None` where the face
 /// or one of its edges is of a kind not read.
 pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
@@ -107,8 +138,24 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
 /// [`extent`] measured from the point `from`: the bounds of `u · (q - from)`, rounded at the
 /// size of the face and its distance from `from`, not at its distance from the origin.
 pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64, f64)> {
+    extent_by(face, u, false, |p| (u.dot(p - from), 0.0))
+}
+
+/// The bounds of [`extent_from`] with the height of a point along `u` as `height` reads it: a value
+/// and how far off it may be. With `enclosed` the arcs are read by [`conic_bound`], and what is added to
+/// a height, a radius or a net's run past its end, is given its rounding too.
+pub(crate) fn extent_by(
+    face: Face<'_>,
+    u: Vec3,
+    enclosed: bool,
+    mut height: impl FnMut(Point3) -> (f64, f64),
+) -> Option<(f64, f64)> {
+    // A circle's two turning terms are a dot, a product and a unit vector each: under 32 roundings.
+    let rough = if enclosed { 32.0 * f64::EPSILON } else { 0.0 };
+    let arc = if enclosed { conic_bound } else { conic_reach };
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut take = |m: f64, r: f64| {
+    let mut take = |(m, off): (f64, f64), size: f64| {
+        let r = (off + size) * (1.0 + rough);
         lo = lo.min(m - r);
         hi = hi.max(m + r);
     };
@@ -116,28 +163,26 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             for e in face.uses().map(scx_brep::Use::edge) {
                 match e.shape() {
-                    EdgeShape::Collapsed => take(u.dot(e.start().point() - from), 0.0),
+                    EdgeShape::Collapsed => take(height(e.start().point()), 0.0),
                     EdgeShape::Curve { curve, interval } => match curve {
                         Curve::Line(_) => {
-                            take(u.dot(e.start().point() - from), 0.0);
-                            take(u.dot(e.end().point() - from), 0.0);
+                            take(height(e.start().point()), 0.0);
+                            take(height(e.end().point()), 0.0);
                         }
                         Curve::Circle(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (r, s) = (c.radius().mm(), c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
-                            for (m, h) in
-                                conic_reach(o, r * fx.dot(u), r * s * fy.dot(u), *interval)
-                            {
-                                take(m, h);
+                            let (o, off) = height(c.frame().origin());
+                            for (m, h) in arc(o, r * fx.dot(u), r * s * fy.dot(u), *interval) {
+                                take((m, off), h + rough * r);
                             }
                         }
                         Curve::Ellipse(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (a, b) = (c.semi_x().mm(), c.semi_y().mm() * c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
-                            for (m, h) in conic_reach(o, a * fx.dot(u), b * fy.dot(u), *interval) {
-                                take(m, h);
+                            let (o, off) = height(c.frame().origin());
+                            for (m, h) in arc(o, a * fx.dot(u), b * fy.dot(u), *interval) {
+                                take((m, off), h + rough * (a.abs() + b.abs()));
                             }
                         }
                         _ => return None,
@@ -145,7 +190,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
                 }
             }
         }
-        Surface::Sphere(s) => take(u.dot(s.frame().origin() - from), s.radius().mm()),
+        Surface::Sphere(s) => take(height(s.frame().origin()), s.radius().mm()),
         Surface::Nurbs(s) => {
             let positive = s
                 .weights()
@@ -155,7 +200,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
             }
             let (uv, pad) = net_cover(face, s)?;
             for p in net_hull(s, uv, 1)? {
-                take(u.dot(p - from), pad * u.length());
+                take(height(p), pad * u.length());
             }
         }
         _ => return None,
@@ -513,6 +558,48 @@ mod tests {
                 lo <= 0.0 && hi >= far && hi < far + 1e-8,
                 "swapped {swapped}, to {far}: {lo} {hi}"
             );
+        }
+    }
+
+    /// An arc a full 2^45 turns round, where the doubles are 1/32 apart: the angle of its top rounds to
+    /// one that is 2.2e-4 lower than the double beside it. [`conic_bound`] is over every double of the
+    /// arc, at the top as at the foot of the mirrored one, and [`conic_reach`] is not. Where no turning
+    /// angle is near, both are the ends.
+    #[test]
+    fn an_arc_far_round_is_bounded_at_its_turning_angle() {
+        use core::f64::consts::TAU;
+        use scx_num::fmath::{cos, sin};
+        let far = 35_184_372_088_832.0 * TAU;
+        let (o, a, b) = (-1.0 + 8e-5, cos(0.014), sin(0.014));
+        let arc = Extent1d::new(far - 0.5, far + 0.5).unwrap();
+        let ends = |read: Vec<(f64, f64)>| {
+            let lo = read.iter().map(|(m, h)| m - h);
+            let hi = read.iter().map(|(m, h)| m + h);
+            let least = lo.fold(f64::INFINITY, f64::min);
+            [least, hi.fold(f64::NEG_INFINITY, f64::max)]
+        };
+        let beside = o + a * cos(far + 0.03125) + b * sin(far + 0.03125);
+        assert!(beside > 4.2e-5);
+        assert!(ends(conic_reach(o, a, b, arc))[1] < -1.7e-4);
+        let up = ends(conic_bound(o, a, b, arc));
+        let down = ends(conic_bound(-o, -a, -b, arc));
+        for k in -16..=16 {
+            let t = far + f64::from(k) / 32.0;
+            let h = o + a * cos(t) + b * sin(t);
+            assert!(h <= up[1] && -h >= down[0], "{k}");
+        }
+        assert!((up[1] - 8e-5).abs() < 1e-12 && (down[0] + 8e-5).abs() < 1e-12);
+        // near home: over the top, past it, a quarter that starts on it, and over the foot
+        for (from, to, want) in [
+            (-0.5, 0.5, [cos(0.5), 1.0]),
+            (0.5, 1.0, [cos(1.0), cos(0.5)]),
+            (0.0, core::f64::consts::FRAC_PI_2, [0.0, 1.0]),
+            (3.0, 3.5, [-1.0, cos(3.5)]),
+        ] {
+            let read = ends(conic_bound(0.0, 1.0, 0.0, Extent1d::new(from, to).unwrap()));
+            for (r, w) in read.iter().zip(want) {
+                assert!((r - w).abs() < 1e-14, "{from} {to}: {read:?}");
+            }
         }
     }
 }

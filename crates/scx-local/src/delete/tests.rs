@@ -791,7 +791,7 @@ fn closed(
     );
     work.held = Held::of(body, faces);
     let gone: BTreeSet<_> = faces.iter().copied().collect();
-    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap().0).unwrap();
     let n = cycles.len();
     cycles.rotate_left(turn % n);
     let out = super::close(
@@ -3537,7 +3537,7 @@ fn met_on(
     let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
     work.held = Held::of(body, &[cap]);
     let gone = BTreeSet::from([cap]);
-    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap().0).unwrap();
     let runs: Vec<super::Run> = cycles[0]
         .iter()
         .map(|b| super::Run {

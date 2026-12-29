@@ -14,9 +14,9 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::product::representation_params;
 
-use super::counts::PROPERTY;
 use super::losses::{attributes, is_callout, members};
 use super::notes::{Notes, described, is_aspect};
+use super::property::property;
 use super::{
     FileItem, Line, NOWHERE, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note, refers,
 };
@@ -107,11 +107,7 @@ pub struct Drawings {
 pub fn drawn(ex: &Exchange) -> Drawings {
     let all = ex.in_id_order();
     // Many files state none, so nothing else is gathered before a property is found.
-    let states = |e: &Instance| {
-        e.record("PROPERTY_DEFINITION")
-            .is_some_and(|p| named(p, PROPERTY))
-    };
-    if !all.iter().any(|(_, e)| states(e)) {
+    if !all.iter().any(|(_, e)| property(e).is_some()) {
         return Drawings::default();
     }
     // Each drawn element to what it is linked to.
@@ -132,11 +128,8 @@ pub fn drawn(ex: &Exchange) -> Drawings {
     let mut items = Items::new();
     for (id, e) in all.iter() {
         // Another property may state its text by the same name: a note does, as `read` has it.
-        let Some(on) = e
-            .record("PROPERTY_DEFINITION")
-            .filter(|p| named(p, PROPERTY))
-            .and_then(|p| reference(p, 2))
-        else {
+        let states = property(e).filter(|_| !is_note(e));
+        let Some(on) = states.and_then(|p| reference(p, 2)) else {
             continue;
         };
         let element = element_of(ex, on);
@@ -198,13 +191,6 @@ pub fn drawn(ex: &Exchange) -> Drawings {
         }
     }
     out
-}
-
-/// Whether the first of `p` is `name`.
-fn named(p: &[Param], name: &str) -> bool {
-    p.first()
-        .and_then(Param::as_str)
-        .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
 }
 
 /// Whether `e` is a drawn element: a callout or an annotation, of any kind.

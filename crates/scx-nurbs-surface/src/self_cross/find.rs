@@ -5,7 +5,7 @@
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::sheet::Sheet;
+use super::sheet::{Sheet, holds};
 use super::{Cell, Work};
 use crate::{NurbsSurface, ParamAxis, Result};
 
@@ -183,14 +183,19 @@ impl<'a> Mesh<'a> {
                 .point([u, v], [Approach::Above; 2])
                 .map_or(Vec3::ZERO, Vec3::from)
         };
-        // Coarse lines the one way, to see where the surface turns along the other.
-        let coarse = [0, 1].map(|k: usize| -> Vec<f64> {
+        // Read once more where there are too many of them.
+        for breaks in sheet.breaks.iter().filter(|b| b.len() > LINES) {
+            work.step(breaks.len())?;
+        }
+        let begun = [0, 1].map(|k: usize| -> Vec<f64> {
             let breaks = sheet.breaks.get(k).map_or(&[][..], Vec::as_slice);
-            split(breaks, 2)
+            thinned(breaks, parts(sheet.straight.get(k) == Some(&true), k))
         });
+        // Coarse lines the one way, to see where the surface turns along the other.
+        let coarse = [0, 1].map(|k: usize| split(begun.get(k).map_or(&[][..], Vec::as_slice), 2));
         let mut lines = [Vec::new(), Vec::new()];
         for (k, out) in lines.iter_mut().enumerate() {
-            let (Some(breaks), Some(across)) = (sheet.breaks.get(k), coarse.get(1 - k)) else {
+            let (Some(breaks), Some(across)) = (begun.get(k), coarse.get(1 - k)) else {
                 return Ok(None);
             };
             // No more than enough of the others.
@@ -218,7 +223,7 @@ impl<'a> Mesh<'a> {
                 let mut cut = vec![false; all.len()];
                 for (i, w) in all.windows(3).enumerate() {
                     if let [a, b, c] = w
-                        && !corners.contains(&b.0)
+                        && !holds(corners, b.0, |t| *t)
                         && turns(&a.1, &b.1, &c.1)
                     {
                         for c in cut.iter_mut().skip(i).take(2) {
@@ -381,6 +386,27 @@ impl<'a> Mesh<'a> {
             weight: sine * size(a).min(size(b)),
         })
     }
+}
+
+/// `breaks`, or where they leave no room for `parts` lines each ([`fits`]) those of them that are
+/// spread evenly, on no more than half of the lines there are: the rest are for the turns.
+fn thinned(breaks: &[f64], parts: u32) -> Vec<f64> {
+    let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) else {
+        return Vec::new();
+    };
+    if breaks.len() - 1 <= (LINES - 1) / parts as usize {
+        return breaks.to_vec();
+    }
+    let step = (hi - lo) / (LINES / 2 / parts as usize) as f64;
+    let mut out = vec![lo];
+    for &t in breaks {
+        // A little less than a step: even spans, as many as a multiple of the steps, are rounded.
+        if hi - t >= 0.5 * step && out.last().is_some_and(|l| t - l >= step * (1.0 - 1.0e-9)) {
+            out.push(t);
+        }
+    }
+    out.push(hi);
+    out
 }
 
 /// `breaks` with each stretch in `parts`.

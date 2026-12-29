@@ -415,7 +415,7 @@ fn views_models_and_their_figures() {
     );
     // Wrong on purpose: five annotations of four, no datum of one, a scale of 0.75 of 0.5, and a
     // point half a millimetre off.
-    let stated = counts::stated(&ex, &ReadOptions::default());
+    let stated = counts::stated(&ex, &ReadOptions::default()).stated;
     assert_eq!(stated.len(), 8);
     let bad = counts::check(&stated, &drawn, &v);
     let [a, b, c, d] = &bad[..] else {
@@ -580,7 +580,7 @@ fn what_many_models_share_stops_at_the_budget() {
         )
         .unwrap();
     }
-    let stated = counts::stated(&file(&figures), &ReadOptions::default());
+    let stated = counts::stated(&file(&figures), &ReadOptions::default()).stated;
     assert_eq!(stated.len(), 1_000_000);
 }
 
@@ -615,7 +615,7 @@ fn callouts_without_a_name_are_counted_each() {
         ));
         let (drawn, v) = views(&ex);
         assert_eq!(drawn.callouts.len(), 2);
-        let stated = counts::stated(&ex, &ReadOptions::default());
+        let stated = counts::stated(&ex, &ReadOptions::default()).stated;
         assert_eq!(stated.len(), 1);
         assert_eq!(counts::check(&stated, &drawn, &v), [], "{name:?}");
     }
@@ -670,7 +670,7 @@ fn a_view_needs_no_angle_unit() {
     let (drawn, v) = views(&ex);
     assert!(v.skipped.is_empty(), "{:?}", v.skipped);
     assert_eq!((v.views.len(), v.views[0].at.distance), (1, 10.0));
-    let stated = counts::stated(&ex, &ReadOptions::default());
+    let stated = counts::stated(&ex, &ReadOptions::default()).stated;
     assert_eq!(stated.len(), 1);
     assert_eq!(counts::check(&stated, &drawn, &v), []);
 }

@@ -13,7 +13,7 @@ use std::f64::consts::TAU;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Fin,
-    LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    FirstUses, LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::extent1d::Extent1d;
@@ -449,6 +449,50 @@ fn cylinder_walks_its_seam() {
     let rim = body.edges().next().unwrap();
     assert_eq!(rim.start().id(), rim.end().id());
     assert_eq!(rim.start().edges().count(), 2);
+}
+
+/// The first uses kept by face, edge and corner are the ones the walk finds, a seam's too, and a face
+/// read again costs nothing.
+#[test]
+fn first_uses_are_those_of_the_walk() {
+    let (body, _) = check_body(cylinder());
+    let mut first = FirstUses::default();
+    let mut paid = 0;
+    for face in body.faces() {
+        // a walk that ends at its last use tells nothing of the uses before it
+        for paid in 0..face.uses().count() {
+            let mut left = paid;
+            let pay = || {
+                left = left.checked_sub(1).ok_or(())?;
+                Ok(())
+            };
+            assert_eq!(first.read(face, pay), Err(()));
+            for u in face.uses() {
+                assert_eq!(first.uv_on_edge(face, u.edge().id(), 0.0), None);
+                assert_eq!(first.uv_at_corner(face, u.start().id()), None);
+            }
+        }
+        for _ in 0..2 {
+            let pay = || {
+                paid += 1;
+                Ok::<(), ()>(())
+            };
+            first.read(face, pay).unwrap();
+        }
+        for e in body.edges() {
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                continue;
+            };
+            for t in [interval.min(), interval.mid()] {
+                let kept = first.uv_on_edge(face, e.id(), t);
+                assert_eq!(kept, face.uv_on_edge(e.id(), t));
+            }
+        }
+        for v in body.vertices() {
+            assert_eq!(first.uv_at_corner(face, v.id()), face.uv_at_corner(v.id()));
+        }
+    }
+    assert_eq!(paid, body.faces().flat_map(scx_brep::Face::uses).count());
 }
 
 #[test]

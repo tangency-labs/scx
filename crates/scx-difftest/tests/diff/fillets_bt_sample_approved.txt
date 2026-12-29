@@ -66,7 +66,7 @@
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#5 built - pin=built -
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 built truth pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
-17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 built MISSED pin=built - differs=1e-3
+17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 refused - pin=built blend_too_large
 18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built sampled pin=built owed=TraceAtSeam
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 built truth pin=built -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built truth pin=built -
@@ -140,7 +140,7 @@
 20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5#3 built truth pin=built -
 20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3 refused - pin=refused blend_corner_solve
 20516-fillet-edge-beside-a-boss-foot-round-r2#5 built - pin=built -
-20516-fillet-edge-beside-a-boss-foot-round-r2#8 unsupported - pin=refused BL16: blend_unrolled Rollover
+20516-fillet-edge-beside-a-boss-foot-round-r2#8 refused - pin=refused blend_too_large
 20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65#3 built truth pin=built -
 20516-fillet-lip-of-a-slit-ring-r2-5#7 built truth pin=built -
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5#5 built - pin=built -

@@ -298,6 +298,7 @@ pub fn product_data() -> Result<String, String> {
         }],
         overall: vec![all_over()],
         unspecified: vec![all_over()],
+        surfaces: Vec::new(),
     };
     let part = Part {
         name: "Part",

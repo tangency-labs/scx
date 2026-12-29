@@ -80,6 +80,7 @@
 //! | `PoleSide::normal_sign` | the frame's `n`, put on the surface's normal's side once |
 
 use scx_algo::bernstein::Bernstein2;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
@@ -89,7 +90,7 @@ use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
 
 use crate::collapse::near_product;
-use crate::{Boundary, Net, NurbsSurface, ParamAxis, SideOrigin};
+use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin};
 
 /// A smooth pole of a NURBS surface and its factor over the band beside it (module docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -368,6 +369,25 @@ impl NurbsSurface<3> {
         self.poles_by(Fan::Plane)
     }
 
+    /// [`NurbsSurface::pole_factors`] on the caller's work: a unit for every [`READS`] control points
+    /// read or pairs of leaving directions compared, a side's pairs all paid before the first, and one
+    /// for each span along a pole. The pairs grow with the square of the points along the side, and are
+    /// compared for a side that turns out to be no smooth pole too.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Exhausted`] when `budget` runs out, [`NurbsSurfaceError::Stopped`] when
+    /// `stop` is set.
+    pub fn pole_factors_within(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> crate::Result<Vec<PoleFactor>> {
+        let mut meter = Meter::new(budget, stop);
+        let poles = self.poles_on(Fan::Plane, &mut meter);
+        meter.fault.map_or(Ok(poles), Err)
+    }
+
     /// Every collapsed side's factor, the leaving directions' part off the widest pair's
     /// plane carried in the residual rather than refused (module docs, row `PF2515`): for a
     /// reader that widens by the residual (the readings over boxes, whose `lean` then holds
@@ -400,7 +420,10 @@ impl NurbsSurface<3> {
         for (side, origin) in Boundary::ALL.into_iter().zip(self.side_origins()) {
             let across = side.along().opposite();
             let high = matches!(side, Boundary::UMax | Boundary::VMax);
-            let at = |fan| PoleFactor::at(self, across, high, fan);
+            let at = |fan| {
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                PoleFactor::at(self, across, high, fan, &mut Meter::new(budget, stop))
+            };
             // a side known to be a point whose fan is no plane (a cone's apex) has no pole to estimate
             let pole = if *origin != SideOrigin::Older && exact_side(self, across, high).is_some() {
                 at(Fan::Plane).map(SmoothPole::Known)
@@ -418,15 +441,58 @@ impl NurbsSurface<3> {
     }
 
     fn poles_by(&self, fan: Fan) -> Vec<PoleFactor> {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        self.poles_on(fan, &mut Meter::new(budget, stop))
+    }
+
+    /// Every side's factor by `fan`; none of any worth where `meter` holds a fault.
+    fn poles_on(&self, fan: Fan, meter: &mut Meter<'_>) -> Vec<PoleFactor> {
         let mut out = Vec::new();
         for across in [ParamAxis::U, ParamAxis::V] {
             for high in [false, true] {
-                if let Some(p) = PoleFactor::at(self, across, high, fan) {
+                if let Some(p) = PoleFactor::at(self, across, high, fan, meter) {
                     out.push(p);
                 }
             }
         }
         out
+    }
+}
+
+/// The control points read, or pairs of leaving directions compared, for a unit of work.
+const READS: usize = 64;
+
+/// The most pairs compared between two looks at the stop.
+const ROW: usize = 1024;
+
+/// The caller's work and stop while a pole is sought, and why the search ended if one of them ended
+/// it: a side is then not told to be a pole or none.
+struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    fault: Option<NurbsSurfaceError>,
+}
+
+impl<'a> Meter<'a> {
+    const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        let fault = None;
+        Self {
+            budget,
+            stop,
+            fault,
+        }
+    }
+
+    /// Pays `work` units before they are done, with the stop asked; `None` once either has ended the
+    /// search.
+    fn pay(&mut self, work: usize) -> Option<()> {
+        if self.fault.is_none() {
+            self.fault = match self.stop.check() {
+                Err(e) => Some(NurbsSurfaceError::Stopped(e)),
+                Ok(()) => (self.budget.charge(work as u64).err()).map(NurbsSurfaceError::Exhausted),
+            };
+        }
+        self.fault.is_none().then_some(())
     }
 }
 
@@ -454,7 +520,18 @@ impl PoleFactor {
     /// The pole on the side of `net` at the `high` or low end of `across`, if that side is one
     /// point and (by `fan`) smooth.
     #[allow(clippy::too_many_lines)]
-    fn at(net: &NurbsSurface<3>, across: ParamAxis, high: bool, fan: Fan) -> Option<Self> {
+    fn at(
+        net: &NurbsSurface<3>,
+        across: ParamAxis,
+        high: bool,
+        fan: Fan,
+        meter: &mut Meter<'_>,
+    ) -> Option<Self> {
+        let (rows, cols) = (net.points().nrows(), net.points().ncols());
+        meter.pay(match across {
+            ParamAxis::U => cols.div_ceil(READS),
+            ParamAxis::V => rows.div_ceil(READS),
+        })?;
         // Points apart, however near: the side has a normal of its own, which the limit does not
         // bound (module docs). Asked of the net as given and never of the band cut from it, whose
         // points are divided out again and may round onto one point. A leaning reader carries the
@@ -463,6 +540,8 @@ impl PoleFactor {
             Fan::Plane => Some(exact_side(net, across, high)?),
             Fan::Rounded | Fan::Older | Fan::Leaning | Fan::About(_) => None,
         };
+        // the whole net is copied to be cut
+        meter.pay(rows.saturating_mul(cols).div_ceil(READS))?;
         let kv = net.knot_vector(across);
         let (lo, hi) = kv.ends();
         let breaks: Vec<f64> = kv.breakpoints().map(|(t, _)| t).collect();
@@ -633,13 +712,19 @@ impl PoleFactor {
             })
             .collect::<Option<_>>()?;
         // The plane of the fan (the pin's `smooth_pole_boundary`): the widest pair's normal.
+        // perf: every pair, so the square of the points along the side: paid before the first
+        let n = leaving.len();
+        meter.pay((n.saturating_mul(n.saturating_sub(1)) / 2).div_ceil(READS))?;
         let mut widest = ([0.0; 3], 0.0_f64);
         for (i, &a) in leaving.iter().enumerate() {
-            for &b in leaving.iter().skip(i + 1) {
-                let c = cross(a, b);
-                let l = length(c);
-                if l > widest.1 {
-                    widest = (c, l);
+            for some in leaving.get(i + 1..).unwrap_or_default().chunks(ROW) {
+                meter.pay(0)?;
+                for &b in some {
+                    let c = cross(a, b);
+                    let l = length(c);
+                    if l > widest.1 {
+                        widest = (c, l);
+                    }
                 }
             }
         }
@@ -797,6 +882,7 @@ impl PoleFactor {
             Approach::Above
         };
         for s in spans.windows(2) {
+            meter.pay(1)?;
             let &[a, b] = s else { continue };
             let mid = 0.5 * (a + b);
             let (uv, side) = match across {

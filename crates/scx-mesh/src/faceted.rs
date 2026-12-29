@@ -89,12 +89,12 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{Defect, Made, MakeError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Claim, Method, Recorded};
 use scx_num::exact_sum::TripleProducts;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::predicates::{orient2d, orient3d};
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
@@ -1047,21 +1047,15 @@ fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
 /// axis. `pad`, the rounding of the lift back to the ends' own coordinates, only widens what is
 /// stated.
 fn certified(mm: f64, off: bool, pad: f64) -> Option<Arc<Recorded>> {
-    if !off {
-        return None;
-    }
-    let bound = Length::from_mm(mm + pad);
-    Accuracy::new(bound).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Certified(Cert {
-                claim: Claim::PcurveOnSurface,
-                bound,
-                method: Method::Interval,
-                reads: Reads::NONE,
-            }),
-        })
+    off.then(|| {
+        Recorded::certified(
+            Claim::PcurveOnSurface,
+            Method::Interval,
+            Length::from_mm(mm + pad),
+        )
     })
+    .flatten()
+    .map(Arc::new)
 }
 
 /// The largest of `p`'s coordinates.

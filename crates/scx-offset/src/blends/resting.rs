@@ -165,7 +165,7 @@ impl<'a> Went<'a> {
 
 /// `f` of the face at each fin of `e`, in a walk that paid a unit for `e` with its two sides: a unit
 /// for each fin past them, which an edge that several regions share has.
-fn each_side(
+pub(crate) fn each_side(
     e: Edge<'_>,
     budget: &mut Budget,
     stop: &Stop,

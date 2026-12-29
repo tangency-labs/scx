@@ -142,7 +142,7 @@ pub(crate) fn past_ends(whole: &Extent2d, inside: Option<&Extent2d>) -> Vec<Exte
 /// as the net is read there, past its cut on both sides of it
 /// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]), however little the face passes it
 /// ([`Face::uv_cover`]). A face not proved to end within the net's open ends
-/// ([`crate::flat::whole`]) runs on over the end piece continued, which no hull holds: what of
+/// ([`scx_brep::Face::uv_whole`]) runs on over the end piece continued, which no hull holds: what of
 /// the box lies there is enclosed as well ([`Surface::range_along`]), or the face is not
 /// proved. Off it only where a point proved inside the face's
 /// loops is, so a net that leaves the plane outside its face is not called curved: that is
@@ -158,7 +158,7 @@ fn measured<S: Stage>(
     tol: f64,
 ) -> OwnPlane {
     let s = f.surface();
-    let Some(over) = crate::flat::whole(f) else {
+    let Some(over) = f.uv_whole() else {
         let seen = false;
         return OwnPlane::Untold { at, normal, seen };
     };

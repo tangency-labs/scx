@@ -90,7 +90,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_mass::CELL_BUDGET` | `const CELL_BUDGET: usize` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | The cells an enclosure may hold before it settles. |
+| `scx_mass::CELL_BUDGET` | `const CELL_BUDGET: usize` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | The cells an enclosure may hold before it settles. A sign still open there may go on to `sign_cap`. |
 | `scx_mass::ORDER` | `const ORDER: usize` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | The order a cell is raised to when it is the widest and its remainder dominates. |
 
 ### Re-exports

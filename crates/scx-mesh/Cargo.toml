@@ -6,7 +6,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
 # scx-algo's box tree (the weld's pairs within a distance, the distance proof's nearest
@@ -16,18 +18,18 @@ publish.workspace = true
 # (MK14) and scx-planar's regions: the body and profile an extrusion is recognised as.
 # scx-boolean's n-ary union (BO11) joins shoulder parts' pieces; scx-tess's constrained
 # Delaunay triangulation caps their sections (research 78 ME5).
-scx-algo = { path = "../scx-algo" }
-scx-base = { path = "../scx-base" }
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-curve = { path = "../scx-curve" }
-scx-make = { path = "../scx-make" }
+scx-algo = { path = "../scx-algo", version = "=0.1.0" }
+scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.1.0" }
 # the volume a crossed form's body must share with the mesh
-scx-mass = { path = "../scx-mass" }
-scx-num = { path = "../scx-num" }
-scx-planar = { path = "../scx-planar" }
-scx-surface = { path = "../scx-surface" }
-scx-tess = { path = "../scx-tess" }
+scx-mass = { path = "../scx-mass", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
+scx-tess = { path = "../scx-tess", version = "=0.1.0" }
 
 [dev-dependencies]
 # The full check of a body made from a mesh (needle_block, PF7346).

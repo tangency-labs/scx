@@ -2772,7 +2772,7 @@ fn a_centre_of_two_faces_states_the_area_of_both() {
         ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
-    let stated = elements::stated(&w.into_parts().0.exchange);
+    let stated = elements::stated(&w.into_parts().0.exchange).stated;
     let [centre, over] = stated.as_slice() else {
         panic!("{stated:?}")
     };

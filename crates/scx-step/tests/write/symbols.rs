@@ -222,7 +222,7 @@ fn the_nist_files_have_no_symbol() {
 
 /// A file with faces `f0` and `f1`, an aspect #90001 of the first, a group #90004 of that and of
 /// an aspect without items, and `more`.
-fn file_with(more: &str) -> (Exchange, u64, [u64; 2]) {
+pub(super) fn file_with(more: &str) -> (Exchange, u64, [u64; 2]) {
     let (bodies, _) = every_kind();
     let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
     let ex = parse(&text).unwrap().exchange;
@@ -244,7 +244,8 @@ fn file_with(more: &str) -> (Exchange, u64, [u64; 2]) {
     let more = more
         .replace("$PDS", &format!("#{pds}"))
         .replace("$REP", &format!("#{rep}"))
-        .replace("$F0", &format!("#{f0}"));
+        .replace("$F0", &format!("#{f0}"))
+        .replace("$F1", &format!("#{f1}"));
     let text = format!("{}{own}{more}{}", &text[..at], &text[at..]);
     (parse(&text).unwrap().exchange, pds, [f0, f1])
 }
@@ -633,4 +634,261 @@ fn a_letter_beside_a_group_is_no_weld_sign() {
     assert_eq!(welds(r"WLD\w\w\wY\uidentifier\u"), Vec::<&str>::new());
     // Its own signs are found anywhere.
     assert_eq!(welds("WLD\\w\\w\\w\u{25fa}\\uidentifier\\u"), ["Fillet"]);
+}
+
+/// A reading fixture, independent of the writer. Two explicitly named faces, the upper
+/// limit before the lower, a method and the original note. See research 100, issue 938.
+pub(super) const SURFACES: &str = r"
+#90011=DESCRIPTIVE_REPRESENTATION_ITEM('','SRFMRR\\w\\w\\wTURN\\w0.8 / Ra 0.8');
+#90100=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MICRO.,.METRE.));
+#90101=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#90102=REPRESENTATION_CONTEXT('','');
+#90103=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90003,$REP,$F1);
+#90104=PROPERTY_DEFINITION('semantic text',$,#90001);
+#90105=PROPERTY_DEFINITION_REPRESENTATION(#90104,#90010);
+#90106=PROPERTY_DEFINITION('surface_condition',$,#90001);
+#90107=PROPERTY_DEFINITION_REPRESENTATION(#90106,#90108);
+#90108=SURFACE_TEXTURE_REPRESENTATION('',(#90109,#90110,#90111,#90112,#90113,#90114),#90102);
+#90109=MEASURE_REPRESENTATION_ITEM('upper limit',LENGTH_MEASURE(0.8),#90100);
+#90110=DESCRIPTIVE_REPRESENTATION_ITEM('parameter','Ra');
+#90111=(LENGTH_MEASURE_WITH_UNIT() MEASURE_REPRESENTATION_ITEM() MEASURE_WITH_UNIT(LENGTH_MEASURE(0.4),#90100) REPRESENTATION_ITEM('lower limit'));
+#90112=DESCRIPTIVE_REPRESENTATION_ITEM('measuring method','stylus');
+#90113=DESCRIPTIVE_REPRESENTATION_ITEM('indication standard','ISO 21920-1');
+#90114=DESCRIPTIVE_REPRESENTATION_ITEM('edition','2021');
+#90120=PROPERTY_DEFINITION('surface_condition',$,#90003);
+#90121=PROPERTY_DEFINITION_REPRESENTATION(#90120,#90122);
+#90122=HARDNESS_REPRESENTATION('',(#90123,#90124,#90125,#90126),#90102);
+#90123=VALUE_REPRESENTATION_ITEM('hardness',NUMERIC_MEASURE(60.));
+#90124=MEASURE_REPRESENTATION_ITEM('depth',LENGTH_MEASURE(0.30),#90101);
+#90125=DESCRIPTIVE_REPRESENTATION_ITEM('scale','HRC');
+#90126=DESCRIPTIVE_REPRESENTATION_ITEM('method','Rockwell');
+";
+
+/// The one parameter of a texture.
+fn parameter(kind: &scx_step::pmi::surface::Kind) -> &scx_step::pmi::surface::Texture {
+    let scx_step::pmi::surface::Kind::Texture(all) = kind else {
+        panic!()
+    };
+    let [one] = &all[..] else { panic!() };
+    one
+}
+
+#[test]
+fn texture_and_hardness_keep_their_own_faces_units_and_text() {
+    use scx_step::pmi::surface::{Finding, Kind as Requirement};
+
+    let (ex, shape, [a, b]) = file_with(SURFACES);
+    let read = read_pmi(&ex);
+    let attrs = scx_step::attributes::read(&ex, &Default::default());
+    assert!(
+        attrs
+            .attributes
+            .iter()
+            .all(|a| !matches!(a.entity, 90106 | 90120))
+    );
+    assert!(
+        attrs
+            .left_out
+            .iter()
+            .all(|a| !matches!(a.entity, 90106 | 90120))
+    );
+    assert!(read.unbound_surfaces.is_empty());
+    let part = &read.parts[0];
+    assert_eq!(part.shape, shape);
+    assert_eq!(part.ids.surfaces, [90107, 90121]);
+    assert_eq!(read.records()[&90121], (0, Record::Surface(1)));
+    let [texture, hardness] = &part.pmi.surfaces[..] else {
+        panic!()
+    };
+    assert_eq!(texture.faces, [FileItem::Face(a)]);
+    assert_eq!(hardness.faces, [FileItem::Face(b)]);
+    let t = &texture.requirement;
+    assert_eq!(
+        (t.property, t.aspect, t.representation),
+        (90106, Some(90001), 90108)
+    );
+    assert_eq!(t.method.as_deref(), Some("stylus"));
+    assert_eq!(t.standard.as_deref(), Some("ISO 21920-1"));
+    assert_eq!(t.edition.as_deref(), Some("2021"));
+    let [said] = &t.text[..] else { panic!() };
+    assert_eq!(
+        (said.source, said.name.as_deref(), &said.text[..]),
+        (90104, None, r"SRFMRR\w\w\wTURN\w0.8 / Ra 0.8")
+    );
+    assert!(t.findings.is_empty(), "{:?}", t.findings);
+    let range = parameter(&t.kind);
+    assert_eq!(range.parameter.as_deref(), Some("Ra"));
+    let (lo, hi) = (range.lower.unwrap(), range.upper.unwrap());
+    assert_eq!(
+        (lo.value, hi.value, lo.unit, hi.unit),
+        (0.4, 0.8, 90100, 90100)
+    );
+    close(lo.mm, 0.0004, 1e-16);
+    close(hi.mm, 0.0008, 1e-16);
+    let h = &hardness.requirement;
+    assert!(h.text.is_empty() && h.findings.is_empty());
+    assert_eq!(h.method.as_deref(), Some("Rockwell"));
+    let Requirement::Hardness(observation) = &h.kind else {
+        panic!()
+    };
+    assert_eq!(observation.value, Some(60.0));
+    assert_eq!(observation.scale.as_deref(), Some("HRC"));
+    let depth = observation.depth.unwrap();
+    assert_eq!((depth.unit, depth.value, depth.mm), (90101, 0.30, 0.30));
+
+    // Reopen after changing one number in the file. The note still says 0.8.
+    let edited = SURFACES.replace("LENGTH_MEASURE(0.8)", "LENGTH_MEASURE(1.0)");
+    let changed = read_pmi(&file_with(&edited).0);
+    let next = &changed.parts[0].pmi.surfaces;
+    assert_eq!(next[1], *hardness);
+    assert_eq!(next[0].faces, texture.faces);
+    let now = &next[0].requirement;
+    assert_eq!(now.text, t.text);
+    assert_eq!(now.findings, [Finding::Disagreement(90104)]);
+    let range = parameter(&now.kind);
+    assert_eq!(range.lower, Some(lo));
+    close(range.upper.unwrap().mm, 0.001, 1e-16);
+}
+
+#[test]
+fn an_unreadable_member_and_a_unitless_symbol_leave_the_typed_limits_intact() {
+    use scx_step::pmi::surface::Finding;
+
+    let input = SURFACES.replace("#90113,#90114", "$,#90114");
+    let read = read_pmi(&file_with(&input).0);
+    let data = &read.parts[0].pmi.surfaces[0].requirement;
+    assert!(data.standard.is_none());
+    assert_eq!(data.edition.as_deref(), Some("2021"));
+    assert_eq!(
+        data.findings,
+        [Finding::Unread(90108), Finding::NotCompared(90104)]
+    );
+    let range = parameter(&data.kind);
+    close(range.lower.unwrap().mm, 0.0004, 1e-16);
+    close(range.upper.unwrap().mm, 0.0008, 1e-16);
+}
+
+#[test]
+fn missing_faces_and_unknown_scales_do_not_supply_a_requirement_by_guessing() {
+    use scx_step::pmi::surface::{Finding, Kind as Requirement};
+
+    let missing = SURFACES.replace("#90003,$REP,$F1", "#90003,$REP,#99999");
+    let read = read_pmi(&file_with(&missing).0);
+    assert_eq!(read.parts[0].ids.surfaces, [90107]);
+    assert!(
+        read.skipped
+            .iter()
+            .any(|s| s.entity == 90121 && s.why == Skip::Broken)
+    );
+    let [data] = &read.unbound_surfaces[..] else {
+        panic!()
+    };
+    assert_eq!(data.aspect, Some(90003));
+    assert_eq!(data.link, 90121);
+    let Requirement::Hardness(h) = &data.kind else {
+        panic!()
+    };
+    assert_eq!((h.value, h.scale.as_deref()), (Some(60.0), Some("HRC")));
+
+    let (ex, _, [_, b]) = file_with(&SURFACES.replace("'HRC'", "'local'"));
+    let read = read_pmi(&ex);
+    assert!(read.unbound_surfaces.is_empty());
+    let surface = &read.parts[0].pmi.surfaces[1];
+    assert_eq!(surface.faces, [FileItem::Face(b)]);
+    let data = &surface.requirement;
+    assert_eq!(data.findings, [Finding::UnknownScale]);
+    let Requirement::Hardness(h) = &data.kind else {
+        panic!()
+    };
+    assert_eq!((h.value, h.scale.as_deref()), (Some(60.0), Some("local")));
+
+    let wrong = SURFACES.replace("NUMERIC_MEASURE(60.)", "LENGTH_MEASURE(60.)");
+    let read = read_pmi(&file_with(&wrong).0);
+    let h = &read.parts[0].pmi.surfaces[1].requirement;
+    assert!(h.findings.contains(&Finding::Unread(90123)));
+    let Requirement::Hardness(value) = &h.kind else {
+        panic!()
+    };
+    assert_eq!(value.value, None);
+
+    let note = SURFACES.split("#90106=").next().unwrap();
+    let read = read_pmi(&file_with(note).0);
+    assert!(read.parts[0].pmi.surfaces.is_empty());
+    assert!(matches!(
+        read.parts[0].pmi.notes[0].symbol(),
+        Some(Ok(Symbol::Surface(_)))
+    ));
+}
+
+#[test]
+fn a_hardness_unit_names_the_scale_without_converting_the_number() {
+    use scx_step::pmi::surface::{Finding, Kind as Requirement};
+
+    let with_unit = SURFACES
+        .replace(
+            "VALUE_REPRESENTATION_ITEM('hardness',NUMERIC_MEASURE(60.))",
+            "MEASURE_REPRESENTATION_ITEM('hardness',NUMERIC_MEASURE(60.),#90127)",
+        )
+        .replace("'scale','HRC'", "'text','60 HV'");
+    let units = "#90127=CONTEXT_DEPENDENT_UNIT(#90128,'HRC');\n\
+                 #90128=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n";
+    let read = read_pmi(&file_with(&(with_unit + units)).0);
+    let data = &read.parts[0].pmi.surfaces[1].requirement;
+    let Requirement::Hardness(h) = &data.kind else {
+        panic!()
+    };
+    assert_eq!((h.value, h.scale.as_deref()), (Some(60.0), Some("HRC")));
+    assert_eq!(h.unit, Some((90127, "HRC".to_owned())));
+    let [said] = &data.text[..] else { panic!() };
+    assert_eq!(
+        (said.source, said.name.as_deref(), &said.text[..]),
+        (90125, Some("text"), "60 HV")
+    );
+    assert_eq!(data.findings, [Finding::Disagreement(90125)]);
+}
+
+#[test]
+fn typed_surfaces_map_to_bodies_but_are_listed_or_refused_on_write() {
+    use super::pmi::export_by;
+    use scx_step::pmi::on_bodies;
+    use scx_step::write::PmiCause;
+
+    let (ex, _, [a, b]) = file_with(SURFACES);
+    let read = read_pmi(&ex);
+    let imported = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let part = on_bodies(&read, &imported.built).parts.remove(0);
+    assert!(part.left.is_empty());
+    assert_eq!(part.ids.surfaces, [90107, 90121]);
+    for (record, entity) in part.pmi.surfaces.iter().zip([a, b]) {
+        let [face] = &record.faces[..] else { panic!() };
+        let Item::Face(id) = face.item else { panic!() };
+        assert!(imported.built[face.body].faces.contains(&(entity, id)));
+    }
+    let bodies: Vec<_> = imported.built.iter().map(|b| b.body.clone()).collect();
+    let w = export_by(&bodies, part.pmi.clone(), WriteOptions::default()).unwrap();
+    for k in 0..2 {
+        assert!(w.omitted.contains(&(
+            0,
+            Omitted::Pmi {
+                record: Record::Surface(k),
+                cause: PmiCause::SurfaceMapping,
+            }
+        )));
+    }
+    let text = w.into_parts().0.text;
+    assert!(
+        !text.contains("SURFACE_TEXTURE_REPRESENTATION")
+            && !text.contains("HARDNESS_REPRESENTATION")
+    );
+    let again = read_pmi(&parse(&text).unwrap().exchange);
+    assert_eq!(again.parts[0].pmi.notes[0].text(), part.pmi.notes[0].text());
+    assert!(again.parts[0].pmi.surfaces.is_empty());
+    assert!(matches!(
+        export(&bodies, part.pmi),
+        Err(WriteError::Pmi {
+            record: Record::Surface(0),
+            cause: PmiCause::SurfaceMapping,
+            ..
+        })
+    ));
 }

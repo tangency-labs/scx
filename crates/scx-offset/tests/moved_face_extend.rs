@@ -316,11 +316,13 @@ fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
 
 /// Row PF5863: a budget that ends while the moved wall's meridian is continued refuses the move
 /// with that cause; it does not go on to continue the fitted offset.
+/// The look whether the wall is flat, its box in uv too, comes out of the same budget (`PF10906`), so the first
+/// such budget is 107.
 #[test]
 fn a_moved_wall_whose_continuation_is_cut_short_is_refused() {
     let (b, wall) = body();
     let d = doc();
-    let causes: Vec<Option<OffsetError>> = (0..64)
+    let causes: Vec<Option<OffsetError>> = (0..128)
         .map(|limit| {
             let settings = Settings::new().with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());

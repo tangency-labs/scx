@@ -359,7 +359,7 @@ pub(super) fn on_neighbour(
                 march_run::<Whole>(
                     &t,
                     &reading,
-                    start.tm,
+                    (start.tm, reading.p),
                     first,
                     seeds,
                     [start.lims, [start.reach, start.along], start.caps],

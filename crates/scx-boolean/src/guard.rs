@@ -2011,7 +2011,7 @@ fn runs_on_past(
 /// one side of a planar face's plane past rounding, or on its two sides past rounding with
 /// everywhere the crossing can be outside the face's loops ([`crossing_box`],
 /// [`scx_brep::Face::side_of_cell`]); else, and for any other face, where the boxes stand apart.
-fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
+pub(crate) fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
     if let Surface::Plane(p) = f.surface() {
         let [ha, hb] = [a, b].map(|q| {
             let h = height_over(p.frame(), q);
@@ -2051,7 +2051,7 @@ fn from_origin(f: &scx_num::frame::Frame, q: Point3) -> [Vec3<Ivl>; 3] {
 
 /// The height of `q` over the plane `f` spans, enclosed, along the product of its two axes (the
 /// stored normal is square to them only to rounding, which a far origin makes a distance).
-fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
+pub(crate) fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
     let [x, y, d] = from_origin(f, q);
     d.dot(x.cross(y))
 }

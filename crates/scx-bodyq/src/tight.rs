@@ -82,6 +82,7 @@ use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
     Definition, Generator, Motion, PathMotion, RadialLaw, Revolution, Screw, Surface, Sweep,
 };
@@ -1759,7 +1760,7 @@ impl Run<'_> {
             // A cell that ends on a line where the slope may step is read past it, so a ridge
             // there is in the cell below it (PF10912).
             let read = face.surface().past_steps(cell, uv);
-            let Some(a) = face.surface().along(dir, read) else {
+            let Some(a) = face.surface().along(dir, read.uv) else {
                 // A cell the surface cannot enclose (a rational patch whose weights are
                 // not proved positive): halve it.
                 let (lo, hi) = (cell.min(), cell.max());
@@ -1788,7 +1789,10 @@ impl Run<'_> {
             if a.range.hi <= best {
                 continue;
             }
-            if excludes_zero(a.du) || excludes_zero(a.dv) {
+            // (at a cut the surface steps at no slope says which side is the higher, PF11373)
+            if excludes_zero(read.told(ParamAxis::U, a.du))
+                || excludes_zero(read.told(ParamAxis::V, a.dv))
+            {
                 continue;
             }
             let side = face.side_of_cell(cell);
