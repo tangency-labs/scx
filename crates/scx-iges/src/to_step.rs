@@ -99,6 +99,10 @@ fn power_of_two(x: f64) -> f64 {
         1.0
     }
 }
+/// The power that `k`, a [`power_of_two`], is of two.
+fn exponent(k: f64) -> i32 {
+    i32::try_from(k.to_bits() >> 52).map_or(0, |e| e - 1023)
+}
 fn norm(a: V3) -> f64 {
     let (a, k) = sized(a);
     dot(a, a).sqrt() * k
@@ -160,24 +164,31 @@ impl Xf {
     fn columns(&self) -> [V3; 3] {
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| self.dir(d))
     }
-    /// Whether the map mirrors. Each axis' image is taken at its own size, so that the sign is
-    /// right for a scale or a stretch of any size.
+    /// Whether the map mirrors.
     fn mirrors(&self) -> bool {
-        let [a, b, c] = self.columns().map(|v| sized(v).0);
-        dot(a, cross(b, c)) < 0.0
+        self.det().0 < 0.0
     }
-    /// The determinant.
-    fn det(&self) -> f64 {
-        let [a, b, c] = &self.0;
-        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
+    /// The determinant, as a number and the power of two it is to be multiplied by: it need not
+    /// be a number itself, nor the products it is made of. Each column and then each row is
+    /// divided by the power of two of its largest entry, so that no term that counts is lost
+    /// whatever the sizes of the axes' images and whichever way they lie.
+    fn det(&self) -> (f64, i32) {
+        let mut power = 0;
+        let mut whole = |v: V3| {
+            let (v, k) = sized(v);
+            power += exponent(k);
+            v
+        };
+        let [[xa, xb, xc], [ya, yb, yc], [za, zb, zc]] = self.columns().map(&mut whole);
+        let rows = [[xa, ya, za], [xb, yb, zb], [xc, yc, zc]];
+        let [a, b, c] = rows.map(&mut whole);
+        (dot(a, cross(b, c)), power)
     }
-    /// The length scale (cube root of the determinant's size), the determinant taken of the map
-    /// over the power of two of its largest entry: the cube of a scale need not be a number.
+    /// The length scale (cube root of the determinant's size).
     fn scale(&self) -> f64 {
-        let entries = self.columns().into_iter().flatten();
-        let k = power_of_two(entries.fold(0.0, |m: f64, x| m.max(x.abs())));
-        k * fmath::cbrt(Xf(self.0.map(|row| row.map(|x| x / k))).det().abs())
+        let (det, power) = self.det();
+        let two = |k: i32| fmath::powi(2.0, k);
+        fmath::cbrt(det.abs() * two(power.rem_euclid(3))) * two(power.div_euclid(3))
     }
     /// The axis and reference direction of a circle or an ellipse in the definition plane, once
     /// placed: the curve runs from the image of `+x` to that of `+y` about its axis, so under a

@@ -904,6 +904,14 @@ fn entities_of(text: &str) -> Iges {
 /// moves by (100, 0, 0) too). "Frame" is the one member of a group (402 form `form`) named
 /// "Motion" by a name property. Ported from the pin's `assembly_file` (iges_in/tests.rs).
 fn assembly_file(form: i64, scale: f64) -> String {
+    let quarter = [
+        0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ];
+    placed_assembly(form, scale, &quarter)
+}
+
+/// [`assembly_file`] with the second instance's transformation `map`.
+fn placed_assembly(form: i64, scale: f64, map: &[f64; 12]) -> String {
     let body = scx_make::block(
         &at([0.0; 3]),
         [mm(2.0), mm(3.0), mm(4.0)],
@@ -942,14 +950,7 @@ fn assembly_file(form: i64, scale: f64) -> String {
             "1.".into(),
         ],
     );
-    let rotation = f.add(
-        124,
-        0,
-        0,
-        &Iges::reals(&[
-            0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-        ]),
-    );
+    let rotation = f.add(124, 0, 0, &Iges::reals(map));
     let second = f.add(
         408,
         0,
@@ -1020,6 +1021,22 @@ fn groups_and_subfigure_instances_keep_names_structure_and_placements() {
         let (lo, hi) = placed_box(&body.body, &placed[1].world);
         near(lo, [80.0 - 3.0 * scale, 0.0, 0.0]);
         near(hi, [80.0, 2.0 * scale, 4.0 * scale]);
+    }
+}
+
+/// An instance placed by a map that stretches one way as far as it shrinks another keeps its
+/// placement: the map's volume scale is 1, whatever the products it is made of come to.
+#[test]
+fn an_instance_of_an_extreme_stretch_is_placed() {
+    for [x, y, z] in [
+        [1e110, 1e-110, 1.0],
+        [1.0, 1e-110, 1e110],
+        [1e-110, 1e110, -1.0],
+    ] {
+        let map = [x, 0., 0., 0., 0., y, 0., 0., 0., 0., z, 0.];
+        let text = placed_assembly(1, 1.0, &map);
+        let tr = to_step(&read(&text, 1 << 30).unwrap()).unwrap();
+        assert!(tr.skipped.is_empty(), "{map:?}: {:?}", tr.skipped);
     }
 }
 
@@ -2268,23 +2285,30 @@ fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
         let list = text[start..].split([')', ';']).next().unwrap();
         list.split(',').nth(at).unwrap().trim().to_owned()
     };
-    for ([sx, sy, sz], up) in [
-        ([1e80; 3], 1.0),
-        ([1e-90; 3], 1.0),
-        ([1e110; 3], 1.0),
-        ([1e-110; 3], 1.0),
-        ([-1e80; 3], -1.0),
-        ([-1e-90; 3], -1.0),
-        ([-1e110; 3], -1.0),
-        ([-1e-110; 3], -1.0),
-        ([1e160, 1.0, 1.0], 1.0),
-        ([1e-170, 1.0, 1.0], 1.0),
-        ([-1e160, 1.0, 1.0], 1.0),
-        ([1.0, 1e-170, -1.0], -1.0),
+    let flat = |[x, y, z]: [f64; 3]| [x, 0., 0., 0., y, 0., 0., 0., z];
+    for (m, up) in [
+        (flat([1e80; 3]), 1.0),
+        (flat([1e-90; 3]), 1.0),
+        (flat([1e110; 3]), 1.0),
+        (flat([1e-110; 3]), 1.0),
+        (flat([-1e80; 3]), -1.0),
+        (flat([-1e-90; 3]), -1.0),
+        (flat([-1e110; 3]), -1.0),
+        (flat([-1e-110; 3]), -1.0),
+        (flat([1e160, 1.0, 1.0]), 1.0),
+        (flat([1e-170, 1.0, 1.0]), 1.0),
+        (flat([-1e160, 1.0, 1.0]), 1.0),
+        (flat([1.0, 1e-170, -1.0]), -1.0),
+        // axes whose images are far from square, and of sizes far apart
+        ([1e80, 1e80, 1e80, 0., 1e-90, 0., 0., 0., 1e-90], 1.0),
+        ([1e80, 1e80, 1e80, 0., 1e-90, 0., 0., 0., -1e-90], -1.0),
+        ([1e-90, 0., 0., 1e80, 1e-90, 0., 0., 0., -1.0], -1.0),
+        (flat([1e110, 1e-110, -1.0]), -1.0),
     ] {
         for typ in [108, 190] {
             let mut f = Iges::default();
-            let m = [sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., sz, 0.];
+            let [a, b, c, d, e, g, h, i, j] = m;
+            let m = [a, b, c, 0., d, e, g, 0., h, i, j, 0.];
             let xf = f.add(124, 0, 0, &Iges::reals(&m));
             let plane = if typ == 108 {
                 f.add(
@@ -2302,7 +2326,7 @@ fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
             let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
             placed_face(&mut f, plane, &unplaced, corners);
             let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
-            let what = format!("{typ} {sx} {sy} {sz}");
+            let what = format!("{typ} {m:?}");
             assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
             let text = scx_p21::write(&tr.exchange).unwrap();
             let axes = point(&text, "=PLANE('',", 0);
