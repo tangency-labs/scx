@@ -7,7 +7,7 @@
 //! changes what an absent number means but never what a written one means. A record that
 //! decodes encodes back to the same bytes.
 
-use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
+use scx_record::{ReadCause, ReadError, Record, Sink, Source, Tag as _, WriteError, tags};
 use scx_teeth::shaft_spline::{
     Chamfer, ChamferShape, InvoluteNumbers, SerrationNumbers, SplineForm, SplineMake, SplineMaster,
     SplineNumbers, StraightNumbers,
@@ -85,15 +85,20 @@ pub fn pin_record(mut numbers: SplineNumbers) -> SplineNumbers {
     numbers
 }
 
+/// What a number left out that is not is named in: a spline's record.
+const RECORD: &str = "shaft_spline";
+
 fn put_opt<S: Sink>(w: &mut S, v: Option<f64>) -> Result<(), WriteError> {
     w.bool(v.is_some());
     w.f64(v.unwrap_or(0.0))
 }
 
 fn take_opt<R: Source>(r: &mut R) -> Result<Option<f64>, ReadError> {
-    let some = r.bool()?;
-    let v = r.f64()?;
-    Ok(some.then_some(v))
+    if r.bool()? {
+        return r.f64().map(Some);
+    }
+    r.unused_f64(RECORD)?;
+    Ok(None)
 }
 
 fn put_chamfer<S: Sink>(w: &mut S, c: Option<Chamfer>) -> Result<(), WriteError> {
@@ -120,16 +125,27 @@ fn put_chamfer<S: Sink>(w: &mut S, c: Option<Chamfer>) -> Result<(), WriteError>
 }
 
 fn take_chamfer<R: Source>(r: &mut R) -> Result<Option<Chamfer>, ReadError> {
-    let some = r.bool()?;
+    if !r.bool()? {
+        // the writer's stand-in: no size, the first shape
+        r.unused_f64(RECORD)?;
+        let at = r.at();
+        if r.tag::<ShapeKind>()? != ShapeKind::Equal {
+            let record = ShapeKind::RECORD;
+            return Err(ReadError::new(at, ReadCause::NonCanonical { record }));
+        }
+        r.unused_f64(RECORD)?;
+        return Ok(None);
+    }
     let size = r.f64()?;
-    let kind = r.tag::<ShapeKind>()?;
-    let v = r.f64()?;
-    let shape = match kind {
-        ShapeKind::Equal => ChamferShape::Equal,
-        ShapeKind::Across => ChamferShape::Across(v),
-        ShapeKind::Angle => ChamferShape::Angle(v),
+    let shape = match r.tag::<ShapeKind>()? {
+        ShapeKind::Equal => {
+            r.unused_f64(ShapeKind::RECORD)?;
+            ChamferShape::Equal
+        }
+        ShapeKind::Across => ChamferShape::Across(r.f64()?),
+        ShapeKind::Angle => ChamferShape::Angle(r.f64()?),
     };
-    Ok(some.then_some(Chamfer { size, shape }))
+    Ok(Some(Chamfer { size, shape }))
 }
 
 fn put_corner<S: Sink>(w: &mut S, c: TipCorner) -> Result<(), WriteError> {
@@ -143,12 +159,13 @@ fn put_corner<S: Sink>(w: &mut S, c: TipCorner) -> Result<(), WriteError> {
 }
 
 fn take_corner<R: Source>(r: &mut R) -> Result<TipCorner, ReadError> {
-    let kind = r.tag::<CornerKind>()?;
-    let v = r.f64()?;
-    Ok(match kind {
-        CornerKind::Plain => TipCorner::Plain,
-        CornerKind::Chamfer => TipCorner::Chamfer { size: v },
-        CornerKind::Round => TipCorner::Round { radius: v },
+    Ok(match r.tag::<CornerKind>()? {
+        CornerKind::Plain => {
+            r.unused_f64(CornerKind::RECORD)?;
+            TipCorner::Plain
+        }
+        CornerKind::Chamfer => TipCorner::Chamfer { size: r.f64()? },
+        CornerKind::Round => TipCorner::Round { radius: r.f64()? },
     })
 }
 
@@ -291,19 +308,23 @@ impl Record for Spline {
         };
         let teeth = r.u32()?;
         let length = r.f64()?;
-        let make = r.tag::<MakeKind>()?;
-        let hub = r.f64()?;
-        let make = match make {
-            MakeKind::Shaft => SplineMake::Shaft,
-            MakeKind::Hub => SplineMake::Hub { diameter: hub },
-            MakeKind::Both => SplineMake::Both { hub_diameter: hub },
+        let make = match r.tag::<MakeKind>()? {
+            MakeKind::Shaft => {
+                r.unused_f64(MakeKind::RECORD)?;
+                SplineMake::Shaft
+            }
+            MakeKind::Hub => SplineMake::Hub { diameter: r.f64()? },
+            MakeKind::Both => SplineMake::Both {
+                hub_diameter: r.f64()?,
+            },
         };
-        let master = r.tag::<MasterKind>()?;
-        let angle = r.f64()?;
-        let master = match master {
-            MasterKind::None => SplineMaster::None,
-            MasterKind::ToothOut => SplineMaster::ToothOut { angle },
-            MasterKind::WideTooth => SplineMaster::WideTooth { angle },
+        let master = match r.tag::<MasterKind>()? {
+            MasterKind::None => {
+                r.unused_f64(MasterKind::RECORD)?;
+                SplineMaster::None
+            }
+            MasterKind::ToothOut => SplineMaster::ToothOut { angle: r.f64()? },
+            MasterKind::WideTooth => SplineMaster::WideTooth { angle: r.f64()? },
         };
         Ok(Self {
             numbers: SplineNumbers {

@@ -121,7 +121,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
+use scx_record::{ReadError, Record, Sink, Source, Tag as _, WriteError, tags};
 use scx_surface::{Surface, same_surface};
 
 use crate::cut::{CutCause, CutError, Order, Quantity, fail, size, span_along, subtract};
@@ -237,24 +237,28 @@ impl Record for Hole {
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let at = Frame::take(r)?;
         let kind = r.tag::<ShapeKind>()?;
-        let (a, b, c) = (r.f64()?, r.f64()?, r.f64()?);
+        let diameter = r.f64()?;
         let shape = match kind {
-            ShapeKind::Simple => Shape::Simple { diameter: a },
+            ShapeKind::Simple => {
+                r.unused_f64(ShapeKind::RECORD)?;
+                r.unused_f64(ShapeKind::RECORD)?;
+                Shape::Simple { diameter }
+            }
             ShapeKind::Counterbore => Shape::Counterbore {
-                diameter: a,
-                bore_diameter: b,
-                bore_depth: c,
+                diameter,
+                bore_diameter: r.f64()?,
+                bore_depth: r.f64()?,
             },
             ShapeKind::Countersink => Shape::Countersink {
-                diameter: a,
-                sink_diameter: b,
-                angle: c,
+                diameter,
+                sink_diameter: r.f64()?,
+                angle: r.f64()?,
             },
         };
         let depth = match r.tag::<DepthKind>()? {
             DepthKind::Blind => Depth::Blind(r.f64()?),
             DepthKind::Through => {
-                r.f64()?;
+                r.unused_f64(DepthKind::RECORD)?;
                 Depth::Through
             }
         };

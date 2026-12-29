@@ -415,6 +415,19 @@ pub trait Source {
         self.tag()
     }
 
+    /// Read an `f64` that says nothing: a field the value has no number for (one left out, or
+    /// one its kind does not have), which the writer writes as `+0.0`. Anything else there is
+    /// not the writer's ([`ReadCause::NonCanonical`] of `record`), so that the value has one
+    /// spelling.
+    fn unused_f64(&mut self, record: &'static str) -> Result<(), ReadError> {
+        let at = self.at();
+        if self.f64()?.to_bits() == 0 {
+            Ok(())
+        } else {
+            Err(ReadError::new(at, ReadCause::NonCanonical { record }))
+        }
+    }
+
     /// Read a count of entries that each take at least one byte: refused as
     /// [`ReadCause::Truncated`] when the input has fewer bytes left.
     fn count(&mut self) -> Result<usize, ReadError> {

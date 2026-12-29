@@ -516,10 +516,120 @@ fn the_record_round_trips_and_is_canonical() {
             },
         },
     ];
-    for s in cases {
+    for s in cases.into_iter().chain(every_variant()) {
         let c = Canonical::of(&s).unwrap();
         let back: Spline = Canonical::decode(c.bytes()).unwrap();
         assert_eq!(back, s);
         assert_eq!(Canonical::of(&back).unwrap(), c);
     }
+}
+
+/// Records that between them hold every form, corner, chamfer, make and master, and every
+/// number that may be left out both given and left out; no two numbers of one are the same.
+fn every_variant() -> Vec<Spline> {
+    use scx_teeth::shaft_spline::{Chamfer, ChamferShape, SerrationNumbers};
+    let fit = StraightFit {
+        side_clearance: 0.01,
+        major_clearance: 0.02,
+        minor_clearance: 0.03,
+        hub_root_round: 0.04,
+        hub_tip_round: 0.05,
+    };
+    let chamfer = |size: f64, shape: ChamferShape| Some(Chamfer { size, shape });
+    let base = SplineNumbers {
+        teeth: 17,
+        length: 23.0,
+        ..numbers(None, 7.0)
+    };
+    let serration = SerrationNumbers {
+        major_diameter: Some(31.0),
+        minor_diameter: 29.0,
+        flank_angle: Some(61.0),
+        root_round: 0.11,
+        tip: TipCorner::Round { radius: 0.13 },
+        fit,
+    };
+    let involute = InvoluteNumbers {
+        module: Some(1.25),
+        pressure_angle: Some(37.5),
+        addendum: Some(0.51),
+        dedendum: Some(0.71),
+        root_fillet: Some(0.31),
+        profile_shift: Some(0.17),
+        thinning: Some(0.019),
+        hub_addendum: Some(0.53),
+        hub_root_round: Some(0.23),
+        form_clearance: Some(0.09),
+        side_clearance: 0.07,
+        tip_clearance: 0.08,
+    };
+    let straight = StraightNumbers {
+        major_diameter: Some(33.0),
+        minor_diameter: 27.0,
+        tooth_width: 6.0,
+        root_round: 0.21,
+        tip: TipCorner::Chamfer { size: 0.37 },
+        fit,
+    };
+    [
+        SplineNumbers {
+            form: SplineForm::Serration(serration),
+            make: SplineMake::Hub { diameter: 41.0 },
+            master: SplineMaster::ToothOut { angle: 7.5 },
+            cutter_diameter: Some(83.0),
+            end_chamfer: chamfer(0.9, ChamferShape::Equal),
+            entry_chamfer: chamfer(0.7, ChamferShape::Across(0.6)),
+            ..base
+        },
+        SplineNumbers {
+            form: SplineForm::Serration(SerrationNumbers {
+                major_diameter: None,
+                flank_angle: None,
+                tip: TipCorner::Plain,
+                ..serration
+            }),
+            make: SplineMake::Shaft,
+            master: SplineMaster::None,
+            ..base
+        },
+        SplineNumbers {
+            form: SplineForm::Involute(involute),
+            make: SplineMake::Both { hub_diameter: 47.0 },
+            master: SplineMaster::WideTooth { angle: 11.0 },
+            end_chamfer: chamfer(0.8, ChamferShape::Angle(35.0)),
+            ..base
+        },
+        SplineNumbers {
+            form: SplineForm::Straight(straight),
+            entry_chamfer: chamfer(0.65, ChamferShape::Angle(55.0)),
+            ..base
+        },
+    ]
+    .map(|numbers| Spline { numbers })
+    .to_vec()
+}
+
+/// Bytes that decode are the bytes their parameters encode to: every byte of each record
+/// after its header changed in a few ways, those of the numbers left out among them, is
+/// another spline's record or none.
+#[test]
+fn no_two_records_name_one_spline() {
+    let mut refused = 0;
+    for s in every_variant() {
+        let c = Canonical::of(&s).unwrap();
+        for i in 6..c.bytes().len() {
+            for flip in [0x01, 0x40, 0x80, 0xff] {
+                let mut other = c.bytes().to_vec();
+                other[i] ^= flip;
+                match Canonical::decode::<Spline>(&other) {
+                    Ok(back) => {
+                        let again = Canonical::of(&back).unwrap();
+                        assert_eq!(again.bytes(), other, "byte {i} by {flip:#x} of {s:?}");
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
 }
