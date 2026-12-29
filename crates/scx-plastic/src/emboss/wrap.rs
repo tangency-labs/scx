@@ -430,21 +430,23 @@ enum Found {
 }
 
 /// Whether the pick `at` is on the wall `w`, or in a window of it: at its radius, and inside the outer
-/// loop of its outline (its box of angle and height where that is a rectangle, by `tol`).
-/// `false` where the outline is not read.
+/// loop of its outline (its box of angle and height where that is a rectangle, by `tol`). An
+/// outline that is not read rules no wall out: the pick is then held to the wall's heights alone.
 fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) -> bool {
     let h = (at - w.o).dot(w.axis);
     if ((at - w.o - w.axis * h).length() - w.r).abs() > tol * 10.0 {
         return false;
     }
-    if !rectangular_wall(body, w.face, w.axis) {
-        return outline::read(body, w.face, w, near)
-            .is_some_and(|loops| outline::within_outer(&loops, w, at));
-    }
-    let (from, to) = w.angles;
-    let a = from + (outline::angle(w, at) - from).rem_euclid(TAU);
-    a > from + tol / w.r
-        && a < to - tol / w.r
+    let round = if rectangular_wall(body, w.face, w.axis) {
+        let (from, to) = w.angles;
+        let a = from + (outline::angle(w, at) - from).rem_euclid(TAU);
+        a > from + tol / w.r && a < to - tol / w.r
+    } else if let Some(loops) = outline::read(body, w.face, w, near) {
+        return outline::within_outer(&loops, w, at);
+    } else {
+        true
+    };
+    round
         && axial_bounds(body, w.face, w.o, w.axis)
             .is_some_and(|(lo, hi)| h > lo + tol && h < hi - tol)
 }
@@ -941,8 +943,8 @@ fn meets(
 }
 
 /// Whether the sketch qualifies a cylindrical wall for [`emboss_cylinder`], without building
-/// it: `Some((face, at))` with a point `at` on the wall face inside the first profile's
-/// footprint (or moved into the face), which names the wall when saved as the pick; `None`
+/// it: `Some((face, at))` with a point `at` of the first profile's outline as it is laid on the
+/// wall face, which names the wall when saved as the pick; `None`
 /// when no wall the sketch touches is reached by the profiles within half a turn of where it does.
 ///
 /// # Errors
@@ -1005,22 +1007,13 @@ pub fn infer_cylinder_emboss(
         .first()
         .and_then(|r| r.outer().segments().first())
         .ok_or_else(|| fail(Stage::Params, EmbossCause::Params))?;
+    // On the wall as it is: `place` has every profile clear of the wall's edges, on whichever turn
+    // that is, and a turn further is the same point.
     let q = p.laid.point(first.point_at(0.5));
-    // On the wall face itself, between its angles and heights.
-    let inside = |v: f64, a: f64, b: f64| {
-        if v > a && v < b {
-            v
-        } else {
-            v.clamp(a + 0.25 * (b - a), b - 0.25 * (b - a))
-        }
-    };
-    let (lo, hi) = bounds;
-    let s = inside(q.x, w.angles.0 * w.r, w.angles.1 * w.r);
-    let z = inside(q.y, lo, hi);
-    let (st, ct) = fmath::sin_cos(s / w.r);
+    let (st, ct) = fmath::sin_cos(q.x / w.r);
     Ok(Some((
         w.face,
-        w.o + w.axis * z + (w.radial * ct + w.round * st) * w.r,
+        w.o + w.axis * q.y + (w.radial * ct + w.round * st) * w.r,
     )))
 }
 

@@ -1609,3 +1609,85 @@ fn a_profile_goes_on_the_wall_it_lies_on_of_two_round_one_axis() {
         Some(EmbossCause::NoWall)
     );
 }
+
+/// A wall whose outline is not read (a round hole across it) is not ruled out by a pick at its
+/// radius and height: with two such walls it stays open which is meant, and the pick is not said
+/// to be on none. One off the radius, or above them, is on none.
+#[test]
+fn a_pick_does_not_rule_out_a_wall_it_cannot_read() {
+    let mut b = two_slotted_walls();
+    let bore = cylinder(
+        &frame([4.0, -20.0, 14.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(1.0),
+        Length::from_mm(40.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    b = with_cx(|cx| boolean(&b, &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let named = |at| wrap_at(&b, badge(), at).err();
+    for at in [None, Some([0.0, R, 7.0]), Some([0.0, -R, 7.0])] {
+        let at = at.map(Point3::from);
+        assert_eq!(named(at), Some(EmbossCause::AmbiguousWall), "{at:?}");
+    }
+    for at in [[0.0, R - 1.0, 7.0], [0.0, R, 25.0]] {
+        let at = Some(Point3::from(at));
+        assert_eq!(named(at), Some(EmbossCause::NoWall), "{at:?}");
+    }
+}
+
+/// The point the search gives lies on the wall it names, on the profile's own outline, and taken
+/// as the pick it builds the same body as no pick: for a profile drawn anywhere round a slanted
+/// flat's wall, a slotted one, a rectangular one and a whole one.
+#[test]
+fn an_inferred_pick_is_on_the_wall_and_names_it() {
+    let half = cut_box(&short_rod(R), [-20.0, -20.0, -1.0], [20.0, 0.0, 21.0]);
+    let bodies = [
+        ("slanted", slanted_flat()),
+        ("slotted", two_slotted_walls()),
+        ("half", half),
+        ("whole", short_rod(R)),
+    ];
+    let mut found = [0; 4];
+    for (n, (name, b)) in bodies.iter().enumerate() {
+        for turns in [0.0, 0.1, 0.25, 0.4, 0.5, -0.1, -0.4, -0.5, 1.0, -1.5, 2.1] {
+            let one = [turned([-2.0, 5.0], [2.0, 10.0], turns)];
+            let what = format!("{name}, {turns} turns");
+            let e = CylinderEmboss {
+                regions: &one,
+                plane: sketch(true),
+                at: None,
+                depth: 1.0,
+            };
+            let Ok(Some((face, at))) = with_cx(|cx| infer_cylinder_emboss(b, &e, cx)) else {
+                // the search looks no further round than half a turn
+                let refused = with_cx(|cx| emboss_cylinder(b, &e, cx)).is_err();
+                assert!(refused || turns.abs() > 0.5, "{what}");
+                continue;
+            };
+            found[n] += 1;
+            let near = scx_bodyq::closest_to_point(
+                b,
+                &[face],
+                &[],
+                at,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(near.distance.mm() < 1e-9, "{what}: {at:?}");
+            // the middle of the profile's lower side
+            assert!((at.z - 5.0).abs() < 1e-9, "{what}: {at:?}");
+            let picked = CylinderEmboss { at: Some(at), ..e };
+            let [a, c] = [&e, &picked].map(|e| {
+                let made = with_cx(|cx| emboss_cylinder(b, e, cx));
+                volume(made.unwrap_or_else(|e| panic!("{what}: {e}")).body.body())
+            });
+            close(a, c, 1e-12, &what);
+        }
+    }
+    assert!(found.iter().all(|&k| k >= 3), "{found:?}");
+}
