@@ -390,6 +390,7 @@ mod groups;
 pub(crate) use groups::EndSlots;
 mod other_way;
 mod plane_side;
+mod rail_knots;
 mod sampled;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -6598,6 +6599,7 @@ impl NetFeet {
                 }),
         );
         nodes.sort_by(|a, b| a.t.total_cmp(&b.t));
+        rail_knots::split_rates(cx.blend, j, &mut nodes, &breaks, zone, budget)?;
         let at = |x: &[f64; 4], i: usize| x.get(i).copied().unwrap_or(0.0);
         let Some(first) = nodes.first() else {
             return Ok(None);
