@@ -3,6 +3,8 @@
 //! spline corner, even at a pole where the spline collapses.
 //! A monotone radial coordinate also covers nonplanar trims.
 
+pub(super) mod sections;
+
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::{
@@ -184,17 +186,10 @@ fn overhang(
     off.is_finite().then_some(off)
 }
 
-/// Width of |(P-O) x Z| on the cylinder. Do not assume the stored frame
-/// is orthonormal. Each rational quarter rotates a unit pair by its
-/// rounded midpoint pair, whose squared length is constant on the arc.
-fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
-    let f = c.frame();
-    let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
-    let (a, b) = (x.cross(z), y.cross(z));
+/// Squared length of the rational trigonometric pair, enclosing
+/// all four rounded rotations of the cylinder's unit quarter.
+pub(super) fn arc_scale(c: &scx_surface::Cylinder) -> Option<Ivl> {
     let arcs = c.arcs();
-    let one = Ivl::from(1.);
-    let err = Ivl::from((a.dot(a) - one).mag()) + Ivl::from((b.dot(b) - one).mag());
-    let delta = err + Ivl::from(2.) * Ivl::from(a.dot(b).mag());
     let mut r = None;
     for k in 0..4 {
         let t = (f64::from(k) + 0.5) * arcs.span();
@@ -202,9 +197,121 @@ fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
         let m = p.square() + q.square();
         r = Some(r.map_or(m, |v: Ivl| v.hull(m)));
     }
-    let rho = r?;
+    r
+}
+
+/// Width of |(P-O) x Z| on the cylinder. Do not assume the stored frame
+/// is orthonormal. Each rational quarter rotates a unit pair by its
+/// rounded midpoint pair, whose squared length is constant on the arc.
+fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
+    let f = c.frame();
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
+    let (a, b) = (x.cross(z), y.cross(z));
+    let one = Ivl::from(1.);
+    let err = Ivl::from((a.dot(a) - one).mag()) + Ivl::from((b.dot(b) - one).mag());
+    let delta = err + Ivl::from(2.) * Ivl::from(a.dot(b).mag());
+    let rho = arc_scale(c)?;
     let bound = (rho * (one + Ivl::new(-delta.hi, delta.hi))).sqrt() * Ivl::from(c.radius().mm());
     (bound.is_finite() && bound.lo > 0.).then_some(bound)
+}
+
+/// A line on each of two parallel cylinders can miss either patch in
+/// angle alone. Prove that for both lines at once, independently of
+/// their length and the conditioning of the fitted intersection.
+pub(super) fn separate_generators(
+    [a, b]: [Face<'_>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    let (Surface::Cylinder(c), Surface::Cylinder(k)) = (a.surface(), b.surface()) else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    let other = k.frame().z().as_vec();
+    if axis != other && axis != -other {
+        return None;
+    }
+    let extent = |f: Face<'_>, own: &mut Budget| {
+        let uv = f.uv_enclosure_within(own, stop).ok()??;
+        Some(Ivl::new(uv.x_min(), uv.x_max()))
+    };
+    separate_turns(
+        [(c, extent(a, budget)?), (k, extent(b, budget)?)],
+        budget,
+        stop,
+    )
+}
+
+fn separate_turns(
+    [(c, u), (k, v)]: [(&scx_surface::Cylinder, Ivl); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    let axis = c.frame().z().as_vec();
+    // Project with P -> (P - O) x Z, without assuming unit stored axes.
+    // In this plane a common point has distances r and s from 0 and d.
+    // Subtracting their squares gives its component along d. Both signs
+    // of the other component must be excluded, possibly on different faces.
+    let z = axis.map(Ivl::from);
+    let o = c.frame().origin().map(Ivl::from).to_vec();
+    let d = (k.frame().origin().map(Ivl::from).to_vec() - o).cross(z);
+    let d2 = d.dot(d);
+    if !d2.is_finite() || d2.lo <= 0. {
+        return None;
+    }
+    let r2 = radial_width(c)?.square();
+    let s2 = radial_width(k)?.square();
+    let t = (r2 + d2 - s2) / (Ivl::from(2.) * d2);
+    let h2 = (r2 / d2 - t.square()) / z.dot(z);
+    if !h2.is_finite() || h2.lo <= 0. {
+        return None;
+    }
+    let side = d.cross(z) * h2.sqrt();
+    let mid = d * t;
+    let mut left = [true, true];
+    for (angle, wall, centre) in [
+        (u, c, o),
+        (v, k, k.frame().origin().map(Ivl::from).to_vec()),
+    ] {
+        // Solve for the coefficients of the two projected radial axes.
+        // The entire angular interval is tested, across every quarter and seam.
+        let f = wall.frame();
+        let [x, y] = [f.x(), f.y()].map(|v| v.as_vec().map(Ivl::from).cross(z));
+        let det = x.cross(y).dot(z) * Ivl::from(wall.radius().mm());
+        if !det.is_finite() || det.mig() <= 0. {
+            return None;
+        }
+        let coords = [mid + side, mid - side].map(|p| {
+            let v = p - (centre - o).cross(z);
+            (v.cross(y).dot(z) / det, x.cross(v).dot(z) / det)
+        });
+        let mut possible = [false; 2];
+        let arcs = wall.arcs();
+        let (mut lo, hi) = (angle.lo, angle.hi);
+        if !angle.is_finite() || lo >= hi || hi - lo >= arcs.length() {
+            return None;
+        }
+        for end in arcs.breaks(lo, hi)?.into_iter().chain([hi]) {
+            stop.check().ok()?;
+            budget.charge(1).ok()?;
+            let piece = arcs.piece(lo, scx_nurbs::Approach::Above);
+            if piece != arcs.piece(end, scx_nurbs::Approach::Below) {
+                return None;
+            }
+            let (cos, sin) = arcs.cos_sin(Ivl::new(lo, end), piece);
+            let apart =
+                |a: Ivl, b: Ivl| a.is_finite() && b.is_finite() && (a.hi < b.lo || b.hi < a.lo);
+            for (hit, (u, v)) in possible.iter_mut().zip(coords) {
+                *hit |= !apart(u, cos) && !apart(v, sin);
+            }
+            lo = end;
+        }
+
+        for (keep, hit) in left.iter_mut().zip(possible) {
+            *keep &= hit;
+        }
+    }
+    (!left.into_iter().any(|hit| hit)).then_some(())
 }
 
 /// If distance from the axis is strictly monotone across a patch,
@@ -686,8 +793,14 @@ pub(super) fn near_trim(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    let &[id] = shared else { return None };
+    // One shared arc proposes the plane, including when a seam splits
+    // the rail. All other arcs are tested as part of the wall below.
+    let &id = shared.first()?;
     let (wall, patch, net) = match (a.surface(), b.surface()) {
+        // Only a placed blend evaluates as its net. A fitted procedural
+        // support could cross the plane even when its net does not.
+        (Surface::Cylinder(_), Surface::Procedural(p)) => (a, b, p.exact_shared_net()?),
+        (Surface::Procedural(p), Surface::Cylinder(_)) => (b, a, p.exact_shared_net()?),
         (Surface::Cylinder(_) | Surface::Procedural(_), Surface::Nurbs(n)) => (a, b, n),
         (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Procedural(_)) => (b, a, n),
         _ => return None,
@@ -705,12 +818,18 @@ pub(super) fn near_trim(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let Curve::Nurbs(_) = curve else {
+    let (Curve::Nurbs(_) | Curve::Circle(_) | Curve::Ellipse(_)) = curve else {
         return None;
     };
     if edge.fins().len() != 2 {
         return None;
     }
+    let uv = patch
+        .uv_reach_by(|work| {
+            stop.check().map_err(|_| ())?;
+            budget.charge(work).map_err(|_| ())
+        })
+        .ok()??;
     let mut step = || {
         stop.check().ok()?;
         budget.charge(1).ok()
@@ -721,7 +840,8 @@ pub(super) fn near_trim(
     // long traced trim can be interrupted.
     let (a, b) = (interval.min(), interval.max());
     let o = curve.point(a);
-    let chord = curve.point(b) - o;
+    // Do not rely on distinct endpoints of a periodic edge.
+    let chord = curve.point(a.midpoint(a.midpoint(b))) - o;
     let across = curve.point(a.midpoint(b)) - o;
     let n = chord.cross(across).normalized()?.as_vec();
     wall.uv_box()?;
@@ -740,7 +860,7 @@ pub(super) fn near_trim(
             return None;
         };
         let (a, b) = (interval.min(), interval.max());
-        let h = if blend {
+        let h = if blend || matches!(curve, Curve::Nurbs(_)) {
             // A box loses the correlation of the coordinates on an
             // oblique rim. Bound its signed height on the control hull.
             heights(curve, (a, b), signed, f64::INFINITY, &mut step)?
@@ -767,7 +887,6 @@ pub(super) fn near_trim(
     // uv box is cut at that end and does not tell). A wrapped net
     // cannot be bounded by the patches in its original domain alone.
     // perf: the continuation is made for a face past an end by however little.
-    let uv = patch.net_reach()?;
     let domain = net.domain();
     let longer;
     let (net, off) = if uv.is_contained_by(&domain, 0.0) {
@@ -850,10 +969,16 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // Decided by the wall: a placed blend is read as its exact net, whose
-        // rail is its boundary row and whose traced trim composes over the
-        // knot cells; a cylinder's image is bounded by its derivatives.
-        if let Some(goal) = target {
+        // The surface gap reader can compare a chart pullback to the
+        // same space curve by bounding its radial residual. Subdividing
+        // the two derivatives independently loses that cancellation.
+        if let Some(goal) = target.or_else(|| {
+            matches!(
+                q,
+                Curve2::OnChart(_) | Curve2::AngleLine(_) | Curve2::AngleWave(_)
+            )
+            .then_some(cap)
+        }) {
             let trim = match q {
                 Curve2::Nurbs(trim) => trim.knots().len(),
                 _ => 0,
@@ -910,6 +1035,60 @@ mod exits;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_generators_must_be_off_a_trimmed_turn() {
+        use scx_num::{frame::Frame, units::Length};
+        let unit = Length::from_mm(1.);
+        let first = scx_surface::Cylinder::new(Frame::WORLD, unit, Sense::Forward).unwrap();
+        let other = |x| {
+            let frame = Frame::new(
+                Point3::new(x, 0., 0.),
+                Vec3::new(0., 0., 1.),
+                Vec3::new(1., 0., 0.),
+            )
+            .unwrap();
+            scx_surface::Cylinder::new(frame, unit, Sense::Reversed).unwrap()
+        };
+        let second = other(1.);
+        let tangent = other(2.);
+        // At x=1/2 the two lines have opposite y signs. Keep only the
+        // positive one on the first surface, only the negative on the second.
+        let q = first.arcs().span();
+        let upper = Ivl::new(-q / 4., q);
+        let lower = Ivl::new(2. * q, 3. * q);
+        let test = |a, b, k| {
+            separate_turns(
+                [(&first, a), (k, b)],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert!(test(upper, lower, &second).is_some());
+        assert!(test(upper, Ivl::new(-2. * q, -q), &second).is_some());
+        assert!(test(upper, Ivl::new(q, 3. * q), &second).is_none());
+        assert!(test(Ivl::new(-q, q), lower, &second).is_none());
+        assert!(test(upper, lower, &tangent).is_none());
+        assert!(test(upper, lower, &first).is_none());
+        assert!(
+            separate_turns(
+                [(&first, upper), (&second, lower)],
+                &mut Budget::new(0),
+                &Stop::new()
+            )
+            .is_none()
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert!(
+            separate_turns(
+                [(&first, upper), (&second, lower)],
+                &mut Budget::unlimited(),
+                &stop
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn radial_travel_needs_one_sign_even_across_a_knot() {

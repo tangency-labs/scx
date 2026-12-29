@@ -126,6 +126,296 @@ use scx_surface::Surface;
 use scx_surface::parting::{Heights, height, parts, point, rounding};
 use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
 
+/// A split straight crease can leave the line of intersection running
+/// through a hole. Bound the *whole* trimmed plane on one side of the
+/// other plane. The signed height is affine, so its extrema occur on
+/// the trim, including all inner loops. From height zero, walking in
+/// either plane coordinate past that bound must reach the boundary.
+/// Charge the gap from the lifted trim to the space edge as well.
+pub(super) fn plane_support(
+    face: Face<'_>,
+    other: &Surface,
+    acc: f64,
+    allowed: f64,
+    budget: &mut Budget,
+) -> Option<()> {
+    if budget.used() > budget.limit() {
+        return None;
+    }
+    let (Surface::Plane(p), Surface::Plane(q)) = (face.surface(), other) else {
+        return None;
+    };
+    let (f, g) = (p.frame(), q.frame());
+    let [x, y, a, b] = [f.x(), f.y(), g.x(), g.y()].map(|ax| ax.as_vec().map(Ivl::from));
+    let n = a.cross(b);
+    let c = (f.origin().map(Ivl::from) - g.origin().map(Ivl::from)).dot(n);
+    let (du, dv) = (x.dot(n), y.dot(n));
+    let rate = (du / x.norm()).mig().max((dv / y.norm()).mig());
+    if !rate.is_finite() || rate <= 0. {
+        return None;
+    }
+    let project = |p: scx_num::vector2d::Point2<Ivl>| c + p.x * du + p.y * dv;
+    let mut gap = acc;
+    let mut height = None;
+    // Bound the optional proof. Fall back to the line search
+    // when the height of a conic is too costly to enclose.
+    let mut left = 128_u32;
+    for u in face.uses() {
+        budget.charge(1).ok()?;
+        let UseGeom::Pcurve {
+            curve,
+            interval: on,
+        } = u.geom()
+        else {
+            return None;
+        };
+        let conic = match curve {
+            Curve2::Line(_) => false,
+            Curve2::Circle(_) | Curve2::Ellipse(_) => true,
+            _ => return None,
+        };
+        gap = u.bound().map_or(gap, |r| gap.max(r.acc.length().mm()));
+        let cap = ((Ivl::from(allowed) - Ivl::from(gap)) * Ivl::from(rate)).lo;
+        if !cap.is_finite() || cap < 0. {
+            return None;
+        }
+        let (lo, hi) = (on.min(), on.max());
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return None;
+        }
+        let at = |t| project(curve.point_over(Ivl::from(t)));
+        let fits = |r: Ivl| r.is_finite() && (r.lo >= -cap || r.hi <= cap);
+        let ends = at(lo).hull(at(hi));
+        let mut h = height.map_or(ends, |v: Ivl| v.hull(ends));
+        if !fits(h) {
+            return None;
+        }
+        if conic {
+            let mut pieces = vec![(lo, hi)];
+            while let Some((l, r)) = pieces.pop() {
+                left = left.checked_sub(1)?;
+                budget.charge(1).ok()?;
+                let jet = curve.enclose_jet_over(l, r);
+                let wider = h.hull(project(jet.point));
+                if fits(wider) {
+                    h = wider;
+                    continue;
+                }
+                let [v] = jet.d;
+                let slope = v.x * du + v.y * dv;
+                // If the height is monotone, the ends already
+                // included in h bound the entire subarc.
+                if slope.is_finite() && slope.mig() > 0. {
+                    continue;
+                }
+                let m = l + (r - l) * 0.5;
+                if !(l < m && m < r) {
+                    return None;
+                }
+                h = h.hull(at(m));
+                if !fits(h) {
+                    return None;
+                }
+                pieces.extend([(l, m), (m, r)]);
+            }
+        }
+        height = Some(h);
+    }
+    height.map(|_| ())
+}
+
+/// Every point where a plane meets a cylinder has a height in this
+/// interval, independently of the face's periodic seam. Dot the
+/// cylinder equation with the normal formed from the plane's stored
+/// axes. A rational quarter is the unit circle rotated by its stored
+/// midpoint pair, whose squared length is constant on that quarter.
+/// Account for the rounding of that pair, of the frame and of the
+/// projection. No exact orthogonality or alignment is assumed.
+pub(super) fn axial_rim([a, b]: [Face<'_>; 2], boxes: [Extent2d; 2]) -> Option<(usize, f64)> {
+    let (p, c, k) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Cylinder(c)) => (p, c, 1),
+        (Surface::Cylinder(c), Surface::Plane(p)) => (p, c, 0),
+        _ => return None,
+    };
+    Some((k, axis_reach(p, c, *boxes.get(k)?)?))
+}
+
+fn axis_reach(p: &scx_surface::Plane, c: &scx_surface::Cylinder, uv: Extent2d) -> Option<f64> {
+    let (f, g) = (p.frame(), c.frame());
+    let [u, v, x, y, z] = [f.x(), f.y(), g.x(), g.y(), g.z()].map(|ax| ax.as_vec().map(Ivl::from));
+    let normal = u.cross(v);
+    let slope = normal.dot(z) * Ivl::from(c.sense().sign());
+    if !slope.is_finite() || slope.mig() <= 0. {
+        return None;
+    }
+    let base = (f.origin().map(Ivl::from) - g.origin().map(Ivl::from)).dot(normal);
+    let scale = super::ruling::arc_scale(c)?;
+    let spread = Ivl::from(c.radius().mm())
+        * (scale * (normal.dot(x).square() + normal.dot(y).square())).sqrt();
+    let h = (base + Ivl::new(-spread.hi, spread.hi)) / slope;
+
+    // A generator run to either end of the enclosing box leaves
+    // the trimmed region. The caller adds the lift-to-edge gap.
+    let low = (h - Ivl::from(uv.y_min())).hi;
+    let high = (Ivl::from(uv.y_max()) - h).hi;
+    let reach = (Ivl::from(low.min(high).max(0.)) * z.norm()).hi;
+    (h.is_finite() && reach.is_finite()).then_some(reach)
+}
+
+/// A cheap separating direction for disjoint planar faces in different
+/// shells. A long chord often follows the cut that set the two apart,
+/// even on a concave trim. Its choice is heuristic only: accept solely
+/// a strict interval separation of both lifted loops and space edges.
+pub(super) fn separate_planes(
+    a: Face<'_>,
+    b: Face<'_>,
+    allowed: f64,
+    budget: &mut Budget,
+) -> Option<()> {
+    let (Surface::Plane(p), Surface::Plane(q)) = (a.surface(), b.surface()) else {
+        return None;
+    };
+    // Limit this optional scan independently of loop size. Each
+    // visited trim still draws from the calling pair's budget.
+    let mut left = 128_u32;
+    let mut tick = || {
+        left = left.checked_sub(1)?;
+        budget.charge(1).ok()
+    };
+    for (f, s) in [(a, p), (b, q)] {
+        let start = f.uses().next()?.start().point();
+        let mut farthest = |from: Point3| {
+            let mut best = (0., from);
+            for u in f.uses() {
+                tick()?;
+                let x = u.start().point();
+                let d = (x - from).length();
+                if d > best.0 {
+                    best = (d, x);
+                }
+            }
+            Some(best.1)
+        };
+        let x = farthest(start)?;
+        let d = s
+            .frame()
+            .z()
+            .as_vec()
+            .cross(farthest(x)? - x)
+            .map(Ivl::from);
+        let norm = d.norm();
+        if !norm.is_finite() || norm.lo <= 0. {
+            continue;
+        }
+        // A linear form on a bounded planar region takes its
+        // extremes on the loops. Include the spatial edges and
+        // vertices independently, without using a fitted gap.
+        let mut bounds = |face: Face<'_>, plane: &scx_surface::Plane| {
+            let project = |pt: Point3<Ivl>| (pt - x.map(Ivl::from)).dot(d);
+            let mut h = None;
+            for u in face.uses() {
+                tick()?;
+                let pt = project(u.start().point().map(Ivl::from));
+                let mut span = h.map_or(pt, |r: Ivl| r.hull(pt));
+                let UseGeom::Pcurve {
+                    curve: pc,
+                    interval: t,
+                } = u.geom()
+                else {
+                    return None;
+                };
+                let lift = |uv: scx_num::vector2d::Point2<Ivl>| {
+                    project(plane.eval(uv.x, uv.y, scx_num::vector2d::Point2::new(0., 0.)))
+                };
+                let uv = match pc {
+                    Curve2::Line(_) => lift(pc.point_over(Ivl::from(t.min())))
+                        .hull(lift(pc.point_over(Ivl::from(t.max())))),
+                    Curve2::Circle(_) | Curve2::Ellipse(_) => {
+                        lift(pc.enclose_over(t.min(), t.max()))
+                    }
+                    _ => return None,
+                };
+                let EdgeShape::Curve {
+                    curve,
+                    interval: on,
+                } = u.edge().shape()
+                else {
+                    return None;
+                };
+                let space = match curve {
+                    scx_curve::Curve::Line(_) => project(curve.point_over(Ivl::from(on.min())))
+                        .hull(project(curve.point_over(Ivl::from(on.max())))),
+                    scx_curve::Curve::Circle(_) | scx_curve::Curve::Ellipse(_) => {
+                        project(curve.enclose_over(on.min(), on.max()))
+                    }
+                    _ => return None,
+                };
+                if !(pt.is_finite() && uv.is_finite() && space.is_finite()) {
+                    return None;
+                }
+                span = span.hull(uv).hull(space);
+                if !span.is_finite() {
+                    return None;
+                }
+                h = Some(span);
+            }
+            h
+        };
+        let delta = bounds(a, p)? - bounds(b, q)?;
+        if delta.is_finite() && delta.mig() > (Ivl::from(allowed) * norm).hi {
+            return Some(());
+        }
+    }
+    None
+}
+
+/// If the other patch just reaches one side of the planar trim's
+/// box, every common point leaves the trimmed face by travelling
+/// at most that far along a plane coordinate. Holes can only shorten
+/// the trip. The caller still accounts for the gap to the space
+/// edges and handles contacts between separate shells independently.
+///
+/// Project the unpadded surface enclosure with the dual of the two
+/// stored axes. They need not be exactly unit or orthogonal.
+pub(super) fn at_plane_rim(faces: [Face<'_>; 2], boxes: [Extent2d; 2]) -> Option<(usize, f64)> {
+    let [a, b] = faces;
+    let (p, other, uv, k) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Nurbs(_) | Surface::Procedural(_)) => (p, b, boxes[0], 0),
+        (Surface::Nurbs(_) | Surface::Procedural(_), Surface::Plane(p)) => (p, a, boxes[1], 1),
+        _ => return None,
+    };
+    Some((k, rim_reach(p.frame(), uv, other.surface_box()?)?))
+}
+
+fn rim_reach(
+    f: &scx_num::frame::Frame,
+    uv: Extent2d,
+    extent: scx_num::extent3d::Extent3d,
+) -> Option<f64> {
+    let [x, y] = [f.x(), f.y()].map(|ax| ax.as_vec().map(Ivl::from));
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let det = xx * yy - xy * xy;
+    if !det.is_finite() || det.lo <= 0. {
+        return None;
+    }
+
+    let v = Point3::new(
+        Ivl::new(extent.min().x, extent.max().x),
+        Ivl::new(extent.min().y, extent.max().y),
+        Ivl::new(extent.min().z, extent.max().z),
+    ) - f.origin().map(Ivl::from);
+    let distance = |dual: Vec3<Ivl>, bounds: Extent1d, norm: Ivl| {
+        let q = v.dot(dual) / det;
+        let low = (q - Ivl::from(bounds.min())).hi;
+        let high = (Ivl::from(bounds.max()) - q).hi;
+        let reach = (Ivl::from(low.min(high).max(0.)) * norm.sqrt()).hi;
+        (q.is_finite() && reach.is_finite()).then_some(reach)
+    };
+    let u = distance(x * yy - y * xy, uv.x_interval(), xx)?;
+    let v = distance(y * xx - x * xy, uv.y_interval(), yy)?;
+    Some(u.min(v))
+}
+
 /// Whether the plane of one of `a`, `b` meets the other, a NURBS surface, only within the
 /// allowance of that face's boundary, from the net (module doc); false for any other pair
 /// of kinds. `fits(k, strip, room)` says whether face `k`'s boundary edges lie within
@@ -1450,6 +1740,133 @@ mod tests {
             )
             .unwrap(),
         ))
+    }
+
+    #[test]
+    fn separating_chords_preserve_contacts_and_crossings() {
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let block = |y| {
+            let frame = Frame::new(Point3::new(0., y, 0.), Vec3::Z, Vec3::X).unwrap();
+            made::block(
+                &frame,
+                [20., 1., 1.].map(Length::from_mm),
+                &scx_brep::Document::default(),
+            )
+            .unwrap()
+            .body
+        };
+        let plate = block(0.);
+        let top = |f: &Face<'_>| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs()>0.99);
+        let a = plate.faces().find(top).unwrap();
+        for (y, apart) in [(0.8, false), (1., false), (1.000005, false), (4., true)] {
+            let other = block(y);
+            let b = other.faces().find(top).unwrap();
+            for (p, q) in [(a, b), (b, a)] {
+                assert_eq!(
+                    separate_planes(p, q, 1e-5, &mut Budget::unlimited()).is_some(),
+                    apart
+                );
+                assert!(separate_planes(p, q, 1e-5, &mut Budget::new(1)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn axial_bounds_cover_both_senses_and_do_not_hide_a_secant() {
+        use scx_num::{frame::Sense, units::Length};
+        use scx_surface::Cylinder;
+        for normal in [Vec3::Z, Vec3::new(0., 0.6, 0.8)] {
+            let frame =
+                Frame::new(Point3::new(630_000., -220_500., 693_000.), normal, Vec3::X).unwrap();
+            let z = frame.z().as_vec();
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let cylinder = Cylinder::new(frame, Length::from_mm(5.), sense).unwrap();
+                for h in [0., 10.] {
+                    let origin = frame.origin() + z * (h * sense.sign());
+                    let plane = Plane::new(Frame::new(origin, normal, Vec3::X).unwrap());
+                    let uv = Extent2d::from_bounds(-10., 0., 40., 10.).unwrap();
+                    assert!(axis_reach(&plane, &cylinder, uv).unwrap() < 1e-5);
+                    let beyond = Extent2d::from_bounds(-10., -1e-4, 40., 10.0001).unwrap();
+                    assert!(axis_reach(&plane, &cylinder, beyond).unwrap() > 9.99e-5);
+                    let tilted =
+                        Plane::new(Frame::new(origin, z + Vec3::X * 0.2, Vec3::Y).unwrap());
+                    assert!(axis_reach(&tilted, &cylinder, uv).unwrap() > 0.99);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_support_plane_bounds_the_entire_arc_not_only_its_ends() {
+        use scx_testkit::bodies::{Kind, generate};
+        let (body, _) = generate(Kind::Cylinder, 0, 1)
+            .unwrap()
+            .draft
+            .finish(&scx_brep::Document::default())
+            .unwrap();
+        let caps: Vec<_> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .collect();
+        assert_eq!(caps.len(), 2);
+        // Both caps have one circular trim with coincident ends.
+        // Its interior extends past a secant despite the ends.
+        for cap in caps {
+            let at = |x, gap, mut budget| {
+                let other = Surface::Plane(Plane::new(
+                    Frame::new(Point3::new(x, 0., 0.), Vec3::X, Vec3::Y).unwrap(),
+                ));
+                plane_support(cap, &other, gap, 1e-5, &mut budget).is_some()
+            };
+            for sign in [-1., 1.] {
+                assert!(at(sign, 0., Budget::unlimited()));
+                assert!(!at(sign * 0.9999, 0., Budget::unlimited()));
+                assert!(!at(sign, 2e-5, Budget::unlimited()));
+                assert!(!at(sign, 0., Budget::new(0)));
+            }
+            assert!(!at(0., 0., Budget::unlimited()));
+            assert!(
+                plane_support(cap, cap.surface(), 0., 1e-5, &mut Budget::unlimited()).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn rim_reach_bounds_the_whole_patch_in_plane_coordinates() {
+        use scx_num::extent3d::Extent3d;
+        let Surface::Plane(p) = floor() else {
+            unreachable!()
+        };
+        let uv = Extent2d::from_bounds(-2., -3., 2., 3.).unwrap();
+        let reach = |lo, hi| {
+            rim_reach(
+                p.frame(),
+                uv,
+                Extent3d::from_bounds(lo, -2., 2., hi, 2., 4.).unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(reach(-4., -2.) < 1e-12);
+        assert!(reach(2., 4.) < 1e-12);
+        assert!(reach(1.875, 4.) >= 0.125);
+        assert!(reach(-4., 4.) >= 3.);
+        let frame = Frame::new(
+            Point3::new(1., 2., 4.),
+            Vec3::new(0., 1., 0.),
+            Vec3::new(1., 0., 0.),
+        )
+        .unwrap();
+        let rotated = |z| {
+            rim_reach(
+                &frame,
+                uv,
+                Extent3d::from_bounds(0., 1., 0., 2., 3., z).unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(rotated(1.) < 1e-12);
+        assert!(rotated(1.125) >= 0.125);
     }
 
     /// 2903's corner round F0 (rows along u, columns along v), lowered by `dz`.

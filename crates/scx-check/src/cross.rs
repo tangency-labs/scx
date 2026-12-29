@@ -3248,9 +3248,24 @@ fn pair<'n, 'b: 'n>(
     // Faces of shells apart that share no vertex: whether they touch is their distance
     // (module doc, shells touching).
     let by_distance = check_contact && corners_of().is_empty();
+    if by_distance
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            side::separate_planes(a, b, allowed, share)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
             .or_else(|| ruling::radial_trim(a, b, &shared, allowed, zone, share, stop))
+            .or_else(|| ruling::sections::prove(a, b, &shared, allowed, share, stop))
     }) {
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
@@ -3262,6 +3277,25 @@ fn pair<'n, 'b: 'n>(
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
+    }
+    // A single shared line already has a cheap band proof. For a
+    // split crease, test the support of the trim before searching
+    // the gaps between its shared intervals. Contact is not at
+    // issue for a pair that shares edges.
+    if shared.len() > 1
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            side::plane_support(a, b.surface(), accs_mm[0], allowed, share)
+                .or_else(|| side::plane_support(b, a.surface(), accs_mm[1], allowed, share))
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
     }
     // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
     // "A procedural face's net"; row PF4833).
@@ -3283,6 +3317,26 @@ fn pair<'n, 'b: 'n>(
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
     if !check_contact {
+        let at_rim = if shared.is_empty() {
+            side::at_plane_rim(faces, [ea, eb])
+        } else {
+            side::axial_rim(faces, [ea, eb])
+        };
+        if let Some((k, reach)) = at_rim
+            && let (Some(&face), Some(&uv), Some(&acc)) =
+                (faces.get(k), [ea, eb].get(k), accs_mm.get(k))
+        {
+            let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+            if room >= 0. {
+                match ruling::scan(budget, stop, |share| {
+                    side::boundary_within(face, uv, acc, zone, room, share).then_some(())
+                }) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(reason) => return halt(reason, open, out),
+                }
+            }
+        }
         let near = |boxes, budget: &mut Budget| {
             side::meets_near_sides_only(
                 &side_a,
@@ -4842,7 +4896,26 @@ fn pair<'n, 'b: 'n>(
         }
     }
     let branches = if unsettled { Some(before) } else { None };
-    let crossed = pair.crossing(&items, branches, budget, stop)?;
+    // perf: a long generator missing a rim by microns can run the
+    // length-based search to its ceiling. Test the trimmed turns instead.
+    let separate = !unsettled
+        && !coincident
+        && !shared.is_empty()
+        && items.len() >= 2
+        && items
+            .iter()
+            .all(|it| matches!(it.curve, Curve::Line(_)) && matches!(it.target, Target::Both))
+        && match ruling::scan(budget, stop, |own| {
+            ruling::separate_generators([a, b], own, stop)
+        }) {
+            Ok(yes) => yes,
+            Err(h) => return halt(h, open, out),
+        };
+    let crossed = if separate {
+        Outcome::Clean
+    } else {
+        pair.crossing(&items, branches, budget, stop)?
+    };
     // A cap found to cross the wall its own wall touches: scored again without the stretch in
     // the lens the two walls touch over (module `necked`, row PF6397). An ask, settled or not,
     // is not read so.
