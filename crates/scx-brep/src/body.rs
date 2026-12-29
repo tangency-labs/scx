@@ -32,6 +32,7 @@ use crate::tables::Tables;
 #[derive(Default)]
 pub(crate) struct BodyCells {
     adjacency: OnceLock<Adjacency>,
+    pub(crate) sheet_fronts: OnceLock<Vec<Option<FaceSide>>>,
     boxes: OnceLock<Arc<Boxes>>,
     /// The body's content hash (`content`, research 84 RB5).
     content: OnceLock<u64>,
@@ -59,6 +60,7 @@ impl fmt::Debug for BodyCells {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BodyCells")
             .field("adjacency", &self.adjacency.get().is_some())
+            .field("sheet_fronts", &self.sheet_fronts.get().is_some())
             .field("boxes", &self.boxes.get().is_some())
             .field("content", &self.content.get().is_some())
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
@@ -118,7 +120,10 @@ impl BodyCells {
     /// Whether nothing is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.adjacency.get().is_none() && self.boxes.get().is_none() && self.content.get().is_none()
+        self.sheet_fronts.get().is_none()
+            && self.adjacency.get().is_none()
+            && self.boxes.get().is_none()
+            && self.content.get().is_none()
     }
 }
 
@@ -218,6 +223,8 @@ const LEAF: usize = 4;
 /// The boxes of a finished body.
 #[derive(Debug)]
 pub(crate) struct Boxes {
+    /// Computed from the current records, even when the box tree is reused.
+    pub(crate) single_nonplanar: Option<FaceId>,
     /// The faces' boxes and the tree over them, shared with the body this one was edited
     /// from when no face's box changed.
     tree: Arc<Tree>,
@@ -275,7 +282,17 @@ impl Boxes {
         let mut faces = Vec::new();
         let mut unboxed = Vec::new();
         let mut same = seed.is_some();
+        let mut single_nonplanar = None;
+        let mut multiple = false;
         for (id, rec) in t.faces.iter() {
+            if !multiple && !matches!(rec.surface, scx_surface::Surface::Plane(_)) {
+                if single_nonplanar.is_some() {
+                    multiple = true;
+                    single_nonplanar = None;
+                } else {
+                    single_nonplanar = Some(id);
+                }
+            }
             let old = was.get(id.slot()).copied().flatten();
             let bx = match old {
                 Some(b) if !dirty.get(id.slot()).copied().unwrap_or(true) => b,
@@ -320,7 +337,11 @@ impl Boxes {
             }
             _ => Arc::new(Tree::build(faces, unboxed)),
         };
-        Self { tree, body }
+        Self {
+            single_nonplanar,
+            tree,
+            body,
+        }
     }
 
     /// The body's box.

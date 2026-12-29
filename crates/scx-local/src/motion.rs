@@ -664,6 +664,65 @@ fn swept(
     Ok(done)
 }
 
+// A cylindrical return on a sheet may have just one supporting plane.
+// Its other ruling is a free trim. Carry that return together with the
+// tangent plane so neither the radius nor the contact can drift.
+pub(crate) fn open_return(body: &Brep, selected: FaceId) -> Option<FaceId> {
+    let f = body.face(selected)?;
+    if f.shell(scx_brep::FaceSide::Front).id() != f.shell(scx_brep::FaceSide::Back).id() {
+        return None;
+    }
+    let mut result = None;
+    for u in f.uses() {
+        let edge = u.edge();
+        if edge.fins().len() != 2
+            || !matches!(
+                edge.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let Some(other) = edge
+            .fins()
+            .find(|x| x.face != selected)
+            .and_then(|x| body.face(x.face))
+        else {
+            continue;
+        };
+        let (round, c, p) = match (f.surface(), other.surface()) {
+            (Surface::Cylinder(c), Surface::Plane(p)) => (f, c, p),
+            (Surface::Plane(p), Surface::Cylinder(c)) => (other, c, p),
+            _ => continue,
+        };
+        let axis = c.frame().z().as_vec();
+        let normal = p.frame().z().as_vec();
+        if axis.dot(normal).abs() > 64. * f64::EPSILON
+            || ((c.frame().origin() - p.frame().origin()).dot(normal).abs() - c.radius().mm()).abs()
+                > body.resolution().zone().mm()
+            || !round.uses().any(|v| {
+                v.edge().fins().len() == 1
+                    && matches!(
+                        v.edge().shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Line(_),
+                            ..
+                        }
+                    )
+            })
+        {
+            continue;
+        }
+        if result.replace(other.id()).is_some() {
+            return None;
+        }
+    }
+    result
+}
+
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
 /// the replacement, `map` the rigid motion's, `None` for an offset. `None` where `sweep` ends the
 /// move.
@@ -738,6 +797,45 @@ fn moved_as_given(
             scx_brep::Changes::default(),
             Report::empty(budget.used()),
         )));
+    }
+    if let Some(done) = crate::extend::rulings::caps(body, &with, cx)? {
+        return Ok(Some(done));
+    }
+    if let ([selected], Some(map)) = (faces, map)
+        && let Some(done) = crate::extend::rulings::edit(
+            body,
+            *selected,
+            crate::extend::rulings::Edit::Move(map),
+            cx,
+        )?
+    {
+        return Ok(Some(done));
+    }
+    if let ([selected], Some(map)) = (faces, map)
+        && let Some(partner) = open_return(body, *selected)
+    {
+        let surface = body
+            .face(partner)
+            .ok_or(LocalRefusal::NoFace(partner))?
+            .surface()
+            .transformed(&map)?
+            .0;
+        with.push((partner, surface));
+        let pair = BTreeSet::from([*selected, partner]);
+        if touches_blend(body, &pair, (&with, true), &mut budget, cx)?.is_empty() {
+            return replace_carrying(
+                body,
+                &with,
+                Some(Carry {
+                    map,
+                    faces: pair,
+                    promotes: cx.promotes(),
+                }),
+                cx,
+            )
+            .map(|done| Some(done.kind()));
+        }
+        with.pop();
     }
     let rigid = map.is_some();
     let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;

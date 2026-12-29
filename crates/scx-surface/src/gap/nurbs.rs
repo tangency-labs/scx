@@ -59,6 +59,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
+pub(super) mod angular;
 use super::{Bracket, Field, Jet2, Short, ivl3, jets3, norm, sq, sub3, vector_bound};
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{self, GAP_REL};

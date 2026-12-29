@@ -2714,6 +2714,12 @@ fn sampled(
     if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
         return Ok(None);
     }
+    // A tangent *line* can also belong to a returning wall, with
+    // opposite material normals at the lip. It cannot be the rail
+    // of a round. Use the same test as for unrecognised nets.
+    if [s1, s2].into_iter().any(|id| faces_back(body, f, id)) {
+        return Ok(None);
+    }
     // Two supports that are smooth with each other have no edge to blend: the net and one of
     // them are pieces of one wall (a bar of two nets) that the other all but touches.
     if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
@@ -3621,8 +3627,8 @@ pub(crate) use relied::Relied;
 pub(crate) use resting::{each_side, lie_on};
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
-    LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
-    prepare_turn, reach_of, rolls_on,
+    LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, faces_back, heal, heal_picked,
+    left_behind, prepare_turn, reach_of, rolls_on,
 };
 
 // When two old round faces share an edge they meet directly. A swept

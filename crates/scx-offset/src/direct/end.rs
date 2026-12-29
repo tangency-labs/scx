@@ -1032,7 +1032,7 @@ fn with_cap(
                 made
             }));
         }
-        let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))? else {
+        let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, to, tick))? else {
             return Ok(None);
         };
         if let Cut::Windows(count) = cut {
@@ -1417,12 +1417,98 @@ pub(super) fn charge_trim(
     Some(())
 }
 
+/// A cap already passing through a side opening. Each curved return
+/// joins the cap to a parallel floor between two straight walls. An
+/// extension of the *old* cap edge need not exist on that return,
+/// especially near a tangency or after reaching the floor. Section
+/// the stock instead, but only when the rest is clear of the stroke.
+fn side_opening(
+    b: &Brep,
+    face: scx_brep::Face<'_>,
+    (p, n): OutwardPlane,
+    target: OutwardPlane,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Cut> {
+    if b.lumps().take(2).count() != 1 || face.loops().len() != 1 {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let mut walls = BTreeSet::new();
+    let mut returns = BTreeSet::new();
+    let mut floors = BTreeSet::new();
+    for u in face.uses() {
+        tick()?;
+        let w = u.edge().fins().find(|f| f.face != face.id())?.face;
+        match b.face(w)?.surface() {
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(n).length() == 0. => (),
+            Surface::Plane(t) if t.frame().z().as_vec().dot(n) == 0. => (),
+            Surface::Nurbs(_) => {
+                returns.insert(w);
+                continue;
+            }
+            _ => return None,
+        }
+        walls.insert(w);
+    }
+    if returns.is_empty() {
+        return None;
+    }
+    for &w in &returns {
+        tick()?;
+        let patch = b.face(w)?;
+        if patch.loops().len() != 1 {
+            return None;
+        }
+        let mut sides = BTreeSet::new();
+        let mut floor = None;
+        for u in patch.uses() {
+            tick()?;
+            let other = u.edge().fins().find(|f| f.face != w)?.face;
+            if walls.contains(&other) {
+                sides.insert(other);
+            } else if other != face.id() {
+                let (q, m) = crate::thin::outward_plane(b.face(other)?)?;
+                if m.cross(n).length() != 0.
+                    || m.dot(n) <= 0.
+                    || (q - p).dot(n) >= -zone
+                    || floor.replace(other).is_some_and(|id| id != other)
+                {
+                    return None;
+                }
+            }
+        }
+        if sides.len() != 2 {
+            return None;
+        }
+        floors.insert(floor?);
+    }
+    for f in b.faces() {
+        tick()?;
+        if f.id() == face.id() || walls.contains(&f.id()) || returns.contains(&f.id()) {
+            continue;
+        }
+        if floors.contains(&f.id()) && !behind_all(f, &[target], zone, tick)? {
+            for u in f.uses() {
+                tick()?;
+                let other = u.edge().fins().find(|fin| fin.face != f.id())?.face;
+                if !walls.contains(&other) && !returns.contains(&other) {
+                    return None;
+                }
+            }
+        } else if !behind_all(f, &[target], zone, tick)? {
+            return None;
+        }
+    }
+    Some(Cut::Section)
+}
+
 fn crosses(
     b: &Brep,
     face: scx_brep::Face<'_>,
     p: scx_num::vector3d::Point3,
     n: scx_num::vector3d::Vec3,
     d: f64,
+    target: OutwardPlane,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Cut> {
     let zone = b.resolution().zone().mm();
@@ -1441,6 +1527,9 @@ fn crosses(
         tick()?;
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
         let g = b.face(w)?;
+        if matches!(g.surface(), Surface::Nurbs(_) | Surface::Cylinder(_)) {
+            return side_opening(b, face, (p, n), target, tick);
+        }
         if matches!(g.surface(), Surface::Sphere(_) | Surface::Cone(_)) {
             if !round(g) {
                 return None;

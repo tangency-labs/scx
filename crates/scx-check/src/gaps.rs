@@ -337,6 +337,15 @@ pub(crate) fn trim_bound_until<'r>(
     })
 }
 
+/// Measure the actual lift to the width needed by the joint proof, even
+/// when a larger recorded accuracy already covers it.
+pub(crate) fn joint_lift(u: Use<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+    let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
+    budget.record(own.used().max(1));
+    found
+}
+
 /// Whether use `u`'s trim is proved within `limit` of its edge's curve, at the same parameter: by its
 /// [`allowance`], or else by the search [`trim_bound_charged`] makes, which here only decides `limit`,
 /// to within the same width. `false` where that is not proved, a search `budget` cuts short among

@@ -433,10 +433,11 @@ fn an_end_used_up_costs_what_it_reports() {
         (way, work, least - work)
     });
     // six units of the move's and the replacement's are the look at the flat rim: the pick, the cap
-    // and four edges (PF10696)
+    // and four edges (PF10696). The move also checks the first adjoining wall
+    // for a side opening and stops there because the wall is oblique.
     assert_eq!(
         costs,
-        [("move", 1129, 0), ("replace", 1129, 0), ("offset", 1001, 0)]
+        [("move", 1130, 0), ("replace", 1129, 0), ("offset", 1001, 0)]
     );
 }
 
