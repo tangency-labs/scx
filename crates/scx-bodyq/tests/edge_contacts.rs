@@ -765,7 +765,9 @@ fn bends_share_their_angles_from_any_start() {
                         near(j.run[0], p) && near(j.run[1], q)
                     });
                     let run = run.unwrap_or_else(|| panic!("no {w:?} at {z}: {what}"));
-                    close(run.sweep, (w[1] - w[0]).to_radians());
+                    // closer than `close`: the sliver's whole sweep is 1e-6
+                    let sweep = (w[1] - w[0]).to_radians();
+                    assert!((run.sweep - sweep).abs() < 1e-12, "{sweep}: {what}");
                     close(run.gap[0], 0.5);
                 }
             }
