@@ -4162,13 +4162,19 @@ fn pair<'n, 'b: 'n>(
                     corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
                 })
                 .fold(least, f64::max);
-            // The kept tube can be much wider than the run is long.
-            // Do not let its optional width push the chart past its
-            // curvature limit. Keep the actual run as the lower target.
-            // Sizing only: local still proves the ball, hole proves each
-            // box taken out and the remaining boxes go to the intersector.
-            // perf: one curvature and cap reading per enlarged run.
-            let reach = if least > 0.0 && reach > least {
+            // A circular section turns out of its tangent chart across
+            // the rolling radius. Only shorten the optional hull reach
+            // when it spans that radius. A large projected Hessian on
+            // its own can instead be due to a steep second chart.
+            // Sizing only: local and hole must prove every exclusion.
+            // perf: one curvature and cap reading for an oversized strip.
+            let reach = if least > 0.0
+                && reach > least
+                && [a, b]
+                    .into_iter()
+                    .filter_map(corner::round_radius)
+                    .any(|r| reach >= r)
+            {
                 corner::widest(body, [a, b], charted, [&ba, &bb], k.vertex, allowed, reach)
                     .filter(|w| !w.vanishing && !w.capped)
                     .map_or(reach, |w| reach.min(w.r.max(least)))
