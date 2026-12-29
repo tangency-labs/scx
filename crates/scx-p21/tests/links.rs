@@ -396,3 +396,16 @@ fn one_exchange_under_two_keys_answers_under_the_key_it_was_asked_by() {
         ("b", Problem::MissingAnchor("loop"))
     );
 }
+
+#[test]
+fn the_names_of_a_document_are_listed_once_and_in_order() {
+    let ex = Exchange {
+        reference: Some("#9=<a#x>;#3=<b#y>;#9=<a#x>;#5=<#z>;@4=<a#v>;".to_owned()),
+        ..Exchange::default()
+    };
+    let root = Resolver::new(BTreeMap::from([("f", &ex)])).into_root("f");
+    let root = root.unwrap();
+    assert_eq!(root.ids().collect::<Vec<_>>(), [3, 5, 9]);
+    let bad = root.resolve(9).unwrap_err();
+    assert_eq!((bad.document, bad.problem), ("f", Problem::RepeatedId));
+}

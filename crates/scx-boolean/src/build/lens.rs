@@ -36,8 +36,7 @@ use std::sync::Arc;
 use scx_brep::op::{Raise, Removal, Removed, Warning, WarningKind};
 use scx_brep::seam::turn_seam_through_fitting;
 use scx_brep::{
-    Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Given, LoopRecord, UseGeom, UvSide,
-    VertexId,
+    Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, LoopRecord, UseGeom, UvSide, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -948,22 +947,7 @@ fn collapse(
             held = Some(loops.len());
             loops.push(turned);
         }
-        let given: Vec<Given> = rec
-            .loops
-            .iter()
-            .flat_map(|lp| lp.uses.iter())
-            .filter(|u| !c.gone.contains(&u.edge))
-            .filter_map(|u| match &u.geom {
-                UseGeom::Pcurve { curve, interval } => Some(Given {
-                    edge: u.edge,
-                    sense: u.sense,
-                    pcurve: curve.clone(),
-                    interval: *interval,
-                    bound: u.bound.clone(),
-                }),
-                UseGeom::Point(_) => None,
-            })
-            .collect();
+        let given = rec.given_where(|e| !c.gone.contains(&e));
         (g.surface().clone(), loops, given, held.ok_or_else(defect)?)
     };
     // `kept` lies off the surface of `across` by up to its certified gap there, `far`.

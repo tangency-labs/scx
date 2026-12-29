@@ -34,8 +34,9 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-// One `SeatFrame` and `Inward` for the teeth planning and for this crate (research 79, TE8).
-pub use scx_teeth::seat::{Inward, SeatFrame};
+
+// One `SeatFrame` and `Inward` for the teeth planning and for this crate (PF11629).
+pub use scx_num::seat::{Inward, SeatFrame};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::reach::{Near, finite, finite_point};

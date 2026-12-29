@@ -74,7 +74,8 @@
 //! ([`Fill::Tangent`]). Asked [`Continuity::G2`] the loop is filled by the pin's
 //! curvature-matching fill ([`scx_make::fill_matched`], the pin's `corner_g2::corner_patch`
 //! through `fill::matched_patch`, research 88 PF1704): one bicubic height field over the
-//! loop's plane, least squares on position, tangent plane and normal curvature at stations
+//! loop's plane (but a loop of fewer than three corners, a tube's or a cone's rim, or one
+//! that stands as no height field takes the general fill at G1 and G2, row PF3321), least squares on position, tangent plane and normal curvature at stations
 //! along each side, faded off near the loop's corners ([`Fill::Matched`]). Its tolerances
 //! are the pin's: distance `face_tolerance` (1e-6 of the body's size, at least 1e-5 mm),
 //! angle 0.05 degrees, curvature `5e-3` of the largest principal curvature beside the
@@ -97,7 +98,7 @@
 //! past the tangent planes are held best-effort, as tightly as the fill's finest space allows,
 //! not refused on a miss (as the pin): what they reached is reported in [`Hole::iso`] (the
 //! pin's `PatchReport`), sampled at the stations (`Owed::IsoOrderJump`). The same holds for
-//! a G2 loop the general fill takes (a crown or points, rows PF1848, PF3322): its
+//! a G2 loop the general fill takes (a round rim, a crown or points, rows PF3321, PF1848, PF3322): its
 //! `jumps[2]` is read at the stations and owed likewise. The matched G2 patch owes none.
 //!
 //! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
@@ -313,8 +314,9 @@ pub enum Continuity {
     G1,
     /// The pin's matched fill: one height field G1 and G2 to each neighbour at its stations,
     /// clear of the loop's corners, within stated tolerances; else refused. Where the general
-    /// fill takes the loop instead ([`Fill::Iso`]: a crown, or points it holds), `jumps[2]`
-    /// is read at its stations and reported in [`Hole::iso`] (sampled, `Owed::IsoOrderJump`).
+    /// fill takes the loop instead ([`Fill::Iso`]: a round rim, walls square to the loop's
+    /// plane, a crown, or points it holds), `jumps[2]` is read at its stations and reported in
+    /// [`Hole::iso`] (sampled, `Owed::IsoOrderJump`).
     G2,
     /// The curvature's rate of change too: the pin's general fill, each neighbour's height
     /// jet to order three held best-effort at its stations, as tightly as the finest space
@@ -1635,6 +1637,62 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
     Ok(corner)
 }
 
+/// What rounding may turn or lift a flat wall by, as a share of the loop's size.
+const FLAT: f64 = 1e-9;
+
+/// Whether the loop and the faces across it appear flat in one plane at the stations, eight a
+/// side, to rounding ([`FLAT`]). It shows no planarity; it picks a route only, and what the fill
+/// meets is measured on the fill. `pay` is asked before each side is read, and nothing past the
+/// first normal that differs is read.
+fn appears_flat(
+    sides: usize,
+    stations: &mut scx_make::MatchedStationsFn<'_>,
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<bool, PatchError> {
+    let ts = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
+    let mut first = None;
+    let (mut size, mut height) = (0.0_f64, 0.0_f64);
+    for k in 0..sides {
+        pay(ts.len())?;
+        for s in stations(k, &ts)? {
+            let Some(across) = s.across else {
+                return Ok(false);
+            };
+            let (from, up) = *first.get_or_insert((s.point, across.normal));
+            let turned = across.normal.cross(up).length();
+            if turned.is_nan() || turned > FLAT {
+                return Ok(false);
+            }
+            size = size.max(s.point.distance(from));
+            height = height.max((s.point - from).dot(up).abs());
+        }
+    }
+    Ok(height <= FLAT * size)
+}
+
+/// Where the four sides of a ring fill start on the loop, for a loop of fewer than three
+/// corners. One with more has no ring, and nothing of it is read. `pay` is asked once, for the
+/// chords of every edge, before any is read.
+fn ring_of(
+    sides: &[MatchSide<'_>],
+    corner: &[bool],
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<Option<[RingBreak; 4]>, PatchError> {
+    if corner.iter().filter(|c| **c).count() >= 3 {
+        return Ok(None);
+    }
+    pay(sides.len() * scx_make::RING_LENGTH_SAMPLES)?;
+    let edges: Vec<RingEdge<'_>> = sides
+        .iter()
+        .map(|s| RingEdge {
+            curve: s.curve,
+            interval: s.interval,
+            sense: s.sense,
+        })
+        .collect();
+    Ok(ring_breaks(&edges, corner))
+}
+
 /// The hole filled by the pin's matched fill (`fill::matched_patch` over
 /// `fill_matched::fill_matched`): one height field over the loop's plane, through `points`
 /// (row PF1797), meeting the faces round it as `continuity` asks: G1 within
@@ -1644,9 +1702,9 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 /// projection, which must stay within that tolerance ([`PatchCause::OffFill`]). Anything the
 /// fill cannot meet is refused as [`PatchCause::Patch`]. On failure `t` is left part-edited.
 ///
-/// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
-/// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
-/// fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
+/// Only where the loop has three corners or more, or at G1 with no points or crown appears
+/// flat in its walls' own plane (G1, G2; row PF3321), and stands as a height field over its
+/// plane ([`scx_make::stands_as_height_field`], decided before the fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
 /// through points, PF1910 at G1 without) on a loop it lays out (three or more corners, its
 /// sides running corner to corner over one edge or several, or a loop of fewer than three
 /// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal.
@@ -1679,6 +1737,14 @@ fn place_matched(
     // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
     let crowned = crown != 0.0 && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    // G1 and G2 with no crown: as many sides as the matched fill reads, whichever fill is taken.
+    let held = matches!(continuity, Continuity::G1 | Continuity::G2);
+    if held && !crowned && runs.len() > scx_make::MAX_MATCHED_SIDES {
+        return Err(Fail::Item(PatchCause::Patch {
+            edges,
+            cause: PatchError::Refused(PatchRefusal::Count { given: runs.len() }),
+        }));
+    }
     let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
     // The fill's distance tolerance, the pin's `face_tolerance`: 1e-6 of the body's size, at
@@ -1781,15 +1847,40 @@ fn place_matched(
     if plain && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
         return Ok(None);
     }
+    let mut pay = |units: usize| {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        budget.charge(units as u64).map_err(PatchError::Exhausted)
+    };
+    // What the general fill takes whatever the loop is; the walls are not read for it.
+    let decided = crowned || past_g2 || g0_points;
+    // G1 and G2 on a loop of fewer than three corners (a tube's or a cone's rim): the ring,
+    // whichever way its walls lean, as the pin's `patch_edges_report` (row PF3321). A height
+    // field that leaves a steep wall along it overshoots: over a cone's rim of radius 10 whose
+    // wall leans 1 in 10 it rose 50 mm and held 7,961 mm3, where the ring rises 5 and holds
+    // 1,228. At G1 a rim that appears flat in its walls' plane (a disc missing from a plate) is
+    // no cap: the height field over it is that plane, one face.
+    // perf: up to eight stations a side at G1, paid (PF3321).
+    let round = held && !decided && corner.iter().filter(|c| **c).count() < 3;
+    let ring_at_once = round
+        && (g2
+            || !points.is_empty()
+            || !appears_flat(n, &mut stations, &mut pay).map_err(|e| failed(e, edges.clone()))?);
+    let general = !plain
+        && (decided
+            || ring_at_once
+            || !if g2 {
+                // perf: a round of stations read once more at G2, paid (PF3321)
+                let mut paid = |k: usize, ts: &[f64]| {
+                    pay(ts.len())?;
+                    stations(k, ts)
+                };
+                stands_as_height_field(n, &mut paid)
+            } else {
+                stands_as_height_field(n, &mut stations)
+            }
+            .map_err(|e| failed(e, edges.clone()))?);
     'general: {
-        if plain
-            || !(crowned
-                || past_g2
-                || g0_points
-                || ((!g2 || !points.is_empty())
-                    && !stands_as_height_field(n, &mut stations)
-                        .map_err(|e| failed(e, edges.clone()))?))
-        {
+        if !general {
             break 'general;
         }
         // Through points, or at G1 (PF1910), on a loop no height field takes: the pin's
@@ -1812,15 +1903,7 @@ fn place_matched(
         // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
         // it, on its own knots where they are near: a cut at a quarter of its parameter left a
         // sliver of a span beside a knot, and equations no solve could take (row PF7479).
-        let edges_of: Vec<RingEdge<'_>> = sides
-            .iter()
-            .map(|s| RingEdge {
-                curve: s.curve,
-                interval: s.interval,
-                sense: s.sense,
-            })
-            .collect();
-        let breaks = ring_breaks(&edges_of, &corner);
+        let breaks = ring_of(&sides, &corner, &mut pay).map_err(|e| failed(e, edges.clone()))?;
         let mut pieces = Vec::with_capacity(n + 4);
         // The edge each piece is cut from, and the piece each of the ring's sides starts at.
         let mut per_edge = Vec::with_capacity(n);
@@ -1854,10 +1937,11 @@ fn place_matched(
         let piece_corner = corners(&pieces)?;
         let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
-            // A plain G1 loop with no layout here (fewer than three corners, not four
-            // edges) is the caller's tangent n-sided patch, chosen from the corners before
-            // any fill (the pin refuses such a loop: `iso_fill`'s "fewer than three corners").
-            if crowned || past_g2 {
+            // So has G2 on a loop no height field takes. A plain G1 loop with no layout here
+            // (fewer than three corners, not four edges) is the caller's tangent n-sided patch,
+            // chosen from the corners before any fill (the pin refuses such a loop:
+            // `iso_fill`'s "fewer than three corners").
+            if crowned || past_g2 || g2 {
                 return Err(Fail::Item(PatchCause::Patch {
                     edges,
                     cause: PatchError::Unsupported(scx_make::PatchUnsupported::IsoLayout {
@@ -3351,6 +3435,8 @@ fn neighbour_joins(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -3535,5 +3621,120 @@ mod tests {
         for (sine, want) in [(1e-9, Turn::Convex), (-1e-9, Turn::Reflex)] {
             assert_eq!(Turn::of(x, Vec3::new(-1.0, sine, 0.0), up), want);
         }
+    }
+
+    /// Stations of a round of `n` sides on the unit circle, the walls flat but the last one, which
+    /// leans by `lean`; `read` counts the stations given.
+    fn circle(
+        n: usize,
+        lean: f64,
+        read: &AtomicUsize,
+    ) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+        move |k, ts| {
+            read.fetch_add(ts.len(), Relaxed);
+            let tilt = if k + 1 == n { lean } else { 0.0 };
+            Ok(ts
+                .iter()
+                .map(|t| {
+                    let a = core::f64::consts::TAU * (k as f64 + t) / n as f64;
+                    let out = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0);
+                    let (c, s) = (scx_num::fmath::cos(tilt), scx_num::fmath::sin(tilt));
+                    MatchedStation {
+                        point: Point3::new(out.x, out.y, 0.0),
+                        across: Some(MatchedAcross {
+                            leave: Vec3::new(-out.x * c, -out.y * c, s),
+                            normal: Vec3::new(out.x * s, out.y * s, c),
+                            bend: None,
+                            jet: None,
+                        }),
+                        corner: false,
+                        clash: false,
+                    }
+                })
+                .collect())
+        }
+    }
+
+    /// Every side of a finely divided rim is paid for before it is read, the last as the first:
+    /// a wall that leans there alone is found, a short grant and a stop end it unread.
+    #[test]
+    fn a_rim_s_flatness_is_paid_for_side_by_side() {
+        let (n, all) = (200, 200 * 8);
+        for (lean, want) in [(0.0, true), (1e-3, false)] {
+            let (read, mut paid) = (AtomicUsize::new(0), 0);
+            let got = appears_flat(n, &mut circle(n, lean, &read), &mut |u| {
+                assert_eq!(paid, read.load(Relaxed));
+                paid += u;
+                Ok(())
+            });
+            assert_eq!((got.unwrap(), read.load(Relaxed), paid), (want, all, all));
+        }
+        // one leaning wall all round tells on its first side
+        let read = AtomicUsize::new(0);
+        assert!(!appears_flat(1, &mut circle(1, 0.1, &read), &mut |_| Ok(())).unwrap());
+        assert_eq!(read.load(Relaxed), 8);
+        let short = PatchError::Exhausted(scx_num::budget::Exhausted { limit: 80 });
+        for (why, sides) in [(short, 10), (PatchError::Stopped, 3)] {
+            let read = AtomicUsize::new(0);
+            let mut left = sides;
+            let got = appears_flat(n, &mut circle(n, 0.0, &read), &mut |_| {
+                if left == 0 {
+                    return Err(why.clone());
+                }
+                left -= 1;
+                Ok(())
+            });
+            assert_eq!((got, read.load(Relaxed)), (Err(why), sides * 8));
+        }
+    }
+
+    /// The ring's chords are paid for before they are read, on an edge of many knots as on a
+    /// plain one; a square's four corners make no ring, and nothing is asked for.
+    #[test]
+    fn a_ring_s_chords_are_paid_for_and_a_square_has_none() {
+        // once round a circle of 10, near enough, in 4,000 knots
+        let count = 4_000_u32;
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((1..count).map(|i| f64::from(i) / f64::from(count)));
+        knots.extend([1.0, 1.0]);
+        let points = (0..=count)
+            .map(|i| {
+                let a = core::f64::consts::TAU * f64::from(i % count) / f64::from(count);
+                [
+                    10.0 * scx_num::fmath::cos(a),
+                    10.0 * scx_num::fmath::sin(a),
+                    0.0,
+                ]
+            })
+            .collect();
+        let net = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let dense = Curve::Nurbs(net.into());
+        let side = |curve| MatchSide {
+            curve,
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+            sense: Sense::Forward,
+            across: None,
+        };
+        let one = [side(&dense)];
+        let mut asked = Vec::new();
+        let got = ring_of(&one, &[false], &mut |u| {
+            asked.push(u);
+            Ok(())
+        });
+        let quarters = [0.0, 0.25, 0.5, 0.75];
+        assert_eq!(
+            got.unwrap().unwrap().map(|b| (b.edge, b.at)),
+            quarters.map(|f| (0, f))
+        );
+        assert_eq!(asked, [scx_make::RING_LENGTH_SAMPLES]);
+        let short = PatchError::Exhausted(scx_num::budget::Exhausted { limit: 63 });
+        for why in [short, PatchError::Stopped] {
+            let got = ring_of(&one, &[false], &mut |_| Err(why.clone()));
+            assert_eq!(got, Err(why));
+        }
+        let straight = line(0.0, &[]);
+        let square = [&straight; 4].map(side);
+        let got = ring_of(&square, &[true; 4], &mut |_| panic!("asked to pay"));
+        assert_eq!(got, Ok(None));
     }
 }

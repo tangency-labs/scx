@@ -1036,6 +1036,23 @@ fn a_lofted_fuselage_under_the_min_angle_meshes_or_names_its_unshaped_face() {
     }
 }
 
+/// The 61-section wall under Sample at a chord where its flips join its sheets and points part them
+/// again, nine deep: it is not taken for a face where that never ends, and reaches the angle
+/// everywhere (PF11286).
+#[test]
+fn a_sampled_fuselage_whose_triangles_join_its_sheets_keeps_its_angle() {
+    let text = include_str!("data/lofted_fuselage_61.txt");
+    let body =
+        scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap();
+    let shaped = spec(0.5).with_min_angle(scx_tess::MESH_MIN_ANGLE).unwrap();
+    let mut budget = Budget::new(12_000_000);
+    let sample = Proofs::Sample;
+    let (plan, stats) =
+        scx_tess::display_plan(&body, &shaped, sample, &mut budget, &Stop::new()).unwrap();
+    assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+    assert!(stats.unshaped.is_empty(), "{:?}", stats.unshaped);
+}
+
 /// The seed-0 block with its top a degree-2 net creased along two `u` knot lines `apart`
 /// (each a double knot), a ridge raised between them, whose lines bow sideways in the face by
 /// a tenth of its width (its middle `v` row moved along `u`), and the top face's id.

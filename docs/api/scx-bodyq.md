@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 6 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 600 (600 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 600 (600 with a doc comment)
 
 ### Entry-point functions
 
@@ -731,7 +731,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::Holds` | `Holds` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Image` | `Image` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Interiors` | `Interiors` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
-| `scx_bodyq::Inward` | [`scx-teeth`](scx-teeth.md) `Inward` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Inward` | [`scx-num`](scx-num.md) `Inward` | [seat.rs](../../crates/scx-num/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::IsoGridLine` | `IsoGridLine` | [iso_line.rs](../../crates/scx-bodyq/src/iso_line.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::IsoPiece` | `IsoPiece` | [iso_line.rs](../../crates/scx-bodyq/src/iso_line.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Join` | `Join` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -834,7 +834,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::SQUARE_TILT` | `SQUARE_TILT` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::STEPS` | `STEPS` | [project.rs](../../crates/scx-bodyq/src/project.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::SampledJoin` | `SampledJoin` | [tangent_sampled.rs](../../crates/scx-bodyq/src/tangent_sampled.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
-| `scx_bodyq::SeatFrame` | [`scx-teeth`](scx-teeth.md) `SeatFrame` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SeatFrame` | [`scx-num`](scx-num.md) `SeatFrame` | [seat.rs](../../crates/scx-num/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::SectionNearest` | `SectionNearest` | [section_nearest.rs](../../crates/scx-bodyq/src/section_nearest.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Seeds` | `Seeds` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::SheetMeet` | `SheetMeet` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |

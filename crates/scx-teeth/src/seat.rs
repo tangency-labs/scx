@@ -35,6 +35,9 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
+// One `SeatFrame` and `Inward` for this crate and for `scx-bodyq`, which reads bodies in them.
+pub use scx_num::seat::{Inward, SeatFrame};
+
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused, within};
 
 /// The least sine of the turn from one tool to its copy that tells the turn's two senses apart
@@ -121,48 +124,6 @@ impl RoundFace {
     fn on_axis(&self, along: f64) -> Point3 {
         self.axis_point + self.axis * along
     }
-}
-
-/// The side a round face runs on to from its free end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inward {
-    /// Along the plane's normal.
-    Along,
-    /// Against it.
-    Against,
-}
-
-impl Inward {
-    /// 1 for [`Inward::Along`], -1 for [`Inward::Against`].
-    #[must_use]
-    pub const fn sign(self) -> f64 {
-        match self {
-            Self::Along => 1.0,
-            Self::Against => -1.0,
-        }
-    }
-
-    /// The other side.
-    #[must_use]
-    pub const fn flipped(self) -> Self {
-        match self {
-            Self::Along => Self::Against,
-            Self::Against => Self::Along,
-        }
-    }
-}
-
-/// Where a spline sits on a round face: shared by `scx-bodyq`, which reads bodies in it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SeatFrame {
-    /// The plane square to the axis at the free end: its x is angle 0, its z the axis.
-    pub plane: Frame,
-    /// The side the face runs on to from the free end.
-    pub inward: Inward,
-    /// The length of the face along its axis.
-    pub room: f64,
-    /// The pick, brought onto the face's cylinder along its radius.
-    pub at: Point3,
 }
 
 /// A point whose coordinates are all finite.

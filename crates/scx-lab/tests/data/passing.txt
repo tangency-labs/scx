@@ -228,6 +228,10 @@ scx dish_loft_rails top_knife
 scx dish_loft_rails top_knife_nurbs
 scx drafted_tray rim_chamfer
 scx drafted_tray rim_chamfer_nurbs
+scx eccentric_seal_groove bore_chamfer
+scx eccentric_seal_groove both_chamfer
+scx eccentric_seal_groove closed_chamfer
+scx eccentric_seal_groove closed_chamfer_nurbs
 scx edge_of_one_face all
 scx edge_of_one_face notch_all
 scx edge_of_one_face notch_all_half
@@ -491,6 +495,9 @@ scx spindles valleys_all
 scx spindles valleys_all_nurbs
 scx spindles valleys_opposite
 scx spindles valleys_opposite_nurbs
+scx spline_rail crown_chamfer
+scx spline_rail joined_chamfer
+scx spline_rail joined_chamfer_nurbs
 scx stacked_splines design
 scx stacked_splines one_level
 scx stacked_splines one_level_5

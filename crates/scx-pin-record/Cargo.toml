@@ -67,6 +67,8 @@ scx-offset = { path = "../scx-offset" }
 
 # The prismatic cuts of the nested-notes test (`t_nested_notes`, PF3476).
 scx-prismatic = { path = "../scx-prismatic" }
+# The swept bodies of the edge questions (`t_asks`).
+scx-paths = { path = "../scx-paths" }
 
 # The sketch replay (`t_sketch_replay`): the pin's sketch tests as scenes beside `scx_sketch`'s solve.
 scx-sketch = { path = "../scx-sketch" }

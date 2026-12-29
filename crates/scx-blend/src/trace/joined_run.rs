@@ -396,6 +396,7 @@ fn march_joined(
         *c &= u.is_none();
     }
     let tracer = Tracer {
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
@@ -537,6 +538,7 @@ fn march_joined(
     }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
+        held: tracer.held_walls(&run.held),
         blend,
         spans,
         joints,

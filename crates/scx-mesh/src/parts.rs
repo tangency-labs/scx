@@ -16,7 +16,7 @@
 //!   projected onto it; each edge from one side to the other is cut once, as a function of
 //!   the edge (its lower vertex first), so the two triangles sharing it share the point; a
 //!   triangle lying in the plane goes to the half it faces out of. The section (the edges
-//!   the two halves share) is capped by [`scx_tess::cdt::triangulate`], with no point
+//!   the two halves share) is capped by [`scx_algo::cdt::triangulate`], with no point
 //!   added: one triangulation in the plane's frame, counter-clockwise about the normal for
 //!   the lower half and turned over for the upper. Each half is split into its connected
 //!   pieces, each checked closed and manifold as a [`TriMesh`].
@@ -59,6 +59,7 @@ use scx_brep::{Brep, Changes};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use scx_algo::cdt::{CdtError, triangulate};
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_make::{Made, PrismFaces, Span};
@@ -68,7 +69,6 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
-use scx_tess::cdt::{CdtError, triangulate};
 
 use crate::distance::{Fit, Proof, prove_fit};
 use crate::error::{MeshDefect, MeshError, MeshRefusal};

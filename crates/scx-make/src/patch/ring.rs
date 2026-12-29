@@ -4,7 +4,7 @@
 //! loop of fewer than three corners: four stretches of the loop of about one length, every
 //! corner ending one (the pin's `form_fill::ring::ring_sides`).
 //!
-//! The lengths are measured along the edges by chords ([`LENGTH_SAMPLES`] an edge). They only
+//! The lengths are measured along the edges by chords ([`RING_LENGTH_SAMPLES`] an edge). They only
 //! place the breaks: each side is exactly its pieces of the edges, whatever their lengths.
 //!
 //! - **Two corners**: both are breaks, and the other two share out the stretches between them
@@ -22,7 +22,7 @@ use scx_num::vector3d::Point3;
 use crate::nurbs_form::circle_form;
 
 /// Chords an edge's length is measured by (the pin's `RING_LENGTH_SAMPLES`).
-const LENGTH_SAMPLES: usize = 64;
+pub const RING_LENGTH_SAMPLES: usize = 64;
 
 /// The share of a side's length within which a break is moved onto a vertex or a knot (the
 /// pin's `RING_SNAP_SHARE`).
@@ -51,35 +51,98 @@ impl RingEdge<'_> {
         }
     }
 
-    /// The knots inside the edge, in the run's order: the fraction of the run at each, and the
-    /// knot itself where the curve has it (a NURBS curve's own; the joints of a circle's held
-    /// form are no parameters of the circle). Knots a rounding apart stay apart.
-    fn knots(&self) -> Vec<(f64, Option<f64>)> {
-        let (a, b) = (self.interval.min(), self.interval.max());
-        let run = |x: f64| match self.sense {
+    /// The fraction of the run at the fraction `x` of the interval.
+    fn run(&self, x: f64) -> f64 {
+        match self.sense {
             Sense::Forward => x,
             Sense::Reversed => 1.0 - x,
-        };
-        let inside: Vec<(f64, Option<f64>)> = match self.curve {
-            Curve::Nurbs(n) => n
+        }
+    }
+
+    /// The knot inside the edge nearest `along` by the length `table` of the edge, with its
+    /// distance: the fraction of the run at it, and the knot itself where the curve has it (a
+    /// NURBS curve's own; the joints of a circle's held form are no parameters of the circle).
+    /// Of knots as near, the first of the run; of knots at one fraction, the lowest.
+    fn nearest_knot(&self, table: &[(f64, f64)], along: f64) -> Option<((f64, Option<f64>), f64)> {
+        let off = |x: f64| (between(table, |t| t.0, |t| t.1, x) - along).abs();
+        match self.curve {
+            Curve::Nurbs(n) => {
+                let (a, b) = (self.interval.min(), self.interval.max());
+                let knots = n.knots();
+                let from = knots.partition_point(|k| *k <= a);
+                let count = knots.partition_point(|k| *k < b).saturating_sub(from);
+                // the `i`th of the run
+                let knot = |i: usize| {
+                    let j = match self.sense {
+                        Sense::Forward => i,
+                        Sense::Reversed => count - 1 - i,
+                    };
+                    knots.get(from + j).copied().unwrap_or(b)
+                };
+                let at = |i: usize| self.run((knot(i) - a) / (b - a));
+                let i = nearest(
+                    count,
+                    at,
+                    |x| between(table, |t| t.0, |t| t.1, x) < along,
+                    off,
+                )?;
+                let x = at(i);
+                // Fractions that round to one: the lowest knot, last of a reversed run.
+                let i = match self.sense {
+                    Sense::Forward => i,
+                    Sense::Reversed => first(i, count, |j| at(j) > x) - 1,
+                };
+                Some(((x, Some(knot(i))), off(x)))
+            }
+            // A quarter turn or less a span: a handful of joints.
+            Curve::Circle(c) => circle_form(c, self.interval)
+                .ok()?
                 .knots()
                 .iter()
-                .filter(|k| a < **k && **k < b)
-                .map(|k| ((k - a) / (b - a), Some(*k)))
-                .collect(),
-            Curve::Circle(c) => circle_form(c, self.interval).map_or(Vec::new(), |f| {
-                f.knots().iter().map(|x| (*x, None)).collect()
-            }),
-            _ => Vec::new(),
-        };
-        let mut out: Vec<(f64, Option<f64>)> = inside
-            .into_iter()
-            .map(|(x, knot)| (run(x), knot))
-            .filter(|(x, _)| *x > 0.0 && *x < 1.0)
-            .collect();
-        out.sort_by(|p, q| p.0.total_cmp(&q.0));
-        out.dedup();
-        out
+                .map(|x| self.run(*x))
+                .filter(|x| *x > 0.0 && *x < 1.0)
+                .map(|x| ((x, None), off(x)))
+                .min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.0.total_cmp(&q.0.0))),
+            _ => None,
+        }
+    }
+}
+
+/// The first of `from..to` where `holds`, which once true stays true; `to` where none does.
+fn first(from: usize, to: usize, holds: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (from, to);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if holds(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// Of `count` places in order, the fraction of the run at each by `at`, the one of least `off`
+/// strictly inside the run, and the first of those as near. `before` says whether a fraction
+/// lies short of the place looked for; `off` falls to there and rises after. By binary search:
+/// a curve may have any number of knots.
+fn nearest(
+    count: usize,
+    at: impl Fn(usize) -> f64,
+    before: impl Fn(f64) -> bool,
+    off: impl Fn(f64) -> f64,
+) -> Option<usize> {
+    let from = first(0, count, |i| at(i) > 0.0);
+    let to = first(from, count, |i| at(i) >= 1.0);
+    let past = first(from, to, |i| !before(at(i)));
+    let right = (past < to).then(|| (past, off(at(past))));
+    let left = (past > from).then(|| {
+        let least = off(at(past - 1));
+        (first(from, past, |i| off(at(i)) <= least), least)
+    });
+    match (left, right) {
+        (Some(l), Some(r)) => Some(if l.1 <= r.1 { l.0 } else { r.0 }),
+        (l, r) => l.or(r).map(|x| x.0),
     }
 }
 
@@ -102,7 +165,8 @@ type Tables = Vec<Vec<(f64, f64)>>;
 
 /// The breaks of the ring's four sides on the loop `edges` (each ending where the next starts),
 /// in order from the first.
-/// `corner[k]` says whether the loop turns where edge `k` starts. `None` for a loop of three or
+/// `corner[k]` says whether the loop turns where edge `k` starts. The caller pays for
+/// [`RING_LENGTH_SAMPLES`] points an edge; the knots are only searched. `None` for a loop of three or
 /// more corners, of no length, or whose breaks are not four distinct points in order.
 #[must_use]
 pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[RingBreak; 4]> {
@@ -169,10 +233,7 @@ pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[RingBreak
         // The edge's own knot nearest along it.
         let knot = edges
             .get(k)?
-            .knots()
-            .into_iter()
-            .map(|x| (x, (between(table, |t| t.0, |t| t.1, x.0) - along).abs()))
-            .min_by(|p, q| p.1.total_cmp(&q.1))
+            .nearest_knot(table, along)
             .filter(|(_, d)| *d <= near);
         let (at, knot) = knot.map_or((f, None), |(x, _)| x);
         *slot = RingBreak { edge: k, at, knot };
@@ -186,7 +247,7 @@ pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[RingBreak
     (back == 1).then_some(out)
 }
 
-/// Per edge, its samples at [`LENGTH_SAMPLES`] even steps of its run, the length along the loop
+/// Per edge, its samples at [`RING_LENGTH_SAMPLES`] even steps of its run, the length along the loop
 /// (by chords) to each.
 fn lengths(edges: &[RingEdge<'_>]) -> Tables {
     let mut from = 0.0;
@@ -194,9 +255,9 @@ fn lengths(edges: &[RingEdge<'_>]) -> Tables {
         .iter()
         .map(|e| {
             let mut last: Option<Point3> = None;
-            (0..=LENGTH_SAMPLES)
+            (0..=RING_LENGTH_SAMPLES)
                 .map(|i| {
-                    let f = i as f64 / LENGTH_SAMPLES as f64;
+                    let f = i as f64 / RING_LENGTH_SAMPLES as f64;
                     let p = e.curve.point(e.at(f));
                     from += last.map_or(0.0, |q| q.distance(p));
                     last = Some(p);
@@ -207,7 +268,8 @@ fn lengths(edges: &[RingEdge<'_>]) -> Tables {
         .collect()
 }
 
-/// The value of `out` where `by` reaches `at`, straight between the samples of `table`.
+/// The value of `out` where `by` reaches `at`, straight between the samples of `table`, both
+/// never falling along it: never past the later sample, so a larger `at` never gives less.
 fn between<T>(table: &[T], by: impl Fn(&T) -> f64, out: impl Fn(&T) -> f64, at: f64) -> f64 {
     let i = table
         .partition_point(|x| by(x) < at)
@@ -221,7 +283,7 @@ fn between<T>(table: &[T], by: impl Fn(&T) -> f64, out: impl Fn(&T) -> f64, at: 
     } else {
         0.0
     };
-    out(a) + (out(b) - out(a)) * f
+    (out(a) + (out(b) - out(a)) * f).min(out(b))
 }
 
 #[cfg(test)]
@@ -229,6 +291,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use core::f64::consts::TAU;
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     use scx_curve::Circle;
     use scx_num::frame::Frame;
@@ -289,12 +352,17 @@ mod tests {
                     interval: Extent1d::new(base, base + 1.0).unwrap(),
                     sense,
                 };
-                let own: Vec<f64> = e.knots().iter().filter_map(|k| k.1).collect();
-                let mut want = inner.to_vec();
+                let mut own = inner;
                 if sense == Sense::Reversed {
-                    want.reverse();
+                    own.reverse();
                 }
-                assert_eq!(own, want, "{sense:?}");
+                let tables = lengths(&[e]);
+                for knot in own {
+                    let x = e.run(knot - base);
+                    let along = between(&tables[0], |t| t.0, |t| t.1, x);
+                    let got = e.nearest_knot(&tables[0], along).unwrap();
+                    assert_eq!(got, ((x, Some(knot)), 0.0), "{sense:?}");
+                }
                 let got = ring_breaks(&[e], &[false]).unwrap();
                 assert_eq!((got[0].at, got[0].knot), (0.0, None));
                 for b in &got[1..] {
@@ -303,6 +371,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The knot found by search is the one a scan of every knot finds, ties and all: on a closed
+    /// edge of 20,000 knots, some of them double and some so close that their fractions round
+    /// to one, on the whole of it and on a trim, both ways round. Only a few knots are read.
+    #[test]
+    fn a_dense_edge_s_knot_is_searched_for() {
+        let mut inner: Vec<f64> = (1..20_000_u32).map(|i| f64::from(i) / 20_000.0).collect();
+        for i in [5_000, 10_000, 15_000] {
+            let k: f64 = inner[i];
+            inner.extend([k, k.next_up(), k.next_up().next_up()]);
+        }
+        // near zero, where many knots have one distance from the end of a reversed run
+        inner.extend([1e-30, 2e-30, 1e-20]);
+        inner.sort_by(f64::total_cmp);
+        let ends = [0.0, 0.0, 0.0];
+        let knots = [&ends[..], &inner[..], &ends.map(|_| 1.0)[..]].concat();
+        let n = knots.len() - 3;
+        let points = (0..n)
+            .map(|i| {
+                let a = TAU * i as f64 / (n - 1) as f64;
+                [
+                    10.0 * scx_num::fmath::cos(a),
+                    10.0 * scx_num::fmath::sin(a),
+                    0.0,
+                ]
+            })
+            .collect();
+        let net = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+        let c = Curve::Nurbs(net.into());
+        let own = inner;
+        for (a, b) in [(0.0, 1.0), (0.123_456, 0.876_5), (0.300_01, 0.300_02)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let e = RingEdge {
+                    curve: &c,
+                    interval: Extent1d::new(a, b).unwrap(),
+                    sense,
+                };
+                let table = &lengths(&[e])[0];
+                let total = table[RING_LENGTH_SAMPLES].1;
+                let off = |x: f64, along: f64| (between(table, |t| t.0, |t| t.1, x) - along).abs();
+                let mut scan: Vec<(f64, Option<f64>)> = own
+                    .iter()
+                    .filter(|k| a < **k && **k < b)
+                    .map(|k| (e.run((k - a) / (b - a)), Some(*k)))
+                    .filter(|(x, _)| *x > 0.0 && *x < 1.0)
+                    .collect();
+                scan.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let mut places: Vec<f64> = (0..=16).map(|i| total * f64::from(i) / 16.0).collect();
+                // on a double knot, and midway between two
+                for i in [scan.len() / 4, scan.len() / 2] {
+                    let at = |i: usize| scan.get(i).map_or(0.0, |k| off(k.0, 0.0));
+                    places.extend([at(i), f64::midpoint(at(i), at(i + 1))]);
+                }
+                for along in places {
+                    let want = scan
+                        .iter()
+                        .map(|k| (*k, off(k.0, along)))
+                        .min_by(|p, q| p.1.total_cmp(&q.1));
+                    let got = e.nearest_knot(table, along);
+                    assert_eq!(got, want, "{a} {b} {sense:?} {along}");
+                }
+            }
+        }
+        let read = AtomicUsize::new(0);
+        let at = |i: usize| {
+            read.fetch_add(1, Relaxed);
+            (i + 1) as f64 / 1_000_001.0
+        };
+        let got = nearest(1_000_000, at, |x| x < 0.25, |x| (x - 0.25).abs());
+        assert_eq!(got, Some(249_999));
+        assert!(read.load(Relaxed) < 100, "{read:?}");
     }
 
     /// A whole circle in one edge: its breaks are its start and the joints of its
