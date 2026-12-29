@@ -275,10 +275,10 @@ pub(super) fn within_outer(loops: &[WallLoop], w: &Wall, at: Point3) -> bool {
     let p = Vec2::new(angle(w, at) * w.r, (at - w.o).dot(w.axis));
     let ((lo, hi), _) = extent(loops);
     let (from, to) = turns((p.x, p.x), (lo, hi), 0.0, turn);
-    // No outline is longer than a turn and its box: a few turns come to a point.
+    // Every turn the outline comes to: no edge is longer than one, so they are no more than its
+    // edges, and most outlines have one or two.
     loops.first().is_some_and(|outer| {
-        (0..=MAX_TURNS)
-            .map(|k| from + f64::from(k))
+        core::iter::successors(Some(from), |k| Some(k + 1.0))
             .take_while(|k| *k <= to)
             .any(|k| outer.contains(Vec2::new(p.x - k * turn, p.y)))
     })
@@ -664,6 +664,38 @@ mod tests {
             Document::default().resolution(),
         )
         .unwrap()
+    }
+
+    /// A point is found inside an outline on whichever turn it is there: a band that climbs round
+    /// the wall 300 times, a step up at each turn.
+    #[test]
+    fn a_point_is_looked_for_on_every_turn_of_an_outline() {
+        let turn = TAU * R;
+        let step = |k: i32, up: f64| {
+            [0.0, 1.0].map(|j| Vec2::new(turn * (f64::from(k) + j), f64::from(k) + up))
+        };
+        let below = (0..300).flat_map(|k| step(k, 0.0));
+        let above = (0..300).rev().flat_map(|k| step(k, 0.5).into_iter().rev());
+        let at: Vec<Vec2> = below.chain(above).collect();
+        let ends = at.iter().zip(at.iter().cycle().skip(1));
+        let edges = ends.map(|(a, b)| WallEdge::Line(*a, *b)).collect();
+        let loops = [WallLoop { edges }];
+        let w = Wall {
+            face: FaceId::from_raw(0),
+            o: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            r: R,
+            outside: true,
+            radial: Vec3::new(1.0, 0.0, 0.0),
+            round: Vec3::new(0.0, 1.0, 0.0),
+            angles: (-TAU, TAU),
+        };
+        for k in [0, 1, 128, 255, 256, 257, 299] {
+            for (up, on) in [(0.25, true), (0.75, false)] {
+                let p = Point3::new(-R, 0.0, f64::from(k) + up);
+                assert_eq!(within_outer(&loops, &w, p), on, "{k} and {up} up");
+            }
+        }
     }
 
     fn laid(at: f64) -> Laid {

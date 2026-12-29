@@ -27,6 +27,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -1602,6 +1603,12 @@ fn a_profile_goes_on_the_wall_it_lies_on_of_two_round_one_axis() {
     // clear of both walls, beside the flat between them
     let flat = || polygon(&[[13.0, 5.0], [18.0, 5.0], [18.0, 10.0], [13.0, 10.0]]);
     assert_eq!(wrap_at(&b, flat(), None).err(), Some(EmbossCause::NoWall));
+    // a pick on the very end of a wall is on none, as it is on one that is a rectangle
+    for end in [0.0, 20.0] {
+        let end = Some(Point3::new(3.0, (R * R - 9.0).sqrt(), end));
+        let got = wrap_at(&b, long(), end).err();
+        assert_eq!(got, Some(EmbossCause::NoWall), "{end:?}");
+    }
     // a pick on the flat, at the walls' height and radius, is on neither
     let beside = Point3::new(R, 0.0, 7.0);
     assert_eq!(
@@ -1638,20 +1645,25 @@ fn a_pick_does_not_rule_out_a_wall_it_cannot_read() {
     }
 }
 
-/// The point the search gives lies on the wall it names, on the profile's own outline, and taken
-/// as the pick it builds the same body as no pick: for a profile drawn anywhere round a slanted
-/// flat's wall, a slotted one, a rectangular one and a whole one.
+/// The point the search gives lies on the wall it names, in the middle of the profile's lower
+/// side, and taken as the pick it builds the same body as no pick: for a profile drawn round a
+/// slanted flat's wall, a slotted one, a rectangular one and a whole one. Each body has the
+/// places, in turns from the line of contact, where the search finds the wall; at the others it
+/// finds none.
 #[test]
 fn an_inferred_pick_is_on_the_wall_and_names_it() {
     let half = cut_box(&short_rod(R), [-20.0, -20.0, -1.0], [20.0, 0.0, 21.0]);
     let bodies = [
-        ("slanted", slanted_flat()),
-        ("slotted", two_slotted_walls()),
-        ("half", half),
-        ("whole", short_rod(R)),
+        (
+            "slanted",
+            slanted_flat(),
+            &[0.0, 0.1, 0.25, 0.4, 0.5, -0.5][..],
+        ),
+        ("slotted", two_slotted_walls(), &[0.0, 0.5, -0.5]),
+        ("half", half, &[0.0, 0.1, -0.1]),
+        ("whole", short_rod(R), &[0.0, 0.1, 0.25, 0.4, 0.5, -0.1]),
     ];
-    let mut found = [0; 4];
-    for (n, (name, b)) in bodies.iter().enumerate() {
+    for (name, b, on) in &bodies {
         for turns in [0.0, 0.1, 0.25, 0.4, 0.5, -0.1, -0.4, -0.5, 1.0, -1.5, 2.1] {
             let one = [turned([-2.0, 5.0], [2.0, 10.0], turns)];
             let what = format!("{name}, {turns} turns");
@@ -1661,13 +1673,16 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
                 at: None,
                 depth: 1.0,
             };
-            let Ok(Some((face, at))) = with_cx(|cx| infer_cylinder_emboss(b, &e, cx)) else {
-                // the search looks no further round than half a turn
-                let refused = with_cx(|cx| emboss_cylinder(b, &e, cx)).is_err();
-                assert!(refused || turns.abs() > 0.5, "{what}");
+            let found = with_cx(|cx| infer_cylinder_emboss(b, &e, cx));
+            if !on.contains(&turns) {
+                assert!(!matches!(found, Ok(Some(_))), "{what}: {found:?}");
+                // built there all the same only whole turns round a wall that is no rectangle: the
+                // search looks no further round than half a turn
+                let built = with_cx(|cx| emboss_cylinder(b, &e, cx)).is_ok();
+                assert_eq!(built, *name == "slanted" && turns.abs() > 0.5, "{what}");
                 continue;
-            };
-            found[n] += 1;
+            }
+            let (face, at) = found.unwrap().unwrap_or_else(|| panic!("{what}: no wall"));
             let near = scx_bodyq::closest_to_point(
                 b,
                 &[face],
@@ -1680,7 +1695,9 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
             .unwrap();
             assert!(near.distance.mm() < 1e-9, "{what}: {at:?}");
             // the middle of the profile's lower side
-            assert!((at.z - 5.0).abs() < 1e-9, "{what}: {at:?}");
+            let (s, c) = fmath::sin_cos(TAU * turns);
+            let middle = Point3::new(-R * s, R * c, 5.0);
+            assert!(at.distance(middle) < 1e-9, "{what}: {at:?}");
             let picked = CylinderEmboss { at: Some(at), ..e };
             let [a, c] = [&e, &picked].map(|e| {
                 let made = with_cx(|cx| emboss_cylinder(b, e, cx));
@@ -1689,5 +1706,4 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
             close(a, c, 1e-12, &what);
         }
     }
-    assert!(found.iter().all(|&k| k >= 3), "{found:?}");
 }

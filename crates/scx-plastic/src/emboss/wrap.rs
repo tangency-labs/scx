@@ -429,8 +429,8 @@ enum Found {
     NoMatch,
 }
 
-/// Whether the pick `at` is on the wall `w`, or in a window of it: at its radius, and inside the outer
-/// loop of its outline (its box of angle and height where that is a rectangle, by `tol`). An
+/// Whether the pick `at` is on the wall `w`, or in a window of it: at its radius, between its heights by
+/// `tol`, and inside the outer loop of its outline (its angles where that is a rectangle, by `tol`). An
 /// outline that is not read rules no wall out: the pick is then held to the wall's heights alone.
 fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) -> bool {
     let h = (at - w.o).dot(w.axis);
@@ -442,7 +442,7 @@ fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) ->
         let a = from + (outline::angle(w, at) - from).rem_euclid(TAU);
         a > from + tol / w.r && a < to - tol / w.r
     } else if let Some(loops) = outline::read(body, w.face, w, near) {
-        return outline::within_outer(&loops, w, at);
+        outline::within_outer(&loops, w, at)
     } else {
         true
     };
