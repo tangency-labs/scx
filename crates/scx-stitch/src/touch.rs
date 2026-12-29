@@ -72,6 +72,7 @@ use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use crate::error::{StitchDefect, StitchError};
 use crate::report::NoItems;
+use crate::stitch::ends_off;
 
 /// Work charged per entity read.
 const UNIT: u64 = 1;
@@ -284,13 +285,15 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             let &(w, q, _) = verts
                 .get(m)
                 .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-            far = far.max(p0.distance(q));
-            let edges: Vec<EdgeId> = body
+            let taken = body
                 .vertex(w)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .collect();
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            // As far as its point, and as the ends of its edges, which it may have reached
+            // by an accuracy the kept vertex does not have.
+            far = far
+                .max(p0.distance(q))
+                .max(ends_off(taken, p0, &mut budget)?);
+            let edges: Vec<EdgeId> = taken.edges().map(scx_brep::Edge::id).collect();
             for e in edges {
                 let g = draft
                     .edge_mut(e)

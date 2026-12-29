@@ -9,7 +9,7 @@ use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
     VertexId,
 };
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -1046,46 +1046,13 @@ impl Build<'_> {
         Ok((warnings, raised, identified))
     }
 
-    /// How far from `p` the merge moves the ends of `it`'s edges and pcurves: each edge
-    /// curve's end at it, and each use's surface point there.
+    /// How far from `p` the merge moves the ends of `it`'s edges and pcurves ([`ends_off`]).
     fn moved(&self, it: Item, p: Point3, budget: &mut Budget) -> Result<f64, StitchError> {
-        let sheet = self.sheet(it.operand.index())?;
-        let vertex = sheet
+        let vertex = self
+            .sheet(it.operand.index())?
             .vertex(it.vertex)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-        let mut far: f64 = 0.0;
-        for e in vertex.edges() {
-            let g = e.geometry();
-            // A pcurve runs over the edge's interval min to max, whatever its use's sense:
-            // its min end is at `ends[0]`, its max end at `ends[1]`.
-            let at = [g.ends[0] == it.vertex, g.ends[1] == it.vertex];
-            if let EdgeShape::Curve { curve, interval } = &g.shape {
-                for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
-                    if hit {
-                        far = far.max(curve.point(t).distance(p));
-                    }
-                }
-            }
-            for u in e.uses() {
-                budget.charge(UNIT)?;
-                let surface = u.face().surface();
-                match u.geom() {
-                    UseGeom::Point(uv) => {
-                        if at.contains(&true) {
-                            far = far.max(surface.point(*uv).distance(p));
-                        }
-                    }
-                    UseGeom::Pcurve { curve, interval } => {
-                        for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
-                            if hit {
-                                far = far.max(surface.point(curve.point(t)).distance(p));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(far)
+        Ok(ends_off(vertex, p, budget)?)
     }
 
     /// Every other sheet's regions, edges, shells and faces, copied in that order with its
@@ -1198,4 +1165,46 @@ impl Build<'_> {
         }
         Ok(())
     }
+}
+
+/// How far from `p` the edges and pcurves of `vertex` end at it: each edge curve's end there,
+/// and each use's surface point there. A vertex at `p` that takes its edges on must reach it.
+pub(crate) fn ends_off(
+    vertex: scx_brep::Vertex<'_>,
+    p: Point3,
+    budget: &mut Budget,
+) -> Result<f64, Exhausted> {
+    let mut far: f64 = 0.0;
+    for e in vertex.edges() {
+        let g = e.geometry();
+        // A pcurve runs over the edge's interval min to max, whatever its use's sense:
+        // its min end is at `ends[0]`, its max end at `ends[1]`.
+        let at = g.ends.map(|v| v == vertex.id());
+        if let EdgeShape::Curve { curve, interval } = &g.shape {
+            for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
+                if hit {
+                    far = far.max(curve.point(t).distance(p));
+                }
+            }
+        }
+        for u in e.uses() {
+            budget.charge(UNIT)?;
+            let surface = u.face().surface();
+            match u.geom() {
+                UseGeom::Point(uv) => {
+                    if at.contains(&true) {
+                        far = far.max(surface.point(*uv).distance(p));
+                    }
+                }
+                UseGeom::Pcurve { curve, interval } => {
+                    for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
+                        if hit {
+                            far = far.max(surface.point(curve.point(t)).distance(p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(far)
 }
