@@ -160,6 +160,11 @@ fn runs(
             let (mut a, mut b) = (at(i - 1), t);
             while b - a > ce.length() * 1e-12 {
                 let m = 0.5 * (a + b);
+                // Far along the curve two neighbouring numbers are farther apart than that
+                // share of a short range: no number is between them, and they are the ends.
+                if !(a < m && m < b) {
+                    break;
+                }
                 if side(m, budget)? == prev {
                     a = m;
                 } else {
