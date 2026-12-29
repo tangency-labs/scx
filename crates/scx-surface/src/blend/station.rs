@@ -4289,8 +4289,13 @@ pub(super) fn over_box_met(
     box_and_centre(blend, ts, x, radius, held).map(|(ov, _)| ov)
 }
 
-/// A smooth, uncorrected spline against a plane, at constant offsets.
-/// Linear and conic pieces retain their usual elementary span selection.
+/// An uncorrected cubic spline against a plane, at constant offsets.
+///
+/// Use the same span selection for tracing and fitting. A residual bound
+/// can change the accepted end span even when both fits prove the distance
+/// tolerance. This changes the end normals read at a subsequent shallow
+/// joint. Keep the direct series on linear and conic pieces and on higher
+/// degrees, where the homogeneous patch itself has terms past the cubic.
 pub(super) fn spline_offset(blend: &Blend) -> bool {
     if !matches!(blend.size(), Size::Constant(_) | Size::Offsets(_))
         || blend.supports().iter().any(|s| s.corrected().is_some())
@@ -4303,7 +4308,7 @@ pub(super) fn spline_offset(blend: &Blend) -> bool {
     else {
         return false;
     };
-    n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) >= 3
+    n.degree(ParamAxis::U).max(n.degree(ParamAxis::V)) == 3
 }
 
 /// For an inward offset close to the curvature radius, `S_i` and `r m_i`

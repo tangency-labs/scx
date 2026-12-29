@@ -6752,3 +6752,36 @@ fn the_station_slope_encloses_the_moving_plane_on_a_spline_support() {
         }
     }
 }
+
+/// Elevation alone should leave the contact circle within the two nets'
+/// certified bounds, even where tracing and fitting use different proofs
+/// for the two representations.
+#[test]
+fn a_round_on_an_elevated_cubic_keeps_its_contact_circle() {
+    let wall = bent_wall().elevate(ParamAxis::U, 1).unwrap();
+    let along = run(-0.15, -0.02);
+    let at = |degree: usize| {
+        let w = wall.elevate(ParamAxis::U, degree - 3).unwrap();
+        let b = over_the_bend(w, 0.2, Vec3::Y, Vec3::X);
+        assert_eq!(super::station::spline_offset(&b), degree == 3);
+        let n = net(&b, along, 1e-6);
+        for span in n.spans() {
+            assert!(matches!(span.proof(), SpanProof::Certified { bound } if bound <= 1e-6));
+        }
+        n
+    };
+    let reference = at(3);
+    for degree in [4, 5] {
+        let elevated = at(degree);
+        for span in elevated.spans() {
+            for i in 0..=4 {
+                let t = span.along().min() + span.along().length() * f64::from(i) / 4.;
+                for v in [0., 0.25, 0.5, 0.75, 1.] {
+                    let p = Point3::from(reference.net().point([t, v], ABOVE).unwrap());
+                    let q = Point3::from(elevated.net().point([t, v], ABOVE).unwrap());
+                    assert!(p.distance(q) <= 2e-6);
+                }
+            }
+        }
+    }
+}
