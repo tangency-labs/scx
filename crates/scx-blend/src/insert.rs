@@ -22730,24 +22730,38 @@ fn refuse_ends(
         for end in f.ends() {
             match end {
                 FaceEnd::Corner { vertex } => {
-                    // an unsettled overflow is at the run's open ends (row PF2207): a corner
-                    // at an end whose crossings are read keeps its route, where every open
-                    // end is a corner of this face, which its own route answers for
-                    let corner_at = |v: VertexId| {
-                        f.ends()
-                            .iter()
-                            .any(|x| matches!(x, FaceEnd::Corner { vertex: c } if *c == v))
+                    // A missing crossing belongs to one open end (PF2207).
+                    // A corner at the opposite end keeps its own route if
+                    // this piece terminates on a smooth cap there. The cap
+                    // has its section and is solved separately below (BL10),
+                    // just as when that edge is picked alone. Never infer a
+                    // cap from the route alone, or across a valley.
+                    let answered = |v: VertexId, cause: &crate::TraceError| {
+                        f.ends().iter().any(|x| match x {
+                            FaceEnd::Corner { vertex: c } => *c == v,
+                            FaceEnd::Capped { vertex: c, .. } => {
+                                *c == v
+                                    && matches!(cause, crate::TraceError::NoCrossing { .. })
+                                    && matches!(
+                                        route(v),
+                                        Some(CornerRoute::Built(CornerEvent::End(
+                                            EndKind::AtSmooth { .. }
+                                        )))
+                                    )
+                            }
+                            _ => false,
+                        })
                     };
                     let unsettled = plan.overflows().iter().find(|o| match o {
                         Overflow::Unsettled {
                             chain: c,
                             run: r,
                             open,
-                            ..
+                            cause,
                         } if *c == chain && *r == run => open
                             .iter()
                             .flatten()
-                            .any(|&v| v == *vertex || !corner_at(v)),
+                            .any(|&v| v == *vertex || !answered(v, cause)),
                         _ => false,
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
