@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Close an open two-rail strip. Its free end has no third face. The two
 //! surviving straight trims must actually meet on their forward extensions.
 //! Do not extrapolate a virtual end face, or guess a corner from a normal.
