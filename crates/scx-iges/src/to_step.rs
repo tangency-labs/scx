@@ -130,12 +130,25 @@ impl Xf {
         };
         Xf([row(&self.0[0]), row(&self.0[1]), row(&self.0[2])])
     }
+    /// The determinant: negative for a map that mirrors.
+    fn det(&self) -> f64 {
+        let [a, b, c] = &self.0;
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0])
+    }
     /// The length scale (cube root of the determinant's size).
     fn scale(&self) -> f64 {
-        let [a, b, c] = &self.0;
-        let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0]);
-        fmath::cbrt(det.abs())
+        fmath::cbrt(self.det().abs())
+    }
+    /// The axis and reference direction of a circle or an ellipse in the definition plane, once
+    /// placed: the curve runs from the image of `+x` to that of `+y` about its axis, so under a
+    /// map that mirrors the axis is the image of `-z`.
+    fn conic_axes(&self) -> Option<[V3; 2]> {
+        let up = if self.det() < 0.0 { -1.0 } else { 1.0 };
+        Some([
+            unit(self.dir([0.0, 0.0, up]))?,
+            unit(self.dir([1.0, 0.0, 0.0]))?,
+        ])
     }
     fn key(&self) -> [u64; 12] {
         let [a, b, c] = &self.0;
@@ -500,8 +513,7 @@ impl<'f> Tr<'f> {
                     x.point([c[0] + rad * co, c[1] + rad * s, c[2]])
                 };
                 let bad = || self.bad(seq, Malformed::Degenerate);
-                let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or_else(bad)?;
-                let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or_else(bad)?;
+                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
                 let circle = Curve::Circle {
                     position: placement(x.point(c), z, xa),
                     radius: rad * x.scale(),
@@ -567,8 +579,7 @@ impl<'f> Tr<'f> {
                     x.point([ra * co, rb * sn, zt])
                 };
                 let bad = || de.refuse(Malformed::Degenerate);
-                let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or_else(bad)?;
-                let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or_else(bad)?;
+                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
                 let position = placement(x.point([0.0, 0.0, zt]), z, xa);
                 let k = x.scale();
                 let curve = if (ra - rb).abs() < 1e-12 * ra {
