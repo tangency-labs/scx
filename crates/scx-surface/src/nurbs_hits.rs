@@ -1033,6 +1033,23 @@ enum Told {
     Ranged,
 }
 
+/// The two orthogonality equations of a foot and the columns
+/// of their Jacobian at a point. Only used to place Newton steps.
+fn float_foot_system(n: &NurbsSurface<3>, uv: [f64; 2], q: Vec3) -> Linearised<2> {
+    let j = n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
+    let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+    let (s, su, sv) = (p(0, 0)?, p(1, 0)?, p(0, 1)?);
+    let (suu, suv, svv) = (p(2, 0)?, p(1, 1)?, p(0, 2)?);
+    let r = s - q;
+    let (g0, g1) = (r.dot(su), r.dot(sv));
+    let (a, b, c) = (
+        su.dot(su) + r.dot(suu),
+        su.dot(sv) + r.dot(suv),
+        sv.dot(sv) + r.dot(svv),
+    );
+    Some(([g0, g1], [[a, b], [b, c]]))
+}
+
 /// The foot of the curve's point at `t` from `uv`, by Newton in floating point on the
 /// surface `n` itself, clamped to `clip`.
 fn float_foot(
@@ -1046,17 +1063,7 @@ fn float_foot(
     let [cu, cv] = clip;
     let mut uv = uv;
     for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
-        let j = n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
-        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
-        let (s, su, sv) = (p(0, 0)?, p(1, 0)?, p(0, 1)?);
-        let (suu, suv, svv) = (p(2, 0)?, p(1, 1)?, p(0, 2)?);
-        let r = s - q.to_vec();
-        let (g0, g1) = (r.dot(su), r.dot(sv));
-        let (a, b, c) = (
-            su.dot(su) + r.dot(suu),
-            su.dot(sv) + r.dot(suv),
-            sv.dot(sv) + r.dot(svv),
-        );
+        let ([g0, g1], [[a, b], [_, c]]) = float_foot_system(n, uv, q.to_vec())?;
         let det = a * c - b * b;
         if !(det.is_finite() && det != 0.0) {
             break;
@@ -3317,9 +3324,42 @@ impl<'a> Search<'a> {
 
     /// [`Search::newton_foot`], taken afresh.
     fn newton_foot_new(&self, job: &Job, t: f64, hint: [f64; 2]) -> Option<[f64; 2]> {
-        let o = self.origin(t);
+        let q = self.c.point(t);
+        let finite_origin = q.x.is_finite() && q.y.is_finite() && q.z.is_finite();
+        let o = if finite_origin {
+            [q.x, q.y, q.z]
+        } else {
+            [0.; 3]
+        };
         let ts = Ivl::from(t);
+        // A Newton foot only places a box. The interval foot system
+        // still has to prove it, including at the centre of the box.
+        // perf: for interior trial points use the ordinary jet rather
+        // than enclosing all six partials over a point. Stay on the
+        // job's actual span, even where a clip absorbed a sliver.
+        // Keep the translated sums on distant nets and the interval
+        // continuation at a crease, a seam or a patch boundary.
+        let local = finite_origin && !self.n.far_out();
+        let inside = |axis, span: usize, x| {
+            let k = self.n.knots(axis);
+            matches!((k.get(span), k.get(span + 1)), (Some(&a), Some(&b)) if a < x && x < b)
+        };
         let at = |uv: [f64; 2]| -> Result<Linearised<2>, Infallible> {
+            if local
+                && job
+                    .clip
+                    .iter()
+                    .zip(uv)
+                    .all(|(clip, x)| clip.lo < x && x < clip.hi)
+                && inside(ParamAxis::U, job.span[0], uv[0])
+                && inside(ParamAxis::V, job.span[1], uv[1])
+                && let Some((g, cols)) = float_foot_system(self.n, uv, q.to_vec())
+                && g.into_iter()
+                    .chain(cols.into_iter().flatten())
+                    .all(f64::is_finite)
+            {
+                return Ok(Some((g, cols)));
+            }
             Ok(self
                 .foot_system(job, uv.map(Ivl::from), ts, o)
                 .map(|(g, c)| (g.map(Ivl::mid), mids(&c))))
@@ -7775,6 +7815,54 @@ mod tests {
         // the rows the same, the knots not clamped (a uniform, periodic-style vector)
         let uniform = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
         assert_eq!(seam_periods(&tube(0.0, 1.0, uniform)), [None, None]);
+    }
+
+    /// On S=(u,v,u²) the normal at u=1/2 is (-1,0,1).
+    /// Newton places the proof box near the foot. The interval
+    /// operator still has to reject a box on the wrong side of it.
+    #[test]
+    fn newton_places_the_box_but_does_not_certify_the_foot() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+
+        let u = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [0., 1., 0.],
+            [0.5, 0., 0.],
+            [0.5, 1., 0.],
+            [1., 0., 1.],
+            [1., 1., 1.],
+        ];
+        let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+        let hulls = Hulls::of_net(&n, 0.).unwrap();
+        let c = Curve::Line(Line::new(Point3::new(0.375, 0.25, 0.375), Vec3::Y).unwrap());
+        let ce = Extent1d::new(0., 0.5).unwrap();
+        let clip = Extent2d::from_bounds(0., 0., 1., 1.).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(
+            &c,
+            &ce,
+            &n,
+            &hulls,
+            clip,
+            Resolution::default().zone().mm(),
+            &stop,
+        )
+        .unwrap();
+        let job = *search.patches.jobs.first().unwrap();
+        let foot = search.newton_foot(&job, 0.125, [0.625, 0.25]).unwrap();
+        let limits = foot.map(|x| Ivl::new(x - 1e-6, x + 1e-6));
+        let ts = Ivl::from(0.125);
+        let k = search.foot_over(&job, limits, ts).unwrap();
+        assert!(within(&[Ivl::from(0.5), Ivl::from(0.375)], &k));
+        assert!(
+            search
+                .foot_over(&job, [Ivl::new(0.51, 0.52), limits[1]], ts)
+                .is_none()
+        );
     }
 
     /// A foot box as narrow across the curve as a rounding proves no piece's foot, however short
