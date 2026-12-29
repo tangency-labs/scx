@@ -429,6 +429,26 @@ enum Found {
     NoMatch,
 }
 
+/// Whether the pick `at` is on the wall `w`, or in a window of it: at its radius, and inside the outer
+/// loop of its outline (its box of angle and height where that is a rectangle, by `tol`).
+/// `false` where the outline is not read.
+fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) -> bool {
+    let h = (at - w.o).dot(w.axis);
+    if ((at - w.o - w.axis * h).length() - w.r).abs() > tol * 10.0 {
+        return false;
+    }
+    if !rectangular_wall(body, w.face, w.axis) {
+        return outline::read(body, w.face, w, near)
+            .is_some_and(|loops| outline::within_outer(&loops, w, at));
+    }
+    let (from, to) = w.angles;
+    let a = from + (outline::angle(w, at) - from).rem_euclid(TAU);
+    a > from + tol / w.r
+        && a < to - tol / w.r
+        && axial_bounds(body, w.face, w.o, w.axis)
+            .is_some_and(|(lo, hi)| h > lo + tol && h < hi - tol)
+}
+
 /// The wall the sketch touches and the profiles reach, named by the pick where several do.
 fn chosen_wall(
     body: &Brep,
@@ -451,7 +471,17 @@ fn chosen_wall(
         );
         let up = axial_bounds(body, w.face, w.o, w.axis)
             .is_none_or(|(lo, hi)| overlaps(&profiles_extent(&laid, e.regions, 1), lo, hi));
-        along && up
+        // Walls round one axis at one height differ in angle alone, which only the outline of one
+        // that is no rectangle tells: a profile known to be clear of it on every turn is off it.
+        let off = || {
+            !rectangular_wall(body, w.face, w.axis)
+                && outline::read(body, w.face, w, near).is_some_and(|loops| {
+                    e.regions
+                        .iter()
+                        .all(|r| outline::lies(&loops, r, &laid, tol, w.r) == Lies::Off)
+                })
+        };
+        along && up && !off()
     };
     // Several walls of one radius can touch the plane (a turned part's walls either side of a
     // groove): those the profiles cannot reach are not candidates.
@@ -461,12 +491,7 @@ fn chosen_wall(
     if candidates.len() > 1
         && let Some(at) = e.at
     {
-        candidates.retain(|w| {
-            let h = (at - w.o).dot(w.axis);
-            let on = ((at - w.o - w.axis * h).length() - w.r).abs() <= tol * 10.0;
-            on && axial_bounds(body, w.face, w.o, w.axis)
-                .is_some_and(|(lo, hi)| h > lo + tol && h < hi - tol)
-        });
+        candidates.retain(|w| holds(body, w, at, tol, near));
     }
     let w = match candidates.as_slice() {
         [] => return Err(wall()),
@@ -591,13 +616,17 @@ fn place(
     }
     if let Some(at) = e.at {
         // On a complete wall the pick is anywhere on it between the ends; on a partial one,
-        // on the face itself, within its angles.
+        // within its angles, or inside its outer loop where it is no rectangle.
         let h = (at - w.o).dot(w.axis);
         let v = at - w.o - w.axis * h;
         let (alo, ahi) = w.angles;
-        let off_face = whole.is_none() && {
-            let a = alo + (fmath::atan2(v.dot(w.round), v.dot(w.radial)) - alo).rem_euclid(TAU);
-            a <= alo + tol / w.r || a >= ahi - tol / w.r
+        let off_face = match read {
+            _ if whole.is_some() => false,
+            Some(r) => !outline::within_outer(&r.loops, &w, at),
+            None => {
+                let a = alo + (outline::angle(&w, at) - alo).rem_euclid(TAU);
+                a <= alo + tol / w.r || a >= ahi - tol / w.r
+            }
         };
         if (v.length() - w.r).abs() > tol * 10.0 || h <= lo + tol || h >= hi - tol || off_face {
             return Err(fail(Stage::Params, EmbossCause::Pick));

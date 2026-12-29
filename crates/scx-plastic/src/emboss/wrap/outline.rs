@@ -268,8 +268,24 @@ fn on_face(loops: &[WallLoop], p: Vec2) -> bool {
     loops.first().is_some_and(|o| o.contains(p)) && !loops.iter().skip(1).any(|h| h.contains(p))
 }
 
+/// Whether the point `at` of the wall `w` is inside the outer of its face's `loops`, on
+/// whichever turn that is: on the face, or in a window of it.
+pub(super) fn within_outer(loops: &[WallLoop], w: &Wall, at: Point3) -> bool {
+    let turn = TAU * w.r;
+    let p = Vec2::new(angle(w, at) * w.r, (at - w.o).dot(w.axis));
+    let ((lo, hi), _) = extent(loops);
+    let (from, to) = turns((p.x, p.x), (lo, hi), 0.0, turn);
+    // No outline is longer than a turn and its box: a few turns come to a point.
+    loops.first().is_some_and(|outer| {
+        (0..=MAX_TURNS)
+            .map(|k| from + f64::from(k))
+            .take_while(|k| *k <= to)
+            .any(|k| outer.contains(Vec2::new(p.x - k * turn, p.y)))
+    })
+}
+
 /// The angle of `p` about the wall's axis, from its line of contact towards `round`.
-fn angle(w: &Wall, p: Point3) -> f64 {
+pub(super) fn angle(w: &Wall, p: Point3) -> f64 {
     angle_about(p, w.o, w.axis, w.radial, w.round)
 }
 

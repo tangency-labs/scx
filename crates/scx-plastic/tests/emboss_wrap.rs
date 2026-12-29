@@ -1434,3 +1434,178 @@ fn a_wrapped_round_pocket_takes_a_round_as_deep_as_the_pocket() {
         );
     }
 }
+
+/// [`wrap`] of one profile raised by 1, the wall picked at `at`.
+fn wrap_at(body: &Brep, region: Region, at: Option<Point3>) -> Result<Brep, EmbossCause> {
+    let e = CylinderEmboss {
+        regions: &[region],
+        plane: sketch(true),
+        at,
+        depth: 1.0,
+    };
+    with_cx(|cx| emboss_cylinder(body, &e, cx))
+        .map(|d| d.body.body().clone())
+        .map_err(|e| match e {
+            FeatureError::Op { cause, .. } => cause,
+            other => panic!("{other:?}"),
+        })
+}
+
+/// The rod with a groove 2 deep round it at heights 14 to 18: two walls of one radius on one
+/// axis, one above the other.
+fn grooved() -> Brep {
+    let up = |r: f64, z: f64, h: f64| {
+        cylinder(
+            &frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Length::from_mm(r),
+            Length::from_mm(h),
+            &doc(),
+        )
+        .unwrap()
+        .body
+    };
+    let less = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let ring = less(&up(R + 5.0, 14.0, 4.0), &up(R - 2.0, 13.0, 6.0));
+    less(&rod(), &ring)
+}
+
+fn upright(x: f64, lo: f64, hi: f64) -> Region {
+    polygon(&[[-x, lo], [x, lo], [x, hi], [-x, hi]])
+}
+
+/// Either side of a groove the walls differ in height alone. A profile that reaches one goes on
+/// it, with no pick or with one on it; one that reaches both is ambiguous until a pick names
+/// the wall, whose end it then crosses; a pick in the groove names neither.
+#[test]
+fn a_pick_names_the_wall_beside_a_groove() {
+    let b = grooved();
+    let v0 = volume(&b);
+    let on = |z: f64| Some(Point3::new(0.0, R, z));
+    let raised = wrapped(20.0, R, R + 1.0);
+    for (lo, pick) in [(5.0, 7.0), (25.0, 30.0)] {
+        let badge = || upright(2.0, lo, lo + 5.0);
+        // a pick anywhere round the wall names it
+        for at in [None, on(pick), Some(Point3::new(0.0, -R, pick))] {
+            let out = wrap_at(&b, badge(), at).unwrap();
+            close(volume(&out) - v0, raised, 1e-7, &format!("{lo} {at:?}"));
+        }
+        // the other wall, which the profile does not reach
+        assert_eq!(
+            wrap_at(&b, badge(), on(35.0 - pick)).err(),
+            Some(EmbossCause::Pick)
+        );
+    }
+    let across = || upright(2.0, 10.0, 22.0);
+    assert_eq!(
+        wrap_at(&b, across(), None).err(),
+        Some(EmbossCause::AmbiguousWall)
+    );
+    for z in [7.0, 30.0] {
+        assert_eq!(
+            wrap_at(&b, across(), on(z)).err(),
+            Some(EmbossCause::CrossesEdge { profile: 1 }),
+            "{z}"
+        );
+    }
+    assert_eq!(
+        wrap_at(&b, across(), on(16.0)).err(),
+        Some(EmbossCause::NoWall)
+    );
+    // the same rod with its back cut off: a pick where the lower wall no longer is names neither
+    let half = cut_box(&b, [-20.0, -20.0, -1.0], [20.0, 0.0, H + 1.0]);
+    let back = Some(Point3::new(0.0, -R, 7.0));
+    for (at, want) in [
+        (on(7.0), EmbossCause::CrossesEdge { profile: 1 }),
+        (back, EmbossCause::NoWall),
+    ] {
+        assert_eq!(wrap_at(&half, across(), at).err(), Some(want), "{at:?}");
+    }
+}
+
+/// Half way round the wall of radius `R`.
+const HALF_TURN: f64 = PI * R;
+
+/// Two walls at one height, about `+y` and `-y`, each with a slot across its top: the outline
+/// of neither is a rectangle.
+fn two_slotted_walls() -> Brep {
+    let mut b = short_rod(R);
+    for (lo, hi) in [
+        ([6.0, -20.0, -1.0], [20.0, 20.0, 21.0]),
+        ([-20.0, -20.0, -1.0], [-6.0, 20.0, 21.0]),
+        ([-1.0, -20.0, 17.0], [1.0, 20.0, 21.0]),
+    ] {
+        b = cut_box(&b, lo, hi);
+    }
+    b
+}
+
+/// Walls round one axis at one height differ in angle alone. A profile laid on one of them goes
+/// there, with no pick or with one on that wall; a pick anywhere else is off it. One long enough
+/// to come to both is ambiguous until a pick names a wall, whose edge it then crosses.
+#[test]
+fn a_profile_goes_on_the_wall_it_lies_on_of_two_round_one_axis() {
+    let b = two_slotted_walls();
+    let v0 = volume(&b);
+    let raised = wrapped(20.0, R, R + 1.0);
+    let (near, far) = (Point3::new(0.0, R, 7.0), Point3::new(0.0, -R, 7.0));
+    // the badge at the line of contact, and half a turn from it, on the other wall
+    let moved = || {
+        polygon(&[
+            [HALF_TURN - 2.0, 5.0],
+            [HALF_TURN + 2.0, 5.0],
+            [HALF_TURN + 2.0, 10.0],
+            [HALF_TURN - 2.0, 10.0],
+        ])
+    };
+    for (own, other, region) in [
+        (near, far, badge as fn() -> Region),
+        (far, near, moved as fn() -> Region),
+    ] {
+        for at in [None, Some(own)] {
+            let out = wrap_at(&b, region(), at).unwrap();
+            close(volume(&out) - v0, raised, 1e-7, &format!("{at:?}"));
+            // its cap is on the side of the axis it was laid on
+            let top = out
+                .vertices()
+                .map(|v| v.point())
+                .filter(|p| (p.x.hypot(p.y) - R - 1.0).abs() < 1e-9)
+                .collect::<Vec<_>>();
+            assert_eq!(top.len(), 4);
+            assert!(top.iter().all(|p| p.y * own.y > 0.0), "{at:?}: {top:?}");
+        }
+        // on the other wall, on the flat between them, and in the slot across the wall's top
+        let slot = Point3::new(0.0, own.y, 18.5);
+        for at in [other, Point3::new(R, 0.0, 7.0), slot] {
+            assert_eq!(
+                wrap_at(&b, region(), Some(at)).err(),
+                Some(EmbossCause::Pick),
+                "{at:?}"
+            );
+        }
+    }
+    let long = || upright(HALF_TURN, 5.0, 10.0);
+    assert_eq!(
+        wrap_at(&b, long(), None).err(),
+        Some(EmbossCause::AmbiguousWall)
+    );
+    for at in [near, far] {
+        assert_eq!(
+            wrap_at(&b, long(), Some(at)).err(),
+            Some(EmbossCause::CrossesEdge { profile: 1 }),
+            "{at:?}"
+        );
+    }
+    // clear of both walls, beside the flat between them
+    let flat = || polygon(&[[13.0, 5.0], [18.0, 5.0], [18.0, 10.0], [13.0, 10.0]]);
+    assert_eq!(wrap_at(&b, flat(), None).err(), Some(EmbossCause::NoWall));
+    // a pick on the flat, at the walls' height and radius, is on neither
+    let beside = Point3::new(R, 0.0, 7.0);
+    assert_eq!(
+        wrap_at(&b, long(), Some(beside)).err(),
+        Some(EmbossCause::NoWall)
+    );
+}
