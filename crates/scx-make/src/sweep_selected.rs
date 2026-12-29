@@ -767,7 +767,15 @@ fn check_edge(body: &Brep, e: EdgeId, step: Move, zone: f64) -> Result<EdgeSweep
             surface
         }
         Move::Turn { origin, axis, .. } => {
-            turned_surface(e, curve, *interval, ends, origin, axis, zone)?
+            let surface = turned_surface(e, curve, *interval, ends, origin, axis, zone)?;
+            let [p, _] = ends;
+            let centre = origin + axis * (p - origin).dot(axis);
+            if matches!(surface, Surface::Plane(_)) && !turns_flat(curve, *interval, centre, zone) {
+                return Err(SweepSolidError::Unsupported(
+                    SweepSolidUnsupported::TurnedEdge { edge: e },
+                ));
+            }
+            surface
         }
     };
     Ok(EdgeSweep {
@@ -1509,6 +1517,17 @@ fn clear_of_centre(form: &scx_nurbs::NurbsCurve<3>, centre: Point3, zone: f64) -
         pieces.push(left);
     }
     AxisSide::Clear
+}
+
+/// Whether an edge that turns in its own plane, about the point `centre` of it, sweeps a face:
+/// its distance from the axis runs one way ([`distance_monotone`]), so the edge and its turned
+/// copy keep apart. An edge that nears the axis and leaves it crosses its copy, and one on a
+/// circle about the axis turns along itself. Asked of a selected edge alone: a selected face
+/// is cut where its edges would turn back ([`straddled`]), and its pieces' edges run one way.
+fn turns_flat(curve: &Curve, interval: Extent1d, centre: Point3, zone: f64) -> bool {
+    curve
+        .nurbs_over(interval)
+        .is_ok_and(|form| distance_monotone(&form, centre, zone))
 }
 
 /// Whether the distance from `centre` runs one way along the curve `form` (positive
