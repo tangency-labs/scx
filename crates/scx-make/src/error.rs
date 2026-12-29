@@ -236,6 +236,18 @@ pub enum Refusal {
         /// The path piece.
         piece: usize,
     },
+    /// The coils of a sweep along a helix piece of more than one turn run into each other: a
+    /// place of the profile lies inside its section a turn on (issue 2253). Helix pieces that run
+    /// on as one are named by the first.
+    CoilsMeet {
+        /// The path piece.
+        piece: usize,
+        /// The helix's pitch: how far it rises along its axis in a whole turn (mm).
+        pitch: f64,
+        /// The pitch the profile needs, to the resolution, with the same radius, turns and laws
+        /// (mm).
+        needs: f64,
+    },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
     /// two mitres are not more than the resolution apart along it, so the walls would fold.
     MitresMeet {
@@ -654,6 +666,7 @@ impl MakeError {
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
+            Self::Refused(Refusal::CoilsMeet { .. }) => "coils_meet",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
             Self::Refused(Refusal::HelixStations { .. }) => "helix_stations",
             Self::Refused(Refusal::HelixPrecision { .. }) => "helix_precision",
@@ -877,6 +890,14 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::HelixPrecision { piece }) => write!(
                 f,
                 "path piece {piece}'s helix is too small a part of the path for its skin stations to be told apart"
+            ),
+            Self::Refused(Refusal::CoilsMeet {
+                piece,
+                pitch,
+                needs,
+            }) => write!(
+                f,
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the coils of the profile run into each other: it needs a pitch of {needs} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,
