@@ -69,6 +69,9 @@ const MAX_CURVE_WORK: usize = 4 * MAX_ENTITIES;
 pub const MAX_TRIM_GAP: f64 = 0.1;
 /// ...and a gap must also be at most this share of the shorter piece on either side.
 const MAX_TRIM_GAP_SHARE: f64 = 0.05;
+/// The most a placement may stretch or shear (a share of its scale) and still place a surface
+/// given by radii or by a turn: past what rounding in the file leaves.
+const MAX_DISTORTION: f64 = 1e-4;
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -84,6 +87,13 @@ fn dot(a: V3, b: V3) -> f64 {
 }
 fn norm(a: V3) -> f64 {
     dot(a, a).sqrt()
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn unit(a: V3) -> Option<V3> {
     let n = norm(a);
@@ -149,6 +159,27 @@ impl Xf {
             unit(self.dir([0.0, 0.0, up]))?,
             unit(self.dir([1.0, 0.0, 0.0]))?,
         ])
+    }
+    /// How far the map is from keeping shape, as a share of its scale: 0 for a turn, a mirror,
+    /// one scale and shifts, more for a stretch or a shear, infinite for one that flattens.
+    fn distortion(&self) -> f64 {
+        let k = self.scale();
+        if k.is_nan() || k <= 0.0 {
+            return f64::INFINITY;
+        }
+        let [a, b, c] =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| mul(self.dir(d), 1.0 / k));
+        let stretch = [a, b, c].map(|v| (norm(v) - 1.0).abs());
+        let shear = [dot(a, b), dot(b, c), dot(c, a)].map(f64::abs);
+        stretch.into_iter().chain(shear).fold(0.0, f64::max)
+    }
+    /// The unit normal of the image of a plane with normal `n`, on the side `n`'s own image is
+    /// on. It is that image only under a map that keeps shape.
+    fn normal(&self, n: V3) -> Option<V3> {
+        let n = unit(n)?;
+        let p = perp(n);
+        let side = if self.det() < 0.0 { -1.0 } else { 1.0 };
+        unit(mul(cross(self.dir(p), self.dir(cross(n, p))), side))
     }
     fn key(&self) -> [u64; 12] {
         let [a, b, c] = &self.0;
@@ -507,7 +538,11 @@ impl<'f> Tr<'f> {
                 Ok(line(a, b).into_iter().collect())
             }
             100 => {
-                let CircArc { c, rad, a0, a1 } = self.arc(seq)?;
+                let arc = self.arc(seq)?;
+                if !self.keeps(&x, arc.rad) {
+                    return self.stretched_arc(seq, &arc, &x);
+                }
+                let CircArc { c, rad, a0, a1 } = arc;
                 let at = |t: f64| {
                     let (s, co) = fmath::sin_cos(t);
                     x.point([c[0] + rad * co, c[1] + rad * s, c[2]])
@@ -541,16 +576,7 @@ impl<'f> Tr<'f> {
             }
             126 => {
                 let nb = self.nurbs_curve(seq, &x, self.unit)?;
-                let (t0, t1) = nb.range();
-                for k in 0..=4 {
-                    nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
-                        .ok_or_else(|| de.refuse(Malformed::Spline))?;
-                }
-                let seg = Seg::along(nb.curve(), |t| {
-                    nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3])
-                });
-                self.splines.push(nb);
-                Ok(vec![seg.with(Shape::Spline(self.splines.len() - 1))])
+                self.spline_seg(seq, nb)
             }
             104 => {
                 // Ellipse (form 1) in canonical position: A x² + C y² + F = 0.
@@ -573,6 +599,21 @@ impl<'f> Tr<'f> {
                 let mut t1 = fmath::atan2(en[1] / rb, en[0] / ra);
                 while t1 <= t0 + 1e-12 {
                     t1 += core::f64::consts::TAU;
+                }
+                if !self.keeps(&x, ra.max(rb)) {
+                    // The ellipse is the unit circle stretched to its semi-axes.
+                    let round = Xf([
+                        [ra, 0.0, 0.0, 0.0],
+                        [0.0, rb, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ]);
+                    let arc = CircArc {
+                        c: [0.0, 0.0, zt],
+                        rad: 1.0,
+                        a0: t0,
+                        a1: t1,
+                    };
+                    return self.stretched_arc(seq, &arc, &x.then(&round));
                 }
                 let at = |t: f64| {
                     let (sn, co) = fmath::sin_cos(t);
@@ -598,6 +639,34 @@ impl<'f> Tr<'f> {
             }
             _ => Err(self.unsupported(seq)),
         }
+    }
+
+    /// Whether `x` keeps the shape of a curve `size` across, to the sewing tolerance.
+    fn keeps(&self, x: &Xf, size: f64) -> bool {
+        let size = size * x.scale();
+        x.distortion() * size <= self.tol.max(size * 1e-9)
+    }
+
+    /// The arc placed by a map that stretches it: no circle, but exactly a B-spline.
+    fn stretched_arc(&mut self, seq: i64, arc: &CircArc, x: &Xf) -> R<Vec<Seg>> {
+        if !x.distortion().is_finite() {
+            return Err(self.bad(seq, Malformed::Degenerate));
+        }
+        self.spline_seg(seq, arc.nurbs(x))
+    }
+
+    /// The segment a B-spline makes.
+    fn spline_seg(&mut self, seq: i64, nb: Nurbs) -> R<Vec<Seg>> {
+        let (t0, t1) = nb.range();
+        for k in 0..=4 {
+            nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
+                .ok_or_else(|| self.bad(seq, Malformed::Spline))?;
+        }
+        let seg = Seg::along(nb.curve(), |t| {
+            nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3])
+        });
+        self.splines.push(nb);
+        Ok(vec![seg.with(Shape::Spline(self.splines.len() - 1))])
     }
 
     /// A circular arc (100) in its definition plane, in millimetres.
@@ -770,6 +839,9 @@ impl<'f> Tr<'f> {
         let u = self.unit;
         let k = x.scale();
         let deg = || de.refuse(Malformed::Degenerate);
+        if matches!(de.typ, 120 | 192 | 194 | 196 | 198) && x.distortion() > MAX_DISTORTION {
+            return Err(deg());
+        }
         // The reference direction (field `i`) when form 1 gives one, else any square to `z`.
         let xdir = |t: &Self, i: usize, z: V3| match t.i(seq, i) {
             Ok(p) if p > 0 && de.form == 1 => t.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
@@ -818,14 +890,17 @@ impl<'f> Tr<'f> {
                 let d = self.n(seq, 4)? * u;
                 let nn = unit(n).ok_or_else(deg)?;
                 let o = mul(nn, d / norm(n));
-                let (o, z) = (x.point(o), unit(x.dir(nn)).ok_or_else(deg)?);
+                let (o, z) = (x.point(o), x.normal(nn).ok_or_else(deg)?);
                 Ok(Surface::Plane {
                     position: placement(o, z, perp(z)),
                 })
             }
             190 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
-                let z = self.dir_entity(self.i(seq, 2)?, &x)?;
+                let n = self.i(seq, 2)?;
+                let z = x
+                    .normal(self.dir_entity(n, &Xf::ID)?)
+                    .ok_or_else(|| self.bad(n, Malformed::Degenerate))?;
                 let xd = xdir(self, 3, z);
                 Ok(Surface::Plane {
                     position: placement(o, z, xd),

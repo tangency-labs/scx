@@ -1906,7 +1906,12 @@ fn an_arc_placed_by_a_mirror_keeps_its_side() {
         ),
     ];
     for (name, chain) in &placements {
-        for (typ, axes) in [(100, [3.0, 3.0]), (104, [2.0, 1.0]), (104, [1.0, 2.0])] {
+        for (typ, axes) in [
+            (100, [3.0, 3.0]),
+            (104, [2.0, 2.0]),
+            (104, [2.0, 1.0]),
+            (104, [1.0, 2.0]),
+        ] {
             for turn in [
                 [0.0, 0.5 * PI],
                 [0.4, 1.0],
@@ -1924,6 +1929,195 @@ fn an_arc_placed_by_a_mirror_keeps_its_side() {
                     "{name}, {typ} {axes:?} {turn:?}: {got}, not {want}"
                 );
             }
+        }
+    }
+}
+
+/// A placement that stretches or shears a circle or an ellipse makes another ellipse of it: the
+/// sector it bounds has the area of the one it was, as often as the placement makes areas in
+/// its plane larger.
+#[test]
+fn an_arc_placed_by_a_stretch_is_the_stretched_arc() {
+    let placements: [(&str, Vec<[f64; 12]>, f64); 8] = [
+        (
+            "one scale",
+            vec![[2., 0., 0., 1., 0., 2., 0., 0., 0., 0., 2., 3.]],
+            4.0,
+        ),
+        (
+            "along x",
+            vec![[2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+            2.0,
+        ),
+        (
+            "along y, a little",
+            vec![[1., 0., 0., 0., 0., 1.001, 0., 0., 0., 0., 1., 0.]],
+            1.001,
+        ),
+        (
+            "off its plane only",
+            vec![[1., 0., 0., 4., 0., 1., 0., 0., 0., 0., 3., 1.]],
+            1.0,
+        ),
+        (
+            "sheared in its plane",
+            vec![[1., 0.5, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+            1.0,
+        ),
+        (
+            "sheared out of its plane",
+            vec![[1., 0., 0., 0., 0., 1., 0., 0., 0.75, 0., 1., 0.]],
+            1.25,
+        ),
+        (
+            "stretched and mirrored",
+            vec![[-2., 0., 0., 0., 0., 1., 0., 5., 0., 0., 1., 0.]],
+            2.0,
+        ),
+        (
+            "a stretch after a turn",
+            vec![
+                [1., 0., 0., 0., 0., 3., 0., 0., 0., 0., 1., 0.],
+                [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.],
+            ],
+            3.0,
+        ),
+    ];
+    for (name, chain, larger) in &placements {
+        for (typ, axes) in [
+            (100, [3.0, 3.0]),
+            (104, [2.0, 2.0]),
+            (104, [2.0, 1.0]),
+            (104, [1.0, 2.0]),
+        ] {
+            for turn in [[0.0, 0.5 * PI], [2.0, 1.5 * PI], [5.5, 1.2 * PI]] {
+                let got = imported_area(&sector(typ, axes, turn, chain));
+                let want = 0.5 * axes[0] * axes[1] * turn[1] * larger;
+                assert!(
+                    (got - want).abs() < 1e-6 * want,
+                    "{name}, {typ} {axes:?} {turn:?}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A 10 mm square of a surface (`plane`: a plane entity) placed by `m`, trimmed by the lines
+/// between the placed corners.
+fn placed_face(f: &mut Iges, surface: i64, m: &[f64; 12], corners: [V; 4]) {
+    let q = corners.map(|p| mapped(m, p));
+    let sides = [0, 1, 2, 3].map(|i| f.line(q[i], q[(i + 1) % 4]).to_string());
+    let mut ring = vec!["4".to_string()];
+    ring.extend(sides);
+    let ring = f.add(102, 0, 0, &ring);
+    let on = ["1", &surface.to_string(), "0", &ring.to_string(), "2"].map(String::from);
+    let outer = f.add(142, 0, 0, &on);
+    let face = [&surface.to_string(), "1", "0", &outer.to_string()].map(String::from);
+    f.add(144, 0, 0, &face);
+}
+
+/// A plane placed by a stretch or a shear is the plane its points go to, which is square to the
+/// image of its normal only under a placement that keeps shape.
+#[test]
+fn a_plane_placed_by_a_stretch_holds_its_points() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 0.0],
+    ];
+    for m in [
+        [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+        [2., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0.],
+        [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 3., -2.],
+        [1., 0.5, 0., 0., 0., 1., 0.25, 0., 0., 0., 1., 0.],
+        [-2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 4.],
+    ] {
+        for typ in [108, 190] {
+            let mut f = Iges::default();
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            // the plane x = z
+            let plane = if typ == 108 {
+                let mut q = Iges::reals(&[1.0, 0.0, -1.0, 0.0]);
+                q.push("0".into());
+                q.extend(Iges::reals(&[0.0, 0.0, 0.0, 0.0]));
+                f.add(108, 0, xf, &q)
+            } else {
+                let at = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0]));
+                let up = f.add(123, 0, 0, &Iges::reals(&[1.0, 0.0, -1.0]));
+                f.add(190, 0, xf, &[at.to_string(), up.to_string()])
+            };
+            placed_face(&mut f, plane, &m, corners);
+            let q = corners.map(|p| mapped(&m, p));
+            let [u, v] = [q[1], q[3]].map(|p| [p[0] - q[0][0], p[1] - q[0][1], p[2] - q[0][2]]);
+            let c = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let want = c.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let got = imported_area(&f.text());
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{typ} {m:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// A surface given by its radii or by a turn has no such form once stretched: it is refused by
+/// name, not read with a radius between the ones it has.
+#[test]
+fn a_round_surface_placed_by_a_stretch_is_refused() {
+    let turn = [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.];
+    let rounded = [0.6, -0.80001, 0., 1., 0.79999, 0.6, 0., 0., 0., 0., 1., 0.];
+    let one_scale = [2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0.];
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let shear = [1., 0.1, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let flat = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.];
+    for (m, kept) in [
+        (turn, true),
+        (rounded, true),
+        (one_scale, true),
+        (stretch, false),
+        (shear, false),
+        (flat, false),
+    ] {
+        for typ in [192, 194, 196, 198, 120] {
+            let mut f = Iges::default();
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let at = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0])).to_string();
+            let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+            let radii = |r: &[f64]| Iges::reals(r);
+            let q = match typ {
+                192 => [vec![at, up], radii(&[3.0])].concat(),
+                194 => [vec![at, up], radii(&[3.0, 30.0])].concat(),
+                196 => [vec![at], radii(&[3.0])].concat(),
+                198 => [vec![at, up], radii(&[5.0, 2.0])].concat(),
+                _ => {
+                    let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]).to_string();
+                    let side = f.line([3.0, 0.0, 0.0], [3.0, 0.0, 5.0]).to_string();
+                    [vec![axis, side], radii(&[0.0, 6.0])].concat()
+                }
+            };
+            let surface = f.add(typ, 0, xf, &q);
+            let square = [
+                [3.0, 0.0, 0.0],
+                [3.0, 0.0, 5.0],
+                [3.0, 0.0, 5.0],
+                [3.0, 0.0, 0.0],
+            ];
+            placed_face(&mut f, surface, &m, square);
+            // by its name and its entity: the line it is trimmed by here bounds no face
+            let said = match read(&f.text(), 1 << 20).and_then(|g| to_step(&g)) {
+                Ok(tr) => tr.skipped,
+                Err(e) => vec![e],
+            };
+            let named = said.iter().any(|e| {
+                e.name() == "iges_degenerate"
+                    && format!("{e:?}").contains(&format!("de: {surface},"))
+            });
+            assert_eq!(!named, kept, "{typ} {m:?}: {said:?}");
         }
     }
 }
