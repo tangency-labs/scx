@@ -840,3 +840,41 @@ fn a_curvature_that_jumps_at_a_knot_crosses_there_when_sampled() {
     let got = sampled(&c, ext(0.0, 20.0), Property::Radius(1.0), 1e-9);
     assert_eq!(got, vec![10.0, 10.0 + e]);
 }
+
+#[test]
+fn a_jump_in_tangential_acceleration_is_not_a_radius_crossing() {
+    // At t = 1 the incoming and outgoing speeds agree. The second derivative
+    // jumps from (-6, -6, 0) to zero. Mixing its components across the knot
+    // suggests curvature even at the last representable subdivision.
+    let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap();
+    let line = [-4., -3., -1., 0., 1., 2., 3.].map(|x| [x, x, 0.]);
+    let search = |points: [[f64; 3]; 7], weights, early| {
+        let c = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots.clone(), points.to_vec(), weights).unwrap(),
+        ));
+        let mut b = Budget::unlimited();
+        let prop = Property::Radius(10.);
+        let range = ext(0., 2.);
+        let stop = Stop::new();
+        if early {
+            c.property_zeros_to_positive(range, prop, 1e-12, &mut b, &stop)
+                .unwrap()
+        } else {
+            c.property_zeros(range, prop, 1e-12, &mut b, &stop).unwrap()
+        }
+    };
+    for early in [true, false] {
+        assert!(search(line, None, early).is_empty());
+        assert!(search(line, Some(vec![1., 1., 1., 1., 1., 1., 1.5]), early).is_empty());
+        // A genuine bend on either side still reaches the threshold.
+        for i in [1, 5] {
+            let mut bend = line;
+            bend[i][2] = 1.;
+            assert!(
+                search(bend, None, early)
+                    .iter()
+                    .any(|z| matches!(z, Zero::At(_)))
+            );
+        }
+    }
+}
