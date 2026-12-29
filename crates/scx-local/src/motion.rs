@@ -1064,13 +1064,14 @@ fn moved_as_given(
             .0;
         with.push((partner, surface));
         let pair = BTreeSet::from([*selected, partner]);
-        if touches_blend(body, &pair, (&with, true), &mut budget, cx)?.is_empty() {
+        if touches_blend(body, (&pair, still), (&with, true), &mut budget, cx)?.is_empty() {
             return replace_carrying(
                 body,
                 &with,
                 Some(Carry {
                     map,
                     faces: pair,
+                    still: still.clone(),
                     promotes: cx.promotes(),
                 }),
                 cx,
