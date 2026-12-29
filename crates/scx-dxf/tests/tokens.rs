@@ -388,6 +388,102 @@ fn the_budget_and_the_stop_end_a_read_typed() {
     assert_eq!(e.cause, DxfCause::Cancelled);
 }
 
+/// An error leaves the tokenizer at the group it is about: asking again gives the same error,
+/// not a group made of what follows, whatever part of the group was read before it.
+#[test]
+fn an_error_leaves_the_tokenizer_where_it_was() {
+    let cut = |wide: bool, tail: &[u8]| {
+        let mut b = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+        b.extend(if wide {
+            &b"\0\0SECTION\0"[..]
+        } else {
+            &b"\0SECTION\0"[..]
+        });
+        b.extend(tail);
+        b
+    };
+    let nan = f64::NAN.to_le_bytes();
+    let mut wide_nan = vec![10, 0];
+    wide_nan.extend(nan);
+    let mut narrow_nan = vec![10];
+    narrow_nan.extend(nan);
+    // What follows each cut would read as a record start, `0` and an empty text.
+    let cases: Vec<(Vec<u8>, Malformed)> = vec![
+        (cut(true, &[10, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[90, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[160, 0, 0, 0, 0]), Malformed::Truncated),
+        (cut(true, &[34, 1]), Malformed::Truncated),
+        (cut(true, &[10]), Malformed::Truncated),
+        (cut(true, &wide_nan), Malformed::BadReal),
+        (cut(true, &[1, 0, 65, 66]), Malformed::UnterminatedText),
+        (
+            cut(true, &[103, 0, 0, 0, 0]),
+            Malformed::UnknownGroup { code: 103 },
+        ),
+        (cut(false, &[10, 0, 0]), Malformed::Truncated),
+        (cut(false, &[70, 0]), Malformed::Truncated),
+        (cut(false, &[255, 4]), Malformed::Truncated),
+        (cut(false, &[255, 34, 1]), Malformed::Truncated),
+        (cut(false, &narrow_nan), Malformed::BadReal),
+        (b"0\nSECTION\nx\n0\nEOF\n".to_vec(), Malformed::BadCode),
+        (b"0\nSECTION\n10\nx\n0\nEOF\n".to_vec(), Malformed::BadReal),
+        (
+            b"0\nSECTION\n70\nx\n0\nEOF\n".to_vec(),
+            Malformed::BadInteger,
+        ),
+        (b"0\nSECTION\n0".to_vec(), Malformed::MissingValue),
+    ];
+    let stop = Stop::new();
+    for (bytes, why) in &cases {
+        let mut b = Budget::unlimited();
+        let mut t = Tokens::new(bytes).unwrap();
+        assert!(t.next_group(&mut b, &stop).unwrap().is_some(), "{bytes:?}");
+        let at = t.line();
+        for turn in 0..3 {
+            let e = t.next_group(&mut b, &stop);
+            let want = DxfError {
+                line: at,
+                cause: DxfCause::Malformed(*why),
+            };
+            assert_eq!(e, Err(want), "{bytes:?} {turn}");
+            assert_eq!(t.line(), at, "{bytes:?} {turn}");
+        }
+    }
+    // Out of budget or stopped, the read goes on with the group it stopped at.
+    for bytes in [
+        ascii(&drawing(), "\n"),
+        binary(&drawing(), false),
+        binary(&drawing(), true),
+    ] {
+        let mut t = Tokens::new(&bytes).unwrap();
+        let mut got = Vec::new();
+        // the stop is looked at every so many groups, the first among them
+        let stopped = Stop::new();
+        stopped.set();
+        let e = t.next_group(&mut Budget::unlimited(), &stopped);
+        assert_eq!(e.unwrap_err().cause, DxfCause::Cancelled);
+        loop {
+            let at = t.line();
+            let e = t.next_group(&mut Budget::new(0), &stop);
+            if e != Ok(None) {
+                assert_eq!(e.unwrap_err().cause, DxfCause::Exhausted);
+            }
+            assert_eq!(t.line(), at);
+            match t.next_group(&mut Budget::unlimited(), &stop).unwrap() {
+                Some(g) => got.push(format!("{g:?}")),
+                None => break,
+            }
+        }
+        let mut whole = Tokens::new(&bytes).unwrap();
+        let mut want = Vec::new();
+        while let Some(g) = whole.next_group(&mut Budget::unlimited(), &stop).unwrap() {
+            want.push(format!("{g:?}"));
+        }
+        assert_eq!(got, want);
+        assert_eq!(got.len(), drawing().len());
+    }
+}
+
 /// A small xorshift: the same bytes on every run.
 struct Rng(u64);
 

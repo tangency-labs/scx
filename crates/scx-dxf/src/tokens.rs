@@ -167,20 +167,21 @@ impl<'a> Tokens<'a> {
         if self.groups.is_multiple_of(STOP_EVERY) && stop.check().is_err() {
             return Err(DxfError::at(at, DxfCause::Cancelled));
         }
-        let before = self.rest.len();
+        // The group is read from a copy, taken over only when it is whole and paid for.
+        let mut read = self.clone();
         let group = match self.format {
-            Format::Ascii => self.ascii(at)?,
-            Format::Binary { wide } => self.binary(wide, at)?,
+            Format::Ascii => read.ascii(at)?,
+            Format::Binary { wide } => read.binary(wide, at)?,
         };
-        let Some(group) = group else {
-            return Ok(None);
-        };
-        let spanned = before.saturating_sub(self.rest.len()) / BYTES_PER_UNIT;
-        if budget.charge(1_u64.saturating_add(spanned as u64)).is_err() {
-            return Err(DxfError::at(at, DxfCause::Exhausted));
+        if group.is_some() {
+            let spanned = self.rest.len().saturating_sub(read.rest.len()) / BYTES_PER_UNIT;
+            if budget.charge(1_u64.saturating_add(spanned as u64)).is_err() {
+                return Err(DxfError::at(at, DxfCause::Exhausted));
+            }
+            read.groups += 1;
         }
-        self.groups += 1;
-        Ok(Some(group))
+        *self = read;
+        Ok(group)
     }
 
     fn ascii(&mut self, at: u64) -> Result<Option<Group<'a>>, DxfError> {
