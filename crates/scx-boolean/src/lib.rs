@@ -144,7 +144,7 @@ pub use interference::{
 };
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
-pub use nary::{boolean_all, boolean_all_proved};
+pub use nary::{boolean_all, boolean_all_proved, boolean_all_with_new_edges};
 pub use pinch::order_fins;
 pub use planar::{PlanarFaceOn, PlanarOp, planar, planar_faces_on};
 pub use section::{

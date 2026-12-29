@@ -327,7 +327,9 @@ fn by_fold(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> Don
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    folded(first, rest, which, settings.budget, &mut cx).unwrap()
+    folded::<()>(first, rest, which, settings.budget, &mut cx)
+        .unwrap()
+        .0
 }
 
 /// Two bodies equal to the bit: every vertex's point, every edge's ends, shape and fins,
@@ -540,7 +542,7 @@ fn one_group(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> D
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    composed(first, &merged, which, settings.budget, false, &mut cx)
+    composed::<()>(first, &merged, which, settings.budget, false, &mut cx)
         .unwrap()
         .0
 }
@@ -614,4 +616,90 @@ fn groups_with_no_tool_apart_keep_the_fold() {
         .collect();
     let r: Vec<&Brep> = pegs.iter().collect();
     assert!(Split::of(&r).is_none());
+}
+
+/// Independent oracle for straight edges. Both endpoints must lie on
+/// the same input segment, even when a cutter has shortened that segment.
+fn check_ancestry(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> usize {
+    let mut plain = scx_brep::op::PlainCx::new();
+    let (done, ids) =
+        crate::boolean_all_with_new_edges(first, rest, which, &mut plain.cx(&doc)).unwrap();
+    let base = all_checked(first, rest, which, doc);
+    assert_eq!(base.report.work, done.report.work);
+    assert_eq!(base.changes, done.changes);
+    assert_eq!(
+        scx_record::write_text(&done.body).unwrap(),
+        scx_record::write_text(&base.body).unwrap()
+    );
+    for e in done.body.edges() {
+        let old = std::iter::once(first).chain(rest.iter().copied()).any(|b| {
+            b.edges().any(|a| {
+                let x = a.start().point();
+                let y = a.end().point();
+                [e.start().point(), e.end().point()]
+                    .iter()
+                    .all(|&p| (p - x).cross(y - x).length() == 0. && (p - x).dot(p - y) <= 0.)
+            })
+        });
+        assert_eq!(
+            ids.contains(&e.id()),
+            !old,
+            "{which:?} {:?} {:?}",
+            e.id(),
+            e.middle()
+        );
+    }
+    ids.len()
+}
+#[test]
+fn fresh_edges_follow_both_children_and_disjoint_copies() {
+    let doc = Document::default();
+    let a = cuboid([0.; 3], [20.; 3], doc);
+    let b = cuboid([2., 2., -3.], [9., 9., 23.], doc);
+    let c = cuboid([6., 5., -4.], [12., 11., 24.], doc);
+    let d = cuboid([14., 2., -1.], [18., 9., 22.], doc);
+    assert_eq!(check_ancestry(&a, &[], UNION, doc), 0);
+    for which in [SUBTRACT, UNION, INTERSECT] {
+        assert_eq!(check_ancestry(&a, &[&b], which, doc), 8);
+        for tools in [[&b, &c], [&c, &b]] {
+            assert!(check_ancestry(&a, &tools, which, doc) > 0);
+        }
+        if which != INTERSECT {
+            for tools in [[&b, &c, &d], [&d, &c, &b], [&b, &d, &c]] {
+                assert!(check_ancestry(&a, &tools, which, doc) > 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn older_intentional_dividers_cut_again_are_not_fresh() {
+    use scx_num::{
+        frame::Frame,
+        vector3d::{Point3, Vec3},
+    };
+    use scx_surface::{Plane, Surface};
+    let doc = Document::default();
+    let a = cuboid([0.; 3], [20.; 3], doc);
+    let frame = Frame::new(Point3::new(10., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    let cutter = Surface::Plane(Plane::new(frame));
+    let faces = a.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+    let split = crate::split_faces(
+        &a,
+        &faces,
+        &[crate::Tool::Surface(&cutter)],
+        &mut scx_brep::op::PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    assert!(split.faces().len() > 6);
+    let cut = cuboid([8., 3., -1.], [12., 8., 21.], doc);
+    let other = cuboid([6., 10., -2.], [13., 15., 22.], doc);
+    for which in [SUBTRACT, UNION, INTERSECT] {
+        assert!(check_ancestry(&split, &[&cut], which, doc) > 0);
+        assert!(check_ancestry(&cut, &[&split], which, doc) > 0);
+        if which != INTERSECT {
+            assert!(check_ancestry(&split, &[&cut, &other], which, doc) > 0);
+        }
+    }
 }

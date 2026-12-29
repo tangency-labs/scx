@@ -3,7 +3,7 @@
 //! box-disjoint tools composed into one cut (BO28): tools whose boxes meet are grouped and
 //! each group united on its own (the pin's `union_all` overlap components).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
@@ -33,7 +33,8 @@ impl Held<'_> {
 /// What one fold made: the body, the last step's changes (none for a lone operand) and the
 /// reports of every step so far, composed ([`Report::then`]): each step's warnings and raises
 /// kept, its work added (row PF3563).
-struct Folded<'a> {
+struct Folded<'a, T> {
+    trace: T,
     body: Held<'a>,
     changes: Option<Changes>,
     report: Report<NoItems>,
@@ -82,7 +83,95 @@ pub fn boolean_all(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    all(first, rest, op, false, cx).map(|(done, _)| done)
+    all::<()>(first, rest, op, false, cx).map(|(done, _, ())| done)
+}
+
+/// Like [`boolean_all`], also returning edges with no original edge ancestor
+/// in *any* operand of this call. Ids belong to the finished body, before
+/// compaction. An edge cut out of an earlier intersection is still new;
+/// an old edge split, shortened, copied, merged or taken onto it vetoes it.
+/// This is a conservative selection, not permission to remove a seam,
+/// a material boundary or a crease. No cleanup is performed. As in
+/// [`boolean_all`], `Done::changes` describes just the final binary step.
+///
+/// # Errors
+/// As [`boolean_all`].
+pub fn boolean_all_with_new_edges(
+    first: &Brep,
+    rest: &[&Brep],
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, BTreeSet<EdgeId>), BooleanError> {
+    let (done, _, Fresh(ids)) = all::<Fresh>(first, rest, op, false, cx)?;
+    Ok((done, ids))
+}
+
+// The ordinary and crossing-proof paths use the zero-sized implementation.
+// Carry only new edge ids, not copies of intermediate histories.
+pub(crate) trait Lineage: Default {
+    fn step(left: &Self, right: &Self, done: &Done<NoItems>) -> Self;
+    fn copy(&mut self, source: &Self, map: &BTreeMap<EdgeId, EdgeId>);
+}
+impl Lineage for () {
+    fn step((): &Self, (): &Self, _: &Done<NoItems>) -> Self {}
+    fn copy(&mut self, (): &Self, _: &BTreeMap<EdgeId, EdgeId>) {}
+}
+
+#[derive(Default)]
+struct Fresh(BTreeSet<EdgeId>);
+impl Lineage for Fresh {
+    fn copy(&mut self, source: &Self, map: &BTreeMap<EdgeId, EdgeId>) {
+        self.0
+            .extend(source.0.iter().filter_map(|e| map.get(e).copied()));
+    }
+    fn step(left: &Self, right: &Self, done: &Done<NoItems>) -> Self {
+        use scx_brep::{Entity, Origin};
+        let child = |op: Operand, id: EdgeId| match op.raw() {
+            0 => left.0.contains(&id),
+            1 => right.0.contains(&id),
+            _ => false,
+        };
+        let fresh = |o: &Origin| match *o {
+            Origin::Edge(e) => left.0.contains(&e),
+            Origin::Operand(op, Entity::Edge(e)) => child(op, e),
+            Origin::Free | Origin::Face(_) | Origin::Operand(_, Entity::Face(_)) => true,
+            _ => false,
+        };
+        let c = &done.changes.edges;
+        // Kept ids belong to the left child only. A created id is
+        // evaluated by its recorded origins even when the number matches.
+        let mut ids = left
+            .0
+            .iter()
+            .copied()
+            .filter(|&id| done.body.edge(id).is_some())
+            .collect::<BTreeSet<_>>();
+        for (id, origins) in &c.created {
+            if !origins.as_slice().is_empty() && origins.iter().all(fresh) {
+                ids.insert(*id);
+            } else {
+                ids.remove(id);
+            }
+        }
+        for m in &c.merged {
+            if !m.absorbed.iter().all(|id| left.0.contains(id)) || !m.taken.iter().all(fresh) {
+                ids.remove(&m.survivor);
+            }
+        }
+        for a in &c.coincident {
+            if !child(a.operand, a.entity) {
+                ids.remove(&a.onto);
+            }
+        }
+        for s in &c.split {
+            if !left.0.contains(&s.from) {
+                for id in &s.pieces {
+                    ids.remove(id);
+                }
+            }
+        }
+        Self(ids)
+    }
 }
 
 /// [`boolean_all`] with the result's crossing proof (research 101,
@@ -101,20 +190,20 @@ pub fn boolean_all_proved(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
-    let (done, proof) = all(first, rest, op, true, cx)?;
+    let (done, proof, ()) = all::<()>(first, rest, op, true, cx)?;
     let proof = proof.unwrap_or_else(|| CrossProof::new(&done.body, []));
     Ok((done, proof))
 }
 
 /// [`boolean_all`], with the crossing proof of [`boolean_all_proved`] where `prove` and the
 /// one-step route is taken.
-fn all(
+fn all<T: Lineage>(
     first: &Brep,
     rest: &[&Brep],
     op: BooleanOp,
     prove: bool,
     cx: &mut Cx<'_>,
-) -> Result<(Done<NoItems>, Option<CrossProof>), BooleanError> {
+) -> Result<(Done<NoItems>, Option<CrossProof>, T), BooleanError> {
     let res = cx.doc.resolution();
     for (i, body) in core::iter::once(first)
         .chain(rest.iter().copied())
@@ -130,32 +219,33 @@ fn all(
     let wired = core::iter::once(first)
         .chain(rest.iter().copied())
         .any(crate::wires::has_wires);
-    let (done, proof) = if !wired
+    let (done, proof, trace) = if !wired
         && matches!(op, BooleanOp::Subtract | BooleanOp::Union)
         && rest.len() >= 2
         && let Some(split) = Split::of(rest)
     {
-        composed(first, &split, op, limit, prove, cx)?
+        composed::<T>(first, &split, op, limit, prove, cx)?
     } else {
-        (folded(first, rest, op, limit, cx)?, None)
+        let (done, trace) = folded::<T>(first, rest, op, limit, cx)?;
+        (done, None, trace)
     };
     // A step knows its own two operands only: a touch is old where any body the caller gave had it,
     // and new where only the tools together make it (row PF8581).
     let given: Vec<&Brep> = core::iter::once(first)
         .chain(rest.iter().copied())
         .collect();
-    Ok((done.say_pinched(&given), proof))
+    Ok((done.say_pinched(&given), proof, trace))
 }
 
 /// The balanced fold of `first` and `rest` (BO11): `rest` unioned then subtracted for a
 /// subtraction, every operand folded otherwise.
-pub(crate) fn folded(
+pub(crate) fn folded<T: Lineage>(
     first: &Brep,
     rest: &[&Brep],
     op: BooleanOp,
     limit: u64,
     cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
+) -> Result<(Done<NoItems>, T), BooleanError> {
     let folded = if op == BooleanOp::Subtract && !rest.is_empty() {
         let tools = fold(rest, BooleanOp::Union, limit, cx)?;
         join(fold(&[first], op, limit, cx)?, tools, op, limit, cx)?
@@ -169,6 +259,7 @@ pub(crate) fn folded(
         body,
         changes,
         report,
+        trace,
     } = folded;
     let (body, changes) = match (body, changes) {
         (Held::Made(b), Some(c)) => (b, c),
@@ -178,7 +269,7 @@ pub(crate) fn folded(
             .finish(cx.doc)
             .map_err(|_| build_defect())?,
     };
-    Ok(Done::new(body, changes, report))
+    Ok((Done::new(body, changes, report), trace))
 }
 
 const fn build_defect() -> BooleanError {
@@ -273,19 +364,19 @@ impl<'a> Split<'a> {
 /// `first` op the tools of `split`: each group of tools folded by union, composed
 /// with the tools apart into one body, and that body taken from or added to `first` in one
 /// step.
-pub(crate) fn composed(
+pub(crate) fn composed<T: Lineage>(
     first: &Brep,
     split: &Split<'_>,
     op: BooleanOp,
     limit: u64,
     prove: bool,
     cx: &mut Cx<'_>,
-) -> Result<(Done<NoItems>, Option<CrossProof>), BooleanError> {
+) -> Result<(Done<NoItems>, Option<CrossProof>, T), BooleanError> {
     let mut report = Report::empty(0);
     let mut unions = Vec::with_capacity(split.groups.len());
     for group in &split.groups {
         let tools: Vec<&Brep> = group.iter().map(|&(_, t)| t).collect();
-        let done = fold(
+        let done = fold::<T>(
             &tools,
             BooleanOp::Union,
             limit.saturating_sub(report.work),
@@ -294,10 +385,11 @@ pub(crate) fn composed(
         .inspect_err(|_| cx.scratch.note_unreported(report.work))
         .map_err(|e| relimit(e, limit))?;
         report.extend(done.report);
-        unions.push(done.body);
+        unions.push((done.body, done.trace));
     }
     let mut parts = split.apart.clone();
-    parts.extend(unions.iter().map(Held::body));
+    parts.extend(unions.iter().map(|(h, _)| h.body()));
+    let mut trace = T::default();
     let built;
     let tools = if let [one] = parts.as_slice() {
         *one
@@ -307,7 +399,13 @@ pub(crate) fn composed(
             cx.scratch.note_unreported(report.work);
             return Err(BooleanError::Exhausted { limit });
         }
-        built = compose(&parts, cx).inspect_err(|_| cx.scratch.note_unreported(report.work))?;
+        built = compose(&parts, cx, |i, map| {
+            if let Some((_, source)) = i.checked_sub(split.apart.len()).and_then(|u| unions.get(u))
+            {
+                trace.copy(source, map);
+            }
+        })
+        .inspect_err(|_| cx.scratch.note_unreported(report.work))?;
         &built
     };
     let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
@@ -324,9 +422,11 @@ pub(crate) fn composed(
     let (done, proof) = done
         .inspect_err(|_| cx.scratch.note_unreported(report.work))
         .map_err(|e| relimit(e, limit))?;
+    let fresh = T::step(&T::default(), &trace, &done);
     Ok((
         Done::new(done.body, done.changes, report.then(done.report)),
         proof,
+        fresh,
     ))
 }
 
@@ -352,21 +452,25 @@ fn copied(parts: &[&Brep]) -> u64 {
 /// with its records and its edges' radial orders. The parts' boxes must not meet (the
 /// caller's [`Split`]), so no part's faces touch another's and none lies in another's
 /// cavity: a nested part's box lies in the other's.
-fn compose(parts: &[&Brep], cx: &Cx<'_>) -> Result<Brep, BooleanError> {
+fn compose(
+    parts: &[&Brep],
+    cx: &Cx<'_>,
+    mut copied: impl FnMut(usize, &BTreeMap<EdgeId, EdgeId>),
+) -> Result<Brep, BooleanError> {
     let Some((&base, more)) = parts.split_first() else {
         return Err(build_defect());
     };
     let mut draft = base.edit();
-    for &part in more {
+    for (i, &part) in more.iter().enumerate() {
         cx.stop.check()?;
-        append(&mut draft, part)?;
+        copied(i + 1, &append(&mut draft, part)?);
     }
     let (body, _) = draft.finish(cx.doc).map_err(|_| build_defect())?;
     Ok(body)
 }
 
 /// Copies every entity of `part` into `draft`, the outside region onto the draft's.
-fn append(draft: &mut Draft, part: &Brep) -> Result<(), BooleanError> {
+fn append(draft: &mut Draft, part: &Brep) -> Result<BTreeMap<EdgeId, EdgeId>, BooleanError> {
     let full = |_| build_defect();
     let mut regions: BTreeMap<RegionId, RegionId> = BTreeMap::new();
     for r in part.regions() {
@@ -427,18 +531,19 @@ fn append(draft: &mut Draft, part: &Brep) -> Result<(), BooleanError> {
             .ok_or_else(build_defect)?;
         adj.fins = fins;
     }
-    Ok(())
+    Ok(edges)
 }
 
 /// `operands` folded by `op` as a balanced tree.
-fn fold<'a>(
+fn fold<'a, T: Lineage>(
     operands: &[&'a Brep],
     op: BooleanOp,
     limit: u64,
     cx: &mut Cx<'_>,
-) -> Result<Folded<'a>, BooleanError> {
+) -> Result<Folded<'a, T>, BooleanError> {
     if let [one] = operands {
         return Ok(Folded {
+            trace: T::default(),
             body: Held::Operand(one),
             changes: None,
             report: Report::empty(0),
@@ -456,13 +561,13 @@ fn fold<'a>(
 
 /// One step: `left` op `right`, given what the work so far leaves of the budget. The step's
 /// report follows the two folds' ([`Report::then`]).
-fn join<'a>(
-    left: Folded<'a>,
-    right: Folded<'a>,
+fn join<'a, T: Lineage>(
+    left: Folded<'a, T>,
+    right: Folded<'a, T>,
     op: BooleanOp,
     limit: u64,
     cx: &mut Cx<'_>,
-) -> Result<Folded<'a>, BooleanError> {
+) -> Result<Folded<'a, T>, BooleanError> {
     let before = left.report.work.saturating_add(right.report.work);
     let settings = cx.settings.with_budget(limit.saturating_sub(before));
     let done = {
@@ -472,8 +577,10 @@ fn join<'a>(
     let done = done
         .inspect_err(|_| cx.scratch.note_unreported(before))
         .map_err(|e| relimit(e, limit))?;
+    let trace = T::step(&left.trace, &right.trace, &done);
     let report = left.report.then(right.report).then(done.report);
     Ok(Folded {
+        trace,
         report,
         changes: Some(done.changes),
         body: Held::Made(done.body),
