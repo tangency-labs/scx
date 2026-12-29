@@ -138,7 +138,8 @@ fn params(edges: Vec<EdgeId>, faces: Vec<FaceId>, r: f64, style: Style) -> Dogbo
     }
 }
 
-/// The dogbone run twice: the same result, the input unchanged.
+/// The dogbone run twice: the same result, that the full check finds nothing in, the input
+/// unchanged.
 fn twice(body: &Brep, p: &Dogbone) -> Out {
     let before = body.clone();
     let a = run(|cx| dogbone(body, p, cx));
@@ -148,6 +149,14 @@ fn twice(body: &Brep, p: &Dogbone) -> Out {
         (Ok(a), Ok(b)) => {
             assert!(a.body.body().same_content(b.body.body()), "same twice");
             assert_eq!(a.changes, b.changes);
+            let found = run(|cx| scx_check::check(a.body.body(), cx, scx_check::Scope::Full));
+            let found = found.unwrap();
+            assert!(
+                found.is_clean(),
+                "{:?}, open {:?}",
+                found.list,
+                found.undecided
+            );
         }
         (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
         _ => panic!("one run failed and the other did not"),
