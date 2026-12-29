@@ -3318,3 +3318,54 @@ fn a_healed_pocket_s_cap_moves_where_two_seams_cross() {
         }
     }
 }
+
+/// A tilted bore crosses an existing window. Removing only its far
+/// portion fuses two banks of the same plane. The single join is a
+/// bare slit, while the seam of the nearer portion stays periodic.
+#[test]
+fn closing_one_mouth_removes_a_single_cut_but_not_the_other_walls_seam() {
+    let blank = block_at([-40., -40., -8.], [80., 80., 16.]);
+    let slot = block_at([-12., 13., -18.], [32., 16., 36.]);
+    let stock = combine(&blank, &slot, BooleanOp::Subtract);
+    let drill = |y: f64| {
+        let axis = Frame::new(
+            Point3::new(0., y, -0.25 * y),
+            Vec3::new(0., -4., 1.),
+            Vec3::X,
+        )
+        .unwrap();
+        let tool = with_cx(|cx| scx_make::cylinder(&axis, mm(7.5), mm(200.), cx)).unwrap();
+        combine(&stock, &tool.body, BooleanOp::Subtract)
+    };
+    let (b, _) = drill(80.).compact_preserving_ids();
+    let mut walls: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .collect();
+    walls.sort_by(|a, b| {
+        a.bounding_box()
+            .unwrap()
+            .mid()
+            .y
+            .total_cmp(&b.bounding_box().unwrap().mid().y)
+    });
+    assert_eq!(walls.len(), 2);
+    let kept = walls[0].id();
+    let picked = walls[1].id();
+    let seam = b
+        .edges()
+        .find(|e| e.fins().len() == 2 && e.fins().all(|n| n.face == kept))
+        .unwrap()
+        .id();
+    // Start the reference tool inside the open window.
+    let m = healed(&b, &[picked], vol(&drill(21.)));
+    assert!(m.changes.faces.kept(picked).is_empty());
+    assert_eq!(m.changes.faces.kept(kept), vec![kept]);
+    assert_eq!(m.changes.edges.kept(seam), vec![seam]);
+    assert!(m.body.edges().all(|e| !e.is_bare_slit()));
+    assert!(
+        with_cx(|cx| scx_check::check(&m.body, cx, scx_check::Scope::Full))
+            .unwrap()
+            .is_proved()
+    );
+}

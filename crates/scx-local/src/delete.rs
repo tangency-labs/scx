@@ -13165,10 +13165,10 @@ fn apply(
             }
         }
     }
-    // A face fused with itself across a run of several edges (a hole the deleted post stood
-    // half over, its foot turning a corner on the way to the rim) holds that run as a cut. The
-    // heal takes out a cut of one edge.
-    if plan.kept.len() > 1 {
+    // Fusing a face with itself can leave a cut, including a single
+    // edge between a rim and a hole. Only remove bare slits among
+    // the closure edges: a seam's two uses are a period apart.
+    if !plan.kept.is_empty() {
         let cut = draft.take_out_slits(plan.kept.iter().copied(), cx.doc.resolution().zone());
         let ends: BTreeSet<VertexId> = cut
             .iter()
