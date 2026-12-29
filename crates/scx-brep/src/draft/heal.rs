@@ -40,6 +40,9 @@
 //! refusal writes nothing. The batch methods report each merge made and each near miss, in
 //! id order, and are deterministic.
 
+mod dissolve;
+pub use dissolve::{Dissolve, DissolveError, DissolveScope, DissolveSkip, Dissolved};
+
 use core::fmt;
 use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
