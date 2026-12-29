@@ -271,14 +271,14 @@ fn the_search_is_spent_only_where_coils_come_close() {
     let bar = polygon(&[(-2.0, -1.0), (2.0, -1.0), (2.0, 1.0), (-2.0, 1.0)]);
     assert_eq!(reads(&bar, 10.0, 6.0), (false, 0), "a bar well apart");
     assert_eq!(reads(&bar, 10.0, 4.4), (false, 3676), "a bar that turns by");
-    // kept upright to the axis every section stands alike: one is read
+    // Kept upright to the axis every section stands alike, so one is read: its 64 points, and at
+    // most 31 more to refine each. The bar leans 36.9 degrees (`Case::new`), 2 / 0.8 = 2.5 tall
+    // along the axis at any radius.
     let axis = Vec3::new(1.0, 2.0, 2.0).normalized().unwrap();
     let (_, upright) = laws(axis)[3];
-    let (met, n) = counted(&bar, 10.0, 2.1, upright);
-    assert!(
-        !met && (64..400).contains(&n),
-        "{n} reads for an upright bar"
-    );
+    let (met, n) = counted(&bar, 10.0, 2.6, upright);
+    assert!(!met && n <= 64 * 32, "{met} {n} reads for an upright bar");
+    assert!(counted(&bar, 10.0, 2.4, upright).0, "too low a pitch");
 }
 
 /// Pieces of one helix are one run; a helix of another pitch starts its own.

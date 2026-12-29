@@ -14,6 +14,9 @@
 //!   (`a` the radius, `b` the rise a radian, `c = hypot(a, b)`). Of its top edge the inner corner
 //!   stands highest, so the coils meet where twice that height is more than the pitch
 //!   ([`upright`]).
+//! - **A bar carried square to the path** turns about it as it goes, so two coils don't stand the
+//!   same way. Two convex sections first touch at a corner of one of them, so its corners alone are
+//!   followed in space onto the section of the next coil and of the one before ([`corners`]).
 //!
 //! A section square to the path with its centroid on it sweeps its area times the path's length
 //! (Pappus).
@@ -135,10 +138,10 @@ const UPRIGHT: Shape = Shape {
     ..Shape::PLAIN
 };
 
-/// The shortest chord between two turns of a helix of radius `a` and pitch `pitch`: the least of
-/// `sqrt(4 a^2 sin^2(t / 2) + b^2 t^2)` short of a whole turn `t`, where its slope
-/// `2 a^2 sin t + 2 b^2 t` is nothing.
-fn chord(a: f64, pitch: f64) -> f64 {
+/// How far on the nearest place of the next turn lies, along a helix of radius `a` and pitch
+/// `pitch`: where the slope `2 a^2 sin t + 2 b^2 t` of the chord's square
+/// `4 a^2 sin^2(t / 2) + b^2 t^2` is nothing, short of a whole turn `t`.
+fn nearest(a: f64, pitch: f64) -> f64 {
     let b = pitch / TAU;
     let slope = |t: f64| a * a * fmath::sin(t) + b * b * t;
     let (mut lo, mut hi) = (TAU - 1.0, TAU);
@@ -147,8 +150,72 @@ fn chord(a: f64, pitch: f64) -> f64 {
         let t = 0.5 * (lo + hi);
         if slope(t) < 0.0 { lo = t } else { hi = t }
     }
-    let half = 2.0 * a * fmath::sin(0.5 * lo);
-    fmath::hypot(half, b * lo)
+    lo
+}
+
+/// The shortest chord between two turns: the one to [`nearest`].
+fn chord(a: f64, pitch: f64) -> f64 {
+    let t = nearest(a, pitch);
+    fmath::hypot(2.0 * a * fmath::sin(0.5 * t), pitch / TAU * t)
+}
+
+/// How deep a corner of a section of the bar `2 u x 2 v`, carried square to `h` from flat, lies in
+/// the section a turn on or a turn back at the most (below nothing while the coils stay apart):
+/// each corner's place in space, the section whose plane holds it found by halving the turn, and
+/// how far inside the four sides it lies there.
+fn corners(h: Helix, (u, v): (f64, f64)) -> f64 {
+    let (a, b, end) = (h.a, h.rise(), h.turns * TAU);
+    let c = fmath::hypot(a, b);
+    // the section at the turn `p`: its place, the tangent, and the bar's own two directions, which
+    // turn back about the tangent by `b p / c`
+    let section = |p: f64| {
+        let ((s, co), (ts, tc)) = (fmath::sin_cos(p), fmath::sin_cos(-b * p / c));
+        let (out, on) = (Vec3::new(co, s, 0.0), Vec3::new(-s, co, 0.0));
+        let t = (on * a + Vec3::Z * b) * (1.0 / c);
+        let side = t.cross(out);
+        let at = Point3::ORIGIN + out * a + Vec3::Z * (b * p);
+        (at, t, out * tc + side * ts, side * tc - out * ts)
+    };
+    let inside = |p: f64, (x, y): (f64, f64), way: f64| {
+        let (at, _, ex, ey) = section(p);
+        let q = at + ex * x + ey * y;
+        let ahead = |p: f64| {
+            let (at, t, ..) = section(p);
+            t.dot(q - at) > 0.0
+        };
+        let (mut lo, mut hi) = (p + way * TAU - 1.2, p + way * TAU + 1.2);
+        if !ahead(lo) || ahead(hi) {
+            return f64::NEG_INFINITY;
+        }
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if ahead(mid) { lo = mid } else { hi = mid }
+        }
+        if !(0.0..=end).contains(&lo) {
+            return f64::NEG_INFINITY;
+        }
+        let (at, _, ex, ey) = section(lo);
+        let w = q - at;
+        (u - w.dot(ex).abs()).min(v - w.dot(ey).abs())
+    };
+    let mut most = f64::NEG_INFINITY;
+    for corner in [(u, v), (u, -v), (-u, v), (-u, -v)] {
+        for way in [1.0, -1.0] {
+            let step = end / 200.0;
+            let read = |p: f64| inside(p, corner, way);
+            let best = (0..=200)
+                .map(|i| f64::from(i) * step)
+                .max_by(|&p, &q| read(p).total_cmp(&read(q)))
+                .unwrap();
+            let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(end));
+            for _ in 0..60 {
+                let (p, q) = (lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo));
+                if read(p) > read(q) { hi = q } else { lo = p }
+            }
+            most = most.max(read(best)).max(read(0.5 * (lo + hi)));
+        }
+    }
+    most
 }
 
 /// The height, screwed back, that an upright rectangle `tall` with its inner side at the radius
@@ -252,6 +319,10 @@ fn the_limit_of_a_disc_is_the_way_between_two_turns() {
         ("moved", moved),
         ("steep", Helix::new(5.0, 9.0, 3.5)),
     ] {
+        // the nearest place lies short of a whole turn, the steeper the more
+        let on = nearest(h.a, h.pitch.abs()) / TAU;
+        let want = if what == "steep" { 0.9212 } else { 0.9937 };
+        assert!((on - want).abs() < 1e-4, "{what}: {on} of a turn");
         let half = 0.5 * chord(h.a, h.pitch.abs());
         let disc = |r: f64| region(circle((0.0, 0.0), r), Vec::new());
         refused(h.sweep(&disc(half + 0.5 * NEAR), Shape::PLAIN), what);
@@ -304,10 +375,17 @@ fn coils_between_straight_ends_are_read_too() {
 #[test]
 fn a_bar_that_stands_up_half_way_is_refused() {
     let bar = region(rectangle((-3.0, 3.0), (-1.0, 1.0)), Vec::new());
-    refused(
-        Helix::new(10.0, 5.0, 6.3).sweep(&bar, Shape::PLAIN),
-        "6.3 turns",
-    );
+    let coil = |pitch: f64| Helix::new(10.0, pitch, 6.3);
+    refused(coil(5.0).sweep(&bar, Shape::PLAIN), "6.3 turns");
+    // the pitch at which it just fits, 6.35675, and two ten thousandths either side of it
+    let half = (3.0, 1.0);
+    let fits = solve((6.0, 7.0), 0.0, |p| -corners(coil(p), half));
+    assert!((fits - 6.356_75).abs() < 1e-4, "{fits}");
+    let (under, over) = (coil(fits - 2.0 * NEAR), coil(fits + 2.0 * NEAR));
+    assert!(corners(under, half) > NEAR && corners(over, half) < -NEAR);
+    refused(under.sweep(&bar, Shape::PLAIN), "just too low a pitch");
+    let body = over.sweep(&bar, Shape::PLAIN).unwrap();
+    full(&body, "just fitting");
     // two turns end before it stands: its corners reach 3 sin 57 + cos 57 = 3.1 at the most
     let h = Helix::new(10.0, 7.0, 2.0);
     let body = h.sweep(&bar, Shape::PLAIN).unwrap();
