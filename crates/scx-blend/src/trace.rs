@@ -13252,6 +13252,14 @@ fn open_centre_spine(
                 if !*live {
                     continue;
                 }
+                // A short extension still has a first station. Otherwise the
+                // fit stops at the vertex even when the rails must meet
+                // beyond it. Solve that station on both surfaces as usual.
+                let h = if *gone == 0.0 && *most > aim {
+                    h.min(*most)
+                } else {
+                    h
+                };
                 if *gone + h > *most {
                     *live = false;
                     continue;
@@ -20920,6 +20928,44 @@ mod tests {
                     gap.iter().all(|g| g.abs() <= aim),
                     "forward {forward}, x {s}: {gap:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_centre_past_an_end_can_be_closer_than_one_step() {
+        let supports = plane_and_saddle();
+        let edge = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let seed = [Point2::new(0.5, 0.0), Point2::new(0.5, 0.5)];
+        let aim = 1e-6;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for past in [[0.0005, 0.0], [0.0, 0.0005], [0.0005, 0.0005]] {
+            let c = open_centre_spine(
+                &edge,
+                [0.25, 0.75],
+                &supports,
+                seed,
+                [0.2; 2],
+                Some(past),
+                [None; 2],
+                false,
+                aim,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(c.lims[0] < 0.25, past[0] > 0.0);
+            assert_eq!(c.lims[1] > 0.75, past[1] > 0.0);
+            for t in c.lims {
+                let p = c.spine.point(t);
+                for s in &supports {
+                    let foot = s
+                        .surface()
+                        .invert(p, None, None, &mut budget, &stop)
+                        .unwrap();
+                    let gap = (s.surface().point(foot.foot().at) - p).length();
+                    assert!((gap - 0.2).abs() <= aim);
+                }
             }
         }
     }
