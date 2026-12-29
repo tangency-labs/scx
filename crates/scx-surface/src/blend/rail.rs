@@ -138,7 +138,7 @@ const SAMPLED_SIDE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// the test passes while the contraction over the box stays well below a half; a component
 /// that does not move keeps a box of a few roundings, widened by the test where it pokes
 /// out.
-fn sweep(reach: f64, m: f64) -> f64 {
+pub(super) fn sweep(reach: f64, m: f64) -> f64 {
     2.0 * reach + 1e-12 * (1.0 + m.abs())
 }
 

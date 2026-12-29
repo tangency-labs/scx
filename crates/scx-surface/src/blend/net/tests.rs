@@ -6696,6 +6696,40 @@ fn a_midpoint_keeps_its_certified_station_for_only_its_own_knot() {
     }
 }
 
+#[test]
+fn the_swept_box_holds_both_ends_and_proves_the_record_again() {
+    use super::{How, Layout, SectionMemo, knot, station, station_x, swept_box};
+    let mut memo = SectionMemo::new();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(cubic_bend(), r, Vec3::Y, Vec3::X);
+        let x = station_x(&station::solve(&b, 0.).unwrap());
+        let h = 0.0001;
+        let [a, z] = [-h, h].map(|t| knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap());
+        let ends = [
+            a.after.exact.as_ref().unwrap(),
+            z.below().exact.as_ref().unwrap(),
+        ];
+        let span = swept_box(&b, ends, x, Ivl::new(-h, h)).unwrap();
+        for end in ends {
+            assert!(super::breaks::within(end.root, span.region));
+        }
+        let mut unrelated = ends[0].clone();
+        unrelated.root[0] = Ivl::whole();
+        assert!(swept_box(&b, [&unrelated, ends[1]], x, Ivl::new(-h, h)).is_none());
+        let n = net(&b, run(-0.04, 0.04), 1e-6);
+        let read = BlendNet::from_parts(parts(&n)).unwrap();
+        assert_eq!(n.spans(), read.spans());
+        let edit = read
+            .edited(run(-0.031, 0.037), &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!(
+            edit.spans()
+                .iter()
+                .all(|s| matches!(s.proof(),SpanProof::Certified{bound} if bound<=1e-6))
+        );
+    }
+}
+
 /// The offset's transverse speed at the middle is only 1 - 1.6 r.
 /// Check the residual proof on a whole run, including its slowest point.
 #[test]

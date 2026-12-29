@@ -3796,6 +3796,24 @@ fn closed_controls(
     agree.then(|| sq.controls_over(blend, ts, corner, o))
 }
 
+/// Start the interval test from the sweep of the two proved ends,
+/// as for a contact rail. The ordinary enclosure can
+/// cross a nearby knot line when a nearly stationary offset amplifies
+/// a wide initial residual. The centred start projects the change of
+/// the section plane through the inverse Jacobian before widening.
+/// Only the seed is estimated. The complete span must still prove a
+/// unique solution in this box, with both ends on that branch.
+fn swept_box(blend: &Blend, ends: [&Enclosed; 2], x: [f64; 4], ts: Ivl) -> Option<Over> {
+    let [a, b] = ends;
+    let mut radius = [0.; 4];
+    for (((r, p), q), m) in radius.iter_mut().zip(a.root).zip(b.root).zip(x) {
+        let reach = (p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs());
+        *r = super::rail::sweep(reach, m);
+    }
+    let ov = station::over_box_met(blend, ts, x, radius, station::Held::Read).ok()?;
+    (breaks::within(a.root, ov.region) && breaks::within(b.root, ov.region)).then_some(ov)
+}
+
 /// The station's enclosure over the span `a..b` (`ts`), about the home `x` of its middle
 /// station, on the branch of the ends' sections `ea` and `eb`; else the certificate's answer
 /// for the span: a break where the span crosses one, else over.
@@ -3932,6 +3950,14 @@ fn certify_with(
     } else {
         let ov = match span_box(blend, [a, b], [ea, eb], x, ts) {
             Ok(ov) => ov,
+            // Retain every existing proof, including those read from
+            // earlier records. A real piece crossing is still a break.
+            Err(e @ Cert::Over(_)) if residual_arc(blend, layout) && !crosses(blend, a, b, x) => {
+                let Some(ov) = swept_box(blend, [ea, eb], x, ts) else {
+                    return e;
+                };
+                ov
+            }
             Err(e) => return e,
         };
         let Some(off) = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov) else {
