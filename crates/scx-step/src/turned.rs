@@ -14,7 +14,9 @@
 //! Beside the rounding of the numbers read there is that of the numbers written: a direction with
 //! seven decimals may be off by half of the last ([`Written`]). What a file means by a direction
 //! that is exact as it stands cannot be told: a tiny turn that was rounded to (0, 0, 1) looks like
-//! none, and nothing is allowed for it.
+//! none, and nothing is allowed for it. Nor can it where a zero left a remainder that is written
+//! with all its 16 digits, as 6.123233995736766E-17 beside components of seven: the direction looks
+//! as if all three had 16.
 
 use scx_num::fmath::powi;
 use scx_num::math::Affine;
@@ -91,20 +93,59 @@ fn flat(o: &Operator) -> bool {
 
 /// How far a direction may be from the one the file means by the digits it is written with, as a
 /// part of its length. A direction whose length is 1 as far as its digits go, and not just 1, was
-/// rounded to them: by a half of the last place on each axis, the root of three for all. The last
-/// place is the finest of the three, as a writer may leave out the zeros at the end of a number. Any
-/// other direction is what it says, as (1, 2, 3) and (0.6, 0.8, 0) are.
+/// rounded to them. Any other is what it says, as (1, 2, 3) and (0.6, 0.8, 0) are, and so is one of
+/// whole numbers, as (1, 1, 0).
+///
+/// A file does not say whether it writes so many decimals or so many significant digits, so the
+/// larger of the two errors counts:
+/// - by decimals half of the last place on each axis, the root of three for all. The last place is
+///   the finest of the three, as a writer may leave out the zeros at the end of a number.
+/// - by [`significant`] digits.
 fn rounded(v: [f64; 3]) -> f64 {
     // The shortest number that reads as `x`, with no exponent: 1.E-7 has seven decimals.
     let decimals = |x: &f64| format!("{x}").split_once('.').map_or(0, |(_, d)| d.len());
     let places = v.iter().map(decimals).max().unwrap_or(0);
+    if places == 0 {
+        return 0.0;
+    }
     let half = 0.5 * powi(10.0, -i32::try_from(places).unwrap_or(i32::MAX));
-    let (by, off) = (3.0_f64.sqrt() * half, (norm(v) - 1.0).abs());
-    if off > 8.0 * f64::EPSILON && off <= by {
-        by
+    let by_places = 3.0_f64.sqrt() * half;
+    let (by_digits, turned) = significant(v);
+    let off = (norm(v) - 1.0).abs();
+    if off > 8.0 * f64::EPSILON && off <= by_places.max(by_digits) {
+        by_places.max(turned)
     } else {
         0.0
     }
+}
+
+/// How far a direction may be off if its three components are written with one number of significant
+/// digits, the most that any of them has: each by half of the last of that many digits of its own.
+/// The root of the sum of the squares, and how much of it can turn the direction.
+///
+/// An error of the largest component turns the direction only by as much as the other two are of the
+/// length. Next to an axis that is next to nothing: the 1 of (1.E-7, 0, 1) has one digit, and does
+/// not leave the direction open by half a radian.
+fn significant(v: [f64; 3]) -> (f64, f64) {
+    // The digits of the shortest number that reads as `x`, and the power of ten of the first.
+    let read = v.map(|x| {
+        let text = format!("{:e}", x.abs());
+        let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+        let digits = digits.bytes().filter(u8::is_ascii_digit).count();
+        (x.abs(), digits, power.parse::<i32>().unwrap_or(0))
+    });
+    let most = read.iter().map(|&(_, digits, _)| digits).max().unwrap_or(0);
+    let most = i32::try_from(most).unwrap_or(i32::MAX);
+    let mut off = read.map(|(x, _, power)| {
+        // What was rounded to 1 was less, and its first digit a decimal.
+        let half = 0.5 * powi(10.0, power.min(-1) + 1 - most);
+        (x, if x > 0.0 { half } else { 0.0 })
+    });
+    off.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(a, of_a), (b, of_b), (_, of_largest)] = off;
+    let all = norm([of_a, of_b, of_largest]);
+    let turned = norm([of_a, of_b, 0.0]) + of_largest * norm([a, b, 0.0]);
+    (all, turned.min(all))
 }
 
 /// How far the axes of `f` may be turned, in radians, by the digits its directions are written with
