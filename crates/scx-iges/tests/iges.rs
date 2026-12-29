@@ -24,6 +24,7 @@ use scx_iges::{
 };
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -736,6 +737,16 @@ fn damaged_files_never_panic() {
 /// from (0, 0, 0) to (0, 20, 0) stops `gap` short of (0, 20, 0) in both faces that use it.
 /// Ported from the pin's `trimmed_box` (iges_in/tests.rs).
 fn trimmed_box(f: &mut Iges, x: f64, gap: f64) {
+    trimmed_box_with(f, x, gap, &mut |f, a, b| f.line(a, b));
+}
+
+/// [`trimmed_box`], the edge that stops short written by `short_edge` from its start and end.
+fn trimmed_box_with(
+    f: &mut Iges,
+    x: f64,
+    gap: f64,
+    short_edge: &mut dyn FnMut(&mut Iges, V, V) -> i64,
+) {
     let c = |i: usize| -> V {
         [
             x + if i & 1 != 0 { 10.0 } else { 0.0 },
@@ -757,14 +768,14 @@ fn trimmed_box(f: &mut Iges, x: f64, gap: f64) {
         let s = f.patch([a, b, d, cc]);
         let mut lines = vec!["4".to_owned()];
         for (p0, p1) in [(a, b), (b, cc), (cc, d), (d, a)] {
-            let (p0, p1) = if p0 == c(0) && p1 == c(2) {
-                (p0, short)
+            let piece = if p0 == c(0) && p1 == c(2) {
+                short_edge(f, p0, short)
             } else if p0 == c(2) && p1 == c(0) {
-                (short, p1)
+                short_edge(f, short, p1)
             } else {
-                (p0, p1)
+                f.line(p0, p1)
             };
-            lines.push(f.line(p0, p1).to_string());
+            lines.push(piece.to_string());
         }
         let comp = f.add(102, 0, 0, &lines);
         let cos = f.add(
@@ -1784,6 +1795,352 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
                 let back = import_text(&text);
                 assert_eq!(back.len(), 1);
                 close(surface_area(&back[0].1), surface_area(body), 1e-9);
+            }
+        }
+    }
+}
+
+/// A B-spline trim piece that misses its corner by a hundredth of a millimetre is made to end
+/// there as a line is, whichever end of it misses and whichever way round the file writes it: a
+/// rational piece keeps its weights, and the box is one solid of its own volume. A piece half a
+/// millimetre short is not moved: the gap stays open and is counted.
+#[test]
+fn a_spline_trim_piece_is_closed_onto_its_corner() {
+    // The straight edge as a rational quadratic, its middle weight 3.
+    let conic = |f: &mut Iges, a: V, b: V| {
+        let mid: V = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
+        let mut q: Vec<String> = ["2", "2", "1", "0", "0", "0"].map(str::to_owned).to_vec();
+        q.extend(Iges::reals(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        q.extend(Iges::reals(&[1.0, 3.0, 1.0]));
+        q.extend(Iges::reals(&[a, mid, b].concat()));
+        q.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
+        f.add(126, 0, 0, &q)
+    };
+    // The way round of the piece in the first of its two faces, and in the second.
+    for turned in [[false, false], [true, false], [false, true], [true, true]] {
+        for (gap, whole) in [(0.0, true), (0.01, true), (0.5, false)] {
+            let mut f = Iges::default();
+            let mut k = 0;
+            trimmed_box_with(&mut f, 0.0, gap, &mut |f, a, b| {
+                k += 1;
+                if turned[k - 1] {
+                    conic(f, b, a)
+                } else {
+                    conic(f, a, b)
+                }
+            });
+            assert_eq!(k, 2, "the edge is in two faces");
+            let what = format!("turned {turned:?}, {gap} short");
+            let (imp, tr) = import_all(&f.text());
+            assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+            let bodies: Vec<&Brep> = imp.built.iter().map(|b| &b.body).collect();
+            if whole {
+                assert_eq!(tr.open_gaps, 0, "{what}");
+                assert_eq!(bodies.len(), 1, "{what}");
+                close(vol(bodies[0]), 6000.0, 1e-9);
+                close(surface_area(bodies[0]), 2200.0, 1e-9);
+            } else {
+                let text = scx_p21::write(&tr.exchange).unwrap();
+                assert!(!text.contains("CLOSED_SHELL"), "{what}: the gap was closed");
+            }
+        }
+    }
+}
+
+/// A trim gap at an arc is closed by moving the line it meets, since an arc keeps its ends; where
+/// two arcs miss each other neither can be moved, and the gap is counted.
+#[test]
+fn a_gap_at_an_arc_is_closed_by_a_line_and_else_counted() {
+    // the arc of radius 6 from `a` to `b`
+    let arc = |f: &mut Iges, a: f64, b: f64| {
+        let at = |t: f64| [6.0 * fmath::cos(t), 6.0 * fmath::sin(t)];
+        let ([ax, ay], [bx, by]) = (at(a), at(b));
+        let reals = Iges::reals(&[0.0, 0.0, 0.0, ax, ay, bx, by]);
+        f.add(100, 0, 0, &reals)
+    };
+    for (gap, open) in [(0.0, 0), (0.01, 1)] {
+        let short = gap / 6.0;
+        for arcs in [false, true] {
+            let mut f = Iges::default();
+            let base = f.patch([
+                [-9.0, -9.0, 0.0],
+                [9.0, -9.0, 0.0],
+                [-9.0, 9.0, 0.0],
+                [9.0, 9.0, 0.0],
+            ]);
+            let ring = if arcs {
+                vec![arc(&mut f, 0.0, PI - short), arc(&mut f, PI, 2.0 * PI)]
+            } else {
+                vec![
+                    f.line([0.0; 3], [6.0, 0.0, 0.0]),
+                    arc(&mut f, 0.0, 0.5 * PI - short),
+                    f.line([0.0, 6.0, 0.0], [0.0; 3]),
+                ]
+            };
+            trimmed_144(&mut f, base, &ring);
+            let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
+            let left = if arcs { open } else { 0 };
+            assert_eq!(tr.open_gaps, left, "{gap} short, two arcs: {arcs}");
+            if !arcs {
+                // the sector the arc bounds
+                let (area, _) = one_face_area(&f, "2,2HMM");
+                close(area, 18.0 * (0.5 * PI - short), 1e-6);
+            }
+        }
+    }
+}
+
+/// A curved piece is closed with its own start at the piece before it and its own end at the piece
+/// after it, whichever way round the file writes it: a cubic, not the same read backwards, bounds
+/// the closed form's area. Its lines come first, so the corners are theirs.
+#[test]
+fn a_curved_spline_piece_is_closed_at_its_own_ends() {
+    let points = [[10.0, 0.0], [10.0, 4.0], [3.0, 9.0], [0.0, 8.0]];
+    let cross = |i: usize, j: usize| {
+        let ([ax, ay], [bx, by]): ([f64; 2], [f64; 2]) = (points[i], points[j]);
+        ax * by - ay * bx
+    };
+    // half the integral of `x dy - y dx` along the cubic; the two lines run through the origin
+    let near = 6.0 * (cross(0, 1) + cross(2, 3)) + 3.0 * (cross(0, 2) + cross(1, 2) + cross(1, 3));
+    let area = (near + cross(0, 3)) / 20.0;
+    for short in [[0.0, 0.0], [0.01, 0.0], [0.0, 0.01], [0.01, 0.01]] {
+        for turned in [false, true] {
+            let mut f = Iges::default();
+            let base = f.patch([
+                [-1.0, -1.0, 0.0],
+                [12.0, -1.0, 0.0],
+                [-1.0, 12.0, 0.0],
+                [12.0, 12.0, 0.0],
+            ]);
+            let mut q: Vec<V> = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+            q[0][1] += short[0];
+            q[3][0] += short[1];
+            if turned {
+                q.reverse();
+            }
+            let mut c: Vec<String> = ["3", "3", "1", "0", "1", "0"].map(str::to_owned).to_vec();
+            c.extend(Iges::reals(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]));
+            // equal weights, which the ends keep when they are moved
+            c.extend(Iges::reals(&[2.0; 4]));
+            c.extend(Iges::reals(&q.concat()));
+            c.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
+            let ring = [
+                f.line([0.0, 8.0, 0.0], [0.0; 3]),
+                f.line([0.0; 3], [10.0, 0.0, 0.0]),
+                f.add(126, 0, 0, &c),
+            ];
+            trimmed_144(&mut f, base, &ring);
+            let (got, _) = one_face_area(&f, "2,2HMM");
+            assert!(
+                (got - area).abs() < 1e-7,
+                "{short:?}, turned {turned}: {got}, not {area}"
+            );
+        }
+    }
+}
+
+/// `surface` trimmed (144) by one curve on it (142) made of `ring`.
+fn trimmed_144(f: &mut Iges, surface: i64, ring: &[i64]) {
+    let mut c = vec![ring.len().to_string()];
+    c.extend(ring.iter().map(i64::to_string));
+    let c = f.add(102, 0, 0, &c);
+    let on = f.add(142, 0, 0, &[1, surface, 0, c, 2].map(|v| v.to_string()));
+    f.add(144, 0, 0, &[surface, 1, 0, on].map(|v| v.to_string()));
+}
+
+/// `text` read whole: nothing skipped, no gap left open, one body; its area.
+fn one_face_area(f: &Iges, units: &str) -> (f64, Brep) {
+    let (imp, tr) = import_all(&f.text_with_units(units, "1.0E-6"));
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    assert_eq!(
+        (tr.open_gaps, imp.unbuilt.len(), imp.built.len()),
+        (0, 0, 1)
+    );
+    let body = imp.built[0].body.clone();
+    (surface_area(&body), body)
+}
+
+const MM: &str = "2,2HMM";
+const INCH: &str = "1,2HIN";
+
+/// The file's units, and the area one of its square units has in square millimetres.
+const UNITS: [(&str, f64); 2] = [(MM, 1.0), (INCH, 25.4 * 25.4)];
+
+/// A bounded surface (143) over a boundary (141): the boundary's curves run in their stated
+/// sense, 2 for a curve named end to start, whichever of them are (all but one, one, or a
+/// composite of two), with or without parameter curves beside them.
+#[test]
+fn a_bounded_surface_reads_its_boundary_in_each_curves_sense() {
+    let c = [
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [10.0, 8.0, 0.0],
+        [0.0, 8.0, 0.0],
+    ];
+    for turned in 0..16_u32 {
+        for with_uv in [0, 1, 2] {
+            for (units, square) in UNITS {
+                let mut f = Iges::default();
+                let base = f.patch([c[0], c[1], c[3], c[2]]);
+                let uv = f.line([0.0; 3], [1.0, 0.0, 0.0]);
+                let mut q = vec![0, 1, base, 4];
+                for k in 0..4 {
+                    let (a, b) = (c[k], c[(k + 1) % 4]);
+                    let back = turned & (1 << k) != 0;
+                    let side = if back { f.line(b, a) } else { f.line(a, b) };
+                    q.extend([side, if back { 2 } else { 1 }, with_uv]);
+                    q.extend(std::iter::repeat_n(uv, with_uv as usize));
+                }
+                let boundary = f.add(141, 0, 0, &q.iter().map(i64::to_string).collect::<Vec<_>>());
+                f.add(143, 0, 0, &[1, base, 1, boundary].map(|v| v.to_string()));
+                let (area, _) = one_face_area(&f, units);
+                close(area, 80.0 * square, 1e-9);
+            }
+        }
+    }
+    // Two sides as one composite curve, named from its end: its pieces run back, last first.
+    let mut f = Iges::default();
+    let base = f.patch([c[0], c[1], c[3], c[2]]);
+    let (one, two) = (f.line(c[2], c[1]), f.line(c[1], c[0]));
+    let both = f.add(102, 0, 0, &[2, one, two].map(|v| v.to_string()));
+    let (three, four) = (f.line(c[2], c[3]), f.line(c[3], c[0]));
+    let q = [0, 1, base, 3, both, 2, 0, three, 1, 0, four, 1, 0];
+    let boundary = f.add(141, 0, 0, &q.map(|v: i64| v.to_string()));
+    f.add(143, 0, 0, &[1, base, 1, boundary].map(|v| v.to_string()));
+    close(one_face_area(&f, MM).0, 80.0, 1e-9);
+}
+
+/// A plane given by its equation (108), `a x + b y + c z = d` with a normal of any length: the
+/// face lies on it, in the file's units.
+#[test]
+fn a_plane_by_its_equation_lies_at_its_distance() {
+    for (units, square) in UNITS {
+        let mm_per = square.sqrt();
+        for (n, d) in [
+            ([0.0, 0.0, 2.0], 4.0),
+            ([0.0, 0.0, -0.5], 1.5),
+            ([3.0, 0.0, 4.0], 10.0),
+            ([1.0, -2.0, 2.0], 0.0),
+        ] {
+            let len = f64::sqrt(n.iter().map(|x| x * x).sum());
+            let z = n.map(|x: f64| x / len);
+            let foot = z.map(|x| x * d / len);
+            // Two directions in the plane.
+            let u = if z[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let cross = |a: V, b: V| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let v = cross(z, u);
+            let v = v.map(|x| x / f64::sqrt(v.iter().map(|x| x * x).sum()));
+            let u = cross(v, z);
+            let at =
+                |a: f64, b: f64| -> V { std::array::from_fn(|k| foot[k] + a * u[k] + b * v[k]) };
+            let c = [at(0.0, 0.0), at(3.0, 0.0), at(3.0, 2.0), at(0.0, 2.0)];
+            let mut f = Iges::default();
+            let plane = f.add(108, 0, 0, &{
+                let mut q = Iges::reals(&[n[0], n[1], n[2], d]);
+                q.push("0".into());
+                q.extend(Iges::reals(&[0.0; 4]));
+                q
+            });
+            let ring: Vec<i64> = (0..4).map(|k| f.line(c[k], c[(k + 1) % 4])).collect();
+            trimmed_144(&mut f, plane, &ring);
+            let (area, body) = one_face_area(&f, units);
+            close(area, 6.0 * square, 1e-9);
+            let face = body.faces().next().unwrap();
+            let uv = face.uv_box().unwrap();
+            for p in [uv.min(), uv.mid(), uv.max()] {
+                let p = face.surface().point(p);
+                let off = z[0] * p.x + z[1] * p.y + z[2] * p.z - d / len * mm_per;
+                assert!(off.abs() < 1e-9 * mm_per, "{n:?} {d} {units}: {off} off");
+            }
+        }
+    }
+}
+
+/// An extrusion (122) of a line, whose end point is where the line's start is carried to, and a
+/// line turned about an axis (120): a cylinder's wall and a cone's, half a turn of each. Their
+/// areas are the closed forms, in the file's units.
+#[test]
+fn extruded_and_turned_lines_have_their_closed_form_areas() {
+    for (units, square) in UNITS {
+        // 10 along x from (1, 2, 3), carried by (0, 3, 4): a rectangle 10 by 5.
+        let (a, by) = ([1.0, 2.0, 3.0], [0.0, 3.0, 4.0]);
+        let at = |x: f64, k: f64| -> V { [a[0] + x, a[1] + k * by[1], a[2] + k * by[2]] };
+        let mut f = Iges::default();
+        let line = f.line(at(0.0, 0.0), at(10.0, 0.0));
+        let mut q = vec![line.to_string()];
+        q.extend(Iges::reals(&at(0.0, 1.0)));
+        let wall = f.add(122, 0, 0, &q);
+        let ring = [
+            f.line(at(0.0, 0.0), at(10.0, 0.0)),
+            f.line(at(10.0, 0.0), at(10.0, 1.0)),
+            f.line(at(10.0, 1.0), at(0.0, 1.0)),
+            f.line(at(0.0, 1.0), at(0.0, 0.0)),
+        ];
+        trimmed_144(&mut f, wall, &ring);
+        close(one_face_area(&f, units).0, 50.0 * square, 1e-9);
+
+        // About z, from (r0, 0, 0) to (r1, 0, 2), over the half turn y >= 0.
+        for [r0, r1] in [[1.0, 1.0], [3.0, 1.5], [1.0, 2.5]] {
+            let mut f = Iges::default();
+            let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]);
+            let side = f.line([r0, 0.0, 0.0], [r1, 0.0, 2.0]);
+            let mut q = vec![axis.to_string(), side.to_string()];
+            q.extend(Iges::reals(&[0.0, PI]));
+            let wall = f.add(120, 0, 0, &q);
+            let half = |f: &mut Iges, r: f64, z: f64| {
+                f.add(100, 0, 0, &Iges::reals(&[z, 0.0, 0.0, r, 0.0, -r, 0.0]))
+            };
+            let ring = [
+                half(&mut f, r0, 0.0),
+                f.line([-r0, 0.0, 0.0], [-r1, 0.0, 2.0]),
+                half(&mut f, r1, 2.0),
+                f.line([r1, 0.0, 2.0], [r0, 0.0, 0.0]),
+            ];
+            trimmed_144(&mut f, wall, &ring);
+            let slant = fmath::hypot(2.0, r1 - r0);
+            let (area, _) = one_face_area(&f, units);
+            close(area, 0.5 * PI * (r0 + r1) * slant * square, 1e-8);
+        }
+    }
+}
+
+/// An ellipse's arc (104) runs counter-clockwise from its start to its end point: the sector it
+/// bounds has the closed form's area, over less than half a turn or more, whichever axis is the
+/// longer, and as a circle where they are equal.
+#[test]
+fn an_ellipse_arc_bounds_its_own_sector() {
+    for (units, square) in UNITS {
+        for [ra, rb] in [[2.0, 1.0], [1.0, 2.0], [1.5, 1.5]] {
+            for [from, sweep] in [
+                [0.0, 0.5 * PI],
+                [0.4, 1.0],
+                [2.0, 1.5 * PI],
+                [5.5, 1.2 * PI],
+            ] {
+                let on = |t: f64| [ra * fmath::cos(t), rb * fmath::sin(t), 0.5];
+                let (s, e) = (on(from), on(from + sweep));
+                let mut f = Iges::default();
+                let base = f.patch(
+                    [[-9.0, -9.0], [9.0, -9.0], [-9.0, 9.0], [9.0, 9.0]].map(|[x, y]| [x, y, 0.5]),
+                );
+                let conic = [1.0 / (ra * ra), 0.0, 1.0 / (rb * rb), 0.0, 0.0, -1.0, 0.5];
+                let mut q = Iges::reals(&conic);
+                q.extend(Iges::reals(&[s[0], s[1], e[0], e[1]]));
+                let o = [0.0, 0.0, 0.5];
+                let ring = [f.line(o, s), f.add(104, 1, 0, &q), f.line(e, o)];
+                trimmed_144(&mut f, base, &ring);
+                let (area, _) = one_face_area(&f, units);
+                close(area, 0.5 * ra * rb * sweep * square, 1e-8);
             }
         }
     }
