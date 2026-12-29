@@ -10476,6 +10476,26 @@ fn the_floor_of_a_hole_on_closed_spline_halves_is_kept() {
 /// x = 10 side the other) and its two end circles, each closed on the edge's end vertex and
 /// part of the bottom's and the top's loops (out at the corner and back).
 fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
+    walled_box(r, [Ring::InLoop; 2], false)
+}
+
+/// Where the ring at one end of [`walled_box`]'s wall is written.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ring {
+    /// In the box face's outline, out at the corner and back.
+    InLoop,
+    /// A hole of the box's face, by itself.
+    Hole,
+    /// The outline of a face of its own, in the box face's plane: the wall's cap.
+    Cap,
+    /// As the hole, but marked as the face's outer bound, the outline a hole.
+    Outer,
+}
+
+/// [`box_with_a_wall_on_its_edge`] with the wall's rings (bottom, top) written as `rings` say,
+/// and with the x = 10 side's copy of the edge written from its upper end to its lower where
+/// `turned`, on the same line.
+fn walled_box(r: f64, rings: [Ring; 2], turned: bool) -> Exchange {
     let mut w = W::default();
     let corner = |i: usize| -> V {
         [
@@ -10487,8 +10507,13 @@ fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
     let vs: Vec<(u64, V)> = (0..8).map(|i| (w.vertex(corner(i)), corner(i))).collect();
     let (up, out) = ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]);
     let side_y = w.line_edge(vs[1], vs[5], true);
-    let side_x = w.line_edge(vs[1], vs[5], true);
     let (v1, v5) = (vs[1].0, vs[5].0);
+    let side_x = if turned {
+        // `line_edge` writes the edge right after its line
+        w.add(format!("EDGE_CURVE('',#{v5},#{v1},#{},.F.)", side_y - 1))
+    } else {
+        w.line_edge(vs[1], vs[5], true)
+    };
     let k0 = w.circle([10.0 + r, 0.0, 0.0], up, out, r);
     let bottom_ring = w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{k0},.T.)"));
     let k1 = w.circle([10.0 + r, 0.0, 30.0], up, out, r);
@@ -10520,12 +10545,12 @@ fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
                         .entry(key)
                         .or_insert_with(|| w.line_edge(vs[key.0], vs[key.1], true))
                 };
-                oes.push(w.oe(e, p == key.0));
+                oes.push(w.oe(e, (p == key.0) != (turned && e == side_x)));
                 // The rings, out at the edge's ends and back.
-                if q == 1 && a == 2 && !side {
+                if q == 1 && a == 2 && !side && rings[0] == Ring::InLoop {
                     oes.push(w.oe(bottom_ring, true));
                 }
-                if q == 5 && a == 2 && side {
+                if q == 5 && a == 2 && side && rings[1] == Ring::InLoop {
                     oes.push(w.oe(top_ring, true));
                 }
             }
@@ -10534,8 +10559,23 @@ fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
             let mut x = [0.0; 3];
             x[bx] = 1.0;
             let s = w.plane(corner(ring[0]), normal, x);
-            let bd = w.bound(&oes, true, true);
-            faces.push(w.face(&[bd], s, true));
+            let (ring, how) = if side {
+                (top_ring, rings[1])
+            } else {
+                (bottom_ring, rings[0])
+            };
+            let how = if a == 2 { how } else { Ring::InLoop };
+            let mut bounds = vec![w.bound(&oes, how != Ring::Outer, true)];
+            if how != Ring::InLoop {
+                let alone = w.oe(ring, true);
+                let alone = w.bound(&[alone], how != Ring::Hole, true);
+                if how == Ring::Cap {
+                    faces.push(w.face(&[alone], s, true));
+                } else {
+                    bounds.push(alone);
+                }
+            }
+            faces.push(w.face(&bounds, s, true));
         }
     }
     let ax = w.axis([10.0 + r, 0.0, 0.0], up, out);
@@ -10543,7 +10583,7 @@ fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
     let oes = [
         w.oe(side_y, true),
         w.oe(top_ring, true),
-        w.oe(side_x, false),
+        w.oe(side_x, turned),
         w.oe(bottom_ring, false),
     ];
     let bd = w.bound(&oes, true, true);
@@ -10571,6 +10611,140 @@ fn a_wall_no_wider_than_the_uncertainty_is_left_out() {
     assert_eq!(hairpins_of(&b), 1, "{:?}", b.notes);
     assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
     near(vol(&b), 6000.0);
+}
+
+/// The wall's rings written elsewhere than in the box's own outlines, and its second side the
+/// other way round: the box all the same. A ring that is the whole outline of a cap takes the
+/// cap with it, by a note, and one that is a hole of the box's face goes from it.
+#[test]
+fn a_wall_goes_with_its_caps_its_holes_and_either_way_round() {
+    let ways = [Ring::InLoop, Ring::Hole, Ring::Cap];
+    for bottom in ways {
+        for top in ways {
+            for turned in [false, true] {
+                let what = format!("{bottom:?}, {top:?}, {turned}");
+                let b = built(&walled_box(0.002, [bottom, top], turned));
+                assert_eq!(hairpins_of(&b), 1, "{what}: {:?}", b.notes);
+                let caps = b
+                    .notes
+                    .iter()
+                    .filter(|n| matches!(n, Note::HairpinCapDropped { .. }))
+                    .count();
+                let want = [bottom, top].iter().filter(|r| **r == Ring::Cap).count();
+                assert_eq!(caps, want, "{what}: {:?}", b.notes);
+                assert_eq!(counts(&b), [2, 2, 6, 12, 8], "{what}");
+                near(vol(&b), 6000.0);
+            }
+        }
+    }
+}
+
+/// A rod 3 mm in radius and 5 high whose rims are closed curves cut at two points: its caps are
+/// loops of two edges on one curve between the same two vertices. `spline`: each rim one closed
+/// rational spline (whose two arcs give the same interval), else a circle.
+fn rod_with_split_rims(spline: bool) -> Exchange {
+    let mut w = W::default();
+    let (r, h) = (3.0, 5.0);
+    let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let ends = [0.0, h].map(|z| [[r, 0.0, z], [-r, 0.0, z]].map(|p| (w.vertex(p), p)));
+    let rims = [0.0, h].map(|z| {
+        if !spline {
+            return w.circle([0.0, 0.0, z], up, x, r);
+        }
+        let at = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+        ];
+        let pts = at.map(|(i, j)| w.pt([r * f64::from(i), r * f64::from(j), z]));
+        let half = real(std::f64::consts::FRAC_1_SQRT_2);
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()\
+             RATIONAL_B_SPLINE_CURVE((1.,{half},1.,{half},1.,{half},1.,{half},1.))\
+             REPRESENTATION_ITEM(''))",
+            list(&pts)
+        ))
+    });
+    let arcs = [0, 1].map(|k| {
+        let [(a, _), (b, _)] = ends[k];
+        [(a, b), (b, a)].map(|(s, t)| w.add(format!("EDGE_CURVE('',#{s},#{t},#{},.T.)", rims[k])))
+    });
+    let sides = [0, 1].map(|i| w.line_edge(ends[0][i], ends[1][i], true));
+    let mut faces = Vec::new();
+    for (k, normal, z) in [(0, [0.0, 0.0, -1.0], 0.0), (1, up, h)] {
+        let on = k == 1;
+        let mut uses = arcs[k].map(|e| w.oe(e, on));
+        if !on {
+            uses.reverse();
+        }
+        let bound = w.bound(&uses, true, true);
+        let plane = w.plane([0.0, 0.0, z], normal, x);
+        faces.push(w.face(&[bound], plane, true));
+    }
+    let axis = w.axis([0.0; 3], up, x);
+    let wall = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(r)));
+    for i in 0..2 {
+        let uses = [
+            w.oe(arcs[0][i], true),
+            w.oe(sides[1 - i], true),
+            w.oe(arcs[1][i], false),
+            w.oe(sides[i], false),
+        ];
+        let bound = w.bound(&uses, true, true);
+        faces.push(w.face(&[bound], wall, true));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
+    w.file_in(&[solid], 0.01, false)
+}
+
+/// A face between the two arcs of one closed curve is no wall: a rod's cap is that, and is kept.
+#[test]
+fn a_cap_between_the_arcs_of_one_closed_curve_is_kept() {
+    for spline in [false, true] {
+        let b = built(&rod_with_split_rims(spline));
+        assert_eq!(hairpins_of(&b), 0, "{spline}: {:?}", b.notes);
+        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{spline}");
+        near(vol(&b), 45.0 * PI);
+    }
+}
+
+/// What is not a wall's end keeps the file's own fault: a ring marked as a face's outer bound
+/// stays the whole of that bound, with the box's outline as its hole, and a wall wider than the
+/// uncertainty stays with its caps and holes. Neither is read as the box.
+#[test]
+fn a_ring_that_bounds_a_face_and_a_wide_walls_caps_are_kept() {
+    let named = |ex: &Exchange, what: &str| match try_built(ex) {
+        Ok(b) => panic!("{what}: {:?}", b.notes),
+        Err(e) => e.name(),
+    };
+    for (rings, want) in [
+        ([Ring::Outer, Ring::InLoop], "vertex_on_two_loops"),
+        ([Ring::InLoop, Ring::Outer], "sides_disagree"),
+        ([Ring::Outer; 2], "vertex_on_two_loops"),
+    ] {
+        let what = format!("{rings:?}");
+        assert_eq!(
+            named(&walled_box(0.002, rings, false), &what),
+            want,
+            "{what}"
+        );
+    }
+    for ring in [Ring::Cap, Ring::Hole] {
+        for turned in [false, true] {
+            let what = format!("{ring:?}, {turned}");
+            let got = named(&walled_box(0.02, [ring; 2], turned), &what);
+            assert_eq!(got, "step_waits_non_manifold", "{what}");
+        }
+    }
 }
 
 /// A wall whose end circles reach past the file's uncertainty (radius 0.02 mm, so 0.04 mm
