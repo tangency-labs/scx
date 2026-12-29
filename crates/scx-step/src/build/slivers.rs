@@ -518,7 +518,9 @@ impl Reading<'_> {
         for &e in &short {
             let [p, q] = self.ends_of(e)?;
             let (rp, rq) = (sets.root(p), sets.root(q));
-            if sets.join(p, q) {
+            // An edge from a vertex to itself joins nothing, and its vertex stays out of the
+            // sets' keys: `broken_by` reads every edge at those.
+            if rp != rq && sets.join(p, q) {
                 joined.push([rp.min(rq), rp.max(rq)]);
             }
         }
