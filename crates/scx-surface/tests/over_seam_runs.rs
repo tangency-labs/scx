@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A curve that lies along a closed net's seam, against a face that runs over the seam (row
-//! `PF10413`): the run is told whole, as on a face the seam does not part.
-#![allow(clippy::unwrap_used)]
+//! `PF10413`): the run is told whole, as on a face the seam does not part. And a line that lies along a
+//! straight piece of such a net, which bends away smoothly past it, over the seam or not (#1980).
+#![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -341,5 +342,418 @@ fn a_line_through_the_wall_at_the_corner_of_two_seams_is_no_touch() {
                 }
             }
         }
+    }
+}
+
+/// The control points of a closed curve of degree 2, a span each. Its side at x = 5 is flat from y = -2 to
+/// 2, two spans long at `y = 2 u` from its middle (5, 0), where the curve starts.
+const ROUNDED: [[f64; 2]; 9] = [
+    [5.0, -1.0],
+    [5.0, 1.0],
+    [5.0, 3.0],
+    [4.0, 5.0],
+    [-4.0, 5.0],
+    [-6.0, 0.0],
+    [-4.0, -5.0],
+    [4.0, -5.0],
+    [5.0, -3.0],
+];
+
+/// A wall of height 10 over the closed curve of the control points `poles`, its period their count. The
+/// cut lies `turn` spans on from the curve's start. `bulge`: the wall is of degree 2 upwards too, and
+/// `1 + bulge` times as wide halfway up, so the side of [`ROUNDED`] is a straight ruling there at
+/// `5 (1 + bulge)` and no plane. `turned`: wall and lines are turned by [`placed`].
+struct Wall {
+    poles: &'static [[f64; 2]],
+    turn: usize,
+    bulge: f64,
+    turned: bool,
+}
+
+/// `p` as it is or turned about the origin, by a matrix whose rows are `(2, -1, 2) / 3`, `(2, 2, -1) / 3`
+/// and `(-1, 2, 2) / 3`.
+fn placed([x, y, z]: [f64; 3], turned: bool) -> [f64; 3] {
+    if turned {
+        [
+            (2.0 * x - y + 2.0 * z) / 3.0,
+            (2.0 * x + 2.0 * y - z) / 3.0,
+            (-x + 2.0 * y + 2.0 * z) / 3.0,
+        ]
+    } else {
+        [x, y, z]
+    }
+}
+
+impl Wall {
+    fn surface(&self) -> Surface {
+        let count = self.poles.len();
+        let pole = |k: usize| self.poles[(k + self.turn) % count];
+        // the curve passes the middle of two poles at a knot
+        let ([a, b], [c, d]) = (pole(0), pole(1));
+        let cut = [0.5 * (a + c), 0.5 * (b + d)];
+        let section: Vec<[f64; 2]> = [cut]
+            .into_iter()
+            .chain((1..=count).map(pole))
+            .chain([cut])
+            .collect();
+        let inner = (0..=count).map(|k| k as f64);
+        let around = [0.0; 2]
+            .into_iter()
+            .chain(inner)
+            .chain([count as f64; 2])
+            .collect();
+        let (up, rings) = if self.bulge == 0.0 {
+            (vec![0.0, 0.0, 1.0, 1.0], vec![[1.0, 0.0], [1.0, 10.0]])
+        } else {
+            (
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                vec![[1.0, 0.0], [1.0 + 2.0 * self.bulge, 5.0], [1.0, 10.0]],
+            )
+        };
+        let points = (section.iter())
+            .flat_map(|&[x, y]| {
+                (rings.iter()).map(move |&[wide, z]| placed([wide * x, wide * y, z], self.turned))
+            })
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(2, around).unwrap(),
+            KnotVector::new(rings.len() - 1, up).unwrap(),
+            Net::new(section.len(), rings.len(), points).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap()
+        .into()
+    }
+
+    /// The line from `from` along `way`, over `[0, to]` of its parameter, against the wall over `u`.
+    fn hits(
+        &self,
+        [lo, hi]: [f64; 2],
+        from: [f64; 3],
+        way: [f64; 3],
+        to: f64,
+    ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+        let [from, way] = [from, way].map(|p| placed(p, self.turned));
+        let c = Line::new(Point3::from(from), Vec3::from(way)).unwrap();
+        intersect_curve(
+            &c.into(),
+            &Extent1d::new(0.0, to).unwrap(),
+            &self.surface(),
+            &Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap(),
+            Resolution::new(Length::from_mm(TOL)).unwrap(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+}
+
+/// Each wall with a range of `u` that holds its whole flat side: up to the side's two ends, some way
+/// past them, the whole turn from the cut on, and a whole turn about the side's middle. The cut lies in
+/// the middle of the side, at either end of it, or across the wall.
+fn about_the_flat_side(bulge: f64) -> Vec<(String, Wall, [f64; 2])> {
+    let mut all = Vec::new();
+    for (turn, middle) in [(0, 0.0), (1, -1.0), (4, 5.0), (8, 1.0)] {
+        for turned in [false, true] {
+            for u in [
+                [middle - 1.0, middle + 1.0],
+                [middle - 2.5, middle + 2.5],
+                [0.0, 9.0],
+                [middle - 4.5, middle + 4.5],
+            ] {
+                let name = format!("cut {turn} turned {turned} u {u:?}");
+                let wall = Wall {
+                    poles: &ROUNDED,
+                    turn,
+                    bulge,
+                    turned,
+                };
+                all.push((name, wall, u));
+            }
+        }
+    }
+    all
+}
+
+/// Whether `found` is one stretch from `lo` to `hi`, each end as near as an overlap's is held to be
+/// ([`CurveSurfaceHit::Overlap`]): the tolerance and a 64th of it, and the rounding.
+fn is_run(found: &Result<Vec<CurveSurfaceHit>, SurfaceError>, lo: f64, hi: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= TOL * (1.0 + 1.0 / 64.0) + 1e-12;
+    matches!(found.as_deref(), Ok([CurveSurfaceHit::Overlap { t }])
+        if near(t.min(), lo) && near(t.max(), hi))
+}
+
+/// A line along the flat side, either way and at a slant, lies on it from y = -2 to 2 wherever the cut
+/// is and however far the range of `u` goes on. Past the flat side the wall bends away by
+/// `(|y| - 2)^2 / 8` (#1980: where the range went on, the stretch was told as one touch).
+#[test]
+fn a_line_on_a_flat_side_lies_on_it_from_end_to_end_wherever_the_cut_is() {
+    let mut wrong = Vec::new();
+    for (name, wall, u) in about_the_flat_side(0.0) {
+        for (from, way) in [
+            ([5.0, -10.0, 4.0], [0.0, 1.0, 0.0]),
+            ([5.0, 10.0, 4.0], [0.0, -1.0, 0.0]),
+            ([5.0, -10.0, 2.0], [0.0, 1.0, 0.3]),
+        ] {
+            let found = wall.hits(u, from, way, 20.0);
+            if !is_run(&found, 8.0, 12.0) {
+                wrong.push(format!("{name} along {way:?}: {found:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} lines:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A line that ends at the middle of the flat side, where one wall has its cut, lies on the side to there.
+#[test]
+fn a_line_that_ends_on_a_flat_side_lies_on_it_to_its_end_wherever_the_cut_is() {
+    let mut wrong = Vec::new();
+    for (name, wall, u) in about_the_flat_side(0.0) {
+        for (from, way) in [(-10.0, 1.0), (10.0, -1.0)] {
+            let found = wall.hits(u, [5.0, from, 4.0], [0.0, way, 0.0], 10.0);
+            if !is_run(&found, 8.0, 10.0) {
+                wrong.push(format!("{name} along {way}: {found:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} lines:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Halfway up a wall that is a tenth wider there its side is the ruling x = 5.5 from y = -2.2 to 2.2, with
+/// no plane about it: a line along it lies on it from end to end.
+#[test]
+fn a_line_on_a_straight_ruling_of_a_bulging_wall_lies_on_it_from_end_to_end() {
+    let mut wrong = Vec::new();
+    for (name, wall, u) in about_the_flat_side(0.1) {
+        for (from, way) in [(-10.0, 1.0), (10.0, -1.0)] {
+            let found = wall.hits(u, [5.5, from, 5.0], [0.0, way, 0.0], 20.0);
+            if !is_run(&found, 7.8, 12.2) {
+                wrong.push(format!("{name} along {way}: {found:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} lines:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A line that leans by 1e-8 against the flat side and crosses it in its middle is within 2e-8 of it from
+/// end to end: no stretch of it stops, or starts, between the side's two ends.
+#[test]
+fn a_line_that_leans_against_a_flat_side_has_no_stretch_that_stops_on_it() {
+    for (name, wall, u) in about_the_flat_side(0.0) {
+        for way in [1.0, -1.0] {
+            let found = wall.hits(u, [5.0 - 1e-7, -10.0 * way, 4.0], [1e-8, way, 0.0], 20.0);
+            let on_the_side = |t: f64| 8.0 + 0.01 < t && t < 12.0 - 0.01;
+            assert!(
+                match &found {
+                    Ok(v) => v.iter().all(|h| match h {
+                        CurveSurfaceHit::Overlap { t } =>
+                            !on_the_side(t.min()) && !on_the_side(t.max()),
+                        CurveSurfaceHit::Point { .. } => true,
+                    }),
+                    Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+                },
+                "{name} along {way}: {found:?}"
+            );
+        }
+    }
+}
+
+/// The wall reaches no farther out than its flat side, so a line 0.001 outside it meets nothing.
+#[test]
+fn a_line_beside_a_flat_side_does_not_meet_it_wherever_the_cut_is() {
+    for (name, wall, u) in about_the_flat_side(0.0) {
+        for (from, way) in [(-10.0, 1.0), (10.0, -1.0)] {
+            let found = wall.hits(u, [5.001, from, 4.0], [0.0, way, 0.0], 20.0);
+            assert_eq!(found, Ok(vec![]), "{name} along {way}");
+        }
+    }
+}
+
+/// A line through the middle of the flat side, square to it or at a slant of 45 or 6 degrees, crosses the
+/// wall there once, the cut there or not.
+#[test]
+fn a_line_through_a_flat_side_crosses_it_once_wherever_the_cut_is() {
+    for (name, wall, u) in about_the_flat_side(0.0) {
+        for way in [[-1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-0.1, 1.0, 0.1]] {
+            let [a, b, c] = way;
+            // a parameter of 1 to either side of the crossing
+            let found = wall.hits(u, [5.0 - a, -b, 4.0 - c], way, 2.0);
+            assert!(
+                matches!(found.as_deref(), Ok([CurveSurfaceHit::Point { t, contact: Contact::Crossing, .. }])
+                    if (t - 1.0).abs() <= 20.0 * TOL),
+                "{name} along {way:?}: {found:?}"
+            );
+        }
+    }
+}
+
+/// Each wall over `poles`, its cut at each knot in turn, over a whole turn from the cut on and over one
+/// from half a turn before it.
+fn cut_anywhere(poles: &'static [[f64; 2]]) -> impl Iterator<Item = (String, Wall, [f64; 2])> {
+    let count = poles.len();
+    let whole = count as f64;
+    (0..count).flat_map(move |turn| {
+        [[0.0, whole], [-0.5 * whole, 0.5 * whole]].map(|u| {
+            let wall = Wall {
+                poles,
+                turn,
+                bulge: 0.0,
+                turned: false,
+            };
+            (format!("cut {turn} u {u:?}"), wall, u)
+        })
+    })
+}
+
+/// Two flat pieces in one line, from y = -8 to -2 and from 4 to 8, with a dip of 0.001 between them (three
+/// quarters of what its one control point is set back by): two stretches, and nothing across the dip.
+#[test]
+fn a_line_on_two_flat_pieces_with_a_dip_between_lies_on_each() {
+    const DIPPED: [[f64; 2]; 15] = [
+        [5.0, -1.0],
+        [5.0 - 0.004 / 3.0, 1.0],
+        [5.0, 3.0],
+        [5.0, 5.0],
+        [5.0, 7.0],
+        [5.0, 9.0],
+        [4.0, 11.0],
+        [-4.0, 11.0],
+        [-6.0, 0.0],
+        [-4.0, -11.0],
+        [4.0, -11.0],
+        [5.0, -9.0],
+        [5.0, -7.0],
+        [5.0, -5.0],
+        [5.0, -3.0],
+    ];
+    for (name, wall, u) in cut_anywhere(&DIPPED) {
+        for (from, way, ends) in [
+            (-20.0, 1.0, [[12.0, 18.0], [24.0, 28.0]]),
+            (20.0, -1.0, [[12.0, 16.0], [22.0, 28.0]]),
+        ] {
+            let found = wall.hits(u, [5.0, from, 4.0], [0.0, way, 0.0], 40.0);
+            let each = |k: usize| {
+                found
+                    .clone()
+                    .map(|v| v.get(k).copied().into_iter().collect())
+            };
+            assert!(
+                found.as_ref().is_ok_and(|v| v.len() == 2)
+                    && (0..2).all(|k| is_run(&each(k), ends[k][0], ends[k][1])),
+                "{name} along {way}: {found:?}"
+            );
+        }
+    }
+}
+
+/// Corners that leave the line by `1e-4 s^2 / 2` at `|y| = 2 + 2 s` at first, so that it is within the
+/// tolerance of the wall for 0.28 past either end of the flat side: the stretch ends with the side.
+#[test]
+fn a_line_on_a_flat_side_with_slow_corners_lies_on_the_flat_side_alone() {
+    const SLOW: [[f64; 2]; 11] = [
+        [5.0, -1.0],
+        [5.0, 1.0],
+        [5.0, 3.0],
+        [5.0 - 1e-4, 5.0],
+        [4.0, 7.0],
+        [-4.0, 7.0],
+        [-6.0, 0.0],
+        [-4.0, -7.0],
+        [4.0, -7.0],
+        [5.0 - 1e-4, -5.0],
+        [5.0, -3.0],
+    ];
+    for (name, wall, u) in cut_anywhere(&SLOW) {
+        for (from, way) in [(-10.0, 1.0), (10.0, -1.0)] {
+            let found = wall.hits(u, [5.0, from, 4.0], [0.0, way, 0.0], 20.0);
+            assert!(is_run(&found, 8.0, 12.0), "{name} along {way}: {found:?}");
+        }
+    }
+}
+
+/// A side bent by less than half the tolerance is within it from end to end and straight nowhere: a
+/// touch, or undecided, and no stretch.
+#[test]
+fn a_line_on_a_side_that_is_only_nearly_flat_is_no_stretch() {
+    const BENT: [[f64; 2]; 9] = [
+        [5.0 - 4e-7, -1.0],
+        [5.0 - 4e-7, 1.0],
+        [5.0, 3.0],
+        [4.0, 5.0],
+        [-4.0, 5.0],
+        [-6.0, 0.0],
+        [-4.0, -5.0],
+        [4.0, -5.0],
+        [5.0, -3.0],
+    ];
+    for (name, wall, u) in cut_anywhere(&BENT) {
+        for (from, way) in [(-10.0, 1.0), (10.0, -1.0)] {
+            let found = wall.hits(u, [5.0, from, 4.0], [0.0, way, 0.0], 20.0);
+            let touch = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { .. });
+            assert!(
+                match &found {
+                    Ok(v) => !v.is_empty() && v.iter().all(touch),
+                    Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+                },
+                "{name} along {way}: {found:?}"
+            );
+        }
+    }
+}
+
+/// A line that touches a wall bent evenly, `x = 5 - 1e-4 y^2`, on knots of which two pairs, at y = -0.05
+/// and 0.05, lie 1e-5 apart: between a pair the wall is straight to rounding, and the line is within the
+/// tolerance of it from y = -0.1 to 0.1. It is one touch, at y = 0.
+#[test]
+fn a_line_that_touches_a_bent_wall_between_close_knots_is_one_touch() {
+    let inner = [-0.05 - 1e-5, -0.05, 0.05, 0.05 + 1e-5];
+    let knots: Vec<f64> = [-4.0; 3].into_iter().chain(inner).chain([4.0; 3]).collect();
+    // the poles of a parabola on any knots: its blossom at each two neighbours
+    let points: Vec<[f64; 3]> = (knots[1..knots.len() - 1].windows(2))
+        .flat_map(|k| {
+            let (x, y) = (5.0 - 1e-4 * k[0] * k[1], 0.5 * (k[0] + k[1]));
+            [[x, y, 0.0], [x, y, 10.0]]
+        })
+        .collect();
+    let wall: Surface = NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(points.len() / 2, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .into();
+    for way in [1.0, -1.0] {
+        let line = Line::new(Point3::new(5.0, -3.0 * way, 4.0), Vec3::new(0.0, way, 0.0)).unwrap();
+        let found = intersect_curve(
+            &line.into(),
+            &Extent1d::new(0.0, 6.0).unwrap(),
+            &wall,
+            &Extent2d::from_bounds(-4.0, 0.0, 4.0, 1.0).unwrap(),
+            Resolution::new(Length::from_mm(TOL)).unwrap(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(found.as_deref(), Ok([CurveSurfaceHit::Point { t, contact: Contact::Tangent, .. }])
+                if (t - 3.0).abs() <= 1e-3),
+            "{way}: {found:?}"
+        );
     }
 }
