@@ -12816,6 +12816,7 @@ fn centre_spine(
     // back to front is a turn, not to be taken for the way on
     let sense = if tan.dot(mid.d[0]) < 0.0 { -1.0 } else { 1.0 };
     tan *= sense;
+    end_ball::start_on(supports, &mut uv, x0, tan, aim);
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
     let mut x = x0;
@@ -13076,6 +13077,7 @@ fn open_centre_spine(
         (c, chord.map_or_else(|| unit(from_dir), unit), None)
     };
     let uv_from = uv;
+    end_ball::start_on(supports, &mut uv, x0, tan, aim);
     // row PF2076: a link between seam balls marches by its centre path's own length (the
     // chord between its end centres, which the path is no shorter than): the edge's length
     // is a ball's width round a centre curve that can be far shorter, and a step by it
