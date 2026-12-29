@@ -1617,6 +1617,38 @@ fn a_profile_goes_on_the_wall_it_lies_on_of_two_round_one_axis() {
     );
 }
 
+/// A notch in the end of a wall ends it there too: a pick on the notch's top or side is on no
+/// wall, though the wall runs on below it elsewhere. One clear of them is, and so is one on the
+/// wall's seam.
+#[test]
+fn a_pick_on_the_end_of_a_wall_in_a_notch_is_off_it() {
+    let b = cut_box(&short_rod(R), [-1.0, -20.0, -1.0], [1.0, -8.0, 3.0]);
+    let side = (R * R - 1.0).sqrt();
+    for (at, on) in [
+        ([0.0, -R, 3.0], false),
+        ([0.0, -R, 1.0], false),
+        ([1.0, -side, 1.0], false),
+        ([-1.0, -side, 1.0], false),
+        ([1.0, -side, 3.0], false),
+        ([0.0, -R, 3.1], true),
+        ([1.1, -(R * R - 1.21).sqrt(), 1.0], true),
+        ([R, 0.0, 7.0], true),
+        ([-R, 0.0, 7.0], true),
+    ] {
+        let got = wrap_at(&b, badge(), Some(Point3::from(at)));
+        if on {
+            close(
+                volume(&got.unwrap()) - volume(&b),
+                wrapped(20.0, R, R + 1.0),
+                1e-7,
+                &format!("{at:?}"),
+            );
+        } else {
+            assert_eq!(got.err(), Some(EmbossCause::Pick), "{at:?}");
+        }
+    }
+}
+
 /// A wall whose outline is not read (a round hole across it) is not ruled out by a pick at its
 /// radius and height: with two such walls it stays open which is meant, and the pick is not said
 /// to be on none. One off the radius, or above them, is on none.

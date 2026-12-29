@@ -269,10 +269,27 @@ fn on_face(loops: &[WallLoop], p: Vec2) -> bool {
 }
 
 /// Whether the point `at` of the wall `w` is inside the outer of its face's `loops`, on
-/// whichever turn that is: on the face, or in a window of it.
-pub(super) fn within_outer(loops: &[WallLoop], w: &Wall, at: Point3) -> bool {
-    let turn = TAU * w.r;
+/// whichever turn that is: on the face, or in a window of it, and `tol` clear of the loop. A
+/// point `tol` along and `tol` up or down from it is asked for each way, so that one in a corner
+/// of the loop is seen as well, and on every turn, so that one on the seam of a wall that runs
+/// all the way round is inside.
+pub(super) fn within_outer(loops: &[WallLoop], w: &Wall, at: Point3, tol: f64) -> bool {
     let p = Vec2::new(angle(w, at) * w.r, (at - w.o).dot(w.axis));
+    let sides = [
+        (0.0, 0.0),
+        (tol, tol),
+        (tol, -tol),
+        (-tol, tol),
+        (-tol, -tol),
+    ];
+    sides
+        .into_iter()
+        .all(|(x, y)| inside_outer(loops, TAU * w.r, p + Vec2::new(x, y)))
+}
+
+/// Whether the point `p` of a wall, a turn of it `turn` long, is inside the outer of `loops` on
+/// whichever turn that is.
+fn inside_outer(loops: &[WallLoop], turn: f64, p: Vec2) -> bool {
     let ((lo, hi), _) = extent(loops);
     let (from, to) = turns((p.x, p.x), (lo, hi), 0.0, turn);
     // Every turn the outline comes to: no edge is longer than one, so they are no more than its
@@ -693,7 +710,7 @@ mod tests {
         for k in [0, 1, 128, 255, 256, 257, 299] {
             for (up, on) in [(0.25, true), (0.75, false)] {
                 let p = Point3::new(-R, 0.0, f64::from(k) + up);
-                assert_eq!(within_outer(&loops, &w, p), on, "{k} and {up} up");
+                assert_eq!(within_outer(&loops, &w, p, TOL), on, "{k} and {up} up");
             }
         }
     }

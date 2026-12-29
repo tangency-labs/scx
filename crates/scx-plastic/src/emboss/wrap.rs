@@ -430,7 +430,7 @@ enum Found {
 }
 
 /// Whether the pick `at` is on the wall `w`, or in a window of it: at its radius, between its heights by
-/// `tol`, and inside the outer loop of its outline (its angles where that is a rectangle, by `tol`). An
+/// `tol`, and inside the outer loop of its outline by `tol` (its angles where that is a rectangle). An
 /// outline that is not read rules no wall out: the pick is then held to the wall's heights alone.
 fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) -> bool {
     let h = (at - w.o).dot(w.axis);
@@ -442,7 +442,7 @@ fn holds(body: &Brep, w: &Wall, at: Point3, tol: f64, near: &scx_bodyq::Near) ->
         let a = from + (outline::angle(w, at) - from).rem_euclid(TAU);
         a > from + tol / w.r && a < to - tol / w.r
     } else if let Some(loops) = outline::read(body, w.face, w, near) {
-        outline::within_outer(&loops, w, at)
+        outline::within_outer(&loops, w, at, tol)
     } else {
         true
     };
@@ -618,13 +618,13 @@ fn place(
     }
     if let Some(at) = e.at {
         // On a complete wall the pick is anywhere on it between the ends; on a partial one,
-        // within its angles, or inside its outer loop where it is no rectangle.
+        // within its angles, or inside its outer loop where it is no rectangle, by `tol`.
         let h = (at - w.o).dot(w.axis);
         let v = at - w.o - w.axis * h;
         let (alo, ahi) = w.angles;
         let off_face = match read {
             _ if whole.is_some() => false,
-            Some(r) => !outline::within_outer(&r.loops, &w, at),
+            Some(r) => !outline::within_outer(&r.loops, &w, at, tol),
             None => {
                 let a = alo + (outline::angle(&w, at) - alo).rem_euclid(TAU);
                 a <= alo + tol / w.r || a >= ahi - tol / w.r
