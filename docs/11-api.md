@@ -45,8 +45,8 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 
 | To do this | Depend on |
 |---|---|
-| Vectors, points, frames, transforms, units, tolerance types, budgets, error kinds | [`scx-num`](api/scx-num.md) |
-| The fixed hash, seeded random numbers, disjoint sets of indices | [`scx-base`](api/scx-base.md) |
+| Vectors, points, frames, transforms, units, tolerance types | [`scx-num`](api/scx-num.md) |
+| Work budgets, stop flags, error kinds, the fixed hash, seeded random numbers, disjoint sets of indices | [`scx-base`](api/scx-base.md) |
 | Polynomial roots, solvers, deterministic sorting, box trees | [`scx-algo`](api/scx-algo.md) |
 | NURBS curves and surfaces as plain data | [`scx-nurbs`](api/scx-nurbs.md), [`scx-nurbs-surface`](api/scx-nurbs-surface.md) |
 | Curves; surfaces and the geometry queries on them | [`scx-curve`](api/scx-curve.md), [`scx-surface`](api/scx-surface.md) |
@@ -97,13 +97,13 @@ The example below makes a plate, drills it, checks the result, measures it, save
 as STEP. `cargo xtask api --snippets` compiles and runs it.
 
 ```rust
+use scx_base::budget::{Budget, Stop};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::{Scope, check};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
-use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -183,8 +183,8 @@ An edge or vertex with no record is within the body's resolution. See
 Geometry crates and the lower body reads take only what they use, for example `&mut Budget` and
 `&Stop` ([01 §6.3](01-architecture.md#63-the-calling-convention)).
 
-**`Budget`** (`scx_num::budget`) is a work limit in deterministic units, never time, so the same
-budget stops at the same place on every machine. `Budget::unlimited()` sets no limit. Running out
+**`Budget`** (`scx_base::budget`, which `scx_num::budget` re-exports for now) is a work limit in
+deterministic units, never time, so the same budget stops at the same place on every machine. `Budget::unlimited()` sets no limit. Running out
 is an `Exhausted` error, never a partial result.
 
 **Results.** Operations return `Done<C>` (`scx_brep::op`): `body`, `changes` and a `Report<C>`

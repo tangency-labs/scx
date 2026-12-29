@@ -5,7 +5,8 @@
 //! rounding (intervals, interval vectors, Taylor models and the certificate's series,
 //! [`interval`], [`taylor_model`], [`series`], [`ring`]; an interval vector is a `Vec3<Ivl>`), the
 //! certificate types ([`cert`]), the fixed-order jets of curves and surfaces ([`jet`]),
-//! the work budget and stop flag of an iterating routine ([`budget`]), a query's nearest point
+//! the work budget and stop flag of an iterating routine ([`budget`], re-exported from
+//! `scx-base`), a query's nearest point
 //! as a value ([`invert`]), and the error-free transformations ([`eft`]) and the
 //! transcendental functions on them ([`fmath`]), and the exact orientation and in-circle
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact

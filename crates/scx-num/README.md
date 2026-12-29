@@ -21,7 +21,8 @@ budgets. It depends only on `scx-base` and names no curve, surface or body.
 - `vector3d::{Point3, Vec3, UnitVec3}`, `vector2d::Point2`, `frame::Frame`, `transform::Affine`.
 - `units::{Length, Accuracy, Resolution}` and `coincident`, the one rule for when two things count
   as one.
-- `budget::{Budget, Stop}`, which every iterating routine takes.
+- `budget::{Budget, Stop}`, which every iterating routine takes: re-exported from `scx-base`, where new
+  code imports it from.
 - `cert::{Cert, Basis, Recorded, Owed, Proofs}`. `Proofs::Prove`, the default, proves every recorded
   bound. `Proofs::Sample` lets named places decide by samples, and records what is still owed a
   proof.

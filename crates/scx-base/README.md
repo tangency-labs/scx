@@ -15,6 +15,8 @@ To keep this crate small and predictable, anything placed here must meet four ru
 
 ## What it handles
 
+- `budget`: the work budget of an iterating routine (`Budget`), its stop flag (`Stop`) and what
+  each ends it with (`Exhausted`, `Stopped`).
 - `error`: the five error kinds (`ErrorKind`) and the source-chain formatter (`chain`).
 - `hash`: the one fixed hash (`mix`, `finalize`, `FixedHasher`, `FixedState`) and the seeded
   deterministic random generator (`Rng`).

@@ -47,9 +47,9 @@ move it to `scx-base` with thorough tests when it meets all four rules:
 - settled behaviour, documented, with its own thorough tests
 
 **Imports during migration:** new code uses `scx_base::error::{ErrorKind, chain}`
-directly. The re-exports in `scx-num` are only there for crates that have not
-been switched yet; once every crate has switched, the re-exports and this note
-will be removed.
+and `scx_base::budget` directly. The re-exports in `scx-num` are only there for
+crates that have not been switched yet; once every crate has switched, the
+re-exports and this note will be removed.
 
 ## Sending a pull request for review
 

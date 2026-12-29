@@ -2,9 +2,9 @@
 //! `cargo xtask lint` rule `base imports`: keep switched crates from importing
 //! `scx-base` items through the temporary `scx-num` re-exports (issue #874).
 //!
-//! While `ErrorKind` and `chain` (and later `budget`) remain re-exported from `scx-num`,
-//! each crate that finishes switching adds its crate name to [`SWITCHED_ERROR`] below.
-//! Any re-introduced reference to the old `scx_num::error` path in a switched crate fails
+//! While `ErrorKind`, `chain` and the module `budget` remain re-exported from `scx-num`, each
+//! crate that finishes switching adds its crate name to [`SWITCHED`] below: a crate switches
+//! all of them in one go. Any re-introduced reference to an old path in a switched crate fails
 //! `cargo xtask lint`. Once every crate has switched, the re-exports and this check go.
 //!
 //! It finds the paths written out from `scx_num` in the directories of [`SOURCE_DIRS`]. It
@@ -18,9 +18,9 @@ use syn::ext::IdentExt as _;
 
 use super::{read, rust_files};
 
-/// Crates already switched from `scx_num::error::{ErrorKind, chain}` to
-/// `scx_base::error::{ErrorKind, chain}`.
-pub const SWITCHED_ERROR: &[&str] = &[];
+/// Crates already switched from `scx_num::error::{ErrorKind, chain}` and `scx_num::budget` to
+/// `scx_base::error::{ErrorKind, chain}` and `scx_base::budget`.
+pub const SWITCHED: &[&str] = &[];
 
 /// Source subdirectories scanned inside each switched crate (skips any local `target/`).
 const SOURCE_DIRS: &[&str] = &["src", "tests", "benches", "examples"];
@@ -67,6 +67,8 @@ fn walk(tokens: TokenStream, within: &[String], hits: &mut Vec<(usize, String)>)
             // The module itself, which `use` alone names: every use through it would go unseen.
             ["scx_num", "error"] => !colons(&tokens, i + 1),
             ["scx_num", "error", item] => matches!(*item, "ErrorKind" | "chain" | "self" | "*"),
+            // Moved whole: named once, whatever is taken from it.
+            ["scx_num", "budget"] => true,
             _ => false,
         };
         if old {
@@ -76,11 +78,12 @@ fn walk(tokens: TokenStream, within: &[String], hits: &mut Vec<(usize, String)>)
 }
 
 /// The 1-based lines in `source` that name `ErrorKind` or `chain` under `scx_num::error`, take
-/// everything from that module, or import the module itself, in macro arguments as well.
+/// everything from that module, or import the module itself, and those that name
+/// `scx_num::budget`, in macro arguments as well.
 ///
 /// Read token by token, not as syntax, so a macro's arguments are read as all else is. No scope is
 /// followed: with the module's own import refused, there is no local name to resolve.
-pub fn old_error_paths(source: &str) -> Result<Vec<(usize, String)>, String> {
+pub fn old_paths(source: &str) -> Result<Vec<(usize, String)>, String> {
     let tokens = source
         .parse::<TokenStream>()
         .map_err(|e| format!("parse error: {e}"))?;
@@ -89,14 +92,14 @@ pub fn old_error_paths(source: &str) -> Result<Vec<(usize, String)>, String> {
     Ok(hits)
 }
 
-/// Checks every crate in [`SWITCHED_ERROR`] under `root`.
+/// Checks every crate in [`SWITCHED`] under `root`.
 pub fn check(root: &Path) -> Result<String, String> {
     let mut bad = String::new();
     let mut files_seen = 0;
-    for &krate in SWITCHED_ERROR {
+    for &krate in SWITCHED {
         let dir = root.join("crates").join(krate);
         if !dir.is_dir() {
-            let _ = writeln!(bad, "SWITCHED_ERROR lists missing crate directory: {krate}");
+            let _ = writeln!(bad, "SWITCHED lists missing crate directory: {krate}");
             continue;
         }
         let mut files = Vec::new();
@@ -109,11 +112,11 @@ pub fn check(root: &Path) -> Result<String, String> {
         for f in &files {
             files_seen += 1;
             let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
-            let hits = old_error_paths(&read(f)?).map_err(|e| format!("{shown}: {e}"))?;
+            let hits = old_paths(&read(f)?).map_err(|e| format!("{shown}: {e}"))?;
             for (line, path) in hits {
                 let _ = writeln!(
                     bad,
-                    "{shown}:{line}: switched crate `{krate}` still uses `{path}` (use `scx_base::error`)"
+                    "{shown}:{line}: switched crate `{krate}` still uses `{path}` (it is in `scx_base`)"
                 );
             }
         }
@@ -121,7 +124,7 @@ pub fn check(root: &Path) -> Result<String, String> {
     if bad.is_empty() {
         Ok(format!(
             "base imports: {} switched crates, {files_seen} files checked",
-            SWITCHED_ERROR.len()
+            SWITCHED.len()
         ))
     } else {
         Err(format!("base imports (issue #874):\n{bad}"))
@@ -130,7 +133,7 @@ pub fn check(root: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::old_error_paths;
+    use super::old_paths;
 
     #[test]
     fn finds_old_error_imports_and_inline_paths() {
@@ -148,7 +151,7 @@ fn f(e: &dyn std::error::Error) -> scx_num::error::ErrorKind {
     scx_num::error::ErrorKind::Refused
 }
 ";
-        let hits = old_error_paths(src).expect("valid rust");
+        let hits = old_paths(src).expect("valid rust");
         assert_eq!(
             hits,
             vec![
@@ -181,7 +184,7 @@ fn f(e: &dyn std::error::Error) {
     made!(Case { kind: scx_num::error::ErrorKind::Refused });
 }
 "#;
-        let hits = old_error_paths(src).expect("valid rust");
+        let hits = old_paths(src).expect("valid rust");
         let kind = "scx_num::error::ErrorKind";
         let want = [
             (2, kind),
@@ -219,7 +222,7 @@ fn f(e: &dyn std::error::Error) {
             ),
             ("made!(return ::scx_num::error::ErrorKind::Refused);", kind),
         ] {
-            let hits = old_error_paths(source).expect("valid rust");
+            let hits = old_paths(source).expect("valid rust");
             assert_eq!(hits, [(1, want.to_string())], "{source}");
         }
         for source in [
@@ -231,9 +234,46 @@ fn f(e: &dyn std::error::Error) {
             "use ::scx_base::error::{ErrorKind, chain};",
             "fn f(k: ::scx_base::error::ErrorKind) {}",
         ] {
-            let hits = old_error_paths(source).expect("valid rust");
+            let hits = old_paths(source).expect("valid rust");
             assert!(hits.is_empty(), "{source}: {hits:?}");
         }
+    }
+
+    /// Every way to the budget's old module is found, once each.
+    #[test]
+    fn finds_the_old_budget_module() {
+        let src = r"
+use scx_num::budget::{Budget, Stop};
+use scx_num::budget;
+use scx_num::budget as work;
+use ::scx_num::r#budget::*;
+use scx_num::{budget::{Budget as B, Stop}, error::{NumError, chain}, math::Vec3};
+fn f(b: &mut scx_num::budget::Budget) {
+    made!(scx_num::budget::Stop::new());
+}
+";
+        let hits = old_paths(src).expect("valid rust");
+        let budget = "scx_num::budget";
+        let want = [
+            (2, budget),
+            (3, budget),
+            (4, budget),
+            (5, budget),
+            (6, budget),
+            (6, "scx_num::error::chain"),
+            (7, budget),
+            (8, budget),
+        ];
+        assert_eq!(hits, want.map(|(line, path)| (line, path.to_string())));
+        let src = r"
+use scx_base::budget::{self, Budget, Stop};
+use scx_num::{interval, units::Length};
+// scx_num::budget in a comment is ignored.
+fn f(budget: &mut Budget) -> bool {
+    budget.charge(1).is_ok() && budget::Stop::new().is_set()
+}
+";
+        assert!(old_paths(src).expect("valid rust").is_empty());
     }
 
     #[test]
@@ -257,6 +297,6 @@ mod own {
     }
 }
 ";
-        assert!(old_error_paths(src).expect("valid rust").is_empty());
+        assert!(old_paths(src).expect("valid rust").is_empty());
     }
 }
