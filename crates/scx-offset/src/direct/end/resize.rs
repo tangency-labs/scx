@@ -379,7 +379,7 @@ pub(in crate::direct) fn resize(
                 id,
                 target,
                 behind,
-                Some((cap, None)),
+                Some((cap, super::Stock::Rebuilt)),
                 cx,
                 own,
             )

@@ -1449,12 +1449,20 @@ pub(in crate::direct) fn leaves(
             made.then(clipped.kind()),
             lift,
             target,
-            Some(ask),
+            Some((ask, None)),
             cx,
             budget,
         );
     }
-    section(made, lift, target, behind, Some((ask, None)), cx, budget)
+    section(
+        made,
+        lift,
+        target,
+        behind,
+        Some((ask, super::Stock::Rebuilt)),
+        cx,
+        budget,
+    )
 }
 
 /// The lump the flat `lift` of `b` was on, in `made`, which has no such face.

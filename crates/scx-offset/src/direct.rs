@@ -1995,7 +1995,34 @@ fn without_corners(
     trim(body, faces, request, cx, remaining, true)
 }
 
-/// Both faces are known restrictions from the same subtraction.
+/// Keep the same proof for a planar section and a tool subtraction.
+fn clear_clips(
+    body: &Brep,
+    made: &Done<Moved>,
+    clips: &BTreeMap<FaceId, FaceId>,
+    pairs: &[(FaceId, FaceId)],
+    clear: &mut BTreeSet<(FaceId, FaceId)>,
+    cx: &mut Cx<'_>,
+    remaining: &mut scx_num::budget::Budget,
+) -> Result<(), OffsetError> {
+    // perf: cutting back two input faces cannot produce a crossing
+    // of their interiors. Retain only proven old adjacencies. New
+    // cap contacts, the loop checks and the cavity gate still run.
+    if !clips.is_empty() {
+        for &(a, b) in pairs {
+            tick(cx, remaining)?;
+            if let (Some(&x), Some(&y)) = (clips.get(&a), clips.get(&b))
+                && x != y
+                && inherited_joint(body, made, [a, b], [x, y])
+            {
+                clear.insert((a, b));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Both faces are known restrictions from the same cut.
 /// An inherited joint has only old shared edges or pieces of those
 /// edges. An intersection edge or a new meeting must be checked.
 fn inherited_joint(
@@ -2103,20 +2130,7 @@ fn trim(
             }
         }
     }
-    // perf: cutting back two input faces cannot produce a crossing
-    // of their interiors. Retain only proven old adjacencies. New
-    // cap contacts, the loop checks and the cavity gate still run.
-    if !clips.is_empty() {
-        for &(a, b) in &pairs {
-            tick(cx, remaining)?;
-            if let (Some(&x), Some(&y)) = (clips.get(&a), clips.get(&b))
-                && x != y
-                && inherited_joint(body, &made, [a, b], [x, y])
-            {
-                clear.insert((a, b));
-            }
-        }
-    }
+    clear_clips(body, &made, &clips, &pairs, &mut clear, cx, remaining)?;
     cx.metered(remaining, |cx| {
         crate::join::gate_since(body, &mut made.body, &pairs, &clear, cx)
     })?;

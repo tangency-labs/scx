@@ -394,16 +394,28 @@ fn bevel_faces(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum Stock<'a> {
+    Rebuilt,
+    Isolated(&'a Brep),
+    Restricted(&'a Brep),
+}
+
 fn section(
     raised: Done<Moved>,
     id: FaceId,
     target: &Surface,
     behind: bool,
-    cap: Option<(super::Request<'_>, Option<&Brep>)>,
+    cap: Option<(super::Request<'_>, Stock<'_>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let (request, isolated) = cap.map_or((None, None), |(ask, local)| (Some(ask), local));
+    let (request, isolated) = match cap {
+        Some((ask, Stock::Isolated(b))) => (Some((ask, None)), Some(b)),
+        Some((ask, Stock::Restricted(b))) => (Some((ask, Some(b))), None),
+        Some((ask, Stock::Rebuilt)) => (Some((ask, None)), None),
+        None => (None, None),
+    };
     let cut = super::stage(
         cx,
         &mut budget,
@@ -462,10 +474,33 @@ fn capped(
     mut made: Done<Moved>,
     id: FaceId,
     target: &Surface,
-    request: Option<super::Request<'_>>,
+    request: Option<(super::Request<'_>, Option<&Brep>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // Before the cutter is attributed to the old cap, collect
+    // restrictions of original faces. Only a section of the untouched
+    // stock qualifies. A union or coincident patch could grow a face.
+    let mut clips = std::collections::BTreeMap::new();
+    let input = request.and_then(|(_, b)| b);
+    let fc = &made.changes.faces;
+    if let Some(b) = input
+        && fc.merged.is_empty()
+        && fc.coincident.is_empty()
+    {
+        for face in made.body.faces() {
+            super::tick(cx, &mut budget)?;
+            let id = face.id();
+            let source = match fc.origins(id).map(Origins::as_slice) {
+                None => id,
+                Some([Origin::Face(f)]) => *f,
+                _ => continue,
+            };
+            if b.face(source).is_some_and(|old| old.same_surface(face)) {
+                clips.insert(id, source);
+            }
+        }
+    }
     // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;
@@ -488,12 +523,23 @@ fn capped(
     }
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
-    if let Some(request) = request {
+    if let Some((request, _)) = request {
         made = super::support_chart(made, id, request, cx, &mut budget)?;
     }
-    cx.metered(&mut budget, |cx| {
-        crate::join::gate_moved(&mut made.body, cx)
-    })?;
+    if let Some(b) = input
+        && !clips.is_empty()
+    {
+        let pairs = scx_check::pairs_since(&made.body, b);
+        let mut clear = BTreeSet::new();
+        super::clear_clips(b, &made, &clips, &pairs, &mut clear, cx, &mut budget)?;
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_since(b, &mut made.body, &pairs, &clear, cx)
+        })?;
+    } else {
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_moved(&mut made.body, cx)
+        })?;
+    }
     made.report = Report {
         work: budget.used(),
         ..made.report
@@ -1160,7 +1206,16 @@ fn with_cap(
         id,
         target,
         behind,
-        Some((request, isolated.then_some(b))),
+        Some((
+            request,
+            if isolated {
+                Stock::Isolated(b)
+            } else if event.is_none() {
+                Stock::Restricted(b)
+            } else {
+                Stock::Rebuilt
+            },
+        )),
         cx,
         budget,
     )
