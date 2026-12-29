@@ -18,7 +18,8 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located, Locus};
 use scx_make::{
-    Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall, sweep,
+    Made, MakeError, Path, PathFrame, Piece, Refusal, Rotation, Shape, SweepFaces, Unsupported,
+    Wall, sweep,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -964,5 +965,84 @@ fn tight_bends_build() {
             area * (20.0 + 20.0 + PI * r + 15.0),
             &format!("{name}, a U-turn"),
         );
+    }
+}
+
+/// A leg that comes back flush on the cap the path starts with, no corner between the two: its
+/// wall and the cap lie on one another, and the pieces are refused as for a leg a thousandth into
+/// the cap; a thousandth clear of it the sweep builds. The path goes on past a corner far off, into
+/// a line or an arc, and is asked the other way round too, its last leg ending flush on an
+/// earlier one's wall. (Once built, a body with the cap and the wall face to face in it.)
+#[test]
+fn a_leg_flush_on_the_paths_own_end_is_refused() {
+    let [_, (_, square, area)] = sections();
+    for placed in &placements() {
+        // the leg back stands `x` along the first, its near wall 1 on
+        let back = |x: f64, on: Piece| {
+            let far = 10.0 + x;
+            let [out, home] = [
+                [[0.0; 3], [far, 0.0, 0.0]],
+                [[x, 10.0, 0.0], [x, -20.0, 0.0]],
+            ]
+            .map(|ends| legs(&ends, placed)[0]);
+            let turn = bend([far, 10.0, 0.0], [far, 0.0, 0.0], 1.5 * PI, true, placed);
+            vec![out, turn, home, on]
+        };
+        let into_a_line = |x: f64| legs(&[[x, -20.0, 0.0], [x - 10.0, -20.0, 0.0]], placed)[0];
+        let into_an_arc = |x: f64| Piece::Arc {
+            centre: placed.point([x, -20.0, 5.0]),
+            axis: placed.axes[1].normalized().unwrap(),
+            start: placed.point([x, -20.0, 0.0]),
+            angle: 1.0,
+        };
+        // the volume past the corner. The mitre gives the arc a wedge of volume 1 on its outer side
+        // and takes `r asin(u / r)` of it on the inner one, `u` to 1 and the radius `r` 4 to 6
+        for (on, past) in [
+            (&into_a_line as &dyn Fn(f64) -> Piece, area * 10.0),
+            (&into_an_arc, area * 5.0 + 1.0 - 1.003_519),
+        ] {
+            for (x, meets) in [(-1.0, true), (-0.999, true), (-1.001, false)] {
+                let there = back(x, on(x));
+                let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+                for (path, pieces) in [(&there, (0, 2)), (&home, (1, 3))] {
+                    let what = format!("{}, {past}, {x}, {pieces:?}", placed.name);
+                    let got = swept(&square, path, placed);
+                    if meets {
+                        let (first, second, at) = meeting(got, placed, &what);
+                        assert_eq!((first, second), pieces, "{what}");
+                        // on the cap, in the plane the path ends in
+                        let [along, y, z] = at;
+                        assert!(along.abs() < 1.1e-3, "{what}: {at:?}");
+                        assert!(
+                            y.abs() < 1.0 + 1e-6 && z.abs() < 1.0 + 1e-6,
+                            "{what}: {at:?}"
+                        );
+                    } else {
+                        let v = measured(&got.unwrap_or_else(|e| panic!("{what}: {e:?}")));
+                        let want = area * (10.0 + x + 15.0 * PI + 30.0) + past;
+                        assert!((v - want).abs() <= 1e-7 * v, "{what}: {v} {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The piece walked the other way.
+fn reversed(piece: &Piece) -> Piece {
+    match *piece {
+        Piece::Line { from, to } => Piece::Line { from: to, to: from },
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => Piece::Arc {
+            centre,
+            axis: -axis,
+            start: centre + Rotation::about(axis, angle).apply(start - centre),
+            angle,
+        },
+        Piece::Helix { .. } => panic!("a line or an arc"),
     }
 }

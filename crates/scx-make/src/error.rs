@@ -277,7 +277,8 @@ pub enum Refusal {
     /// A plain sweep runs into itself and is not one solid: its path comes back, and the walls of
     /// two of its pieces that are not next to each other cross at `at` where the pieces cannot be
     /// united (a loop with no corner between the two, an arc of a tube), or, round a whole circle, touch there
-    /// along a line (issue 638, `sweep::walls::crossing`).
+    /// along a line (issue 638, `sweep::walls::crossing`). The face the path starts or ends with
+    /// counts as a wall of its piece, one lying flush on it too.
     PiecesMeet {
         /// The earlier path piece.
         first: usize,
@@ -287,7 +288,8 @@ pub enum Refusal {
         at: Point3,
     },
     /// Two pieces of a sweep's path that are not next to each other come so near that whether
-    /// the profile's walls along them cross is not decided, and their runs cannot be united.
+    /// the profile's walls along them (or the path's own end face on one) cross is not decided, and
+    /// their runs cannot be united.
     PiecesUndecided {
         /// The earlier path piece.
         first: usize,

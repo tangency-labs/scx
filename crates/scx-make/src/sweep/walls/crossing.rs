@@ -65,7 +65,8 @@ use super::{
 pub(in crate::sweep) struct Met {
     /// The two pieces.
     pieces: (usize, usize),
-    /// A point where their walls are proved to cross; none where that is not decided.
+    /// A point where their walls, or a wall and the path's own end face, are proved to cross; none
+    /// where that is not decided.
     at: Option<Point3>,
 }
 
@@ -103,7 +104,7 @@ pub(in crate::sweep) enum Swept {
 
 /// What [`Back::crossed`] finds.
 pub(in crate::sweep) enum Asked {
-    /// No two pieces' walls cross.
+    /// No two pieces' walls cross, nor the path's own end faces, where they were asked.
     Clear,
     /// Two whose walls do, or may.
     Meet(Met),

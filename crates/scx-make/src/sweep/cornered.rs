@@ -3642,8 +3642,15 @@ fn swept(
             }
             Profile::Chain(_) => None,
         };
+        // the path's own end faces on this run, asked with its walls as `crossing::clear` does
+        let own = |m: Option<Mitre>, f: &[FaceId]| if m.is_none() { f.to_vec() } else { vec![] };
+        let caps = [
+            own(run.entry, &made.faces.start),
+            own(run.exit, &made.faces.end),
+        ];
         let mut clear = |body: &Brep,
                          walls: &[PieceWalls],
+                         [start, end]: &[Vec<FaceId>; 2],
                          keeps: &dyn Fn(Point3) -> bool,
                          cx: &mut Cx<'_>|
          -> Result<Asked, MakeError> {
@@ -3652,7 +3659,11 @@ fn swept(
             };
             let of = |k: usize| {
                 let piece = run.pieces.get(k);
-                crossing::wall_faces(walls.iter().find(|(i, _)| Some(i) == piece).map(|(_, w)| w))
+                let found = walls.iter().find(|(i, _)| Some(i) == piece);
+                let mut of = crossing::wall_faces(found.map(|(_, w)| w));
+                of.extend(start.iter().filter(|_| k == 0));
+                of.extend(end.iter().filter(|_| k + 1 == run.pieces.len()));
+                of
             };
             Ok(match back.crossed(body, of, keeps, asks, cx.stop)? {
                 Asked::Meet(met) => {
@@ -3671,7 +3682,8 @@ fn swept(
             };
             behind(exit, 1.0) && behind(entry, -1.0)
         };
-        // the walls of the run uncut were asked and are clear: so are their parts the cut leaves
+        // the walls and end faces of the run uncut were asked and are clear: so are their parts the
+        // cut leaves
         let mut uncut_clear = false;
         let cut_corners: Vec<Mitre> = entry.into_iter().chain(exit).collect();
         let mut mitres = Vec::new();
@@ -3839,7 +3851,7 @@ fn swept(
                     // a run that crosses itself in what the cut leaves is no operand: found
                     // before the cut. A crossing in what the cut takes away, or one not
                     // decided, is asked of the cut run.
-                    match clear(&made.body, &walls, &survives, cx)? {
+                    match clear(&made.body, &walls, &caps, &survives, cx)? {
                         Asked::Meet(met) if met.proved() => return Ok(Swept::Meet(met)),
                         Asked::Meet(_) => {}
                         Asked::Clear => uncut_clear = true,
@@ -3953,24 +3965,18 @@ fn swept(
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
-        if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &|_| true, cx)? {
+        let caps = caps.map(|fs| fs.into_iter().filter_map(map).collect::<Vec<_>>());
+        if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &caps, &|_| true, cx)? {
             return Ok(Swept::Meet(met));
         }
+        let [start, end] = caps;
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
             warnings,
             walls,
-            start: if run.entry.is_none() {
-                made.faces.start.iter().filter_map(|&f| map(f)).collect()
-            } else {
-                Vec::new()
-            },
-            end: if run.exit.is_none() {
-                made.faces.end.iter().filter_map(|&f| map(f)).collect()
-            } else {
-                Vec::new()
-            },
+            start,
+            end,
             body,
         });
         parts.extend(alone_parts);
