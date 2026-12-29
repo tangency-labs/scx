@@ -450,7 +450,9 @@
 //! within 288). Where each face's own trim is measured (row `PF2541`), face `f`'s within
 //! `t_f <= acc` of `E`: then `|x' - c| <= t_f`, `|x - x'| <= acc + t_f`, and `h(x')` is within
 //! `t_f` of `E(s)`'s height, so `|p - E(s)| <= sqrt(acc^2 + (t_f + (acc + t_f) G_f)^2)`, the
-//! lesser over the two faces; with both trims at `acc` it is the bound above. `E` bounds both
+//! lesser over the two faces. A regular chart can tighten the height term, since the planar
+//! and normal components of the trim error have joint length at most `t_f`.
+//! See [`trim_height`]. `E` bounds both
 //! faces, so it scores at most that, plus the vertex's edge-end gap. Then the
 //! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
 //! common point past the inner disc, and the ball's bound is the larger of the inner disc's
@@ -2979,7 +2981,7 @@ fn edge_bound(
     let band = sides[0].max(sides[1]);
     // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
     // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
-    // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
+    // whose trim lies within `t_f` of `E`, at most `t_f + (acc + t_f) G_f` along `n`.
     // Each face's term rests on the mean value theorem along a segment from a point over the
     // band to the face's trim point, at most `len` long: a regular face's graph domain is
     // convex, but a pole face's height is read only over the region its bounding along lines
@@ -3001,8 +3003,17 @@ fn edge_bound(
             .zip(m.face_gaps)
             .enumerate()
             .filter(|(_, x)| clear_of_seam(m.seam, m.inner, band, x.1))
-            .filter_map(|(f, x)| Some((path(f, segment(band, x.1))?, x)))
-            .map(|(k, ((&t, slope), fg))| face_term(t, band, k, slope, fg))
+            .filter_map(|(f, ((&t, slope), fg))| {
+                // Only a regular graph uses the straight segment and the
+                // measured Euclidean error. Pole paths and jumps keep
+                // their separate bounds.
+                if matches!(m.pole_regions.get(f), Some(None)) && fg == 0.0 && slope >= 1.0 {
+                    Some(trim_height(t, band, slope))
+                } else {
+                    let k = path(f, segment(band, fg))?;
+                    Some(face_term(t, band, k, slope, fg))
+                }
+            })
             .fold(f64::INFINITY, f64::min);
         let mut b = m
             .in_bound
@@ -3042,6 +3053,17 @@ fn segment(band: f64, fg: f64) -> f64 {
 /// longer than the band's (row `PF3136`).
 fn clear_of_seam(seam: f64, inner: f64, band: f64, fg: f64) -> bool {
     seam <= 0.0 || (seam + segment(band, fg)) * (1.0 + 4.0 * f64::EPSILON) < inner
+}
+
+/// A regular graph has a straight path to its trim. Its Euclidean
+/// trim error has planar and normal components d and z, d² + z² <= t².
+/// With gradient bound G, the height difference to the edge is at
+/// most G (band + d) + z <= G band + sqrt(1 + G²) t by Cauchy-Schwarz.
+/// Enclose the expression outward even for a nearly horizontal graph.
+fn trim_height(t: f64, band: f64, slope: f64) -> f64 {
+    let s = Ivl::from(slope);
+    let g = (s.sqr() - Ivl::from(1.)).sqrt();
+    (s * Ivl::from(t) + g * Ivl::from(band)).hi
 }
 
 /// One face's term in [`edge_bound`]: the height along `n` of a point over a band `band` wide
@@ -10782,6 +10804,24 @@ mod tests {
             ..region
         };
         assert!(narrow.through_pole().is_none());
+    }
+
+    #[test]
+    fn the_planar_and_normal_parts_share_one_trim_error() {
+        // Gradient 3/4, slope 5/4. The extremal displacement in the
+        // normal section is (3, 4), of length 5, with a planar band of 8.
+        let height = trim_height(5., 8., 1.25);
+        assert!(height >= 4. + (8. + 3.) * 0.75);
+        assert!(height < 12.26);
+        assert!(height < face_term(5., 8., 1., 1.25, 0.));
+        for i in 0..=100 {
+            let d = f64::from(i) / 20.;
+            let z = (25. - d * d).sqrt();
+            assert!(height >= z + (8. + d) * 0.75);
+        }
+        // A flat chart can spend the full error on height.
+        assert!(trim_height(5., 8., 1.) >= 5.);
+        assert!(trim_height(0., 8., 1.25) >= 6.);
     }
 
     /// Row `PF2998` (cone-review-1): a pole face's term with a face gap `fg > 0` read on a
