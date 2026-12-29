@@ -40,8 +40,8 @@ use std::sync::Arc;
 use scx_boolean::{Repair, poles_stay, repaired};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, Stage,
-    UseGeom, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom,
+    VertexId,
 };
 use scx_curve::{Curve, Curve2, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -678,50 +678,6 @@ pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
 /// ([`Face::uv_cover`]): for a bound of the whole face.
 pub(crate) fn cover(f: Face<'_>) -> Option<Extent2d> {
     f.uv_cover().and_then(|b| clipped(f.surface(), b))
-}
-
-/// The uv box of `f` with nothing of the face left out, neither at the cut of a closed net
-/// ([`Face::uv_cover`]) nor past an open end, where the surface runs on by its end piece. Every
-/// other box of a face is cut to its surface's domain. Here a side is on an end only where every
-/// use is proved on the near side of it ([`UseGeom::stays`]; the face lies within its loops), and
-/// is the loops' own enclosure otherwise: a box that passes an end is a face that may (row
-/// `PF7720`). `None` where there is no box or a loop is not enclosed.
-pub(crate) fn whole<S: Stage>(f: Face<'_, S>) -> Option<Extent2d> {
-    let over = f.uv_cover()?;
-    let domain = f.surface().domain();
-    let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
-        let ParamDomain::Bounded(d) = d else {
-            return Some((lo, hi));
-        };
-        let on = |k: f64, above: bool| f.uses().all(|u| u.geom().stays(axis, k, above));
-        let (below, above) = (
-            lo <= d.min() && !on(d.min(), true),
-            hi >= d.max() && !on(d.max(), false),
-        );
-        if !below && !above {
-            return Some((lo, hi));
-        }
-        let reach = f.uses().try_fold(Ivl::new(lo, hi), |all, u| {
-            let p = match u.geom() {
-                UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
-                UseGeom::Pcurve { curve, interval } => {
-                    curve.enclose_over(interval.min(), interval.max())
-                }
-            };
-            let x = match axis {
-                ParamAxis::U => p.x,
-                ParamAxis::V => p.y,
-            };
-            (x.lo.is_finite() && x.hi.is_finite()).then(|| all.hull(x))
-        })?;
-        Some((
-            if below { reach.lo } else { lo },
-            if above { reach.hi } else { hi },
-        ))
-    };
-    let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max())?;
-    let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max())?;
-    Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
 /// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane

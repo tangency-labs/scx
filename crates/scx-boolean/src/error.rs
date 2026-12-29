@@ -128,7 +128,9 @@ pub enum BooleanRefusal {
     /// `PF506`). Also a section of the faces proved off a crease edge it follows, which would
     /// stand beside the crease and bound with it a strip of the crease's face thinner than
     /// the resolution (the both-hands thread's end plane 1.37e-6 above the flanks' crease,
-    /// `PF2954`). A finer document's resolution builds it (CO8, 74 §77).
+    /// `PF2954`). Also where the result cannot be established to be as thick as the resolution there: a
+    /// plate that ends exactly the resolution past a strip's edge, or a region beside a strip that
+    /// another face may cut short (`PF11324`). A finer document's resolution builds it (CO8, 74 §77).
     ThinnerThanResolution {
         /// `a`'s face, then `b`'s.
         faces: [FaceId; 2],
@@ -1048,7 +1050,7 @@ impl fmt::Display for BooleanError {
             }
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,
-                "{fa} and {fb} pass each other within the resolution (0.00001 mm unless set finer): the result would be, or be joined across there by, a skin of solid thinner than that, which counts as absent; move them apart, or through each other, by at least that much"
+                "{fa} and {fb} pass each other within the resolution (0.00001 mm unless set finer): the result would be, or be joined across there by, a skin of solid thinner than that, or one that cannot be established to be as thick; a thinner one counts as absent; move them apart, or through each other, by at least that much"
             ),
             Self::Refused(BooleanRefusal::ThinWall {
                 operand,

@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! `sind`, `cosd` and `sincosd`: sine and cosine of an angle in degrees. Their fast paths are in
 //! `wave`. `sind_rare`, `cosd_rare` and `sincosd_rare` here take the arguments that the fast paths
-//! leave. They are the whole functions from before the fast paths, and give the same results for
-//! every argument.
+//! leave: each argument above `2^17` in size, tiny results, and the arguments whose rounding test
+//! fails there. They take every argument.
+//!
+//! They follow a version with a proof (research note 70, section 4.3, says where it is), so the
+//! names, the expressions and the order of the operations stay as they are.
 //!
 //! The value is `sin(pi x / 180)` for the exact double `x`, correctly rounded (round to
 //! nearest, ties to even), so a DXF `ARC 0..90` ends exactly on its neighbour:
@@ -19,34 +22,35 @@
 //! - `a < 2^52`: `k = round(a fl(1/90))` and `r = a - 90 k`, corrected by one step when
 //!   `|r| > 45` (the rounded `1/90` and quotient put `k` off by one only when `a/90` is within
 //!   `2^-6` of a half). `90 k` is exact (`k < 2^46`, so `90 k < 2^53`), and so is the
-//!   difference: `a` has a unit in the last place of at most 1/2 here, so `90 k` is a multiple
-//!   of it, and `|r| < a` (or `|r| <= 45` and `a` has a larger unit) fits the 53 bits `a` has.
+//!   difference: it is `a` for `k = 0`, and else `a >= 32` and `90 k` are multiples of `2^-47`,
+//!   and `|r| < 64`.
 //! - `a >= 2^52`: `a` is an integer `m 2^s`, so `a mod 360 = (m mod 360)(2^s mod 360) mod
-//!   360` in integers (`s <= 971`), and `n`, `r` are that residue's quadrant and offset, small
-//!   integers.
+//!   360` in integers, and `n`, `r` are that residue's quadrant and offset, small integers.
+//!   `2^(s + 12) - 2^s = 4095 2^s` is a multiple of 360 for `s >= 3`, so a shift below 15 is
+//!   enough.
 //!
 //! **Evaluation.** `y = r pi/180` is a double-double: `pi/180` is the double-double `C`
 //! (relative error `2^-110`; `C = 0x3f91df46a2529d39 + 0x3c15c1d8becdd291`), `r C_hi` is
 //! one exact `two_prod`, and `r C_lo` and the sum add one rounding each, so `y` is within
 //! `2^-103 |y|` of the true `r pi/180` (relative only: no absolute term, so no loss for tiny
 //! `y`). `|y| <= 0.7854`, in the range of [`super::trig`]'s kernels, whose bounds (stated
-//! there for a reduced argument with `2^-104 |y|` plus an absolute `2^-127.3`) hold with
-//! room: its fast kernel (error `2^-62`) and its double-double kernel (`2^-82.6`) are used
+//! there for a reduced argument with `2^-102 |y|` plus an absolute `2^-127`) hold with
+//! room: its fast kernel (error `2^-61.3`) and its double-double kernel (`2^-82.4`) are used
 //! unchanged, with their rounding tests; the test's margin was computed for a reduction
-//! error of `2^-66.4 |y|`, here `2^-103`. When the double-double test fails, the accurate
+//! error of `2^-63.9 |y|`, here `2^-103`. When the double-double test fails, the accurate
 //! phase recomputes in multi-precision: `y` from `pi/2` over 90 times `r` (the constant to
-//! 640 bits), then the series ([`accurate::sin_quadrant_deg`]).
+//! 640 bits), then the series ([`sin_quadrant_deg`]).
 //!
 //! **Where the rounding is easy and where it is not.** `sin(pi q)` for rational `q` is
 //! rational only at 0, `±1/2` and `±1` (Niven), all doubles, so no result is an exact halfway
 //! point and the Ziv strategy ends. Small `r`: `cosd` is 1 (or `-1`) when `|r| < 2^-26`
-//! (`y < 2^-31`, `1 - y^2/2` rounds to 1 above `1 - 2^-54`); `sind` has no shortcut, but
-//! below `2^-900` its `y` would lose bits to underflow, so `r` is scaled by `2^200` (exact),
-//! `sin y = y` to `2^-1800` (below every error here), and the double-double `y` is rounded
-//! scaled back, through [`dd::round_scaled_or`], also when the result is subnormal.
+//! (`y < 2^-31`, `1 - y^2/2` rounds to 1 above `1 - 2^-54`). For `sind` below `2^-45`,
+//! `y < 2^-50.8`, so `sin y = y` within `y^2/6 < 2^-104.2` of itself, and no kernel is
+//! necessary: the double-double `y` is rounded through [`dd::round_scaled_if`], also when the
+//! result is subnormal. `y` comes from `r 2^200` (exact), so that it loses no bits to underflow.
 
-use super::accurate;
-use super::dd::{self, round_int};
+use super::accurate::sin_quadrant_deg;
+use super::dd::{self, ROUND_SHIFT};
 use super::trig::{FAST_TEST, PRECISE_ERR, Precise, fast_cos, fast_sin, neg};
 use crate::eft::{fast_two_sum, two_prod};
 
@@ -59,106 +63,137 @@ const DEG: (f64, f64) = (
 /// `2^52`: from here every double is an integer.
 const TWO52: f64 = 4_503_599_627_370_496.0;
 
+/// `1/90`, rounded.
+const INV_90: f64 = 1.0 / 90.0;
+
 /// Below this `|r|`, `cos(r pi/180)` rounds to 1 (`2^-26`).
 const COS_ONE: f64 = 1.490_116_119_384_765_6e-8;
 
-/// Below this `|r|`, `y = r pi/180` is formed from `r 2^200` (`2^-900`).
-const TINY: f64 = f64::from_bits((1023 - 900) << 52);
+/// Below this `|r|`, `sin y` is `y` for the rounding test (`2^-45`).
+const TINY: f64 = 2.842_170_943_040_401e-14;
 
-/// `2^-101`: twice `y`'s `2^-103` relative error, for [`dd::round_scaled_or`].
+/// `2^200`: `r` times this is exact, and so is its product with `pi/180` in two parts.
+const UP: f64 = f64::from_bits(0x4c70_0000_0000_0000);
+
+/// `2^-101`: twice the error of `y` for `sin y`, relative, for [`dd::round_scaled_if`].
 const Y_ERR: f64 = 3.944_304_526_105_059e-31;
 
 /// `(n mod 4, r)` with `a = 90 n + r` degrees exactly and `|r| <= 45`, for a finite
 /// `a >= 0`.
+#[inline]
 fn reduce(a: f64) -> (u32, f64) {
     if a < TWO52 {
-        let mut k = round_int(a * (1.0 / 90.0));
-        let mut r = a - k * 90.0;
-        if r > 45.0 {
-            k += 1.0;
-            r = a - k * 90.0;
-        } else if r < -45.0 {
-            k -= 1.0;
-            r = a - k * 90.0;
-        }
-        return ((k as i64 & 3) as u32, r);
+        reduce_near(a)
+    } else {
+        reduce_far(a)
     }
-    // a = mant 2^s, an integer.
-    let bits = a.to_bits();
-    let s = ((bits >> 52) as i32 - 1075).max(0) as u32;
-    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
-    let mut pow = 1_u64;
-    let mut base = 2_u64;
-    let mut e = s;
-    while e > 0 {
-        if e & 1 == 1 {
-            pow = pow * base % 360;
-        }
-        base = base * base % 360;
-        e >>= 1;
-    }
-    let q = (mant % 360) * pow % 360;
-    let n0 = (q + 45) / 90;
-    ((n0 & 3) as u32, q as f64 - 90.0 * n0 as f64)
 }
 
-/// `r pi/180` as a double-double, for `r` nonzero with `2^-900 <= |r| <= 46`.
+/// [`reduce`] for `a < 2^52`.
+#[inline]
+fn reduce_near(a: f64) -> (u32, f64) {
+    // The last bits of `shifted` are those of the whole number k.
+    let shifted = a * INV_90 + ROUND_SHIFT;
+    let k = shifted - ROUND_SHIFT;
+    let n = shifted.to_bits() & 3;
+    let r = a - k * 90.0;
+    if r > 45.0 {
+        return (((n + 1) & 3) as u32, r - 90.0);
+    }
+    if r < -45.0 {
+        return (((n + 3) & 3) as u32, r + 90.0);
+    }
+    (n as u32, r)
+}
+
+/// [`reduce`] for `a >= 2^52`.
+#[inline]
+fn reduce_far(a: f64) -> (u32, f64) {
+    // a = mant 2^s, an integer.
+    let bits = a.to_bits();
+    let mant = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    let s = (bits >> 52) - 1075;
+    // 2^s and 2^e have the same rest mod 360.
+    let e = if s < 15 { s } else { (s - 3) % 12 + 3 };
+    let q = ((mant % 360) << e) % 360;
+    let n = (q + 45) / 90;
+    let whole = q as f64;
+    ((n & 3) as u32, whole - (90 * n) as f64)
+}
+
+/// `r pi/180` as a double-double.
 #[inline]
 fn radians(r: f64) -> (f64, f64) {
     let (p, pe) = two_prod(r, DEG.0);
     fast_two_sum(p, pe + r * DEG.1)
 }
 
-/// `sin(a + quarters 90 deg)` rounded, for the reduction `(n, r)` of a finite `a >= 0`.
+/// `sin(r deg + q 90 deg)` rounded, for `|r| <= 45` and `q` in `0..=3`.
 #[inline]
-fn quadrant(quarters: u32, n: u32, r: f64) -> f64 {
-    let q = (n + quarters) & 3;
-    let cos_like = q & 1 == 1;
-    let flip = q >= 2;
+fn quadrant(q: u32, r: f64) -> f64 {
     if r == 0.0 {
-        return match q {
-            0 | 2 => 0.0,
-            1 => 1.0,
-            _ => -1.0,
-        };
+        return at_quarter(q);
     }
-    let ar = r.abs();
-    if cos_like && ar < COS_ONE {
-        return if flip { -1.0 } else { 1.0 };
+    let size = r.abs();
+    if q & 1 == 0 {
+        if size < TINY {
+            return tiny_sin(q, r);
+        }
+    } else if size < COS_ONE {
+        return at_quarter(q);
     }
-    if !cos_like && ar < TINY {
-        return tiny_sin(quarters, n, r, flip);
+    kernels(q, r)
+}
+
+/// `sin(q 90 deg)`.
+#[inline]
+fn at_quarter(q: u32) -> f64 {
+    match q {
+        1 => 1.0,
+        3 => -1.0,
+        _ => 0.0,
     }
+}
+
+/// The sine or the cosine for quadrant `q`, with its sign.
+#[inline]
+fn turned(q: u32, v: (f64, f64)) -> (f64, f64) {
+    if q >= 2 { neg(v) } else { v }
+}
+
+/// [`quadrant`] by the fast kernel when its test passes, else [`slow`].
+#[inline]
+fn kernels(q: u32, r: f64) -> f64 {
     let y = radians(r);
-    let (hi, lo) = if cos_like { fast_cos(y) } else { fast_sin(y) };
+    let (hi, lo) = turned(q, if q & 1 == 0 { fast_sin(y) } else { fast_cos(y) });
     if dd::rounds_to_hi(hi, lo, FAST_TEST) {
-        return if flip { -hi } else { hi };
+        return hi;
     }
-    slow(quarters, n, r, y, cos_like, flip)
+    slow(q, r, y)
 }
 
-/// [`quadrant`] by the double-double kernel, else the multi-precision fallback. The ball's
-/// radius is [`PRECISE_ERR`] (`2^-81.5`, twice the kernel's `2^-82.6`, which also covers
-/// `y`'s `2^-103`), relative only.
+/// [`quadrant`] by the double-double kernel, else in multi-precision. The ball's radius is
+/// [`PRECISE_ERR`] (`2^-81.5`, nearly twice the kernel's `2^-82.4`, which also covers the
+/// `2^-103` of `y`), relative only.
 #[inline(never)]
-fn slow(quarters: u32, n: u32, r: f64, y: (f64, f64), cos_like: bool, flip: bool) -> f64 {
+fn slow(q: u32, r: f64, y: (f64, f64)) -> f64 {
     let p = Precise::new(y);
-    let v = if cos_like { p.cos() } else { p.sin() };
-    let (h, l) = if flip { neg(v) } else { v };
-    dd::round_ball_or(h, l, PRECISE_ERR * h.abs(), || {
-        accurate::sin_quadrant_deg(n, r, quarters)
-    })
+    let (h, l) = turned(q, if q & 1 == 0 { p.sin() } else { p.cos() });
+    match dd::round_ball(h, l, PRECISE_ERR * h.abs()) {
+        Some(v) => v,
+        None => sin_quadrant_deg(q, r, 0),
+    }
 }
 
-/// A sine-like value of a very small `r`: `y = r 2^200 pi/180` rounded scaled by `2^-200`.
-#[cold]
+/// The sine for a small `r` that is not 0 and an even `q`: `y = r 2^200 pi/180` rounded scaled
+/// by `2^-200`.
 #[inline(never)]
-fn tiny_sin(quarters: u32, n: u32, r: f64, flip: bool) -> f64 {
-    let y = radians(r * dd::pow2(200));
-    let (h, l) = if flip { neg(y) } else { y };
-    dd::round_scaled_or(h, l, Y_ERR, -200, || {
-        accurate::sin_quadrant_deg(n, r, quarters)
-    })
+fn tiny_sin(q: u32, r: f64) -> f64 {
+    let (h, l) = turned(q, radians(r * UP));
+    match dd::round_scaled_if(h, l, Y_ERR, -200) {
+        Some(v) => v,
+        None => sin_quadrant_deg(q, r, 0),
+    }
 }
 
 /// `sin(x pi/180)`, where the rounding test of `wave::sind` fails, and for the arguments that it
@@ -173,7 +208,7 @@ pub(super) fn sind_rare(x: f64) -> f64 {
         return x;
     }
     let (n, r) = reduce(x.abs());
-    let v = quadrant(0, n, r);
+    let v = quadrant(n, r);
     if x < 0.0 { -v } else { v }
 }
 
@@ -185,7 +220,7 @@ pub(super) fn cosd_rare(x: f64) -> f64 {
         return f64::NAN;
     }
     let (n, r) = reduce(x.abs());
-    quadrant(1, n, r)
+    quadrant((n + 1) & 3, r)
 }
 
 /// `(sin(x pi/180), cos(x pi/180))` over one reduction, like [`sind_rare`].
@@ -199,8 +234,8 @@ pub(super) fn sincosd_rare(x: f64) -> (f64, f64) {
         return (x, 1.0);
     }
     let (n, r) = reduce(x.abs());
-    let s = quadrant(0, n, r);
-    (if x < 0.0 { -s } else { s }, quadrant(1, n, r))
+    let v = quadrant(n, r);
+    (if x < 0.0 { -v } else { v }, quadrant((n + 1) & 3, r))
 }
 
 #[cfg(test)]
@@ -377,9 +412,9 @@ mod tests {
                 continue;
             }
             for quarters in [0, 1] {
-                let want = accurate::sin_quadrant_deg(n, r, quarters);
+                let want = sin_quadrant_deg(n, r, quarters);
                 let q = (n + quarters) & 3;
-                let got = quadrant(quarters, n, r);
+                let got = quadrant(q, r);
                 assert_eq!(
                     got.to_bits(),
                     want.to_bits(),
@@ -395,10 +430,9 @@ mod tests {
                     want.to_bits(),
                     "whole, x = {x:e}, quarters {quarters}"
                 );
-                let y = radians(r);
-                let cos_like = q & 1 == 1;
-                if r.abs() >= TINY && !(cos_like && r.abs() < COS_ONE) {
-                    let s = slow(quarters, n, r, y, cos_like, q >= 2);
+                let least = if q & 1 == 0 { TINY } else { COS_ONE };
+                if r.abs() >= least {
+                    let s = slow(q, r, radians(r));
                     assert_eq!(
                         s.to_bits(),
                         want.to_bits(),

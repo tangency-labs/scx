@@ -1450,7 +1450,8 @@ fn a_qualifier_is_used_where_a_dimension_has_it() {
 
 /// A document no standard is read from is not used: one of no product, of a product that is no
 /// standard the read knows, applied to something else or to nothing, or of a context no product
-/// definition has. Nor is a second standard of one part, as the read takes the first.
+/// definition has. Nor are two standards that apply equally to one part, as the read takes none of
+/// them (#2344).
 #[test]
 fn a_document_no_standard_is_read_from_is_reported() {
     for (from, to) in [
@@ -1487,7 +1488,7 @@ fn a_document_no_standard_is_read_from_is_reported() {
 #41=PRODUCT('ASME Y14.5','','',(#3));
 #42=APPLIED_DOCUMENT_REFERENCE(#38,'',(#35));"
     );
-    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 1, 38)]);
+    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 2, 31)]);
 }
 
 /// The general property of an association, and the group it is in, are the attribute reader's.

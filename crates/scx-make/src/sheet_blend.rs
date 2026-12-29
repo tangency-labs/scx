@@ -43,7 +43,6 @@ mod nurbs_face;
 mod side;
 mod trim;
 mod uses;
-mod within;
 
 pub use chain::{ChainLine, ChainPoint, CornerLeave};
 pub use crossing::{FilletCrossing, SheetSide, fillet_crossing};
@@ -56,5 +55,7 @@ pub use frames::{
     section_frames_outward, section_positions,
 };
 
+#[cfg(test)]
+mod knot_tests;
 #[cfg(test)]
 mod tests;

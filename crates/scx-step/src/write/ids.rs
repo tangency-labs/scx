@@ -478,6 +478,7 @@ impl<'a, 'p> There<'a, 'p> {
                     Record::General(k) => k < p.pmi.general.len(),
                     Record::Overall(k) => k < p.pmi.overall.len(),
                     Record::Unspecified(k) => k < p.pmi.unspecified.len(),
+                    Record::Surface(k) => k < p.pmi.surfaces.len(),
                 };
                 let written = self.written.contains(&(part, record_key(record)));
                 if !written && self.part(part).is_some_and(given) {
@@ -592,6 +593,7 @@ pub(super) const fn record_key(record: Record) -> RecordKey {
         Record::General(k) => (5, k),
         Record::Overall(k) => (6, k),
         Record::Unspecified(k) => (7, k),
+        Record::Surface(k) => (8, k),
     }
 }
 

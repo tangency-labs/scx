@@ -234,6 +234,42 @@ fn lines_up_to(s: &Surface, dir: Dir, over: (f64, f64), which: Lines, most: usiz
     out
 }
 
+/// The distinct knots of the surface's net from `lo` to `hi`, both included, that a strip beside a
+/// trim is read by ([`crate::closure::strip_at`]). None for a surface with no net, nor along a
+/// direction with a period: at its cut a point read from the other side can be another point, as
+/// the net's two ends may be a gap apart (PF11373).
+///
+/// Only the knots in the range are gone over, with `pay` before each [`POLL`] of them, given the
+/// units they cost: one for every 256, so none for a net of a few.
+///
+/// # Errors
+///
+/// `pay`'s, which ends the walk.
+pub(crate) fn strip_lines<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
+    let axis = axis_of(dir);
+    let mut out: Vec<f64> = Vec::new();
+    if matches!(patch::copies(s, axis), ParamDomain::Periodic { .. }) {
+        return Ok(out);
+    }
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis));
+    let from = knots.partition_point(|&k| k < lo);
+    let to = knots.partition_point(|&k| k <= hi);
+    for block in knots.get(from..to).unwrap_or_default().chunks(POLL) {
+        pay(block.len() as u64 / 256)?;
+        for &k in block {
+            if out.last().is_none_or(|&l| l < k) {
+                out.push(k);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The knots gone over between two calls of a walk's `poll`.
 pub(crate) const POLL: usize = 1 << 12;
 
@@ -436,6 +472,65 @@ pub(crate) fn lost_spans(s: &Surface, dir: Dir, over: (f64, f64), short: f64) ->
     });
     let Ok(all) = all;
     all.unwrap_or_default()
+}
+
+/// The place of a short span of a net's knots on some copy, and the span on the net's own.
+pub(crate) type ShortSpan = (f64, [f64; 2]);
+
+/// The spans across `dir` of the net that `s` is or reads, up to `short` long, with the place of
+/// each on every copy that `(lo, hi)` reaches, the net's own with them: the spans that an integral
+/// over samples can pass by. `None` where there are some and the copies cannot be told
+/// ([`untold`]), and over more than `most`. Each knot looked at counts, and each copy of a span, one
+/// that the range misses too: `pay` is asked at the start and with each [`POLL`] of them, then with
+/// the rest, where there is no list too, and its error ends the walk.
+pub(crate) fn short_spans<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    short: f64,
+    most: usize,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<ShortSpan>>, E> {
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
+    let (period, copies) = match closed_ends(s, dir) {
+        Some((period, ends)) => (period, copies_over(period, ends, (lo, hi))),
+        None => (0.0, Some(0..=0)),
+    };
+    pay(0)?;
+    let mut owed = 0_usize;
+    let mut step = |pay: &mut dyn FnMut(usize) -> Result<(), E>| {
+        owed += 1;
+        if owed < POLL {
+            return Ok(());
+        }
+        pay(core::mem::take(&mut owed))
+    };
+    let found = 'walk: {
+        let mut out = Vec::new();
+        for w in knots.windows(2) {
+            step(&mut pay)?;
+            let [a, b] = *w else { continue };
+            if !(a < b && b - a <= short) {
+                continue;
+            }
+            let Some(copies) = copies.clone() else {
+                break 'walk None;
+            };
+            for m in copies {
+                step(&mut pay)?;
+                let at = m as f64 * period;
+                if a + at <= hi && lo <= b + at {
+                    if out.len() >= most || out.try_reserve(1).is_err() {
+                        break 'walk None;
+                    }
+                    out.push((a + at, [a, b]));
+                }
+            }
+        }
+        Some(out)
+    };
+    pay(owed)?;
+    Ok(found)
 }
 
 /// How many cuts of `s` across `dir` lie strictly inside `(lo, hi)`: none where it does not close,
@@ -1507,5 +1602,75 @@ mod tests {
         // a touch at a sample is not a crossing
         let touch: Vec<(f64, f64)> = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)].to_vec();
         assert!(crossings(&touch, &[1.0], |t| 1.0 - (t - 1.0).abs()).is_empty());
+    }
+
+    /// PF11244: the walk over a net's short spans hears a stop, ends at a limit, and gives none where
+    /// there are some on copies that cannot be told apart.
+    #[test]
+    fn the_short_spans_are_listed_to_a_limit() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let net = |pairs: u32| {
+            let inner = (0..pairs).flat_map(|i| {
+                let k = 0.4 + 0.2 * f64::from(i) / f64::from(pairs);
+                [k, k.next_up()]
+            });
+            let knots = [0.0, 0.0].into_iter().chain(inner).chain([1.0, 1.0]);
+            let u = KnotVector::new(1, knots.collect()).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let rows = 2 * pairs + 2;
+            let x = |i: u32| if i == 0 || i + 1 == rows { 0.0 } else { 1.0 };
+            let points = (0..rows).flat_map(|i| [[x(i), 0.0, 0.0], [x(i), 0.0, 1.0]]);
+            let net = Net::new(rows as usize, 2, points.collect()).unwrap();
+            let net = NurbsSurface::new(u, v, net, None).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()))
+        };
+        let s = net(5_000);
+        let list = |over, most, last: u32| {
+            let (mut asked, mut paid) = (0, 0);
+            let all = short_spans(&s, Dir::U, over, 1e-13, most, |n| {
+                asked += 1;
+                paid += n;
+                if asked == last { Err("stop") } else { Ok(()) }
+            });
+            (all, asked, paid)
+        };
+        let (all, asked, paid) = list((0.0, 30.0), usize::MAX, u32::MAX);
+        assert_eq!(
+            all,
+            Ok(short_spans(&s, Dir::U, (0.0, 30.0), 1e-13, 150_000, |_| Ok::<_, ()>(())).unwrap())
+        );
+        assert_eq!(all.unwrap().unwrap().len(), 150_000);
+        assert!(asked > 30, "{asked}");
+        // Each window of the knots, and each span on each copy asked for.
+        assert!(paid >= 10_000 + 150_000, "{paid}");
+        // One place reached: its copies either side are missed, and paid for too.
+        let (one, _, paid) = list((3.0, 3.1), usize::MAX, u32::MAX);
+        assert_eq!(one, Ok(Some(Vec::new())));
+        assert!(paid >= 10_000 + 5_000, "{paid}");
+        assert_eq!(list((0.0, 30.0), 149_999, u32::MAX).0, Ok(None));
+        for last in [1, 20] {
+            let (all, asked, _) = list((0.0, 30.0), usize::MAX, last);
+            assert_eq!((all, asked), (Err("stop"), last));
+        }
+        // Over more periods than are told one by one: none, but where there is no such span.
+        assert_eq!(list((0.0, 100.0), usize::MAX, u32::MAX).0, Ok(None));
+        // A refusal pays for what was looked at before it: the knots and copies up to the limit, or
+        // up to the first span. A grant short of that ends it.
+        for (over, most, least) in [((0.0, 30.0), 100, 100), ((0.0, 100.0), usize::MAX, 1)] {
+            let (all, asked, paid) = list(over, most, u32::MAX);
+            assert_eq!((all, asked), (Ok(None), 2));
+            assert!((least..POLL).contains(&paid), "{paid}");
+            let under = |grant: usize| {
+                let mut left = grant;
+                short_spans(&s, Dir::U, over, 1e-13, most, |n| {
+                    left = left.checked_sub(n).ok_or("short")?;
+                    Ok(())
+                })
+            };
+            assert_eq!(under(paid), Ok(None));
+            assert_eq!(under(paid - 1), Err("short"));
+        }
+        let long = short_spans(&s, Dir::U, (0.0, 100.0), 1e-17, 9, |_| Ok::<_, ()>(()));
+        assert_eq!(long, Ok(Some(Vec::new())));
     }
 }

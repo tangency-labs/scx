@@ -136,15 +136,15 @@ impl Alive {
         (0..n).map(move |i| held.filter(|b| b.has(i)).map(|_| &()))
     }
 
-    /// Kind `kind`'s table as a record holds it, made held. Its last slot must be live (the
-    /// next id is one past the greatest held), which the caller checks.
+    /// The table length is the next id, even if the last or every slot was deleted.
     pub(crate) fn fill(&mut self, kind: usize, table: &[Option<()>]) {
-        for (i, slot) in table.iter().enumerate() {
-            if slot.is_some()
-                && let Ok(raw) = u32::try_from(i)
-                && let Some(e) = entity(kind, raw)
-            {
-                self.make(e);
+        if let (Some(bits), Some(next)) = (self.held.get_mut(kind), self.next.get_mut(kind)) {
+            // The slot count in the record is a u32.
+            *next = table.len() as u32;
+            for (raw, slot) in (0..*next).zip(table) {
+                if slot.is_some() {
+                    bits.set(raw, true);
+                }
             }
         }
     }

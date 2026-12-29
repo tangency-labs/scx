@@ -17,7 +17,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_make::{ChainLine, EndOrder, Leave, SheetBlendError, nurbs_sheet};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -63,6 +63,14 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (settings, mut scratch, stop) = (Settings::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
+}
+
+fn area_of(b: &Brep) -> f64 {
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    let to = RelAccuracy::new(1e-10).unwrap();
+    area(b, to, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -1111,6 +1119,126 @@ fn a_blend_of_a_whole_rim_leaves_its_disc_outward_all_round() {
         for i in 0..=80 {
             let [q, su, ..] = jet(f, 0.0, f64::from(i) / 80.0);
             assert!(q.x * su.x + q.y * su.y > 0.0, "{q:?} leaves along {su:?}");
+        }
+    }
+}
+
+/// The flat sheet inside `outer` and round `holes` at height `z`.
+fn flat(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, z: f64) -> Brep {
+    let region = Region::new(outer, holes, doc().resolution()).unwrap();
+    let plane = scx_surface::Plane::new(upright(0.0, 0.0, z));
+    with_cx(|cx| scx_make::face(&plane.into(), &scx_make::Bound::Region(region), cx))
+        .unwrap()
+        .body
+}
+
+fn round(r: f64) -> Vec<Segment> {
+    vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)]
+}
+
+/// The blend from the outer edge (radius 40) of a flat ring to the closed line `far` at height
+/// 20, checked: the ring's edge is left outward all round, the sheet flat to the ring on one side
+/// there and, held G2, straight across it as the ring is, and no point of the sheet comes inside
+/// the edge (`far` runs outside it). Every face passes the full check.
+fn from_a_ring(far: Vec<Segment>, order: EndOrder, faces: usize) -> Between {
+    let near = flat(round(40.0), vec![round(25.0)], 0.0);
+    let far = flat(far, vec![], 20.0);
+    let ea = [edge(&near, p(-40.0, 0.0, 0.0))];
+    let eb = ring(&far, 20.0);
+    let (sa, sb) = (side(&near, &ea, order), side(&far, &eb, EndOrder::G0));
+    let out = blend(&sa, &sb, 41).unwrap();
+    assert_eq!(out.faces.len(), faces);
+    let mut up = Vec::new();
+    let mut bend = 0.0_f64;
+    for f in &out.faces {
+        for (i, k) in (0..=48).flat_map(|i| (0..=96).map(move |k| (i, k))) {
+            let [q, su, sv, suu] = jet(f, f64::from(i) / 48.0, f64::from(k) / 96.0);
+            assert!(q.x.hypot(q.y) > 40.0 - zone(), "{order:?}: {q:?}");
+            if i == 0 {
+                assert!(q.x * su.x + q.y * su.y > 0.0, "{q:?} leaves along {su:?}");
+                let n = Vec3::from(su.cross(sv).normalized().unwrap());
+                up.push(n.z);
+                bend = bend.max(n.dot(suu).abs() / su.dot(su));
+            }
+        }
+    }
+    if order != EndOrder::G0 {
+        assert!(up.iter().all(|z| z * up[0] > 1.0 - 1e-6), "{order:?}");
+        assert_eq!(bend <= 1e-6, order == EndOrder::G2, "{order:?}: {bend}");
+    }
+    let clean = |b: &Brep| {
+        let full = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+        assert!(full.is_clean(), "{order:?}: {full:?}");
+    };
+    for f in &out.faces {
+        clean(&f.blend.made.as_ref().unwrap().body);
+    }
+    // Sewn to both sheets too where that is quick: a cubic of many spans takes a minute to sew.
+    if faces == 6 && order == EndOrder::G2 {
+        clean(&with_cx(|cx| stitch_blend(&sa, &sb, &out, Want::Sheets, cx)).unwrap());
+    }
+    out
+}
+
+/// A flat ring's round edge blended to a closed curve whose middle is off to one side: the sheet
+/// leaves the ring outward all round, where it folded back over it on the far side (PF11492).
+#[test]
+fn a_ring_s_edge_blends_outward_to_a_closed_curve_off_to_one_side() {
+    let through = [[0.0, 60.0], [65.0, 5.0], [5.0, -70.0], [-60.0, -5.0]];
+    let aside = [[70.0, 10.0], [20.0, 65.0], [-50.0, 5.0], [10.0, -55.0]];
+    for q in [through, aside] {
+        let q: Vec<Point2> = (0..=4)
+            .map(|i| Point2::new(q[i % 4][0], q[i % 4][1]))
+            .collect();
+        let pieces =
+            scx_planar::spline::fit_beziers(&q, scx_planar::spline::Closure::Closed).unwrap();
+        // one smooth curve in four pieces
+        let far: Vec<Segment> = pieces
+            .iter()
+            .map(|&[start, c1, c2, end]| Segment::Cubic { start, c1, c2, end })
+            .collect();
+        for order in [EndOrder::G1, EndOrder::G2] {
+            from_a_ring(far.clone(), order, 1);
+        }
+    }
+}
+
+/// A hexagon, an ellipse and a circle right above the ring: the way to the other middle lies
+/// square to the ring, which has one side to leave on all the same.
+#[test]
+fn a_ring_s_edge_blends_to_a_closed_line_right_above() {
+    let at = |i: i32| {
+        let a = f64::from(i) * 60.0_f64.to_radians();
+        Point2::new(70.0 * a.cos(), 70.0 * a.sin())
+    };
+    let hexagon: Vec<Segment> = (0..6).map(|i| Segment::line(at(i), at(i + 1))).collect();
+    let half = |x: f64| Segment::Ellipse {
+        centre: Point2::new(0.0, 0.0),
+        major: Point2::new(80.0, 0.0) - Point2::new(0.0, 0.0),
+        ratio: 50.0 / 80.0,
+        start: Point2::new(x, 0.0),
+        end: Point2::new(-x, 0.0),
+        sense: Sense::Forward,
+    };
+    for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+        from_a_ring(hexagon.clone(), order, 6);
+        from_a_ring(vec![half(80.0), half(-80.0)], order, 1);
+        let cone = from_a_ring(round(70.0), order, 1);
+        // Turned about z: every row of the sheet is a circle at one height.
+        for i in 0..=8 {
+            let row: Vec<Vec3> = (0..=24)
+                .map(|k| jet(&cone.faces[0], f64::from(i) / 8.0, f64::from(k) / 24.0)[0])
+                .collect();
+            for q in &row {
+                let off = (q.x.hypot(q.y) - row[0].x.hypot(row[0].y)).hypot(q.z - row[0].z);
+                assert!(off <= zone(), "{order:?}: {off}");
+            }
+        }
+        if order == EndOrder::G0 {
+            // The cone's frustum from 40 to 70 over 20: pi (40 + 70) sqrt(30^2 + 20^2).
+            let want = PI * 110.0 * 1300.0_f64.sqrt();
+            let got = area_of(&cone.faces[0].blend.made.as_ref().unwrap().body);
+            assert!((got - want).abs() <= 1e-6 * want, "{got} for {want}");
         }
     }
 }

@@ -16,6 +16,7 @@ use scx_blend::InsertError;
 use scx_boolean::{Cut, Imprint, imprint, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
+use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
@@ -106,26 +107,29 @@ fn meetings_owed(b: &Brep) -> Vec<(Point3, f64)> {
         .collect()
 }
 
-/// Where a line on the top ends `x` beside the touches at the two sides, the ring and the side may be
-/// one from the touch to the line's end on samples alone. The body says so there, at both, where
-/// `owed`, and nowhere else.
+/// Where a line on the top ends `x` beside the touches at the two sides, the ring (radius 12) is
+/// `12 - sqrt(144 - x^2)` from the side there, 4.2e-6 at 0.01: one with it, as is all between that
+/// and the touch. The body owes nothing where that is proved. Where `owed`, one meeting there is read
+/// on samples: the body says so at both, with that gap, and nowhere else.
 fn owes_its_touches(case: &str, out: &Brep, x: f64, owed: bool) {
     let all = meetings_owed(out);
     assert_eq!(all.len(), if owed { 2 } else { 0 }, "{case}: {all:?}");
+    let sag = SIDE - (SIDE * SIDE - x * x).sqrt();
     for side in [-SIDE, SIDE] {
-        let there =
-            |(at, gap): &(Point3, f64)| at.distance(p3([x, side, 0.0])) < 1e-9 && *gap < 1e-5;
+        let there = |(at, gap): &(Point3, f64)| {
+            at.distance(p3([x, side, 0.0])) < 1e-9 && (gap - sag).abs() < 1e-9
+        };
         assert_eq!(all.iter().any(there), owed, "{case} at {side}: {all:?}");
     }
 }
 
-/// `b` with the foot at `c` rounded `r`.
-fn blended(b: &Brep, c: [f64; 2], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+/// `b` with its edges `picks` rounded `r`.
+fn blended(b: &Brep, picks: &[EdgeId], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let ask = scx_blend::BlendAsk {
-        edges: foot(b, c),
+        edges: picks.to_vec(),
         size: scx_blend::Size::Radius(mm(r)),
         section: Section::Circle,
     };
@@ -136,8 +140,9 @@ fn blended(b: &Brep, c: [f64; 2], r: f64, proofs: Proofs) -> Result<Brep, Insert
 /// `b` with the foot at `c` rounded `r` in both modes: clean, one solid, `before` and the ring,
 /// within `off`. Gives the body of the last.
 fn rounded(case: &str, b: &Brep, c: [f64; 2], r: f64, before: f64, off: f64) -> Brep {
+    let picks = foot(b, c);
     let bodies = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let made = blended(b, c, r, proofs).unwrap();
+        let made = blended(b, &picks, r, proofs).unwrap();
         sound(&format!("{case} {proofs:?}"), &made);
         let gap = vol(&made) - (before + ring(r));
         assert!(gap.abs() < off, "{case} {proofs:?}: volume off by {gap:e}");
@@ -199,8 +204,7 @@ fn the_bosss_seam_may_fall_on_the_touch() {
 }
 
 /// A line drawn on the top from side to side, at the touch and a hair beside it: the plate's sides
-/// have a vertex where it ends, and the touch takes that one. 0.01 beside it the foot is refused, as
-/// not rolling on (row `PF11330`, open), where one drawn all round the part is made.
+/// have a vertex where it ends, and the touch takes that one.
 #[test]
 fn a_line_drawn_on_the_top_may_end_at_the_touch() {
     let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
@@ -217,14 +221,6 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
             .done
             .body;
         let case = format!("a line at {x}");
-        if x == 0.01 {
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let got = blended(&drawn, [0.0, 0.0], 2.0, proofs);
-                let refused = matches!(got, Err(InsertError::Unrolled { .. }));
-                assert!(refused, "{case} {proofs:?}: {got:?}");
-            }
-            continue;
-        }
         let out = rounded(
             &case,
             &drawn,
@@ -236,6 +232,75 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
         assert!(tops(&out) >= 2, "{case}");
         owes_its_touches(&case, &out, x, false);
     }
+}
+
+/// `b` with a bare vertex at each of `points`, on the edge of the top that passes there.
+fn pricked(b: &Brep, points: &[[f64; 3]]) -> Brep {
+    points.iter().fold(b.clone(), |b, &p| {
+        let (e, t) = b
+            .edges()
+            .find_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let steps = |t: f64| curve.point(t).distance(p3(p));
+                let t = match curve {
+                    Curve::Line(l) => {
+                        let v = l.direction();
+                        (p3(p) - l.origin()).dot(v) / v.dot(v)
+                    }
+                    Curve::Circle(_) => (0..3)
+                        .map(|k| fmath::atan2(p[1], p[0]) - 0.6 + f64::from(k - 1) * 2.0 * PI)
+                        .find(|t| interval.contains_value(*t, 0.0) && steps(*t) < 1e-9)?,
+                    _ => return None,
+                };
+                (interval.contains_value(t, 0.0) && steps(t) < 1e-9).then_some((e.id(), t))
+            })
+            .unwrap();
+        with_cx(|cx| scx_local::split_edge(&b, e, t, cx))
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+/// No line at all, but a bare vertex in the plate's sides, in the boss's foot, or in both beside
+/// each other, at and near the touch on either side of it.
+#[test]
+fn a_bare_vertex_beside_the_touch_changes_nothing() {
+    let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
+    let b = union(&union(&plate(SIDE), &boss([0.0, 0.0], 0.6)), &small);
+    let mut wrong = Vec::new();
+    for d in [0.0, 1e-5, 2e-5, 3e-5, 1e-4, 1e-3, 0.01, 0.05, 1.0] {
+        for x in [d, -d] {
+            let y = (BOSS * BOSS - x * x).sqrt();
+            let sides = [[x, -SIDE, 0.0], [x, SIDE, 0.0]];
+            let feet = [[x, -y, 0.0], [x, y, 0.0]];
+            let all = [sides, feet].concat();
+            for (r, on, points) in [
+                (2.0, "sides", &sides[..]),
+                (2.0, "foot", &feet[..]),
+                (2.0, "both", &all[..]),
+                (1.999_992, "foot", &feet[..]),
+                (1.999_992, "both", &all[..]),
+                (2.000_008, "both", &all[..]),
+                (2.000_008, "foot", &feet[..]),
+            ] {
+                let case = format!("{r}, {on} at {x}");
+                let off = if r == 2.0 { 1e-8 } else { 1e-6 };
+                let got = std::panic::catch_unwind(|| {
+                    let given = pricked(&b, points);
+                    let before = PLATE + POST + PI * 45.0;
+                    let out = rounded(&case, &given, [0.0, 0.0], r, before, off);
+                    assert_eq!(tops(&out), 2, "{case}");
+                });
+                if got.is_err() {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The same line drawn all round the part, over the boss's wall and foot too, 0.01 beside the
@@ -259,7 +324,7 @@ fn a_line_drawn_round_the_part_may_end_beside_the_touch() {
             1e-8,
         );
         assert_eq!(tops(&out), 2, "{case}");
-        owes_its_touches(&case, &out, x, x != 0.0);
+        owes_its_touches(&case, &out, x, x.abs() == 0.01);
     }
 }
 
@@ -327,4 +392,98 @@ fn a_short_grant_is_never_a_refusal_of_the_touch() {
         }
     }
     assert!(short > 2 && built > 2, "{short} short, {built} built");
+}
+
+/// Two bosses on adjoining faces of a block, one on the top at `x = 0` and one on the side at `x = d`,
+/// each foot's ring touching the edge between the two faces, their seams at the touch or away from
+/// it. `split`: the block's faces are cut at `x = 0` all round, so the edge has a vertex there.
+fn two_bosses(d: f64, seams: bool, split: bool) -> (Brep, Vec<EdgeId>) {
+    let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, -1.0, 0.0));
+    let (a, c) = (Point3::new(0.0, 0.0, 0.0), Point3::new(d, -SIDE, -SIDE));
+    let turn = if seams { 1.0 } else { -1.0 };
+    let post = |o: Point3, z: Vec3, x: Vec3| {
+        let f = Frame::new(o, z, x * turn).unwrap();
+        made::cylinder(&f, mm(BOSS), mm(20.0), &Document::default())
+            .unwrap()
+            .body
+    };
+    let bare = block([-30.0, -SIDE, -40.0], [60.0, 42.0, 40.0]);
+    let mut b = union(&union(&bare, &post(a, up, out)), &post(c, out, up));
+    if split {
+        let tool = block([0.0, -80.0, -90.0], [100.0, 200.0, 200.0]);
+        b = with_cx(|cx| imprint(&b, &tool, Imprint::Edges, cx))
+            .unwrap()
+            .body;
+    }
+    let on = |o: Point3, z: Vec3| {
+        b.edges().filter(move |e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.25, 0.5, 0.75].iter().all(|k| {
+                let p = curve.point(interval.min() + k * interval.length()) - o;
+                p.dot(z).abs() < 1e-6 && (p.length() - BOSS).abs() < 1e-3
+            }),
+            EdgeShape::Collapsed => false,
+        })
+    };
+    let picks = on(a, up).chain(on(c, out)).map(scx_brep::Edge::id);
+    let picks = picks.collect();
+    (b, picks)
+}
+
+/// Row `PF11409`: both feet rounded in one request, the two rings touching one edge from its two faces
+/// at one place or `d` apart.
+#[test]
+fn two_rings_may_touch_one_edge_from_its_two_faces() {
+    let mut wrong = Vec::new();
+    for d in [
+        0.0, 9e-6, 1.5e-5, 3e-5, 3e-4, 1e-3, 0.01, 0.02, -1.5e-5, -1e-3, -0.01,
+    ] {
+        for (seams, split) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (b, picks) = two_bosses(d, seams, split);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{d:e} apart, seams {seams}, split {split}, {proofs:?}");
+                let got = std::panic::catch_unwind(|| {
+                    let made = blended(&b, &picks, 2.0, proofs)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    if (d, seams, split) == (3e-4, false, false) {
+                        // the check does not decide how the two rounds, both tangent to the edge here,
+                        // meet, and names no fault
+                        let full = |cx: &mut Cx<'_>| scx_check::check(&made, cx, Scope::Full);
+                        let told = with_cx(full).unwrap();
+                        assert!(told.list.is_empty(), "{case}: {told:?}");
+                    } else {
+                        sound(&case, &made);
+                    }
+                    let off = vol(&made) - (60.0 * 42.0 * 40.0 + 2.0 * (POST + ring(2.0)));
+                    assert!(off.abs() < 1e-8, "{case}: volume off by {off:e}");
+                });
+                if got.is_err() {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A ring that touches one side alone leaves the top one face whose outline passes the touch twice; a
+/// line drawn on the top is put back on it all the same.
+#[test]
+fn a_line_is_put_back_on_a_top_that_touches_itself() {
+    let b = union(&plate(20.0), &boss([0.0, 0.0], 0.6));
+    for x in [0.0, 0.01, 1.0] {
+        let foot = (BOSS * BOSS - x * x).sqrt();
+        let cuts = [[-SIDE, -foot], [foot, 20.0]].map(|[from, to]| {
+            let line = Line::new(Point3::new(x, from, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+            Cut::over(Curve::Line(line), Extent1d::new(0.0, to - from).unwrap())
+        });
+        let top = on_top(&b).find(|f| f.loops().count() == 2).unwrap().id();
+        let drawn = with_cx(|cx| imprint_curves(&b, top, &cuts, cx))
+            .unwrap()
+            .done
+            .body;
+        let case = format!("a line at {x}");
+        let out = rounded(&case, &drawn, [0.0, 0.0], 2.0, 19_200.0 + POST, 1e-8);
+        // at 1 the ring is 0.04 from the side, and the line cuts that strip too
+        assert_eq!(tops(&out), if x == 1.0 { 3 } else { 2 }, "{case}");
+    }
 }

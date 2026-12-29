@@ -9,18 +9,15 @@ use scx_curve::{Chart, ChartKind, Curve, Curve2, Line, Line2, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
+use scx_surface::{KeptSide, NoSide, Surface};
 
-use super::super::frames::Within;
-use super::super::side::{BLOCK, half_angle};
-use super::super::uses::Work;
-use super::{told, way_of};
+use super::side::{BLOCK, half_angle};
+use super::uses::Work;
 use crate::sheet_blend::{
     BlendSide, ChainLine, Leave, SheetBlendError, SheetBlendRefusal, blend_edges, section_frames,
     section_frames_across, section_frames_outward,
@@ -745,87 +742,37 @@ fn a_slow_parameter_past_a_fold_reads_its_own_panel() {
     }
 }
 
-/// The way of a curve at rest at its start is that of its first span however short that is, with
-/// the parameters in either order and on any scale.
-#[test]
-fn a_curve_at_rest_runs_the_way_of_its_first_span() {
-    let poles = [
-        [1.0, 0.0],
-        [1.0, 0.0],
-        [0.9, 0.1],
-        [0.8, 0.2],
-        [1.2, 0.3],
-        [1.6, 0.4],
-        [1.6, 0.9],
-    ];
-    for h in [0.25, 1.0 / 4096.0] {
-        for swap in [false, true] {
-            for wide in [1.0, 1e10, 1e-10] {
-                let turned = |[x, y]: [f64; 2]| if swap { [y, x] } else { [x, y] };
-                let points = poles.map(|[x, y]| turned([x * wide, y]));
-                let knots = vec![0.0, 0.0, 0.0, h, h, 2.0 * h, 2.0 * h, 1.0, 1.0, 1.0];
-                let k = KnotVector::new(2, knots).unwrap();
-                let c = NurbsCurve::<2>::new(k, points.to_vec(), None).unwrap();
-                let [x, y] = turned(way_of(&c, 0.0, Approach::Above).unwrap());
-                assert!(x < 0.0 && y > 0.0, "{h} {swap} {wide}: {x}, {y}");
-            }
-        }
-    }
+/// A pcurve that stands still at `at`.
+fn still(at: [f64; 2]) -> Curve2 {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(k, vec![at; 3], None).unwrap()))
 }
 
-/// The way of a curve at rest at its start is that of its first term whatever its weights are, and
-/// read from the other end it is the same turned round. The start lies at `at`; a middle weight
-/// that is a power of two leaves the stored numerators in proportion there. Three times 0.3 and
-/// 0.7 round down, so with that weight the curve as stored is not at rest and first runs back.
-#[test]
-fn a_rational_curve_at_rest_runs_the_way_of_its_first_term() {
-    let clamped = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-    for (at, middle, on) in [
-        ([0.0, 0.0], 1.0, 1.0),
-        ([0.0, 0.0], 3.0, 1.0),
-        ([0.0, 0.0], 1_073_741_824.0, 1.0),
-        ([0.3, 0.7], 1.0, 1.0),
-        ([0.3, 0.7], 0.5, 1.0),
-        ([0.3, 0.7], 1024.0, 1.0),
-        ([0.3, 0.7], 1_073_741_824.0, 1.0),
-        ([0.3, 0.7], 3.0, -1.0),
-    ] {
-        let mut poles = vec![at, at, [at[0] + 0.5, at[1] + 0.5]];
-        for (t, inside, sign) in [(0.0, Approach::Above, on), (1.0, Approach::Below, -on)] {
-            let w = Some(vec![1.0, middle, 1.0]);
-            let c = NurbsCurve::<2>::new(clamped(), poles.clone(), w).unwrap();
-            let [x, y] = way_of(&c, t, inside).unwrap();
-            assert!(
-                sign * x > 0.0 && sign * y > 0.0,
-                "{at:?} {middle} {t}: {x}, {y}"
-            );
-            poles.reverse();
-        }
-    }
+/// The side at the start of an edge whose pcurve stands still at `at`, for `order`.
+fn told(s: &Surface, at: [f64; 2], order: EndOrder) -> Result<KeptSide, NoSide> {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    KeptSide::at(
+        s,
+        &still(at),
+        over,
+        Sense::Forward,
+        0.0,
+        order.conditions() - 1,
+    )
 }
 
 /// A curve that stands still has no way. That is refused by name on a knot past which the surface
 /// is another, and only there.
 #[test]
 fn a_curve_that_stands_still_is_refused_on_a_knot() {
-    let clamped = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-    let at = [0.3, 0.7];
-    for w in [1.0, 2.0, 1_073_741_824.0] {
-        let c = NurbsCurve::<2>::new(clamped(), vec![at; 3], Some(vec![1.0, w, 1.0])).unwrap();
-        assert_eq!(way_of(&c, 0.0, Approach::Above), None, "{w}");
-    }
     for times in 1..=3 {
         let s = sheet(times, 0.0, false);
         for on in [[1.0, 0.3], [0.3, 1.0], [1.0, 1.0]] {
-            let no = told(None, &s, Point2::from_array(on), EndOrder::G3);
-            assert!(matches!(
-                no,
-                Err(SheetBlendError::Refused(SheetBlendRefusal::NoWay))
-            ));
+            assert!(told(&s, on, EndOrder::G3).is_err(), "{on:?}");
         }
         for off in [[0.0, 0.3], [0.3, 0.7], [1.5, 2.0]] {
-            let none = told(None, &s, Point2::from_array(off), EndOrder::G3).unwrap();
-            assert!(none == [0.0; 2], "{off:?}");
+            let none = told(&s, off, EndOrder::G3).unwrap();
+            assert_eq!(none.sides([1.0; 2]), [None; 2], "{off:?}");
         }
     }
 }
@@ -878,59 +825,6 @@ fn a_first_derivative_of_a_few_roundings_keeps_its_way() {
                 is_flat(&f, "a first derivative of a few roundings");
             }
         }
-    }
-}
-
-/// Between the ends too a derivative that all but cancels is read as it is: at 1/2 this cubic's
-/// `u` falls by a rounding of 9, and its second derivative there is 6.
-#[test]
-fn a_derivative_that_all_but_cancels_is_read_exactly() {
-    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-    for (least, sign) in [(9.0_f64.next_down(), -1.0), (9.0_f64.next_up(), 1.0)] {
-        let poles = vec![[12.0, 0.0], [9.0, 1.0], [least, 2.0], [12.0, 3.0]];
-        let c = NurbsCurve::<2>::new(k.clone(), poles, None).unwrap();
-        for inside in [Approach::Above, Approach::Below] {
-            let [x, y] = way_of(&c, 0.5, inside).unwrap();
-            assert!(sign * x > 0.0 && x.abs() < 1e-14 && y > 0.0, "{x}, {y}");
-        }
-    }
-    let poles = vec![[12.0, 0.0], [9.0, 1.0], [9.0, 2.0], [12.0, 3.0]];
-    let c = NurbsCurve::<2>::new(k, poles, None).unwrap();
-    let [x, y] = way_of(&c, 0.5, Approach::Above).unwrap();
-    assert!(x == 0.0 && y > 0.0, "{x}, {y}");
-}
-
-/// t2's curve (1348B), read past its knots, where its end span goes on: over `[-1, 0]` it stays
-/// below `u = 10` and rises in `v`, though within its knots it runs up in both. The derivative at
-/// -1 is `(-0.8, 0.48)`; and the same reversed.
-#[test]
-fn a_curve_past_its_knots_is_read_where_it_is() {
-    let poles = [[10.0, 3.0], [10.5, 3.5], [11.6, 3.8]];
-    let weights = [1.0, 1.0, 1.25];
-    for back in [false, true] {
-        let (mut p, mut w) = (poles.to_vec(), weights.to_vec());
-        let (ends, t, inside, end, sign) = if back {
-            p.reverse();
-            w.reverse();
-            ([-1.0, 0.0], 1.0, Approach::Below, -1.0, -1.0)
-        } else {
-            ([0.0, 1.0], -1.0, Approach::Above, 1.0, 1.0)
-        };
-        let k = KnotVector::new(2, ends.map(|k| vec![k; 3]).concat()).unwrap();
-        let c = NurbsCurve::<2>::new(k, p, Some(w)).unwrap();
-        let [x, y] = way_of(&c, t, inside).unwrap();
-        assert!(sign * x < 0.0 && sign * y > 0.0, "{back}: {x}, {y}");
-        assert!((x / y + 0.8 / 0.48).abs() < 1e-12, "{back}: {x}, {y}");
-        let within = Within {
-            along: [x, y],
-            end: Some(end),
-        };
-        let sides = within.sides([1.0; 2]);
-        assert_eq!(
-            sides,
-            [Some(Approach::Below), Some(Approach::Above)],
-            "{back}"
-        );
     }
 }
 
@@ -1252,12 +1146,11 @@ fn a_crease_is_found_a_period_on_and_at_the_cut() {
         let s = tube(axis, 1.0, 0.0);
         for round in [0.0, 4.0, 8.0, -4.0] {
             let uv = match axis {
-                ParamAxis::U => Point2::new(round, 0.5),
-                ParamAxis::V => Point2::new(0.5, round),
+                ParamAxis::U => [round, 0.5],
+                ParamAxis::V => [0.5, round],
             };
-            assert!(told(None, &s, uv, EndOrder::G0).is_ok(), "{axis:?} {round}");
-            let no = told(None, &s, uv, EndOrder::G1);
-            assert!(no.as_ref().is_err_and(no_way), "{axis:?} {round}: {no:?}");
+            assert!(told(&s, uv, EndOrder::G0).is_ok(), "{axis:?} {round}");
+            assert!(told(&s, uv, EndOrder::G1).is_err(), "{axis:?} {round}");
         }
     }
 }
@@ -1509,124 +1402,6 @@ fn the_uses_of_a_face_are_looked_through_once_and_charged() {
     paid(&b, &rim[rim.len() - 1..], toward, n..n + 20);
     // the whole rim: the face once, then a few units an edge
     paid(&b, &rim, toward, 6 * n..7 * n);
-}
-
-/// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.
-fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
-    let exact = |x: f64| Rational::from_f64(x).unwrap();
-    let from = c.weighted_points().unwrap_or_else(|| c.points());
-    let mut p: Vec<[Rational; 3]> = (0..from.len())
-        .map(|i| [from[i][0], from[i][1], c.weights().map_or(1.0, |w| w[i])].map(exact))
-        .collect();
-    while p.len() > 1 {
-        p = (1..p.len())
-            .map(|i| {
-                [0, 1, 2].map(|k| {
-                    let (a, b) = (&p[i - 1][k], &p[i][k]);
-                    let on = b.checked_sub(a).unwrap().checked_mul(t).unwrap();
-                    a.checked_add(&on).unwrap()
-                })
-            })
-            .collect();
-    }
-    p.remove(0)
-}
-
-/// The way of random curves whose first controls are 0 to 4 roundings apart is the one an exact
-/// evaluation `2^-1280` beside the place finds, at both ends, between them and past them, with
-/// weights and without.
-#[test]
-fn a_way_agrees_with_an_exact_step_along_the_curve() {
-    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut next = |n: u64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed % n
-    };
-    let small = |k: u64| i64::try_from(k).unwrap();
-    // 2^-1280: beside 0 a rounding is 2^-1074
-    let mut tiny = Rational::from_f64(scx_num::rational::scale_by_pow2(1.0, -160)).unwrap();
-    for _ in 0..3 {
-        tiny = tiny.checked_mul(&tiny).unwrap();
-    }
-    let mut still = 0;
-    for case in 0..600 {
-        let degree = 2 + usize::try_from(next(3)).unwrap();
-        let start = [[10.0, 2.0], [0.3, 0.7], [0.0, 1.0 / 3.0]][usize::try_from(next(3)).unwrap()];
-        let mut poles: Vec<[f64; 2]> = (0..=degree)
-            .map(|i| {
-                start.map(|x| match i {
-                    0 => x,
-                    _ if i < degree => ulps(x, small(next(9)) - 4),
-                    _ => x + small(next(5)) as f64 - 2.0,
-                })
-            })
-            .collect();
-        let mut weights: Option<Vec<f64>> = (next(2) == 0).then(|| {
-            (0..=degree)
-                .map(|_| [1.0, 2.0, 3.0, 0.7, 1024.0][usize::try_from(next(5)).unwrap()])
-                .collect()
-        });
-        let (t, inside) = match next(6) {
-            0 => (0.0, Approach::Above),
-            1 => {
-                poles.reverse();
-                if let Some(w) = weights.as_mut() {
-                    w.reverse();
-                }
-                (1.0, Approach::Below)
-            }
-            2 => (0.1, Approach::Above),
-            // past the knots
-            3 => (-0.1, Approach::Above),
-            4 => (1.1, Approach::Below),
-            _ => (0.5, Approach::Below),
-        };
-        let ends = [0.0, 1.0].map(|k| vec![k; degree + 1]).concat();
-        let c =
-            NurbsCurve::<2>::new(KnotVector::new(degree, ends).unwrap(), poles, weights).unwrap();
-        let at = Rational::from_f64(t).unwrap();
-        let on = if inside == Approach::Above {
-            at.checked_add(&tiny)
-        } else {
-            at.checked_sub(&tiny)
-        };
-        let ([x0, y0, w0], [x1, y1, w1]) = (exactly(&c, &at), exactly(&c, &on.unwrap()));
-        let moved = |a: &Rational, b: &Rational| {
-            let d = b
-                .checked_div(&w1)
-                .unwrap()
-                .checked_sub(&a.checked_div(&w0).unwrap());
-            if inside == Approach::Above {
-                d.unwrap()
-            } else {
-                d.unwrap().negated()
-            }
-        };
-        let step = [moved(&x0, &x1), moved(&y0, &y1)];
-        let Some(way) = way_of(&c, t, inside) else {
-            assert!(
-                step.iter().all(Rational::is_zero),
-                "case {case}: a way untold"
-            );
-            still += 1;
-            continue;
-        };
-        for k in 0..2 {
-            if way[k] == 0.0 {
-                // no part of the first term: a higher one, next to nothing beside the other's
-                let scaled = Rational::from_f64(scx_num::rational::scale_by_pow2(1.0, 60)).unwrap();
-                let big = step[k].abs().checked_mul(&scaled).unwrap();
-                let less = big.checked_cmp(&step[1 - k].abs());
-                assert_eq!(less, Some(std::cmp::Ordering::Less), "case {case}: {way:?}");
-            } else {
-                let told = if way[k] > 0.0 { 1 } else { -1 };
-                assert_eq!(told, step[k].signum(), "case {case}: {way:?}");
-            }
-        }
-    }
-    assert!(still < 60, "{still} curves stand still");
 }
 
 /// An edge that leaves the knot for the flat side with a very short first derivative keeps that

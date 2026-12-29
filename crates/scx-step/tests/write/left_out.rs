@@ -54,7 +54,7 @@ fn reread(w: &Written) -> Pmi<FileItem> {
 
 /// The figure the file states for `count`.
 fn stated(w: &Written, count: Count) -> u64 {
-    let all = counts::stated(&w.clone().into_parts().0.exchange);
+    let all = counts::stated(&w.clone().into_parts().0.exchange).stated;
     let [one] = all.iter().filter(|s| s.count == count).collect::<Vec<_>>()[..] else {
         panic!("{count:?} stated once: {all:?}");
     };

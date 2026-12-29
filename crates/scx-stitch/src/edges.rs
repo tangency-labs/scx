@@ -2,8 +2,8 @@
 //! The edge stage (74 §4.3 steps 2 and 3): each sheet edge cut at the other sheets' vertices
 //! that lie within coincidence of its inside, then each pair of edges of two sheets with the
 //! same ends joined where the certified symmetric Hausdorff distance of their curves is
-//! within coincidence. Every distance is a [`Bracket`] from `scx_surface`'s gaps (SU6), so
-//! a pair is proved within, proved beyond, or left [`Left::Undecided`]: never sampled.
+//! within coincidence. The [`Bracket`]s from `scx_surface`'s gaps (SU6) and an exact test
+//! for straight sides at the limit prove a pair within or beyond, or leave it [`Left::Undecided`].
 //!
 //! | solidcore at the pin (`heal/stitch`) | here |
 //! |---|---|
@@ -24,11 +24,9 @@ use scx_brep::{
     FinOrderError, FitCause, Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom,
     VertexId,
 };
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, DecisionSite, Mark, Method, Proofs, Reads, Recorded,
-};
+use scx_num::cert::{BoundSite, Claim, DecisionSite, Mark, Method, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -44,6 +42,7 @@ use scx_surface::{
 use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
+use crate::points::Item;
 use crate::report::{Joined, Left, Split};
 use crate::stitch::{Build, Index, Seam};
 
@@ -455,6 +454,190 @@ fn join_test(
     Ok((test, mark))
 }
 
+/// Rounding a placement can put the two ends of an open straight side on
+/// opposite sides of the gap limit. Do not identify just one end. The interval
+/// here only finds candidates for the joint test, never widens the gap.
+///
+/// Each pair of sides that end at a doubtful pair is asked whether its ends prove it within
+/// the gap ([`line_ends_within`]). A vertex between two sides is the end of both, and stays
+/// identified where either side fits, its far end doubtful or plainly within: taken from the
+/// other side too, the side that joins would be left with its far end only. A side that does
+/// not fit speaks against its ends only where both are doubtful.
+///
+/// Every pair, every edge read and every two sides compared is charged and polled.
+///
+/// # Errors
+///
+/// [`StitchError::Exhausted`] when `budget` runs out and [`StitchError::Cancelled`] when
+/// `stop` is set.
+pub(crate) fn match_ends_at_limit(
+    sheets: &[&Brep],
+    ix: &Index<'_>,
+    pairs: &mut Vec<(usize, usize)>,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    let mut votes = Votes::default();
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for &(i, j) in pairs.iter() {
+        step(budget, stop)?;
+        let (Some(a), Some(b)) = (ix.items.get(i), ix.items.get(j)) else {
+            return Err(StitchError::Defect(StitchDefect::Draft));
+        };
+        if a.operand == b.operand
+            || a.reach > gap
+            || b.reach > gap
+            || !doubtful(a.point, b.point, gap)
+        {
+            continue;
+        }
+        for (it, sides) in [(a, &mut near), (b, &mut far)] {
+            let v = sheets
+                .get(it.operand.index())
+                .and_then(|s| s.vertex(it.vertex))
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            open_sides(v.edges(), it, ix, gap, sides, budget, stop)?;
+        }
+        votes.of((i, j), (&near, &far), ix, gap, budget, stop)?;
+    }
+    pairs.retain(|pair| votes.held.contains(pair) || !votes.apart.contains(pair));
+    Ok(())
+}
+
+/// One unit of work, and a look at `stop`.
+fn step(budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    budget.charge(UNIT)?;
+    stop.check()?;
+    Ok(())
+}
+
+/// Whether rounding leaves open on which side of `gap` the distance of `a` and `b` lies.
+fn doubtful(a: Point3, b: Point3, gap: f64) -> bool {
+    use scx_num::interval::Ivl;
+
+    let placed = |p: Point3| p.map(|x| Ivl::checked(x, x));
+    let distance = (placed(a) - placed(b)).norm();
+    distance.lo <= gap && gap <= distance.hi
+}
+
+/// What the sides at the doubtful pairs say of the pairs at their ends.
+#[derive(Default)]
+struct Votes {
+    /// The ends of a side that fits.
+    held: BTreeSet<(usize, usize)>,
+    /// The ends, both doubtful, of a side not proved to fit.
+    apart: BTreeSet<(usize, usize)>,
+}
+
+impl Votes {
+    /// The votes of each side of `near` with each of `far`, the open sides at the doubtful
+    /// pair `at`.
+    fn of(
+        &mut self,
+        at: (usize, usize),
+        (near, far): (&[Side<'_>], &[Side<'_>]),
+        ix: &Index<'_>,
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StitchError> {
+        for a in near {
+            for b in far {
+                step(budget, stop)?;
+                let open = doubtful(a.point, b.point, gap);
+                let both = ix.coincide(a.end, b.end);
+                let other = paired(a.end, b.end);
+                // Two doubtful ends: the earlier pair has asked this side. An end plainly
+                // within or beyond asks nothing of its own.
+                if !(open || both) || (open && both && other < at) {
+                    continue;
+                }
+                if both && line_ends_within(a.line, b.line, gap) {
+                    self.held.extend([at, other]);
+                } else if open {
+                    self.apart.extend([at, other]);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A line and its parameters in the order the two ends are paired.
+type LinePiece<'a> = (&'a Line, [f64; 2]);
+
+/// An open straight side from a vertex, where the caller's gap governs it.
+struct Side<'a> {
+    /// The item at its other end.
+    end: usize,
+    /// That item's point.
+    point: Point3,
+    line: LinePiece<'a>,
+}
+
+/// The open straight sides among `edges`, those at `from`, into `out` (emptied first).
+fn open_sides<'a>(
+    edges: impl Iterator<Item = scx_brep::Edge<'a>>,
+    from: &Item,
+    ix: &Index<'_>,
+    gap: f64,
+    out: &mut Vec<Side<'a>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    out.clear();
+    for e in edges {
+        step(budget, stop)?;
+        if e.fins().len() != 1 || e.accuracy().is_some_and(|r| r.acc.length().mm() > gap) {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let (v, ts) = if e.start().id() == from.vertex {
+            (e.end(), [lo, hi])
+        } else {
+            (e.start(), [hi, lo])
+        };
+        let (end, it) = ix
+            .item(from.operand.index(), v.id())
+            .and_then(|k| Some((k, ix.items.get(k)?)))
+            .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        if it.reach <= gap {
+            out.push(Side {
+                end,
+                point: it.point,
+                line: (line, ts),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A correspondence of the ends bounds the whole distance of two segments:
+/// at equal fractions their displacement is a convex combination of the two
+/// end displacements. Use the line records themselves (not rounded points or
+/// the vertices a merge has moved), and compare squares without rounding.
+fn line_ends_within((a, ta): LinePiece<'_>, (b, tb): LinePiece<'_>, allowance: f64) -> bool {
+    use scx_num::expansion::{Expansion, add3, difference3, dot3, scale3, sub3, vec3};
+
+    let r = Expansion::of(allowance);
+    let limit = r.mul(&r);
+    let delta = difference3(a.origin(), b.origin());
+    ta.into_iter().zip(tb).all(|(s, t)| {
+        let u = scale3(&vec3(a.direction()), &Expansion::of(s));
+        let v = scale3(&vec3(b.direction()), &Expansion::of(t));
+        let d = add3(&delta, &sub3(&u, &v));
+        dot3(&d, &d).sub(&limit).sign() <= 0
+    })
+}
+
 /// Whether two pieces lie within `allowance` of each other, each of the other: both directed
 /// gaps, the symmetric one the larger. Lines are read in closed form, any other pair by
 /// [`join_test`], whose mark it gives.
@@ -471,7 +654,7 @@ fn pair_test(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Test, Option<Mark>), StitchError> {
-    let (Curve::Line(_), Curve::Line(_)) = (ei.curve, ej.curve) else {
+    let (Curve::Line(a), Curve::Line(b)) = (ei.curve, ej.curve) else {
         return join_test(proofs, (ei, pi), (ej, pj), allowance, mine, budget, stop);
     };
     // A point's distance from a segment is convex along another segment, so each directed gap
@@ -499,6 +682,17 @@ fn pair_test(
             )
         })?;
         both = larger(both, test(r, allowance, e.operand(), Entity::Edge(e.id))?);
+    }
+    // A rounded bracket can straddle even an exactly equal gap. A proved
+    // correspondence makes the allowance itself a certified upper bound.
+    if let Test::Open(_, _, None) = both {
+        let ta = [pi.interval.min(), pi.interval.max()];
+        let [lo, hi] = [pj.interval.min(), pj.interval.max()];
+        if line_ends_within((a, ta), (b, [lo, hi]), allowance)
+            || line_ends_within((a, ta), (b, [hi, lo]), allowance)
+        {
+            both = Test::Within(allowance);
+        }
     }
     Ok((both, None))
 }
@@ -1887,20 +2081,18 @@ impl<'a> Build<'a> {
                 Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => gap.upper(),
                 Err(_) => return Ok(None),
             };
-            let bound = Length::from_mm(gap);
-            let (true, Some(acc)) = (gap <= near, Accuracy::new(bound)) else {
+            let (true, Some(rec)) = (
+                gap <= near,
+                Recorded::certified(
+                    Claim::PcurveOnSurface,
+                    Method::Interval,
+                    Length::from_mm(gap),
+                ),
+            ) else {
                 return Ok(None);
             };
             far = far.max(gap);
-            bounds.push(Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::PcurveOnSurface,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            }));
+            bounds.push(Arc::new(rec));
         }
         self.draft
             .edit_face(f, |rec| {
@@ -2320,5 +2512,204 @@ mod tests {
             };
             assert_eq!(order_proved(&d, &ways, ZONE), Ok(false), "edge {at}");
         }
+    }
+
+    /// A flat sheet in `z = 0` of the polygon `p`, each side a line over 0 to 1.
+    fn polygon(p: &[[f64; 2]]) -> Brep {
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let p: Vec<Point3> = p.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect();
+        let vs: Vec<_> = p
+            .iter()
+            .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+            .collect();
+        let uses = (0..p.len())
+            .map(|i| {
+                let j = (i + 1) % p.len();
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(p[i], p[j] - p[i]).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [vs[i], vs[j]])).unwrap();
+                EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN))
+            })
+            .collect();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let f = d
+            .add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(frame)),
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        d.write_pcurves(f, &Document::default()).unwrap();
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// The items of `sheets` within `gap`, and where each sheet's start.
+    fn items(sheets: &[&Brep], gap: f64) -> (Vec<Item>, Vec<usize>) {
+        let (mut items, mut start) = (Vec::new(), Vec::new());
+        for (i, s) in (0..).zip(sheets) {
+            start.push(items.len());
+            items.extend(s.vertices().map(|v| Item {
+                operand: Operand::from_raw(i),
+                vertex: v.id(),
+                point: v.point(),
+                reach: gap,
+            }));
+        }
+        start.push(items.len());
+        (items, start)
+    }
+
+    const GAP: f64 = 1.0 / 8192.0;
+    const OVER: f64 = 1.0 / 1_099_511_627_776.0;
+
+    /// Facing sides of two edges each: the lower ones [`GAP`] / 2 apart at the bottom and
+    /// [`GAP`] in the middle, the upper ones [`GAP`] apart and out of line by [`OVER`] at the
+    /// top, which rounding hides. `reversed` mirrors them, the vertices in the other order.
+    fn chains(reversed: bool) -> [Brep; 2] {
+        [
+            [
+                [0.0, -1.0],
+                [0.0, 0.0],
+                [0.0, 1.0],
+                [-1.0, 1.0],
+                [-1.0, -1.0],
+            ],
+            [
+                [1.0, -1.0],
+                [1.0, 1.0],
+                [GAP, 1.0 + OVER],
+                [GAP, 0.0],
+                [GAP / 2.0, -1.0],
+            ],
+        ]
+        .map(|mut p| {
+            if reversed {
+                p.reverse();
+                p = p.map(|[x, y]| [x, -y]);
+            }
+            polygon(&p)
+        })
+    }
+
+    /// The lower side fits, its bottom plainly within, so the middle pair stays although the
+    /// upper side speaks against it; only the top pair goes (#2386).
+    #[test]
+    fn a_side_that_fits_keeps_an_end_its_neighbour_does_not() {
+        for reversed in [false, true] {
+            let [a, b] = chains(reversed);
+            for sheets in [[&a, &b], [&b, &a]] {
+                let (items, start) = items(&sheets, GAP);
+                let ix = Index {
+                    items: &items,
+                    start: &start,
+                    group_of: Vec::new(),
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut pairs = crate::points::pairs(&items, &mut budget, &stop).unwrap();
+                assert_eq!(pairs.len(), 3, "bottom, middle and top enter");
+                match_ends_at_limit(&sheets, &ix, &mut pairs, GAP, &mut budget, &stop).unwrap();
+                let mut ys: Vec<f64> = pairs
+                    .iter()
+                    .map(|&(i, _)| {
+                        if reversed {
+                            -items[i].point.y
+                        } else {
+                            items[i].point.y
+                        }
+                    })
+                    .collect();
+                ys.sort_by(f64::total_cmp);
+                assert_eq!(ys, [-1.0, 0.0], "reversed {reversed}");
+            }
+        }
+    }
+
+    /// Two squares [`GAP`] apart: each of the four walks is charged to the last step and no
+    /// further, and stops where it is asked to, whether or not anything is found.
+    #[test]
+    fn the_walk_at_the_limit_is_charged_and_stopped_at_every_step() {
+        let a = polygon(&[[-1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [-1.0, 1.0]]);
+        let b = polygon(&[[GAP, 0.0], [1.0, 0.0], [1.0, 1.0], [GAP, 1.0]]);
+        let sheets = [&a, &b];
+        let (items, start) = items(&sheets, GAP);
+        let ix = Index {
+            items: &items,
+            start: &start,
+            group_of: Vec::new(),
+        };
+        let clear = Stop::new();
+        let found = crate::points::pairs(&items, &mut Budget::unlimited(), &clear).unwrap();
+        let run = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let mut pairs = found.clone();
+            match_ends_at_limit(&sheets, &ix, &mut pairs, GAP, &mut budget, stop)
+                .map(|()| (pairs, budget.used()))
+        };
+        // Two pairs; at each two edges a vertex, and two by two sides.
+        let work = 2 * (1 + 2 + 2 + 4);
+        assert_eq!(run(work, &clear), Ok((found.clone(), work)));
+        for short in 0..work {
+            assert!(
+                matches!(run(short, &clear), Err(StitchError::Exhausted { .. })),
+                "{short}"
+            );
+        }
+        let set = Stop::new();
+        set.set();
+        // Pairs that ask nothing (each vertex with itself), and sides that find nothing.
+        let mut idle = vec![(0, 0); 3];
+        let on = |pairs: &mut Vec<_>, limit, stop: &Stop| {
+            match_ends_at_limit(&sheets, &ix, pairs, GAP, &mut Budget::new(limit), stop)
+        };
+        assert_eq!(on(&mut idle, 3, &set), Err(StitchError::Cancelled));
+        assert!(matches!(
+            on(&mut idle, 2, &clear),
+            Err(StitchError::Exhausted { .. })
+        ));
+        assert_eq!(on(&mut idle, 3, &clear), Ok(()));
+
+        // Edges the gap does not govern are paid for as they are passed: the last of them runs
+        // the grant out, and a stop set as the second is read is seen there.
+        let (from, v) = (&items[0], a.vertex(items[0].vertex).unwrap());
+        let mut sides = Vec::new();
+        let small = GAP / 2.0;
+        let mut short = Budget::new(1);
+        assert!(matches!(
+            open_sides(v.edges(), from, &ix, small, &mut sides, &mut short, &clear),
+            Err(StitchError::Exhausted { .. })
+        ));
+        let (stop, mut seen) = (Stop::new(), 0);
+        let edges = v.edges().chain(v.edges()).inspect(|_| {
+            seen += 1;
+            if seen == 2 {
+                stop.set();
+            }
+        });
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            open_sides(edges, from, &ix, small, &mut sides, &mut budget, &stop),
+            Err(StitchError::Cancelled)
+        );
+        assert_eq!((sides.len(), budget.used()), (0, 2));
+
+        // Two sides against two: the last runs the grant out, and a stop is seen at the first.
+        open_sides(v.edges(), from, &ix, GAP, &mut sides, &mut budget, &clear).unwrap();
+        let mut votes = Votes::default();
+        let both = (sides.as_slice(), sides.as_slice());
+        assert_eq!(sides.len(), 2);
+        assert_eq!(
+            votes.of((0, 0), both, &ix, GAP, &mut Budget::unlimited(), &set),
+            Err(StitchError::Cancelled)
+        );
+        assert!(matches!(
+            votes.of((0, 0), both, &ix, GAP, &mut Budget::new(3), &clear),
+            Err(StitchError::Exhausted { .. })
+        ));
     }
 }

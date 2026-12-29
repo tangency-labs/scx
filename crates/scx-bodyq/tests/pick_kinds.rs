@@ -10,9 +10,13 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeMap;
+
 use crate::common;
 
-use scx_bodyq::{BodyqError, BodyqRefusal, Picked, RayPicked, pick, pick_at};
+use scx_bodyq::{
+    BodyqError, BodyqRefusal, BodyqUnsupported, Picked, RayPicked, pick, pick_at, pick_first,
+};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, RegionId, ShellRecord,
     VertexId, VertexRecord,
@@ -20,8 +24,11 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 const KINDS: [EntityKind; 3] = [EntityKind::Face, EntityKind::Edge, EntityKind::Vertex];
 
@@ -206,8 +213,7 @@ fn every_hit_is_of_the_kind_asked_for_and_in_the_order_promised() {
             for want in KINDS {
                 for a in [0.0, 0.3, 2.0, 50.0] {
                     let hits = ray(&body, o, to - o, want, a);
-                    // Not judged of an edge or a face: how far one beside the ray's start is.
-                    let far = |h: &RayPicked| want == EntityKind::Vertex && h.distance > a + CLEAR;
+                    let far = |h: &RayPicked| h.distance > a + CLEAR;
                     assert!(
                         hits.iter()
                             .all(|h| h.entity.kind() == want && h.depth >= 0.0 && !far(h)),
@@ -411,4 +417,212 @@ fn picks_charge_the_same_work_each_time_and_fail_one_unit_short_of_it() {
             }
         }
     }
+}
+
+/// The made bodies, and each of them mirrored: the curved faces there have their frames' other
+/// sense, by which a cone narrows the other way along its frame's z.
+fn made_and_mirrored() -> Vec<(String, Brep)> {
+    let doc = Document::default();
+    let mut out = Vec::new();
+    for (name, body, _) in common::primitives() {
+        let mut d = body.edit();
+        let square = Vec3::new(0.6, 0.0, 0.8);
+        let mirror = Affine::reflection(Point3::new(1.0, 2.0, 3.0), square).unwrap();
+        d.transform(&mirror, &doc).unwrap();
+        out.push((format!("{name} mirrored"), finish(d)));
+        out.push((name, body));
+    }
+    let cones = |sense: Sense| {
+        let faces = out.iter().flat_map(|(_, b)| b.faces());
+        faces
+            .filter(|f| matches!(f.surface(), Surface::Cone(c) if c.sense() == sense))
+            .count()
+    };
+    assert!(cones(Sense::Forward) > 0 && cones(Sense::Reversed) > 0);
+    out
+}
+
+/// What a pick gave, or `None` where it says that it could not decide. Any other error is a fault.
+#[track_caller]
+fn decided<T>(r: Result<T, BodyqError>, what: &str) -> Option<T> {
+    match r {
+        Ok(hits) => Some(hits),
+        Err(BodyqError::Unsupported(BodyqUnsupported::RayUndecided { .. })) => None,
+        Err(e) => panic!("{what}: {e:?}"),
+    }
+}
+
+/// The least of `hits`' distances for each entity.
+fn least_by(hits: impl Iterator<Item = (Entity, f64)>) -> BTreeMap<Entity, f64> {
+    let mut out = BTreeMap::new();
+    for (e, d) in hits {
+        let least = out.entry(e).or_insert(f64::INFINITY);
+        *least = d.min(*least);
+    }
+    out
+}
+
+/// Every ray against `pick_at` of 300 points along it: a face or an edge is picked where one of
+/// the points has it within the aperture, no farther than any point is and no farther than the
+/// aperture. Half the rays start within the body's box and half beside it, so many start within
+/// the aperture of something they leave. The bodies are mirrored too. On a cone or a torus `pick` may
+/// give the shallower of two dips near each other (its module says so): those are counted, and few.
+#[test]
+fn each_hit_is_the_nearest_of_a_scan_along_the_ray_and_within_the_aperture() {
+    let mut r = Draws(5);
+    let (mut judged, mut from_start) = (0, 0);
+    let (mut rays, mut undecided, mut round, mut shallower) = (0, 0, 0, 0);
+    for (name, b) in made_and_mirrored() {
+        for k in 0..60 {
+            let a = 0.2 + 1.8 * r.next();
+            let o = r.near(&b, f64::from(k % 2));
+            let d = Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5);
+            let u = d.normalized().unwrap().as_vec();
+            let long = b.bounding_box().unwrap().max_distance_to_point(o) + a;
+            let along: Vec<Point3> = (0..300)
+                .map(|k| o + u * (long * f64::from(k) / 299.0))
+                .collect();
+            // A place of the ray is at most half a step from a point of the scan.
+            let slack = long / 598.0 + CLEAR;
+            let rounded = |e: Entity| {
+                let of = |f: scx_brep::Face<'_>| {
+                    matches!(f.surface(), Surface::Cone(_) | Surface::Torus(_))
+                };
+                matches!(e, Entity::Face(f) if b.face(f).is_some_and(of))
+            };
+            for want in [EntityKind::Face, EntityKind::Edge] {
+                let what = format!("{name} {want:?} aperture {a} from {o:?} along {u:?}");
+                let (mut w, stop) = (Budget::unlimited(), Stop::new());
+                let aperture = Length::from_mm(a);
+                rays += 1;
+                let hits = pick(&b, o, d, want, aperture, &mut w, &stop);
+                let Some(hits) = decided(hits, &what) else {
+                    undecided += 1;
+                    continue;
+                };
+                for h in &hits {
+                    assert!(h.distance <= a + CLEAR, "{what}: {h:?}");
+                    // The place given is that far from the ray at the depth given, and nowhere
+                    // on the ray is nearer to it.
+                    let off = (o + u * h.depth).distance(h.at);
+                    assert!((off - h.distance).abs() < CLEAR, "{what}: {h:?}");
+                    let depth = (h.at - o).dot(u).max(0.0);
+                    let nearer = (o + u * depth).distance(h.at) < h.distance - CLEAR;
+                    assert!(!nearer || rounded(h.entity), "{what}: {h:?}");
+                }
+                from_start += hits
+                    .iter()
+                    .filter(|h| h.depth == 0.0 && h.distance > 0.0)
+                    .count();
+                let got = least_by(hits.iter().map(|h| (h.entity, h.distance)));
+                let near = pick_at(&b, &along, want, aperture, &mut w, &stop).unwrap();
+                let scan = least_by(near.iter().flatten().map(|p| (p.entity, p.distance)));
+                for (e, least) in scan {
+                    // A collapsed edge is its vertex's to pick.
+                    let collapsed =
+                        |e: scx_brep::Edge<'_>| !matches!(e.shape(), EdgeShape::Curve { .. });
+                    if matches!(e, Entity::Edge(e) if b.edge(e).is_some_and(collapsed)) {
+                        continue;
+                    }
+                    let rounded = rounded(e);
+                    round += usize::from(rounded);
+                    match got.get(&e) {
+                        Some(d) if rounded && *d > least + CLEAR => shallower += 1,
+                        Some(d) => assert!(*d <= least + CLEAR, "{what}: {e:?} {d} {least}"),
+                        None => assert!(least > a - slack, "{what}: {e:?} missed at {least}"),
+                    }
+                    judged += 1;
+                }
+            }
+        }
+    }
+    assert!(judged > 6000 && from_start > 2000, "{judged} {from_start}");
+    // Each of these bodies is decided from everywhere. Two hits on the tori were the shallower dip
+    // when this was written.
+    assert_eq!((rays, undecided), (5040, 0));
+    assert!(round > 900 && shallower <= 2, "{round} {shallower}");
+}
+
+/// `pick_first` is the first of `pick` where a ray starts beside a face and leaves it too.
+#[test]
+fn the_first_face_is_the_first_of_all_beside_the_start() {
+    let mut r = Draws(11);
+    let (mut rays, mut undecided) = (0, 0);
+    for (name, b) in made_and_mirrored() {
+        for _ in 0..40 {
+            let (o, a) = (r.near(&b, 0.5), Length::from_mm(r.next()));
+            let d = Vec3::new(r.next() - 0.5, r.next() - 0.5, r.next() - 0.5);
+            let (mut w, stop) = (Budget::unlimited(), Stop::new());
+            let all = pick(&b, o, d, EntityKind::Face, a, &mut w, &stop);
+            rays += 1;
+            let Some(all) = decided(all, &name) else {
+                undecided += 1;
+                continue;
+            };
+            let first = pick_first(&b, o, d, a, &mut w, &stop).unwrap();
+            assert_eq!(first, all.first().copied(), "{name} from {o:?} along {d:?}");
+        }
+    }
+    assert_eq!((rays, undecided), (1680, 0));
+}
+
+/// A wire behind the ray's start and to its side: 0.9 each way is 1.27 off, though it is in the
+/// tube of radius 1 about the ray's line.
+#[test]
+fn a_wire_beside_the_start_is_picked_by_its_distance_and_not_by_the_tube() {
+    let mut d = Draft::new();
+    let y = Point3::new(0.0, 0.9, -0.9);
+    let wire = add_wire(&mut d, y - Vec3::X * 5.0, y + Vec3::X * 5.0);
+    let body = finish(d);
+    let go = |a| ray(&body, Point3::ORIGIN, Vec3::Z, EntityKind::Edge, a);
+    let off = 0.9 * 2.0_f64.sqrt();
+    assert_eq!(go(1.0), []);
+    assert_eq!(go(off - CLEAR), []);
+    let hits = go(off + CLEAR);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!((hits[0].entity, hits[0].depth), (Entity::Edge(wire), 0.0));
+    assert!((hits[0].distance - off).abs() < 1e-9);
+}
+
+/// A ray that starts over the middle of a flat face and leaves it: the start is its nearest
+/// place, 0.25 off, and the edges are farther than 0.7. Turned round it crosses the face.
+#[test]
+fn a_ray_that_leaves_a_face_it_starts_beside_picks_it_at_its_start() {
+    let (_, block, _) = common::primitives()
+        .into_iter()
+        .find(|p| p.0.contains("block"))
+        .unwrap();
+    let mut judged = 0;
+    for f in block.faces() {
+        let Surface::Plane(_) = f.surface() else {
+            continue;
+        };
+        let ends = f.uses().flat_map(|u| u.edge().ends()).collect::<Vec<_>>();
+        let sum = ends.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, v| {
+            s + (block.vertex(*v).unwrap().point() - Point3::ORIGIN)
+        });
+        #[allow(clippy::cast_precision_loss)]
+        let middle = Point3::ORIGIN + sum * (1.0 / ends.len() as f64);
+        let b = block.bounding_box().unwrap();
+        let centre = Point3::new(
+            0.5 * (b.x_min() + b.x_max()),
+            0.5 * (b.y_min() + b.y_max()),
+            0.5 * (b.z_min() + b.z_max()),
+        );
+        let out = (middle - centre).normalized().unwrap().as_vec();
+        let o = middle + out * 0.25;
+        let hits = ray(&block, o, out, EntityKind::Face, 0.3);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].entity, hits[0].depth), (Entity::Face(f.id()), 0.0));
+        assert!((hits[0].distance - 0.25).abs() < 1e-9 && hits[0].at.distance(middle) < 1e-9);
+        assert_eq!(ray(&block, o, out, EntityKind::Face, 0.2), []);
+        let back = ray(&block, o, -out, EntityKind::Face, 0.3);
+        assert_eq!(
+            (back[0].entity, back[0].distance),
+            (Entity::Face(f.id()), 0.0)
+        );
+        assert!((back[0].depth - 0.25).abs() < 1e-9);
+        judged += 1;
+    }
+    assert_eq!(judged, 6);
 }

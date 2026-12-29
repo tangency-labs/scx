@@ -5,11 +5,17 @@
 //!
 //! **The face's frame.** Along a held curve each point has the frame of the face beside it
 //! (the pin's `end_frame` and `EdgeFaces::frame`): the edge of the chain nearest the point,
-//! the point's foot on that edge's one face (an open edge: the pin refuses an edge between
-//! two faces, "G1 and G2 need an open edge"), the face's normal `n` there, the curve's unit
-//! tangent `t` in the tangent plane, and the direction out of the face across the edge,
-//! `b = t_loop x n`, with `t_loop` the tangent in the sense the face's loop runs (loops run
-//! counter-clockwise about the surface's natural normal).
+//! the point's foot on that edge, placed on its one face by the edge's pcurve (an open edge:
+//! the pin refuses an edge between two faces, "G1 and G2 need an open edge"), the face's normal
+//! `n` there, the curve's unit tangent `t` in the tangent plane, and the direction out of the
+//! face across the edge, `b = t_loop x n`, with `t_loop` the tangent in the sense the face's
+//! loop runs (loops run counter-clockwise about the surface's natural normal).
+//!
+//! **The side.** Every derivative of the surface is read on the face's own side
+//! ([`KeptSide`]): a face may end at a knot of its surface, and the piece past it is no part of
+//! the face (issue #1479). Where the edge crosses a knot between its ends the face has both
+//! pieces, and the one the surface's tangent across comes from is read: the section through that
+//! point goes on from the face's own section there.
 //!
 //! **The derivatives across.** The pin's natural condition: with `step` the chord from the
 //! held curve to its neighbour at the same parameter (from the neighbour at the last curve)
@@ -54,7 +60,7 @@
 //! | `network::EndCondition::natural` | [`loft_curves_across`] (`Held::targets`) whole |
 //! | `network::EndCondition::derivatives_framed` | `Held::targets`, `crossing` whole |
 //! | `network::EndCondition::scale` | `Held::scale` whole |
-//! | `network::end_frame`, `boundary_network::EdgeFaces::frame` | `FaceAlong::frame` partial: the foot by [`Surface::invert`], `II` by [`Surface::normal_curvature`] |
+//! | `network::end_frame`, `boundary_network::EdgeFaces::frame` | `FaceAlong::frame`, `Frame::bend` partial: the foot on the edge and its pcurve, `II` by [`Surface::normal_curvature`] on the face's own side (the pin reads above a knot whichever side the face is on) |
 //! | `network::fit_direction` | `fit_across`, replaced: the fits here are of fields, free at the ends as the pin's; its end derivatives, G2 end floor and lean rules act only on refitted curves, and every curve stays exact here |
 //! | `network::Mesh` (`parts`, `interval`, `at`, `breaks`, `width`, `split`, `grade`) | `Mesh` whole (`grade`'s G2 end floor guards refitted curves only, as above) |
 //! | `network::breaks_at`, `network::breaks_at_joint` | `breaks_at`, `breaks_at_joint` whole for fields (the curve-tangent branch: curves are exact here) |
@@ -63,9 +69,11 @@
 //! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted; held both ways G1 (#23840) with the creased-corner check `creased_corner` and the weighted residuals (`weighted`); tangent strength (`AcrossFace::strength`, the placements' end factors `super::monotone`) and the fold check (`super::folds`) |
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -73,8 +81,8 @@ use scx_nurbs::fit::{self, End, interpolate_on};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate_rows};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
+use scx_surface::{KeptSide, NoSide, Surface};
 
 use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
 use super::gordon::{
@@ -156,7 +164,8 @@ const FIT_SHARE: f64 = 1e-4;
 /// [`super::loft_curves`]'s; [`PatchRefusal::NotEdge`] for an edge not of the body or with no
 /// curve, [`PatchRefusal::NotOpen`] for one that does not bound exactly one face,
 /// [`PatchRefusal::OffFace`] where the face has no normal at a point of the curve or the curve
-/// runs along it, [`PatchRefusal::TurnsBack`] where the tangent across would turn back over
+/// runs along it, [`PatchRefusal::NoSide`] where which side of a knot the face lies on is not
+/// determined, [`PatchRefusal::TurnsBack`] where the tangent across would turn back over
 /// the face; [`PatchUnsupported::AcrossOrder`] for [`EndOrder::G3`],
 /// [`PatchUnsupported::AcrossFit`] where the derivatives cannot be fitted in 512 spans.
 pub fn loft_curves_across(
@@ -306,13 +315,26 @@ fn line_span(points: &[[f64; 4]], from: usize, to: usize) -> Result<Vec<[f64; 4]
         .ok_or(defect("the rows"))
 }
 
-/// The face beside a held curve: a few points of each edge, with the edge's face and the
-/// tangent in the sense its loop runs.
+/// The face beside a held curve: the edges it runs along.
 struct FaceAlong<'a> {
-    /// For each edge: its face's surface and its samples (point, loop tangent).
-    edges: Vec<(&'a Surface, Vec<(Point3, Vec3)>)>,
+    edges: Vec<Beside<'a>>,
+    /// The highest derivative of the face that is held.
+    most: usize,
     /// The held curve, for the refusals.
     curve: usize,
+}
+
+/// One edge of a held curve's chain, with its face.
+struct Beside<'a> {
+    curve: &'a Curve,
+    over: Extent1d,
+    /// The sense the face's loop runs it in.
+    sense: Sense,
+    surface: &'a Surface,
+    /// The edge on the surface.
+    geom: &'a UseGeom,
+    /// Points of the edge, by which the edge nearest a point is chosen.
+    samples: Vec<Point3>,
 }
 
 /// The face's frame at a point of a held curve.
@@ -320,9 +342,20 @@ struct Frame<'a> {
     n: Vec3,
     t: Vec3,
     b: Vec3,
-    /// The face's surface and the point's foot on it.
+    /// The face's surface, the point's place on it and the side of the edge there the face is on.
     surface: &'a Surface,
     uv: Point2,
+    side: KeptSide,
+}
+
+impl Frame<'_> {
+    /// The face's normal curvature along `d`, a tangent of what goes on from it, about the
+    /// surface's natural normal; `None` where it has none.
+    fn bend(&self, d: Vec3) -> Result<Option<f64>, NoSide> {
+        let sides = self.side.sides_toward(self.surface, self.uv, d)?;
+        let bend = self.surface.normal_curvature(self.uv, sides, d);
+        Ok(bend.map(|b| b.along))
+    }
 }
 
 impl<'a> FaceAlong<'a> {
@@ -346,19 +379,22 @@ impl<'a> FaceAlong<'a> {
             };
             let (lo, hi) = (interval.min(), interval.max());
             let samples = (0..=EDGE_SAMPLES)
-                .map(|i| {
-                    let t = lo + (hi - lo) * i as f64 / EDGE_SAMPLES as f64;
-                    let jet = c.jet::<1>(t, Approach::Above);
-                    let d = match u.sense() {
-                        Sense::Forward => jet.d[0],
-                        Sense::Reversed => -jet.d[0],
-                    };
-                    (jet.point, d)
-                })
+                .map(|i| c.point(lo + (hi - lo) * i as f64 / EDGE_SAMPLES as f64))
                 .collect();
-            edges.push((u.face().surface(), samples));
+            edges.push(Beside {
+                curve: c,
+                over: *interval,
+                sense: u.sense(),
+                surface: u.face().surface(),
+                geom: u.geom(),
+                samples,
+            });
         }
-        Ok(Self { edges, curve })
+        Ok(Self {
+            edges,
+            most: a.order.conditions() - 1,
+            curve,
+        })
     }
 
     /// The frame at `p`, where the held curve runs along `tangent` (the pin's `end_frame`).
@@ -366,24 +402,47 @@ impl<'a> FaceAlong<'a> {
         &self,
         p: Point3,
         tangent: Vec3,
-        near: Option<Point2>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Frame<'a>, PatchError> {
         let off = PatchError::Refused(PatchRefusal::OffFace { curve: self.curve });
-        let mut best: Option<(f64, &'a Surface, Vec3)> = None;
-        for &(s, ref samples) in &self.edges {
-            for &(q, d) in samples {
+        let mut best: Option<(f64, &Beside<'a>)> = None;
+        for e in &self.edges {
+            for q in &e.samples {
                 let dist = q.distance(p);
-                if best.is_none_or(|(b, _, _)| dist < b) {
-                    best = Some((dist, s, d));
+                if best.is_none_or(|(b, _)| dist < b) {
+                    best = Some((dist, e));
                 }
             }
         }
-        let (_, s, along) = best.ok_or(defect("an edge sample"))?;
-        let uv = s.invert(p, near, None, budget, stop)?.into_foot().at;
+        let (_, e) = best.ok_or(defect("an edge sample"))?;
+        let near = e.curve.invert_within(p, Some(&e.over), budget, stop);
+        let at = near
+            .and_then(|i| e.curve.foot_within_metered(&e.over, p, i, budget, stop))
+            .map_err(|cause| match cause {
+                CurveError::Exhausted(x) => PatchError::Exhausted(x),
+                CurveError::Stopped => PatchError::Stopped,
+                other => PatchError::Make(other.into()),
+            })?
+            .at;
+        let inside = if at >= e.over.max() {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let along = e.curve.jet::<1>(at, inside).d[0] * e.sense.sign();
+        let s = e.surface;
+        let no_side = |NoSide| PatchError::Refused(PatchRefusal::NoSide { curve: self.curve });
+        let (uv, side) = match e.geom {
+            UseGeom::Pcurve { curve, .. } => {
+                let side =
+                    KeptSide::at(s, curve, e.over, e.sense, at, self.most).map_err(no_side)?;
+                (curve.point(at), side)
+            }
+            UseGeom::Point(uv) => (*uv, KeptSide::new([0.0; 2], None)),
+        };
         let n = s
-            .normal(uv, [Approach::Above; 2])
+            .normal(uv, side.sides_across(s, uv, along).map_err(no_side)?)
             .ok_or_else(|| off.clone())?
             .as_vec();
         let t = (tangent - n * tangent.dot(n))
@@ -398,6 +457,7 @@ impl<'a> FaceAlong<'a> {
             b,
             surface: s,
             uv,
+            side,
         })
     }
 }
@@ -471,13 +531,7 @@ impl<'a> Held<'a, '_> {
     /// The pin's `natural`: `a = |step| / gap` (negated at the last curve), `c = step . t / gap`,
     /// both times the strength; with no neighbour, `a = c = 0` (the field is then the cross
     /// curves' own, through the corrections).
-    fn natural(
-        &self,
-        x: f64,
-        near: &mut Option<Point2>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Natural<'a>, PatchError> {
+    fn natural(&self, x: f64, budget: &mut Budget, stop: &Stop) -> Result<Natural<'a>, PatchError> {
         let [h, dh] = self
             .curve
             .derivs::<2>(x, Approach::Above)
@@ -492,8 +546,7 @@ impl<'a> Held<'a, '_> {
             dh[1] * w - h[1] * dh[3],
             dh[2] * w - h[2] * dh[3],
         );
-        let f = self.face.frame(p, tangent, *near, budget, stop)?;
-        *near = Some(f.uv);
+        let f = self.face.frame(p, tangent, budget, stop)?;
         let Some((neighbour, gap)) = self.neighbour else {
             return Ok(Natural {
                 f,
@@ -527,11 +580,10 @@ impl<'a> Held<'a, '_> {
     fn targets(
         &self,
         x: f64,
-        near: &mut Option<Point2>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<([[f64; 4]; 2], f64), PatchError> {
-        let Natural { f, p, w, a, c } = self.natural(x, near, budget, stop)?;
+        let Natural { f, p, w, a, c } = self.natural(x, budget, stop)?;
         let [da, dc, kb, kt, dw, ddw] = match &self.fix {
             Some(fix) => fix
                 .point(x, Approach::Above)
@@ -541,13 +593,12 @@ impl<'a> Held<'a, '_> {
         let (a, c) = (a + da, c + dc);
         let d1 = f.b * a + f.t * c;
         let d2 = if self.second {
+            let curve = self.face.curve;
             let bend = f
-                .surface
-                .normal_curvature(f.uv, [Approach::Above; 2], d1)
-                .ok_or(PatchError::Refused(PatchRefusal::OffFace {
-                    curve: self.face.curve,
-                }))?;
-            f.n * (bend.along * d1.length_squared()) + f.b * kb + f.t * kt
+                .bend(d1)
+                .map_err(|NoSide| PatchError::Refused(PatchRefusal::NoSide { curve }))?
+                .ok_or(PatchError::Refused(PatchRefusal::OffFace { curve }))?;
+            f.n * (bend * d1.length_squared()) + f.b * kb + f.t * kt
         } else {
             Vec3::new(0.0, 0.0, 0.0)
         };
@@ -562,10 +613,9 @@ impl<'a> Held<'a, '_> {
     /// back over the face (the pin's `scale`).
     fn scale(&self, budget: &mut Budget, stop: &Stop) -> Result<[f64; 2], PatchError> {
         let mut big = [0.0_f64; 2];
-        let mut near = None;
         for k in 0..=SCALE_SAMPLES {
             let x = k as f64 / SCALE_SAMPLES as f64;
-            let ([d1, d2], out) = self.targets(x, &mut near, budget, stop)?;
+            let ([d1, d2], out) = self.targets(x, budget, stop)?;
             if out.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                 return Err(PatchError::Refused(PatchRefusal::TurnsBack {
                     curve: self.face.curve,
@@ -930,10 +980,8 @@ fn fit_across(
     }
     let mut mesh = Mesh::new(base, m0)?;
     let joints = joints_of(h.curve);
-    let mut near = None;
-    let mut value = |x: f64| -> Result<[[f64; 4]; 2], PatchError> {
-        Ok(h.targets(x, &mut near, budget, stop)?.0)
-    };
+    let mut value =
+        |x: f64| -> Result<[[f64; 4]; 2], PatchError> { Ok(h.targets(x, budget, stop)?.0) };
     // The joints where a derivative breaks, each side read at the last level of equal spans
     // of its base interval: grading does not cross them.
     let level_k = mesh.parts(last)? as f64;
@@ -1165,11 +1213,10 @@ pub(super) fn network_holds(
         } else {
             Approach::Below
         };
-        let mut near = None;
         let mut rows: Vec<[f64; 6]> = Vec::with_capacity(vs.len());
         let place = |l: usize| places.get(end).and_then(|p| p.get(l)).copied().flatten();
         for (l, (cross, &x)) in vs.iter().zip(u_at).enumerate() {
-            let nat = h.natural(x, &mut near, budget, stop)?;
+            let nat = h.natural(x, budget, stop)?;
             let row = crossing(&h, &nat, cross, place(l), vk, side, cross_first + l, size)?;
             rows.push(row);
         }
@@ -1240,9 +1287,7 @@ pub(super) fn creased_corner(
             dh[1] * w - h[1] * dh[3],
             dh[2] * w - h[2] * dh[3],
         );
-        *n = FaceAlong::new(face, id)?
-            .frame(p, tangent, None, budget, stop)?
-            .n;
+        *n = FaceAlong::new(face, id)?.frame(p, tangent, budget, stop)?.n;
     }
     let [nu, nv] = normals;
     let sin = nu.cross(nv).length().clamp(0.0, 1.0);
@@ -1309,15 +1354,11 @@ fn crossing(
     let (mut kb, mut kt) = (0.0, 0.0);
     if h.second {
         let along = f.b * a + f.t * c;
+        let own = h.face.curve;
         let want = f
-            .surface
-            .normal_curvature(f.uv, [Approach::Above; 2], along)
-            .ok_or_else(|| {
-                refuse(PatchRefusal::OffFace {
-                    curve: h.face.curve,
-                })
-            })?
-            .along;
+            .bend(along)
+            .map_err(|NoSide| refuse(PatchRefusal::NoSide { curve: own }))?
+            .ok_or_else(|| refuse(PatchRefusal::OffFace { curve: own }))?;
         // On its strength-1 placement: with `D_s` and `D_ss` the cross curve's own derivatives,
         // `d1 = D_s phi'`, `d2 = D_ss phi'^2 + D_s phi''` at either strength.
         let (c1, c2) = match place {

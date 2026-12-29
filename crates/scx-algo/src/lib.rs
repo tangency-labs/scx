@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod bernstein;
+pub mod box_grid2d;
 pub mod box_tree;
 pub mod cdt;
 pub mod error;

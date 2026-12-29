@@ -1884,6 +1884,32 @@ fn centroid(uv: [Point2; 3]) -> Point2 {
     Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0)
 }
 
+/// The point meant to split a triangle of `chart`: its [`centroid`], where the frame has it
+/// inside the triangle too; else the frame's own. A side across a line of a [`Warp`] is not
+/// straight in `uv`, and a point put in outside its triangle leaves it to ask for that point again
+/// ([`turn_right`]).
+///
+/// The frame's own is not looked at again: in a triangle as flat as rounding no point between its
+/// sides may exist, and [`turn_right`] may have joined the triangles otherwise than the
+/// triangulation the point goes into. A point that then repeats one, or splits nothing, is
+/// refused as before, by [`Placed`] and by the rounds a face has.
+fn centroid_in(chart: &Chart, uv: [Point2; 3]) -> Point2 {
+    let g = centroid(uv);
+    if matches!(chart, Chart::Scaled(..)) {
+        return g;
+    }
+    let [a, b, c] = uv.map(|p| chart.xy(p));
+    let at = chart.xy(g);
+    if [[a, b, at], [b, c, at], [c, a, at]]
+        .into_iter()
+        .all(turns_left)
+    {
+        g
+    } else {
+        chart.uv(centroid([a, b, c]))
+    }
+}
+
 /// A pole point of a face whose net refused its limit normal ([`Points::averaged`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AveragedPoint {
@@ -4317,6 +4343,24 @@ pub(crate) fn refine(
                 s.chart_triangles(cdt).map_err(failed)?
             };
             let strip = l.cdt.is_none();
+            // A sampled grid's warped frame has [`lay_ears`] instead.
+            if !strip && !rims && matches!(chart, Chart::Warped(_)) {
+                let right = |c: &Corners| turns_left(c.uv) && !faces_away(c, surface);
+                let wrong = |t: [u32; 3]| {
+                    !pole_pair(s, t)
+                        && corners(s, t).is_some_and(|c| !right(&c) && bound(&c).is_err())
+                };
+                let new = |t: [u32; 3]| !l.passed.contains_key(&turned(t));
+                let held = turn_right(s, &mut tris, &new, &wrong, &right, budget, stop, &lost)?;
+                // As for a failing triangle below, whose own side it is.
+                if round > 0 && cap.is_none() && s.cut_folds {
+                    for t in held {
+                        stop.check()?;
+                        let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
+                        chords_past(s, surface, on, t, zone, &mut cuts).ok_or_else(lost)?;
+                    }
+                }
+            }
             if spline && in_place && !strip {
                 lay_ears(s, &mut tris, surface, stop, &lost)?;
             }
@@ -4525,7 +4569,8 @@ pub(crate) fn refine(
                                 });
                             added.push(match side {
                                 Some(e) => side_middle(s, e).ok_or_else(lost)?,
-                                None => centroid(c.uv),
+                                None if rims => centroid(c.uv),
+                                None => centroid_in(chart, c.uv),
                             });
                         }
                     }
@@ -7362,6 +7407,221 @@ fn lay_ears(
     Ok(tried)
 }
 
+/// Whether the corners `uv` run counterclockwise, as every triangle's do in its frame.
+fn turns_left([a, b, c]: [Point2; 3]) -> bool {
+    scx_num::predicates::orient2d(a, b, c).is_gt()
+}
+
+/// Lays right the triangles of `tris` the warped frame joined wrongly: those `new`
+/// that `wrong` names are taken out with the triangles they lie over, and the hole is filled by
+/// triangles from one corner, each of them `right` ([`hole_at`]). `right` holds of no triangle
+/// that is `wrong`.
+///
+/// The warp ([`Warp`]) is straight only between two of its lines: a side across a line is
+/// straight in the frame and bent there in `uv`. So of points nearly in line on both sides of
+/// one, the middle one can lie left of the long side in the frame and right of it in `uv` and on
+/// the surface. That triangle lies upside down over the ones across its long side, and its
+/// centroid in `uv` lies outside it in the frame: put in, it splits another triangle and is asked
+/// for again the next round, which refused the face (PF11279).
+///
+/// Every hole filled leaves one wrong triangle fewer at least, so it ends; and the triangles
+/// tried in a call and those taken out for them, in holes filled or not, are together no more
+/// than the face has. Each is paid for before it is taken. A wrong triangle whose hole runs into an edge or a crease, or that has no
+/// side to open, stays as it is, for its reading to refuse.
+///
+/// Returns, for the triangles that stay, the ones not `right` that their holes would have had on
+/// an edge's or a crease's side: where that side's chord sags past the corner, only cutting it
+/// lets the hole be filled.
+// perf: one exact orientation test and one normal for each triangle not read before, on a
+// proved face in a warped frame only.
+fn turn_right(
+    s: &Points,
+    tris: &mut [[u32; 3]],
+    new: &dyn Fn([u32; 3]) -> bool,
+    wrong: &dyn Fn([u32; 3]) -> bool,
+    right: &dyn Fn(&Corners) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    lost: &dyn Fn() -> TessError,
+) -> Result<Vec<[u32; 3]>, TessError> {
+    // A unit a triangle, for this look at it and for its sides below (of which each segment is
+    // one).
+    budget.charge(tris.len() as u64)?;
+    let (mut left, mut held) = (Vec::new(), Vec::new());
+    for (i, t) in tris.iter().enumerate() {
+        stop.check()?;
+        if new(*t) && wrong(*t) {
+            left.push(i);
+        }
+    }
+    if left.is_empty() {
+        return Ok(held);
+    }
+    let mut sides = Sides::default();
+    for (i, t) in tris.iter().enumerate() {
+        stop.check()?;
+        let i = u32::try_from(i).map_err(|_| lost())?;
+        for [a, b] in turns(*t) {
+            sides.entry(side_of(a, b)).or_default().push(i);
+        }
+    }
+    let mut kept = Vec::with_capacity(s.segments.len());
+    for &[a, b] in &s.segments {
+        stop.check()?;
+        kept.push(side_of(a, b));
+    }
+    kept.sort_unstable();
+    let mut room = tris.len();
+    // One hole can free another: again while one was filled.
+    loop {
+        let before = left.len();
+        let mut stay = Vec::new();
+        held.clear();
+        for i in left {
+            stop.check()?;
+            if room == 0 {
+                return Ok(held);
+            }
+            budget.charge(1)?;
+            room -= 1;
+            // Taken out with an earlier one.
+            if !tris.get(i).is_some_and(|t| wrong(*t)) {
+                continue;
+            }
+            let from = held.len();
+            let mut hole = None;
+            let mut ends = Ends {
+                budget: &mut *budget,
+                stop,
+                room: &mut room,
+            };
+            for k in longest_first(s, *tris.get(i).ok_or_else(lost)?).ok_or_else(lost)? {
+                let at = (i, k);
+                hole = hole_at(
+                    s, tris, &sides, &kept, at, right, &mut ends, &mut held, lost,
+                )?;
+                if hole.is_some() {
+                    break;
+                }
+            }
+            let Some(hole) = hole else {
+                stay.push(i);
+                continue;
+            };
+            held.truncate(from);
+            for &(o, _) in &hole {
+                stop.check()?;
+                for [a, b] in turns(*tris.get(o as usize).ok_or_else(lost)?) {
+                    if let Some(on) = sides.get_mut(&side_of(a, b)) {
+                        on.retain(|x| *x != o);
+                    }
+                }
+            }
+            for (o, t) in hole {
+                stop.check()?;
+                *tris.get_mut(o as usize).ok_or_else(lost)? = t;
+                for [a, b] in turns(t) {
+                    sides.entry(side_of(a, b)).or_default().push(o);
+                }
+            }
+        }
+        if stay.is_empty() || stay.len() == before {
+            return Ok(held);
+        }
+        left = stay;
+    }
+}
+
+/// The sides of `t` by their first corner's place in it, the longest in space first. `None` for
+/// an index out of range.
+fn longest_first(s: &Points, t: [u32; 3]) -> Option<[usize; 3]> {
+    let [a, b, c] = corners(s, t)?.at;
+    let len = [a.distance(b), b.distance(c), c.distance(a)];
+    let mut order = [0, 1, 2].map(|k| (k, len.get(k).copied().unwrap_or(0.0)));
+    order.sort_by(|x, y| y.1.total_cmp(&x.1));
+    Some(order.map(|(k, _)| k))
+}
+
+/// The triangles a hole takes out, each with the one put in its place ([`hole_at`]).
+type Hole = Vec<(u32, [u32; 3])>;
+
+/// What ends the walk of [`hole_at`]: the work paid for, the caller's stop, and how many more
+/// triangles the call may take out.
+struct Ends<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    room: &'a mut usize,
+}
+
+/// The hole that lays triangle `i` of `tris` right: each triangle taken out, `i` first, with the
+/// one put in its place. `None` where there is none.
+///
+/// Side `k` of `i` is opened towards the corner across it: the triangle over that side goes, and
+/// so does the next one over each side of the hole that would not make a `right` triangle with
+/// the corner. A hole of `k` triangles is filled by `k` from the corner. A side of `kept` (sorted)
+/// is not opened, nor one whose other triangle has the corner too; and a hole that meets itself in
+/// a point, or whose new side is there already, is none. Where there is no hole, the triangle that
+/// a side of `kept` kept from being `right` is added to `held`.
+///
+/// # Errors
+///
+/// Each triangle is paid for before it is taken out, whether the hole is made or not, and the stop
+/// is asked at every side: either ends the walk with its error, never as a hole there is not.
+fn hole_at(
+    s: &Points,
+    tris: &[[u32; 3]],
+    sides: &Sides,
+    kept: &[(u32, u32)],
+    (i, k): (usize, usize),
+    right: &dyn Fn(&Corners) -> bool,
+    ends: &mut Ends<'_>,
+    held: &mut Vec<[u32; 3]>,
+    lost: &dyn Fn() -> TessError,
+) -> Result<Option<Hole>, TessError> {
+    let [a, b, c] = rotated(*tris.get(i).ok_or_else(lost)?, k);
+    let first = u32::try_from(i).map_err(|_| lost())?;
+    let (mut out, mut made) = (vec![first], Vec::new());
+    let mut gone = std::collections::BTreeSet::from([first]);
+    // The hole's outline still to join to the corner, the way round it runs; the first side is
+    // always opened. The points on it, each once.
+    let mut open = vec![[a, b]];
+    let mut points = std::collections::BTreeSet::from([a, b]);
+    while let Some([p, q]) = open.pop() {
+        ends.stop.check()?;
+        let new = [p, q, c];
+        if out.len() > 1 && right(&corners(s, new).ok_or_else(lost)?) {
+            made.push(new);
+            continue;
+        }
+        let side = side_of(p, q);
+        if kept.binary_search(&side).is_ok() {
+            held.push(new);
+            return Ok(None);
+        }
+        let over = sides.get(&side).into_iter().flatten().copied();
+        let Some(o) = over.into_iter().find(|o| !gone.contains(o)) else {
+            return Ok(None);
+        };
+        if *ends.room == 0 {
+            return Ok(None);
+        }
+        ends.budget.charge(1)?;
+        *ends.room -= 1;
+        let across = *tris.get(o as usize).ok_or_else(lost)?;
+        let Some(d) = across.into_iter().find(|&x| x != p && x != q) else {
+            return Ok(None);
+        };
+        let there = sides.get(&side_of(c, d)).is_some_and(|on| !on.is_empty());
+        if d == c || there || !points.insert(d) {
+            return Ok(None);
+        }
+        out.push(o);
+        gone.insert(o);
+        open.extend([[p, d], [d, q]]);
+    }
+    Ok(Some(out.into_iter().zip(made).collect()))
+}
+
 /// The flip that lays down triangle `ti`, or `None`
 /// (the pin's `mesher::sag::flip_with_pos`, its folded case): its longest side first (`len`, side
 /// `k` from corner `k`), of those `free`, whose two triangles joined the other way both keep their
@@ -8566,6 +8826,200 @@ mod tests {
         let (s, surface, mut tris) = stack(2);
         let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
         assert_eq!(tried, 1);
+    }
+
+    /// Triangles over a line of a warped frame, turned over in `uv`: the frame has the long side
+    /// of `[0, 1, 2]` pass below its middle corner, `uv` above it. The two triangles on that side
+    /// are joined the other way; where the corner has passed the triangle across whole, the next
+    /// one goes too, and three fill the hole. Every triangle then runs the right way round and
+    /// they cover what they covered. Where the side is a segment, where the corner passes a
+    /// segment behind it, and where nothing lies across, all stay as they were.
+    #[test]
+    fn triangles_the_warp_turned_over_are_laid_right() {
+        let lost = || TessError::Exhausted { limit: 0 };
+        let even = Warp::of(vec![-9.0, 9.0], &[18.0], 1.0).unwrap();
+        let bent = Warp::of(vec![-9.0, 1.0, 2.0], &[10.0, 3.0], 1.0).unwrap();
+        let chart = Chart::Warped(Box::new([bent, even]));
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let made = |more: &[[f64; 2]], segments: &[[u32; 2]]| {
+            let mut s = Points::default();
+            for &[u, v] in [[0.0, 0.0], [2.0, 2.0], [1.0, 0.75]].iter().chain(more) {
+                let uv = Point2::new(u, v);
+                s.push(uv, surface.point(uv), None, false);
+            }
+            s.segments = segments.to_vec();
+            s
+        };
+        let run = |s: &Points, tris: &mut [[u32; 3]], budget: &mut Budget, stop: &Stop| {
+            let new = |_| true;
+            let wrong = |t: [u32; 3]| !turns_left(corners(s, t).unwrap().uv);
+            turn_right(
+                s,
+                tris,
+                &new,
+                &wrong,
+                &|c| turns_left(c.uv),
+                budget,
+                stop,
+                &lost,
+            )
+        };
+        // Twice the area of `tris` in `uv`, every term as it is turned.
+        let area = |s: &Points, tris: &[[u32; 3]]| -> f64 {
+            let one = |t: &[u32; 3]| {
+                let [a, b, c] = t.map(|i| s.uv[i as usize]);
+                (b - a).cross(c - a)
+            };
+            tris.iter().map(one).sum()
+        };
+        let pair = [[0, 1, 2], [0, 3, 1]];
+        // The corner passes `[0, 3, 1]` whole, to the side `[0, 3]`.
+        let deep = [[0, 1, 2], [0, 3, 1], [0, 4, 3]];
+        let (near, past) = ([2.0, 0.0], [[1.5, 1.2], [1.5, -1.0]]);
+        for (more, segments, tris, laid) in [
+            (&[near][..], &[][..], &pair[..], true),
+            (&past, &[], &deep, true),
+            (&[near], &[[1, 0]], &pair, false),
+            (&past, &[[0, 3]], &deep, false),
+            (&past[..1], &[], &pair, false),
+            (&[], &[], &pair[..1], false),
+        ] {
+            let s = made(more, segments);
+            let in_frame = |t: &[u32; 3]| turns_left(t.map(|i| chart.xy(s.uv[i as usize])));
+            assert!(tris.iter().all(in_frame), "{more:?}");
+            let mut got = tris.to_vec();
+            let held = run(&s, &mut got, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            // The side to cut, where one holds the hole.
+            let on = |t: &[u32; 3]| {
+                turns(*t)
+                    .iter()
+                    .any(|&[a, b]| segments.contains(&[a, b]) || segments.contains(&[b, a]))
+            };
+            assert_eq!(held.iter().any(on), !segments.is_empty(), "{held:?}");
+            if laid {
+                let right = |t: &[u32; 3]| turns_left(corners(&s, *t).unwrap().uv);
+                assert!(got.iter().all(right), "{got:?}");
+                assert!(got.iter().all(|t| t.contains(&2)), "{got:?}");
+                assert!((area(&s, &got) - area(&s, tris)).abs() <= 1e-14);
+            } else {
+                assert_eq!(got, tris);
+            }
+        }
+
+        // A stop set before is heard before the first look.
+        let (s, mut tris) = (made(&past, &[]), deep);
+        let stop = Stop::new();
+        stop.set();
+        let (new, wrong) = (|_| true, |_| panic!("looked at"));
+        let e = turn_right(
+            &s,
+            &mut tris,
+            &new,
+            &wrong,
+            &|_| true,
+            &mut Budget::unlimited(),
+            &stop,
+            &lost,
+        );
+        assert_eq!(e.unwrap_err(), TessError::from(Stopped));
+        assert_eq!(tris, deep);
+    }
+
+    /// Each triangle over the hole is paid for before it is taken: three for the look at them, one
+    /// for the try, one for each of the two taken. A grant of 4 takes none, 5 one, 6 both. The one
+    /// taken for a hole that is not made (its next side is an edge's) is paid for too, and a stop
+    /// set in the walk ends it there. A triangle taken shows by its far corner, asked about next.
+    #[test]
+    fn a_hole_is_paid_for_a_triangle_at_a_time() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let lost = || TessError::Exhausted { limit: 0 };
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let uv = [[0.0, 0.0], [2.0, 2.0], [1.0, 0.75], [1.5, 1.2], [1.5, -1.0]];
+        let deep = [[0, 1, 2], [0, 3, 1], [0, 4, 3]];
+        // What came of it, the triangles, the work, and the far corners seen.
+        let run = |segments: &[[u32; 2]], grant: u64, stop_at: Option<u32>| {
+            let mut s = Points::default();
+            for [u, v] in uv {
+                let uv = Point2::new(u, v);
+                s.push(uv, surface.point(uv), None, false);
+            }
+            s.segments = segments.to_vec();
+            let (stop, seen) = (Stop::new(), AtomicU32::new(0));
+            let wrong = |t: [u32; 3]| !turns_left(corners(&s, t).unwrap().uv);
+            let right = |c: &Corners| {
+                for k in [3, 4] {
+                    if c.uv.contains(&s.uv[k as usize]) {
+                        seen.fetch_or(1 << k, Ordering::Relaxed);
+                        if stop_at == Some(k) {
+                            stop.set();
+                        }
+                    }
+                }
+                turns_left(c.uv)
+            };
+            let (mut tris, mut budget) = (deep, Budget::new(grant));
+            let got = turn_right(
+                &s,
+                &mut tris,
+                &|_| true,
+                &wrong,
+                &right,
+                &mut budget,
+                &stop,
+                &lost,
+            );
+            (got, tris, seen.load(Ordering::Relaxed).count_ones())
+        };
+        for (grant, taken) in [(3, 0), (4, 0), (5, 1)] {
+            let (got, tris, seen) = run(&[], grant, None);
+            assert_eq!(got.unwrap_err(), TessError::Exhausted { limit: grant });
+            assert_eq!((tris, seen), (deep, taken), "{grant}");
+        }
+        let (got, tris, seen) = run(&[], 6, None);
+        assert!(got.unwrap().is_empty());
+        assert!(tris != deep && seen == 2, "{tris:?}");
+        let (got, tris, seen) = run(&[[0, 3]], 4, None);
+        assert_eq!(got.unwrap_err(), TessError::Exhausted { limit: 4 });
+        assert_eq!((tris, seen), (deep, 0));
+        let (got, tris, seen) = run(&[[0, 3]], 5, None);
+        assert_eq!(got.unwrap(), [[0, 3, 2]]);
+        assert_eq!((tris, seen), (deep, 1));
+        for (at, taken) in [(3, 1), (4, 2)] {
+            let (got, tris, seen) = run(&[], u64::MAX, Some(at));
+            assert_eq!(got.unwrap_err(), TessError::from(Stopped), "{at}");
+            assert_eq!((tris, seen), (deep, taken), "{at}");
+        }
+    }
+
+    /// The point put in a triangle is its middle in `uv` where the frame has that inside too, to
+    /// the bit; of one the warp turned over it is the frame's middle, inside it there. A triangle
+    /// flat to one rounding has no point inside: what is given lies on a side.
+    #[test]
+    fn a_point_put_in_lies_inside_its_triangle_in_the_frame() {
+        let even = Warp::of(vec![-9.0, 9.0], &[18.0], 1.0).unwrap();
+        let bent = Warp::of(vec![-9.0, 1.0, 2.0], &[10.0, 3.0], 1.0).unwrap();
+        let warped = Chart::Warped(Box::new([bent, even]));
+        let at = |c: [f64; 2]| [[0.0, 0.0], [2.0, 2.0], c].map(|[u, v]| Point2::new(u, v));
+        let (over, fair) = (at([1.0, 0.75]), at([0.0, 2.0]));
+        for (chart, uv, own) in [
+            (&warped, fair, true),
+            (&warped, over, false),
+            (&Chart::Scaled(3.0, 0.1), over, true),
+        ] {
+            let g = centroid_in(chart, uv);
+            assert_eq!(g == centroid(uv), own, "{g:?}");
+            let [a, b, c] = uv.map(|p| chart.xy(p));
+            let sides = [[a, b], [b, c], [c, a]];
+            let left = sides.map(|[p, q]| turns_left([p, q, chart.xy(g)]));
+            assert!(own || left == [true; 3], "{left:?}");
+        }
+        let bent = Warp::of(vec![0.0, 1.0, 2.0], &[1.0, 3.0], 1.0).unwrap();
+        let even = Warp::of(vec![0.0, 2.0], &[2.0], 1.0).unwrap();
+        let chart = Chart::Warped(Box::new([bent, even]));
+        let flat = [[0.0, 1.0], [2.0, 1.0], [1.0, 1.0_f64.next_up()]];
+        let flat = flat.map(|[u, v]| Point2::new(u, v));
+        assert!(turns_left(flat.map(|p| chart.xy(p))));
+        assert_eq!(centroid_in(&chart, flat).y, 1.0);
     }
 
     /// The rounding of a strip's width is that of the largest coordinate on its two edges: a

@@ -1,29 +1,31 @@
 # Written for solidcorex.
 [package]
 name = "scx-paths"
-description = "solidcorex feature family: space paths, point-path and helix sweeps, lofts to a point and projection onto a face (research 88 PT41, research 89)"
+description = "Space paths, point-path and helix sweeps, lofts to a point and projection onto a face"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
-scx-bodyq = { path = "../scx-bodyq" }
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-check = { path = "../scx-check" }
-scx-curve = { path = "../scx-curve" }
-scx-make = { path = "../scx-make" }
-scx-mesh = { path = "../scx-mesh" }
-scx-num = { path = "../scx-num" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-planar = { path = "../scx-planar" }
-scx-profile = { path = "../scx-profile" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.1.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-check = { path = "../scx-check", version = "=0.1.0" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.1.0" }
+scx-mesh = { path = "../scx-mesh", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-profile = { path = "../scx-profile", version = "=0.1.0" }
 # A closed path's tube sewn into a solid (the pin's `stitch_faces`).
-scx-stitch = { path = "../scx-stitch" }
-scx-surface = { path = "../scx-surface" }
+scx-stitch = { path = "../scx-stitch", version = "=0.1.0" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [dev-dependencies]
 # A round along an edge of a swept bar (PF6801).

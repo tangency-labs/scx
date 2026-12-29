@@ -6,16 +6,18 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 autotests = false
 
 [dependencies]
-scx-base = { path = "../scx-base" }
-scx-curve = { path = "../scx-curve" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-num = { path = "../scx-num" }
-scx-surface = { path = "../scx-surface" }
+scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

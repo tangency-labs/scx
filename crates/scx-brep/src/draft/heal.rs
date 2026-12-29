@@ -805,15 +805,7 @@ fn moved(
         let acc = Accuracy::new(Length::from_mm(sum))?;
         let record = match owed {
             Some(basis) => restated(&Recorded { acc, basis }, acc),
-            None => Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim,
-                    bound: acc.length(),
-                    method,
-                    reads: Reads::NONE,
-                }),
-            },
+            None => Recorded::certified(claim, method, acc.length())?,
         };
         return Some(Some(Arc::new(record)));
     };

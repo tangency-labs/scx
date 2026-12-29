@@ -19,7 +19,7 @@ pub(crate) trait Payer {
     fn ended(&self) -> bool;
 }
 
-/// Nobody pays, and nothing is reckoned.
+/// Nobody pays, and nothing is reckoned but under a [`Counted`].
 pub(crate) struct Free;
 
 impl Payer for Free {
@@ -60,6 +60,34 @@ impl<F: FnMut(usize) -> bool> Payer for Parts<F> {
 
     fn ended(&self) -> bool {
         self.ended
+    }
+}
+
+/// Another payer, with what the enclosures it paid for come to.
+pub(crate) struct Counted<'a, P> {
+    pay: &'a mut P,
+    pub(crate) work: usize,
+}
+
+impl<'a, P> Counted<'a, P> {
+    pub(crate) const fn new(pay: &'a mut P) -> Self {
+        Self { pay, work: 0 }
+    }
+}
+
+impl<P: Payer> Payer for Counted<'_, P> {
+    fn takes(&mut self, work: impl FnOnce() -> usize) -> bool {
+        let work = work();
+        self.work = self.work.saturating_add(work);
+        self.pay.takes(|| work)
+    }
+
+    fn stores(&mut self, work: impl FnOnce() -> usize) -> bool {
+        self.pay.stores(work)
+    }
+
+    fn ended(&self) -> bool {
+        self.pay.ended()
     }
 }
 

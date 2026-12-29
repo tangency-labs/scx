@@ -1,17 +1,19 @@
 # Written for solidcorex.
 [package]
 name = "scx-nurbs"
-description = "solidcorex layer 1: knot vectors, B-spline basis functions, Bezier helpers and NURBS curves as plain data (evaluation, derivatives, knot insertion, splitting, degree elevation)"
+description = "Knot vectors, B-spline basis functions, Bezier helpers and NURBS curves as plain data (evaluation, derivatives, knot insertion, splitting, degree elevation)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Only the layer below.
 [dependencies]
-scx-base = { path = "../scx-base" }
-scx-num = { path = "../scx-num" }
+scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
 
 # The exact references the unit tests check against (layers.txt [testkit]).
 [dev-dependencies]

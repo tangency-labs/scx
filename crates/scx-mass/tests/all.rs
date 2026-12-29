@@ -22,6 +22,7 @@ mod pin_railed_shell;
 mod placed;
 mod rounding;
 mod short_spans;
+mod short_walls;
 mod spans;
 mod strip_lines;
 mod thin;

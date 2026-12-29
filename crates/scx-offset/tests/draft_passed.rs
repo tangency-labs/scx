@@ -190,14 +190,16 @@ fn a_draft_stops_exhausted_at_its_budget() {
         .map(|d| d.body.faces().len());
         (made, own.charged())
     };
-    for limit in [21, 134_217_728] {
+    // Four of the units are the notch's edges, walked by the deletion to see that the round wall, the
+    // notch's floor and the tilted top are no cut round a rim.
+    for limit in [25, 134_217_728] {
         let (made, charged) = run(limit);
         assert!(
-            matches!(made, Ok(3)) && charged == 17,
+            matches!(made, Ok(3)) && charged == 21,
             "{limit}: {made:?}, {charged}"
         );
     }
-    for limit in 3..21 {
+    for limit in 3..25 {
         let (made, charged) = run(limit);
         assert!(
             matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 1,

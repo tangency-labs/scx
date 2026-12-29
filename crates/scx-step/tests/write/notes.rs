@@ -143,8 +143,9 @@ fn a_part_with_notes_states_their_counts() {
     let text = write_it(pmi.clone());
     let ex = parse(&text).unwrap().exchange;
     let got = read_pmi(&ex);
-    assert_eq!(counts::check(&ex, &got), []);
+    assert_eq!(counts::check(&ex, &got).mismatches, []);
     let stated: Vec<(Count, u64)> = counts::stated(&ex)
+        .stated
         .iter()
         .map(|s| (s.count, s.value))
         .filter(|s| Count::OF_NOTES.contains(&s.0))
@@ -171,7 +172,7 @@ fn a_part_with_notes_states_their_counts() {
             ..
         }]
     ));
-    let found = counts::check(&ex, &got);
+    let found = counts::check(&ex, &got).mismatches;
     assert_eq!(found[0].count, Count::Notes);
     assert!(found[0].accounted());
 
@@ -443,12 +444,13 @@ fn nist_notes_are_read_to_the_character_and_counted_as_the_file_does() {
     assert_eq!(texts(&ctc_04)[1], "\u{2334}");
     let stc_08 = file("nist_stc_08_asme1_ap242-e3.stp");
     let stated: Vec<_> = counts::stated(&stc_08)
+        .stated
         .iter()
         .filter(|s| Count::OF_NOTES.contains(&s.count))
         .map(|s| s.value)
         .collect();
     assert_eq!(stated, [3, 0, 0, 3]);
-    let found = counts::check(&stc_08, &read_pmi(&stc_08));
+    let found = counts::check(&stc_08, &read_pmi(&stc_08)).mismatches;
     assert!(
         found.iter().all(|m| !Count::OF_NOTES.contains(&m.count)),
         "{found:?}"
@@ -769,7 +771,7 @@ fn a_note_counts_where_it_is_read_and_a_skipped_one_accounts_for_itself() {
         got.parts[0].pmi.notes[0].on,
         NoteOn::Record(Record::Datum(0))
     );
-    assert_eq!(counts::check(&ex, &got), []);
+    assert_eq!(counts::check(&ex, &got).mismatches, []);
 
     let on_pmi = Count::NotesOnPmi;
     for (note, place) in pmi.notes.iter().zip([
@@ -783,7 +785,7 @@ fn a_note_counts_where_it_is_read_and_a_skipped_one_accounts_for_itself() {
             let lost = file.replace(&format!("'','{}'", note.text()), "'',''");
             assert_ne!(&lost, file);
             let ex = parse(&lost).unwrap().exchange;
-            let found = counts::check(&ex, &read_pmi(&ex));
+            let found = counts::check(&ex, &read_pmi(&ex)).mismatches;
             let kinds: Vec<Count> = found.iter().map(|m| m.count).collect();
             assert_eq!(kinds, [Count::Notes, place], "{}", note.text());
             assert!(found.iter().all(|m| m.skipped == 1 && m.accounted()));
@@ -1118,7 +1120,7 @@ fn a_note_on_an_empty_aspect_counts_as_one_on_the_part() {
             let ex = parse(&with(&text, &(note + &stated))).unwrap().exchange;
             let got = read_pmi(&ex);
             assert_eq!(got.skipped.len(), usize::from(says.is_empty()));
-            let off = counts::check(&ex, &got);
+            let off = counts::check(&ex, &got).mismatches;
             assert!(off.iter().all(counts::Mismatch::accounted), "{off:?}");
             assert_eq!(off.len(), got.skipped.len(), "{word} {off:?}");
         }

@@ -104,6 +104,16 @@ impl Budget {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn of(entries: usize, bytes: usize) -> Self {
+        Self { entries, bytes }
+    }
+
+    #[cfg(test)]
+    pub(super) fn left(&self) -> (usize, usize) {
+        (self.entries, self.bytes)
+    }
+
     pub(super) fn take(&mut self, entries: usize, bytes: usize) -> Why<()> {
         let left = |have: usize, n: usize| have.checked_sub(n).ok_or(Skip::TooManyNotes);
         self.entries = left(self.entries, entries)?;

@@ -242,9 +242,18 @@ fn imprinted_on(
     // has no segment for at all (a spline of several spans: a round's rail beside an oval foot,
     // PF10769).
     // `WithCubics` reads no edge span by span: nothing is owed
+    // A face whose boundary passes a vertex twice, a round's ring that touches the side's edge there
+    // (row PF11409), is no region of the plane's kind, which has every loop clear of itself: the uv
+    // route reads its edges one by one.
     let region = match face_region_reading(view, Side::A, &frame, res, Reads::WithCubics) {
         Ok(region) => Some(region),
         Err(BooleanError::Unsupported(BooleanUnsupported::PlanarEdge { .. })) => None,
+        Err(e @ BooleanError::Refused(BooleanRefusal::BadProfile { .. })) => {
+            if !pinched(view, budget, stop)? {
+                return Err(e);
+            }
+            None
+        }
         Err(e) => return Err(e),
     };
     let Some(region) = region.filter(|r| {
@@ -332,6 +341,27 @@ fn imprinted_on(
     // Merged points for stage 5: each with what of the face passes through it.
     let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
     imprint_kept(body, face, (points, feet), &kept, cx, budget)
+}
+
+/// Whether the boundary of `view` passes one of its vertices more than once.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn pinched(
+    view: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for u in view.uses() {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        if !seen.insert(u.start().id()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `curves` with each whole line bounded to the plane face's uv box (widened by its own

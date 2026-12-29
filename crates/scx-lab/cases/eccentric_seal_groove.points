@@ -1,0 +1,112 @@
+points 1
+pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94
+
+point closed
+  note Both lips are complete circles. Plain cut, 5633.515107326269 mm³. At depth h the cutter is an annulus of radii 12 ± √(4 − h²). Intersect it with the flange using four disc overlaps, integrate the area from h = 0 to 2 and subtract from 1944π. The cut removes half a torus, 48π².
+  mode sample
+  param d 0.5
+  param nurbs off
+  param rim none
+  pin {"area":3056.1301725031,"edges":9,"faces":6,"outcome":"valid","rank":4,"vertices":6,"volume":5633.515107326269}
+  expect match
+
+point closed_nurbs
+  note NURBS twin of closed: Both lips are complete circles. Plain cut, 5633.515107326269 mm³. At depth h the cutter is an annulus of radii 12 ± √(4 − h²). Intersect it with the flange using four disc overlaps, integrate the area from h = 0 to 2 and subtract from 1944π. The cut removes half a torus, 48π².
+  mode sample
+  param d 0.5
+  param nurbs on
+  param rim none
+  pin {"area":3056.1303815485144,"edges":9,"faces":6,"outcome":"valid","rank":4,"vertices":6,"volume":5633.515107326271}
+  expect match
+
+point closed_round
+  note Round both groove lips on the top face by 0.3 mm. Both lips are complete circles. 5631.156932 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
+  mode sample
+  param d 0.5
+  param nurbs off
+  param rim round
+  pin {"area":3039.5472088574093,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":5631.156931673548}
+  expect match
+
+point closed_round_nurbs
+  note NURBS twin of closed_round: Round both groove lips on the top face by 0.3 mm. Both lips are complete circles. 5631.156932 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
+  mode sample
+  param d 0.5
+  param nurbs on
+  param rim round
+  pin {"area":3039.547905731029,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":5631.15693167355}
+  expect match
+
+point closed_chamfer
+  note Chamfer both groove lips on the top face by 0.3 mm. Both lips are complete circles. D59 gives 5626.924140736328 mm³. In the plain cut integral replace the half-width above depth 2 sin(t) by the line from 2.3 at the top to 2 cos(t) there, t = 0.3/2. Using the chord instead, t = 2 asin(0.3/4), gives the pin's 5626.918312.
+  mode sample
+  param d 0.5
+  param nurbs off
+  param rim chamfer
+  pin {"area":3031.9430835344638,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":5626.918312430911}
+  expect truth 5626.924140736328 tol 0.00001 bug chamfer-section-chord-setback
+
+point closed_chamfer_nurbs
+  note NURBS twin of closed_chamfer. Both lips are complete. At t = 0.3/2 the area cut at each lip is 2.3 sin(t) - 2t. Their radial moments cancel about radius 12. Subtract 48π times that area from 1944π - 48π² for 5626.924140736328 mm³. The pin moves to 5628.113266. SCX gives 5626.924166.
+  mode sample
+  param d 0.5
+  param nurbs on
+  param rim chamfer
+  pin {"area":3034.0636854654954,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":5628.113265639295}
+  expect truth 5626.924140736328 tol 0.0001 bug pin-chamfer-volume-changes-over-nurbs
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required both sections stay on the same plane and torus in either representation, so the two chamfers have the same D59 volume. Neither pin volume reaches it.
+
+point bore
+  note The inner lip ends at the bore. The outer lip is a full circle. Plain cut, 5647.843911842885 mm³. At depth h the cutter is an annulus of radii 12 ± √(4 − h²). Intersect it with the flange using four disc overlaps, integrate the area from h = 0 to 2 and subtract from 1944π.
+  mode sample
+  param d 2.0
+  param nurbs off
+  param rim none
+  pin {"area":3008.8077434483034,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5647.843911842798}
+  expect match
+
+point bore_round
+  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore. The outer lip is a full circle. 5645.793692 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
+  mode sample
+  param d 2.0
+  param nurbs off
+  param rim round
+  pin {"area":2994.1196330369517,"edges":19,"faces":9,"outcome":"valid","rank":4,"vertices":12,"volume":5645.793691584065}
+  expect match
+
+point bore_chamfer
+  note Chamfer both groove lips on the top face by 0.3 mm. The inner lip ends at the bore. The outer lip is a full circle. D59 gives 5642.126024623474 mm³. In the plain cut integral replace the half-width above depth 2 sin(t) by the line from 2.3 at the top to 2 cos(t) there, t = 0.3/2. Using the chord instead, t = 2 asin(0.3/4), gives the pin's 5642.120965.
+  mode sample
+  param d 2.0
+  param nurbs off
+  param rim chamfer
+  pin {"area":2987.0731620956403,"edges":19,"faces":9,"outcome":"valid","rank":4,"vertices":12,"volume":5642.120965017007}
+  expect truth 5642.126024623474 tol 0.00001 bug chamfer-section-chord-setback
+
+point both
+  note The inner lip ends at the bore and the outer lip at the outside wall. Plain cut, 5730.740333055218 mm³. At depth h the cutter is an annulus of radii 12 ± √(4 − h²). Intersect it with the flange using four disc overlaps, integrate the area from h = 0 to 2 and subtract from 1944π.
+  mode sample
+  param d 4.5
+  param nurbs off
+  param rim none
+  pin {"area":2955.0424676517828,"edges":14,"faces":6,"outcome":"valid","rank":4,"vertices":9,"volume":5730.740333055213}
+  expect match
+
+point both_round
+  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore and the outer lip at the outside wall. 5728.987647 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
+  mode sample
+  param d 4.5
+  param nurbs off
+  param rim round
+  pin {"area":2942.2119187240633,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5728.9876468764505}
+  expect match
+
+point both_chamfer
+  note Chamfer both groove lips on the top face by 0.3 mm. The inner lip ends at the bore and the outer lip at the outside wall. D59 gives 5725.866582938011 mm³. In the plain cut integral replace the half-width above depth 2 sin(t) by the line from 2.3 at the top to 2 cos(t) there, t = 0.3/2. Using the chord instead, t = 2 asin(0.3/4), gives the pin's 5725.862266.
+  mode sample
+  param d 4.5
+  param nurbs off
+  param rim chamfer
+  pin {"area":2935.7604520943482,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5725.862266360294}
+  expect truth 5725.866582938011 tol 0.00001 bug chamfer-section-chord-setback

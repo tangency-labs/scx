@@ -48,7 +48,11 @@ pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
         Record::Tolerance(k) => return of(&pmi.tolerances, k),
         Record::Overall(k) => return of(&pmi.overall, k),
         Record::Unspecified(k) => return of(&pmi.unspecified, k),
-        Record::Datum(_) | Record::Dimension(_) | Record::Target(_) | Record::General(_) => {
+        Record::Datum(_)
+        | Record::Dimension(_)
+        | Record::Target(_)
+        | Record::General(_)
+        | Record::Surface(_) => {
             return Ap242Edition::First;
         }
         Record::Note(k) => k,
@@ -146,6 +150,7 @@ impl<'p> Records<'p> {
             Record::Tolerance(k) => self.tolerances.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Note(k) => self.notes.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::General(k) => self.general.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Surface(_) => false,
             Record::Overall(k) => self.overall.binary_search_by_key(&k, |r| r.0).is_ok(),
             Record::Unspecified(k) => self.unspecified.binary_search_by_key(&k, |r| r.0).is_ok(),
         }
@@ -268,7 +273,10 @@ impl<'p> Held<'p> {
                 general: pmi.general.iter().enumerate().collect(),
                 notes: pmi.notes.iter().enumerate().collect(),
             },
-            left: Vec::new(),
+            // The schema names the containers, but we have no public field mapping to write.
+            left: (0..pmi.surfaces.len())
+                .map(|k| (Record::Surface(k), PmiCause::SurfaceMapping))
+                .collect(),
         }
     }
 
@@ -399,6 +407,7 @@ impl<'p> Held<'p> {
             Record::Unspecified(k) => (5, k),
             Record::General(k) => (6, k),
             Record::Note(k) => (7, k),
+            Record::Surface(k) => (8, k),
         });
         out.extend(
             left.into_iter()

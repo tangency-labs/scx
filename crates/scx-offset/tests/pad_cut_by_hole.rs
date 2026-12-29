@@ -560,6 +560,19 @@ fn bosses() -> Vec<Case> {
     all
 }
 
+/// The [`bosses`] with a bar too thin for a cavity over the pocket's far side, 1 past its edge. Its
+/// underside is a wall of the pocket's in the plane of the top, one face with the top's piece over
+/// the pocket (row `PF11361`), and needs its thickness above itself alone: the boss keeps its column.
+fn bosses_and_bar() -> Vec<Case> {
+    let mut all = bosses();
+    for case in &mut all {
+        let bar = block([21.0, 16.0, TOP], [2.0, 4.0, HIGH]);
+        case.body = union(&case.body, &bar);
+        case.name = format!("{}, a bar over its far side", case.name);
+    }
+    all
+}
+
 /// The area of the disc of radius `r` about `(c, c)` in the quadrant `x <= t, y <= t`.
 fn corner_bite(r: f64, c: f64, t: f64) -> f64 {
     let n = 400_000;
@@ -878,6 +891,12 @@ fn a_boss_past_a_pockets_corner_keeps_its_column_above_the_top() {
     shells(&bosses(), Proofs::Sample);
 }
 
+#[test]
+fn a_boss_keeps_its_column_beside_a_bar_over_the_pocket() {
+    shells(&bosses_and_bar(), Proofs::Prove);
+    shells(&bosses_and_bar(), Proofs::Sample);
+}
+
 /// The slot's material alone, a step where the pad's side stood on its round end's axis, its walls
 /// moved and its flat ends not: each corner on the axis stays on its own side of the round,
 /// `R + t` from it (row `PF9004`; from a wall just over 1 the left one went to the right).
@@ -919,5 +938,114 @@ fn a_round_ends_corners_keep_their_sides_as_it_grows_and_shrinks() {
             "walls {t}: {got}, by hand {want}"
         );
         sound(&format!("walls {t}"), &grown);
+    }
+}
+
+/// Row PF11361: the pocket's wall under the bar leans by an eighth, away from under it or not, so that
+/// no prism is made for the bar's underside. Its thickness comes off whatever of the bar's inside
+/// is over the pocket (none in a bar 2 wide), and the boss at the pocket's far corner keeps its column.
+#[test]
+fn a_boss_keeps_its_column_where_the_wall_under_the_bar_leans() {
+    let (t, r, high, lean) = (1.0, 4.0, 5.0, 0.125_f64);
+    // the leaning wall moved in, at the height z
+    let wall = |z: f64| 22.0 + lean * (TOP - z) - t * fmath::hypot(lean, 1.0);
+    for gap in [0.1, 0.4] {
+        let c = (gap * t + r) / 2f64.sqrt();
+        let boss = cylinder([28.0 + c, 22.0 + c, TOP], [0.0, 0.0, 1.0], r, high);
+        let b = union(&block([0.0; 3], [50.0, 40.0, TOP]), &boss);
+        // the pocket's section, x along the frame's x and up along its y
+        let up = 30.0;
+        let section = polygon(&[
+            [28.0, TOP - DEEP],
+            [28.0, TOP + up],
+            [22.0 - lean * up, TOP + up],
+            [22.0 + lean * DEEP, TOP - DEEP],
+        ]);
+        let at = frame([0.0, 22.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let pocketed = cut(&b, &extrude_in(&at, section, Vec::new(), 0.0, 8.0));
+        let r = r - t;
+        let mid = TOP - DEEP / 2.0 - t;
+        let pocket = (28.0 + t - wall(mid)) * (8.0 + 2.0 * t) * DEEP;
+        let bare = inner(t, TOP - 2.0 * t) - pocket + PI * r * r * high - corner_bite(r, c, t) * t;
+        let mut cases = vec![Case {
+            name: format!("no bar, gap {gap}"),
+            body: pocketed.clone(),
+            open: Vec::new(),
+            wall: t,
+            skins: 2,
+            want: bare,
+            near: 1e-6,
+        }];
+        for wide in [2.0, 4.0] {
+            let bar = block([23.0 - wide, 16.0, TOP], [wide, 4.0, HIGH]);
+            // the bar's inside, 2 deep: beside the moved wall up to the wall over the top, and whole
+            // above that
+            let (from, to) = (23.0 - wide + t, 23.0 - t);
+            let beside = 2.0 * (wall(TOP) - from).max(0.0) * 2.0 * t;
+            let inside = beside + 2.0 * (to - from) * (HIGH - 2.0 * t);
+            cases.push(Case {
+                name: format!("a bar {wide} wide, gap {gap}"),
+                body: union(&pocketed, &bar),
+                open: Vec::new(),
+                wall: t,
+                skins: 2,
+                want: bare + inside,
+                near: 1e-6,
+            });
+        }
+        shells(&cases, Proofs::Prove);
+        shells(&cases, Proofs::Sample);
+    }
+}
+
+/// Row `PF11361`: a boss that lies over a pocket but for a sliver at its foot. The pocket's ceiling
+/// under it is in the top's plane, and no prism is made behind it: moved out by the wall, its straight
+/// side passes the boss's round one. The boss's inside is all over the grown pocket, so it starts the
+/// wall above the top, by itself.
+#[test]
+fn a_boss_all_but_over_a_pocket_keeps_its_own_cavity() {
+    let (t, r, high) = (1.0, 3.0, 5.0);
+    let pocketed = cut(
+        &block([0.0; 3], [50.0, 40.0, TOP]),
+        &block([22.0, 14.0, TOP - DEEP], [6.0, 8.0, DEEP + 1.0]),
+    );
+    let boss = cylinder([24.5, 18.0, TOP], [0.0, 0.0, 1.0], r, high);
+    let pocket = (6.0 + 2.0 * t) * (8.0 + 2.0 * t) * DEEP;
+    let case = Case {
+        name: "a boss over a pocket".to_owned(),
+        body: union(&pocketed, &boss),
+        open: Vec::new(),
+        wall: t,
+        skins: 3,
+        want: inner(t, TOP - 2.0 * t) - pocket + PI * (r - t) * (r - t) * (high - 2.0 * t),
+        near: 1e-6,
+    };
+    shells(std::slice::from_ref(&case), Proofs::Prove);
+    shells(&[case], Proofs::Sample);
+}
+
+/// Row `PF11361`: with rounded joins the pocket's material, a wall of the pocket in the top's plane
+/// with it, grows by the wall on every side: that is the skin's distance, and over the top it takes no
+/// more than that. The volume is that of the points at least the wall from the skin, integrated apart
+/// from any body to 1e-8.
+#[test]
+fn a_bar_over_a_pockets_corner_has_its_rounded_wall() {
+    let pocketed = cut(
+        &block([0.0; 3], [60.0, 60.0, TOP]),
+        &block([16.25, 18.5, TOP - 4.75], [9.5, 13.0, 5.75]),
+    );
+    let body = union(&pocketed, &block([12.25, 14.75, TOP], [5.75, 5.25, 2.5]));
+    let want = 65_493.192_663_6;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(&body, &[], mm(-0.5), Join::Round, &mut cx)
+            .unwrap()
+            .body;
+        let got = vol(&body) - vol(&made);
+        assert!((got - want).abs() < 1e-6, "{got}, by distance {want}");
+        sound("a bar with rounded joins", &made);
     }
 }

@@ -26,10 +26,8 @@
 //! estimated, not bounded: a loft along one is Sampled, owed [`Owed::SpineFrame`](scx_num::cert::Owed::SpineFrame).
 
 use core::cmp::Ordering;
-use core::fmt;
 use std::sync::Arc;
 
-use scx_algo::error::EvalError;
 use scx_algo::ode::{OdeIntegrator, Quadrature};
 use scx_curve::{Curve, Property, Zero};
 use scx_num::budget::{Budget, Stop};
@@ -514,29 +512,6 @@ fn joined(a: UnitVec3, b: UnitVec3) -> bool {
     (b.as_vec() - a.as_vec()).length() <= G1_TANGENTS
 }
 
-/// An integrand that cannot fail: a point it does not have is not a number, which the integrator
-/// refuses.
-#[derive(Debug)]
-enum Never {}
-
-impl fmt::Display for Never {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
-    }
-}
-
-impl EvalError for Never {
-    fn ends_solve(&self) -> bool {
-        match *self {}
-    }
-    fn passes_through(&self) -> bool {
-        match *self {}
-    }
-    fn never_ignored(&self) -> bool {
-        match *self {}
-    }
-}
-
 impl Span {
     /// The first two derivatives at `s`, read from inside the span.
     fn derivs(&self, s: f64) -> Option<(Vec3, Vec3)> {
@@ -557,7 +532,7 @@ impl Span {
         }
         let speed = |s: f64| {
             let v = self.derivs(s).map_or(f64::NAN, |(v, _)| v.length());
-            Ok::<_, Never>(v)
+            Ok::<_, core::convert::Infallible>(v)
         };
         Quadrature::new(ACCURACY).integrate(0.0, to, speed).ok()
     }
@@ -572,7 +547,7 @@ impl Span {
             let turn = self
                 .derivs(s)
                 .map_or(f64::NAN, |(v, a)| v.cross(a).length() / v.dot(v));
-            Ok::<_, Never>(turn)
+            Ok::<_, core::convert::Infallible>(turn)
         };
         // Each step held to its share of the domain: the turn so far is no measure, for it may
         // start at zero.
@@ -631,7 +606,7 @@ impl Span {
                         v.cross(a) * (1.0 / v.dot(v))
                     });
                 let [p, q, r] = columns(y).map(|k| spin.cross(k));
-                Ok::<_, Never>([p.x, p.y, p.z, q.x, q.y, q.z, r.x, r.y, r.z])
+                Ok::<_, core::convert::Infallible>([p.x, p.y, p.z, q.x, q.y, q.z, r.x, r.y, r.z])
             })
             .ok()?;
         // Square and unit again: the integrator leaves them so to its accuracy only.
