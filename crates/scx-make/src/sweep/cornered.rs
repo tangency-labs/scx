@@ -108,7 +108,8 @@
 //! `sweep_sheet` through its `cornered`). The runs, leads and cutter boxes are the solid's.
 //! Each run's sheet is trimmed by each box's face on its mitre plane
 //! ([`scx_boolean::trim`]), keeping what a point of the run's own walls picks (the chain's
-//! first segment's middle halfway along the run), and the cut runs are stitched
+//! first segment's middle halfway along the run, where that is clear of the mitres), and the cut
+//! runs are stitched
 //! ([`scx_stitch::stitch`]). Two runs meet on one curve of the plane only where every point
 //! of the section at the corner reaches the plane along a line or a lead on both sides: a
 //! point short of the plane does (both runs' leads), one past it reaches it on each run's
@@ -3863,21 +3864,19 @@ fn swept(
             }
             Profile::Chain(chain) => {
                 // the sheet trimmed by each box's face on its mitre plane, keeping what a point
-                // of the run's own walls picks: the chain's middle placed halfway along the core
-                let mut keep = vec![core_point(&core, chain, start)?];
+                // of the run's own walls picks
+                let cut_at = |m: Option<Mitre>, exit: bool| -> Result<_, MakeError> {
+                    m.map(|m| m.frame().map(|(n, ..)| (m.at, if exit { n } else { -n })))
+                        .transpose()
+                };
+                let cuts = [cut_at(entry, false)?, cut_at(exit, true)?];
+                let mut keep = vec![core_point(&core, chain, start, cuts, zone)?];
                 // and, at the run's free rim (an open path's end), each vertex of the chain
                 // standing on the kept side of the mitre plane: where the plane cuts the
                 // walls out to the rim and back (a stretch reaching the plane past the
                 // path's end), what lies between the rim and the plane beyond is the run's
                 // too, an island the first point does not reach (kc-make9)
-                let cut_at = |m: Option<Mitre>, exit: bool| -> Result<_, MakeError> {
-                    m.map(|m| m.frame().map(|(n, ..)| (m.at, if exit { n } else { -n })))
-                        .transpose()
-                };
-                for (r, m) in [
-                    (rims.0, cut_at(exit, true)?),
-                    (rims.1, cut_at(entry, false)?),
-                ] {
+                for (r, m) in [(rims.0, cuts[1]), (rims.1, cuts[0])] {
                     let (Some(r), Some((at, cut))) = (r, m) else {
                         continue;
                     };
@@ -4229,21 +4228,110 @@ fn corner_faces(
     Ok(by.into_values().collect())
 }
 
-/// A point of a run's own walls, clear of its mitres: the chain's first segment's middle
-/// placed at the station halfway along the run's given pieces.
+/// A point of a run's own walls, clear of its mitres (`cuts`: at its start and at its end, a point
+/// of the mitre plane and its normal to the side cut away): the chain's first segment's middle
+/// placed halfway along the run's given pieces, where that point of the chain has passed the first
+/// plane by then and not yet reached the second. A chain that reaches farther to a corner's inner
+/// side than half the run is long has not there, so then it is the middle of the longest stretch
+/// between the planes that any of the chain's segment middles and ends has.
 fn core_point(
     core: &Path,
     chain: &Polycurve,
     (_, px, py): (Point3, Vec3, Vec3),
+    cuts: [Option<(Point3, Vec3)>; 2],
+    zone: f64,
 ) -> Result<Point3, MakeError> {
-    let st = frames(core, &[Stop::At(0.5)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
-    let st = st.first().ok_or(MakeError::Defect(Defect::Interval))?;
-    let q = chain
-        .segments()
+    let pieces: Vec<(Piece, f64)> = core.joints().map(|(p, f, _)| (*p, f)).collect();
+    let at =
+        |stops: Vec<Stop>| frames(core, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)));
+    let placed =
+        |st: &Station, q: Point2| st.at + st.turn.apply(px) * q.x + st.turn.apply(py) * q.y;
+    let absent = MakeError::Defect(Defect::Interval);
+    let starts = at(pieces.iter().map(|&(_, f)| Stop::At(f)).collect())?;
+    let [half, end] = at(vec![Stop::At(0.5), Stop::At(1.0)])?[..] else {
+        return Err(absent);
+    };
+    let height = |p: Point3, (at, cut): (Point3, Vec3)| (p - at).dot(cut);
+    // where along the run, by its fraction, `q` meets a plane
+    let meets = |q: Point2, plane: (Point3, Vec3)| {
+        let ends = pieces.iter().skip(1).map(|&(_, f)| f).chain([1.0]);
+        let runs = pieces.iter().zip(ends).zip(&starts);
+        runs.flat_map(move |((&(piece, from), to), st)| {
+            let on = crossings(&piece, placed(st, q), plane);
+            on.into_iter().map(move |s| from + (to - from) * s)
+        })
+    };
+    let stretch = |q: Point2| {
+        let [entry, exit] = cuts;
+        let from = match (entry, starts.first()) {
+            (Some(m), Some(st)) if height(placed(st, q), m) > zone => {
+                meets(q, m).min_by(f64::total_cmp)?
+            }
+            _ => 0.0,
+        };
+        let to = match exit {
+            Some(m) if height(placed(&end, q), m) > zone => meets(q, m).max_by(f64::total_cmp)?,
+            _ => 1.0,
+        };
+        (from < to).then_some((from, to))
+    };
+    let middles = chain.segments().iter().map(|s| s.point_at(0.5));
+    let ends = chain.segments().iter().flat_map(|s| [s.start(), s.end()]);
+    let q = middles.clone().next().ok_or(absent)?;
+    let halfway = placed(&half, q);
+    let clear = cuts
+        .iter()
+        .flatten()
+        .all(|&m| height(halfway, m).abs() > zone);
+    if clear && stretch(q).is_some_and(|(from, to)| from < 0.5 && 0.5 < to) {
+        return Ok(halfway);
+    }
+    let longest = middles
+        .chain(ends)
+        .filter_map(|q| stretch(q).map(|(from, to)| (to - from, 0.5 * (from + to), q)))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    // no point of the chain has one: nothing of the run is known to be left
+    let Some((_, f, q)) = longest else {
+        return Ok(halfway);
+    };
+    Ok(at(vec![Stop::At(f)])?
         .first()
-        .ok_or(MakeError::Defect(Defect::Interval))?
-        .point_at(0.5);
-    Ok(st.at + st.turn.apply(px) * q.x + st.turn.apply(py) * q.y)
+        .map_or(halfway, |st| placed(st, q)))
+}
+
+/// Where a point carried along `piece` from `p` meets the plane through `at` square to `normal`, by
+/// the fraction of the piece run, in no order.
+fn crossings(piece: &Piece, p: Point3, (at, normal): (Point3, Vec3)) -> Vec<f64> {
+    let mut on = match *piece {
+        Piece::Line { from, to } => {
+            let (h, way) = ((p - at).dot(normal), (to - from).dot(normal));
+            if way == 0.0 {
+                Vec::new()
+            } else {
+                vec![-h / way]
+            }
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => {
+            let (k, v) = (axis.as_vec(), p - centre);
+            let up = k * k.dot(v);
+            gap::conic_crossings(
+                (centre + up - at).dot(normal),
+                (v - up).dot(normal),
+                k.cross(v).dot(normal),
+                0.0,
+                angle,
+            )
+        }
+        // a path with one is not cut at its corners ([`cuts`])
+        Piece::Helix { .. } => Vec::new(),
+    };
+    on.retain(|s| (0.0..=1.0).contains(s));
+    on
 }
 
 /// The face of a cutter box (`frame`, `size`) on its mitre plane, as a sheet.
