@@ -5,7 +5,7 @@
 //! A fan about the first corner fills a polygon that corner sees whole, as every convex one. In any
 //! other, an L or a face with a notch, the fan lays triangles over the notch that fold back over the
 //! face, so its shape and area come out wrong. Such a polygon is filled inside its outline by
-//! constrained Delaunay triangles ([`scx_algo::cdt`](scx_tess::cdt)), with no corner added.
+//! constrained Delaunay triangles ([`scx_algo::cdt`]), with no corner added.
 //!
 //! The polygon is seen along the axis its area faces most, read from a rounded sum, or the next
 //! along which it has area. The points looked at are the corners' own coordinates, so what is decided
@@ -26,12 +26,12 @@
 use core::mem::swap;
 use std::collections::BTreeMap;
 
+use scx_algo::cdt::{CdtError, triangulate};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::expansion::Expansion;
 use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::cdt::{CdtError, triangulate};
 
 /// Why a polygon has no triangles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

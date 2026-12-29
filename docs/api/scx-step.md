@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 794 (794 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 849 (849 with a doc comment)
 
 ### Entry-point functions
 
@@ -20,7 +20,7 @@
 | `scx_step::build_body` | `fn build_body(ex: &Exchange, body: &ImportedBody, opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | One body of `ex` built as `import` builds it, under `opts`: `build_closing_gaps` when `ReadOptions::close_gaps` is set, else `build`; on a refusal, `build_as_surfaces` when `ReadOptions::surfaces_of_refused` is set; and the import-time heal when `ReadOptions::heal` is set. |
 | `scx_step::build_closing_gaps` | `fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | `build`, and where the file's own topology leaves the body open, closes it through `scx-stitch` (SP4, `ReadOptions::closing_gaps`, 74 §68). |
 | `scx_step::callouts::figures::check` | `fn check(stated: &[Stated], drawn: &Read) -> Vec<Mismatch>` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | Each of the figures `stated` that is not what `drawn` has, both of one file: a length or an area more than two parts in 100 000 off, a centre more than that part of its distance from the origin and a micrometre, a count that is another. |
-| `scx_step::callouts::figures::stated` | `fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated>` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | Every figure the file's PMI validation properties state of an annotation of `drawn` (`read` of the same file), in file order. |
+| `scx_step::callouts::figures::stated` | `fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Checks<Stated>` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | Every figure the file's PMI validation properties state of an annotation of `drawn` (`read` of the same file), in the order of the ids of the links that give the properties their values, whatever `DATA` section each is in. |
 | `scx_step::callouts::instances_along` | `fn instances_along(path: &[u64], tree: &ProductTree) -> Vec<usize>` | [component.rs](../../crates/scx-step/src/callouts/component.rs) | The instances of `tree` (places in `ProductTree::instances`) that the occurrences `path`, the outermost first, lead to, as `Read::paths` and `Placements` have them: one for each use of the assembly the first is in. |
 | `scx_step::callouts::instances_of` | `fn instances_of(ex: &Exchange, shape: u64, tree: &ProductTree) -> Vec<usize>` | [component.rs](../../crates/scx-step/src/callouts/component.rs) | The instances of `tree` (places in `ProductTree::instances`) of the part with the `PRODUCT_DEFINITION_SHAPE` `shape`, a `Callout::shape`: what is given in the part's own coordinates is in the world once for each, by its `world`. |
 | `scx_step::callouts::length` | `fn length(path: &[Stroke]) -> f64` | [strokes.rs](../../crates/scx-step/src/callouts/strokes.rs) | The length of a path of strokes, mm. |
@@ -48,14 +48,15 @@
 | `scx_step::material::read` | `fn read(ex: &Exchange) -> Vec<Stated>` | [material.rs](../../crates/scx-step/src/material.rs) | Every material the file states, one per target, in the order of the first `PROPERTY_DEFINITION_REPRESENTATION` of each; a target's name and density come from its first property that gives each. |
 | `scx_step::nets::read` | `fn read(ex: &Exchange, opts: &ReadOptions, limits: &Limits) -> Result<Nets, StepError>` | [nets.rs](../../crates/scx-step/src/nets.rs) | The records of `ex` that `read`) with `opts` does not use, as nets. |
 | `scx_step::pmi::check_unspecified` | `fn check_unspecified(pmi: &Pmi<On>, built: &[Built], bodies: &[usize]) -> Vec<Unspecified<On>>` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | Each general tolerance of `pmi` for the faces without one of their own (`Pmi::unspecified`) held against every face of the part: the faces it misses, and those it names that have a tolerance of its type already (`Pmi::untoleranced`). |
-| `scx_step::pmi::counts::check` | `fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch>` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Each stated count of `ex` that is not the number of `read`'s records of its part (`read` is `read` of the same file); a part with no record has none read. |
-| `scx_step::pmi::counts::stated` | `fn stated(ex: &Exchange) -> Vec<Stated>` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Every count the file's PMI validation properties state, in file order of the properties and, within one, of its items. |
-| `scx_step::pmi::elements::stated` | `fn stated(ex: &Exchange) -> Vec<Stated>` | [elements.rs](../../crates/scx-step/src/pmi/elements.rs) | The element-level `pmi validation property` of each element of `ex` that states any of the three figures, in file order of the properties; an element with several properties has them merged, the first figure of a name kept. |
+| `scx_step::pmi::counts::check` | `fn check(ex: &Exchange, read: &Read) -> Checked` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Each stated count of `ex` that is not the number of `read`'s records of its part (`read` is `read` of the same file); a part with no record has none read. |
+| `scx_step::pmi::counts::stated` | `fn stated(ex: &Exchange) -> Checks<Stated>` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Every count the file's PMI validation properties state, in the order of the ids of the links that give the properties their values, whatever `DATA` section each is in, and within one of its items. |
+| `scx_step::pmi::elements::stated` | `fn stated(ex: &Exchange) -> Checks<Stated>` | [elements.rs](../../crates/scx-step/src/pmi/elements.rs) | The element-level `pmi validation property` of each element of `ex` that states any of the three figures, in the order of the ids of the links that give the properties their values, whatever `DATA` section each is in; an element with several properties has them merged, the first figure of a name kept. |
 | `scx_step::pmi::on_bodies` | `fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) -> OnBodies` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | `read` on the imported bodies `built` (an `Import`'s `built`): each file item becomes every item of every body that stands for it, a centre the one face it derives from. |
 | `scx_step::pmi::read` | `fn read(ex: &Exchange) -> Read` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | The semantic PMI of `ex`, each part's on its own entities. |
 | `scx_step::pmi::symbols::drawn` | `fn drawn(ex: &Exchange) -> Drawings` | [symbols.rs](../../crates/scx-step/src/pmi/symbols.rs) | The surface texture, weld and general tolerance symbols the drawn annotations of `ex` state as text. |
 | `scx_step::presentation::presentation` | `fn presentation(ex: &Exchange) -> Presentation` | [presentation.rs](../../crates/scx-step/src/presentation.rs) | The file's styles, layers and invisible items. |
 | `scx_step::read` | `fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError>` | [read.rs](../../crates/scx-step/src/read.rs) | Read the solids and sheets of an exchange. |
+| `scx_step::tessellated::cubic_mesh` | `fn cubic_mesh(ex: &Exchange, id: u64, mm: f64, order: CubicOrder, distance: Length, doc: &Document) -> Result<CubicMesh, TessellatedError>` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | Read a simple AP242 E2–4 `CUBIC_BEZIER_TRIANGULATED_FACE` by id, with `mm` millimetres per file unit. |
 | `scx_step::tessellated::is_name` | `fn is_name(name: &str) -> bool` | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) | Whether an entity type is a tessellated item or a point cloud or scan, which are read with them (not a representation of them). |
 | `scx_step::tessellated::mesh` | `fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh, TessellatedError>` | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) | The mesh of the `TRIANGULATED_SURFACE_SET` `id`, its coordinates scaled by `len` (millimetres per file unit) and welded exactly. |
 | `scx_step::tessellated::read` | `fn read(ex: &Exchange, listed: &[ListedMesh], doc: &Document, stop: &Stop) -> Vec<ImportedMesh>` | [reads.rs](../../crates/scx-step/src/tessellated/reads.rs) | Reads each of `listed` (`Imported::meshes`) in millimetres within `doc`, with its look and layers, in the same order. |
@@ -69,7 +70,7 @@
 | `scx_step::validation::read` | `fn read(ex: &Exchange) -> Vec<Stated>` | [validation.rs](../../crates/scx-step/src/validation.rs) | Every figure the file's geometric validation properties state for its parts, in the order of their `PROPERTY_DEFINITION_REPRESENTATION`s and, within one, of the representation's items; an item a part's properties list again is read once, from the first that gives it a size. |
 | `scx_step::validation::unit_name` | `fn unit_name(ex: &Exchange, id: u64) -> Option<&str>` | [compare.rs](../../crates/scx-step/src/validation/compare.rs) | The name the file gives unit `#id`, or else the first unit it is derived from that has one: a `CONVERSION_BASED_UNIT`'s or a `CONTEXT_DEPENDENT_UNIT`'s (for a message about `Why::Unit`). |
 | `scx_step::views::counts::check` | `fn check(stated: &[Stated], drawn: &callouts::Read, views: &Views) -> Vec<Mismatch>` | [counts.rs](../../crates/scx-step/src/views/counts.rs) | Each of the figures `stated` that is not what `drawn` and `views` have, all of one file. |
-| `scx_step::views::counts::stated` | `fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated>` | [counts.rs](../../crates/scx-step/src/views/counts.rs) | Every figure the file's PMI validation properties state of parts, models and views, in file order. A figure that is no number, or a pair of lists that does not match, is not read. |
+| `scx_step::views::counts::stated` | `fn stated(ex: &Exchange, opts: &ReadOptions) -> Checks<Stated>` | [counts.rs](../../crates/scx-step/src/views/counts.rs) | Every figure the file's PMI validation properties state of parts, models and views, in the order of the ids of the links that give the properties their values, whatever `DATA` section each is in. |
 | `scx_step::views::read` | `fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views` | [reader.rs](../../crates/scx-step/src/views/reader.rs) | The saved views of `ex` with the callouts `drawn` (`crate::callouts::read` of the same file); `opts` gives the units a representation leaves out. What is not read is listed in `Views::skipped`. |
 | `scx_step::write::geometry::curve` | `fn curve(c: &Curve) -> Result<g::Curve, Unwritable>` | [geometry.rs](../../crates/scx-step/src/write/geometry.rs) | The STEP curve of an edge's curve, over the same parameter. |
 | `scx_step::write::geometry::surface` | `fn surface(s: &Surface) -> Result<g::Surface, Unwritable>` | [geometry.rs](../../crates/scx-step/src/write/geometry.rs) | The STEP surface of a face's surface, the geometric set of points (the face's `same_sense` carries the normal, `surface_normal_agrees`). |
@@ -127,6 +128,7 @@
 | `scx_step::LackingUses` | `struct LackingUses` | [products.rs](../../crates/scx-step/src/products.rs) | An instance of an assembly that has no instance of some of its uses of parts (`ProductTree::lacking_uses`). |
 | `scx_step::LeftOutUse` | `struct LeftOutUse` | [products.rs](../../crates/scx-step/src/products.rs) | A use of a part that has no instance. |
 | `scx_step::ListedMesh` | `struct ListedMesh` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | A tessellated item a representation lists, not read yet (`Imported::meshes`). |
+| `scx_step::LocalSplineFault` | `enum LocalSplineFault` | [import.rs](../../crates/scx-step/src/import.rs) | Why a local basis cannot be converted to a rectangular net on the same parameters. |
 | `scx_step::MappedFault` | `enum MappedFault` | [report.rs](../../crates/scx-step/src/report.rs) | Why a mapped item places nothing (`ImportWarning::MappedItemLeftOut`). |
 | `scx_step::Note` | `enum Note` | [import.rs](../../crates/scx-step/src/import.rs) | What the build changed in the file's data, besides the raises. |
 | `scx_step::OldPlaces` | `enum OldPlaces` | [products.rs](../../crates/scx-step/src/products.rs) | How long the list was that `PlacedBody::number` gives the places of (`ProductTree::old_places`). |
@@ -146,6 +148,7 @@
 | `scx_step::ProvedTo` | `enum ProvedTo` | [read.rs](../../crates/scx-step/src/read.rs) | How tight the build proves the gaps of a body's edges to their faces and of its vertices to their edges (PF2387). |
 | `scx_step::Raise` | `struct Raise` | [report.rs](../../crates/scx-step/src/report.rs) | One accuracy raised to an enclosed gap: imported data whose certified gap exceeds its stated uncertainty is valid input, so the entity's accuracy becomes the gap (09 §6, 04 rows 41 and 42; research 74 R3). |
 | `scx_step::ReadOptions` | `struct ReadOptions` | [read.rs](../../crates/scx-step/src/read.rs) | What the caller decides about a read. |
+| `ReadOptions::limiting_scan_points` | `const fn limiting_scan_points(mut self, max_points: usize) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | Limit import to `max_points` across all clouds. One that does not fit gives `TooMany`. |
 | `ReadOptions::assuming_units` | `const fn assuming_units(mut self, units: Units) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, assuming `units` where a context names none. |
 | `ReadOptions::healing` | `const fn healing(mut self) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, healing a body the import check faults (PT29). |
 | `ReadOptions::keeping_refused_as_surfaces` | `const fn keeping_refused_as_surfaces(mut self) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, building a refused body as a sheet of its faces (PF1642). |
@@ -249,6 +252,7 @@
 | `scx_step::callouts::figures::Figure` | `enum Figure` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | A figure of an annotation, lengths in millimetres. |
 | `scx_step::callouts::figures::Mismatch` | `struct Mismatch` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | A figure that is not what was read. |
 | `scx_step::callouts::figures::Stated` | `struct Stated` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | A figure and what it is stated of. |
+| `scx_step::carriers::Hull` | `struct Hull` | [hull.rs](../../crates/scx-step/src/geom/hull.rs) | Points whose hull holds a solid: the control points of its splines, each surface once however many faces lie on it, and its edges' ends. |
 | `scx_step::carriers::Recognize` | `struct Recognize<'a>` | [geom.rs](../../crates/scx-step/src/geom.rs) | What recognition needs: the accuracy a surface may be stated within (the body's allowance), a budget for the certificate, and the stop. |
 | `scx_step::composite::BaseSurface` | `struct BaseSurface` | [shape.rs](../../crates/scx-step/src/composite/shape.rs) | The surface a table's first layer lies on. |
 | `scx_step::composite::Basis` | `enum Basis` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | Where the fibres of a ply of 0° run. In every kind the 33 direction is the normal of the base surface at the point, from it towards the topmost ply, and a ply's angle turns the 11 direction about it. |
@@ -256,12 +260,14 @@
 | `Composites::is_empty` | `fn is_empty(&self) -> bool` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | Whether the file has nothing of a composite part, read or not. |
 | `Composites::table` | `fn table(&self, entity: u64) -> Option<&LaminateTable>` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The table that is entity `#entity`. |
 | `Composites::entries` | `fn entries<'a>(&'a self, table: &'a LaminateTable) -> impl Iterator<Item = &'a Ply>` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The entries of `table`, layer by layer. |
-| `Composites::orientation` | `fn orientation<'a>(&self, table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation>` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The angle and basis of `ply` in `table`: its only one, or of several the only one whose basis is the table's. `None` where the file states none, or does not say which. |
+| `Composites::orientation` | `fn orientation<'a>(&self, table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation>` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The angle and basis of `ply` in `table`: its only one, or of several the only one whose basis is the table's. |
 | `Composites::fibre` | `fn fibre(&self, table: &LaminateTable, ply: &Ply) -> Option<Vec3>` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The direction the fibres of `ply` run in `table`, in the part's coordinates (a unit vector), where one direction holds for the whole ply: a basis given by a placement. |
 | `scx_step::composite::Fault` | `enum Fault` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | Why a table's layers could not be followed. |
 | `scx_step::composite::LaminateTable` | `struct LaminateTable` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | A laminate table: the layers of a part, or of a zone of it. |
 | `scx_step::composite::Material` | `struct Material` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | A stock material: the product a ply is made from. |
 | `scx_step::composite::Orientation` | `struct Orientation` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | A fibre angle of a ply and the basis it is measured from. |
+| `scx_step::composite::OrientationKind` | `enum OrientationKind` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | What the relationship to the basis says about a ply's angle, independent of its shape. |
+| `OrientationKind::entity` | `const fn entity(self) -> &'static str` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | The STEP relationship between the basis and the angle representation. |
 | `scx_step::composite::Outline` | `struct Outline` | [shape.rs](../../crates/scx-step/src/composite/shape.rs) | A curve, or a composite curve as the curves it is joined from. |
 | `scx_step::composite::Ply` | `struct Ply` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | A ply, a core or a laminate used as a layer. |
 | `scx_step::composite::PlyKind` | `enum PlyKind` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | What an entry of a sequence is. |
@@ -299,6 +305,12 @@
 | `scx_step::external::join::Place` | `enum Place` | [join.rs](../../crates/scx-step/src/external/join.rs) | Where something sits in the main file's world frame. |
 | `Place::placed` | `const fn placed(&self) -> Option<&Affine>` | [join.rs](../../crates/scx-step/src/external/join.rs) | The placement, when there is one. |
 | `scx_step::external::join::ReadFile` | `struct ReadFile<'a>` | [join.rs](../../crates/scx-step/src/external/join.rs) | A file the caller has read. |
+| `scx_step::external::points::Bound` | `struct Bound<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | A working copy for `crate::read()` or `crate::import()`, with the findings for this member. |
+| `scx_step::external::points::Delivery` | `struct Delivery<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | One member to read and the caller's index of supplied exchanges. |
+| `Delivery::new` | `fn new(name: &'a str, files: BTreeMap<&'a str, &'a Exchange>) -> Option<Self>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Index the supplied files once. None if the caller did not supply the root. |
+| `Delivery::bind_points` | `fn bind_points(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Take each entity reference of the root as a point. |
+| `scx_step::external::points::Finding` | `struct Finding<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Where a point reference failed. |
+| `scx_step::external::points::Problem` | `enum Problem<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Why a point could not be supplied. |
 | `scx_step::ids::FileTarget` | `enum FileTarget` | [ids.rs](../../crates/scx-step/src/ids.rs) | What an identifier stands on, by its entity id. |
 | `scx_step::ids::Identifier` | `struct Identifier` | [ids.rs](../../crates/scx-step/src/ids.rs) | One identifier of a file. |
 | `scx_step::ids::Note` | `enum Note` | [ids.rs](../../crates/scx-step/src/ids.rs) | What `read` did not take, or took with a doubt. |
@@ -359,6 +371,7 @@
 | `Bound::name` | `const fn name(self) -> &'static str` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | Its `type_qualifier.name`. |
 | `Bound::of` | `fn of(name: &str) -> Option<Self>` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | The bound a `type_qualifier.name` gives; none for one of more than 200 bytes, the blanks around it counted. |
 | `scx_step::pmi::Cell` | `struct Cell` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | One value of a table of general tolerances. |
+| `scx_step::pmi::Checks` | `struct Checks<T>` | [property.rs](../../crates/scx-step/src/pmi/property.rs) | What a file's PMI validation properties state, as one reader of them has it. |
 | `scx_step::pmi::Compartment` | `struct Compartment` | [datum.rs](../../crates/scx-step/src/pmi/datum.rs) | One compartment of a datum system: one datum, or several of equal weight (a common datum `A-B`, RP 4.1 §6.9.8), in order. |
 | `Compartment::new` | `fn new(references: Vec<DatumRef>) -> Self` | [datum.rs](../../crates/scx-step/src/pmi/datum.rs) | A compartment with no modifiers of its own. |
 | `scx_step::pmi::Contradiction` | `enum Contradiction` | [contradiction.rs](../../crates/scx-step/src/pmi/contradiction.rs) | Two things that exclude each other, or a value that is none. |
@@ -387,16 +400,24 @@
 | `DimensionModifier::words` | `fn words(&self) -> &str` | [dimension_modifier.rs](../../crates/scx-step/src/pmi/dimension_modifier.rs) | Its words. |
 | `DimensionModifier::of` | `fn of(words: &str) -> Self` | [dimension_modifier.rs](../../crates/scx-step/src/pmi/dimension_modifier.rs) | The modifier `words` name, whatever their case; `DimensionModifier::Other` where none does. |
 | `scx_step::pmi::FileItem` | `enum FileItem` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | An item as the file names it: the entity id of an `ADVANCED_FACE`, `EDGE_CURVE` or `VERTEX_POINT`, or the `ADVANCED_FACE` a centre of symmetry derives from. |
+| `scx_step::pmi::FilterKind` | `enum FilterKind` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | The choices of `GPS_FILTRATION_ENUMERATION` this reader recognises. |
+| `scx_step::pmi::FilterLength` | `struct FilterLength` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | A length as stated and in millimetres. |
+| `FilterLength::value` | `const fn value(self) -> f64` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | The number in the file. |
+| `FilterLength::mm_per_unit` | `const fn mm_per_unit(self) -> f64` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | The size of one unit in millimetres. |
+| `FilterLength::mm` | `fn mm(self) -> f64` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | The length in millimetres. |
+| `scx_step::pmi::FilterParameter` | `enum FilterParameter` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | One measure of a filter. Its place alone gives it no further meaning. |
 | `scx_step::pmi::Format` | `struct Format` | [format.rs](../../crates/scx-step/src/pmi/format.rs) | The number format of a value (RP 4.1 §5.4, Table 9: `NR2 1.3`). The value itself is not rounded. |
 | `Format::new` | `const fn new(before: u8, after: u8) -> Self` | [format.rs](../../crates/scx-step/src/pmi/format.rs) | The format of `before` and `after` digits in millimetres or radians, filled with zeros and without a sign. |
 | `Format::text` | `fn text(&self) -> String` | [format.rs](../../crates/scx-step/src/pmi/format.rs) | Its `value_format_type_qualifier.format_type`. |
 | `Format::of` | `fn of(text: &str) -> Option<Self>` | [format.rs](../../crates/scx-step/src/pmi/format.rs) | The format a `format_type` gives, its unit left open; none for one that is not of Table 9's forms, or that has more than 200 bytes, the blanks around it counted. |
 | `scx_step::pmi::Formats` | `struct Formats` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | How a dimension's nominal value and its `Limits::Deviations` are shown. |
 | `scx_step::pmi::FrameIds` | `struct FrameIds` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | The entities of one frame of a `Tolerance`. |
+| `FrameIds::filters_truncated` | `fn filters_truncated(&self) -> bool` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | Whether a reader limit left out filters or their measures on this frame. An unknown type or broken reference alone does not count as truncation. |
 | `scx_step::pmi::General` | `struct General` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | The general tolerances of a part's dimensions. |
 | `General::new` | `fn new(standard: &str, class: &str) -> Self` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | The general tolerance named alone: the class `class` of `standard`. |
 | `General::is_empty` | `fn is_empty(&self) -> bool` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | Whether it says nothing. |
 | `General::decimals` | `fn decimals(&self) -> Option<u8>` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | The decimal places every value is given to (CAx-IF recommended practice 4.1 §4.1), if it says so. |
+| `scx_step::pmi::GpsFilter` | `struct GpsFilter` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | One entry of a frame's filtration specification. |
 | `scx_step::pmi::Item` | `enum Item` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | A face, an edge or a vertex of a written body, or the centre of a cylinder face. |
 | `scx_step::pmi::Limit` | `struct Limit` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | One end of a `Range`. |
 | `scx_step::pmi::Limits` | `enum Limits` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | How a dimension's value is toleranced. |
@@ -453,6 +474,7 @@
 | `Standard::ALL` | `const ALL: [Self; 3]` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | Every standard RP 4.1 §4 names. |
 | `Standard::product` | `fn product(&self) -> &str` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | The document's product id. |
 | `Standard::edition` | `fn edition(&self) -> Option<&str>` | [standard.rs](../../crates/scx-step/src/pmi/standard.rs) | The edition, the id of the product's formation; ISO has none and no formation. |
+| `scx_step::pmi::StandardSource` | `struct StandardSource` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | A dimensioning standard of a `Skip::StandardConflict`, and where the file states it. |
 | `scx_step::pmi::Symbol` | `enum Symbol` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | A surface texture or a weld symbol. |
 | `Symbol::is_one` | `fn is_one(text: &str) -> bool` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | Whether `text` has a symbol's keyword, so that `Self::parse` is to read it. |
 | `Symbol::parse` | `fn parse(text: &str) -> Result<Self, SymbolError>` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | The symbol `text` is. A line break counts as `\n`. |
@@ -495,6 +517,7 @@
 | `Zone::is_spherical_diameter` | `const fn is_spherical_diameter(&self) -> bool` | [zone.rs](../../crates/scx-step/src/pmi/zone.rs) | Whether the value is a spherical diameter (S⌀). |
 | `scx_step::pmi::ZoneDirection` | `enum ZoneDirection` | [zone.rs](../../crates/scx-step/src/pmi/zone.rs) | ISO 10303-47 distinguishes a zone's direction from its orientation. Only the angular orientation takes an angle in the AP242 mapping. |
 | `scx_step::pmi::ZoneWithDatum` | `struct ZoneWithDatum` | [zone.rs](../../crates/scx-step/src/pmi/zone.rs) | A directed or oriented zone has its own datum system, independent of the frame's. |
+| `scx_step::pmi::counts::Checked` | `struct Checked` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | What `check` finds. |
 | `scx_step::pmi::counts::Count` | `enum Count` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | One of the part-level counts of RP 4.1 Tables 22 and 17. |
 | `Count::WRITTEN` | `const WRITTEN: [Self; 7]` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Every count the writer states of a part with PMI, in the order it writes them. |
 | `Count::OF_NOTES` | `const OF_NOTES: [Self; 4]` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | The counts it states after those of a part with notes. |
@@ -503,6 +526,14 @@
 | `Mismatch::accounted` | `const fn accounted(&self) -> bool` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Whether the file's figure is the records read plus the entities skipped: the reader lost none the file states; they are in `Read::skipped`. |
 | `scx_step::pmi::counts::Stated` | `struct Stated` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | One figure a file states for a part. |
 | `scx_step::pmi::elements::Stated` | `struct Stated` | [elements.rs](../../crates/scx-step/src/pmi/elements.rs) | What a file states of one PMI element. |
+| `scx_step::pmi::surface::Finding` | `enum Finding` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | An observation about a requirement. An item the reader cannot use stays identifiable. |
+| `scx_step::pmi::surface::Hardness` | `struct Hardness` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | A hardness value is never scaled with the model. |
+| `scx_step::pmi::surface::Indication` | `struct Indication` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | A text beside the values. |
+| `scx_step::pmi::surface::Kind` | `enum Kind` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | Dimensional texture parameters or a hardness observation. |
+| `scx_step::pmi::surface::Length` | `struct Length` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | A length with both the source and converted readings. |
+| `scx_step::pmi::surface::Requirement` | `struct Requirement` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | One property-to-representation link. All entity numbers refer to the source file. |
+| `scx_step::pmi::surface::Surface` | `struct Surface<I>` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | One requirement, on all the faces of the named feature. |
+| `scx_step::pmi::surface::Texture` | `struct Texture` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | A texture limit or pair of limits. |
 | `scx_step::pmi::symbol::Designator` | `struct Designator` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | What a surface texture symbol asks of the process, and where it applies. |
 | `scx_step::pmi::symbol::Extent` | `enum Extent` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | Where a surface texture symbol applies. |
 | `scx_step::pmi::symbol::Lay` | `enum Lay` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | The direction of a surface's lay. |
@@ -534,6 +565,9 @@
 | `Presentation::hidden_at` | `fn hidden_at(&self, path: &[u64], item: u64) -> bool` | [presentation.rs](../../crates/scx-step/src/presentation.rs) | A shared hide applies to every placement. A placement may also be hidden on its own. Neither a colour nor its opacity changes either assignment. |
 | `scx_step::presentation::Style` | `struct Style` | [presentation.rs](../../crates/scx-step/src/presentation.rs) | An item's surface look. |
 | `scx_step::tessellated::Counted` | `enum Counted` | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) | What a read's budget counts (`TessellatedError::TooMany`). |
+| `scx_step::tessellated::CubicMesh` | `struct CubicMesh` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | A piecewise linear approximation of one curved face. |
+| `scx_step::tessellated::CubicOrder` | `struct CubicOrder` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | The zero-based slots of the ten control indices in each STEP `ctriangles` row. |
+| `CubicOrder::new` | `fn new(slots: [usize; 10]) -> Option<Self>` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | A permutation of 0 through 9. Missing or repeated slots give no order. |
 | `scx_step::tessellated::GivenNormals` | `enum GivenNormals` | [soup.rs](../../crates/scx-step/src/tessellated/soup.rs) | What normals a file gives a face. |
 | `scx_step::tessellated::Malformed` | `enum Malformed` | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) | What is wrong with a tessellated item's data. |
 | `scx_step::tessellated::MeshKind` | `enum MeshKind` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | What kind of tessellated item a mesh is read from. |
@@ -628,7 +662,10 @@
 | `Colour::name` | `fn name(&self) -> &str` | [style.rs](../../crates/scx-step/src/write/style.rs) | The colour's name, empty for none. |
 | `scx_step::write::Composite` | `struct Composite<'a>` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | The layers of the parts of one file. Its lists name one another by index, so that tables can share plies, and plies a material or a basis. |
 | `Composite::is_empty` | `const fn is_empty(&self) -> bool` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | Whether there is nothing to write. |
+| `scx_step::write::Construction` | `enum Construction<'a>` | [construction.rs](../../crates/scx-step/src/write/construction.rs) | One named construction item in the part's coordinates, in millimetres. |
 | `scx_step::write::ContextUncertainty` | `enum ContextUncertainty` | [write.rs](../../crates/scx-step/src/write.rs) | What the context's distance uncertainty states. |
+| `scx_step::write::CurveSet` | `struct CurveSet<'a>` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | A named set in the part's own coordinates. Each member is independent. A set carries no connectivity, so two neighbours can have a gap between them. |
+| `scx_step::write::CurveUse` | `struct CurveUse<'a>` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | One bounded use of a line, circle, ellipse or B-spline, in millimetres and radians. |
 | `scx_step::write::Drawn` | `struct Drawn` | [drawn.rs](../../crates/scx-step/src/write/drawn.rs) | The drawn PMI of one part. |
 | `scx_step::write::EditionChoice` | `enum EditionChoice` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | Which edition of AP242 a file is written in. |
 | `scx_step::write::Element` | `enum Element` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | One thing given to write. |
@@ -656,14 +693,18 @@
 | `Mesh::new` | `fn new(name: impl Into<String>, positions: Vec<Point3>, faces: Vec<MeshFace>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The mesh of `faces` on `positions`, named `name`, for the first part. |
 | `Mesh::of_body` | `fn of_body(name: impl Into<String>, part: usize, body: usize, positions: Vec<Point3>, triangles: impl IntoIterator<Item = (FaceId, [u32; 3], [Vec3; 3])>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The mesh of body `body` of part `part`, as a tessellation of the body gives it: each triangle with its face and the normals at its corners. |
 | `Mesh::of_import` | `fn of_import(imported: &ImportedMesh, part: usize) -> Option<Self>` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | A mesh a file gave, for part `part`, with its names, colours, normals and first layer; `None` where it did not read or has no triangles. |
+| `Mesh::of_import_with_links` | `fn of_import_with_links(imported: &ImportedMesh, part: usize, links: &MeshLinks) -> Option<(Self, Vec<UnresolvedMeshLink>)>` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Like `Self::of_import`, with the links the caller can carry to the same edition. |
 | `scx_step::write::MeshFace` | `struct MeshFace` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | A face of a `Mesh`. |
 | `MeshFace::new` | `fn new(triangles: Vec<[u32; 3]>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The face of `triangles`, with nothing else said of it. |
+| `scx_step::write::MeshLinks` | `struct MeshLinks` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The caller's correspondence between exact STEP entities and the bodies and faces of one output part. |
+| `MeshLinks::add_body` | `fn add_body(&mut self, entity: u64, body: usize, layout: &super::Layout<'_>)` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Map an exact solid or shell named by `ImportedMesh::link` to its body index in the part. |
+| `MeshLinks::add_face` | `fn add_face(&mut self, entity: u64, body: usize, face: FaceId)` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Map an exact face to its body index and face in that body. For an unchanged body the entity and face pairs are `Built::faces`. |
 | `scx_step::write::MeshValidation` | `struct MeshValidation` | [meshes.rs](../../crates/scx-step/src/write/validation/meshes.rs) | The validation properties a part's meshes have together, in millimetres. |
 | `scx_step::write::Need` | `struct Need` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | Something a file holds that edition 1 of AP242 does not. |
 | `scx_step::write::NetPlace` | `struct NetPlace` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A net among those handed in with a write. |
 | `scx_step::write::NewItem` | `enum NewItem` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | What an `Anchor` is in what is written. It has to be the same kind of thing. |
 | `scx_step::write::OccurrenceStyle` | `struct OccurrenceStyle` | [style.rs](../../crates/scx-step/src/write/style.rs) | The look of one placed body or face. Remove the assignment to inherit the definition again. |
-| `scx_step::write::Omitted` | `enum Omitted` | [write.rs](../../crates/scx-step/src/write.rs) | What was left out and which written records depart from schema rules, with the cause. A caller that counts what is missing leaves `Omitted::Rule` out: that record is in the file. |
+| `scx_step::write::Omitted` | `enum Omitted` | [write.rs](../../crates/scx-step/src/write.rs) | What was left out and which written records depart from schema rules, with the cause. |
 | `scx_step::write::OnUnwritable` | `enum OnUnwritable` | [write.rs](../../crates/scx-step/src/write.rs) | What a write does about a PMI record that does not write (`PmiCause`): one that states no requirement (a dimension of 0), one the writer has no form for, or one the edition named for the file does not hold; about a persistent identifier the file does not take (`IdCause`); about a net of unused records that does not write or loses what named it (`NetCause`); about a user attribute that does not write (`AttributeCause`); about a mesh of a body that meets a limit of the file (`Omitted::Mesh`); and about a piece of drawn PMI (`drawn::DrawnCause`). |
 | `scx_step::write::Part` | `struct Part<'a>` | [write.rs](../../crates/scx-step/src/write.rs) | A part or assembly: its own bodies and its placed children. |
 | `scx_step::write::PartFile` | `struct PartFile` | [files.rs](../../crates/scx-step/src/write/files.rs) | The file of one part. |
@@ -679,26 +720,32 @@
 | `Provenance::lines` | `fn lines(&self) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified, each at most `STEP_LINE` characters: see `Self::lines_within`. |
 | `Provenance::lines_within` | `fn lines_within(&self, width: usize) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified: one per group (sampled, deferred, decided, export, unbounded, in that order), each `not certified: `, the group and its proofs' record words (`Owed::record_word`) with their counts, e.g. |
 | `Provenance::read` | `fn read<S: AsRef<str>>(lines: &[S]) -> Result<Option<Self>, Unreadable>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The provenance a file's description lines state (a STEP file's `FILE_DESCRIPTION`, a model's description, an IGES start section): read from the trailing run of lines that start `not certified: `, which the writer always puts last (`Self::lines_within`), merged. |
+| `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A plain point cloud in a part's frame. |
+| `Scan::new` | `fn new(name: impl Into<String>, part: usize, points: Vec<Point3>) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | One dataset of `part`, with no channels or scanner record. |
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Target` | `enum Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | What an identifier is handed in for. |
 | `scx_step::write::Unnamed` | `struct Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A record written that something named where it was read, and does not here: that has entities of its own in the file, as a tolerance has a shape aspect of its own. |
+| `scx_step::write::UnresolvedMeshLink` | `struct UnresolvedMeshLink` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | One relationship the converted mesh could not carry. Both numbers are from the input file. |
 | `scx_step::write::Unwritable` | `enum Unwritable` | [error.rs](../../crates/scx-step/src/write/error.rs) | A curve or surface kind that has no form in the file. |
 | `scx_step::write::Validation` | `struct Validation` | [validation.rs](../../crates/scx-step/src/write/validation.rs) | The validation properties a part's bodies have, in millimetres. |
 | `scx_step::write::WriteOptions` | `struct WriteOptions` | [write.rs](../../crates/scx-step/src/write.rs) | What the caller decides about a write. Every field starts at the default of the file the kernel stands behind. |
+| `WriteOptions::with_primitive` | `fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | Write one `CSG_SOLID` in place of this body's boundary if rebuilding the primitive gives exactly this body. |
 | `WriteOptions::without_validation` | `fn without_validation(mut self) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with no validation properties. |
 | `WriteOptions::in_edition` | `fn in_edition(mut self, edition: Ap242Edition) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file in `edition` of AP242, without what that one does not hold (`EditionChoice::Named`). |
 | `WriteOptions::stating` | `fn stating(mut self, uncertainty: ContextUncertainty) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the context stating `uncertainty`. |
-| `WriteOptions::refusing_unwritable` | `fn refusing_unwritable(mut self) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file refused where a PMI record, a mesh, an identifier, a net or a user attribute does not write, or the edition named does not hold a record's check (`OnUnwritable::Refuse`). |
+| `WriteOptions::refusing_unwritable` | `fn refusing_unwritable(mut self) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file refused where a PMI record, a mesh, a scan, an identifier, a net or a user attribute does not write, or the edition named does not hold a record's check (`OnUnwritable::Refuse`). |
 | `WriteOptions::naming_faces` | `fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with `names` for the faces they name. |
 | `WriteOptions::with_occurrence_styles` | `fn with_occurrence_styles(mut self, styles: impl IntoIterator<Item = OccurrenceStyle>) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | Add looks for individual occurrences of bodies and faces. |
 | `WriteOptions::with_meshes` | `fn with_meshes(mut self, meshes: impl IntoIterator<Item = Mesh>) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with `meshes` for the parts they are of. |
+| `WriteOptions::with_scans` | `fn with_scans(mut self, scans: impl IntoIterator<Item = Scan>, max_points: usize) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | Add `scans` and set the budget for all scans together to `max_points`. |
 | `WriteOptions::identifying` | `fn identifying(mut self, ids: Ids) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file carrying `ids`. |
 | `WriteOptions::drawing` | `fn drawing(mut self, drawn: Drawn) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the drawn PMI `drawn` of one part. |
 | `WriteOptions::keeping` | `fn keeping(mut self, nets: KeptNets) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file carrying `nets` too. |
 | `WriteOptions::named` | `fn named(mut self, name: impl Into<String>) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | These options with the file's name, the part-21 `FILE_NAME` name. |
 | `scx_step::write::Written` | `struct Written` | [write.rs](../../crates/scx-step/src/write.rs) | What a write gives. The file comes out only with what in it is not certified (`Written::into_parts`, research 105 §5.3): a sampled, deferred or decided body is written, and says so. |
-| `Written::into_parts` | `fn into_parts(self) -> (File, Provenance)` | [write.rs](../../crates/scx-step/src/write.rs) | The file and what in it is not certified: the only way to the file. |
+| `Written::into_parts` | `fn into_parts(self) -> (File, Provenance)` | [write.rs](../../crates/scx-step/src/write.rs) | The file and what in it is not certified: for a split delivery see `Self::into_point_files`. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-step/src/write.rs) | What in the file is not certified. |
+| `Written::into_point_files` | `fn into_point_files(self, name: &str, stop: &Stop) -> Result<(File, File, Provenance), WriteError>` | [files.rs](../../crates/scx-step/src/write/files.rs) | Write a pair of Part 21 files, the model and its Cartesian points, and return the same provenance as `Self::into_parts`. |
 | `scx_step::write::WrittenNet` | `struct WrittenNet` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A net that is in the file. |
 | `scx_step::write::WrittenNets` | `struct WrittenNets` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | What of the nets is in the file (`Written::nets`). |
 | `scx_step::write::composite::Angle` | `struct Angle<'a>` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | A fibre angle. |
@@ -744,6 +791,9 @@
 | `scx_step::composite::TableFault` | `struct TableFault` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | A table whose layers could not be followed. |
 | `TableFault::kind` | `const fn kind(&self) -> ErrorKind` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The class of the error (01 §5). |
 | `TableFault::name` | `const fn name(&self) -> &'static str` | [mod.rs](../../crates/scx-step/src/composite/mod.rs) | The stable name of the cause. |
+| `scx_step::external::points::Unbound` | `enum Unbound` | [points.rs](../../crates/scx-step/src/external/points.rs) | Why `Delivery::bind_points` ended without a copy. |
+| `Unbound::kind` | `const fn kind(&self) -> ErrorKind` | [points.rs](../../crates/scx-step/src/external/points.rs) | The class of the cause (01 §5). |
+| `Unbound::name` | `const fn name(&self) -> &'static str` | [points.rs](../../crates/scx-step/src/external/points.rs) | The stable name of the cause. |
 | `scx_step::nets::LoadError` | `enum LoadError` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | Why a text gives no `Nets` (`Nets::from_text`). |
 | `LoadError::kind` | `fn kind(&self) -> ErrorKind` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | The class of the error (01 §5). |
 | `LoadError::name` | `const fn name(&self) -> &'static str` | [saved.rs](../../crates/scx-step/src/nets/saved.rs) | The stable name of the cause. |
@@ -762,6 +812,7 @@
 | `scx_step::write::CompositeCause` | `enum CompositeCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | Why the layers of composite parts do not write (`Composite`). Plies, rosettes and tables are named by their index in its lists. |
 | `CompositeCause::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-step/src/write/error.rs) | The class of the cause (01 §5). |
 | `CompositeCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-step/src/write/error.rs) | The stable name of the cause. |
+| `scx_step::write::CurveCause` | `enum CurveCause` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | Why a set or one of its members cannot be written. |
 | `scx_step::write::IdCause` | `enum IdCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | Why a persistent identifier does not write (`Ids`). |
 | `IdCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-step/src/write/error.rs) | The class of the cause (01 §5). |
 | `IdCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-step/src/write/error.rs) | The stable name of the cause. |
@@ -773,6 +824,10 @@
 | `NetCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-step/src/write/error.rs) | The stable name of the cause. |
 | `scx_step::write::PmiCause` | `enum PmiCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | Why a part's semantic PMI does not write (`crate::pmi`). |
 | `PmiCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-step/src/write/error.rs) | The stable name of the cause. |
+| `scx_step::write::PrimitiveCause` | `enum PrimitiveCause` | [primitive.rs](../../crates/scx-step/src/write/primitive.rs) | Why a primitive that was asked for is not in the file. |
+| `scx_step::write::ScanCause` | `enum ScanCause` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | Why a scan does not write. |
+| `ScanCause::kind` | `const fn kind(&self) -> ErrorKind` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | The class of the cause. |
+| `ScanCause::name` | `const fn name(&self) -> &'static str` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | The stable name of the cause. |
 | `scx_step::write::Unreadable` | `struct Unreadable` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | A writer's `not certified` line this build cannot read: from a newer build (a proof or group it does not know), or not the writer's at all. Never read as certified. |
 | `scx_step::write::WriteError` | `enum WriteError` | [error.rs](../../crates/scx-step/src/write/error.rs) | Why a document is not written. |
 | `WriteError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-step/src/write/error.rs) | The class of the error (01 §5). |
@@ -835,12 +890,14 @@
 | `scx_step::curves` | [curves.rs](../../crates/scx-step/src/curves.rs) | The curves and points a part's shape lists beside its bodies or without any: the sets of the wireframe representations (ISO 10303-42 and the AP203, AP214 and AP242 `..._WIREFRAME_...` representations) and of any other shape representation. |
 | `scx_step::external` | [external.rs](../../crates/scx-step/src/external.rs) | The external files a part is defined or documented by, as the file names them. |
 | `scx_step::external::join` | [join.rs](../../crates/scx-step/src/external/join.rs) | Files the caller has already read, joined into one assembly. |
+| `scx_step::external::points` | [points.rs](../../crates/scx-step/src/external/points.rs) | Part 21 deliveries whose REFERENCE entries supply Cartesian points (issue 931). |
 | `scx_step::ids` | [ids.rs](../../crates/scx-step/src/ids.rs) | The persistent identifiers of AP242 edition 4 (ISO 10303-41, `uuid_attribute`), read as the CAx-IF recommended practice *Persistent IDs for Design Iteration and Downstream Exchange* 1.8 gives them: which UUID stands on which product, version, face, edge, supplemental geometry, PMI record or attribute, and the relationships a file states between UUIDs. |
 | `scx_step::material` | [material.rs](../../crates/scx-step/src/material.rs) | The physical materials a STEP file states for its parts (the CAx-IF recommended practices for material identification and density, "material as property", their section 4): a material's name and its density, which the writing system adds so that a reader can weigh what it built. |
 | `scx_step::nets` | [nets.rs](../../crates/scx-step/src/nets.rs) | The records of a file that an import does not use, for a caller to keep with the design and write back: its requirements, documents, saved views or ply tables. |
 | `scx_step::pmi` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | AP242 semantic PMI: datum features and datums, geometric tolerances with their datum systems, and dimensions (sizes, distances, angles, a size of a pattern of like features), each on the faces, edges and vertices it names. |
 | `scx_step::pmi::counts` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22) and those of its text notes (§7.4.3, Table 17), the writer's and the reader's. |
 | `scx_step::pmi::elements` | [elements.rs](../../crates/scx-step/src/pmi/elements.rs) | The element-level validation properties of semantic PMI (CAx-IF recommended practice 4.1 §10.1.2): what a file states of each dimension, tolerance and datum it carries, in a `pmi validation property` on the element itself. |
+| `scx_step::pmi::surface` | [surface.rs](../../crates/scx-step/src/pmi/surface.rs) | Surface texture and hardness stated as data, beside the file's own text. |
 | `scx_step::pmi::symbol` | [symbol.rs](../../crates/scx-step/src/pmi/symbol.rs) | Surface texture and weld symbols as text: the CAx-IF PMI Unicode String Specification, version 1.0, sections 4, 7 and 8. |
 | `scx_step::pmi::symbols` | [symbols.rs](../../crates/scx-step/src/pmi/symbols.rs) | The surface texture and weld symbols a file only draws. |
 | `scx_step::presentation` | [presentation.rs](../../crates/scx-step/src/presentation.rs) | What a file says about how its items look (PT29, the pin's `step_in` styles and layers): each styled item's surface colour, its colour's name and its opacity; each presentation layer and the items it holds; and the items the file marks invisible. |
@@ -896,6 +953,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::LackingUses` | `LackingUses` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::LeftOutUse` | `LeftOutUse` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ListedMesh` | `ListedMesh` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::LocalSplineFault` | `LocalSplineFault` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MAX_BOUNDS` | `MAX_BOUNDS` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MAX_CONSTRUCTION` | `MAX_CONSTRUCTION` | [construction.rs](../../crates/scx-step/src/construction.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MAX_PLACED` | `MAX_PLACED` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -959,10 +1017,12 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::callouts::length` | `length` | [strokes.rs](../../crates/scx-step/src/callouts/strokes.rs) | [callouts.rs](../../crates/scx-step/src/callouts.rs) |
 | `scx_step::callouts::read` | `read` | [reader.rs](../../crates/scx-step/src/callouts/reader.rs) | [callouts.rs](../../crates/scx-step/src/callouts.rs) |
 | `scx_step::callouts::read_until` | `read_until` | [reader.rs](../../crates/scx-step/src/callouts/reader.rs) | [callouts.rs](../../crates/scx-step/src/callouts.rs) |
+| `scx_step::carriers::Hull` | `Hull` | [hull.rs](../../crates/scx-step/src/geom/hull.rs) | [carriers.rs](../../crates/scx-step/src/carriers.rs) |
 | `scx_step::carriers::Recognize` | `Recognize` | [geom.rs](../../crates/scx-step/src/geom.rs) | [carriers.rs](../../crates/scx-step/src/carriers.rs) |
 | `scx_step::composite::BaseSurface` | `BaseSurface` | [shape.rs](../../crates/scx-step/src/composite/shape.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
 | `scx_step::composite::Basis` | `Basis` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
 | `scx_step::composite::Orientation` | `Orientation` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
+| `scx_step::composite::OrientationKind` | `OrientationKind` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
 | `scx_step::composite::Outline` | `Outline` | [shape.rs](../../crates/scx-step/src/composite/shape.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
 | `scx_step::composite::Rosette` | `Rosette` | [orientation.rs](../../crates/scx-step/src/composite/orientation.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
 | `scx_step::composite::Segment` | `Segment` | [shape.rs](../../crates/scx-step/src/composite/shape.rs) | [mod.rs](../../crates/scx-step/src/composite/mod.rs) |
@@ -980,6 +1040,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::pmi::Applies` | `Applies` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Bound` | `Bound` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Cell` | `Cell` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
+| `scx_step::pmi::Checks` | `Checks` | [property.rs](../../crates/scx-step/src/pmi/property.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Compartment` | `Compartment` | [datum.rs](../../crates/scx-step/src/pmi/datum.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Contradiction` | `Contradiction` | [contradiction.rs](../../crates/scx-step/src/pmi/contradiction.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Datum` | `Datum` | [datum.rs](../../crates/scx-step/src/pmi/datum.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
@@ -988,9 +1049,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::pmi::DatumValue` | `DatumValue` | [datum_modifier.rs](../../crates/scx-step/src/pmi/datum_modifier.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Dimension` | `Dimension` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::DimensionModifier` | `DimensionModifier` | [dimension_modifier.rs](../../crates/scx-step/src/pmi/dimension_modifier.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
+| `scx_step::pmi::FilterKind` | `FilterKind` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
+| `scx_step::pmi::FilterLength` | `FilterLength` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
+| `scx_step::pmi::FilterParameter` | `FilterParameter` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Format` | `Format` | [format.rs](../../crates/scx-step/src/pmi/format.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Formats` | `Formats` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::General` | `General` | [general.rs](../../crates/scx-step/src/pmi/general.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
+| `scx_step::pmi::GpsFilter` | `GpsFilter` | [filter.rs](../../crates/scx-step/src/pmi/filter.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Limit` | `Limit` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Limits` | `Limits` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::pmi::Line` | `Line` | [note.rs](../../crates/scx-step/src/pmi/note.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
@@ -1028,6 +1093,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::pmi::ZoneWithDatum` | `ZoneWithDatum` | [zone.rs](../../crates/scx-step/src/pmi/zone.rs) | [pmi.rs](../../crates/scx-step/src/pmi.rs) |
 | `scx_step::presentation::OccurrenceStyle` | `OccurrenceStyle` | [occurrence.rs](../../crates/scx-step/src/presentation/occurrence.rs) | [presentation.rs](../../crates/scx-step/src/presentation.rs) |
 | `scx_step::read` | `read` | [read.rs](../../crates/scx-step/src/read.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::tessellated::CubicMesh` | `CubicMesh` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
+| `scx_step::tessellated::CubicOrder` | `CubicOrder` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::GivenNormals` | `GivenNormals` | [soup.rs](../../crates/scx-step/src/tessellated/soup.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::ImportedMesh` | `ImportedMesh` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::ListedMesh` | `ListedMesh` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
@@ -1039,6 +1106,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::tessellated::TessellatedFace` | `TessellatedFace` | [soup.rs](../../crates/scx-step/src/tessellated/soup.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::TessellatedMesh` | `TessellatedMesh` | [soup.rs](../../crates/scx-step/src/tessellated/soup.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::TessellatedPoints` | `TessellatedPoints` | [soup.rs](../../crates/scx-step/src/tessellated/soup.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
+| `scx_step::tessellated::cubic_mesh` | `cubic_mesh` | [cubic.rs](../../crates/scx-step/src/tessellated/cubic.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::tessellated::read` | `read` | [reads.rs](../../crates/scx-step/src/tessellated/reads.rs) | [tessellated.rs](../../crates/scx-step/src/tessellated.rs) |
 | `scx_step::units::MissingUnits` | [`scx-p21`](scx-p21.md) `MissingUnits` | [units.rs](../../crates/scx-p21/src/units.rs) | [units.rs](../../crates/scx-step/src/units.rs) |
 | `scx_step::units::UnitsFault` | [`scx-p21`](scx-p21.md) `UnitsFault` | [units.rs](../../crates/scx-p21/src/units.rs) | [units.rs](../../crates/scx-step/src/units.rs) |
@@ -1077,6 +1145,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Colour` | `Colour` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Composite` | `Composite` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::CompositeCause` | `CompositeCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::Construction` | `Construction` | [construction.rs](../../crates/scx-step/src/write/construction.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::CurveCause` | `CurveCause` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::CurveSet` | `CurveSet` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::CurveUse` | `CurveUse` | [curves.rs](../../crates/scx-step/src/write/curves.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Drawn` | `Drawn` | [drawn.rs](../../crates/scx-step/src/write/drawn.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::EditionChoice` | `EditionChoice` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Element` | `Element` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
@@ -1093,6 +1165,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Mesh` | `Mesh` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshCause` | `MeshCause` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshFace` | `MeshFace` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::MeshLinks` | `MeshLinks` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshValidation` | `MeshValidation` | [meshes.rs](../../crates/scx-step/src/write/validation/meshes.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Need` | `Need` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::NetCause` | `NetCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
@@ -1104,12 +1177,16 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::PartPlan` | `PartPlan` | [files.rs](../../crates/scx-step/src/write/files.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Piece` | `Piece` | [topology.rs](../../crates/scx-step/src/write/topology.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::PmiCause` | `PmiCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::PrimitiveCause` | `PrimitiveCause` | [primitive.rs](../../crates/scx-step/src/write/primitive.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Provenance` | `Provenance` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::STEP_LINE` | `STEP_LINE` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::Scan` | `Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::ScanCause` | `ScanCause` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::StyleFault` | `StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Target` | `Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unnamed` | `Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unreadable` | `Unreadable` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::UnresolvedMeshLink` | `UnresolvedMeshLink` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unwritable` | `Unwritable` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Validation` | `Validation` | [validation.rs](../../crates/scx-step/src/write/validation.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::WriteError` | `WriteError` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |

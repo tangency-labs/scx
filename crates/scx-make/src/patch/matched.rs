@@ -369,9 +369,12 @@ const FIRST_PER_SIDE: usize = 16;
 /// and its checked ones between them.
 pub const FIRST_SIDE_STATIONS: usize = 2 * FIRST_PER_SIDE;
 
-/// [`PatchRefusal::Count`] for no side or more than the loop's stations allow.
+/// Most sides of [`fill_matched`]: its first round's stations are at most half the loop's most.
+pub const MAX_MATCHED_SIDES: usize = MAX_LOOP_POINTS / 2 / FIRST_PER_SIDE;
+
+/// [`PatchRefusal::Count`] for no side or more than [`MAX_MATCHED_SIDES`].
 fn count_sides(sides: usize) -> Result<(), PatchError> {
-    if sides == 0 || sides.saturating_mul(FIRST_PER_SIDE) > MAX_LOOP_POINTS / 2 {
+    if sides == 0 || sides > MAX_MATCHED_SIDES {
         return Err(PatchError::Refused(PatchRefusal::Count { given: sides }));
     }
     Ok(())

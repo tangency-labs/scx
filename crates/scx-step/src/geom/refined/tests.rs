@@ -256,6 +256,109 @@ fn free_and_wrapped_local_surfaces_are_not_silently_consumed() {
     }) if form == "LR_B_SPLINE"));
 }
 
+/// The same four control points in both orders of the component records.
+/// Only the local component carries the form, even for the rational subtype.
+fn complex_patch(rational: bool, bounded_first: bool) -> String {
+    let mut parts = vec![
+        "BOUNDED_SURFACE()",
+        "GEOMETRIC_REPRESENTATION_ITEM()",
+        "LOCALLY_REFINED_SPLINE_SURFACE((#901,#902,#901,#902),(#901,#901,#902,#902),
+         (0.,1.),(0.,1.),(#910,#911,#912,#913),(1.,1.,1.,1.),
+         .INDEPENDENT.,.LR_B_SPLINE.,.F.,.F.,.F.,((0.,1.),(0.,1.)))",
+    ];
+    if rational {
+        parts.push("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE((1.,2.,1.,2.))");
+    }
+    if !bounded_first {
+        parts.reverse();
+    }
+    format!(
+        "#901=LOCAL_B_SPLINE('',1,(1,2),(2,1));
+#902=LOCAL_B_SPLINE('',1,(1,2),(1,2));
+#910=CARTESIAN_POINT('',(0.,0.,0.));
+#911=CARTESIAN_POINT('',(10.,0.,0.));
+#912=CARTESIAN_POINT('',(0.,8.,0.));
+#913=CARTESIAN_POINT('',(10.,8.,0.));
+#920=({} REPRESENTATION_ITEM('') SURFACE());",
+        parts.join(" ")
+    )
+}
+
+#[test]
+fn a_free_complex_local_surface_is_counted_once_in_either_order() {
+    for rational in [false, true] {
+        for bounded_first in [true, false] {
+            let ex = file(&complex_patch(rational, bounded_first), 3);
+            let kind = if rational { RATIONAL } else { LOCAL };
+            let first = if bounded_first {
+                "BOUNDED_SURFACE"
+            } else {
+                kind
+            };
+            assert_eq!(ex.get(920).unwrap().name(), first);
+            assert_eq!(
+                crate::unused::warnings(&ex, &crate::unused::Taken::default()),
+                [crate::ImportWarning::Unused {
+                    what: "surfaces".into(),
+                    count: 1,
+                    first: 920,
+                }]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_complex_local_face_keeps_its_edition_warning_and_refusal_in_either_order() {
+    use crate::ImportWarning::{LocalSplineInFirstEdition, Unused};
+
+    let corners = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0]),
+        ([10.0, 0.0, 0.0], [1.0, 0.0]),
+        ([10.0, 8.0, 0.0], [1.0, 1.0]),
+        ([0.0, 8.0, 0.0], [0.0, 1.0]),
+    ];
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for (rational, entity_name) in [(false, LOCAL), (true, RATIONAL)] {
+        for bounded_first in [true, false] {
+            let data = sheet(&complex_patch(rational, bounded_first), &corners, false);
+            for edition in [1, 3] {
+                let ex = file(&data, edition);
+                let got = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+                let warnings = &got.read.report.warnings;
+                let mut local = warnings
+                    .iter()
+                    .filter(|w| matches!(w, LocalSplineInFirstEdition { .. }));
+                let expected = LocalSplineInFirstEdition {
+                    face: 12,
+                    surface: 920,
+                };
+                assert_eq!(local.next(), (edition == 1).then_some(&expected));
+                assert_eq!(local.next(), None);
+                assert!(
+                    !warnings
+                        .iter()
+                        .any(|w| matches!(w, Unused { what, .. } if what == "surfaces"))
+                );
+                assert!(got.built.is_empty());
+                assert_eq!(got.unbuilt.len(), 1);
+                assert_eq!(
+                    got.unbuilt[0].why,
+                    BuildError::LocalSpline {
+                        face: 12,
+                        surface: 920,
+                        entity_name,
+                        form: "LR_B_SPLINE".into(),
+                        cause: Fault::Unsupported,
+                    }
+                );
+            }
+        }
+    }
+}
+
 fn probes(body: &Brep, weighted: bool) {
     for (x, expected) in [(6.0, weighted), (4.0, !weighted)] {
         let p = Point3::new(x, 4.0, 1.0);
@@ -724,3 +827,5 @@ fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
     assert!(crease.contains("Crease"), "{crease}");
     assert_eq!(found, crease);
 }
+
+mod quadratic;

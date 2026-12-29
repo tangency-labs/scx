@@ -64,6 +64,7 @@
 //!   whose `applies_to` is itself (WR1).
 
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
@@ -98,7 +99,9 @@ mod notes;
 mod part;
 mod per_unit;
 mod placements;
+pub(crate) mod property;
 mod standard;
+pub mod surface;
 pub mod symbol;
 pub mod symbols;
 mod target;
@@ -127,6 +130,7 @@ pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record, Unspecified};
 pub use per_unit::PerUnit;
 pub(crate) use placements::placed_ends;
+pub use property::Checks;
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
@@ -189,6 +193,8 @@ pub enum FileItem {
 pub enum Skip {
     /// A shape aspect no usage names an item of.
     NoItems,
+    /// A surface requirement names something other than faces.
+    NotFaces,
     /// A usage names something that is not a face, an edge, a vertex or supplemental geometry.
     NotAnItem {
         /// The entity named.
@@ -263,18 +269,55 @@ pub enum Skip {
     /// A text note past the lines and characters read of a file, which count each time several
     /// notes share them.
     TooManyNotes,
+    /// A surface requirement past the items and characters read of a file for them, which count
+    /// each time several requirements share them.
+    TooManySurfaces,
     /// A general tolerance past the values read of a file, which count each time several parts
     /// share them.
     TooManyTolerances,
+    /// A document passed over when choosing the dimensioning standard of a part with records: one
+    /// of a lesser context or of presentation, one known to be of another subject (fits, surface
+    /// symbols, materials), or a copy. Where the part has a [conflict](Self::StandardConflict),
+    /// it may also be a third standard in it, as unresolved as the two named there. Once per
+    /// document and context, even when several references apply it there.
+    Standard {
+        /// The `PRODUCT_DEFINITION_CONTEXT` the document is applied to.
+        context: u64,
+    },
+    /// Unresolved: two standards apply equally to the part whose shape this is, and nothing says
+    /// which one governs. Neither is a copy of the other, one document can state both, and one
+    /// may be a rule book the reader does not know. [`Pmi::standard`] is none, and the records stay. The first two
+    /// by their texts, whatever the entity ids.
+    StandardConflict(Box<[StandardSource; 2]>),
+    /// Unresolved: a document on a dimensioning context names its standard by a text that is too
+    /// long to keep. The parts it applies to have no [`Pmi::standard`], also where a weaker
+    /// context has one, and their records stay. Once per document and context.
+    StandardTooLong {
+        /// The `PRODUCT_DEFINITION_CONTEXT` the document is applied to.
+        context: u64,
+    },
     /// The file's drawn PMI (`DRAUGHTING_CALLOUT` and its kinds), all in one entry with the
     /// first one: how the annotations are drawn, not what they say.
     Callouts(usize),
 }
 
+/// A dimensioning standard of a [`Skip::StandardConflict`], and where the file states it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandardSource {
+    /// The standard; none where the file's text for it is too long to keep.
+    pub standard: Option<Standard>,
+    /// The `DOCUMENT` that is equivalent to it.
+    pub document: u64,
+    /// The `PRODUCT_DEFINITION_CONTEXT` the document is applied to.
+    pub context: u64,
+}
+
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension, tolerance, datum target or note; of callouts the first.
+    /// The source entity: the datum feature, dimension, tolerance, datum target, note or document;
+    /// for surface data its property link; of callouts the first; of two standards in conflict
+    /// the part's `PRODUCT_DEFINITION_SHAPE`.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -319,6 +362,8 @@ pub struct RecordIds {
     pub target_entities: Vec<u64>,
     /// Each note's `PROPERTY_DEFINITION`.
     pub notes: Vec<u64>,
+    /// Each surface requirement's `PROPERTY_DEFINITION_REPRESENTATION`.
+    pub surfaces: Vec<u64>,
     /// Each general tolerance's `PROPERTY_DEFINITION`.
     pub general: Vec<u64>,
 }
@@ -386,6 +431,7 @@ impl RecordIds {
         );
         put(&mut out, own(&self.target_entities), Record::Target, is);
         put(&mut out, own(&self.notes), Record::Note, is);
+        put(&mut out, own(&self.surfaces), Record::Surface, is);
         put(&mut out, own(&self.general), Record::General, is);
         let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
             for (k, top) in tops.iter().enumerate() {
@@ -432,6 +478,7 @@ impl RecordIds {
             targets: kept(&self.targets, |k| left.contains(&Record::Target(k))),
             target_entities: kept(&self.target_entities, |k| left.contains(&Record::Target(k))),
             notes: kept(&self.notes, |k| left.contains(&Record::Note(k))),
+            surfaces: kept(&self.surfaces, |k| left.contains(&Record::Surface(k))),
             // On no item, so none is left out.
             general: self.general.clone(),
         }
@@ -443,6 +490,8 @@ impl RecordIds {
 pub struct Read {
     /// Each part with PMI, in the order of its shape's id.
     pub parts: Vec<PartPmi>,
+    /// Surface data whose faces could not be resolved. See [`Self::skipped`] by link id.
+    pub unbound_surfaces: Vec<surface::Requirement>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
     /// What the records that were read do not hold of the file, one entry for each thing. Two
@@ -572,19 +621,39 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
     }));
     r.general(&mut parts, &mut skipped);
     r.notes(&mut parts, &mut skipped);
+    let unbound_surfaces = r.surfaces(&mut parts, &mut skipped, &mut done.room);
     skipped.extend(losses::callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
-        let standards = Reader::standards(&r.all);
+        let pd_of = |shape: u64| r.find(shape)?.params().get(2)?.as_ref_id();
+        let with_records = parts.keys().filter_map(|&shape| pd_of(shape)).collect();
+        let standards = Reader::standards(&r.all, Some(&with_records));
+        let mut long = BTreeSet::new();
         for (&shape, (pmi, _)) in &mut parts {
-            let pd = r
-                .find(shape)
-                .and_then(|e| e.params().get(2))
-                .and_then(Param::as_ref_id);
-            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|(_, s)| s.owned()));
+            let Some(stated) = pd_of(shape).and_then(|pd| standards.stated.get(&pd)) else {
+                continue;
+            };
+            if let Some(only) = stated.only() {
+                pmi.standard = only.standard.owned();
+                if pmi.standard.is_none() {
+                    long.insert((only.context, only.document));
+                }
+            }
+            skipped.extend(stated.conflict().map(|sources| Skipped {
+                entity: shape,
+                why: Skip::StandardConflict(Box::new(sources)),
+                lost: Vec::new(),
+            }));
         }
+        skipped.extend(long.into_iter().map(|(context, entity)| Skipped {
+            entity,
+            why: Skip::StandardTooLong { context },
+            lost: Vec::new(),
+        }));
+        skipped.extend(standards.passed_over());
     }
     Read {
+        unbound_surfaces,
         parts: parts
             .into_iter()
             .map(|(shape, (pmi, ids))| PartPmi { shape, pmi, ids })
@@ -630,6 +699,8 @@ pub struct PartOnBodies {
 pub struct OnBodies {
     /// Each part of the [`Read`], in its order.
     pub parts: Vec<PartOnBodies>,
+    /// [`Read::unbound_surfaces`].
+    pub unbound_surfaces: Vec<surface::Requirement>,
     /// [`Read::skipped`].
     pub skipped: Vec<Skipped>,
     /// [`Read::partial`].
@@ -728,6 +799,7 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
             })
             .collect(),
         skipped: read.skipped.clone(),
+        unbound_surfaces: read.unbound_surfaces.clone(),
         partial: read.partial.clone(),
     }
 }
@@ -795,8 +867,11 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
 /// ([`Pmi::general`]) are.
 pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
     let all = ex.in_id_order();
-    let standards = Reader::standards(&all).into_values();
-    let mut out: BTreeSet<u64> = standards.map(|(document, _)| document).collect();
+    // Of two standards in conflict none is read, nor one whose text is too long to keep.
+    let stated = Reader::standards(&all, None).stated;
+    let chosen = stated.values().filter_map(Stated::only);
+    let chosen = chosen.filter(|s| !s.standard.is_long());
+    let mut out: BTreeSet<u64> = chosen.map(|s| s.document).collect();
     if generals::any(&all) {
         out.extend(Reader::new(ex).general(&mut BTreeMap::new(), &mut Vec::new()));
     }
@@ -879,69 +954,341 @@ impl From<FileLimits<'_>> for Limits {
 /// The application of the context a dimensioning standard is applied to (RP 4.1 §4, Figure 1).
 pub(crate) const DIMENSIONING: &str = "geometrical dimensioning and tolerancing representation";
 
-/// A dimensioning standard in the file's own words, which may be long and which many contexts and
-/// parts may share.
+/// The application of a context of the drawn PMI (RP 4.1 §4).
+const PRESENTATION: &str = "model based 3D annotation presentation";
+
+/// Documents that files put beside a dimensioning standard and that do not replace it: fits,
+/// surface texture and its symbols, lines, threads, welds, materials. Not a full list: one that
+/// is missing here is a conflict to look at, never a standard chosen wrongly.
+const COMPANIONS: [&str; 16] = [
+    "B4.1",
+    "B4.2",
+    "ISO 286",
+    "B46.1",
+    "Y14.36",
+    "ISO 1302",
+    "ISO 21920",
+    "Y14.2",
+    "ISO 128",
+    "Y14.6",
+    "ISO 6410",
+    "AWS A2.4",
+    "ISO 2553",
+    "EN 10025",
+    "ASTM A",
+    "ASTM B",
+];
+
+/// The standards of the presentation (RP 4.1 §4, Figure 2), which set no rules of dimensioning.
+const PRESENTATIONS: [&str; 2] = ["Y14.41", "ISO 16792"];
+
+/// Whether all of `text` is a document `name`, in one of the forms its issuer writes: the
+/// American ones metric or not and of a year (`ANSI B4.2:1978`, `Y14.36M-1996`), ISO's and EN's
+/// of a part and of a year (`ISO 286-1:2010`). `Y14.24` is no `Y14.2`.
+fn is_of(text: &str, name: &str) -> bool {
+    let issuers = ["ANSI/ASME ", "ASME/ANSI ", "ANSI ", "ASME "];
+    let text = issuers
+        .iter()
+        .find_map(|issuer| text.strip_prefix(issuer))
+        .unwrap_or(text);
+    let Some(mut rest) = text.strip_prefix(name) else {
+        return false;
+    };
+    let dated = |s: &str| s.strip_prefix(['-', ':']).is_some_and(is_year);
+    if name.starts_with("ISO") || name.starts_with("EN") {
+        if let Some(part) = rest.strip_prefix('-') {
+            let end = part.find([':', '-']).unwrap_or(part.len());
+            if (1..=3).contains(&end) && digits(&part[..end]) {
+                rest = &part[end..];
+            }
+        }
+    } else {
+        if name.starts_with("ASTM") {
+            // `ASTM A` goes on with its number, the others end with theirs.
+            let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            if !(1..=4).contains(&(rest.len() - number.len())) {
+                return false;
+            }
+            rest = number;
+        }
+        rest = rest.strip_prefix('M').unwrap_or(rest);
+    }
+    rest.is_empty() || dated(rest)
+}
+
+fn digits(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `1996`, or `96` as older standards are dated.
+fn is_year(text: &str) -> bool {
+    matches!(text.len(), 2 | 4) && digits(text)
+}
+
+/// A product's or an edition's text without the blanks around it. It may be long, and many
+/// contexts and parts may share it, so it is made once for each entity and compared by a bounded
+/// piece.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Name<'a> {
+    /// All of it, or the head of one that is too long to keep. A head is no text the reader
+    /// knows, as those are shorter.
+    text: &'a str,
+    /// The entity it is of, where it is too long: two such are the same only as one entity.
+    long: Option<u64>,
+}
+
+impl<'a> Name<'a> {
+    fn of(entity: u64, text: &'a str) -> Self {
+        let text = text.trim();
+        if text.len() <= MAX_TEXT {
+            Self { text, long: None }
+        } else {
+            Self {
+                text: losses::head(text),
+                long: Some(entity),
+            }
+        }
+    }
+}
+
+/// A dimensioning standard in the file's own words.
 #[derive(Clone, Copy)]
 struct FileStandard<'a> {
-    product: &'a str,
-    edition: Option<&'a str>,
+    /// Blank where only the edition names it.
+    product: Name<'a>,
+    edition: Option<Name<'a>>,
     /// Whether RP 4.1 §4 names it.
     named: bool,
 }
 
 impl<'a> FileStandard<'a> {
-    /// The standard of a document; none for one without a product id, or of the two that Figure 2
-    /// names for the presentation, whatever its context.
-    fn of(product: &'a str, edition: Option<&'a str>) -> Option<Self> {
-        // Not cut short: a document whose text is longer than is kept is named as not used.
-        let kept = |text: &str| text.len() <= MAX_TEXT;
-        if !kept(product) || !edition.is_none_or(kept) {
-            return None;
-        }
-        let named = Standard::of(product, edition).is_some();
-        let edition = edition.map(str::trim).filter(|e| !e.is_empty());
-        let presentation = |s: &str| s.contains("Y14.41") || s.contains("ISO 16792");
-        let other = !product.trim().is_empty()
-            && !presentation(product)
-            && !edition.is_some_and(presentation);
-        (named || other).then_some(Self {
+    /// The standard of a document; none for one that names nothing or a standard of the
+    /// presentation only, whatever its context.
+    fn of(product: Name<'a>, edition: Option<Name<'a>>) -> Option<Self> {
+        let edition = edition.filter(|e| !e.text.is_empty());
+        let new = Self {
             product,
             edition,
-            named,
-        })
+            named: Standard::of(product.text, edition.map(|e| e.text)).is_some(),
+        };
+        let blank = product.text.is_empty() && edition.is_none();
+        (!blank && !new.is_only(&PRESENTATIONS)).then_some(new)
     }
 
-    /// The record's standard: one RP 4.1 does not name by its own words.
-    fn owned(self) -> Standard {
-        Standard::of(self.product, self.edition).unwrap_or_else(|| Standard::Other {
-            product: self.product.trim().to_owned(),
-            edition: self.edition.map(str::to_owned),
-        })
-    }
-}
-
-/// The first of `found` that RP 4.1 names, else the first.
-fn first_named<T>(found: impl Iterator<Item = T>, named: impl Fn(&T) -> bool) -> Option<T> {
-    let mut first = None;
-    for f in found {
-        if named(&f) {
-            return Some(f);
+    /// Whether it is one of `names` by all it says, the product and the edition, which may also
+    /// be a year alone. A text that names one of them beside something else is not.
+    fn is_only(&self, names: &[&str]) -> bool {
+        let known = |n: Name<'_>| names.iter().any(|name| is_of(n.text, name));
+        match self.edition {
+            None => known(self.product),
+            Some(edition) if self.product.text.is_empty() => known(edition),
+            Some(edition) => known(self.product) && (known(edition) || is_year(edition.text)),
         }
-        first.get_or_insert(f);
     }
-    first
+
+    /// Whether it is known to be of another subject than the rules of dimensioning (NIST's
+    /// `stc_07` has one for fits and one for surface symbols beside its ASME Y14.5). Any other
+    /// document may be the rule book of the part, also one not known here.
+    fn companion(&self) -> bool {
+        self.is_only(&COMPANIONS)
+    }
+
+    /// Whether one of its texts is too long to keep, so that what it names is not known.
+    fn is_long(&self) -> bool {
+        self.product.long.is_some() || self.edition.is_some_and(|e| e.long.is_some())
+    }
+
+    /// The edition's text with a hyphen for a colon: `ASME Y14.5:2009` is `ASME Y14.5-2009`.
+    fn spelled(&self) -> impl Iterator<Item = u8> + use<'a> {
+        let text = self.edition.map_or("", |e| e.text).bytes();
+        text.map(|b| if b == b':' { b'-' } else { b })
+    }
+
+    /// Whether both can hold: one standard in two spellings, or without its edition in one place.
+    fn agrees(&self, other: &Self) -> bool {
+        let same = match (self.edition, other.edition) {
+            (Some(a), Some(b)) => a.long == b.long && self.spelled().eq(other.spelled()),
+            _ => true,
+        };
+        self.product == other.product && same
+    }
+
+    /// The record's standard: one RP 4.1 does not name by its own words, none for one whose text
+    /// is too long to keep.
+    fn owned(self) -> Option<Standard> {
+        let (product, edition) = (self.product.text, self.edition.map(|e| e.text));
+        let other = || Standard::Other {
+            product: product.to_owned(),
+            edition: edition.map(str::to_owned),
+        };
+        (!self.is_long()).then(|| Standard::of(product, edition).unwrap_or_else(other))
+    }
 }
 
-/// Gives `key` the standard `found`, with its document, unless it has one: one RP 4.1 names takes
-/// the place of another.
-fn keep_named<'a>(
-    kept: &mut BTreeMap<u64, (u64, FileStandard<'a>)>,
-    key: u64,
-    found: (u64, FileStandard<'a>),
-) {
-    let slot = kept.entry(key).or_insert(found);
-    if found.1.named && !slot.1.named {
-        *slot = found;
+/// A standard and the link it came from.
+#[derive(Clone, Copy)]
+struct Applied<'a> {
+    standard: FileStandard<'a>,
+    document: u64,
+    context: u64,
+}
+
+impl Applied<'_> {
+    /// By the texts. The ids part only links with the same text, so they never change a standard.
+    fn order(&self, other: &Self) -> Ordering {
+        let (a, b) = (&self.standard, &other.standard);
+        let texts = a.product.text.cmp(b.product.text);
+        let texts = texts.then_with(|| a.spelled().cmp(b.spelled()));
+        let ids = |s: &Self| (s.context, s.document);
+        texts
+            .then_with(|| a.edition.cmp(&b.edition))
+            .then_with(|| ids(self).cmp(&ids(other)))
+    }
+
+    fn source(&self) -> StandardSource {
+        StandardSource {
+            standard: self.standard.owned(),
+            document: self.document,
+            context: self.context,
+        }
+    }
+}
+
+/// What a document, a context or a product definition states: one standard, or the first two of
+/// several that apply equally. Two are enough to tell a conflict, so a shared context is not
+/// gone through for each part.
+#[derive(Clone, Copy, Default)]
+struct Stated<'a> {
+    /// Whether on a dimensioning context, then whether not a [`FileStandard::companion`].
+    rank: (bool, bool),
+    /// In [`Applied::order`], the second only after the first.
+    found: [Option<Applied<'a>>; 2],
+}
+
+impl<'a> Stated<'a> {
+    /// Takes in `new`, whatever the order they come in, and gives what no longer counts to `out`.
+    fn add(&mut self, rank: (bool, bool), new: Applied<'a>, out: &mut Vec<Applied<'a>>) {
+        if self.found[0].is_some() && rank < self.rank {
+            out.push(new);
+            return;
+        }
+        if rank > self.rank {
+            out.extend(core::mem::take(&mut self.found).into_iter().flatten());
+        }
+        self.rank = rank;
+        let mut found = self.found.iter_mut().flatten();
+        if let Some(kept) = found.find(|kept| kept.standard.agrees(&new.standard)) {
+            // The one with an edition says more.
+            let undated = |s: &Applied<'_>| s.standard.edition.is_none();
+            let first = undated(&new).cmp(&undated(kept));
+            let new_is_first = first.then_with(|| new.order(kept)).is_lt();
+            out.push(if new_is_first {
+                core::mem::replace(kept, new)
+            } else {
+                new
+            });
+            return;
+        }
+        let mut new = Some(new);
+        for kept in &mut self.found {
+            let before = |n: &Applied<'_>| kept.as_ref().is_none_or(|k| n.order(k).is_lt());
+            if new.as_ref().is_some_and(before) {
+                core::mem::swap(kept, &mut new);
+            }
+        }
+        out.extend(new);
+    }
+
+    /// [`Self::add`] for all of `other`, each made `with` what is known of it here.
+    fn merge(
+        &mut self,
+        other: &Self,
+        with: impl Fn(Applied<'a>) -> Applied<'a>,
+        out: &mut Vec<Applied<'a>>,
+    ) {
+        for &found in other.found.iter().flatten() {
+            self.add(other.rank, with(found), out);
+        }
+    }
+
+    /// [`Self::merge`] on a context or a product definition: the links that no longer count go to
+    /// `passed`, but not one that still counts for another standard of its document.
+    fn offer(&mut self, other: &Self, passed: &mut BTreeSet<(u64, u64)>) {
+        let mut out = Vec::new();
+        self.merge(other, |s| s, &mut out);
+        let link = |s: &Applied<'_>| (s.context, s.document);
+        let kept = |l| self.found.iter().flatten().any(|s| link(s) == l);
+        passed.extend(out.iter().map(link).filter(|&l| !kept(l)));
+    }
+
+    /// The standard, where there is one and no other.
+    fn only(&self) -> Option<&Applied<'a>> {
+        match &self.found {
+            [Some(one), None] => Some(one),
+            _ => None,
+        }
+    }
+
+    fn conflict(&self) -> Option<[StandardSource; 2]> {
+        match &self.found {
+            [Some(a), Some(b)] => Some([a.source(), b.source()]),
+            _ => None,
+        }
+    }
+}
+
+/// What a document states: on a dimensioning context, and on another, where only a standard
+/// RP 4.1 names counts.
+#[derive(Clone, Copy, Default)]
+struct Documented<'a> {
+    dimensioning: Stated<'a>,
+    elsewhere: Stated<'a>,
+}
+
+impl<'a> Documented<'a> {
+    fn add(&mut self, standard: FileStandard<'a>) {
+        let new = Applied {
+            standard,
+            document: 0,
+            context: 0,
+        };
+        let rules = !standard.companion();
+        self.dimensioning.add((true, rules), new, &mut Vec::new());
+        if standard.named {
+            self.elsewhere.add((false, rules), new, &mut Vec::new());
+        }
+    }
+
+    fn merge(&mut self, other: &Self, with: impl Fn(Applied<'a>) -> Applied<'a>) {
+        let (dimensioning, elsewhere) = (&other.dimensioning, &other.elsewhere);
+        self.dimensioning
+            .merge(dimensioning, &with, &mut Vec::new());
+        self.elsewhere.merge(elsewhere, &with, &mut Vec::new());
+    }
+}
+
+/// What [`Reader::standards`] finds.
+#[derive(Default)]
+struct Standards<'a> {
+    /// What applies to each product definition that has a standard.
+    stated: BTreeMap<u64, Stated<'a>>,
+    /// The documents passed over, each after its context.
+    passed: BTreeSet<(u64, u64)>,
+    /// The links looked at after the pass over the file.
+    #[cfg(test)]
+    looked: usize,
+    /// The products and editions whose text was gone through.
+    #[cfg(test)]
+    named: usize,
+}
+
+impl Standards<'_> {
+    fn passed_over(self) -> impl Iterator<Item = Skipped> {
+        self.passed.into_iter().map(|(context, entity)| Skipped {
+            entity,
+            why: Skip::Standard { context },
+            lost: Vec::new(),
+        })
     }
 }
 
@@ -1201,12 +1548,10 @@ impl<'a> Reader<'a> {
         self.find(id).ok_or(Skip::Broken)
     }
 
-    /// The dimensioning standard of each product definition that has one (RP 4.1 §4), with its
-    /// document: one applied to a context the product definition is associated with, equivalent
-    /// to a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another, which
-    /// counts only in a context of dimensioning; a standard of presentation (§4, Figure 2) is none. One pass over the file, and one
-    /// over each kind of link found.
-    fn standards<'f>(all: &InIdOrder<'f>) -> BTreeMap<u64, (u64, FileStandard<'f>)> {
+    /// What applies to each product definition (RP 4.1 §4), or to each of `wanted`. A
+    /// recognised name outside dimensioning is a fallback for older files, never one on a
+    /// presentation context, and none where dimensioning contexts are in conflict. One pass over the file, and one over each kind of link found.
+    fn standards<'f>(all: &InIdOrder<'f>, wanted: Option<&BTreeSet<u64>>) -> Standards<'f> {
         let refs = |p: Option<&Param>| -> Vec<u64> {
             let refs = losses::members(p).iter();
             refs.filter_map(Param::as_ref_id).collect()
@@ -1214,8 +1559,12 @@ impl<'a> Reader<'a> {
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
         for (_, e) in all.iter() {
             if e.has("PRODUCT_DEFINITION_CONTEXT_ASSOCIATION") {
-                let p = e.params();
-                contexts.push((refs(p.first()), refs(p.get(1))));
+                let p = losses::attributes(e, "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION", 0);
+                if let Some(&pd) = refs(p.first()).first()
+                    && wanted.is_none_or(|w| w.contains(&pd))
+                {
+                    contexts.extend(refs(p.get(1)).into_iter().map(|c| (pd, c)));
+                }
             } else if e.has("APPLIED_DOCUMENT_REFERENCE") {
                 let document = losses::attributes(e, "DOCUMENT_REFERENCE", 0);
                 let items = losses::attributes(e, "APPLIED_DOCUMENT_REFERENCE", 2);
@@ -1225,62 +1574,103 @@ impl<'a> Reader<'a> {
                 equivalent.push((refs(p.get(2)), refs(p.get(3))));
             }
         }
+        let mut out = Standards::default();
+        if applied.is_empty() || contexts.is_empty() {
+            return out;
+        }
         let str_at = |id: u64, k: usize| {
             all.get(id)
                 .and_then(|e| e.params().get(k))
                 .and_then(Param::as_str)
         };
-        let standard_of = |related: u64| {
+        // Many documents may share a product, and its text may be all blanks.
+        let mut names = BTreeMap::new();
+        let mut name = |id: u64| -> Option<Name<'f>> {
+            let of = || str_at(id, 0).map(|text| Name::of(id, text));
+            *names.entry(id).or_insert_with(of)
+        };
+        let mut standard_of = |related: u64| {
             let e = all.get(related)?;
             let (product, edition) = match e.name() {
-                "PRODUCT" => (str_at(related, 0)?, None),
+                "PRODUCT" => (name(related)?, None),
                 "PRODUCT_DEFINITION_FORMATION" => {
                     let product = e.params().get(2)?.as_ref_id()?;
-                    (str_at(product, 0)?, Some(str_at(related, 0)?))
+                    (name(product)?, Some(name(related)?))
                 }
                 _ => return None,
             };
             FileStandard::of(product, edition)
         };
-        let dimensions = |context: u64| {
-            let application = all
-                .get(context)
-                .and_then(|e| e.params().get(1)?.as_ref_id())
-                .and_then(|a| str_at(a, 0));
-            application == Some(DIMENSIONING)
-        };
-        // Each document's standard, then each context's, then each product definition's: the
-        // first in id order of several, one RP 4.1 names before another.
-        let mut of_document = BTreeMap::new();
+        // A document can be equivalent to a product (ISO) or a formation (ASME).
+        let mut of_document = BTreeMap::<u64, Documented<'f>>::new();
         for (documents, related) in &equivalent {
-            let found = related.iter().filter_map(|&r| standard_of(r));
-            if let Some(standard) = first_named(found, |s| s.named) {
-                for &d in documents {
-                    keep_named(&mut of_document, d, (d, standard));
-                }
+            let mut stated = Documented::default();
+            for standard in related.iter().filter_map(|&r| standard_of(r)) {
+                stated.add(standard);
+            }
+            for &document in documents {
+                let kept = of_document.entry(document).or_default();
+                kept.merge(&stated, |s| Applied { document, ..s });
             }
         }
-        let mut of_context = BTreeMap::new();
+        #[cfg(test)]
+        {
+            out.named = names.len();
+        }
+        // A document on another kind of item, such as a general tolerance, is not
+        // a standard passed over here. Look up each shared context only once.
+        let mut applications = BTreeMap::new();
+        for &(_, context) in &contexts {
+            applications.entry(context).or_insert_with(|| {
+                let e = all.get(context)?;
+                let frame = losses::attributes(e, "APPLICATION_CONTEXT_ELEMENT", 0);
+                str_at(frame.get(1)?.as_ref_id()?, 0)
+            });
+        }
+        let is = |app: Option<&str>, name: &str| app.is_some_and(|a| a.eq_ignore_ascii_case(name));
+        let mut of_context = BTreeMap::<u64, Stated<'f>>::new();
         for (documents, items) in &applied {
-            let found = documents.iter().filter_map(|d| of_document.get(d));
-            if let Some(&found) = first_named(found, |f| f.1.named) {
-                for &i in items {
-                    keep_named(&mut of_context, i, found);
+            let mut stated = Documented::default();
+            for found in documents.iter().filter_map(|d| of_document.get(d)) {
+                stated.merge(found, |s| s);
+            }
+            for &context in items {
+                #[cfg(test)]
+                {
+                    out.looked += 1;
+                }
+                let Some(&app) = applications.get(&context) else {
+                    continue;
+                };
+                let (dimensioning, presentation) = (is(app, DIMENSIONING), is(app, PRESENTATION));
+                let mut here = if dimensioning {
+                    stated.dimensioning
+                } else if presentation {
+                    Stated::default()
+                } else {
+                    stated.elsewhere
+                };
+                for s in here.found.iter_mut().flatten() {
+                    s.context = context;
+                }
+                if here.found[0].is_some() {
+                    let kept = of_context.entry(context).or_default();
+                    kept.offer(&here, &mut out.passed);
+                } else if (dimensioning || presentation)
+                    && let Some(&document) = documents.first()
+                {
+                    out.passed.insert((context, document));
                 }
             }
         }
-        let mut out = BTreeMap::new();
-        for (pd, context) in &contexts {
-            let Some(&pd) = pd.first() else {
-                continue;
-            };
-            for &c in context {
-                // Other documents hang on a part's other contexts: a material's, a drawing's.
-                if let Some(&(document, standard)) = of_context.get(&c)
-                    && (standard.named || dimensions(c))
-                {
-                    keep_named(&mut out, pd, (document, standard));
-                }
+        for (pd, context) in contexts {
+            #[cfg(test)]
+            {
+                out.looked += 1;
+            }
+            if let Some(here) = of_context.get(&context) {
+                let kept = out.stated.entry(pd).or_default();
+                kept.offer(here, &mut out.passed);
             }
         }
         out
@@ -1883,5 +2273,167 @@ impl scx_brep::Located for Item {
 impl scx_brep::Located for On {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         self.item.loci()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 200 parts that share 200 contexts, each context with ten documents, and 20,000 tolerances:
+    /// each link is looked at once, not once for each part, document or tolerance. The contexts
+    /// hold two spellings of one edition, or two editions in conflict.
+    #[test]
+    fn shared_contexts_are_not_gone_through_for_each_part() {
+        shared_contexts("ASME Y14.5:2009", true);
+        shared_contexts("ASME Y14.5M-1994", false);
+    }
+
+    fn shared_contexts(second: &str, agree: bool) {
+        const PARTS: usize = 200;
+        const DOCUMENTS: usize = 10;
+        const TOLERANCES: usize = 20_000;
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA((''));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.05),#1);\n",
+        );
+        text.extend([format!("#3=APPLICATION_CONTEXT('{DIMENSIONING}');\n")]);
+        for (k, edition) in ["ASME Y14.5-2009", second].iter().enumerate() {
+            let (p, f, d, e) = (10 + k, 20 + k, 30 + k, 40 + k);
+            text.extend([format!(
+                "#{p}=PRODUCT('ASME Y14.5','',$,());\n\
+                 #{f}=PRODUCT_DEFINITION_FORMATION('{edition}',$,#{p});\n\
+                 #{d}=DOCUMENT('','',$,$);\n\
+                 #{e}=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence',$,#{d},#{f});\n"
+            )]);
+        }
+        for k in 0..PARTS {
+            let (pd, pds, face, context) = (1000 + k, 2000 + k, 3000 + k, 4000 + k);
+            text.extend([format!(
+                "#{pd}=PRODUCT_DEFINITION('','',$,$);\n\
+                 #{pds}=PRODUCT_DEFINITION_SHAPE('','',#{pd});\n\
+                 #{face}=ADVANCED_FACE('',(),$,.T.);\n\
+                 #{context}=PRODUCT_DEFINITION_CONTEXT('',#3,'design');\n"
+            )]);
+            for d in 0..DOCUMENTS {
+                let (id, document) = (10_000 + k * DOCUMENTS + d, 30 + d % 2);
+                text.extend([format!(
+                    "#{id}=APPLIED_DOCUMENT_REFERENCE(#{document},'',(#{context}));\n"
+                )]);
+            }
+            for c in 0..PARTS {
+                let (id, shared) = (100_000 + k * PARTS + c, 4000 + c);
+                text.extend([format!(
+                    "#{id}=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#{pd},#{shared},$);\n"
+                )]);
+            }
+        }
+        for k in 0..TOLERANCES {
+            let (id, of) = (200_000 + k, k % PARTS);
+            let (aspect, usage, pds, face) = (300_000 + k, 400_000 + k, 2000 + of, 3000 + of);
+            text.extend([format!(
+                "#{aspect}=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+                 #{usage}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{aspect},$,#{face});\n\
+                 #{id}=FLATNESS_TOLERANCE('','',#2,#{aspect});\n"
+            )]);
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let got = read(&ex);
+        assert_eq!(got.parts.len(), PARTS);
+        for p in &got.parts {
+            assert_eq!(p.pmi.tolerances.len(), TOLERANCES / PARTS);
+            assert_eq!(p.pmi.standard, agree.then_some(Standard::Asme2009));
+        }
+        // Each of the two documents on each context, less the one all the parts take, or the two
+        // that each part names in its conflict: said once.
+        let of_parts = |s: &&Skipped| matches!(s.why, Skip::StandardConflict(_));
+        let conflicts = got.skipped.iter().filter(of_parts).count();
+        let passed = got.skipped.len() - conflicts;
+        let want = if agree { (0, 1) } else { (PARTS, 2) };
+        assert_eq!((conflicts, 2 * PARTS - passed), want);
+        let found = Reader::standards(&ex.in_id_order(), None);
+        assert_eq!(found.looked, PARTS * DOCUMENTS + PARTS * PARTS);
+    }
+
+    /// 500 documents, each equivalent to its own edition of one product, whose text is mostly
+    /// blanks: the product's text is gone through once, not once for each.
+    #[test]
+    fn a_shared_text_is_gone_through_once() {
+        const EDITIONS: usize = 500;
+        let blanks = " ".repeat(10_000);
+        let mut text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA((''));\nENDSEC;\nDATA;\n\
+             #1=APPLICATION_CONTEXT('{DIMENSIONING}');\n\
+             #2=PRODUCT_DEFINITION_CONTEXT('',#1,'design');\n\
+             #3=PRODUCT_DEFINITION('','',$,$);\n\
+             #4=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#3,#2,$);\n\
+             #5=PRODUCT('{blanks}ASME Y14.5{blanks}','',$,());\n"
+        );
+        for k in 0..EDITIONS {
+            let [f, d, e, a] = [1000, 2000, 3000, 4000].map(|n| n + k);
+            text.extend([format!(
+                "#{f}=PRODUCT_DEFINITION_FORMATION('ASME Y14.5-2009',$,#5);\n\
+                 #{d}=DOCUMENT('','',$,$);\n\
+                 #{e}=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence',$,#{d},#{f});\n\
+                 #{a}=APPLIED_DOCUMENT_REFERENCE(#{d},'',(#2));\n"
+            )]);
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let found = Reader::standards(&ex.in_id_order(), None);
+        let only = found.stated[&3].only().unwrap();
+        assert_eq!(only.standard.owned(), Some(Standard::Asme2009));
+        assert_eq!(found.named, 1 + EDITIONS);
+    }
+
+    /// A document is known by all of its text, in the forms its issuer writes.
+    #[test]
+    fn a_known_document_is_known_by_all_of_its_text() {
+        let known = |text: &str| {
+            let mut all = COMPANIONS.iter().chain(&PRESENTATIONS);
+            all.any(|name| is_of(text, name))
+        };
+        for text in [
+            "ANSI B4.2",
+            "ANSI B4.2:1978",
+            "B4.2-78",
+            "Y14.36M:1996",
+            "ASME Y14.2M-1992",
+            "ASME Y14.41M:2003",
+            "ISO 16792",
+            "ISO 16792:2015",
+            "ISO 286-1",
+            "ISO 286-1:2010",
+            "EN 10025-2-2004",
+            "ASTM A36",
+            "ASTM A36M-19",
+        ] {
+            assert!(known(text), "{text}");
+        }
+        for text in [
+            "",
+            "Y14",
+            "Y14.24",
+            "Y14.2M:M--",
+            "Y14.2-",
+            "Y14.2-1",
+            "Y14.2MM",
+            "Y14.41.1",
+            "ASTM A",
+            "ASTM A-19",
+            "ASTM A36-",
+            "ISO 167920",
+            "ISO 286M",
+            "ISO 286-",
+            "ISO 286-1-2-2010",
+            "ISO 1101 and ISO 16792",
+            "ISO 16792 and ISO 1101",
+        ] {
+            assert!(!known(text), "{text}");
+        }
     }
 }

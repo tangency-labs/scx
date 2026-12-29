@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::Affine;
@@ -8,7 +9,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 
 use super::{cross, dot};
-use crate::{Boundary, Net, NurbsSurface, ParamAxis, SideOrigin};
+use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin};
 
 /// A Bezier net from Cartesian points and weights, rows along `u`.
 pub(crate) fn rational(du: usize, dv: usize, rows: &[&[([f64; 3], f64)]]) -> NurbsSurface<3> {
@@ -1708,4 +1709,66 @@ fn a_side_of_tiny_weight_is_no_point_for_its_products() {
         let marked = s.with_older_sides();
         assert_eq!(marked.side_origins()[2], SideOrigin::Older, "{scale}");
     }
+}
+
+/// A fan of `n` rows about one point whose products with the weights are rounded, flat, or with every
+/// other row lifted off the plane, which makes it no smooth pole.
+fn long_fan(n: usize, lift: f64) -> NurbsSurface<3> {
+    #[allow(clippy::cast_precision_loss)] // a few thousand rows
+    let us: Vec<f64> = (0..n).map(|k| k as f64 / (n - 1) as f64).collect();
+    let points = us.iter().enumerate().flat_map(|(k, &u)| {
+        let z = if k % 2 == 0 { 0.3 } else { 0.3 + lift };
+        [
+            [0.1, 0.2, 0.3],
+            [0.1 + fmath::cos(u), 0.2 + fmath::sin(u), z],
+        ]
+    });
+    let weights = us.iter().flat_map(|&u| [1.0 + 0.1 * u; 2]).collect();
+    let knots = [0.0].into_iter().chain(us.iter().copied()).chain([1.0]);
+    let u = KnotVector::new(1, knots.collect()).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(n, 2, points.collect()).unwrap();
+    NurbsSurface::new(u, v, net, Some(Net::new(n, 2, weights).unwrap())).unwrap()
+}
+
+/// The search of a pole's fan compares every two directions leaving it (row `PF9496`, review 1353N): the
+/// pairs are paid before the first is compared, for a fan that is no smooth pole too, and one unit
+/// short of the whole is none.
+#[test]
+fn a_long_fan_is_searched_on_the_caller_s_work() {
+    let stop = Stop::new();
+    for (lift, poles) in [(0.0, 1), (0.5, 0)] {
+        let s = long_fan(4096, lift);
+        assert!(!s.one_point_exactly(ParamAxis::U, 0.0));
+        let mut whole = Budget::unlimited();
+        let found = s.pole_factors_within(&mut whole, &stop).unwrap();
+        assert_eq!(found, s.pole_factors());
+        assert_eq!(found.len(), poles, "{lift}");
+        assert!(whole.used() >= 4096 * 4095 / 2 / 64, "{}", whole.used());
+        for limit in [0, 1000, whole.used() - 1] {
+            let ended = s.pole_factors_within(&mut Budget::new(limit), &stop);
+            let ended = ended.unwrap_err();
+            assert!(matches!(ended, NurbsSurfaceError::Exhausted(e) if e.limit == limit));
+        }
+        let all = s.pole_factors_within(&mut Budget::new(whole.used()), &stop);
+        assert_eq!(all.unwrap(), found);
+    }
+}
+
+/// A stop set while the pairs are compared ends the search: a fan of 32,768 rows has half a billion.
+#[test]
+fn a_stop_ends_the_search_of_a_fan() {
+    let s = long_fan(32_768, 0.0);
+    let stop = Stop::new();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            stop.set();
+        });
+        s.pole_factors_within(&mut Budget::unlimited(), &stop)
+    });
+    assert!(
+        matches!(ended, Err(NurbsSurfaceError::Stopped(_))),
+        "{ended:?}"
+    );
 }

@@ -6207,10 +6207,12 @@ fn hermite_ends(
         .blend()
         .supports()
         .iter()
-        .zip(run.ends())
+        .zip(run.ends().into_iter().zip(run.rails()))
         .zip(pieces)
         .zip(toward);
-    for ((((s, traced), (c, _)), sign), (t, dir)) in rails.zip(ts.iter_mut().zip(&mut dirs)) {
+    for ((((s, (traced, traced_to)), (c, _)), sign), (t, dir)) in
+        rails.zip(ts.iter_mut().zip(&mut dirs))
+    {
         // a stated search, not a retry: past the vertex first, out to where the trace
         // stopped; then back toward the spine's middle, for a rail that leaves its face short
         // of the vertex's section. Only `NoCrossing` (the side read with one sign at both
@@ -6218,7 +6220,10 @@ fn hermite_ends(
         // the variants `across` never gives refuse the end. No pin twin: the pin reads the
         // fillet edge's end vertex its trim already made.
         let reached = match traced.get(end) {
-            Some(TraceEnd::Boundary { bracket: [_, out] }) => *out,
+            // no farther than the rail's own curve (row PF9858)
+            Some(TraceEnd::Boundary { bracket: [_, out] }) => {
+                traced_to.get(end).copied().unwrap_or(*out)
+            }
             Some(TraceEnd::RunsOut { t }) => *t,
             _ => return Ok(None),
         };

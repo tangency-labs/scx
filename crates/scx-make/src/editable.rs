@@ -20,8 +20,8 @@
 //! - **Any other surface** with an exact NURBS form ([`Surface::to_nurbs`]: a cylinder, a
 //!   cone, a sphere, a torus, a revolved or extruded surface): that form over the face's
 //!   box, on a sheet over the whole of it ([`nurbs_sheet`]), exact. Only for a face that is
-//!   its box in uv: one loop, each use's pcurve an axis line on a side of the box (a line, or an
-//!   angle line along the arc parameter at one height) or a point (a pole). The pin asks for the surface's whole natural box; a face that is a part of
+//!   its box in uv: one loop, each use's pcurve an axis line on a side of the box (a line, a
+//!   spline that is a segment, or an angle line along the arc parameter at one height) or a point (a pole). The pin asks for the surface's whole natural box; a face that is a part of
 //!   it but still a box of its own is made here too, as nothing of its boundary is lost.
 //!   A face trimmed inside its box would lose its trims ([`EditableUnsupported::NotBox`]),
 //!   and a surface with no exact form (an offset, a sweep) is
@@ -77,6 +77,9 @@ pub enum EditableUnsupported {
     /// A planar face whose Coons patch folds: its normal is not the face's at a point of the
     /// grid inside its box (an outline that is not convex enough).
     Folds,
+    /// A planar face whose edges the Coons patch does not take ([`EditableError::Patch`] says why
+    /// to a caller of [`editable_sheet`]).
+    NoPatch,
     /// A face that is not its box in uv: more than one loop, or a use whose pcurve is not an
     /// axis line on a side of the box.
     NotBox,
@@ -91,6 +94,7 @@ impl fmt::Display for EditableUnsupported {
             Self::Sides { count } => write!(f, "a planar face of {count} edges, not three or four"),
             Self::Collapsed => f.write_str("a planar face with a collapsed edge"),
             Self::Folds => f.write_str("the Coons patch of the plane's edges folds"),
+            Self::NoPatch => f.write_str("the plane's edges make no Coons patch"),
             Self::NotBox => f.write_str("the face is not its box in uv"),
             Self::NoForm => f.write_str("the surface has no exact NURBS form"),
         }
@@ -229,6 +233,31 @@ fn face_box(body: &Brep, face: FaceId) -> Result<Extent2d, EditableError> {
                     AngleAxis::V => at_u.push(l.other()),
                 }
             }
+            // A segment written as a spline, as solidcore's records hold a straight pcurve
+            // (PF11328): the line its two points lie on.
+            UseGeom::Pcurve {
+                curve: curve @ Curve2::Nurbs(n),
+                interval,
+            } => {
+                let Some([a, b]) = n.segment() else {
+                    return Err(EditableUnsupported::NotBox.into());
+                };
+                let d = n.domain();
+                for t in [interval.min(), interval.max()] {
+                    ends.push(if t == d.min() {
+                        Point2::from(a)
+                    } else if t == d.max() {
+                        Point2::from(b)
+                    } else {
+                        curve.point(t)
+                    });
+                }
+                match (a[0] == b[0], a[1] == b[1]) {
+                    (true, false) => at_u.push(a[0]),
+                    (false, true) => at_v.push(a[1]),
+                    _ => return Err(EditableUnsupported::NotBox.into()),
+                }
+            }
             UseGeom::Point(p) => ends.push(*p),
             UseGeom::Pcurve { .. } => return Err(EditableUnsupported::NotBox.into()),
         }
@@ -302,7 +331,10 @@ fn spline_sheet(
     let sides: [PatchSide; 4] = sides
         .try_into()
         .map_err(|_| EditableError::Patch(PatchError::Defect { why: "four sides" }))?;
-    let made = coons(&sides, cx).map_err(EditableError::Patch)?;
+    let mut budget = cx.budget();
+    let made = cx
+        .metered(&mut budget, |cx| coons(&sides, cx))
+        .map_err(EditableError::Patch)?;
     let patch = made
         .body
         .face(made.faces.face)
@@ -322,6 +354,15 @@ fn spline_sheet(
             why: "a NURBS patch",
         }));
     };
+    // The fold's reading grows with the net's spans and degrees, on what the patch left.
+    let work = fold_work(net);
+    cx.scratch.note_charged(work);
+    cx.stop
+        .check()
+        .map_err(|_| EditableError::Patch(PatchError::Stopped))?;
+    budget
+        .charge(work)
+        .map_err(|e| EditableError::Patch(PatchError::Exhausted(e)))?;
     let front = f
         .surface()
         .normal(Point2::new(0.0, 0.0), [Approach::Above; 2])
@@ -348,6 +389,24 @@ fn spline_sheet(
             basis,
         },
     })
+}
+
+/// The units the fold's reading of `net` costs: one per 32 determinants [`net_faces_front`] takes
+/// of each span, and the points [`sampled_faces_front`] reads.
+fn fold_work(net: &NurbsSurface<3>) -> u64 {
+    let count = |axis| {
+        let k = net.knot_vector(axis);
+        let p = k.degree() as u64;
+        (p, (k.point_count() as u64).saturating_sub(p))
+    };
+    let ((p, us), (q, vs)) = (count(ParamAxis::U), count(ParamAxis::V));
+    let triples = [(p + 1) * (q + 1), p * (q + 1), (p + 1) * q]
+        .into_iter()
+        .fold(1_u64, u64::saturating_mul);
+    let spans = us.saturating_mul(vs);
+    spans
+        .saturating_mul(triples.div_ceil(32))
+        .saturating_add(29)
 }
 
 /// How far in from each corner of a Coons patch's box (a fraction of each side) its normal is

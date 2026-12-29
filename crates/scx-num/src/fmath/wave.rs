@@ -4,16 +4,15 @@
 //! They follow a version with a proof (research note 70, section 4.3, says where it is and what
 //! it covers), so the names, the expressions and the order of the operations stay as they are.
 //! A value that a fast path returns is the double nearest to the true value. The functions in
-//! `trig` take the arguments that the rounding test leaves.
+//! `trig` take the arguments that the rounding test leaves. They have a proof too.
 //!
 //! In `sin`, `cos`, `sin_cos` and `tan`, an argument below `2^-27` in size, also 0, has its result at
 //! once. The proof covers this too.
 //!
-//! [`two_prod_err`] needs a product of 0 or of at least `2^-968` in size. Its first factor in
-//! `crest` is a cosine from the table, which is 0 or above `2^-6` in size. The second is `y`. It
-//! can be very small only for `k = 0`, where it is `x`. For `sin`, the factor from the table is
-//! then 1, so the result is below `2^-27` and is refused. For `cos`, it is 0. In [`quotient`], the
-//! product is near its first argument, which is at least `2^-27` in size in `tan`.
+//! Each product that [`two_prod_err`] takes is in its range. Its first factor in `crest` is a
+//! cosine from the table, which is 0 or above `2^-6` in size. The second is `y`, which is 0 or at
+//! least `2^-450` in size. In [`quotient`], the product is near its first argument, which is at
+//! least `2^-27` in size in `tan`. The proof covers this too.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, random
 //! inputs in `[-10, 10]`, before and after: `sin` and `cos` 28 ns and 11 ns, `sin_cos` 36 ns and
@@ -26,10 +25,9 @@
 //!
 //! `sind`, `cosd` and `sincosd` use the same table and the same sum, for `|x| <= 2^17` degrees,
 //! and the functions in `degrees` take the arguments that they leave. The rest `r` of an argument
-//! in degrees is exact. For `k = 0` it is `x`, so it can be very small. Then an inexact low part of
-//! `r pi/180` has no effect: `sind` refuses the result, and `cosd` is 1. For other `k`, `r` is 0 or
-//! at least `2^-53` in size. 0 has its result at once, and any other argument below `2^-27` in size
-//! goes to the functions in `degrees` at once. The proof covers this too.
+//! in degrees is exact. 0 has its result at once, and any other argument below `2^-27` in size goes
+//! to the functions in `degrees` at once. So `r` is 0 or at least `2^-53` in size, and the product
+//! `r pi/180` is in the range of [`two_prod_err`]. The proof covers this too.
 //!
 //! Speed of these three, measured in the same way from -360 to 360: `sind` 32 ns and 13 ns, `cosd`
 //! 28 ns and 13 ns, `sincosd` 47 ns and 26 ns (wasm32: 45 ns and 18 ns, 40 ns and 19 ns, 71 ns and
@@ -327,8 +325,8 @@ mod tests {
         !(x.abs() <= MOST && LEAST <= h.abs() && LEAST <= g.abs() && q + r * CLEAR == q)
     }
 
-    /// Checks the four functions bit for bit, at `x` and at `-x`, against the functions as they
-    /// were before the fast path, which are the `*_rare` functions.
+    /// Checks the four functions bit for bit, at `x` and at `-x`, against the rare paths alone,
+    /// which are the `*_rare` functions.
     fn check(x: f64) {
         for x in [x, -x] {
             assert_eq!(tan(x).to_bits(), tan_rare(x).to_bits(), "tan({x:e})");
@@ -380,7 +378,7 @@ mod tests {
             }
         }
         for (name, left) in [("sin", left), ("tan", tan_left)] {
-            println!("{name}: {left} of {near} inputs in [-4, 4] left to the function before");
+            println!("{name}: {left} of {near} inputs in [-4, 4] left to the rare path");
             assert!(left < near / 50 + 10, "{name}: {left} of {near}");
         }
         // The doubles next to each multiple of pi/2: the zeros and the largest values of `tan`.
@@ -450,7 +448,7 @@ mod tests {
                 left += u64::from(fast_sind(x).is_none());
             }
         }
-        println!("sind: {left} of {near} inputs in [-360, 360] left to the function before");
+        println!("sind: {left} of {near} inputs in [-360, 360] left to the rare path");
         assert!(left < near / 50 + 10, "{left} of {near}");
         for _ in 0..n / 4 {
             check_degrees(log_uniform(&mut r, -1074.0, 1024.0));
@@ -470,7 +468,9 @@ mod tests {
             360.0,
             // The limit between the two reductions of `degrees`.
             pow2(52),
-            // The limit for the scaled product of `degrees`.
+            // Below this, `degrees` takes the scaled product as the sine.
+            pow2(-45),
+            // Below this, a product without the scale would lose bits.
             pow2(-900),
             f64::MIN_POSITIVE,
         ] {

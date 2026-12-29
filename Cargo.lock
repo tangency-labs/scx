@@ -258,7 +258,6 @@ dependencies = [
  "scx-record",
  "scx-ssi",
  "scx-surface",
- "scx-teeth",
  "scx-testkit",
 ]
 
@@ -866,7 +865,6 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-profile",
- "scx-surface",
  "scx-testkit",
 ]
 
@@ -1179,7 +1177,6 @@ dependencies = [
  "scx-base",
  "scx-brep",
  "scx-curve",
- "scx-interchange",
  "scx-mass",
  "scx-num",
  "scx-nurbs",

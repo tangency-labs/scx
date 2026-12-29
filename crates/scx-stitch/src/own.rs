@@ -133,6 +133,8 @@ pub(crate) fn own(
         edge_at: vec![BTreeMap::new()],
         edge_name: BTreeMap::new(),
         face_name: BTreeMap::new(),
+        region_at: BTreeMap::new(),
+        given_rims: Vec::new(),
         gap,
         seams: met.as_deref(),
         own: true,

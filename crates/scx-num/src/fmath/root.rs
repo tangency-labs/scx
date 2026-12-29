@@ -60,7 +60,8 @@ fn cube_start(a: f64) -> f64 {
 /// terms of its series. Where `|g| <= 3 2^-16` ([`GAP`]), the relative error is at most `2^-65`:
 /// the series leaves `2^-74`, and the roundings a few units of `2^-53 |g| / 3`.
 ///
-/// `y` is between `2^-97` and `2^267`, so the factors are in the range of [`two_prod_err`].
+/// For such a `g`, `y` is between `2^-98` and `2^270`, so the factors are in the range of
+/// [`two_prod_err`]. For any other start, the callers use the result only as a guess, or not at all.
 #[inline]
 fn cube_root(a: f64) -> (f64, f64, f64) {
     let y = cube_start(a);
@@ -150,12 +151,13 @@ const DOWN: f64 = f64::from_bits(0x1a70_0000_0000_0000);
 const LOWEST: f64 = f64::from_bits(0x0170_0000_0000_0000);
 
 /// `sqrt(long^2 + short^2)` as `(h, l)` with `h = fl(h + l)`, within `2^-65` of it relative,
-/// for `0 <= short <= long` and `long` from `2^-90` to `2^300`, and also for the sizes that
-/// [`hypot_rare`] scales to: `long` from `2^-400` to `2^510`, with `short` above `2^-60 long`.
+/// for `long` from `2^-400` to `2^510` and `short` from `2^-62 long` to `long`. [`hypot`] gives it
+/// a `long` from `2^-90` to `2^300`, and [`hypot_rare`] also the sizes that it scales to. The two
+/// give it only a `short` above `2^-60 long`. For a side below [`LOWEST`], [`hypot_rare`] uses the
+/// result only as a guess.
 ///
-/// `long` and `root` are in the range of [`two_prod_err`], as `long^2 >= 2^-800`. A small
-/// `short` is not: below about `2^-484`, the error of its square is not exact, with an FMA or
-/// without. But it is then within a few `2^-1074`, and so far below the bound.
+/// So `long`, `short` and `root` are at least `2^-462`, and each square is from `2^-924` to
+/// `3 2^1020`. That is in the range of [`two_prod_err`].
 #[inline]
 fn diagonal(long: f64, short: f64) -> (f64, f64) {
     let a = long * long;

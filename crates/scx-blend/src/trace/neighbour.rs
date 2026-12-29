@@ -290,6 +290,7 @@ pub(super) fn on_neighbour(
         };
         let blend = blend.narrowing_as(&tracer.blend);
         let t = Tracer {
+            held: Arc::clone(&tracer.held),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body,
@@ -359,7 +360,7 @@ pub(super) fn on_neighbour(
                 march_run::<Whole>(
                     &t,
                     &reading,
-                    start.tm,
+                    (start.tm, reading.p),
                     first,
                     seeds,
                     [start.lims, [start.reach, start.along], start.caps],

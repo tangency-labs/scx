@@ -25,11 +25,11 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::frames::{is_smooth_joint, smooth_within};
+use scx_surface::{KeptSide, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
+use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
 use super::uses::Uses;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
@@ -126,7 +126,7 @@ struct Seat<'b> {
     /// The unit vector square to `own` in the tangent plane, on the side the chain runs to.
     ahead: Vec3,
     /// Where the face lies about the station.
-    within: Within,
+    within: KeptSide,
 }
 
 const fn why(why: &'static str) -> SheetBlendError {
@@ -146,7 +146,8 @@ impl<'b> ChainLine<'b> {
     /// The support face is one for the whole chain where a face bounds every edge and keeps at
     /// least `min_in_plane` of `toward`; otherwise each edge takes the face of its own that
     /// keeps most of it (the pin's `support_faces`: a box's rim blended upwards leaves its
-    /// walls, not its top).
+    /// walls, not its top). Left [`Leave::Across`], the face of a chain that runs once round a free
+    /// boundary of it needs no minimum.
     ///
     /// The frames are for a blend that holds `order`, and no term above it may be read: where the
     /// face's side is not determined it may be that of another panel. For G0 that takes in the
@@ -156,7 +157,7 @@ impl<'b> ChainLine<'b> {
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
-    /// chain of no length and, for [`Leave::Across`], [`SheetBlendError::Surface`] where `budget`
+    /// chain of no length or a `min_in_plane` outside `[0, 1]` and, for [`Leave::Across`], [`SheetBlendError::Surface`] where `budget`
     /// runs out or `stop` is asked while the support faces and the side are chosen.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -176,6 +177,9 @@ impl<'b> ChainLine<'b> {
             .and_then(Vec3::normalized)
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
+        if !(min_in_plane.is_finite() && (0.0..=1.0).contains(&min_in_plane)) {
+            return Err(refused(SheetBlendRefusal::NotFinite));
+        }
         // along a given direction no side is chosen, and nothing is charged
         let (mut free, never) = (Budget::unlimited(), Stop::new());
         let (budget, stop) = match leave {
@@ -184,8 +188,7 @@ impl<'b> ChainLine<'b> {
         };
         let mut uses = Uses::new(body, budget, stop);
         let walk = Walk::paid(body, chain, &mut uses.work)?.holding(order);
-        let middle = walk.first_middle();
-        let common = match walk.support(&mut uses, &walk.faces, &middle, toward, min_in_plane) {
+        let common = match walk.common_support(&mut uses, toward, min_in_plane, leave) {
             Ok(f) => Some(f),
             Err(e) if e.ends_the_choice() => return Err(e),
             Err(_) => None,

@@ -46,6 +46,20 @@ pub trait EvalError: fmt::Debug + fmt::Display {
     fn never_ignored(&self) -> bool;
 }
 
+impl EvalError for core::convert::Infallible {
+    fn ends_solve(&self) -> bool {
+        match *self {}
+    }
+
+    fn passes_through(&self) -> bool {
+        match *self {}
+    }
+
+    fn never_ignored(&self) -> bool {
+        match *self {}
+    }
+}
+
 /// A local solver's own failure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SolveFailure {

@@ -10,17 +10,12 @@ use std::collections::BTreeMap;
 use scx_num::fmath::{powi, sin_cos};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::product::representation_params;
 use scx_p21::units::{UnitKind, unit_factor};
 
-use super::reader::refs;
 use super::{Drawing, Read, Readers, Stroke, measure};
 use crate::ReadOptions;
+use crate::pmi::property::{Checks, checks};
 
-/// The name every PMI validation property carries.
-const PROPERTY: &str = "pmi validation property";
-/// Most items the properties of one file have together, one shared by several once for each.
-const MAX_FIGURES: usize = 1_000_000;
 /// A figure may be this part of itself off: files write theirs, and the coordinates they are of,
 /// with five digits or so.
 const NEAR: f64 = 2e-5;
@@ -71,51 +66,44 @@ pub struct Mismatch {
 }
 
 /// Every figure the file's PMI validation properties state of an annotation of `drawn`
-/// ([`read`](super::read) of the same file), in file order. One that is no number, or in a unit
-/// that does not read, is not here.
+/// ([`read`](super::read) of the same file), in the order of the ids of the links that give the
+/// properties their values, whatever `DATA` section each is in. One that is no number, or in a unit
+/// that does not read, is not here. The properties of a file may list a million items together, or
+/// as many as it has entities: one that would pass that is in [`Checks::left_out`].
 #[must_use]
-pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Vec<Stated> {
-    let annotations = by_entity(drawn);
-    let mut readers = Readers::new(ex, opts);
-    let mut left = MAX_FIGURES;
-    let mut out = Vec::new();
-    for (_, link) in ex.instances() {
-        if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
-            continue;
-        }
-        let at = |k: usize| link.params().get(k).and_then(Param::as_ref_id);
-        let (Some(property), Some(rep)) = (at(0), at(1)) else {
-            continue;
-        };
-        let on = stated_of(ex, property).filter(|on| annotations.contains_key(on));
-        let (Some(on), Some(p)) = (on, ex.get(rep).and_then(representation_params)) else {
-            continue;
-        };
-        // Many properties may name one representation.
-        let listed = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
-        let Some(less) = left.checked_sub(listed) else {
-            continue;
-        };
-        left = less;
-        let context = p.get(2).and_then(Param::as_ref_id);
-        let figures = refs(p.get(1)).filter_map(|i| {
-            let figure = figure(ex, i, readers.lengths(context).ok())?;
-            Some(Stated { on, figure })
-        });
-        out.extend(figures);
-    }
-    out
+pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Checks<Stated> {
+    stated_by(ex, opts, drawn, name)
 }
 
-/// The annotation the property definition `id` is of, if it is a PMI validation property: named
-/// by a `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`, or by itself.
-fn stated_of(ex: &Exchange, id: u64) -> Option<u64> {
-    let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
-    let is = |k: usize| {
-        let word = p.get(k).and_then(Param::as_str).unwrap_or("");
-        word.trim().eq_ignore_ascii_case(PROPERTY)
-    };
-    let of = p.get(2)?.as_ref_id().filter(|_| is(0) || is(1))?;
+/// [`stated`], with `name` telling which of [`NAMES`] an item has. Many properties may name one
+/// item, and its name can be as long as the file, so each item is asked for it once.
+fn stated_by(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    drawn: &Read,
+    mut name: impl FnMut(&Instance) -> Option<&'static str>,
+) -> Checks<Stated> {
+    let mut names: BTreeMap<u64, Option<&'static str>> = BTreeMap::new();
+    let annotations = by_entity(drawn);
+    let mut readers = Readers::new(ex, opts);
+    let on = |id| stated_of(ex, id).filter(|on| annotations.contains_key(on));
+    checks(ex, on, |given, out| {
+        let on = given.on;
+        let context = given.representation.get(2).and_then(Param::as_ref_id);
+        let items = given.items.iter().filter_map(Param::as_ref_id);
+        out.extend(items.filter_map(|i| {
+            let e = ex.get(i)?;
+            let name = (*names.entry(i).or_insert_with(|| name(e)))?;
+            let figure = figure(ex, (i, e), name, readers.lengths(context).ok())?;
+            Some(Stated { on, figure })
+        }));
+        true
+    })
+}
+
+/// The annotation a PMI validation property of `#of` is of: named by a
+/// `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`, or by itself.
+fn stated_of(ex: &Exchange, of: u64) -> Option<u64> {
     let e = ex.get(of)?;
     match e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION") {
         Some(p) if e.is_complex() => p.first()?.as_ref_id(),
@@ -124,15 +112,33 @@ fn stated_of(ex: &Exchange, id: u64) -> Option<u64> {
     }
 }
 
-/// The figure the representation item `id` is, `p42` reading its representation.
+/// The names of the items that state a figure.
+const NAMES: [&str; 8] = [
+    "polyline curve length",
+    "polyline centre point",
+    "number of segments",
+    "tessellated curve length",
+    "tessellated curve centre point",
+    "number of facets",
+    "tessellated surface area",
+    "tessellated surface centre point",
+];
+
+/// The one of [`NAMES`] the representation item `e` has, but for the spaces about it.
+fn name(e: &Instance) -> Option<&'static str> {
+    let name = e.params().first()?.as_str()?.trim();
+    NAMES.into_iter().find(|n| *n == name)
+}
+
+/// The figure the representation item `id`, which is `e`, states by its name, `p42` reading its
+/// representation.
 fn figure(
     ex: &Exchange,
-    id: u64,
+    (id, e): (u64, &Instance),
+    name: &str,
     p42: Option<&scx_p21::part42::read::Reader<'_>>,
 ) -> Option<Figure> {
-    let e = ex.get(id)?;
     let p = e.params();
-    let name = p.first()?.as_str()?.trim();
     let centre = |of: fn(Point3) -> Figure| {
         let at = Point3::from_array(p42?.point(id).ok()?);
         at.is_finite().then(|| of(at))
@@ -304,5 +310,59 @@ impl Sums {
             Figure::Area(_) => Figure::Area(self.area),
             Figure::AreaCentre(_) => Figure::AreaCentre(mean(self.balance, self.area)?),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    /// Two links to one annotation, and one to each of two, where all have one representation: each
+    /// of its items, a figure or not, is asked for its name once.
+    #[test]
+    fn an_item_many_links_name_is_asked_for_its_name_once() {
+        for (of, on) in [([51, 51, 51], 1), ([51, 61, 51], 2)] {
+            let mut text = String::from(
+                "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+                 FILE_NAME('t','',(''),(''),'','','');\nFILE_SCHEMA(('AP242'));\nENDSEC;\nDATA;\n\
+                 #1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+                 #2=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );\n\
+                 #5=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2)) REPRESENTATION_CONTEXT('','3D') );\n\
+                 #21=CARTESIAN_POINT('',(0.,0.,0.));\n#25=CARTESIAN_POINT('',(0.,0.,7.));\n\
+                 #50=DRAUGHTING_MODEL('m',(#51,#61),#5);\n#53=POLYLINE('',(#21,#25));\n\
+                 #51=DRAUGHTING_CALLOUT('c',(#52));\n#52=ANNOTATION_CURVE_OCCURRENCE('',(),#53);\n\
+                 #61=DRAUGHTING_CALLOUT('d',(#62));\n#62=ANNOTATION_CURVE_OCCURRENCE('',(),#53);\n\
+                 #90=REPRESENTATION('',(#91,#92),#5);\n\
+                 #91=INTEGER_REPRESENTATION_ITEM('  number of segments ',1);\n\
+                 #92=INTEGER_REPRESENTATION_ITEM('  number of anything ',1);\n",
+            );
+            for (id, of) in (100..).step_by(2).zip(of) {
+                write!(
+                    text,
+                    "#{id}=PROPERTY_DEFINITION('p','pmi validation property',#{of});\n\
+                     #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90);\n",
+                    id + 1
+                )
+                .unwrap();
+            }
+            text += "ENDSEC;\nEND-ISO-10303-21;\n";
+            let ex = scx_p21::parse(&text).unwrap().exchange;
+            let opts = ReadOptions::default();
+            let mut asked = 0;
+            let drawn = crate::callouts::read(&ex, &opts);
+            let read = stated_by(&ex, &opts, &drawn, |e| {
+                asked += 1;
+                name(e)
+            });
+            let figure = Figure::Segments(1);
+            assert_eq!(read.stated, of.map(|on| Stated { on, figure }));
+            let mut different: Vec<_> = read.stated.iter().map(|s| s.on).collect();
+            different.sort_unstable();
+            different.dedup();
+            assert_eq!((different.len(), asked), (on, 2));
+        }
     }
 }

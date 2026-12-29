@@ -255,8 +255,8 @@ const MOST_EXP2: f64 = 1022.0;
 
 /// `x ln(2)` as a high and a low part, within `2^-95`, for `|x| <= 1100`.
 ///
-/// `two_prod_err` without an FMA is exact for `|x| >= 2^-967`. Below that, the product and each
-/// term of its error are below `2^-900`, so the bound holds without an exact error.
+/// From `2^-900` up in size, and for 0, `x` is in the range where [`two_prod_err`] is exact on each
+/// target. Below that, its error is at most `2^-800`, so the bound holds without an exact error.
 #[inline]
 fn by_ln2(x: f64) -> (f64, f64) {
     let high = x * LN2_HIGH;

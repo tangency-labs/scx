@@ -45,7 +45,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
-use crate::paying::{Free, Parts, Payer, READ_PER_UNIT, paid};
+use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
@@ -208,6 +208,9 @@ pub(crate) struct Boundary {
     tree: Option<Tree>,
     /// Every piece is enclosed and the area's sign showed: the tree answers queries.
     decided: bool,
+    /// What the enclosures made for it come to, as `each` of [`Boundary::made_by`] was told: a
+    /// function of the record alone, so a loop taken from a seed counts what it took to find.
+    work: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -217,8 +220,8 @@ struct Tree {
     runs: Vec<Run>,
     /// Each run's part of the signed area about the hull's centre, refinement by
     /// refinement as they were tried (in order): part `at * runs.len() + r` is run `r`'s at
-    /// refinement `at`.
-    areas: Vec<Ivl>,
+    /// refinement `at`, with what its enclosures came to.
+    areas: Vec<(Ivl, usize)>,
     /// The hull of every piece; `None` with no piece.
     hull: Option<Extent2d>,
     w_in: i32,
@@ -231,6 +234,8 @@ struct Run {
     end: u32,
     root: u32,
     lp: u32,
+    /// What the enclosures of its pieces came to.
+    work: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,7 +289,10 @@ pub(crate) struct Seed {
 #[derive(Debug, Clone)]
 struct Kept {
     pieces: Box<[Piece]>,
-    area: Vec<Ivl>,
+    /// What the pieces' enclosures came to.
+    work: usize,
+    /// Its part of the area by refinement, with what that came to.
+    area: Vec<(Ivl, usize)>,
     /// The loop's part of a ruled face's surface box, where it was found on this surface.
     bx: Option<RunBox>,
 }
@@ -309,6 +317,7 @@ impl Seed {
             let run = t.runs.get(i)?;
             Some(Kept {
                 pieces: t.pieces.get(run.first as usize..run.end as usize)?.into(),
+                work: run.work,
                 area: t
                     .areas
                     .iter()
@@ -502,26 +511,29 @@ impl Boundary {
     }
 
     /// [`Boundary::made`], each step paid for first, and the ends of each use of its loops kept in
-    /// `ends`. Where `pay` ends it, it is no answer.
+    /// `ends`. Where `pay` ends it, it is no answer. What a loop `seed` kept took to enclose is asked
+    /// for at once.
     fn made_paid(
         rec: &FaceRecord,
         seed: Option<&Seed>,
         ends: Option<&mut Vec<(P, P)>>,
         pay: &mut impl Payer,
     ) -> Self {
+        let mut pay = Counted::new(pay);
         let window = window(&rec.surface);
-        let Some(mut tree) = Tree::build(rec, seed, ends, pay) else {
+        let Some(mut tree) = Tree::build(rec, seed, ends, &mut pay) else {
             return Self {
                 uv_box: None,
                 tree: None,
                 decided: false,
+                work: pay.work,
             };
         };
         let sign = if tree.runs.is_empty() {
             Some(Ordering::Less)
         } else {
             let seed = seed.filter(|s| s.c == centre(tree.hull));
-            tree.area_sign(rec, seed, pay)
+            tree.area_sign(rec, seed, &mut pay)
         };
         if sign == Some(Ordering::Greater) {
             tree.w_in = 1;
@@ -532,7 +544,36 @@ impl Boundary {
             uv_box,
             tree: Some(tree),
             decided,
+            work: pay.work,
         }
+    }
+
+    /// [`Boundary::made`] with `each` asked before every enclosure of a part of a curved pcurve, told
+    /// what it comes to ([`part_work`], [`area_work`]): the boxes' halvings, every refinement of the
+    /// area and the rounds past the last. A loop `seed` kept is asked for at once, for what it took to
+    /// find, so the sum is that of a read from nothing ([`Boundary::work`]).
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once: nothing of the boundary is given then.
+    pub(crate) fn made_by<E>(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut ended = None;
+        let made = Self::made_paid(
+            rec,
+            seed,
+            None,
+            &mut Parts::new(|w| each(w).map_err(|e| ended = Some(e)).is_ok()),
+        );
+        ended.map_or(Ok(made), Err)
+    }
+
+    /// What the enclosures made for it come to ([`Boundary::made_by`]).
+    pub(crate) const fn work(&self) -> usize {
+        self.work
     }
 
     /// [`Boundary::uv_box`] before it is cut to the surface's domain ([`within_domain`]).
@@ -593,7 +634,7 @@ impl Boundary {
                 t.pieces.capacity() * size_of::<Piece>()
                     + t.nodes.capacity() * size_of::<Node>()
                     + t.runs.capacity() * size_of::<Run>()
-                    + t.areas.capacity() * size_of::<Ivl>(),
+                    + t.areas.capacity() * size_of::<(Ivl, usize)>(),
             )
         })
     }
@@ -727,8 +768,12 @@ impl Tree {
                 continue;
             }
             let first = pieces.len();
+            let mut pay = Counted::new(&mut *pay);
             if let Some(kept) = seed.and_then(|s| s.loops.get(li)?.as_ref()) {
                 let li = li as u32;
+                if kept.work > 0 && !pay.takes(|| kept.work) {
+                    return None;
+                }
                 pieces.extend(kept.pieces.iter().map(|p| Piece {
                     src: match p.src {
                         Src::Part {
@@ -749,11 +794,12 @@ impl Tree {
                     end: pieces.len() as u32,
                     root: 0,
                     lp: li,
+                    work: pay.work,
                 });
                 continue;
             }
             let ended: Vec<Ended> =
-                (lp.uses.iter().map(|u| use_ends(u, pay))).collect::<Option<_>>()?;
+                (lp.uses.iter().map(|u| use_ends(u, &mut pay))).collect::<Option<_>>()?;
             if let Some(kept) = &mut kept_ends {
                 kept.extend(ended.iter().map(|e| e.ends));
             }
@@ -769,7 +815,7 @@ impl Tree {
                     let hold = ended.get(ui)?.hold;
                     for (a, b) in parts(interval.min(), interval.max(), n) {
                         let mut left = SPLIT_BUDGET;
-                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, pay)?;
+                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, &mut pay)?;
                     }
                     if rev {
                         cut.reverse();
@@ -809,6 +855,7 @@ impl Tree {
                     end: pieces.len() as u32,
                     root: 0,
                     lp: li as u32,
+                    work: pay.work,
                 });
             }
         }
@@ -979,11 +1026,16 @@ impl Tree {
                     .copied()
             });
             let part = match kept {
-                Some(a) => a,
-                None => self.run_area(rec, undone, run, c, (k, taylor), pay)?,
+                Some((_, work)) if work > 0 && !pay.takes(|| work) => return None,
+                Some(kept) => kept,
+                None => {
+                    let mut pay = Counted::new(&mut *pay);
+                    let a = self.run_area(rec, undone, run, c, (k, taylor), &mut pay)?;
+                    (a, pay.work)
+                }
             };
             self.areas.push(part);
-            total = total + part;
+            total = total + part.0;
         }
         total.is_finite().then_some(total)
     }
@@ -1745,9 +1797,18 @@ fn use_ends(u: &EdgeUse, pay: &mut impl Payer) -> Option<Ended> {
     }
 }
 
+/// What the passes over a use's own stored points take at most: its two ends and its control box
+/// ([`use_ends`]), a chart curve's points too. No enclosure of its parts is in it.
+pub(crate) fn outline_work(geom: &UseGeom) -> usize {
+    match geom {
+        UseGeom::Pcurve { curve, .. } => 3 + 2 * poles(curve) / READ_PER_UNIT,
+        UseGeom::Point(_) => 1,
+    }
+}
+
 /// What finding the uses that undo each other takes at most ([`LoopRecord::undone`]): the uses
 /// sorted, and the uses of each edge compared, pole by pole, with each other.
-fn undone_work(rec: &FaceRecord) -> usize {
+pub(crate) fn undone_work(rec: &FaceRecord) -> usize {
     let mut of: HashMap<u32, (usize, usize), FixedState> = HashMap::default();
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
         let poles = match &u.geom {
@@ -2014,6 +2075,7 @@ mod tests {
     use core::f64::consts::TAU;
 
     use scx_curve::{Circle2, Line2};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Frame2};
@@ -2021,6 +2083,7 @@ mod tests {
     use scx_surface::{Cylinder, Plane, Surface};
 
     use super::*;
+    use crate::cells::FaceCell;
     use crate::id::{EdgeId, ShellId};
     use crate::record::{EdgeUse, LoopRecord};
 
@@ -2098,6 +2161,57 @@ mod tests {
                 interval: Extent1d::new(0.0, n as f64).unwrap(),
             },
         )])
+    }
+
+    /// Row PF11295: a dense region is paid for before it is read, its stored outline and then each
+    /// enclosure, the same sum whether it was read before or not. A grant or a stop that ends it at any
+    /// step keeps nothing, and the next read is whole.
+    #[test]
+    fn a_dense_region_is_paid_and_a_late_stop_keeps_nothing() {
+        let dense = || face(plane(), vec![zigzag(400)]);
+        // level with none of the loop's points
+        let within = Point2::new(0.0123, 0.0171);
+        let kept = |f: &FaceRecord| Boundary::slot(&f.cells).get().is_some();
+        let whole = |f: &FaceRecord| {
+            let (mut asked, mut sum) = (0_u64, 0_u64);
+            let Ok(()) = f.region_by(|w| {
+                (asked, sum) = (asked + 1, sum + w);
+                Ok::<_, core::convert::Infallible>(())
+            });
+            (asked, sum)
+        };
+        let f = dense();
+        let (asked, cold) = whole(&f);
+        assert!(asked > 50 && kept(&f), "{asked}");
+        assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        let (again, warm) = whole(&f);
+        assert!(again < asked, "{again}");
+        assert_eq!(warm, cold);
+        let outline = outline_work(&f.loops[0].uses[0].geom) + undone_work(&f);
+        assert!(outline > 400 / READ_PER_UNIT, "{outline}");
+        assert_eq!(cold, (outline + Boundary::of(&f).work()) as u64);
+        for k in [0, 1, asked / 2, asked - 1] {
+            let (f, stop, mut seen) = (dense(), Stop::new(), 0);
+            let got = f.region_by(|_| {
+                if seen == k {
+                    stop.set();
+                }
+                seen += 1;
+                stop.check()
+            });
+            assert!(got.is_err() && !kept(&f), "{k}");
+            assert_eq!(seen, k + 1, "asked again after its stop");
+            assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        }
+        for grant in [0, 1, cold / 2, cold - 1, cold] {
+            let new = dense();
+            for f in [&new, &f] {
+                let mut budget = Budget::new(grant);
+                let got = f.region_within(&mut budget, &Stop::new());
+                assert_eq!(got.is_ok(), grant == cold, "{grant}");
+            }
+            assert_eq!(kept(&new), grant == cold, "{grant}");
+        }
     }
 
     /// The circle of radius 3 about (1000, 1000) as one rational quadratic NURBS of four
@@ -2331,6 +2445,34 @@ mod tests {
         // No loop kept: no seed.
         let other = face(plane(), vec![wider, hole(0.0, 0.0)]);
         assert!(Seed::of_boundary(&new, &got, None, &other).is_none());
+    }
+
+    /// What a boundary comes to is the record's own, whether its loops were enclosed or taken from
+    /// what an edit kept: every grant short of it ends the read, from a seed too, and the whole of
+    /// it gives the boundary.
+    #[test]
+    fn a_carried_loop_counts_what_it_took_to_find() {
+        let outer = polygon(&[(-3.0, -3.0), (3.0, -3.0), (3.0, 3.0), (-3.0, 3.0)]);
+        let round = conic_circle(Sense::Reversed);
+        let old = face(plane(), vec![outer.clone(), round.clone(), hole(2.0, 2.0)]);
+        let new = face(plane(), vec![outer, round, hole(-2.0, 2.0)]);
+        let seed = Seed::of_boundary(&old, &Boundary::build(&old), None, &new).unwrap();
+        let built = Boundary::build(&new);
+        assert!(built.work() > PARTS, "{}", built.work());
+        for s in [None, Some(&seed)] {
+            for grant in 0..=built.work() {
+                let (mut left, mut refused) = (grant, 0);
+                let got = Boundary::made_by(&new, s, |w| {
+                    left = left.checked_sub(w).ok_or_else(|| refused += 1)?;
+                    Ok::<_, ()>(())
+                });
+                assert!(refused <= 1, "{grant}: asked again after its error");
+                assert_eq!(got.is_ok(), grant == built.work(), "{grant}");
+                if let Ok(got) = got {
+                    assert_eq!(format!("{got:?}"), format!("{built:?}"));
+                }
+            }
+        }
     }
 
     #[test]

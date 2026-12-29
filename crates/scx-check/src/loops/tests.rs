@@ -8,6 +8,7 @@
     clippy::unreadable_literal
 )]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::{Draft, VertexRecord};
@@ -158,6 +159,92 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
 }
 
 const FREE: [[bool; 2]; 2] = [[false; 2]; 2];
+
+/// Row `PF11409`: an arc on a whole circle from the circle's own vertex lies along it on either side of
+/// the vertex, however short: the arc's other end is nearest one end of the circle's range or the
+/// other, which are one place.
+#[test]
+fn an_arc_from_a_whole_circles_vertex_lies_along_it_on_either_side() {
+    let f = Placed::new(Point3::new(10.0, 10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let r = Length::from_mm(1.0);
+    let sense = Sense::Forward;
+    let ring = Curve::Circle(Circle::new(f, r, sense).unwrap());
+    let whole = (&ring, 0.0, TAU);
+    for long in [0.01, 0.1, 0.19, 0.3, 1.0] {
+        let first = [[true, false], [true, false]];
+        assert!(overlaps(whole, (&ring, 0.0, long), first, 1e-5), "{long}");
+        let last = [[false, true], [false, true]];
+        let arc = (&ring, TAU - long, TAU);
+        assert!(overlaps(whole, arc, last, 1e-5), "{long} before the end");
+    }
+}
+
+/// Row `PF11409`: which end of a whole circle a run along it goes to, the circle's vertex the run's one
+/// end. The run is an arc by that vertex on either side of it, short or nearly all round, gone either
+/// way: a place half way along it, a guess from samples, may be told as the vertex itself.
+#[test]
+fn a_run_goes_to_the_end_of_a_whole_circle_that_it_leaves_for() {
+    let circle = |up: f64| {
+        let c = Point3::new(10.0, 10.0, 0.0);
+        let f = Placed::new(c, Vec3::new(0.0, 0.0, up), Vec3::X).unwrap();
+        let r = Length::from_mm(1.0);
+        Curve::Circle(Circle::new(f, r, Sense::Forward).unwrap())
+    };
+    let (ring, back) = (circle(1.0), circle(-1.0));
+    let mut d = Draft::new();
+    let mut vertex = || d.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+    let (v, w) = (vertex(), vertex());
+    let e = d.add_edge_pending([v, w]).unwrap();
+    let bound = |curve, lo, hi, ends| Bound {
+        id: e,
+        curve,
+        spans: Rc::new(Spans::new(curve, lo, hi)),
+        uv: Vec::new(),
+        lo,
+        hi,
+        ends,
+        next: [Vec::new(), Vec::new()],
+        bx: Curve::enclose_over(curve, lo, hi),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: true,
+        stops: [false; 2],
+    };
+    let whole = bound(&ring, 0.0, TAU, [v, v]);
+    for long in [0.01, 0.19, 0.3, 3.0, TAU - 0.3, TAU - 0.01] {
+        // the arc's curve and range, whether the vertex is its first end, and the end of the circle
+        for (curve, lo, first, end) in [
+            (&ring, 0.0, true, 0.0),
+            (&ring, TAU - long, false, TAU),
+            (&back, 0.0, true, TAU),
+            (&back, TAU - long, false, 0.0),
+        ] {
+            let hi = if lo == 0.0 { long } else { TAU };
+            let arc = bound(curve, lo, hi, if first { [v, w] } else { [w, v] });
+            let far = whole.foot(curve.point(if first { hi } else { lo }));
+            // whichever of the two is given
+            for given in [0.0, TAU] {
+                let (given, want, shared) = if first {
+                    ([given, far], [end, far], [true, false])
+                } else {
+                    ([far, given], [far, end], [false, true])
+                };
+                let got = abreast(&arc, &whole, [lo, hi], given, shared);
+                assert_eq!(got, want, "{long} long, first {first}, given {given:?}");
+            }
+        }
+    }
+    // a line square to the circle where it leaves it goes to neither: as given
+    let out = Curve::Line(Line::new(Point3::new(10.0, 11.0, 0.0), Vec3::Y).unwrap());
+    let arc = bound(&out, 0.0, 1.0, [w, v]);
+    for given in [0.0, TAU] {
+        let given = [0.25 * TAU, given];
+        assert_eq!(
+            abreast(&arc, &whole, [0.0, 1.0], given, [false, true]),
+            given
+        );
+    }
+}
 /// The first ends are one vertex.
 const START: [[bool; 2]; 2] = [[true, false], [false, false]];
 
@@ -405,7 +492,7 @@ fn a_run_within_the_accuracies_reads_each_departure_once() {
     let rise = 2e-4 / (L * L);
     let y = move |x: f64| {
         if x < L {
-            0.8 * 5.25e-6 * fmath::sin(core::f64::consts::TAU * x / WAVE)
+            0.8 * 5.25e-6 * fmath::sin(TAU * x / WAVE)
         } else {
             rise * (x - L) * (x - L)
         }
@@ -721,7 +808,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
     let uv: &'static Curve2 = Box::leak(Box::new(Curve2::Line(
         Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
     )));
-    let turn = std::f64::consts::TAU;
+    let turn = TAU;
     for ([x, y], r, [dx, dy]) in circles {
         let seam = Point3::new(x + r * dx, y + r * dy, 0.0);
         let v = d.add_vertex(VertexRecord::new(seam)).unwrap();

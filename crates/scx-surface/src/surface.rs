@@ -38,6 +38,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, SurfaceJet};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -846,6 +847,65 @@ impl Surface {
             n => nurbs_invert::invert(n, p, near, domain, budget, stop),
             q => q.invert(p, near, domain, budget, stop)
         )
+    }
+
+    /// Where `p`, a point on this surface within `tol`, lies on the part of it that holds `uv`: a
+    /// net that turns back over itself passes `p` twice, and [`Self::invert`] finds either
+    /// place. The foot is walked to from `uv` by steps each proved to cross no line the surface
+    /// turns back at (`part_foot`); no step is retried another way. `None` where that part is not
+    /// proved to pass `p` within `tol`, and for a kind with a closed form, which has no such part:
+    /// theirs is [`Self::invert`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn known_foot(
+        &self,
+        p: Point3,
+        (uv, tol): (Point2, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        if !matches!(self, Self::Nurbs(_) | Self::Procedural(_)) {
+            return Ok(None);
+        }
+        let foot = crate::part_foot::part_foot(self, p, uv, budget, stop)?;
+        Ok(foot.filter(|(_, off)| *off <= tol.mm()).map(|(at, _)| at))
+    }
+
+    /// The foot of `p` on the part of this surface that holds `uv`, to read the surface's side or
+    /// normal at: `uv` says which part and no more, as a pcurve lies off its edge by up to its
+    /// recorded bound, and a normal read there is off by that over the radius.
+    ///
+    /// A net's, and a procedural surface's that is exactly its net, is [`Self::known_foot`]'s, and `None` where that has none: its nearest point may
+    /// be on a part that faces the other way, so it is not taken instead. A kind with a closed form
+    /// has [`Self::invert`]'s. So has any other procedural surface whose normals have no enclosure at
+    /// `uv` ([`Self::normal_direction_over`]): an exception, with no promise of the side.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn foot_by(
+        &self,
+        p: Point3,
+        (uv, tol): (Point2, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        let walked = match self {
+            Self::Nurbs(_) => true,
+            Self::Procedural(p) => {
+                p.exact_net().is_some()
+                    || Extent2d::from_point(uv)
+                        .and_then(|r| self.normal_direction_over(r))
+                        .is_some()
+            }
+            _ => false,
+        };
+        if walked {
+            return self.known_foot(p, (uv, tol), budget, stop);
+        }
+        Ok(Some(self.invert(p, None, None, budget, stop)?.foot().at))
     }
 
     /// [`Self::invert`] in a decision site's sampled arm (research 105; the licence is the

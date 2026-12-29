@@ -248,14 +248,14 @@ pub struct CreaseTurns {
 /// one sampler runs.
 ///
 /// The work is one normal pair per sample, charged to `budget` (the pin's `MAX_POINTS`
-/// bound).
+/// bound), and beside a face read through its use what is walked before the first: the uses up to
+/// the edge's, the knots and pieces of its curve and pcurves.
 ///
 /// # Errors
 ///
 /// Refused for an edge the body does not have, a collapsed or one-sided edge and a `smooth`
 /// not in `(0, pi / 2)` ([`Tolerance`](BodyqRefusal::Tolerance)); Unsupported for more than
-/// two faces, a face read neither by a field nor through its use, or a screw's sweep; Exhausted or
-/// Cancelled.
+/// two faces or a face read neither by a field nor through its use; Exhausted or Cancelled.
 pub fn crease_turns(
     body: &Brep,
     edge: EdgeId,
@@ -276,7 +276,7 @@ pub fn crease_turns(
     if planes {
         return Ok(none);
     }
-    let run = Edge::but_screws(body, edge)?;
+    let run = Edge::metered(body, edge, budget, stop)?;
     let pieces = match &run.faces {
         Faces::Same => return Ok(none),
         Faces::Two(_) => run.pieces(),

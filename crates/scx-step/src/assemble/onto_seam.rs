@@ -53,10 +53,10 @@
 use scx_brep::{Draft, EdgeId, EdgeShape, LoopRecord, UseGeom};
 use scx_curve::{AngleAxis, AngleLine2, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Claim, Method, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::NurbsCurve;
 use scx_surface::{GapError, Surface, pcurve_edge_gap};
@@ -195,20 +195,16 @@ pub(super) fn onto_seam(
             let entity = entities.get(&u.edge).copied().unwrap_or(0);
             u.bound = match bound {
                 Some(b) => {
-                    let acc = Accuracy::new(Length::from_mm(b)).ok_or(BuildError::Gap {
+                    let rec = Recorded::certified(
+                        Claim::PcurveOnSurface,
+                        Method::Interval,
+                        Length::from_mm(b),
+                    )
+                    .ok_or(BuildError::Gap {
                         entity,
                         cause: GapError::NotFinite,
                     })?;
-                    let cert = Cert {
-                        claim: Claim::PcurveOnSurface,
-                        bound: Length::from_mm(b),
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    };
-                    Some(Arc::new(Recorded {
-                        acc,
-                        basis: Basis::Certified(cert),
-                    }))
+                    Some(Arc::new(rec))
                 }
                 None => None,
             };

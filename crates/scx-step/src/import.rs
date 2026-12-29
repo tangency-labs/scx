@@ -162,7 +162,7 @@ impl fmt::Display for Blocked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalSplineFault {
-    /// A form, degree or boundary condition outside the supported open linear case.
+    /// A form, degree or boundary condition outside the open linear and quadratic cases.
     Unsupported,
     /// The grid or the work of expanding the terms exceeds the import limit.
     Size,
@@ -179,7 +179,9 @@ pub enum LocalSplineFault {
 impl fmt::Display for LocalSplineFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unsupported => "expected an open degree-one patch with explicit local products",
+            Self::Unsupported => {
+                "expected an open bilinear or biquadratic spline patch with explicit local products"
+            }
             Self::Size => "common knot grid or expansion too large",
             Self::Support => "inconsistent local supports, parameter domain or lists",
             Self::Scaling => "scaled local functions do not form a partition of unity",
@@ -944,7 +946,7 @@ pub enum Note {
         face: u64,
         /// The locally refined surface in the file.
         surface: u64,
-        /// The common grid dimensions in u and v.
+        /// The numbers of control points in u and v on the common grid.
         grid: [usize; 2],
         /// Bound in mm on the change due to conversion rounding, before recognition.
         moved: f64,

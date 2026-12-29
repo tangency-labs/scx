@@ -83,7 +83,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::chart_check::{Most, Verdict, certify};
 use crate::common::Axes;
+use crate::fit_pcurve::PcurveStart;
 use crate::invert::Closest;
+use crate::part_foot::Parts;
 use crate::procedural::TURN;
 use crate::{Cone, Definition, Generator, Motion, Plane, Pole, Procedural, Revolution, Surface};
 
@@ -782,6 +784,66 @@ pub fn pcurve_standing(
     over: Extent1d,
     res: Resolution,
 ) -> Result<(Curve2, Standing), PcurveError> {
+    pcurve_standing_from(curve, surface, over, None, res)
+}
+
+/// [`pcurve_standing`] for a curve known to run on `surface` at `start`: on a net that passes
+/// the curve twice, the row there and not the other one.
+///
+/// # Errors
+///
+/// As [`pcurve_standing`].
+pub fn pcurve_standing_from(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    start: Option<PcurveStart>,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
+    let made = standing_from(curve, surface, over, start, res)?;
+    let net = match surface {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    };
+    let (Some(start), Some(n)) = (start, net) else {
+        return Ok(made);
+    };
+    // The form's place where the curve is known is on the known place's part, and the form turns
+    // back nowhere on its way to both ends: a line of the net may run over a turn of it and back, its two
+    // ends facing as the known place does. The fit follows the curve otherwise.
+    let form = &made.0;
+    let uv = form.point(start.at.clamp(over.min(), over.max()));
+    let tol = res.approx().mm();
+    let (mut budget, stop) = (Budget::new(ISO_BUDGET), Stop::new());
+    let no_form = PcurveError::NoClosedForm {
+        curve: CurveKind::of(curve),
+        surface: SurfaceKind::of(surface),
+    };
+    // a net whose poles are not worked out in that work is followed by the fit, on the caller's budget
+    let Ok(parts) = Parts::with_poles(surface, n, &mut budget, &stop) else {
+        return Err(no_form);
+    };
+    // On a pole the place comes back on another line: the same point, the way it faces to be alike.
+    let there = matches!(
+        parts.same_part((start.uv, uv), tol, &mut budget, &stop),
+        Ok(Some(at)) if at == uv || parts.alike(at, uv)
+    );
+    let ends = (over.min(), over.max());
+    if there && parts.unturned(form, ends, &mut budget, &stop) == Ok(true) {
+        return Ok(made);
+    }
+    Err(no_form)
+}
+
+/// [`pcurve_standing_from`] before its form is held to the known place's part.
+fn standing_from(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    start: Option<PcurveStart>,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
     let tol = res.approx().mm();
     if over.min() >= over.max() {
         return Err(PcurveError::EmptyInterval { at: over.min() });
@@ -789,6 +851,10 @@ pub fn pcurve_standing(
     let no_form = PcurveError::NoClosedForm {
         curve: CurveKind::of(curve),
         surface: SurfaceKind::of(surface),
+    };
+    let known = match surface {
+        Surface::Nurbs(n) => start.and_then(|s| known_foot(n, curve.point(s.at), s.uv, tol)),
+        _ => None,
     };
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
@@ -805,7 +871,7 @@ pub fn pcurve_standing(
         let periodic = |a: ParamAxis| seamed(s, a);
         // the iso line is told first, for its simpler form; any other curve's form holds by its
         // bound over the whole interval, not by the samples
-        let Some(iso) = iso_line(c, s, periodic, points[0], over, tol) else {
+        let Some(iso) = iso_line(c, s, periodic, (points[0], known), over, tol) else {
             let (pc, off) = on_net(c, s, over, tol).ok_or(no_form)?;
             let exact = off <= lift_rounding(curve, surface, &points);
             let standing = if exact {
@@ -822,7 +888,14 @@ pub fn pcurve_standing(
     // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
     if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
         && let Ok(form) = curve.nurbs_over(over)
-        && let Some(iso) = iso_line(&form, s, |a: ParamAxis| seamed(s, a), points[0], over, tol)
+        && let Some(iso) = iso_line(
+            &form,
+            s,
+            |a: ParamAxis| seamed(s, a),
+            (points[0], known),
+            over,
+            tol,
+        )
         && let Ok(fit) = held(iso)
     {
         return Ok(fit);
@@ -830,7 +903,7 @@ pub fn pcurve_standing(
     // The same row run at another pace: the line's parameter affine in the row's but not
     // equal to it (PF1794: a sheet's side line over `t in [0, 1]` on a row of `v in [0, 10]`).
     if let (Curve::Line(l), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(iso) = affine_iso(l, s, over, tol)
+        && let Some(iso) = affine_iso(l, s, known, over, tol)
         && let Ok(fit) = held(iso)
     {
         return Ok(fit);
@@ -868,7 +941,7 @@ pub fn pcurve_standing(
                 ParamAxis::U => s.domain().u.period().is_some(),
                 ParamAxis::V => s.domain().v.period().is_some(),
             },
-            points[0],
+            (points[0], None),
             over,
             tol,
         )
@@ -2156,7 +2229,7 @@ fn nurbs_iso(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
     periodic: impl Fn(ParamAxis) -> bool,
-    start: Point3,
+    (start, known): (Point3, Option<Point2>),
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
@@ -2187,6 +2260,11 @@ fn nurbs_iso(
             .flatten()
             .and_then(|pc| Iso::new(pc, d, &iso, [over.min(), over.max()]))
     };
+    if let Some(known) = known {
+        return axes
+            .into_iter()
+            .find_map(|axis| on(axis, fixed(axis, known)));
+    }
     for &axis in &axes {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
@@ -2215,13 +2293,25 @@ fn nurbs_iso(
     )
     .ok()?
     .into_foot();
-    axes.into_iter().find_map(|axis| {
-        let f = match axis {
-            ParamAxis::U => foot.at.x,
-            ParamAxis::V => foot.at.y,
-        };
-        on(axis, f)
-    })
+    axes.into_iter()
+        .find_map(|axis| on(axis, fixed(axis, foot.at)))
+}
+
+/// The coordinate of `at` that is constant along the iso lines of `axis`.
+fn fixed(axis: ParamAxis, at: Point2) -> f64 {
+    match axis {
+        ParamAxis::U => at.x,
+        ParamAxis::V => at.y,
+    }
+}
+
+/// [`Surface::known_foot`] on a net under a budget of its own; `None` where it runs out.
+fn known_foot(n: &Arc<NurbsSurface<3>>, p: Point3, uv: Point2, tol: f64) -> Option<Point2> {
+    let mut budget = Budget::new(ISO_BUDGET);
+    Surface::Nurbs(n.clone())
+        .known_foot(p, (uv, Length::from_mm(tol)), &mut budget, &Stop::new())
+        .ok()
+        .flatten()
 }
 
 /// A line on a straight iso curve of a NURBS surface whose parameter is affine in the
@@ -2236,13 +2326,17 @@ fn nurbs_iso(
 /// to the fit, as [`nurbs_iso`] leaves it. `None` where no row holds the line.
 fn affine_iso(
     line: &scx_curve::Line,
-    surface: &NurbsSurface<3>,
+    surface: &Arc<NurbsSurface<3>>,
+    known: Option<Point2>,
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
     let (t0, t1) = (over.min(), over.max());
     let ends = [line.point(t0), line.point(t1)];
     let foot = |p: Point3| {
+        if let Some(known) = known {
+            return known_foot(surface, p, known, tol);
+        }
         crate::nurbs_invert::invert(
             surface,
             p,
@@ -2255,10 +2349,6 @@ fn affine_iso(
         .map(|i| i.into_foot().at)
     };
     let feet = [foot(ends[0])?, foot(ends[1])?];
-    let fixed = |axis: ParamAxis, at: Point2| match axis {
-        ParamAxis::U => at.x,
-        ParamAxis::V => at.y,
-    };
     // The pcurve on the row `f` of `axis`, when that row holds the line.
     let on = |axis: ParamAxis, f: f64| -> Option<Iso> {
         let iso = surface.iso(axis, f).ok()?;
@@ -2266,6 +2356,7 @@ fn affine_iso(
         let at = |p: Point3, foot: Point2| {
             [d.min(), d.max()]
                 .into_iter()
+                .filter(|_| known.is_none())
                 .find(|&e| {
                     let side = if e == d.max() {
                         Approach::Below
@@ -2300,7 +2391,12 @@ fn affine_iso(
             .ok()
             .and_then(|l| Iso::new(Curve2::Line(l), dist, &iso, [lo, hi]))
     };
-    for axis in [ParamAxis::U, ParamAxis::V] {
+    let sided = if known.is_none() {
+        [ParamAxis::U, ParamAxis::V].as_slice()
+    } else {
+        &[]
+    };
+    for &axis in sided {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
             (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
@@ -2766,11 +2862,11 @@ fn iso_line(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
     periodic: impl Fn(ParamAxis) -> bool + Copy,
-    start: Point3,
+    (start, known): (Point3, Option<Point2>),
     over: Extent1d,
     tol: f64,
 ) -> Option<Iso> {
-    if let Some(pc) = nurbs_iso(curve, surface, periodic, start, over, tol) {
+    if let Some(pc) = nurbs_iso(curve, surface, periodic, (start, known), over, tol) {
         return Some(pc);
     }
     let back = Extent1d::new(-over.max(), -over.min())?;
@@ -2781,7 +2877,14 @@ fn iso_line(
     if !held {
         return None;
     }
-    let iso = nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)?;
+    let iso = nurbs_iso(
+        &curve.reversed(),
+        surface,
+        periodic,
+        (start, known),
+        back,
+        tol,
+    )?;
     match iso.pc {
         Curve2::Line(l) => {
             let v = l.direction();

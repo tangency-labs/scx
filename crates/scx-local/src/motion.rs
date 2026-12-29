@@ -77,6 +77,7 @@ mod cap;
 mod ends;
 mod unread;
 pub use cap::clip_end;
+pub(crate) use cap::closing_end;
 pub use unread::replace_faces_unread;
 
 use std::collections::BTreeSet;
@@ -108,7 +109,7 @@ use crate::swept::{Apart, Swept};
 /// taken as a tangent joint of a blend.
 pub const TANGENT_ANGLE: f64 = 1.0e-8;
 
-/// The result kind of [`move_faces`]: its report has nothing besides its work.
+/// The result kind of [`move_faces`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moved {}
 
@@ -320,6 +321,10 @@ pub enum MoveUnsupported {
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
 /// motion that leaves every surface as it was returns the body as it was.
 ///
+/// One end of a right prism turned until it reaches the other end, or past it, is made as the
+/// prism clipped by the turned plane (#741): the walls it runs out on go, each run of them with a
+/// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) warning.
+///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
@@ -338,7 +343,9 @@ pub fn move_faces(
 ) -> Result<Done<Moved>, LocalError> {
     let done = moved(body, faces, by, Sweep::Asked, cx)?
         .ok_or_else(|| LocalError::from(LocalDefect::Boundary))?
-        .say_used_up(body, faces);
+        .say_used_up(body, faces, || {
+            cx.stop.check().map_err(|_| LocalError::Stopped)
+        })?;
     let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
     let asks: Vec<_> = faces.iter().filter_map(goes).collect();
     let done = say_left_standing(done, body, &asks, cx);
@@ -667,7 +674,6 @@ fn moved_as_given(
     sweep: Sweep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut budget = cx.budget();
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(faces.len());
     for &f in faces {
@@ -738,6 +744,43 @@ fn moved_as_given(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
+    let rest = (faces, with, changed);
+    // A turn has no common distance for the passes to read, but an end of a prism that reaches
+    // the other end is told from the plane asked for alone.
+    let before = budget.used();
+    if sweep == Sweep::Asked
+        && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+        && let Some(done) = closing_end(body, &rest.1, cx, &mut budget)?
+    {
+        return Ok(Some(done));
+    }
+    let read = budget.used() - before;
+    if read == 0 {
+        return met_around(body, rest, (by, map), sweep, cx);
+    }
+    // What the reading cost comes off the next method's budget and goes into its report.
+    let mut made = cx.metered(&mut budget, |cx| {
+        met_around(body, rest, (by, map), sweep, cx)
+    });
+    if let Ok(Some(done)) = &mut made {
+        done.report.work = done.report.work.saturating_add(read);
+    } else {
+        cx.scratch.note_unreported(read);
+    }
+    made
+}
+
+/// [`moved_as_given`] of the faces `changed` among `faces`, whose new surfaces are `with`: the
+/// space they sweep, or the replacement.
+fn met_around(
+    body: &Brep,
+    (faces, with, changed): (&[FaceId], Vec<(FaceId, Surface)>, BTreeSet<FaceId>),
+    (by, map): (Motion, Option<Affine>),
+    sweep: Sweep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let rigid = map.is_some();
     // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
     // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
     let since = cx.scratch.unreported();

@@ -80,6 +80,19 @@ impl Sections {
         self.index.get_or_init(|| places(&self.list).0)
     }
 
+    /// Fills the index now, so that no look-up does.
+    pub(crate) fn prepare(&self) {
+        if self.list.len() > 1 {
+            self.index();
+        }
+    }
+
+    /// Whether a look-up finds the index filled, or needs none.
+    #[cfg(test)]
+    pub(crate) fn is_prepared(&self) -> bool {
+        self.list.len() < 2 || self.index.get().is_some()
+    }
+
     /// The instance that stands at `place`.
     fn at(&self, place: &Place) -> Option<&Instance> {
         let (_, e) = self.list.get(place.section)?.instances().get(place.at)?;
