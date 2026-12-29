@@ -34,9 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, outward_plane, tangent_all_along};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{
-    Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Origins,
-};
+use scx_brep::{Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin};
 use scx_local::TANGENT_ANGLE;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -664,19 +662,7 @@ fn put_back(mut joined: Changes, cut: &Changes, body: &Brep) -> Changes {
 
 /// `changes` with every origin replaced by what `name` says it is.
 pub(crate) fn renamed(changes: &mut Changes, name: &impl Fn(Origin) -> Vec<Origin>) {
-    fn kind<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
-        let all = |o: &Origins| o.iter().copied().flat_map(name).collect::<Vec<_>>();
-        for (_, o) in &mut c.created {
-            *o = Origins::new(all(o));
-        }
-        for m in &mut c.merged {
-            m.taken = m.taken.iter().copied().flat_map(name).collect();
-        }
-        c.coincident.clear();
-    }
-    kind(&mut changes.faces, name);
-    kind(&mut changes.edges, name);
-    kind(&mut changes.vertices, name);
+    changes.map_origins(name);
 }
 
 /// `o` where it is the body's own; the block's faces are nothing of the body's.

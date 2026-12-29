@@ -12,7 +12,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Claim, Method, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -452,17 +452,15 @@ fn unit() -> Result<Extent1d, MakeError> {
 
 /// `off`, an upper bound, as how far an edge or its use runs off its surface; `None` for 0.
 pub(crate) fn runs_off_by(off: f64) -> Option<Recorded> {
-    let bound = Length::from_mm(off);
-    (off > 0.0).then_some(())?;
-    Some(Recorded {
-        acc: Accuracy::new(bound)?,
-        basis: Basis::Certified(Cert {
-            claim: Claim::PcurveOnSurface,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    })
+    (off > 0.0)
+        .then(|| {
+            Recorded::certified(
+                Claim::PcurveOnSurface,
+                Method::Interval,
+                Length::from_mm(off),
+            )
+        })
+        .flatten()
 }
 
 /// An upper bound on how far `curve` over `along` stands off its pcurve `pc` on `surface`, point

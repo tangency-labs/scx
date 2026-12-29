@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::cylinder;
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::Vec3;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, shell};
@@ -23,6 +24,11 @@ use crate::sc_b11::{frame, mm, p3, rel, sound, vol};
 /// The joined bars `angle` degrees apart, with the faces in the planes of their far ends. A bar's
 /// seam lies in the plane of the two, or square to it where `turned`.
 fn bars(angle: f64, turned: [bool; 2]) -> (Brep, Vec<FaceId>) {
+    bars_of([[13.0, 80.0]; 2], angle, turned)
+}
+
+/// [`bars`] of these radii and lengths.
+fn bars_of(sizes: [[f64; 2]; 2], angle: f64, turned: [bool; 2]) -> (Brep, Vec<FaceId>) {
     let a = angle.to_radians();
     let ways = [[0.0, 0.0, 1.0], [sin(a), 0.0, cos(a)]];
     let across = [[1.0, 0.0, 0.0], [cos(a), 0.0, -sin(a)]];
@@ -36,16 +42,18 @@ fn bars(angle: f64, turned: [bool; 2]) -> (Brep, Vec<FaceId>) {
             across[i]
         };
         let f = frame([0.0; 3], ways[i], seam);
-        cylinder(&f, mm(13.0), mm(80.0), &mut cx).unwrap().body
+        cylinder(&f, mm(sizes[i][0]), mm(sizes[i][1]), &mut cx)
+            .unwrap()
+            .body
     });
     let body = boolean(&one, &two, BooleanOp::Union, &mut cx).unwrap().body;
     let ends = body.faces().filter(|f| {
         let Surface::Plane(p) = f.surface() else {
             return false;
         };
-        ways.iter().any(|&[x, y, z]| {
+        ways.iter().zip(sizes).any(|(&[x, y, z], [_, long])| {
             let d = Vec3::new(x, y, z);
-            let off = (p.frame().origin() - p3([0.0; 3])).dot(d) - 80.0;
+            let off = (p.frame().origin() - p3([0.0; 3])).dot(d) - long;
             p.frame().z().as_vec().cross(d).length() < 1e-9 && off.abs() < 1e-7
         })
     });
@@ -73,6 +81,31 @@ fn both_mouths_open_all_over_are_one_opening() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let case = format!("{angle} degrees, wall {wall}, {proofs:?}");
             let made = shelled(&body, &ends, wall, proofs).unwrap();
+            sound(&case, &made);
+            assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// Row PF11015: bars of two lengths, their ends in planes apart. Past the shorter one's end plane
+/// stands the longer one's wall, and the cavity goes under it, so the cavity's mouth on that plane
+/// is no part of the open face. It came back with two loops that cross on one face, and the right
+/// volume.
+#[test]
+fn a_mouth_that_runs_under_the_longer_bars_wall_is_cut_there() {
+    for (angle, [r, long], want) in [
+        (10.0, [13.0, 83.0], 15622.215629),
+        (12.7, [13.0, 83.0], 16313.611872),
+        (15.0, [13.0, 83.0], 16969.265036),
+        (12.7, [13.0, 81.0], 16012.018977),
+        (12.7, [13.0, 90.0], 17369.187003),
+        (12.7, [10.0, 90.0], 15805.855500),
+    ] {
+        let (body, ends) = bars_of([[13.0, 80.0], [r, long]], angle, [false; 2]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{angle} degrees, {r} by {long}, {proofs:?}");
+            let made =
+                shelled(&body, &ends, 2.0, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
         }
@@ -110,6 +143,66 @@ fn a_v_left_closed_narrows_no_mouth() {
                 };
                 assert!(mouths.contains(&face));
             }
+        }
+    }
+}
+
+/// Four sides meet where the V ends on the bars' walls. With one bar's end closed, its wall alone
+/// moves in, and the corner parts into two of three sides.
+#[test]
+fn bars_with_one_end_open_and_the_other_closed_are_shelled() {
+    for (angle, want) in [
+        (5.0, 14341.732511),
+        (12.7, 16560.988254),
+        (16.0, 17606.709907),
+    ] {
+        let (body, ends) = bars(angle, [false; 2]);
+        let open: Vec<FaceId> = (ends.into_iter())
+            .filter(|&f| {
+                let face = body.face(f).unwrap();
+                matches!(face.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-9)
+            })
+            .collect();
+        assert_eq!(open.len(), 2, "{angle} degrees");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{angle} degrees, one end closed, {proofs:?}");
+            let made =
+                shelled(&body, &open, 2.0, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// Three blocks 5 high whose inset has every corner of the body and yet would miss a stretch 1 by
+/// 0.75 if it were read as the overlap of their sides: 132.265625 for 130.203125. Closed, it is that
+/// shell or a refusal.
+#[test]
+fn a_stretch_left_out_between_right_corners_is_never_given() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let [first, rest @ ..] = [
+        [2.0, 4.0, 5.0, 10.0],
+        [1.0, 6.0, 8.0, 8.0],
+        [0.0, 8.0, 3.0, 9.0],
+    ]
+    .map(|[x0, y0, x1, y1]: [f64; 4]| {
+        let at = frame([x0, y0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let size = [x1 - x0, y1 - y0, 5.0].map(mm);
+        scx_make::block(&at, size, &mut cx).unwrap().body
+    });
+    let body = rest.iter().fold(first, |a, b| {
+        boolean(&a, b, BooleanOp::Union, &mut cx).unwrap().body
+    });
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match shelled(&body, &[], 1.125, proofs) {
+            Ok(made) => {
+                sound("the three blocks", &made);
+                assert!(rel(vol(&made), 130.203_125) < 1e-9, "{}", vol(&made));
+            }
+            Err(e) => assert!(e.kind() == ErrorKind::Unsupported, "{e:?}"),
         }
     }
 }

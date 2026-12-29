@@ -33,8 +33,8 @@ Every decision is exact or certified. The one tolerance is the caller's resoluti
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-profile](../scx-profile/README.md),
-  [scx-nurbs](../scx-nurbs/README.md), [scx-algo](../scx-algo/README.md),
-  [scx-curve](../scx-curve/README.md) and [scx-surface](../scx-surface/README.md).
+  [scx-nurbs](../scx-nurbs/README.md), [scx-algo](../scx-algo/README.md) and
+  [scx-curve](../scx-curve/README.md).
 - Used by most of the crates above it.
 
 ## More

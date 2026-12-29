@@ -1,23 +1,25 @@
 # Written for solidcorex.
 [package]
 name = "scx-frames"
-description = "solidcorex: structural frame members (a section swept along a tangent chain of lines and arcs), their axes and end planes; trims, copes, gussets and corners follow"
+description = "Structural frame members: a section swept along a tangent chain of lines and arcs, with its axes and end planes"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # FR2: the end cuts are one scx-boolean subtraction.
 # FR1 (research 86 §4): the sweep and its path are scx-make's; Done, Cx and the bodies are
 # scx-brep's; the section is an scx-planar region. All are below this crate in layers.txt.
 [dependencies]
-scx-boolean = { path = "../scx-boolean" }
-scx-brep = { path = "../scx-brep" }
-scx-make = { path = "../scx-make" }
-scx-num = { path = "../scx-num" }
-scx-planar = { path = "../scx-planar" }
-scx-surface = { path = "../scx-surface" }
+scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
+scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.1.0" }
+scx-num = { path = "../scx-num", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-surface = { path = "../scx-surface", version = "=0.1.0" }
 
 [dev-dependencies]
 scx-check = { path = "../scx-check" }

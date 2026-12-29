@@ -239,13 +239,20 @@ pub struct EdgeUse {
     pub sense: Sense,
     /// The edge's image in the face's uv.
     pub geom: UseGeom,
-    /// The pcurve's recorded bound from the surface and the edge's curve; `None` within the
-    /// body's resolution.
+    /// A bound on the distance from the pcurve lifted onto the surface to the edge's
+    /// curve at the same parameter, over the whole use. With `None` the writer promises
+    /// they agree up to rounding. Even a gap inside the body's resolution needs a bound.
+    ///
+    /// Area and volume close every face onto this edge if any use of it has a bound, or
+    /// the edge an accuracy of its own. If all omit it, a gap can leave a strip out of
+    /// both integrals (01 §2.1).
     pub bound: Option<Arc<Recorded>>,
 }
 
 impl EdgeUse {
-    /// A use of `edge` in `sense` with image `geom`, within the resolution.
+    /// A use of `edge` in `sense` with image `geom`. Leaves [`Self::bound`] at `None`:
+    /// the image must lift onto the edge up to rounding. Otherwise set the bound
+    /// before finishing, or area and volume can miss the strip between them.
     #[must_use]
     pub const fn new(edge: EdgeId, sense: Sense, geom: UseGeom) -> Self {
         Self {

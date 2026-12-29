@@ -17,7 +17,7 @@
 //! too. It binds no application that links the libraries: that one has its own lock, and may turn
 //! on more features of the same crates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -181,6 +181,7 @@ struct Dep {
 #[derive(Debug)]
 pub struct Package {
     name: String,
+    version: String,
     /// The directory of its manifest.
     dir: String,
     deps: Vec<Dep>,
@@ -190,6 +191,61 @@ pub struct Package {
 }
 
 impl Package {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The directory of its manifest.
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// What is wrong with it as cargo would publish it. `published` holds each crate that may be
+    /// published and its version. One of them goes to crates.io alone, and requires the others at
+    /// exactly their versions, by their own names; any other member goes nowhere.
+    pub fn publishing(&self, published: &BTreeMap<String, String>) -> Vec<String> {
+        let mut bad = Vec::new();
+        let Some(version) = published.get(&self.name) else {
+            if self.publish.as_deref() != Some("false") {
+                bad.push(
+                    "cargo would publish it, and xtask/src/publish.rs does not name it".into(),
+                );
+            }
+            return bad;
+        };
+        if self.publish.as_deref() != Some("[\"crates-io\"]") {
+            bad.push("it is not published to crates.io alone".into());
+        }
+        if self.version != *version {
+            bad.push(format!("its version is {}, not {version}", self.version));
+        }
+        if !Path::new(&self.dir).ends_with(Path::new("crates").join(&self.name)) {
+            bad.push(format!(
+                "it is at {}, not at crates/{}",
+                self.dir, self.name
+            ));
+        }
+        for d in &self.deps {
+            let here = matches!(d.source, Source::Path(_)) || published.contains_key(&d.name);
+            if d.kind == Kind::Dev || !here {
+                continue;
+            }
+            match published.get(&d.name) {
+                None => bad.push(format!("it depends on {}, which is not published", d.name)),
+                Some(v) if d.req != format!("={v}") || d.key != d.name => bad.push(format!(
+                    "it takes {} as `{}` at `{}`, not by its name at `={v}`",
+                    d.name, d.key, d.req
+                )),
+                Some(_) => {}
+            }
+        }
+        bad
+    }
+
     /// What the layer order is checked on.
     pub fn manifest(&self) -> Manifest {
         Manifest {
@@ -286,6 +342,7 @@ fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
         }
         out.push(Package {
             name: text(p, "name")?,
+            version: text(p, "version")?,
             dir: Path::new(&manifest)
                 .parent()
                 .map_or_default(|d| d.to_string_lossy().into_owned()),
@@ -832,6 +889,61 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
             errors
         }
+    }
+
+    /// What cargo would publish is judged by what cargo reads, however the manifest spells it.
+    #[test]
+    fn what_cargo_would_publish_is_held_to_the_list() {
+        let judged = |package: &str, deps: &str| {
+            let json = format!(
+                "{{\"packages\":[{{\"manifest_path\":\"/w/crates/scx-top/Cargo.toml\",\
+                 \"features\":{{}},\"dependencies\":[{deps}],{package}}}]}}"
+            );
+            let published = [("scx-top", "0.2.0"), ("scx-low", "0.2.0")]
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                .into();
+            parse_metadata(&json).unwrap()[0]
+                .publishing(&published)
+                .join("; ")
+        };
+        let dep = |name: &str, req: &str, kind: &str, rename: &str| {
+            format!(
+                "{{\"name\":\"{name}\",\"req\":\"{req}\",\"kind\":{kind},\"rename\":{rename},\
+                 \"uses_default_features\":true,\"features\":[],\"source\":null,\
+                 \"path\":\"/w/crates/{name}\"}}"
+            )
+        };
+        let top = "\"name\":\"scx-top\",\"version\":\"0.2.0\",\"publish\":[\"crates-io\"]";
+        assert_eq!(judged(top, &dep("scx-low", "=0.2.0", "null", "null")), "");
+        assert_eq!(judged(top, &dep("scx-kit", "*", "\"dev\"", "null")), "");
+        for (d, want) in [
+            (dep("scx-low", "^0.2.0", "null", "null"), "at `^0.2.0`"),
+            (dep("scx-low", "*", "\"build\"", "null"), "at `*`"),
+            (dep("scx-low", "=0.2.0", "null", "\"low\""), "as `low`"),
+            (
+                dep("scx-kit", "=0.2.0", "null", "null"),
+                "scx-kit, which is not published",
+            ),
+        ] {
+            let said = judged(top, &d);
+            assert!(said.contains(want), "{want}: {said}");
+        }
+        // cargo writes null where a manifest says nothing: free to go anywhere
+        for publish in ["null", "[\"crates-io\"]"] {
+            let tool = format!("\"name\":\"xtask\",\"version\":\"0.2.0\",\"publish\":{publish}");
+            assert!(judged(&tool, "").contains("does not name it"));
+            let elsewhere = top.replace("[\"crates-io\"]", "null");
+            assert!(judged(&elsewhere, "").contains("crates.io alone"));
+        }
+        assert_eq!(
+            judged(
+                "\"name\":\"xtask\",\"version\":\"0.2.0\",\"publish\":[]",
+                ""
+            ),
+            ""
+        );
+        assert!(judged(&top.replace("0.2.0", "0.3.0"), "").contains("its version is 0.3.0"));
+        assert!(judged(&top.replace("scx-top", "scx-low"), "").contains("not at crates/scx-low"));
     }
 
     /// Decision D140: flate2 and quick-xml may serve the PRC, QIF and 3MF crates, and no other;

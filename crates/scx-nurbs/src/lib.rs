@@ -60,6 +60,7 @@ pub mod arc_length;
 mod basis;
 pub mod bezier;
 pub mod bezier_chain;
+pub mod bezier_net;
 pub mod circle_deviation;
 mod coarse;
 mod compatible;

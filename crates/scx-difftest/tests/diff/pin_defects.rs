@@ -1337,36 +1337,95 @@ type SpanAdded = (
     scx_num::periodic_extent1d::PeriodicExtent1d,
 );
 
-/// `PeriodicExtent1d::add_interval` of a span to an extent, both across the seam, whose other ends
-/// meet to the period's scaled zero: together they cover the whole circle. The pin takes the full
-/// period only past that zero, and gives the point where they meet.
-/// `bug:spans-that-meet-past-the-seam-become-a-point`.
+/// The union of the extent `[a, b]`, neither empty nor the whole period, and the span `[f, t]`
+/// (forward), `None` where they are apart. `z` is the period's scaled zero: ends no further apart
+/// meet, and a union that leaves out no more is the whole circle.
+fn pe_union(
+    [a, b, period]: V,
+    [f, t]: [f64; 2],
+    z: f64,
+) -> Option<scx_num::periodic_extent1d::PeriodicExtent1d> {
+    let whole = scx_num::periodic_extent1d::PeriodicExtent1d::full(period);
+    let arc = |min: f64, max: f64| crate::facade::x::pe([min, max, period], false);
+    let across = |min: f64, max: f64| if min <= max + z { whole } else { arc(min, max) };
+    // The point on the seam, stored as the whole circle without its flag.
+    let (a, b) = if a.abs() <= z && (b - period).abs() <= z && period - (b - a) < z {
+        (period, 0.0)
+    } else {
+        (a, b)
+    };
+    match (a > b, f > t) {
+        // Both across the seam.
+        (true, true) => Some(across(a.min(f), b.max(t))),
+        // Neither.
+        (false, false) => (t >= a - z && f <= b + z).then(|| {
+            let (min, max) = (a.min(f), b.max(t));
+            if pe_whole(min, max, period, z) {
+                whole
+            } else {
+                arc(min, max)
+            }
+        }),
+        // One of them, `[f, t]` below: it meets the other at both ends, at its start or at its end.
+        (extent, _) => {
+            let ([a, b], [f, t]) = if extent {
+                ([f, t], [a, b])
+            } else {
+                ([a, b], [f, t])
+            };
+            match (f <= b + z, t >= a - z) {
+                (true, true) => Some(whole),
+                (true, false) => Some(across(a.min(f), t)),
+                (false, true) => Some(across(f, b.max(t))),
+                (false, false) => None,
+            }
+        }
+    }
+}
+
+/// Whether the span forward from `min` to `max` leaves out no more than `z`, across the seam or
+/// from the seam to the seam.
+fn pe_whole(min: f64, max: f64, period: f64, z: f64) -> bool {
+    if min > max {
+        return min <= max + z;
+    }
+    let ends = min.abs() <= 2.0 * z && (max - period).abs() <= 2.0 * z;
+    ends && period <= max + (z - min)
+}
+
+/// `PeriodicExtent1d::add_interval` where the union is the whole circle and the pin does not say so
+/// (two spans across the seam that meet at their other ends; two spans that run from seam to seam;
+/// no more than the period's scaled zero left out), where it takes a span with more than that left
+/// out for the whole circle, where it drops the part before the extent's start from the union, or
+/// where it takes the point on the seam for the whole circle. Every answer
+/// that differs from the pin's is held against the union ([`pe_union`]).
+/// `bug:spans-that-meet-past-the-seam-become-a-point`, `bug:periodic-extent-wrong-at-its-ends`.
 pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
     PinDefect {
-        reason: "the pin gives a point for two spans across the seam that meet at their other ends",
-        applies: Applies::Inputs(|&([min, max, period], full, x, y, forward)| {
-            let (from, to) = if forward { (x, y) } else { (y, x) };
+        reason: "the pin's union of two spans of a circle is a point, or wrongly said or not said to \
+                 be the whole circle, or loses the part before the extent's start, or takes a point \
+                 for all of it",
+        applies: Applies::Disagreeing,
+        check: |&([min, max, period], full, x, y, forward), (result, got)| {
+            let [from, to] = if forward { [x, y] } else { [y, x] };
             let extent = crate::facade::x::pe([min, max, period], full);
-            let zero = scx_num::tol::scaled_zero([period]);
-            // on the period, which a negative one runs down
-            let inside = |v: f64| period.min(0.0) - zero <= v && v <= period.max(0.0) + zero;
-            // what neither covers, between the end of the later and the start of the earlier
-            let gap = min.min(from) - max.max(to);
-            !extent.is_full_period()
-                && !extent.is_empty()
-                && inside(x)
-                && inside(y)
-                && min > max
-                && from > to
-                && -zero <= gap
-                && min.min(from) < max.max(to) + zero
-        }),
-        check: |([.., period], ..), (result, extent)| {
-            let full = scx_num::periodic_extent1d::PeriodicExtent1d::full(*period);
-            if result.is_ok() && *extent == full {
+            let z = scx_num::tol::scaled_zero([period]);
+            let want = if full || pe_whole(from, to, period, z) {
+                Some(scx_num::periodic_extent1d::PeriodicExtent1d::full(period))
+            } else if extent.is_empty() {
+                Some(crate::facade::x::pe([from, to, period], false))
+            } else {
+                pe_union([min, max, period], [from, to], z)
+            };
+            // apart: refused, the extent as it was
+            let right = match want {
+                Some(want) => result.is_ok() && *got == want,
+                None => result.is_err() && *got == extent,
+            };
+            if right {
                 Ok(())
             } else {
-                Err(format!("{result:?} and {extent:?} are not the full period"))
+                Err(format!("{result:?} and {got:?} are not {want:?}"))
             }
         },
     }

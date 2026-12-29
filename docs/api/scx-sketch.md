@@ -5,7 +5,7 @@
 
 **Purpose:** The sketch constraint residuals, written once over a scalar ring and evaluated in `f64`, in intervals (`Ivl`) and in the gradient dual `Grad`.
 
-**Layer:** 5 · **Path:** `scx_sketch` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md) · **Public items:** 160 (160 with a doc comment)
+**Layer:** 4 · **Path:** `scx_sketch` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md) · **Public items:** 160 (160 with a doc comment)
 
 ### Entry-point functions
 

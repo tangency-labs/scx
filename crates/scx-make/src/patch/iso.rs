@@ -106,7 +106,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::ordered_solve::Normal;
+use scx_num::ordered_solve::{Normal, SolveError};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
@@ -289,7 +289,8 @@ pub struct IsoFaces {
 /// [`PatchRefusal::Neighbour`] for a side whose stations are not as many as asked or not
 /// finite; [`PatchUnsupported::IsoLayout`] for a loop with no layout here;
 /// [`PatchUnsupported::IsoShort`] where no space up to [`MAX_ISO_SPANS`] spans meets the
-/// angle, the points and unfolded patches; as [`super::coons`] for the sides; what
+/// angle, the points and unfolded patches; [`PatchUnsupported::IsoSingular`] where a space's
+/// solve is singular or not finite; as [`super::coons`] for the sides; what
 /// `stations` returns; [`PatchError::Exhausted`] and [`PatchError::Stopped`].
 pub fn iso_fill(
     sides: &[PatchSide],
@@ -2956,7 +2957,14 @@ fn least_squares(
     let flat =
         |p: usize, i: usize, j: usize| quilt.patches.get(p).map_or(usize::MAX, |x| x.flat(i, j));
     let dim = 3 * quilt.unknowns;
-    let solve_err = |_| defect("the fill's normal equations");
+    let solve_err = |e| match e {
+        SolveError::BlocksNonFinite
+        | SolveError::FitNonFinite
+        | SolveError::FitSingular
+        | SolveError::PatchNonFinite
+        | SolveError::PatchSingular => PatchError::Unsupported(PatchUnsupported::IsoSingular),
+        _ => defect("the fill's normal equations"),
+    };
     let mut a = if quilt.seams.is_empty() {
         // The widest coupling between two unknowns (the pin's `bandwidth`).
         let mut bw = 0usize;

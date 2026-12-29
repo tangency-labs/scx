@@ -638,6 +638,9 @@ pub struct Written {
     /// ([`Omitted::Unnamed`]). The links that meshes lost ([`Omitted::MeshLink`]) follow the
     /// part's meshes left out.
     pub omitted: Vec<(usize, Omitted)>,
+    /// The indices of parts whose semantic PMI is written without a stated dimensioning
+    /// standard. For a standard supplied but not writable, [`Omitted::Standard`] also names it.
+    pub pmi_without_standard: Vec<usize>,
     /// The nets of [`WriteOptions::nets`] that are in the file.
     pub nets: WrittenNets,
     /// The numbers of attributes written, for each part that has some (its index), itself or on
@@ -651,7 +654,7 @@ pub struct Written {
 }
 
 impl Written {
-    /// The file and what in it is not certified: the only way to the file.
+    /// The file and what in it is not certified: for a split delivery see [`Self::into_point_files`].
     pub fn into_parts(self) -> (File, Provenance) {
         (self.file, self.provenance)
     }
@@ -673,6 +676,8 @@ pub struct Plan {
     pub needing: Vec<Need>,
     /// What was left out and which written records depart from schema rules ([`Written::omitted`]).
     pub omitted: Vec<(usize, Omitted)>,
+    /// The parts whose PMI will state no standard ([`Written::pmi_without_standard`]).
+    pub pmi_without_standard: Vec<usize>,
 }
 
 /// What was left out and which written records depart from schema rules, with the cause. A
@@ -1337,6 +1342,7 @@ fn plan_with(
         edition: out.edition,
         needing: out.needing,
         omitted: out.omitted,
+        pmi_without_standard: out.pmi_without_standard,
     })
 }
 
@@ -1678,6 +1684,7 @@ fn instances(
         nets: WrittenNets::default(),
         attributes: Vec::new(),
         pmi_owed: None,
+        pmi_without_standard: Vec::new(),
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
     let (mut product_of, mut formation_of) = (vec![0u64; n], vec![0u64; n]);
@@ -2120,6 +2127,9 @@ fn instances(
             } else {
                 pmi::write(&mut w, &anchors, records, validation)?
             };
+            if done.without_standard {
+                out.pmi_without_standard.push(pi);
+            }
             construction_left = match construction_left.checked_sub(done.supplemental) {
                 Some(left) => left,
                 // The PMI names its items itself, so a file without a list of its own loses

@@ -11,15 +11,13 @@
 //! bound says nothing of its normals or bends. The definition is exact, and two walls drawn
 //! from one curve at one lean agree on it to rounding wherever they meet.
 
-use std::borrow::Cow;
-
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, CopySpan, NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Lines, Motion, Procedural, Surface};
+use scx_surface::{Definition, Lines, Procedural, Surface};
 
 /// A surface read piece by piece (module docs).
 pub(crate) enum Form<'a> {
@@ -73,15 +71,6 @@ impl<'a> Form<'a> {
         })
     }
 
-    /// Whether `surface` is a screw's sweep, as a thread's flank is. The questions asked of every
-    /// edge of a finished body do not read one ([`crate::along::Edge::but_screws`]).
-    pub(crate) fn is_screw(surface: &Surface) -> bool {
-        matches!(surface, Surface::Procedural(p) if matches!(
-            p.definition(),
-            Definition::Sweep(s) if matches!(s.motion(), Motion::Screw(_))
-        ))
-    }
-
     /// Whether a caller that proves or samples ([`crate::proof_reads`]) is to prove along
     /// `surface`: it has a form and is no screw's sweep, whose edges such a caller samples and
     /// owes, as it did before a sweep had one. One that asks for the proof gets it.
@@ -95,33 +84,41 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// The lines across `axis` where the formula changes strictly between `from` and `to`,
-    /// increasing, a definition's as often as it is stored: a net's strictly inside its domain, on every copy the range meets
-    /// and with the cuts between them where it repeats, a definition's wherever it has one.
-    /// None of them where a net's copies cannot be told.
-    pub(crate) fn lines(&self, axis: ParamAxis, from: f64, to: f64) -> Cow<'_, [f64]> {
-        let inside = |&k: &f64| k > from && k < to;
+    /// The walk along the lines across `axis` where the formula changes strictly between `from` and
+    /// `to`, increasing: a definition's lines, each as often as it is stored; a net's distinct knots,
+    /// on every copy the range meets where it repeats, `None` for one that is no line in the range.
+    /// A net's lines are strictly inside its domain, and where it repeats the cuts between the copies
+    /// too; no step at all where its copies cannot be told.
+    ///
+    /// The walk may be long (thousands of copies, each of every knot): nothing is listed, and a
+    /// caller that bounds its work counts the steps.
+    pub(crate) fn steps(
+        &self,
+        axis: ParamAxis,
+        from: f64,
+        to: f64,
+    ) -> Box<dyn Iterator<Item = Option<f64>> + '_> {
         match self {
-            Self::Net(net) if net.period(axis).is_some() => (net.knot_lines(axis, from, to))
-                .map_or_else(Vec::new, |lines| lines.map(|l| l.at).collect())
-                .into(),
             Self::Net(net) => {
-                let kv = net.knot_vector(axis);
-                let d = kv.domain();
-                let mut lines: Vec<f64> = kv
-                    .knots()
+                let (low, high) = net.knot_vector(axis).ends();
+                let repeats = net.period(axis).is_some();
+                let steps = net.knot_line_steps(axis, from, to).into_iter().flatten();
+                Box::new(steps.map(move |step| {
+                    let at = step?.at;
+                    (repeats || (at > low && at < high)).then_some(at)
+                }))
+            }
+            Self::Defined { ends, .. } => Box::new(
+                along(ends, axis)
+                    .between(from, to)
                     .iter()
                     .copied()
-                    .filter(|x| *x > d.min() && *x < d.max() && inside(x))
-                    .collect();
-                lines.dedup();
-                lines.into()
-            }
-            Self::Defined { ends, .. } => along(ends, axis).between(from, to).into(),
+                    .map(Some),
+            ),
         }
     }
 
-    /// Whether [`Form::lines`] across `axis` are a definition's stored list, as many as 12 000 for a
+    /// Whether [`Form::steps`] across `axis` walks a definition's stored list, as many as 12 000 for a
     /// turn of a screw, which a caller is to pay for as it walks them.
     pub(crate) const fn stored(&self, axis: ParamAxis) -> bool {
         match self {
@@ -130,7 +127,7 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// Whether one of [`Form::lines`] lies strictly inside `r`, or a net's cannot be told.
+    /// Whether one of [`Form::steps`] lies strictly inside `r`, or a net's cannot be told.
     pub(crate) fn crossed(&self, axis: ParamAxis, r: Ivl) -> bool {
         let inside = |k: f64| k > r.lo && k < r.hi;
         match self {
@@ -198,12 +195,26 @@ impl<'a> Form<'a> {
 
     /// The pieces across `axis` that `r` meets, in order, each with the part of `r` in it; `None`
     /// where one cannot be told, or a stored list has more than [`PIECES`] there.
+    ///
+    /// A range a whole period wide or more of a net that repeats meets each piece of the net: those
+    /// of its own copy, once each, and not of every copy between the range's ends, of which there
+    /// may be more than can be walked.
     pub(crate) fn parts(&self, axis: ParamAxis, r: Ivl) -> Option<Vec<(CopySpan, Ivl)>> {
         if let Self::Defined { ends, .. } = self {
             let lines = along(ends, axis);
             if lines.stored() && lines.between(r.lo, r.hi).len() >= PIECES {
                 return None;
             }
+        }
+        let mut r = r;
+        if let Self::Net(net) = self
+            && net.period(axis).is_some_and(|p| r.hi - r.lo >= p)
+            && net.period_meets_knots(axis)
+        {
+            // as `NurbsSurface::own_parts` places it: not where it is not finite or too far out
+            net.own_parts(axis, r)?;
+            let (low, high) = net.knot_vector(axis).ends();
+            r = Ivl::new(low, high);
         }
         let mut out = Vec::new();
         let mut from = r.lo;
