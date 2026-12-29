@@ -6595,10 +6595,7 @@ fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
 }
 
 /// A cubic representation of z = 0.8 (x - 1/2)^2 extruded along y.
-/// The offset's transverse speed at the middle is only 1 - 1.6 r.
-/// Check the residual proof on a whole run, including its slowest point.
-#[test]
-fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
+fn cubic_bend() -> NurbsSurface<3> {
     let ku = KnotVector::new(3, [vec![0.0; 4], vec![1.0; 4]].concat()).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let points = [0.2, -0.2 / 3., -0.2 / 3., 0.2]
@@ -6606,7 +6603,55 @@ fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
         .enumerate()
         .flat_map(|(i, z)| [-1., 2.].map(|y| [i as f64 / 3., y, z]))
         .collect();
-    let wall = NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap();
+    NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+#[test]
+fn residual_knots_recover_the_direct_bound_on_demand() {
+    use super::{How, Layout, OFF_LINES, SectionMemo, knot, series_side};
+    let mut memo = SectionMemo::new();
+    for r in [0.2, 0.5] {
+        let b = over_the_bend(cubic_bend(), r, Vec3::Y, Vec3::X);
+        for t in [-0.032, 0., 0.037] {
+            let k = knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap();
+            let e = k.after.exact.as_ref().unwrap();
+            assert!(e.high.is_none());
+            let (_, full) = series_side(
+                &b,
+                Layout::Arc,
+                t,
+                k.x,
+                e.origin,
+                Approach::Above,
+                OFF_LINES,
+                true,
+                false,
+                None,
+                super::Radii::Common,
+                &mut memo,
+            )
+            .unwrap()
+            .unwrap();
+            let direct = full.exact.as_ref().unwrap();
+            assert_eq!(e.root, direct.root);
+            assert_eq!(e.slope, direct.slope);
+            assert_eq!(
+                e.higher(&b, &k, &mut memo).unwrap().as_ref(),
+                direct.high.as_deref().unwrap()
+            );
+            // A station from a different branch cannot supply the remainder.
+            let mut other = e.clone();
+            other.root[0] = Ivl::whole();
+            assert!(other.higher(&b, &k, &mut memo).is_none());
+        }
+    }
+}
+
+/// The offset's transverse speed at the middle is only 1 - 1.6 r.
+/// Check the residual proof on a whole run, including its slowest point.
+#[test]
+fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
+    let wall = cubic_bend();
     for r in [0.2, 0.5] {
         let b = over_the_bend(
             wall.clone(),

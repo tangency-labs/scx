@@ -91,6 +91,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::borrow::Cow;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
@@ -643,9 +644,54 @@ struct Enclosed {
     slope: Option<[Ivl; 4]>,
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
-    /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
-    /// span's remainder from its ends.
-    high: Vec<[Hom<Ivl>; KNOT_ORDER - FOURTH]>,
+    /// Higher terms for the direct Taylor bound. Only a regular
+    /// residual knot can defer these until a span asks for them.
+    high: Option<Vec<High>>,
+}
+
+type High = [Hom<Ivl>; KNOT_ORDER - FOURTH];
+
+enum Remainder<'a> {
+    Residual(Vec<Hom<Ivl>>),
+    Direct(Cow<'a, [High]>, Cow<'a, [High]>),
+}
+
+fn residual_arc(blend: &Blend, layout: Layout) -> bool {
+    layout == Layout::Arc
+        && matches!(blend.size(), Size::Constant(_))
+        && !blend.touches()
+        && station::spline_offset(blend)
+}
+
+fn high_terms(c: &[Hom<Ser>]) -> Vec<High> {
+    c.iter()
+        .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
+        .collect()
+}
+
+impl Enclosed {
+    /// A residual certificate reads only the feet and their slopes at
+    /// the ends. For a span that needs the direct proof instead, solve
+    /// on the same piece, with the original origin and proved root.
+    fn higher(
+        &self,
+        blend: &Blend,
+        knot: &Knot,
+        memo: &mut SectionMemo,
+    ) -> Option<Cow<'_, [High]>> {
+        if let Some(high) = &self.high {
+            return Some(Cow::Borrowed(high));
+        }
+        let ts = Ivl::from(knot.t);
+        let side = Approach::Above;
+        let ov = station::over_met_on(blend, ts, side, knot.x, OFF_LINES).ok()?;
+        if ov.root != self.root {
+            return None;
+        }
+        let sol = station_solved(blend, ts, side, knot.x, &ov, KNOT_ORDER)?;
+        let c = exact_controls(blend, Layout::Arc, &sol, self.origin, Radii::Common, memo).ok()?;
+        Some(Cow::Owned(high_terms(&c)))
+    }
 }
 
 /// A scalar the sections' formulas run in: `f64` at a station, [`Ser`] over a span.
@@ -2786,6 +2832,9 @@ fn knot_with(
     if held && !proved && !(at_spine && on_line) {
         return sampled_knot(blend, layout, &near, x, two, memo, how);
     }
+    // Keep both pieces at every one-sided station. Only a single,
+    // unpinned side can be reconstructed from the stored knot alone.
+    let defer = proved && !two && frame.is_none() && residual_arc(blend, layout);
     let mut side = |a| {
         series_side(
             blend,
@@ -2796,6 +2845,7 @@ fn knot_with(
             a,
             if a == Approach::Below { below } else { above },
             proved,
+            defer,
             frame,
             radii,
             memo,
@@ -2848,6 +2898,7 @@ fn series_side(
     approach: Approach,
     lines: Lines,
     proved: bool,
+    defer: bool,
     frame: Option<&mitre::Mitre>,
     radii: Radii,
     memo: &mut SectionMemo,
@@ -2872,7 +2923,12 @@ fn series_side(
         };
         c
     } else {
-        let order = if proved {
+        // Keep the quadratic term too: evaluating a reciprocal or
+        // square root with a linear series alone can turn its Horner
+        // product into constant scaling and shift the stored tangent.
+        let order = if defer {
+            3
+        } else if proved {
             KNOT_ORDER
         } else {
             sampled_order(blend, layout)
@@ -2893,10 +2949,7 @@ fn series_side(
         slope,
         q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
         dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
-        high: c
-            .iter()
-            .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
-            .collect(),
+        high: (!defer).then(|| high_terms(c)),
     };
     if c.len() != layout.controls() {
         return Ok(None);
@@ -3808,10 +3861,7 @@ fn certify_with(
             return Cert::Over(f64::INFINITY);
         };
         beside = off;
-        if layout == Layout::Arc
-            && matches!(blend.size(), Size::Constant(_))
-            && !blend.touches()
-            && station::spline_offset(blend)
+        if residual_arc(blend, layout)
             && let Some(bound) = residual_controls(blend, ts, x, [(a, ea), (b, eb)], &ov, o)
         {
             residual = Some(bound.error);
@@ -3827,6 +3877,15 @@ fn certify_with(
                 Err(smooth::Fail::Apart) => return Cert::Apart,
             }
         }
+    };
+    let remainder = if let Some(err) = residual {
+        Remainder::Residual(err)
+    } else {
+        let (Some(left), Some(right)) = (ea.higher(blend, a, memo), eb.higher(blend, b, memo))
+        else {
+            return Cert::Over(f64::INFINITY);
+        };
+        Remainder::Direct(left, right)
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
@@ -3869,23 +3928,24 @@ fn certify_with(
             return Cert::Over(f64::INFINITY);
         }
         reach = reach.hull(mag3([x / w, y / w, z / w]));
-        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb), Some(&a4), Some(&b4)) = (
-            ea.q.get(j),
-            ea.dq.get(j),
-            eb.q.get(j),
-            eb.dq.get(j),
-            ea.high.get(j),
-            eb.high.get(j),
-        ) else {
+        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb)) =
+            (ea.q.get(j), ea.dq.get(j), eb.q.get(j), eb.dq.get(j))
+        else {
             return Cert::Failed(Undecided::Break);
         };
-        let [x4, y4, z4, w4] = if let Some(err) = &residual {
-            let Some(&v) = err.get(j) else {
-                return Cert::Over(f64::INFINITY);
-            };
-            v
-        } else {
-            fourth_over(q, &a4.map(sa), &b4.map(sb), half)
+        let [x4, y4, z4, w4] = match &remainder {
+            Remainder::Residual(err) => {
+                let Some(&v) = err.get(j) else {
+                    return Cert::Over(f64::INFINITY);
+                };
+                v
+            }
+            Remainder::Direct(left, right) => {
+                let (Some(a4), Some(b4)) = (left.get(j), right.get(j)) else {
+                    return Cert::Failed(Undecided::Break);
+                };
+                fourth_over(q, &a4.map(sa), &b4.map(sb), half)
+            }
         };
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
