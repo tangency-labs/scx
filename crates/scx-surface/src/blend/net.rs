@@ -2770,16 +2770,66 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
-    let frame = if how.samples() {
-        None
-    } else {
-        mitre::frame(blend, layout)
-    };
-    knot_with(blend, layout, t, memo, how, frame.as_ref(), Radii::Common)
+    SpanStation::new(blend).knot(layout, t, memo, how)
+}
+
+/// The certified midpoint and a subdivision knot can ask for the same
+/// station. Keep it only for the current span of this blend, and only
+/// reuse an identical parameter (even when division computes the
+/// midpoint by a different formula). Sampled knots never read it.
+struct SpanStation<'a> {
+    blend: &'a Blend,
+    mid: Option<(Station, Result<Over, station::Miss>)>,
+}
+
+impl<'a> SpanStation<'a> {
+    fn new(blend: &'a Blend) -> Self {
+        Self { blend, mid: None }
+    }
+
+    fn solve(&self, t: f64) -> Result<(Station, Result<Over, station::Miss>), StationError> {
+        let [a, b] = self.blend.supports();
+        let [p, q] = [a.rail().point(t), b.rail().point(t)];
+        station::solve_over(self.blend, t, [p.x, p.y, q.x, q.y])
+    }
+
+    fn middle(&mut self, t: f64) -> Result<Station, StationError> {
+        let value = self.solve(t)?;
+        let st = value.0;
+        self.mid = Some(value);
+        Ok(st)
+    }
+
+    fn take(&mut self, t: f64) -> Result<(Station, Result<Over, station::Miss>), StationError> {
+        if self
+            .mid
+            .as_ref()
+            .is_some_and(|(s, _)| s.t().to_bits() == t.to_bits())
+            && let Some(s) = self.mid.take()
+        {
+            return Ok(s);
+        }
+        self.solve(t)
+    }
+
+    fn knot(
+        &mut self,
+        layout: Layout,
+        t: f64,
+        memo: &mut SectionMemo,
+        how: How,
+    ) -> Result<Knot, NetError> {
+        let frame = if how.samples() {
+            None
+        } else {
+            mitre::frame(self.blend, layout)
+        };
+        knot_with(self, layout, t, memo, how, frame.as_ref(), Radii::Common)
+    }
 }
 
 fn knot_with(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     t: f64,
     memo: &mut SectionMemo,
@@ -2787,20 +2837,21 @@ fn knot_with(
     frame: Option<&mitre::Mitre>,
     radii: Radii,
 ) -> Result<Knot, NetError> {
+    let blend = read.blend;
     let proved = !how.samples();
-    let (near, x, origin) = if proved {
-        let s = station::solve(blend, t).map_err(NetError::Station)?;
+    let (near, x, origin, above_box) = if proved {
+        let (s, over) = read.take(t).map_err(NetError::Station)?;
         let x = station_x(&s);
         // enclosed about the station's centre (row `MR1z`): an enclosure about the world's
         // origin carries each weight's width times the distance, so far out it is wider than
         // any allowance; the stored points are the middles moved back by their weights
         let origin = s.centre() - Point3::ORIGIN;
-        (s.near(), x, origin)
+        (s.near(), x, origin, over.ok())
     } else {
         let s = station::sampled(blend, t).map_err(NetError::Station)?;
         let x = feet_x(&s);
         let origin = s.centre - Point3::ORIGIN;
-        (s, x, origin)
+        (s, x, origin, None)
     };
     // Where a sampled net's foot stands on a crease of its wall its derivative along `t` takes
     // two values, one on each piece, and each span reads its own (the pin's stations on a knot
@@ -2844,7 +2895,16 @@ fn knot_with(
             origin,
             a,
             if a == Approach::Below { below } else { above },
-            proved,
+            if !proved {
+                KnotBox::Sampled
+            } else if a == Approach::Above
+                && above == OFF_LINES
+                && let Some(ov) = &above_box
+            {
+                KnotBox::Station(ov)
+            } else {
+                KnotBox::Prove
+            },
             defer,
             frame,
             radii,
@@ -2879,10 +2939,20 @@ fn knot_with(
 /// The control points on one side of a span end, and that side's derivatives.
 type SeriesSide = (Vec<Hom<f64>>, Side);
 
+/// The station proof already contains the point box for the
+/// unpinned upper piece. A different side or a pinned coordinate
+/// still needs the ordinary one-sided enclosure.
+#[derive(Clone, Copy)]
+enum KnotBox<'a> {
+    Sampled,
+    Prove,
+    Station(&'a Over),
+}
+
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
 /// side: the control points and what the span on that side reads. A foot on one of `lines`
 /// (at a knot of the spine, [`knot_lines`]) is read on that side's piece.
-/// `proved`: the series about the box Krawczyk's test proves there
+/// For a proved station take the series about the box Krawczyk's test proves there
 /// ([`station::over_met_on`]), with what it encloses; else about the point
 /// ([`point_over`]), enclosing nothing. `None` where the series is not reached.
 #[expect(
@@ -2897,22 +2967,28 @@ fn series_side(
     origin: Vec3,
     approach: Approach,
     lines: Lines,
-    proved: bool,
+    proof: KnotBox<'_>,
     defer: bool,
     frame: Option<&mitre::Mitre>,
     radii: Radii,
     memo: &mut SectionMemo,
 ) -> Result<Option<SeriesSide>, NetError> {
     let ts = Ivl::from(t);
-    // about a point nothing is proved to stand at, two forms need not meet
+    let proved = !matches!(proof, KnotBox::Sampled);
     let radii = if proved { radii } else { Radii::Apart };
-    let ov = if proved {
-        station::over_met_on(blend, ts, approach, x, lines).ok()
+    let own;
+    let ov = if let KnotBox::Station(ov) = proof {
+        ov
     } else {
-        point_over(blend, t, approach, x, lines)
-    };
-    let Some(ov) = ov else {
-        return Ok(None);
+        own = if proved {
+            station::over_met_on(blend, ts, approach, x, lines).ok()
+        } else {
+            point_over(blend, t, approach, x, lines)
+        };
+        let Some(ov) = own.as_ref() else {
+            return Ok(None);
+        };
+        ov
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
@@ -2933,7 +3009,7 @@ fn series_side(
         } else {
             sampled_order(blend, layout)
         };
-        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, &ov, order) else {
+        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, ov, order) else {
             return Ok(None);
         };
         slope = Some(sol.x.map(|t| t.at(1)));
@@ -3799,7 +3875,7 @@ fn certify(
 ) -> Cert {
     let frame = mitre::frame(blend, layout);
     certify_with(
-        blend,
+        &mut SpanStation::new(blend),
         layout,
         [a, b],
         stored,
@@ -3811,7 +3887,7 @@ fn certify(
 }
 
 fn certify_with(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     [a, b]: [&Knot; 2],
     stored: &[Vec<Hom<f64>>],
@@ -3820,6 +3896,7 @@ fn certify_with(
     frame: Option<&mitre::Mitre>,
     radii: Radii,
 ) -> Cert {
+    let blend = read.blend;
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
@@ -3837,7 +3914,7 @@ fn certify_with(
         return Cert::Over(f64::INFINITY);
     }
     let mid = 0.5 * (a.t + b.t);
-    let Ok(sm) = station::solve(blend, mid) else {
+    let Ok(sm) = read.middle(mid) else {
         return Cert::Over(f64::INFINITY);
     };
     let x = station_x(&sm);
@@ -5810,7 +5887,7 @@ fn decide(
             if over
                 && (crease.is_some() || p.depth < MAX_DEPTH || nearer)
                 && bisect(
-                    blend,
+                    &mut SpanStation::new(blend),
                     layout,
                     (p.lo.clone(), p.hi.clone()),
                     crease,
@@ -5841,11 +5918,22 @@ fn decide(
             ends.push(Some((p.lo, p.hi)));
             continue;
         }
+        let mut read = SpanStation::new(blend);
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
         } else {
             let rows = coefs(&p.lo, &p.hi);
-            certify(blend, layout, &p.lo, &p.hi, &rows, allow, memo)
+            let frame = mitre::frame(blend, layout);
+            certify_with(
+                &mut read,
+                layout,
+                [&p.lo, &p.hi],
+                &rows,
+                allow,
+                memo,
+                frame.as_ref(),
+                Radii::Common,
+            )
         };
         let split = |why: Undecided, sampled: f64| -> bool {
             p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= allow)
@@ -5857,7 +5945,7 @@ fn decide(
                 // an interior station, the proved span is still valid.
                 if p.depth < MAX_DEPTH
                     && divide(
-                        blend,
+                        &mut read,
                         layout,
                         &p.lo,
                         &p.hi,
@@ -5886,13 +5974,13 @@ fn decide(
                     let parts = parts_for(bound / allow, p.depth);
                     (parts > 2
                         && divide(
-                            blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
+                            &mut read, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
                         )
                         .is_some())
                     .then_some(None)
                     .or_else(|| {
                         bisect(
-                            blend,
+                            &mut read,
                             layout,
                             (p.lo.clone(), p.hi.clone()),
                             None,
@@ -5918,7 +6006,7 @@ fn decide(
                 let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 if split(why, s) {
                     match bisect(
-                        blend,
+                        &mut read,
                         layout,
                         (p.lo.clone(), p.hi.clone()),
                         None,
@@ -6348,7 +6436,7 @@ fn parts_for(ratio: f64, depth: usize) -> usize {
 /// reached, for the caller to halve instead.
 #[allow(clippy::too_many_arguments)]
 fn divide(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     lo: &Knot,
     hi: &Knot,
@@ -6365,7 +6453,7 @@ fn divide(
         if !(t > lo.t && t < hi.t) || inner.last().is_some_and(|k: &Knot| !(t > k.t)) {
             return None;
         }
-        inner.push(knot(blend, layout, t, memo, How::Certified).ok()?);
+        inner.push(read.knot(layout, t, memo, How::Certified).ok()?);
     }
     let deeper = depth + (parts - 1).bit_width() as usize;
     let mut ends = Vec::with_capacity(parts + 1);
@@ -6509,7 +6597,7 @@ fn jumps_beside(
 /// row left spans of 0.85 mm no halving).
 #[allow(clippy::too_many_arguments)]
 fn bisect(
-    blend: &Blend,
+    read: &mut SpanStation<'_>,
     layout: Layout,
     (lo, hi): (Knot, Knot),
     at: Option<Knot>,
@@ -6518,6 +6606,7 @@ fn bisect(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<(), Option<SpanProof>> {
+    let blend = read.blend;
     let halved = at.is_none();
     let mid = at.as_ref().map_or(0.5 * (lo.t + hi.t), |m| m.t);
     if !(mid > lo.t && mid < hi.t) {
@@ -6527,7 +6616,7 @@ fn bisect(
             why: Undecided::Floor,
         }));
     }
-    let Ok(m) = at.map_or_else(|| knot(blend, layout, mid, memo, how), Ok) else {
+    let Ok(m) = at.map_or_else(|| read.knot(layout, mid, memo, how), Ok) else {
         let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
@@ -7154,7 +7243,7 @@ impl BlendNet {
                 }
                 let mut at_knot = |t| {
                     knot_with(
-                        blend,
+                        &mut SpanStation::new(blend),
                         self.layout,
                         t,
                         &mut memo,
@@ -7174,7 +7263,7 @@ impl BlendNet {
                 let hi = at_knot(b)?;
                 let same = frame.is_none() || span.rows == coefs(&lo, &hi);
                 let proof = certify_with(
-                    blend,
+                    &mut SpanStation::new(blend),
                     self.layout,
                     [&lo, &hi],
                     &span.rows,

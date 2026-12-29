@@ -2184,7 +2184,7 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
             for t in [0.01, 0.1, 0.3, 0.6, 0.9, 1., 1.05, 1.1, 1.3, 1.5, 1.56] {
                 for t in [-t, t] {
                     let k = knot_with(
-                        &b,
+                        &mut super::SpanStation::new(&b),
                         layout,
                         t,
                         &mut memo,
@@ -2240,7 +2240,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     let mut memo = SectionMemo::new();
     let mut spans = Vec::new();
     let mut lo = knot_with(
-        &b,
+        &mut super::SpanStation::new(&b),
         layout,
         -0.08,
         &mut memo,
@@ -2252,7 +2252,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     for i in 1..=32 {
         let t = 0.0025 * f64::from(i - 32);
         let hi = knot_with(
-            &b,
+            &mut super::SpanStation::new(&b),
             layout,
             t,
             &mut memo,
@@ -2263,7 +2263,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         .unwrap();
         let rows = super::coefs(&lo, &hi);
         let Cert::Within(bound) = certify_with(
-            &b,
+            &mut super::SpanStation::new(&b),
             layout,
             [&lo, &hi],
             &rows,
@@ -6460,7 +6460,16 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
     let knots: Vec<_> = (0..=spans)
         .map(|i| {
             let how = How::Certified;
-            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+            knot_with(
+                &mut super::SpanStation::new(b),
+                layout,
+                at(i),
+                &mut memo,
+                how,
+                None,
+                Radii::Apart,
+            )
+            .unwrap()
         })
         .collect();
     let laid: Vec<_> = knots
@@ -6469,7 +6478,16 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
             let [lo, hi] = w else { unreachable!() };
             let rows = super::coefs(lo, hi);
             let by = Radii::Apart;
-            let cert = certify_with(b, layout, [lo, hi], &rows, tol, &mut memo, None, by);
+            let cert = certify_with(
+                &mut super::SpanStation::new(b),
+                layout,
+                [lo, hi],
+                &rows,
+                tol,
+                &mut memo,
+                None,
+                by,
+            );
             let Cert::Within(bound) = cert else {
                 panic!("a span the radii apart certify");
             };
@@ -6624,7 +6642,7 @@ fn residual_knots_recover_the_direct_bound_on_demand() {
                 e.origin,
                 Approach::Above,
                 OFF_LINES,
-                true,
+                super::KnotBox::Prove,
                 false,
                 None,
                 super::Radii::Common,
@@ -6644,6 +6662,37 @@ fn residual_knots_recover_the_direct_bound_on_demand() {
             other.root[0] = Ivl::whole();
             assert!(other.higher(&b, &k, &mut memo).is_none());
         }
+    }
+}
+
+/// The same midpoint can become an end only in the same blend, at
+/// the same parameter and with the ordinary above-side box.
+#[test]
+fn a_midpoint_keeps_its_certified_station_for_only_its_own_knot() {
+    use super::{How, Layout, SectionMemo, SpanStation};
+    let mut memo = SectionMemo::new();
+    let b = over_the_bend(cubic_bend(), 0.5, Vec3::Y, Vec3::X);
+    let mut read = SpanStation::new(&b);
+    for t in [-0.025, 0., 0.03125] {
+        let station = read.middle(t).unwrap();
+        assert_eq!(station, super::station::solve(&b, t).unwrap());
+        for other in [t.next_up(), t.next_down()] {
+            read.knot(Layout::Arc, other, &mut memo, How::Certified)
+                .unwrap();
+            assert!(read.mid.is_some());
+        }
+        let stored = read
+            .knot(Layout::Arc, t, &mut memo, How::Certified)
+            .unwrap();
+        assert!(read.mid.is_none());
+        let fresh = super::knot(&b, Layout::Arc, t, &mut memo, How::Certified).unwrap();
+        assert_eq!(stored, fresh);
+        let direct = super::station::over_met(&b, Ivl::from(t), Approach::Above, stored.x).unwrap();
+        let (_, got) = read.solve(t).unwrap();
+        let got = got.unwrap();
+        assert_eq!(direct.root, got.root);
+        assert_eq!(direct.region, got.region);
+        assert_eq!(direct.columns, got.columns);
     }
 }
 
