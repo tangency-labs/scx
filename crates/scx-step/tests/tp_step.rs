@@ -10640,18 +10640,19 @@ fn a_wall_goes_with_its_caps_its_holes_and_either_way_round() {
 }
 
 /// A rod 3 mm in radius and 5 high whose rims are closed curves cut at two points: its caps are
-/// loops of two edges on one curve between the same two vertices. `spline`: each rim one closed
-/// rational spline (whose two arcs give the same interval), else a circle.
-fn rod_with_split_rims(spline: bool) -> Exchange {
+/// loops of two edges on one curve between the same two vertices. `joint`: each rim one closed
+/// rational spline that begins and ends that many quarter turns round from the first vertex, else
+/// a circle.
+fn rod_with_split_rims(joint: Option<usize>) -> Exchange {
     let mut w = W::default();
     let (r, h) = (3.0, 5.0);
     let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let ends = [0.0, h].map(|z| [[r, 0.0, z], [-r, 0.0, z]].map(|p| (w.vertex(p), p)));
     let rims = [0.0, h].map(|z| {
-        if !spline {
+        let Some(joint) = joint else {
             return w.circle([0.0, 0.0, z], up, x, r);
-        }
-        let at = [
+        };
+        let round = [
             (1, 0),
             (1, 1),
             (0, 1),
@@ -10660,8 +10661,8 @@ fn rod_with_split_rims(spline: bool) -> Exchange {
             (-1, -1),
             (0, -1),
             (1, -1),
-            (1, 0),
         ];
+        let at: [(i32, i32); 9] = std::array::from_fn(|k| round[(k + 2 * joint) % 8]);
         let pts = at.map(|(i, j)| w.pt([r * f64::from(i), r * f64::from(j), z]));
         let half = real(std::f64::consts::FRAC_1_SQRT_2);
         w.add(format!(
@@ -10707,12 +10708,13 @@ fn rod_with_split_rims(spline: bool) -> Exchange {
 }
 
 /// A face between the two arcs of one closed curve is no wall: a rod's cap is that, and is kept.
+/// Where a spline's joint is at neither vertex, one of its arcs runs over the joint.
 #[test]
 fn a_cap_between_the_arcs_of_one_closed_curve_is_kept() {
-    for spline in [false, true] {
-        let b = built(&rod_with_split_rims(spline));
-        assert_eq!(hairpins_of(&b), 0, "{spline}: {:?}", b.notes);
-        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{spline}");
+    for joint in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let b = try_built(&rod_with_split_rims(joint)).unwrap_or_else(|e| panic!("{joint:?}: {e}"));
+        assert_eq!(hairpins_of(&b), 0, "{joint:?}: {:?}", b.notes);
+        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{joint:?}");
         near(vol(&b), 45.0 * PI);
     }
 }
