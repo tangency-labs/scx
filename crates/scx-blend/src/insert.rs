@@ -13644,6 +13644,104 @@ fn rail_lift_within(
     Ok(result.is_ok_and(|g| g.upper() <= zone))
 }
 
+/// A loose lift does not imply a loose rail. Remove the tangential part of the
+/// residual at the Greville parameters and interpolate those guesses in uv.
+/// This curve is only a witness for distance to the support. It is never
+/// installed on the body, and no sample here establishes a distance bound.
+fn rail_witness(
+    surface: &scx_nurbs_surface::NurbsSurface<3>,
+    path: &scx_nurbs::NurbsCurve<2>,
+    written: &Curve,
+    stop: &Stop,
+) -> Option<Curve2> {
+    use scx_nurbs::fit::{End, interpolate_on};
+    let kv = path.knot_vector();
+    let degree = kv.degree();
+    let count = path.points().len();
+    let mut params = Vec::with_capacity(count);
+    let mut data = Vec::with_capacity(count);
+    let mut hint = [0; 2];
+    let domain = surface.domain();
+    let clip = |[u, v]: [f64; 2]| {
+        [
+            u.clamp(domain.min().x, domain.max().x),
+            v.clamp(domain.min().y, domain.max().y),
+        ]
+    };
+    for i in 0..count {
+        if stop.is_set() {
+            return None;
+        }
+        let t = if i == 0 {
+            path.domain().min()
+        } else if i + 1 == count {
+            path.domain().max()
+        } else {
+            kv.knots().get(i + 1..=i + degree)?.iter().sum::<f64>() / degree as f64
+        };
+        if !(path.domain().min() <= t && t <= path.domain().max()) {
+            return None;
+        }
+        let uv = path.point(t, Approach::Above).ok()?;
+        let j = surface.jet_near::<1>(uv, ABOVE, &mut hint).ok()?;
+        let [x, y, z] = j.point();
+        let err = written.point(t) - Point3::new(x, y, z);
+        let (u, v) = (Vec3::from(j.get(1, 0)?), Vec3::from(j.get(0, 1)?));
+        let (a, b, c) = (u.dot(u), u.dot(v), v.dot(v));
+        let det = a * c - b * b;
+        if !(det > 0. && det.is_finite()) {
+            return None;
+        }
+        let (f, g) = (u.dot(err), v.dot(err));
+        let q = [uv[0] + (c * f - b * g) / det, uv[1] + (a * g - b * f) / det];
+        if !q.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        params.push(t);
+        data.push(clip(q));
+    }
+    let spline = interpolate_on(kv, &data, &params, &End::Point, &End::Point).ok()?;
+    // Clipping the control points keeps the *whole* polynomial candidate
+    // inside the patch, even when the unconstrained interpolant overshoots.
+    let points = spline.points().iter().copied().map(clip).collect();
+    let curve = scx_nurbs::NurbsCurve::new(kv.clone(), points, None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(curve)))
+}
+
+/// Try an independent lift before the global search. As with the rail's
+/// own lift, only the upper bound proved over the entire interval counts.
+fn rail_witness_within(
+    surface: &Surface,
+    pc: &Curve2,
+    written: &Curve,
+    over: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let (Surface::Nurbs(n), Curve2::Nurbs(path)) = (surface, pc) else {
+        return Ok(false);
+    };
+    if path.is_rational() || path.domain() != over {
+        return Ok(false);
+    }
+    // A band solve of fixed degree and one projection per control.
+    // Keep room for the bounded lift check. A short budget goes directly
+    // to the usual distance search.
+    let count = path.points().len() as u64;
+    if budget.remaining() <= count.saturating_mul(2).saturating_add(count.div_ceil(256)) {
+        return Ok(false);
+    }
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(count).map_err(InsertError::Exhausted)?;
+    let candidate = rail_witness(n, path, written, stop);
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let Some(witness) = candidate else {
+        return Ok(false);
+    };
+    rail_lift_within(surface, &witness, written, over, zone, budget, stop)
+}
+
 /// `upper` as an edge's accuracy, a certified bound on its distance from its surfaces.
 fn stands_at(upper: f64) -> Option<Recorded> {
     let bound = Length::from_mm(upper);
@@ -26327,15 +26425,10 @@ impl Insert<'_> {
         if r.bound().is_none_or(|b| b <= self.res.zone().mm()) {
             return Ok(None);
         }
-        if rail_lift_within(
-            surface,
-            r.on_support(),
-            written,
-            r.over(),
-            self.res.zone().mm(),
-            budget,
-            self.stop,
-        )? {
+        let (pc, over, zone) = (r.on_support(), r.over(), self.res.zone().mm());
+        if rail_lift_within(surface, pc, written, over, zone, budget, self.stop)?
+            || rail_witness_within(surface, pc, written, over, zone, budget, self.stop)?
+        {
             return Ok(None);
         }
         Ok(match self.stand_on(written, &r.over(), surface, budget)? {
@@ -44550,6 +44643,60 @@ mod tests {
         assert!(check(&s, 0.5, 0.5, 0.));
         assert!(!check(&s, 0.5, 0.5, 1e-4));
         assert!(!check(&s, 0.5, 0.25, 0.));
+        // Tangential drift can move the supplied lift outside the zone even
+        // though the whole edge lies on the patch. A new witness may close
+        // that gap, never one along the normal or beyond the patch.
+        let witness = |x, y, z| {
+            super::rail_witness_within(
+                &s,
+                &path(x),
+                &edge(y, z),
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(witness(0.5, 0.25, 0.));
+        assert!(witness(-f64::EPSILON, 0., 0.));
+        assert!(!witness(0.5, 0.25, 1e-4));
+        assert!(!witness(1.5, 1.5, 0.));
+        // A straight witness's two samples miss this bulge on the edge.
+        let hump = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![[0.25, 0., 0.], [0.25, 0.5, 1e-3], [0.25, 1., 0.]],
+                None,
+            )
+            .unwrap(),
+        ));
+        assert!(
+            !super::rail_witness_within(
+                &s,
+                &path(0.5),
+                &hump,
+                over,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        );
+        let mut short = Budget::new(1);
+        assert!(
+            !super::rail_witness_within(
+                &s,
+                &path(0.5),
+                &edge(0.25, 0.),
+                over,
+                1e-5,
+                &mut short,
+                &Stop::new(),
+            )
+            .unwrap()
+        );
+        assert_eq!(short.used(), 0);
         // The continuation contains this line exactly, the patch does not.
         assert!(!check(&s, 1.5, 1.5, 0.));
         let stop = Stop::new();
