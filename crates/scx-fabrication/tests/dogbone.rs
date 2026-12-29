@@ -19,6 +19,7 @@ use scx_bodyq::{PointClass, classify_point, outward_plane};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_check::Scope;
 use scx_fabrication::{
     Corner, Dogbone, DogboneCause, DogboneError, DogboneSkip, Fabricated, Pick, Side, Stage, Style,
     Why, decode, dogbone, encode,
@@ -138,7 +139,7 @@ fn params(edges: Vec<EdgeId>, faces: Vec<FaceId>, r: f64, style: Style) -> Dogbo
     }
 }
 
-/// The dogbone run twice: the same result, the input unchanged.
+/// The dogbone run twice: the same result, clean by the checker, the input unchanged.
 fn twice(body: &Brep, p: &Dogbone) -> Out {
     let before = body.clone();
     let a = run(|cx| dogbone(body, p, cx));
@@ -148,6 +149,8 @@ fn twice(body: &Brep, p: &Dogbone) -> Out {
         (Ok(a), Ok(b)) => {
             assert!(a.body.body().same_content(b.body.body()), "same twice");
             assert_eq!(a.changes, b.changes);
+            let found = run(|cx| scx_check::check(a.body.body(), cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{p:?}: {found:?}");
         }
         (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
         _ => panic!("one run failed and the other did not"),
