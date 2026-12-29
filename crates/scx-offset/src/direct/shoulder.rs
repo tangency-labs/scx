@@ -50,6 +50,20 @@ pub(super) struct Levels {
 }
 
 pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
+    match next_wall(end, b, direction)? {
+        NextWall::Square(levels) => Some(levels),
+        NextWall::Net => None,
+    }
+}
+
+enum NextWall {
+    Square(Levels),
+    Net,
+}
+
+/// A net blocking the level search can instead be a returning lip.
+/// Keep the ordinary shoulder search a single walk.
+fn next_wall(end: Face<'_>, b: &Brep, direction: f64) -> Option<NextWall> {
     let (p, out) = outward_plane(end)?;
     let eps = 64. * f64::EPSILON;
     let mut next = f64::INFINITY;
@@ -59,6 +73,7 @@ pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
         match wall.surface() {
             Surface::Plane(t) if t.frame().z().as_vec().dot(out).abs() <= eps => {}
             Surface::Cylinder(c) if c.frame().z().as_vec().cross(out).length() <= eps => {}
+            Surface::Nurbs(_) => return Some(NextWall::Net),
             _ => return None,
         }
         for g in neighbours(wall) {
@@ -78,7 +93,7 @@ pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
         }
     }
     // On a fresh gesture a side may vanish before the next tread.
-    Some(Levels { next, treads })
+    Some(NextWall::Square(Levels { next, treads }))
 }
 
 /// The faces of `b` that `made`, the whole edit, has nothing left of, as they closed: each of
@@ -854,6 +869,39 @@ pub(super) fn advance_over(
     Ok(super::own(made))
 }
 
+/// At a cusp, continuing the wall would put it back inside the
+/// existing stock. A planar end bounded by square walls and such
+/// lips grows by its footprint, as at a shoulder. The lip must be
+/// tangent within the rail test and face back over the whole join.
+fn opens_at_lip(
+    b: &Brep,
+    end: Face<'_>,
+    out: Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let mut lip = false;
+    for wall in neighbours(end) {
+        super::tick(cx, budget)?;
+        match b.face(wall).map(Face::surface) {
+            Some(Surface::Cylinder(c)) if c.frame().z().as_vec().cross(out).length() == 0. => (),
+            Some(Surface::Plane(p)) if p.frame().z().as_vec().dot(out) == 0. => (),
+            Some(Surface::Nurbs(_))
+                if crate::blends::faces_back(b, end.id(), wall)
+                    && cx
+                        .metered(budget, |cx| {
+                            scx_local::blend::smooth_between(b, end.id(), wall, cx)
+                        })
+                        .map_err(OffsetError::Local)? =>
+            {
+                lip = true;
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(lip)
+}
+
 pub(super) fn move_end(
     b: &Brep,
     id: FaceId,
@@ -880,23 +928,29 @@ pub(super) fn move_end(
     if !travel.is_finite() || travel <= zone {
         return Ok(None);
     }
-    let Some(Levels {
-        next: first,
-        treads,
-    }) = level(end, b, 1.)
-    else {
+    let mut budget = cx.budget();
+    let Some(wall) = next_wall(end, b, 1.) else {
         return Ok(None);
     };
-    if treads.is_empty() || travel + zone < first {
+    let rise = if let NextWall::Square(Levels {
+        next: first,
+        treads,
+    }) = wall
+    {
+        if treads.is_empty() || travel + zone < first {
+            return Ok(None);
+        }
+        // A tread within the zone of the end of the travel is landed on.
+        treads
+            .into_iter()
+            .filter(|z| (z - travel).abs() <= zone)
+            .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
+            .unwrap_or(travel)
+    } else if opens_at_lip(b, end, out, cx, &mut budget)? {
+        travel
+    } else {
         return Ok(None);
-    }
-    let mut budget = cx.budget();
-    // A tread within the zone of the end of the travel is landed on.
-    let rise = treads
-        .into_iter()
-        .filter(|z| (z - travel).abs() <= zone)
-        .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
-        .unwrap_or(travel);
+    };
     let mut made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;
     made.report.closed = passed(b, &[(id, rise)], &made);
     cx.metered(&mut budget, |cx| {

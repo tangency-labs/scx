@@ -368,6 +368,13 @@ fn as_faces(
     })? {
         return Ok(done);
     }
+    if let [id] = faces
+        && let Request::Motion(by @ (Motion::Translate(_) | Motion::Offset(_))) = request
+        && let Some((_, distance)) = levels(body, faces, request).and_then(|v| v.first().copied())
+        && pull::through_window(body, *id, -distance.mm(), cx, &mut budget)?
+    {
+        return trim(body, faces, Request::Motion(by), cx, &mut budget);
+    }
     let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, faces, request, cx);
 
     let turn = cx.metered(&mut budget, |cx| {
@@ -1942,6 +1949,20 @@ fn without_corners(
     {
         return Ok(include(own(made), prior));
     }
+    trim(body, faces, request, cx, remaining)
+}
+
+fn trim(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    remaining: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let include = |mut done: Done<Moved>, prior| {
+        done.report = done.report.plus_work(prior);
+        done
+    };
     let prior = remaining.used();
     let mut made = window::local(body, faces, request, false, cx, remaining)?;
     made.report = scx_brep::op::Report {
