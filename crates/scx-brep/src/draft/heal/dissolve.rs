@@ -14,6 +14,17 @@ use scx_num::{
 mod circular;
 mod continuation;
 mod overlap;
+fn component_root(parent: &mut BTreeMap<FaceId, FaceId>, f: FaceId) -> FaceId {
+    let mut r = f;
+    while let Some(&p) = parent.get(&r) {
+        if p == r {
+            break;
+        }
+        r = p;
+    }
+    parent.insert(f, r);
+    r
+}
 
 /// The only internal boundaries eligible for removal.
 #[derive(Clone, Copy, Debug, Default)]
@@ -511,8 +522,8 @@ fn ambiguous_planes(
             }
         }
         joints.push((a, b));
-        let i = super::find(&mut links, a);
-        let j = super::find(&mut links, b);
+        let i = component_root(&mut links, a);
+        let j = component_root(&mut links, b);
         links.insert(i.max(j), i.min(j));
         planes.extend([a, b]);
     }
@@ -521,7 +532,7 @@ fn ambiguous_planes(
     let order = plane_order(body, graph);
     let mut anchors = BTreeMap::new();
     for &id in order.iter().filter(|id| planes.contains(*id)) {
-        let root = *anchors.entry(super::find(&mut links, id)).or_insert(id);
+        let root = *anchors.entry(component_root(&mut links, id)).or_insert(id);
         roots.insert(id, root);
         if root == id || uncertain.contains(&root) {
             continue;
@@ -1164,8 +1175,8 @@ impl Draft {
                     }
                 } else if allowed.contains(&e) {
                     interior.insert(e);
-                    let i = super::find(&mut links, a.face);
-                    let j = super::find(&mut links, b.face);
+                    let i = component_root(&mut links, a.face);
+                    let j = component_root(&mut links, b.face);
                     links.insert(i.max(j), i.min(j));
                 } else {
                     bulk = false;
@@ -1176,7 +1187,7 @@ impl Draft {
         let Some(root) = all.next() else {
             return;
         };
-        let together = all.all(|f| super::find(&mut links, f) == root);
+        let together = all.all(|f| component_root(&mut links, f) == root);
         // One offset seam can be kept as a whole. Multiple off-wrap
         // steps could make a staircase, so let the ordered walker choose.
         if bulk
@@ -1276,7 +1287,7 @@ impl Draft {
                 out.skipped.insert(v.into(), DissolveSkip::Joint);
             }
         }
-        let joined = self.join_edges_with(&ask.protected, &keep, stars, doc);
+        let joined = self.join_edges_with(&ask.protected, &keep, None, stars, doc);
         out.healed.edges.extend(joined.edges);
         for v in fallback {
             let &[a, b] = stars.star(v) else {
@@ -1290,7 +1301,11 @@ impl Draft {
                 self.turn_edge(e);
             }
             let plan = self
-                .splice(v, stars, doc, Proofs::Prove)
+                .splice(v, stars, doc, Proofs::Prove, &mut Budget::unlimited())
+                .map_err(|why| match why {
+                    super::Refusal::Left(w) => Skip::Left(w),
+                    _ => Skip::Silent,
+                })
                 .and_then(|mut plan| {
                     self.restore_parent(a, b, &mut plan, doc)?;
                     // Preserve unrelated trims on their original surface.

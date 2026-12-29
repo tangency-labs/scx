@@ -166,7 +166,11 @@ pub(super) fn single(
     let Some((origin, into)) = crate::thin::outward_plane(face) else {
         return Ok(None);
     };
-    let Some(Surface::Plane(plane)) = super::super::super::target(body, id, &[id], request) else {
+    let mut budget = cx.budget();
+    let asked = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        crate::direct::picked(&[id], request, budget, stop)
+    })?;
+    let Some(Surface::Plane(plane)) = crate::direct::target(body, id, &asked, request) else {
         return Ok(None);
     };
     let frame = plane.frame();
@@ -178,7 +182,6 @@ pub(super) fn single(
     {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     // A terminal meets the sides at re-entrant edges. For a usual
     // external cap, stop at its rim instead of scanning the body.
     let mut reflex = false;
@@ -510,6 +513,9 @@ pub(super) fn turn(
         .iter()
         .flat_map(|s| s.ids.iter().copied())
         .collect();
+    let asked = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        crate::direct::picked(&all, request, budget, stop)
+    })?;
     let bounds = body.bounding_box().ok_or(OffsetError::NoSolid)?;
     for &id in &all {
         tick(cx, &mut budget)?;
@@ -519,7 +525,7 @@ pub(super) fn turn(
         let Ok((image, _)) = old.surface().transformed(&map) else {
             return Ok(None);
         };
-        let target = super::super::super::target(body, id, &[id], request);
+        let target = crate::direct::target(body, id, &asked, request);
         let asked = if selected.contains(&id) {
             target.as_ref()
         } else {

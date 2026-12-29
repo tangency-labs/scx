@@ -473,7 +473,9 @@ fn cut_prism(
         && frame.z().as_vec().cross(axis).length() <= 64. * f64::EPSILON
     {
         let o = c.frame().origin();
-        if internal_contact(body, &base.body, ids, map.apply(o) - o) {
+        if cx.metered(budget, |cx| {
+            internal_contact(body, &base.body, ids, map.apply(o) - o, false, cx)
+        })? {
             return Err(super::topology(ids));
         }
     }
