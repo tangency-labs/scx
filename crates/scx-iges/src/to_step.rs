@@ -85,8 +85,23 @@ fn mul(a: V3, k: f64) -> V3 {
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// `a` divided by the power of two of its largest part, and that power: the squares and products
+/// of what is left are numbers whatever the size of `a`, and no digit is lost or changed.
+fn sized(a: V3) -> (V3, f64) {
+    let k = power_of_two(a.into_iter().fold(0.0, |m: f64, x| m.max(x.abs())));
+    (a.map(|x| x / k), k)
+}
+/// The power of two at or below `x`, for a positive number that is not subnormal; 1 for any other.
+fn power_of_two(x: f64) -> f64 {
+    if x.is_normal() {
+        f64::from_bits(x.abs().to_bits() & (0x7ff << 52))
+    } else {
+        1.0
+    }
+}
 fn norm(a: V3) -> f64 {
-    dot(a, a).sqrt()
+    let (a, k) = sized(a);
+    dot(a, a).sqrt() * k
 }
 fn cross(a: V3, b: V3) -> V3 {
     [
@@ -96,7 +111,8 @@ fn cross(a: V3, b: V3) -> V3 {
     ]
 }
 fn unit(a: V3) -> Option<V3> {
-    let n = norm(a);
+    let (a, _) = sized(a);
+    let n = dot(a, a).sqrt();
     (n > 0.0 && n.is_finite()).then(|| mul(a, 1.0 / n))
 }
 /// Any direction square to `z`.
@@ -140,21 +156,34 @@ impl Xf {
         };
         Xf([row(&self.0[0]), row(&self.0[1]), row(&self.0[2])])
     }
-    /// The determinant: negative for a map that mirrors.
+    /// The images of the three axes' directions.
+    fn columns(&self) -> [V3; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| self.dir(d))
+    }
+    /// Whether the map mirrors. Each axis' image is taken at its own size, so that the sign is
+    /// right for a scale or a stretch of any size.
+    fn mirrors(&self) -> bool {
+        let [a, b, c] = self.columns().map(|v| sized(v).0);
+        dot(a, cross(b, c)) < 0.0
+    }
+    /// The determinant.
     fn det(&self) -> f64 {
         let [a, b, c] = &self.0;
         a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0])
     }
-    /// The length scale (cube root of the determinant's size).
+    /// The length scale (cube root of the determinant's size), the determinant taken of the map
+    /// over the power of two of its largest entry: the cube of a scale need not be a number.
     fn scale(&self) -> f64 {
-        fmath::cbrt(self.det().abs())
+        let entries = self.columns().into_iter().flatten();
+        let k = power_of_two(entries.fold(0.0, |m: f64, x| m.max(x.abs())));
+        k * fmath::cbrt(Xf(self.0.map(|row| row.map(|x| x / k))).det().abs())
     }
     /// The axis and reference direction of a circle or an ellipse in the definition plane, once
     /// placed: the curve runs from the image of `+x` to that of `+y` about its axis, so under a
     /// map that mirrors the axis is the image of `-z`.
     fn conic_axes(&self) -> Option<[V3; 2]> {
-        let up = if self.det() < 0.0 { -1.0 } else { 1.0 };
+        let up = if self.mirrors() { -1.0 } else { 1.0 };
         Some([
             unit(self.dir([0.0, 0.0, up]))?,
             unit(self.dir([1.0, 0.0, 0.0]))?,
@@ -164,11 +193,10 @@ impl Xf {
     /// one scale and shifts, more for a stretch or a shear, infinite for one that flattens.
     fn distortion(&self) -> f64 {
         let k = self.scale();
-        if k.is_nan() || k <= 0.0 {
+        if !(k > 0.0 && k.is_finite() && k.recip().is_finite()) {
             return f64::INFINITY;
         }
-        let [a, b, c] =
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| mul(self.dir(d), 1.0 / k));
+        let [a, b, c] = self.columns().map(|v| mul(v, 1.0 / k));
         let stretch = [a, b, c].map(|v| (norm(v) - 1.0).abs());
         let shear = [dot(a, b), dot(b, c), dot(c, a)].map(f64::abs);
         stretch.into_iter().chain(shear).fold(0.0, f64::max)
@@ -178,8 +206,7 @@ impl Xf {
     fn normal(&self, n: V3) -> Option<V3> {
         let n = unit(n)?;
         let p = perp(n);
-        let side = if self.det() < 0.0 { -1.0 } else { 1.0 };
-        // each to length one first: the square of a product of two may be past every number
+        let side = if self.mirrors() { -1.0 } else { 1.0 };
         let [a, b] = [unit(self.dir(p))?, unit(self.dir(cross(n, p)))?];
         unit(mul(cross(a, b), side))
     }
@@ -646,7 +673,7 @@ impl<'f> Tr<'f> {
     /// Whether `x` keeps the shape of a curve `size` across, to the sewing tolerance.
     fn keeps(&self, x: &Xf, size: f64) -> bool {
         let size = size * x.scale();
-        x.distortion() * size <= self.tol.max(size * 1e-9)
+        size.is_finite() && x.distortion() * size <= self.tol.max(size * 1e-9)
     }
 
     /// The arc placed by a map that stretches it: no circle, but exactly a B-spline.
@@ -662,6 +689,7 @@ impl<'f> Tr<'f> {
         let (t0, t1) = nb.range();
         for k in 0..=4 {
             nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
+                .filter(|p| p.iter().all(|x| x.is_finite()))
                 .ok_or_else(|| self.bad(seq, Malformed::Spline))?;
         }
         let seg = Seg::along(nb.curve(), |t| {
@@ -691,9 +719,10 @@ impl<'f> Tr<'f> {
     }
 
     /// A surface of revolution (120) whose generatrix is the circular arc `seq`, about the axis
-    /// through `o` along `d`: an arc in a plane through the axis is a sphere or a torus; any
-    /// other arc, one its own placement stretches among them, turns as an exact rational B-spline of just the arc (a STEP surface of
-    /// revolution turns the whole circle).
+    /// through `o` along `d`: an arc in a plane through the axis is a sphere or a torus. Any
+    /// other arc, one its own placement stretches by more than the sewing tolerance among them,
+    /// turns as an exact rational B-spline of just the arc (a STEP surface of revolution turns
+    /// the whole circle).
     fn revolved_arc(&self, seq: i64, xf: &Xf, o: V3, d: V3) -> R<Surface> {
         let x = xf.then(&self.own_xf(seq)?);
         let arc = self.arc(seq)?;
@@ -703,7 +732,7 @@ impl<'f> Tr<'f> {
         let h = dot(off, d);
         let rho = norm(sub(off, mul(d, h)));
         let tol = self.tol.max(rad * 1e-9);
-        let round = x.distortion() <= MAX_DISTORTION;
+        let round = self.keeps(&x, arc.rad);
         if round && dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
             let position = placement(add(o, mul(d, h)), d, perp(d));
             if rho <= tol {

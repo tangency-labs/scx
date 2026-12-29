@@ -2163,7 +2163,8 @@ fn a_solid_is_not_read_without_its_void() {
                 let said = match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
                     Ok(tr) => {
                         let text = scx_p21::write(&tr.exchange).unwrap();
-                        assert!(!text.contains("SOLID_BREP"), "{what}: a solid is left");
+                        let solid = ["SOLID_BREP", "BREP_WITH_VOIDS"].map(|s| text.contains(s));
+                        assert_eq!(solid, [false; 2], "{what}: a solid is left");
                         tr.skipped
                     }
                     Err(e) => vec![e],
@@ -2182,24 +2183,29 @@ fn a_solid_is_not_read_without_its_void() {
 
 /// An arc stretched by its own placement turns to the surface its ellipse sweeps, not to the
 /// torus or sphere of a circle: a quarter turn of it has the area `PI / 2` times its distance
-/// from the axis taken along it.
+/// from the axis taken along it. A slight stretch counts as well where the arc is large: by nine
+/// parts in a hundred thousand, one of a metre is off its circle by 0.09 mm.
 #[test]
 fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
-    for (stretch, middle, [from, to]) in [
-        (1.0, 4.0, [-0.5, 1.0]),
-        (1.0, 0.0, [0.2, 1.0]),
-        (2.0, 4.0, [-0.5, 1.0]),
-        (0.5, 4.0, [-0.5, 1.0]),
-        (2.0, 0.0, [0.2, 1.0]),
+    for (size, stretch, middle, [from, to]) in [
+        (1.0, 1.0, 4.0, [-0.5, 1.0]),
+        (1.0, 1.0, 0.0, [0.2, 1.0]),
+        (1.0, 2.0, 4.0, [-0.5, 1.0]),
+        (1.0, 0.5, 4.0, [-0.5, 1.0]),
+        (1.0, 2.0, 0.0, [0.2, 1.0]),
+        (1000.0, 1.0, 4.0, [-0.5, 1.0]),
+        (1000.0, 1.00009, 4.0, [-0.5, 1.0]),
+        (1000.0, 1.00009, 0.0, [0.2, 1.0]),
     ] {
-        let what = format!("{stretch} {middle} {from} {to}");
+        let what = format!("{size} {stretch} {middle} {from} {to}");
         let mut f = Iges::default();
         // the definition plane's u goes out from the axis, its v up; a quarter turn further
         let first = [stretch, 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0.];
         let last = [0., 0., 1., 0., stretch, 0., 0., 0., 0., 1., 0., 0.];
         let arc = {
             let (a, b) = (fmath::sin_cos(from), fmath::sin_cos(to));
-            Iges::reals(&[0.0, middle, 0.0, middle + a.1, a.0, middle + b.1, b.0])
+            let at = [0.0, middle, 0.0, middle + a.1, a.0, middle + b.1, b.0];
+            Iges::reals(&at.map(|x| size * x))
         };
         let [near, far] = [first, last].map(|m| {
             let xf = f.add(124, 0, 0, &Iges::reals(&m));
@@ -2207,8 +2213,13 @@ fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
         });
         let [low, high] = [from, to].map(|t| {
             let (s, c) = fmath::sin_cos(t);
-            let r = stretch * (middle + c);
-            f.add(100, 0, 0, &Iges::reals(&[s, 0.0, 0.0, r, 0.0, 0.0, r]))
+            let r = size * stretch * (middle + c);
+            f.add(
+                100,
+                0,
+                0,
+                &Iges::reals(&[size * s, 0.0, 0.0, r, 0.0, 0.0, r]),
+            )
         });
         let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]);
         let mut turned = vec![axis.to_string(), near.to_string()];
@@ -2237,7 +2248,7 @@ fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
         let (imp, tr) = import_all(&f.text());
         assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
         let got: f64 = imp.built.iter().map(|b| surface_area(&b.body)).sum();
-        let want = 0.5 * PI * along;
+        let want = 0.5 * PI * size * size * along;
         assert!(
             (got - want).abs() < 1e-6 * want,
             "{what}: {got}, not {want}"
@@ -2248,14 +2259,32 @@ fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
     }
 }
 
-/// A plane is placed by a scale of any size: the square of the scale's square need not be a
-/// number.
+/// A plane is placed by a scale or a stretch of any size, on the side its normal is carried to:
+/// neither the square of a scale nor its cube need be a number.
 #[test]
 fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
-    for scale in [1e80, 1e-90, -1e80, -1e-90] {
+    let point = |text: &str, from: &str, at: usize| -> String {
+        let start = text.find(from).expect(from) + from.len();
+        let list = text[start..].split([')', ';']).next().unwrap();
+        list.split(',').nth(at).unwrap().trim().to_owned()
+    };
+    for ([sx, sy, sz], up) in [
+        ([1e80; 3], 1.0),
+        ([1e-90; 3], 1.0),
+        ([1e110; 3], 1.0),
+        ([1e-110; 3], 1.0),
+        ([-1e80; 3], -1.0),
+        ([-1e-90; 3], -1.0),
+        ([-1e110; 3], -1.0),
+        ([-1e-110; 3], -1.0),
+        ([1e160, 1.0, 1.0], 1.0),
+        ([1e-170, 1.0, 1.0], 1.0),
+        ([-1e160, 1.0, 1.0], 1.0),
+        ([1.0, 1e-170, -1.0], -1.0),
+    ] {
         for typ in [108, 190] {
             let mut f = Iges::default();
-            let m = [scale, 0., 0., 0., 0., scale, 0., 0., 0., 0., scale, 0.];
+            let m = [sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., sz, 0.];
             let xf = f.add(124, 0, 0, &Iges::reals(&m));
             let plane = if typ == 108 {
                 f.add(
@@ -2273,7 +2302,45 @@ fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
             let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
             placed_face(&mut f, plane, &unplaced, corners);
             let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
-            assert!(tr.skipped.is_empty(), "{typ} {scale}: {:?}", tr.skipped);
+            let what = format!("{typ} {sx} {sy} {sz}");
+            assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            let axes = point(&text, "=PLANE('',", 0);
+            let normal = point(&text, &format!("\n{axes}=AXIS2_PLACEMENT_3D('',"), 1);
+            let along = format!("\n{normal}=DIRECTION('',(");
+            let got: f64 = point(&text, &along, 2).parse().unwrap();
+            assert_eq!(got, up, "{what}");
+        }
+    }
+}
+
+/// An arc stretched by a scale whose cube is no number is not taken for a circle: the file is
+/// read, with the arc as a spline or the face left out by its name.
+#[test]
+fn an_arc_under_an_extreme_stretch_is_no_circle() {
+    for k in [1e110, 1e160, 1e300, 1e-110] {
+        let mut f = Iges::default();
+        let xf = [2.0 * k, 0., 0., 0., 0., k, 0., 0., 0., 0., k, 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&xf));
+        let arc = Iges::reals(&[0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]);
+        let arc = f.add(100, 0, xf, &arc).to_string();
+        let back = f
+            .line([-2.0 * k, 0.0, 0.0], [2.0 * k, 0.0, 0.0])
+            .to_string();
+        let up = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let plane = f.add(108, 0, 0, &Iges::reals(&up)).to_string();
+        let ring = f.add(102, 0, 0, &["2".into(), arc, back]).to_string();
+        let on = ["1", &plane, "0", &ring, "2"].map(String::from);
+        let outer = f.add(142, 0, 0, &on).to_string();
+        f.add(144, 0, 0, &[&plane, "1", "0", &outer].map(String::from));
+        match to_step(&read(&f.text(), 1 << 20).unwrap()) {
+            Ok(tr) => {
+                let text = scx_p21::write(&tr.exchange).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+                assert!(!text.contains("CIRCLE("), "{k}");
+                let spline = text.contains("B_SPLINE_CURVE");
+                assert!(spline || !tr.skipped.is_empty(), "{k}");
+            }
+            Err(e) => assert!(e.name().starts_with("iges_"), "{k}: {e:?}"),
         }
     }
 }
