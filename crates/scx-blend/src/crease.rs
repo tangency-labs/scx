@@ -13338,13 +13338,6 @@ fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
         Origin::Operand(..) => Origin::Free,
         o => o,
     };
-    let fix = |os: &Origins| Origins::new(os.iter().map(map).collect());
-    let taken = |t: &mut Vec<Origin>| {
-        let mut out: Vec<Origin> = t.iter().map(map).collect();
-        out.sort_unstable();
-        out.dedup();
-        *t = out;
-    };
     // a face is made along its region's edge, whichever of the region's faces it is
     let made = |o: &Origin| match *o {
         Origin::Operand(op, Entity::Face(f)) => op
@@ -13370,30 +13363,11 @@ fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
     // a round's piece keeps its round's edge alone; only the region's other faces (the caps)
     // take their region's edge
     for (f, os) in &mut c.faces.created {
-        *os = if rounds.contains(f) {
-            fix(os)
-        } else {
-            Origins::new(os.iter().map(made).collect())
-        };
+        if !rounds.contains(f) {
+            *os = Origins::new(os.iter().map(made).collect());
+        }
     }
-    for (_, os) in &mut c.edges.created {
-        *os = fix(os);
-    }
-    for (_, os) in &mut c.vertices.created {
-        *os = fix(os);
-    }
-    for m in &mut c.faces.merged {
-        taken(&mut m.taken);
-    }
-    for m in &mut c.edges.merged {
-        taken(&mut m.taken);
-    }
-    for m in &mut c.vertices.merged {
-        taken(&mut m.taken);
-    }
-    c.faces.coincident.clear();
-    c.edges.coincident.clear();
-    c.vertices.coincident.clear();
+    c.map_origins(|o| vec![map(&o)]);
     (c, rounds)
 }
 

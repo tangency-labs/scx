@@ -59,7 +59,7 @@ use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
+    Basis, BoundSite, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Recorded,
 };
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
@@ -1518,18 +1518,7 @@ impl<'a> Assembler<'a> {
         if ratio > MAX_ACCURACY_RATIO {
             self.notes.push(Note::PastRatio { entity, ratio });
         }
-        let bound = Length::from_mm(upper);
-        Accuracy::new(bound).map(|acc| {
-            Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            })
-        })
+        Recorded::certified(claim, Method::Interval, Length::from_mm(upper)).map(Arc::new)
     }
 
     /// Whether the faces `on`, those an edge is used by, are all on one surface ([`one_surface`]:
@@ -1911,22 +1900,16 @@ impl<'a> Assembler<'a> {
                     });
                 }
                 let bound = Length::from_mm(upper);
-                let Some(acc) = Accuracy::new(bound) else {
+                let Some(record) =
+                    Recorded::certified(Claim::PcurveOnSurface, Method::Interval, bound)
+                else {
                     continue;
                 };
                 found.push(Meridian {
                     edge: e,
                     sphere: f.surface.clone(),
                     pcurve,
-                    bound: Arc::new(Recorded {
-                        acc,
-                        basis: Basis::Certified(Cert {
-                            claim: Claim::PcurveOnSurface,
-                            bound,
-                            method: Method::Interval,
-                            reads: Reads::NONE,
-                        }),
-                    }),
+                    bound: Arc::new(record),
                 });
             }
         }
@@ -2347,17 +2330,7 @@ impl<'a> Assembler<'a> {
     fn collapsed_at(v: VertexId, far: Option<f64>) -> EdgeGeom {
         let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
         edge.accuracy = far.map(Length::from_mm).and_then(|bound| {
-            Accuracy::new(bound).map(|acc| {
-                Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Certified(Cert {
-                        claim: Claim::CurveOnSurfaces,
-                        bound,
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    }),
-                })
-            })
+            Recorded::certified(Claim::CurveOnSurfaces, Method::Interval, bound).map(Arc::new)
         });
         edge
     }

@@ -31,6 +31,8 @@
 //! blend's, an offset's), so every value the tests read is in the key. A surface with no
 //! record (a kind the format does not write, a value not finite) is tested without the memo.
 
+use std::collections::BTreeSet;
+
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -117,6 +119,77 @@ pub(crate) fn run(
         }));
     }
     Ok(out)
+}
+
+/// `flaws` of `body`, less the creases of the surfaces `base` already has a face on: a crease is
+/// the surface's alone, however the edit trimmed the face, and a control-point edit may make one
+/// (the pin's `KINKS`). A crease on a surface the edit made stays, and so does every other flaw.
+/// So does a crease of a procedural surface: its record holds its definition, whose size nothing
+/// here states.
+pub(crate) fn less_creases_of(
+    flaws: Vec<Finding>,
+    body: &Brep,
+    base: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Finding>, CheckError> {
+    let creased = |f: &Finding| match f {
+        Finding::SurfaceFlaw {
+            face,
+            flaw: Flaw::Crease { .. },
+            ..
+        } => body.face(*face).map(Face::surface),
+        _ => None,
+    };
+    let mut found = Vec::new();
+    for f in flaws {
+        let own = match creased(&f) {
+            Some(s) => record(s, budget, stop)?,
+            None => None,
+        };
+        found.push((f, own));
+    }
+    // perf: only for a body with a crease
+    let had = if found.iter().any(|(_, own)| own.is_some()) {
+        records(base.faces().map(Face::surface), budget, stop)?
+    } else {
+        BTreeSet::new()
+    };
+    Ok(found
+        .into_iter()
+        .filter(|(_, own)| own.as_ref().is_none_or(|b| !had.contains(b)))
+        .map(|(f, _)| f)
+        .collect())
+}
+
+/// The [`record`] of each of `surfaces` that has one, every one of them charged.
+fn records<'a>(
+    surfaces: impl Iterator<Item = &'a Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<Vec<u8>>, CheckError> {
+    let mut had = BTreeSet::new();
+    for s in surfaces {
+        had.extend(record(s, budget, stop)?);
+    }
+    Ok(had)
+}
+
+/// The bits of a surface that is a net; `None` for any other. Charged before it is written: a unit
+/// for the look, and one for each control point and knot.
+fn record(s: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Option<Vec<u8>>, CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    let net = match s {
+        Surface::Nurbs(n) => Some(n),
+        _ => None,
+    };
+    let size = net.map_or(0, |n| {
+        n.points().points().len() + n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len()
+    });
+    budget
+        .charge(1 + size as u64)
+        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+    Ok(net.and_then(|_| bits(s)))
 }
 
 /// Whether `flaw`, of a face on an offset surface, is what a seam edge of the face states (row
@@ -440,12 +513,18 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Extrusion, Procedural, Surface};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Extrusion, Offset, Plane, Procedural, Surface};
 
-    use super::bits;
+    use super::{bits, record, records};
+    use crate::error::CheckError;
 
     /// A wall raised along `along` on the cubic through `pts` (in z = 0).
     fn wall(pts: [[f64; 2]; 4], along: Vec3) -> Surface {
@@ -469,5 +548,71 @@ mod tests {
         moved[1][1] += 1e-12;
         assert_ne!(own, bits(&wall(moved, up)).unwrap());
         assert_ne!(own, bits(&wall(pts, Vec3::new(0.0, 0.1, 2.0))).unwrap());
+    }
+    /// The flat cubic net over the unit square with `n` rows of two points.
+    fn flat(n: usize) -> Surface {
+        #[allow(clippy::cast_precision_loss)]
+        let part = |k: usize, of: usize| k as f64 / of as f64;
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..n - 3).map(|k| part(k, n - 3)));
+        knots.extend([1.0; 4]);
+        // the knots' averages, so that `u` is `x`
+        let at = |i: usize| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+        let points = (0..n)
+            .flat_map(|i| [[at(i), 0.0, 0.0], [at(i), 1.0, 0.0]])
+            .collect();
+        let net = Net::new(n, 2, points).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let u = KnotVector::new(3, knots).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// The base's surfaces are paid for one by one, planes too: a net after 1000 planes is not
+    /// reached on less, and a stop is seen among them.
+    #[test]
+    fn the_bases_faces_are_paid_for_before_they_are_read() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let net = flat(8);
+        let ask = |grant: u64, stop: &Stop| {
+            let planes = std::iter::repeat_n(&plane, 1000);
+            let mut budget = Budget::new(grant);
+            let had = records(planes.chain([&net]), &mut budget, stop);
+            (had, budget.used())
+        };
+        // 16 points, 12 knots and 4
+        let all = 1000 + 1 + 16 + 12 + 4;
+        let (had, used) = ask(all, &Stop::new());
+        assert_eq!((had.unwrap().len(), used), (1, all));
+        for (grant, spent) in [(all - 1, all), (999, 1000), (10, 11)] {
+            let (had, used) = ask(grant, &Stop::new());
+            assert!(matches!(had, Err(CheckError::Exhausted { .. })), "{grant}");
+            assert_eq!(used, spent, "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (had, used) = ask(all, &stop);
+        assert!(matches!(had, Err(CheckError::Cancelled)));
+        assert_eq!(used, 0);
+    }
+
+    /// An offset's record holds its dense base under its own net: it is not written, so its crease
+    /// stays listed.
+    #[test]
+    fn an_offsets_base_is_not_written_unpaid() {
+        let n = 300;
+        let base = flat(n);
+        let made = Offset::new(
+            base,
+            Length::from_mm(0.5),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let s = Surface::Procedural(Arc::new(Procedural::new(made.unwrap()).unwrap()));
+        assert!(bits(&s).unwrap().len() > 2 * n * 3 * size_of::<f64>());
+        let mut budget = Budget::unlimited();
+        assert!(record(&s, &mut budget, &Stop::new()).unwrap().is_none());
+        assert_eq!(budget.used(), 1);
     }
 }

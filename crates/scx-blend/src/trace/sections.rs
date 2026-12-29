@@ -566,6 +566,7 @@ impl Rolling<'_> {
         let edge = self.run.along(self.body)?;
         let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
+            held: Arc::default(),
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,

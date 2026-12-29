@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A certified lower bound on the radius of curvature, or on the speed, of a uv trim's image
+//! A certified lower bound on the radius of curvature, or on the speed, or a bound on the heading,
+//! of a uv trim's image
 //! on its surface (row `R10K1`, the pin's `nurbs::b_spline_curve::trim_image`,
 //! tangency-labs/solidcraft#23062): what lets a trim check pass over a turn that is sharp
 //! in (u, v) but smooth on the surface, as the exact trim of a smooth curve passing near a
@@ -67,15 +68,22 @@
 
 use std::collections::VecDeque;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, MAX_ORDER, NurbsCurve};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
+use crate::one_to_one::Halted;
 use crate::{Surface, SurfaceError};
 
-/// How many pieces [`certify_image`] encloses at most before it refuses.
+/// How many pieces [`certify_image`] encloses at most: it refuses once those enclosed and those
+/// waiting are more.
 const MAX_PIECES: usize = 4096;
+
+/// How many pieces [`certify_heading`] encloses at most, as [`certify_image`] does its own.
+pub const HEADING_PIECES: usize = 256;
 
 /// How many times one piece is halved at most before [`certify_image`] refuses.
 const MAX_HALVINGS: u32 = 64;
@@ -123,6 +131,14 @@ pub enum ImageBound {
     Radius(f64),
     /// A speed `|d/dt S(c(t))|` in the trim's parameter of at least this (test 11).
     Speed(f64),
+    /// A heading whose angles to the two directions `arms` add up to `spread` at the most, in
+    /// radians (the scx check's corners on a crease, row PF11407).
+    Heading {
+        /// The two directions.
+        arms: [Vec3; 2],
+        /// The most their angles to the heading may add up to.
+        spread: f64,
+    },
 }
 
 impl ImageBound {
@@ -130,7 +146,7 @@ impl ImageBound {
     #[must_use]
     pub const fn tol(self) -> f64 {
         match self {
-            Self::Radius(t) | Self::Speed(t) => t,
+            Self::Radius(t) | Self::Speed(t) | Self::Heading { spread: t, .. } => t,
         }
     }
 }
@@ -165,7 +181,7 @@ pub enum ImageRefusal {
         /// The piece's end.
         hi: f64,
     },
-    /// More than 4096 pieces were enclosed.
+    /// More pieces than are allowed would have to be enclosed (4096, or [`HEADING_PIECES`] by [`certify_heading`]).
     TooManyPieces,
     /// The sliver at a zero-speed end ([`certify_stretch`]) is not certified within the
     /// trim's rounding: it crosses a knot, or its (u, v) or 3-D extent is over the bound.
@@ -187,7 +203,7 @@ impl core::fmt::Display for ImageRefusal {
             Self::CornerKnot { at } => write!(f, "the trim may turn a corner at {at}"),
             Self::NoExactNet(e) => write!(f, "the surface has no exact net there: {e}"),
             Self::NotCleared { lo, hi } => write!(f, "the piece [{lo}, {hi}] does not clear"),
-            Self::TooManyPieces => write!(f, "more than {MAX_PIECES} pieces"),
+            Self::TooManyPieces => f.write_str("more pieces than are allowed"),
             Self::SliverNotWithin { lo, hi } => {
                 write!(
                     f,
@@ -217,49 +233,119 @@ pub fn certify_image(
     hi: f64,
     bound: ImageBound,
 ) -> Result<(), ImageRefusal> {
+    let mut free = Budget::unlimited();
+    certify_pieces(
+        trim,
+        surface,
+        [lo, hi],
+        bound,
+        MAX_PIECES,
+        &mut free,
+        &Stop::new(),
+    )
+    .unwrap_or(Err(ImageRefusal::TooManyPieces))
+}
+
+/// [`certify_image`] of [`ImageBound::Heading`] over `over`, on [`HEADING_PIECES`] pieces at the
+/// most. The outer error is a cut-off, the inner one no proof.
+///
+/// # Errors
+///
+/// [`Halted`]: a unit is charged for each control point read over once (the trim's, and those of a
+/// procedural surface's net) and for each piece before it is enclosed. Inside, as
+/// [`certify_image`].
+pub fn certify_heading(
+    trim: &NurbsCurve<2>,
+    surface: &Surface,
+    over: [f64; 2],
+    arms: [Vec3; 2],
+    spread: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(), ImageRefusal>, Halted> {
+    let copied = match surface {
+        Surface::Nurbs(_) => 0,
+        s => s.net().map_or(0, |n| n.points().points().len()),
+    };
+    pay(trim.points().len() + copied, budget, stop)?;
+    let bound = ImageBound::Heading { arms, spread };
+    certify_pieces(trim, surface, over, bound, HEADING_PIECES, budget, stop)
+}
+
+/// Charges `units` before the work they stand for.
+fn pay(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
+    stop.check().map_err(|_| Halted::Stopped)?;
+    budget.charge(units as u64).map_err(Halted::Exhausted)
+}
+
+/// Whether a direction within `lean` (the tangent of the angle) of `middle` has angles to `arms`
+/// that add up to `spread` at the most: each angle grows by `lean` at the most. The angles are
+/// read to rounding, for which `1e-12` is kept.
+#[must_use]
+pub fn heads_within(middle: Vec3, lean: f64, arms: [Vec3; 2], spread: f64) -> bool {
+    let [a, b] = arms.map(|d| middle.angle_between(d));
+    matches!((a, b), (Ok(a), Ok(b)) if a + b + 2.0 * lean <= spread - 1e-12)
+}
+
+/// [`certify_image`] on `most` pieces at the most, a unit charged before each.
+fn certify_pieces(
+    trim: &NurbsCurve<2>,
+    surface: &Surface,
+    [lo, hi]: [f64; 2],
+    bound: ImageBound,
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(), ImageRefusal>, Halted> {
     // (written to accept: a NaN fails)
     let ordered = lo <= hi;
     if !ordered || !bound.tol().is_finite() {
-        return Err(ImageRefusal::BadInput {
+        return Ok(Err(ImageRefusal::BadInput {
             lo,
             hi,
             tol: bound.tol(),
-        });
+        }));
     }
     let polynomial = trim.weights().is_none_or(|w| w.iter().all(|&x| x == 1.0));
     if !polynomial {
-        return Err(ImageRefusal::RationalTrim);
+        return Ok(Err(ImageRefusal::RationalTrim));
     }
     if matches!(bound, ImageBound::Radius(_))
         && let Some(at) = corner_knot(trim, lo, hi)
     {
-        return Err(ImageRefusal::CornerKnot { at });
+        return Ok(Err(ImageRefusal::CornerKnot { at }));
     }
     let owned;
     let net: &NurbsSurface<3> = if let Surface::Nurbs(n) = surface {
         n
     } else {
-        owned = exact_net(trim, surface).map_err(ImageRefusal::NoExactNet)?;
+        owned = match exact_net(trim, surface) {
+            Ok(n) => n,
+            Err(e) => return Ok(Err(ImageRefusal::NoExactNet(e))),
+        };
         &owned
     };
     let mut cuts = vec![lo];
-    for &x in trim.knots() {
-        if x > lo && x < hi && cuts.last().is_some_and(|&l| x > l) {
+    let knots = trim.knots();
+    let inside = knots.partition_point(|&k| k <= lo)..knots.partition_point(|&k| k < hi);
+    for &x in knots.get(inside).unwrap_or_default() {
+        if cuts.last().is_some_and(|&l| x > l) {
             cuts.push(x);
+        }
+        if cuts.len() > most {
+            return Ok(Err(ImageRefusal::TooManyPieces));
         }
     }
     cuts.push(hi);
+    let mut enclosed = 0_usize;
     let mut pieces: VecDeque<(f64, f64, u32)> = cuts
         .iter()
         .zip(cuts.iter().skip(1))
         .map(|(&a, &b)| (a, b, 0))
         .collect();
-    let mut enclosed = 0_usize;
     while let Some((a, b, halvings)) = pieces.pop_front() {
         enclosed += 1;
-        if enclosed > MAX_PIECES {
-            return Err(ImageRefusal::TooManyPieces);
-        }
+        pay(1, budget, stop)?;
         // A piece whose rounded (u, v) range runs off the surface's knots (easy near a pole
         // on the domain's boundary) is halved like one that does not clear.
         if piece_clears(trim, net, a, b, bound) == Some(true) {
@@ -268,12 +354,16 @@ pub fn certify_image(
         let m = 0.5 * (a + b);
         let splits = a < m && m < b;
         if halvings >= MAX_HALVINGS || !splits {
-            return Err(ImageRefusal::NotCleared { lo: a, hi: b });
+            return Ok(Err(ImageRefusal::NotCleared { lo: a, hi: b }));
+        }
+        // the two halves would be enclosed too
+        if enclosed + pieces.len() + 2 > most {
+            return Ok(Err(ImageRefusal::TooManyPieces));
         }
         pieces.push_back((a, m, halvings + 1));
         pieces.push_back((m, b, halvings + 1));
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// Certifies that the image on `surface` of the uv trim `trim` has, over the zero-speed
@@ -466,7 +556,7 @@ fn sliver_within(
     if !inside {
         return false;
     }
-    let d = trim_derivs(trim, m);
+    let d = trim_derivs(trim, m, Approach::Above);
     let Some((d0, rest)) = d.split_first() else {
         return false;
     };
@@ -614,17 +704,17 @@ fn corner_knot(trim: &NurbsCurve<2>, lo: f64, hi: f64) -> Option<f64> {
         })
 }
 
-/// The derivatives `C^(j)(m)`, `j <= p`, on the span `Above` picks at `m`, in intervals.
-fn trim_derivs(trim: &NurbsCurve<2>, m: f64) -> Vec<[Ivl; 2]> {
-    fn take<const K: usize>(trim: &NurbsCurve<2>, m: f64) -> Vec<[Ivl; 2]> {
-        let (c, d) = trim.jet_over::<Ivl, K>(Ivl::from(m), Approach::Above);
+/// The derivatives `C^(j)(m)`, `j <= p`, on the span `side` picks at `m`, in intervals.
+fn trim_derivs(trim: &NurbsCurve<2>, m: f64, side: Approach) -> Vec<[Ivl; 2]> {
+    fn take<const K: usize>(trim: &NurbsCurve<2>, m: f64, side: Approach) -> Vec<[Ivl; 2]> {
+        let (c, d) = trim.jet_over::<Ivl, K>(Ivl::from(m), side);
         let p = trim.degree();
         core::iter::once(c).chain(d).take(p + 1).collect()
     }
     match trim.degree() {
-        0..=3 => take::<3>(trim, m),
-        4..=7 => take::<7>(trim, m),
-        _ => take::<MAX_ORDER>(trim, m),
+        0..=3 => take::<3>(trim, m, side),
+        4..=7 => take::<7>(trim, m, side),
+        _ => take::<MAX_ORDER>(trim, m, side),
     }
 }
 
@@ -642,10 +732,17 @@ fn piece_clears(
     let m = 0.5 * (a + b);
     let gap = if b - m > m - a { b - m } else { m - a };
     let h = Ivl::from(round_up(gap));
-    let Ok(span_t) = trim.knot_vector().span(m, Approach::Above) else {
+    // Between ends an ulp or two apart the middle rounds onto one of them, which may be a knot:
+    // the piece's own span is the one on its side of it.
+    let side = if m < b {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let Ok(span_t) = trim.knot_vector().span(m, side) else {
         return Some(false);
     };
-    let d = trim_derivs(trim, m);
+    let d = trim_derivs(trim, m, side);
     // The trim's power coefficients in s: D_j h^j / j!.
     let (mut cu, mut cv) = (Poly::new(), Poly::new());
     let mut scale = Ivl::from(1.0);
@@ -760,7 +857,14 @@ fn spans_met(knots: &[f64], p: usize, x: Ivl) -> Option<Vec<usize>> {
         return None;
     }
     let mut out = Vec::new();
-    for k in p..n {
+    // the spans from the last that starts below the range to the last that starts in it
+    let from = knots.partition_point(|&k| k < x.lo).clamp(p + 1, n) - 1;
+    let to = knots.partition_point(|&k| k <= x.hi).clamp(p + 1, n);
+    for k in from..to {
+        // more than are asked of: the caller halves
+        if out.len() > MAX_PATCHES {
+            break;
+        }
         let (k0, k1) = (*knots.get(k)?, *knots.get(k + 1)?);
         if k0 >= k1 {
             continue;
@@ -891,6 +995,23 @@ fn patch_clears(
     if !finite || !positive {
         return false;
     }
+    // g' is N by a positive factor, so its angle to n has the tangent |N x n| / N . n.
+    if let ImageBound::Heading { arms, spread } = bound {
+        let off = |i: usize, j: usize| {
+            let (Some(ni), Some(nj), Some(&di), Some(&dj)) =
+                (n.get(i), n.get(j), dir.get(i), dir.get(j))
+            else {
+                return Ivl::whole();
+            };
+            let mut c = Poly::new();
+            add_into(&mut c, ni, Ivl::from(dj));
+            add_into(&mut c, nj, Ivl::from(-di));
+            Ivl::from(upper_magnitude(&c))
+        };
+        let [x, y, z] = [off(1, 2), off(2, 0), off(0, 1)];
+        let lean = ((x * x + y * y + z * z).sqrt() / Ivl::from(n_lo)).hi;
+        return lean.is_finite() && heads_within(Vec3::from_array(dir), lean, arms, spread);
+    }
     // |g'| (in s) = |N| / W^2 >= (N . n)_lo / (|n| W_hi^2).
     let (w_lo, w_hi) = (Ivl::from(w_lo), Ivl::from(w_hi));
     let speed = Ivl::from(n_lo) / (Ivl::from(dir_len) * w_hi * w_hi);
@@ -902,6 +1023,8 @@ fn patch_clears(
             return in_t.is_finite() && in_t >= tol;
         }
         ImageBound::Radius(tol) => tol,
+        // answered above
+        ImageBound::Heading { .. } => return false,
     };
     let nd: [Poly; 3] = n.each_ref().map(|ne| deriv(ne));
     // N x N': g' x g'' = (N x N') / W^4, the tangential part cancelled in the coefficients.

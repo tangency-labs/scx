@@ -4,13 +4,16 @@
 //! recommended practices for external references (3.1, sections 5.2, 6.1 and 6.4) say;
 //! [`crate::external`] reads the names back and [`crate::external::join`] joins the files.
 //!
+//! Separately, [`Written::into_point_files`] uses Part 21 entity references.
 //! The files are returned as text. Nothing here writes to a disk.
 
+use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
+use scx_num::budget::Stop;
 use scx_p21::exchange::{Instance, Param};
-use scx_p21::{P21Error, Writer};
+use scx_p21::{DataSection, Exchange, FileName, Header, P21Error, Writer};
 
 use super::composite::Composite;
 
@@ -22,12 +25,90 @@ use super::pmi::first;
 use super::primitive::gather;
 use super::scan::{self, Scan};
 use super::{
-    Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
-    Written, plan_with, product_name, r, reached, refs, s, write_with,
+    Element, File, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, Provenance, WriteError,
+    WriteOptions, Written, plan_with, product_name, r, reached, refs, s, write_with,
 };
 use crate::external::join::walked;
+use crate::external::points::point_name;
 use crate::external::{ExternalFile, Location, device};
 use crate::pmi::Pmi;
+
+impl Written {
+    /// Write a pair of Part 21 files, the model and its Cartesian points, and
+    /// return the same provenance as [`Self::into_parts`]. No file is opened.
+    /// Keep the model under its own key and the second file under `name` for
+    /// [`crate::external::points::Delivery::bind_points`].
+    ///
+    /// Each simple point moves under its existing id, with anchor `p<id>`.
+    /// Its uses stay in place. Points whose names would exceed the reader's
+    /// [`crate::external::MAX_EXTERNAL_TEXT`] allowance stay in the model.
+    /// [`WriteError::Nothing`] if there are no points to move.
+    ///
+    /// The second name must be a distinct plain file name of at most 255
+    /// ASCII letters, digits, dots, underscores or hyphens. It is written
+    /// verbatim in every reference, without escaping or path resolution.
+    ///
+    /// # Errors
+    ///
+    /// Those two, and [`WriteError::Cancelled`] where `stop` is set.
+    pub fn into_point_files(
+        self,
+        name: &str,
+        stop: &Stop,
+    ) -> Result<(File, File, Provenance), WriteError> {
+        let (File { exchange: ex, text }, provenance) = self.into_parts();
+        // The two files have texts of their own.
+        drop(text);
+        let mut model = ex.header.file_name().unwrap_or_default();
+        if name.len() > 255
+            || name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            || !is_file(name)
+            || folded(split(&model.name).1.trim_end_matches(['.', ' '])) == folded(name)
+        {
+            return Err(WriteError::PointFileName);
+        }
+
+        let mut local = Vec::new();
+        let mut points = Vec::new();
+        let (mut anchor, mut reference) = (String::new(), String::new());
+        let mut left = crate::external::MAX_EXTERNAL_TEXT;
+        for (id, instance) in ex.instances() {
+            stop.check().map_err(|_| WriteError::Cancelled)?;
+            if let Some(label) = point_name(instance).filter(|label| label.len() <= left) {
+                left -= label.len();
+                points.push((id, instance.clone()));
+                write!(anchor, "\n<p{id}>=#{id};").ok();
+                write!(reference, "\n#{id}=<{name}#p{id}>;").ok();
+            } else {
+                local.push((id, instance.clone()));
+            }
+        }
+        if points.is_empty() {
+            return Err(WriteError::Nothing);
+        }
+        let mut description = ex.header.file_description().unwrap_or_default();
+        // Part 21 edition 3 §4.3: REFERENCE requires class 2. ANCHOR alone does not.
+        let mut member = |file_name: &FileName, data, level: &str| {
+            level.clone_into(&mut description.implementation_level);
+            let header = Header::new(&description, file_name, &ex.header.schemas());
+            Exchange::new(header, DataSection::new(None, data).0)
+        };
+        let mut root = member(&model, local, "4;2");
+        root.anchor.clone_from(&ex.anchor);
+        root.reference = Some(reference);
+        name.clone_into(&mut model.name);
+        let mut part = member(&model, points, "4;1");
+        part.anchor = Some(anchor);
+        let emit = |exchange| -> Result<File, WriteError> {
+            let text = scx_p21::write(&exchange)?;
+            Ok(File { exchange, text })
+        };
+        Ok((emit(root)?, emit(part)?, provenance))
+    }
+}
 
 /// The practices followed, as their section 3 asks a file to say.
 pub(super) const PRACTICE: &str =

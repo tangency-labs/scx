@@ -310,7 +310,10 @@ pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
 pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
-pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
+pub use trim_image::{
+    HEADING_PIECES, ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_heading, certify_image,
+    certify_stretch, heads_within,
+};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};
 pub use volume_map::{

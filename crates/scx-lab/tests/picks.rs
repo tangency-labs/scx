@@ -737,3 +737,65 @@ fn the_disc_s_top_rim_is_taken_on_the_sliver_between_its_bites_too() {
         .count();
     assert_eq!(short, 1);
 }
+
+/// #2383. The lips in the end face lie on circles about (d, 0) of radii 10 and 14.
+/// Measure the angle selected on each circle, adding the pieces across a seam.
+/// At angle t the squared distance to the flange axis is d² + r² + 2 d r cos(t).
+/// The inner lip stays outside radius 9 and the outer one inside radius 18.
+#[test]
+fn the_seal_groove_lips_end_first_at_the_bore_then_at_the_outer_wall() {
+    use scx_lab::case::{BlendKind, Node};
+    use scx_num::vector3d::Point3;
+
+    let source = include_str!("../cases/eccentric_seal_groove.rhai");
+    for d in [0.5, 2.0, 4.5] {
+        let recipe = |rim| {
+            let values = at(&[("d", Value::Num(d)), ("rim", text(rim))]);
+            load(source, &values).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let round = recipe("round");
+        let chamfer = recipe("chamfer");
+        let pick = |case: &scx_lab::Case, op| {
+            let node = case.shown().unwrap_or_else(|| panic!("no result"));
+            let Some(Node::Blend {
+                kind, size, from, ..
+            }) = case.nodes.get(node)
+            else {
+                panic!("no rim blend");
+            };
+            assert_eq!((*kind, *size), (op, 0.3));
+            (node, from.clone())
+        };
+        let selection = pick(&round, BlendKind::Round);
+        assert_eq!(selection, pick(&chamfer, BlendKind::Chamfer));
+        let (body, edges) = blend_targets(&round, selection.0, Mode::Sample)
+            .unwrap_or_else(|e| panic!("d={d}: {e:?}"));
+        let (mut inner, mut outer) = (0.0, 0.0);
+        for id in edges {
+            let e = body.edge(id).unwrap_or_else(|| panic!("no edge {id}"));
+            let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                interval,
+            } = e.shape()
+            else {
+                panic!("d={d}: picked a wall curve");
+            };
+            assert!(c.frame().origin().distance(Point3::new(d, 0.0, 8.0)) < 1e-8);
+            let r = c.radius().mm();
+            if (r - 10.0).abs() < 1e-8 {
+                inner += interval.length();
+            } else {
+                assert!((r - 14.0).abs() < 1e-8, "d={d}, r={r}");
+                outer += interval.length();
+            }
+        }
+        let arc = |cos: f64| 2.0 * fmath::acos(cos.clamp(-1.0, 1.0));
+        let inside = arc((9.0 * 9.0 - d * d - 10.0 * 10.0) / (20.0 * d));
+        let outside = arc((14.0 * 14.0 + d * d - 18.0 * 18.0) / (28.0 * d));
+        assert!((inner - inside).abs() < 1e-6, "d={d}: {inner} vs {inside}");
+        assert!(
+            (outer - outside).abs() < 1e-6,
+            "d={d}: {outer} vs {outside}"
+        );
+    }
+}

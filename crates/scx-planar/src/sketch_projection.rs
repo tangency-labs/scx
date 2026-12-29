@@ -65,12 +65,13 @@
 //! (`prism::read`) only what a sketch projection needs is here: a curve's exact NURBS form
 //! ([`Curve::nurbs_form`]) moved into the plane, and the certificate that a rational curve or a
 //! cylinder's boundary is a circular arc: the curve within `tol` of the circle
-//! ([`scx_surface::certificate::on_circle`]) and its sweep proved
-//! ([`scx_surface::certificate::arc_sweep`]: turning one way, each span inside a half plane
+//! ([`scx_curve::certificate::on_circle`]) and its sweep proved
+//! ([`scx_curve::certificate::arc_sweep`]: turning one way, each span inside a half plane
 //! about the centre), within [`EDGE_WORK`] pieces.
 
 use core::fmt;
 
+use scx_curve::certificate::{Proof, arc_sweep, on_circle};
 use scx_curve::{Circle, Curve, Ellipse, Foot, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
@@ -81,7 +82,6 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::certificate::{Proof, arc_sweep, on_circle};
 
 use crate::Segment;
 use crate::control_spline::{

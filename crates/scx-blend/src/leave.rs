@@ -1425,7 +1425,7 @@ pub(crate) fn candidates_beside<'a>(
     own: &LinkEdge<'_>,
     face: FaceId,
 ) -> Result<Vec<Candidate<'a>>, TraceError> {
-    listed(body, |e| own.covers(e), face)
+    listed(body, |e| own.covers(e), face, || Ok(()))
 }
 
 /// [`candidates_beside`], every boundary edge where `own` is `None`: the list a face's links share,
@@ -1435,19 +1435,43 @@ pub(crate) fn candidates_of(
     own: Option<EdgeId>,
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
-    listed(body, |e| Some(e) == own, face)
+    listed(body, |e| Some(e) == own, face, || Ok(()))
 }
 
-/// The boundary edges of `face` but those `own` names.
+/// [`candidates_of`] for a unit of `budget` a use of the face's, `stop` polled at each.
+///
+/// # Errors
+///
+/// [`candidates_of`]'s, the budget's and the stop's.
+pub(crate) fn candidates_within<'a>(
+    body: &'a Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Candidate<'a>>, TraceError> {
+    listed(
+        body,
+        |_| false,
+        face,
+        || {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            Ok(budget.charge(1)?)
+        },
+    )
+}
+
+/// The boundary edges of `face` but those `own` names, `each` asked before every use of it.
 fn listed(
     body: &Brep,
     own: impl Fn(EdgeId) -> bool,
     face: FaceId,
+    mut each: impl FnMut() -> Result<(), TraceError>,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
     let mut out: Vec<Candidate<'_>> = Vec::new();
     for lp in f.loops() {
         for u in lp.uses() {
+            each()?;
             let edge = u.edge();
             let id = edge.id();
             // an edge used twice by the face's loops has two fins on it: only then can it

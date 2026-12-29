@@ -86,6 +86,11 @@ fn operands(changes: &Changes) -> Vec<String> {
                 .map(|o| format!("vertex {v:?}: {o:?}")),
         );
     }
+    let (faces, edges, vertices) = (&changes.faces, &changes.edges, &changes.vertices);
+    let taken = (faces.merged.iter().flat_map(|m| &m.taken))
+        .chain(edges.merged.iter().flat_map(|m| &m.taken))
+        .chain(vertices.merged.iter().flat_map(|m| &m.taken));
+    out.extend(taken.filter(|o| names(o)).map(|o| format!("taken: {o:?}")));
     out.extend(changes.faces.coincident.iter().map(|c| format!("{c:?}")));
     out.extend(changes.edges.coincident.iter().map(|c| format!("{c:?}")));
     out.extend(changes.vertices.coincident.iter().map(|c| format!("{c:?}")));

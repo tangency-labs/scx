@@ -5,7 +5,7 @@
 
 **Purpose:** Proving a Forms limit surface clear of a body, the pin's `form_clearance` (solidcore-forms, #32523), above `scx-forms` and `scx-bodyq` (PF5753).
 
-**Layer:** 7 · **Path:** `scx_forms_clearance` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-forms-model`](scx-forms-model.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 29 (29 with a doc comment)
+**Layer:** 6 · **Path:** `scx_forms_clearance` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-forms-model`](scx-forms-model.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 29 (29 with a doc comment)
 
 ### Entry-point functions
 

@@ -122,12 +122,45 @@ mod sampled;
 /// What a scan answers: the verdict with the failures passed over, or the search's error.
 type Scanned = Result<(ShapeVerdict, Vec<(ShapeTest, f64)>), PropertyError>;
 
+/// The caller's answer about a proved failure ([`ShapeCheck::run_passing_in`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pass {
+    /// It is a failure.
+    No,
+    /// It is passed over, and with it the rest of the test's run that the search has not read
+    /// (the test reports one failure a run).
+    Run,
+    /// What test 14 reads between these two parameters is passed over; the search goes on on
+    /// either side of them. The place asked about lies between them. For any other test as
+    /// [`Pass::Run`].
+    Stretch([f64; 2]),
+}
+
+/// The caller's question of a proved failure, its own work charged to the scan's budget; an error
+/// ends the scan.
+pub type AskPass<'a> = dyn FnMut(ShapeTest, f64, &mut Budget) -> Result<Pass, PropertyError> + 'a;
+
+/// Why a scan ends at a failure: the answer, or the caller's question cut off.
+enum Ended {
+    Verdict(ShapeVerdict),
+    Halted(PropertyError),
+}
+
+impl Ended {
+    fn answer(self) -> Result<ShapeVerdict, PropertyError> {
+        match self {
+            Self::Verdict(v) => Ok(v),
+            Self::Halted(e) => Err(e),
+        }
+    }
+}
+
 /// A scan's inputs, the fork's state ([`ShapeCheck::scan_in`]): made for the call.
 struct Io<'a> {
     /// Every failure is pushed here, where listed ([`ShapeCheck::failures`]).
     all: Option<&'a mut Vec<(ShapeTest, f64)>>,
     /// The caller's pass ([`ShapeCheck::run_passing`]).
-    pass: &'a mut dyn FnMut(ShapeTest, f64) -> bool,
+    pass: &'a mut AskPass<'a>,
     /// The budget.
     budget: &'a mut Budget,
     /// The stop.
@@ -306,7 +339,9 @@ impl ShapeCheck {
     ///
     /// The property searches' (the budget, one unit a piece looked at, and the stop).
     pub fn run(&self, budget: &mut Budget, stop: &Stop) -> Result<ShapeVerdict, PropertyError> {
-        Ok(self.scan(None, &mut |_, _| false, budget, stop)?.0)
+        Ok(self
+            .scan(None, &mut |_, _, _| Ok(Pass::No), budget, stop)?
+            .0)
     }
 
     /// [`run`](Self::run), where `pass(test, at)` may pass over a proved failure: the reading
@@ -329,7 +364,10 @@ impl ShapeCheck {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(ShapeVerdict, Vec<(ShapeTest, f64)>), PropertyError> {
-        self.scan(None, pass, budget, stop)
+        let mut pass = |test: ShapeTest, at: f64, _: &mut Budget| {
+            Ok(if pass(test, at) { Pass::Run } else { Pass::No })
+        };
+        self.scan(None, &mut pass, budget, stop)
     }
 
     /// Every failure the tests prove, in the pin's order (`AssertValid` with a report list,
@@ -349,7 +387,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
         let mut all = Vec::new();
-        let _ = self.scan(Some(&mut all), &mut |_, _| false, budget, stop)?;
+        let _ = self.scan(Some(&mut all), &mut |_, _, _| Ok(Pass::No), budget, stop)?;
         Ok(all)
     }
 
@@ -362,7 +400,7 @@ impl ShapeCheck {
     pub fn run_passing_in(
         &self,
         proofs: Proofs,
-        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        pass: &mut AskPass<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Decision<Scanned> {
@@ -392,7 +430,7 @@ impl ShapeCheck {
             proofs,
             Io {
                 all: Some(&mut all),
-                pass: &mut |_, _| false,
+                pass: &mut |_, _, _| Ok(Pass::No),
                 budget,
                 stop,
                 radius: RadiusRule::Check,
@@ -419,7 +457,7 @@ impl ShapeCheck {
     fn scan(
         &self,
         all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        pass: &mut AskPass<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Scanned {
@@ -430,7 +468,7 @@ impl ShapeCheck {
     fn scan_rule(
         &self,
         all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        pass: &mut AskPass<'_>,
         budget: &mut Budget,
         stop: &Stop,
         radius: RadiusRule,
@@ -455,7 +493,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<ShapeVerdict, PropertyError> {
         Ok(self
-            .scan_rule(None, &mut |_, _| false, budget, stop, radius)?
+            .scan_rule(None, &mut |_, _, _| Ok(Pass::No), budget, stop, radius)?
             .0)
     }
 
@@ -467,7 +505,13 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
         let mut all = Vec::new();
-        let _ = self.scan_rule(Some(&mut all), &mut |_, _| false, budget, stop, radius)?;
+        let _ = self.scan_rule(
+            Some(&mut all),
+            &mut |_, _, _| Ok(Pass::No),
+            budget,
+            stop,
+            radius,
+        )?;
         Ok(all)
     }
 
@@ -493,7 +537,7 @@ impl ShapeCheck {
     fn scan_passing(
         &self,
         mut all: Option<&mut Vec<(ShapeTest, f64)>>,
-        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        pass: &mut AskPass<'_>,
         passed: &mut Vec<(ShapeTest, f64)>,
         budget: &mut Budget,
         stop: &Stop,
@@ -502,22 +546,27 @@ impl ShapeCheck {
     ) -> Result<ShapeVerdict, PropertyError> {
         // only the first failure is asked for: a run's readings may answer before its searches
         let first_only = all.is_none();
-        // `Some(verdict)` to answer with; `None` when `all` takes the failure, or `pass` passes
+        // `Err(verdict)` to answer with; `Ok` when `all` takes the failure, or `pass` passes
         // over it, and reading goes on; one passed over is listed in `passed` when `kept` (not a
         // run's reading, which its search reads again)
-        let mut fail = |test: ShapeTest, at: f64, kept: bool| {
-            if pass(test, at) {
+        // `Ok` with the stretch `pass` passed over, where it named one
+        let mut fail = |test: ShapeTest, at: f64, kept: bool, budget: &mut Budget| {
+            let answer = pass(test, at, budget).map_err(Ended::Halted)?;
+            if answer != Pass::No {
                 if kept {
                     passed.push((test, at));
                 }
-                return None;
+                return Ok(match answer {
+                    Pass::Stretch(over) if test == ShapeTest::Radius => Some(over),
+                    _ => None,
+                });
             }
             match all.as_deref_mut() {
                 Some(list) => {
                     list.push((test, at));
-                    None
+                    Ok(None)
                 }
-                None => Some(ShapeVerdict::Fails { test, at }),
+                None => Err(Ended::Verdict(ShapeVerdict::Fails { test, at })),
             }
         };
         let c = &*self.curve;
@@ -525,12 +574,13 @@ impl ShapeCheck {
         let (lo_t, hi_t) = (domain.min(), domain.max());
         if !c.knot_vector().is_clamped() {
             let at = lo_t;
-            return Ok(
-                fail(ShapeTest::EndKnots, at, true).unwrap_or(ShapeVerdict::Fails {
+            return match fail(ShapeTest::EndKnots, at, true, budget) {
+                Err(v) => v.answer(),
+                Ok(_) => Ok(ShapeVerdict::Fails {
                     test: ShapeTest::EndKnots,
                     at,
                 }),
-            );
+            };
         }
         let mut points: Vec<Point3> = Vec::new();
         let (mut lo, mut hi) = polygon_box(&[]);
@@ -568,8 +618,8 @@ impl ShapeCheck {
                 }
                 match within(e, x, EFF_ZERO * (1.0 + e.max_dimension())) {
                     Some(true) => {
-                        if let Some(v) = fail(test, at, true) {
-                            return Ok(v);
+                        if let Err(v) = fail(test, at, true, budget) {
+                            return v.answer();
                         }
                     }
                     Some(false) => {}
@@ -596,8 +646,8 @@ impl ShapeCheck {
                 match verdict {
                     Corner::Smooth => {}
                     Corner::Fails(test) => {
-                        if let Some(v) = fail(test, k, true) {
-                            return Ok(v);
+                        if let Err(v) = fail(test, k, true, budget) {
+                            return v.answer();
                         }
                     }
                     Corner::Undecided(test) => note(test, Undecided::Touch { at: k }),
@@ -666,9 +716,9 @@ impl ShapeCheck {
                         for (test, at) in [(ShapeTest::Speed, read.0), (ShapeTest::Radius, read.1)]
                         {
                             if let Some(at) = at
-                                && let Some(v) = fail(test, at, false)
+                                && let Err(v) = fail(test, at, false, budget)
                             {
-                                return Ok(v);
+                                return v.answer();
                             }
                         }
                     }
@@ -699,8 +749,8 @@ impl ShapeCheck {
                     match run.speed_test(tol, size, &breaks, budget, stop)? {
                         None => {}
                         Some(Verdict::Fails(at)) => {
-                            if let Some(v) = fail(ShapeTest::Speed, at, true) {
-                                return Ok(v);
+                            if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
+                                return v.answer();
                             }
                             slow_at = Some(at);
                         }
@@ -711,8 +761,8 @@ impl ShapeCheck {
                     if slow_at.is_none()
                         && let Some(at) = read_slow
                     {
-                        if let Some(v) = fail(ShapeTest::Speed, at, true) {
-                            return Ok(v);
+                        if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
+                            return v.answer();
                         }
                         slow_at = Some(at);
                     }
@@ -732,8 +782,8 @@ impl ShapeCheck {
                                     *slot = cleared;
                                 }
                             } else if self.tight_stop(end, radius_tol) {
-                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
-                                    return Ok(v);
+                                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
+                                    return v.answer();
                                 }
                             } else {
                                 note(ShapeTest::Radius, Undecided::Touch { at });
@@ -759,8 +809,8 @@ impl ShapeCheck {
                                     local, end, *from, radius_tol, None, budget, stop,
                                 )?;
                                 if let Some(t) = bend {
-                                    if let Some(v) = fail(ShapeTest::Radius, t, true) {
-                                        return Ok(v);
+                                    if let Err(v) = fail(ShapeTest::Radius, t, true, budget) {
+                                        return v.answer();
                                     }
                                     bent = true;
                                 }
@@ -793,8 +843,8 @@ impl ShapeCheck {
                                 }
                             }
                             None => {
-                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
-                                    return Ok(v);
+                                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
+                                    return v.answer();
                                 }
                             }
                         }
@@ -806,8 +856,42 @@ impl ShapeCheck {
                     match run.radius_test(radius_tol, skip, slow_at, budget, stop)? {
                         None => {}
                         Some(Verdict::Fails(at)) => {
-                            if let Some(v) = fail(ShapeTest::Radius, at, true) {
-                                return Ok(v);
+                            let stretch = match fail(ShapeTest::Radius, at, true, budget) {
+                                Ok(stretch) => stretch,
+                                Err(v) => return v.answer(),
+                            };
+                            // a stretch passed over leaves both its sides to be read (row PF11407)
+                            let from = a + skip[0].unwrap_or(0.0);
+                            let to = b - skip[1].unwrap_or(0.0);
+                            let mut left = Vec::new();
+                            left.extend(stretch.map(|s| (from, to, s)));
+                            while let Some((x, y, s)) = left.pop() {
+                                for (a, b) in [(x, y.min(s[0])), (x.max(s[1]), y)] {
+                                    if a >= b {
+                                        continue;
+                                    }
+                                    let side = Run {
+                                        curve: &curve,
+                                        a,
+                                        b,
+                                        inner: [a > lo_t, b < hi_t],
+                                        edge,
+                                    };
+                                    match side
+                                        .radius_test(radius_tol, [None; 2], None, budget, stop)?
+                                    {
+                                        None => {}
+                                        Some(Verdict::Fails(at)) => {
+                                            match fail(ShapeTest::Radius, at, true, budget) {
+                                                Ok(over) => left.extend(over.map(|s| (a, b, s))),
+                                                Err(v) => return v.answer(),
+                                            }
+                                        }
+                                        Some(Verdict::Undecided(why)) => {
+                                            note(ShapeTest::Radius, why);
+                                        }
+                                    }
+                                }
                             }
                             continue;
                         }
@@ -815,9 +899,9 @@ impl ShapeCheck {
                     }
                     // Row PF4158: as test 12's
                     if let Some(at) = read_tight
-                        && let Some(v) = fail(ShapeTest::Radius, at, true)
+                        && let Err(v) = fail(ShapeTest::Radius, at, true, budget)
                     {
-                        return Ok(v);
+                        return v.answer();
                     }
                 }
             }
@@ -828,8 +912,8 @@ impl ShapeCheck {
         if !point_sized(lo, hi, pole_tol) {
             match inner_pole(c, &points, pole_tol, budget, stop)? {
                 Pole::At(at) => {
-                    if let Some(v) = fail(ShapeTest::InnerPoles, at, true) {
-                        return Ok(v);
+                    if let Err(v) = fail(ShapeTest::InnerPoles, at, true, budget) {
+                        return v.answer();
                     }
                 }
                 Pole::Clear => {}
@@ -2669,7 +2753,12 @@ mod tests {
     /// nothing, and whether the sampled arm ran.
     fn verdict_in(check: &ShapeCheck, proofs: Proofs) -> (ShapeVerdict, bool) {
         let mut budget = Budget::new(1_000_000);
-        let d = check.run_passing_in(proofs, &mut |_, _| false, &mut budget, &Stop::new());
+        let d = check.run_passing_in(
+            proofs,
+            &mut |_, _, _| Ok(Pass::No),
+            &mut budget,
+            &Stop::new(),
+        );
         let sampled = d.is_sampled();
         let (v, passed) = d.settle_with(|_| {}).unwrap();
         assert!(passed.is_empty());
@@ -3455,7 +3544,12 @@ mod tests {
                     let what =
                         format!("delta {delta} reversed {reversed} {proofs:?} spans {spans}");
                     // the sampled search also reads the curve slow at the break: passed over here
-                    let mut slow = |test: ShapeTest, _: f64| test == ShapeTest::Speed;
+                    let mut slow = |test: ShapeTest, _: f64, _: &mut Budget| {
+                        Ok(match test {
+                            ShapeTest::Speed => Pass::Run,
+                            _ => Pass::No,
+                        })
+                    };
                     let mut budget = Budget::new(1_000_000);
                     let d = check.run_passing_in(proofs, &mut slow, &mut budget, &Stop::new());
                     let (v, _) = d.settle_with(|_| {}).unwrap();

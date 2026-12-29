@@ -368,7 +368,9 @@ pub struct LoftFaces {
     pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
-    /// The sections two of whose segments may cross (
+    /// The sections that a loft along one rail runs through smooth where the rail may turn a corner (
+    /// [`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)), and those two of
+    /// whose segments may cross (
     /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not told apart
     /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section.
     pub warnings: Vec<Warning>,

@@ -89,6 +89,7 @@ pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
 /// as the intersector reads it, each direction cut to one period or the domain
 /// ([`one_period`]): a face that closes around a screw wall's profile has a box a few ulps
 /// past the net's knots, and the net covers the period whole (CO33).
+/// A box across the seam of a wall whose net repeats is read on the net's copies (row `PF11101`).
 ///
 /// A net fitted without its proof states an estimate and no bound
 /// ([`Procedural::pad_is_estimate`]). Under [`Proofs::Prove`] its gap is proved at the first
@@ -162,14 +163,31 @@ fn through_net<'s>(
     // A box a whole number of periods from the net's knots (a face on a turned wall
     // whose first side sits on the seam, read one period up): the same points a period
     // on, so the net with its knots moved by those periods is the surface there, exactly.
-    if let Some((shifted, gap)) = whole_periods(surface, p, window) {
-        let bound = pad + gap;
-        return (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound));
+    if let Some((shifted, gap)) = whole_periods(surface, p, window)
+        && pad + gap <= zone
+    {
+        return Some((Cow::Owned(Surface::Nurbs(Arc::new(shifted))), pad + gap));
+    }
+    if pad <= zone && on_its_copies(p.net(), &window) {
+        return Some((Cow::Owned(Surface::Nurbs(Arc::clone(p.shared_net()))), pad));
     }
     let (cut, strip) = past_the_edge(surface, p, window)?;
     let (net, _) = p.net_over(&cut)?;
     let bound = (Ivl::from(pad) + Ivl::from(strip)).hi;
     (bound <= zone).then(|| (Cow::Owned(Surface::Nurbs(Arc::clone(net))), bound))
+}
+
+/// Whether `net` holds every place of the box `uv` on its own knots or, in a direction it carries a
+/// period in ([`NurbsSurface::period`]), on a copy of them a period on: a face across the seam of a
+/// wall that closes on itself, where the wall's own points repeat as the net's do. The net is then
+/// the wall there as it is on its knots, and a reader of a repeating net takes such a box as it is
+/// (row `PF11101`).
+fn on_its_copies(net: &NurbsSurface<3>, uv: &Extent2d) -> bool {
+    use scx_nurbs_surface::ParamAxis;
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    [(ParamAxis::U, u), (ParamAxis::V, v)]
+        .into_iter()
+        .all(|(axis, e)| net.own_parts(axis, Ivl::new(e.min(), e.max())).is_some())
 }
 
 /// Row `PF8450`: a box `uv` that pokes past the edges of the net's knots' box, where the
