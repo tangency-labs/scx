@@ -4063,7 +4063,8 @@ fn gap_over(
     // the pcurve runs along, and that bound needs no search; so is a screw wall's row
     // through a profile point, inside its net or through a procedural surface's (`PF34`).
     let row = match pad {
-        None => nurbs::row_gap(n, pcurve, curve, (lo, hi))
+        None => nurbs::angular::bound(n, pcurve, curve, (lo, hi))
+            .or_else(|| nurbs::row_gap(n, pcurve, curve, (lo, hi)))
             .or_else(|| nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), None)),
         Some(_) => nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), pad),
     };
