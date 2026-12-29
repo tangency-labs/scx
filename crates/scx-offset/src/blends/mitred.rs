@@ -37,8 +37,8 @@ use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
 use super::{
-    Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, crosses_crease, exact_radius, matched,
-    rail_normal, rules, stored_on,
+    Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, beside, crosses_crease, exact_radius,
+    one_each, pieces, rail_normal, rules, stored_on,
 };
 use crate::error::OffsetError;
 use crate::read_nets::OwnSurfaces;
@@ -138,7 +138,14 @@ fn read(
             let (Definition::Blend(b), true) = (p.definition(), is_stored(body, f)) else {
                 return Ok(None);
             };
-            let Some(walls) = matched(body, own, f, b)? else {
+            let Some(walls) = beside(body, own, (f, b), &mut |_| Ok(()))? else {
+                return Ok(None);
+            };
+            // one with a wall in pieces moves by itself, or is refused by itself
+            if pieces::walls(b, &walls).is_some() {
+                return Ok(None);
+            }
+            let Some(walls) = one_each(f, &walls)? else {
                 return Ok(None);
             };
             if (walls.iter()).any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g)) {

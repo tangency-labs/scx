@@ -20,6 +20,13 @@
 //! fit's, and refused where one is farther than the aim ([`NetWhy::Apart`]). It is never given
 //! a looser aim. What stands on it is recorded as sampled ([`Owed::MovedRound`]).
 //!
+//! **In pieces.** Where a round just reaches across a wall to its far side one of its rails borders two
+//! faces, which end at one point of it, and where it runs over several walls it is several faces, each
+//! going smoothly on into the next. There a fit's error is enough for the round to cross what lies past
+//! that point or that edge (issue 907). On walls with closed forms the moved round is the ball of the
+//! moved radius on the moved walls, at the same `uv`: the face moves on that round's net, proved within
+//! the aim ([`rolled_again`]), and then goes on the round itself ([`restated`]).
+//!
 //! **Too tight.** At the same points the round's larger principal curvature toward the move is
 //! read within the face, off the round's net, whose points and normals are the ones moved (the
 //! pin reads its base's net too, `sheets::least_wall_at`; row `PF8713`): a move past its radius
@@ -65,8 +72,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, OffsetError as SurfaceOffsetError, ProceduralError, Surface, SurfaceAim,
-    SurfaceFnF64, approximate_sampled,
+    ApproximateError, Definition, OffsetError as SurfaceOffsetError, Procedural, ProceduralError,
+    Surface, SurfaceAim, SurfaceFnF64, approximate_sampled,
 };
 
 use crate::error::{
@@ -99,6 +106,8 @@ pub(crate) struct MovedRound {
     pub exact: Surface,
     /// The part of the round the net was fitted over: the face's box and its margin.
     pub over: Extent2d,
+    /// The round `net` is the net of, where the face goes back on it ([`restated`]).
+    pub round: Option<Arc<Procedural>>,
 }
 
 /// The round `face` lies on, moved by `along` its natural normal (module docs), over the face's
@@ -134,6 +143,7 @@ pub(crate) fn moved_round(
             proved: true,
             exact: implicit(round, along, over)?,
             over,
+            round: None,
         }));
     }
     let moved = Moved { round, d, over };
@@ -152,16 +162,8 @@ pub(crate) fn moved_round(
         let (u, v) = (cell.uv.x_interval(), cell.uv.y_interval());
         for (a, b) in PLACES.iter().flat_map(|&a| PLACES.map(|b| (a, b))) {
             let at = Point2::new(lerp(u, a), lerp(v, b));
-            // a move of one over the curvature toward it folds the round
-            if face_box.contains_point(at, 0.0)
-                && let Some(k) = bend_toward(round, at, d)
-                && k * d.abs() >= 1.0
-            {
-                return Err(OffsetSurfaceError::Collapses {
-                    part: Part::Fold { at },
-                    radius: 1.0 / k - d.abs(),
-                    at: d.signum() / k,
-                });
+            if face_box.contains_point(at, 0.0) {
+                unfolded(round, at, d)?;
             }
             let [x, y, z] = moved.eval(at.x, at.y);
             let off = fit
@@ -185,6 +187,81 @@ pub(crate) fn moved_round(
         proved: false,
         exact: implicit(round, along, over)?,
         over,
+        round: None,
+    }))
+}
+
+/// Refuses a move by `d` that folds the round at `at`: one of one over its curvature toward the move,
+/// or more.
+fn unfolded(round: &Surface, at: Point2, d: f64) -> Result<(), OffsetSurfaceError> {
+    match bend_toward(round, at, d) {
+        Some(k) if k * d.abs() >= 1.0 => Err(OffsetSurfaceError::Collapses {
+            part: Part::Fold { at },
+            radius: 1.0 / k - d.abs(),
+            at: d.signum() / k,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The rounds among the faces of `asks` that a fit may not do for (module docs, "In pieces"): one with
+/// two faces or more along one side, and one that goes on into another stored round of `asks`.
+pub(crate) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> BTreeSet<FaceId> {
+    let rounds: BTreeSet<FaceId> = (asks.iter().map(|&(f, _)| f))
+        .filter(|&f| {
+            body.face(f).is_some_and(|face| match face.surface() {
+                Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+                _ => false,
+            })
+        })
+        .collect();
+    let goes_on = |face: Face<'_>| {
+        (face.uses().flat_map(|u| u.edge().fins()))
+            .any(|n| n.face != face.id() && rounds.contains(&n.face))
+    };
+    (rounds.iter().copied())
+        .filter(|&f| (body.face(f)).is_some_and(|face| wall_in_pieces(face) || goes_on(face)))
+        .collect()
+}
+
+/// The round `face`, one of [`in_pieces`], moved by `along` its natural normal as the ball of the moved
+/// radius on its moved walls. `None` where a wall has no closed form or its net is not proved within
+/// `aim`: the round then takes the fit of any other ([`moved_round`]).
+///
+/// # Errors
+///
+/// As [`moved_round`].
+pub(crate) fn rolled_again(
+    face: Face<'_>,
+    along: Length,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<MovedRound>, OffsetSurfaceError> {
+    let (round, d) = (face.surface(), along.mm());
+    let made = crate::surface::round_on_moved_walls(round, d, (AIM * aim, aim), budget, stop)?;
+    let Some(made) = made else {
+        return Ok(None);
+    };
+    let net = made.net();
+    let face_box = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+    for ends in net.knot_vector(ParamAxis::U).knots().windows(2) {
+        stop.check().map_err(|_| OffsetSurfaceError::Stopped)?;
+        let &[lo, hi] = ends else { continue };
+        for (a, b) in PLACES.iter().flat_map(|&a| PLACES.map(|b| (a, b))) {
+            let at = Point2::new(lo + a * (hi - lo), lerp(face_box.y_interval(), b));
+            if hi > lo && face_box.contains_point(at, 0.0) {
+                unfolded(round, at, d)?;
+            }
+        }
+    }
+    Ok(Some(MovedRound {
+        rails: rails(face, net),
+        net: Surface::Nurbs(Arc::clone(made.shared_net())),
+        proved: true,
+        exact: Surface::Procedural(Arc::clone(&made)),
+        over: net.domain(),
+        round: Some(made),
     }))
 }
 
@@ -603,30 +680,71 @@ fn height(s: &Surface, p: Point3) -> Option<f64> {
     }
 }
 
-/// The rails of `face` on its new net: each edge it meets another face along whose image runs
-/// along the round (one `v` throughout) is the net's row there.
+/// The rails of `face` on its new net: each edge along the round ([`along`]) is the net's row there.
 fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
-    let mut out = BTreeMap::new();
-    for u in face.uses() {
+    along(face)
+        .filter_map(|(edge, v)| {
+            let row = net.iso(ParamAxis::V, v).ok()?;
+            Some((edge.id(), Curve::Nurbs(Arc::new(row))))
+        })
+        .collect()
+}
+
+/// The edges `face` meets another face along whose image runs along the round (one `v` throughout),
+/// each with that `v`.
+fn along(face: Face<'_>) -> impl Iterator<Item = (Edge<'_>, f64)> {
+    face.uses().filter_map(move |u| {
         let edge = u.edge();
         let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
             (edge.shape(), u.geom())
         else {
-            continue;
+            return None;
         };
         let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
         let slack = 1.0e-9 * (b.x - a.x).abs();
-        if edge.fins().all(|f| f.face == face.id())
-            || (a.y - m.y).abs() > slack
-            || (b.y - m.y).abs() > slack
+        let runs = (a.y - m.y).abs() <= slack && (b.y - m.y).abs() <= slack;
+        (runs && edge.fins().any(|f| f.face != face.id())).then_some((edge, m.y))
+    })
+}
+
+/// Whether two faces or more lie along one side of the round `face`.
+fn wall_in_pieces(face: Face<'_>) -> bool {
+    let Some(middle) = face.uv_box().map(|b| b.y_interval().mid()) else {
+        return false;
+    };
+    let mut sides = [BTreeSet::new(), BTreeSet::new()];
+    for (edge, v) in along(face) {
+        let [low, high] = &mut sides;
+        let side = if v < middle { low } else { high };
+        side.extend(edge.fins().map(|f| f.face).filter(|&f| f != face.id()));
+    }
+    sides.iter().any(|s| s.len() > 1)
+}
+
+/// `body` with each of `rounds` on the round its net is the net of, at the same `uv`: the replacement
+/// moves faces onto nets. A face whose net it has changed since stays on that.
+///
+/// # Errors
+///
+/// The finish's defects.
+pub(crate) fn restated(
+    body: &Brep,
+    rounds: &[(FaceId, Arc<Procedural>)],
+    cx: &Cx<'_>,
+) -> Result<Brep, OffsetError> {
+    let mut draft = body.edit();
+    for (id, round) in rounds {
+        if let Some(face) = body.face(*id)
+            && matches!(face.surface(), Surface::Nurbs(n) if Arc::ptr_eq(n, round.shared_net()))
+            && let Some(record) = draft.face_mut(*id)
         {
-            continue;
-        }
-        if let Ok(row) = net.iso(ParamAxis::V, m.y) {
-            out.insert(edge.id(), Curve::Nurbs(Arc::new(row)));
+            record.surface = Surface::Procedural(Arc::clone(round));
         }
     }
-    out
+    draft
+        .finish(cx.doc)
+        .map(|(b, _)| b)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
 }
 
 /// `body` with the edges of `rounds` recorded as sampled (module docs, "The record"). A rail

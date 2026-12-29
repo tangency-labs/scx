@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use scx_curve::{Curve2, Line2};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -28,10 +29,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{NetError, NetFit, OffsetBlendError, Size, StationCache};
+use scx_surface::blend::{Blend, NetError, NetFit, OffsetBlendError, Size, StationCache, Support};
 use scx_surface::{
     BlendSurface, Coarser, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
     Procedural, ProceduralError, RevolvedError, RevolvedOffset, ScrewedError, Surface, Torus,
@@ -417,6 +418,9 @@ enum Angles {
     Defined,
     /// The rail is carried to the moved cylinder ([`UvMap::carried`]).
     Carried,
+    /// [`Angles::Carried`], and a rail fitted to the contact is scaled with the cylinder's arc length
+    /// ([`moved_on_fits`]).
+    Fitted,
 }
 
 /// A blend face's offset as a blend (80 `OF1`), or `None` where the identity does not hold
@@ -459,14 +463,18 @@ fn identity(
     // A cylinder's offset scales the arc length its angle-line rails run in. The sheets such a face
     // is thickened from are met on the definition's offset, and a rim of the moved blend is
     // refused there (`thicken`), so only a caller that puts the face on a net takes it.
-    let angled = |s: &scx_surface::blend::Support| {
-        matches!(s.surface(), Surface::Cylinder(_))
-            && matches!(s.rail(), scx_curve::Curve2::AngleLine(_))
+    let angled = |s: &Support| {
+        matches!(s.surface(), Surface::Cylinder(_)) && matches!(s.rail(), Curve2::AngleLine(_))
     };
     if angles == Angles::Defined && (angled(first) || angled(second)) {
         return Ok(None);
     }
-    let moved = match blend.offset(Length::from_mm(sigma * d), aim, budget, stop) {
+    let moved = if angles == Angles::Fitted {
+        moved_on_fits(blend, sigma * d, aim, budget, stop)
+    } else {
+        blend.offset(Length::from_mm(sigma * d), aim, budget, stop)
+    };
+    let moved = match moved {
         Ok(m) => m,
         Err(OffsetBlendError::Collapses { radius, at }) => {
             return Err(OffsetSurfaceError::Collapses {
@@ -501,6 +509,68 @@ fn identity(
         UvMap::IDENTITY,
         Route::Identity,
     )))
+}
+
+/// [`Blend::offset`], with a rail fitted to the contact on a cylinder scaled as the wall's arc length
+/// is, where that refuses it ([`OffsetBlendError::RailNotMapped`]). A rail says where a foot is looked
+/// for, not where it is, so the scaled one serves the moved round as the fitted one did this round.
+fn moved_on_fits(
+    blend: &Blend,
+    d: f64,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Blend, OffsetBlendError> {
+    let fits = blend
+        .supports()
+        .each_ref()
+        .map(|s| match (s.surface(), s.rail()) {
+            (Surface::Cylinder(c), Curve2::Nurbs(n)) => Some((c.radius().mm(), Arc::clone(n))),
+            _ => None,
+        });
+    // moved on lines, which every wall's map carries
+    let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    let line = line.ok().map(Curve2::Line);
+    let on_lines = railed(
+        blend,
+        fits.each_ref()
+            .map(|f| f.as_ref().and_then(|_| line.clone())),
+    );
+    let moved = on_lines
+        .as_ref()
+        .unwrap_or(blend)
+        .offset(Length::from_mm(d), aim, budget, stop)?;
+    let mut rails = [None, None];
+    for (i, ((rail, fit), s)) in rails
+        .iter_mut()
+        .zip(&fits)
+        .zip(moved.supports())
+        .enumerate()
+    {
+        let Some((was, n)) = fit else { continue };
+        let Surface::Cylinder(now) = s.surface() else {
+            return Err(OffsetBlendError::RailNotMapped { support: i });
+        };
+        let scaled = n
+            .scaled([now.radius().mm() / was, 1.0])
+            .ok_or(OffsetBlendError::RailNotMapped { support: i })?;
+        *rail = Some(Curve2::Nurbs(Arc::new(scaled)));
+    }
+    railed(&moved, rails).ok_or(OffsetBlendError::RailNotMapped { support: 0 })
+}
+
+/// `blend` with each rail given in `rails` in place of its own.
+fn railed(blend: &Blend, rails: [Option<Curve2>; 2]) -> Option<Blend> {
+    let ([a, b], [on_a, on_b]) = (blend.supports(), rails);
+    let on = |s: &Support, rail: Option<Curve2>| rail.map_or_else(|| s.clone(), |r| s.with_rail(r));
+    let (size, section) = (blend.size().clone(), blend.section());
+    Blend::new(
+        [on(a, on_a), on(b, on_b)],
+        blend.spine().clone(),
+        size,
+        section,
+    )
+    .ok()
 }
 
 /// The exact net of the round `face` moved by `d` along its normal where the round is its section
@@ -541,6 +611,35 @@ pub(crate) fn revolved_round(
         Some(Surface::Procedural(q)) => Some(Arc::clone(q.shared_net())),
         _ => None,
     })
+}
+
+/// The stored round `face` moved by `d` along its normal as the ball of the moved radius on its moved
+/// walls ([`identity`]), at the same `uv`, its net proved within `within` of that round. `None` where it
+/// is no such round, a wall has no closed form, or the net is not proved so near.
+pub(crate) fn round_on_moved_walls(
+    face: &Surface,
+    d: f64,
+    (aim, within): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<Procedural>>, OffsetSurfaceError> {
+    let Surface::Procedural(p) = face else {
+        return Ok(None);
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return Ok(None);
+    };
+    let Some(made) = identity(face, b, d, Angles::Fitted, aim, budget, stop)? else {
+        return Ok(None);
+    };
+    let Surface::Procedural(q) = made.surface else {
+        return Ok(None);
+    };
+    let near = match q.definition() {
+        Definition::Blend(b) => b.base().bound().is_some_and(|x| x <= within),
+        _ => false,
+    };
+    Ok(near.then_some(q))
 }
 
 /// Which way the normal of `face`, the blend face `b`, points: to the centre of its ball (`1`)

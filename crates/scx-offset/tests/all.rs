@@ -70,6 +70,7 @@ mod flat_through;
 mod flush_notch;
 mod fold_past_face;
 mod folding_form_wall;
+mod foot_round_reaches_rim;
 mod form_box_shell;
 mod gone_by_its_own_walls;
 mod gone_whole;

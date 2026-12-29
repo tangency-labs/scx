@@ -1600,7 +1600,14 @@ fn replaced_on_nets(
         body,
         &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
     );
+    let in_pieces = moved_round::in_pieces(body, asks);
     let made = offsets_by(body, asks, stop, |face, along| {
+        if in_pieces.contains(&face.id())
+            && !revolved.contains_key(&face.id())
+            && let Some(round) = moved_round::rolled_again(face, along, aim, budget, stop)?
+        {
+            return Ok(Meet::Round(round));
+        }
         match revolved.remove(&face.id()) {
             Some(meet) => Ok(meet),
             None => meet_surface(
@@ -1625,6 +1632,7 @@ fn replaced_on_nets(
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut round_exacts: crate::stations::MovedRounds = BTreeMap::new();
+    let mut restated: Vec<(FaceId, Arc<Procedural>)> = Vec::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
     // The screw sweeps thread flanks' nets follow (row `PF4280`).
@@ -1720,6 +1728,7 @@ fn replaced_on_nets(
                 nets = true;
                 with.push((face, round.net));
                 rails.extend(round.rails);
+                restated.extend(round.round.map(|r| (face, r)));
                 round_exacts.insert(face, (round.exact, round.over));
                 if !round.proved {
                     rounds.push(face);
@@ -2047,6 +2056,9 @@ fn replaced_on_nets(
         }
         if let Some(body) = cut.body {
             done.body = body;
+        }
+        if !restated.is_empty() {
+            done.body = moved_round::restated(&done.body, &restated, cx)?;
         }
         // each face of the result whose net lies past the body's aim
         let accuracy = |x: f64| scx_num::units::Accuracy::new(Length::from_mm(x));
