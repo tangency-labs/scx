@@ -17864,6 +17864,37 @@ fn lying(
         {
             continue;
         }
+        // A run up to a crossing may start at the edge's own vertex
+        // inside the coincidence band without the merge holding that
+        // vertex on the other rim. There is no matching rim piece with
+        // those ends to share. As for an open end below, the rim stands
+        // for the touch only if it covers the entire run. Use the two
+        // edges' records alone, never a wider face or vertex ball.
+        if let (Some(e), [Some(p), Some(q)]) = (along, at)
+            && match [p, q].map(|v| held_on(ops, v, fside, e)) {
+                [true, false] => own_end(q),
+                [false, true] => own_end(p),
+                _ => false,
+            }
+            && let Some(rim) = ops.of(fside).edge(e)
+            && let EdgeShape::Curve {
+                curve: other,
+                interval: over,
+            } = rim.shape()
+            && curve
+                .proved_near(
+                    &t,
+                    other,
+                    over,
+                    ops.coincidence(acc, recorded(rim.accuracy())),
+                    &[],
+                    budget,
+                    stop,
+                )
+                .map_err(|err| curve_failed(err, span.edge, side))?
+        {
+            continue;
+        }
         let [Some(i), Some(j)] = ends else {
             if touch_end(points, ends) {
                 // A piece kept inside the face whose open end the window cut a hair short of a
