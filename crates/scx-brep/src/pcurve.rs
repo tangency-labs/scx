@@ -749,6 +749,97 @@ impl Draft {
         Some(kept)
     }
 
+    // An affine image of a circular rim is an ellipse on a rational
+    // carrier. Its stored angle lines can run through the parameter
+    // origin of the ellipse. Reuse an existing lift only if it spans
+    // both uses in this chart, then prove it on the whole joined edge.
+    pub(crate) fn keep_angle_run(
+        &self,
+        surface: &Surface,
+        kept: &mut KeptUses,
+        pieces: &KeptUses,
+        keep: EdgeId,
+        gone: EdgeId,
+        doc: Document,
+    ) {
+        if !kept.held || !matches!(surface, Surface::Nurbs(_)) {
+            return;
+        }
+        let Some(edge) = self.edge(keep) else {
+            return;
+        };
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            return;
+        };
+        if !matches!(curve, Curve::Ellipse(_) | Curve::Circle(_)) {
+            return;
+        }
+        let zone = doc.resolution().zone();
+        for forward in [true, false] {
+            let (Some(a), Some(b)) = (
+                pieces.items.get(&(keep, forward)),
+                kept.items.get(&(gone, forward)),
+            ) else {
+                continue;
+            };
+            let read = |item: &Item| match &item.kind {
+                Kind::Curve {
+                    pc: Curve2::AngleLine(l),
+                    interval,
+                    projected: false,
+                    bound,
+                    ..
+                } if l.rate() == 0. && l.arcs().is_turn() => Some((*l, *interval, bound.clone())),
+                _ => None,
+            };
+            let (Some((x, i, ba)), Some((y, j, bb))) = (read(a), read(b)) else {
+                continue;
+            };
+            if x.axis() != y.axis() || x.sense() != y.sense() || x.arcs() != y.arcs() {
+                continue;
+            }
+            let near =
+                |p: Point2, q: Point2| (p - q).length() <= 64. * f64::EPSILON * x.arcs().length();
+            let carries = |c: &AngleLine2| {
+                let s = c.point(interval.min());
+                let t = c.point(interval.max());
+                let spans = |a: &AngleLine2, i: Extent1d, b: &AngleLine2, j: Extent1d| {
+                    near(a.point(i.min()), s)
+                        && near(a.point(i.max()), b.point(j.min()))
+                        && near(b.point(j.max()), t)
+                };
+                spans(&x, i, &y, j) || spans(&y, j, &x, i)
+            };
+            let Some(line) = [x, y].into_iter().find(carries) else {
+                continue;
+            };
+            let pc = Curve2::AngleLine(line);
+            let Ok(bound) = crate::draft::joined_bound(
+                [ba.as_ref(), bb.as_ref()],
+                false,
+                (surface, &pc, curve, interval),
+                zone,
+                Proofs::Prove,
+            ) else {
+                continue;
+            };
+            let kind = Kind::Curve {
+                pc,
+                interval: *interval,
+                projected: false,
+                bound,
+                proof: None,
+            };
+            let sense = if forward {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            kept.items
+                .insert((keep, forward), Item::new(&edge, sense, kind, zone.mm()));
+        }
+    }
+
     /// Keeps in `kept` the uses of edge `keep`, just given the curve of it and `gone` joined at
     /// their vertex (one curve run on, `keep` stored the way both ran), as its two pieces'
     /// pcurves run on over `keep`'s interval: where `kept` holds the face's pcurves as the face

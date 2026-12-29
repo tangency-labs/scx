@@ -1764,3 +1764,19 @@ fn a_box_turned_and_then_stretched_keeps_its_lifts_on_its_edges() {
         }
     }
 }
+
+#[test]
+fn a_shear_reparametrizes_rims_on_an_existing_elliptic_net() {
+    // Stretch first, so that the shear turns the axes of existing
+    // ellipses whose trims are angle lines, not newly made curves.
+    let cylinder = body(Kind::Cylinder, 0, 4);
+    let stretch = Affine::from_axes(Vec3::X * 2., Vec3::Y * 3., Vec3::Z, Point3::ORIGIN);
+    let (b, _) = moved(&cylinder, &stretch);
+    let shear = Affine::from_axes(
+        Vec3::X,
+        Vec3::Y + Vec3::X * 0.25,
+        Vec3::Z,
+        Point3::new(1., 2., -0.5),
+    );
+    check_moved(Kind::Cylinder, &b, &shear, 1e-12);
+}
