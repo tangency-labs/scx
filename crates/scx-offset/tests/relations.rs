@@ -128,6 +128,79 @@ fn slot() -> Brep {
 }
 
 #[test]
+fn a_split_tool_leaves_an_editable_end_after_stretch_and_dissolve() {
+    use scx_boolean::{BooleanOp, boolean_all};
+    use scx_brep::Dissolve;
+    use scx_num::math::Affine;
+
+    // Each quarter has its own angular origin, including the two
+    // freshly cut rims. Neither chart alone spans the whole end.
+    let p = Point2::new;
+    let tool = prism(
+        vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::arc(p(10., 3.), p(10., 0.), p(13., 3.), Sense::Forward),
+            Segment::arc(p(10., 3.), p(13., 3.), p(10., 6.), Sense::Forward),
+            Segment::line(p(10.0, 6.0), p(0.0, 6.0)),
+            Segment::arc(p(0.0, 3.0), p(0.0, 6.0), p(0.0, 0.0), Sense::Forward),
+        ],
+        6.0,
+    );
+    let stock = with_cx(|cx| {
+        scx_make::block(
+            &Frame::new(Point3::new(-8., -6., 1.), Vec3::Z, Vec3::X).unwrap(),
+            [30., 20., 4.].map(mm),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let cut = with_cx(|cx| boolean_all(&stock, &[&tool], BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    for x in [2., -2.] {
+        let map = Affine::from_axes(Vec3::X * x, Vec3::Y * 3., Vec3::Z, Point3::ORIGIN);
+        let mut draft = cut.edit();
+        draft.transform(&map, &doc()).unwrap();
+        let base = draft.finish_checking_all(&doc()).unwrap().0;
+        let ends: Vec<_> = base
+            .faces()
+            .filter(|f| {
+                f.outward_flat().is_none() && f.uses().all(|u| u.start().point().x / x > 5.)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        let (body, changes) = base
+            .dissolve(&Dissolve::default(), &doc())
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(body.faces().len() + 1, base.faces().len());
+        let target = changes.faces.kept(ends[0]);
+        assert_eq!(target.len(), 1);
+        assert_eq!(target, changes.faces.kept(ends[1]));
+        for size in [-0.1, 0.1] {
+            let motion = scx_local::Motion::Offset(mm(size));
+            let out =
+                with_cx(|cx| scx_offset::direct::move_faces(&body, &target, motion, cx)).unwrap();
+            assert!(
+                with_cx(|cx| scx_check::check(&out.body, cx, scx_check::Scope::Full))
+                    .unwrap()
+                    .is_clean()
+            );
+            assert!(
+                out.body
+                    .dissolve(&Dissolve::default(), &doc())
+                    .unwrap()
+                    .result
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
 fn tangent_walls_offset_together_after_stretch_and_reload() {
     use scx_local::Motion;
     use scx_num::math::Affine;
