@@ -21,6 +21,7 @@ scx-record = { path = "../scx-record" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

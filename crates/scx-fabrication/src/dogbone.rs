@@ -226,7 +226,7 @@ pub enum Corner {
     TooOpen,
     /// The circle bites neither wall.
     Unreached,
-    /// The ends' pull-backs leave no cylinder.
+    /// The ends' pull-backs leave no cylinder in the body.
     Overhang,
     /// The run-on past an open end is over [`MAX_SIZE`].
     TooLong,
@@ -752,7 +752,10 @@ fn edge_relief(
     let before = short_of(past_start, -t, at_start);
     let after = short_of(past_end, t, at_end);
     let height = p0.distance(p1) + past_start + past_end - before - after;
-    if height <= zone {
+    // Past an open end the last radius of the run-on lies above all of the end face: a
+    // cylinder that begins there cuts nothing.
+    let air = r * extend.iter().filter(|e| **e > 0.0).count() as f64;
+    if height - air <= zone {
         return Err(Why::Corner(Corner::Overhang));
     }
     Ok(Relief {
