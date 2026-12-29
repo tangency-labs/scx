@@ -369,7 +369,15 @@ impl Stock {
                     .map_err(|e| OffsetError::Defect(crate::OffsetDefect::Lineage(e)))?;
             }
         }
-        lineage(body, &mut draft, &labels, &self.links, cx)?;
+        let mut budget = cx.budget();
+        lineage(
+            body,
+            &mut draft,
+            &labels,
+            |f| self.links.source(f),
+            cx,
+            &mut budget,
+        )?;
         let (mut shape, changes) = draft
             .finish(cx.doc)
             .map_err(|u| OffsetError::Defect(crate::OffsetDefect::Finish(u.cause)))?;
@@ -382,14 +390,14 @@ impl Stock {
 /// holes) has one rim edge per pair of supports. A corner has three.
 /// Derive each such edge from all surviving portions before the new
 /// subtraction clips it. The cut may have removed a corner completely.
-fn lineage(
+pub(super) fn lineage(
     body: &Brep,
     draft: &mut scx_brep::Draft,
     labels: &BTreeMap<FaceId, FaceId>,
-    links: &Pieces,
+    source: impl Fn(FaceId) -> FaceId,
     cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<(), OffsetError> {
-    let mut budget = cx.budget();
     let mut on_edge: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     let mut at_vertex: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for f in draft.faces() {
@@ -397,7 +405,7 @@ fn lineage(
             .get(&f.id())
             .ok_or_else(|| super::super::topology(&[]))?;
         for u in f.uses() {
-            super::super::tick(cx, &mut budget)?;
+            super::super::tick(cx, budget)?;
             let e = u.edge().ok_or_else(|| super::super::topology(&[]))?;
             on_edge.entry(e.id()).or_default().insert(old);
             for v in e.ends() {
@@ -405,31 +413,37 @@ fn lineage(
             }
         }
     }
-    let edges: BTreeMap<_, _> = on_edge
-        .into_iter()
-        .filter(|(_, key)| key.len() == 2)
-        .map(|(i, key)| (key, i))
-        .collect();
-    let corners: BTreeMap<_, _> = at_vertex
-        .into_iter()
-        .filter(|(_, key)| key.len() == 3)
-        .map(|(i, key)| (key, i))
-        .collect();
+    // Two pieces of a periodic wall may share the same supports.
+    // In that case incidence alone cannot identify the descendant.
+    fn unique<T: Ord>(
+        rows: BTreeMap<T, BTreeSet<FaceId>>,
+        size: usize,
+    ) -> BTreeMap<BTreeSet<FaceId>, Option<T>> {
+        let mut map = BTreeMap::new();
+        for (id, key) in rows {
+            if key.len() == size {
+                map.entry(key).and_modify(|v| *v = None).or_insert(Some(id));
+            }
+        }
+        map
+    }
+    let edges = unique(on_edge, 2);
+    let corners = unique(at_vertex, 3);
     let defect = |e| OffsetError::Defect(crate::OffsetDefect::Lineage(e));
     for e in body.edges() {
-        super::super::tick(cx, &mut budget)?;
-        let key: BTreeSet<_> = e.fins().map(|n| links.source(n.face)).collect();
-        if let Some(&next) = edges.get(&key) {
+        super::super::tick(cx, budget)?;
+        let key: BTreeSet<_> = e.fins().map(|n| source(n.face)).collect();
+        if let Some(&Some(next)) = edges.get(&key) {
             draft.derive(next, Origin::Edge(e.id())).map_err(defect)?;
         }
     }
     for v in body.vertices() {
-        super::super::tick(cx, &mut budget)?;
+        super::super::tick(cx, budget)?;
         let key: BTreeSet<_> = v
             .edges()
-            .flat_map(|e| e.fins().map(|n| links.source(n.face)))
+            .flat_map(|e| e.fins().map(|n| source(n.face)))
             .collect();
-        if let Some(&next) = corners.get(&key) {
+        if let Some(&Some(next)) = corners.get(&key) {
             draft.derive(next, Origin::Vertex(v.id())).map_err(defect)?;
         }
     }

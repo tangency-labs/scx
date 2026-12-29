@@ -6992,6 +6992,25 @@ fn interrupted_turn_can_return_after_compacting_both_halves_of_a_wall() {
                 .collect();
             let got = direct::replace_faces(&b, &with, cx).unwrap();
             no_tool(&got.changes);
+            if step < 0. {
+                // The four outer edges and corners along the far side of the
+                // plate survive the whole cut, including the return turn.
+                let stable: Vec<_> = b
+                    .edges()
+                    .filter(|e| {
+                        e.ends()
+                            .into_iter()
+                            .all(|id| b.vertex(id).unwrap().point().y == -10.)
+                    })
+                    .collect();
+                assert_eq!(stable.len(), 4);
+                for e in stable {
+                    assert!(!got.changes.edges.kept(e.id()).is_empty(), "{:?}", e.id());
+                    for v in e.ends() {
+                        assert!(!got.changes.vertices.kept(v).is_empty(), "{v:?}");
+                    }
+                }
+            }
             let (compact, map) = got.body.compact_preserving_ids();
             ids = ids
                 .iter()

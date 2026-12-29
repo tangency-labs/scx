@@ -11,6 +11,7 @@ use super::{
 use scx_brep::{FaceSide, Origin, op::Report};
 use scx_num::{budget::Budget, frame::Sense, units::Length, vector2d::Point2, vector3d::Vec3};
 use scx_planar::{Region, Segment};
+use std::collections::BTreeMap;
 
 /// Pieces of one oriented support.
 struct Side {
@@ -420,8 +421,14 @@ impl Blank {
                 scx_make::extrude_in(b.edit_empty(), &profile, &frame, span, cx)
             })
             .map_err(|e| construction(&e))?;
+        let mut labels = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         let mut link = |face, parents: &[FaceId]| -> Result<(), OffsetError> {
+            let &support = parents.first().ok_or_else(|| topology(parents))?;
+            labels.insert(face, support);
             for &id in parents {
+                tick(cx, budget)?;
+                sources.insert(id, support);
                 draft
                     .derive(face, Origin::Face(id))
                     .map_err(|e| OffsetError::Defect(crate::OffsetDefect::Lineage(e)))?;
@@ -444,6 +451,14 @@ impl Blank {
                 link(f, &hole.ids)?;
             }
         }
+        super::super::reopened::lineage(
+            b,
+            &mut draft,
+            &labels,
+            |f| sources.get(&f).copied().unwrap_or(f),
+            cx,
+            budget,
+        )?;
         let (shape, changes) = draft
             .finish(cx.doc)
             .map_err(|u| OffsetError::Defect(crate::OffsetDefect::Finish(u.cause)))?;

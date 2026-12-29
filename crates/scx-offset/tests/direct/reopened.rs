@@ -54,6 +54,7 @@ fn reverse_after_opening_a_side_a_corner_or_the_next_window() {
         let (open, _) = a.body.compact_preserving_ids();
         valid(&open, cx);
         let pieces = walls(&open);
+        assert!(!pieces.is_empty(), "{axis:?}");
         if axis == Vec3::X {
             assert_eq!(pieces.len(), 2);
         }
