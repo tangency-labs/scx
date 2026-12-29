@@ -102,7 +102,8 @@ pub enum Wall {
     /// The segment touches the axis inside itself and is split there: the face of the part
     /// from its start (as given) to the touch, and of the part from the touch to its end. Or
     /// the two faces left of a sweep's wall that a bend's axis cuts (module `sweep::bent`, the
-    /// side nearer the path first) or another leg runs through (module `sweep::cornered`).
+    /// side nearer the path first) or another leg runs through (modules `sweep::cornered` and
+    /// `sweep::ends`), whose order then says nothing of where the two lie.
     Split {
         /// The part from the segment's start to the touch.
         before: FaceId,
@@ -116,7 +117,8 @@ pub enum Wall {
     /// order its loop runs. Or a segment the region holds as several pieces
     /// ([`scx_planar::SourceMap`]) whose walls are not one: two faces or more, first to last as
     /// the segment was given, from a revolve too. Or what other legs of a sweep's path leave of
-    /// a wall they run through (module `sweep::cornered`).
+    /// a wall they run through (modules `sweep::cornered` and `sweep::ends`), in no order that
+    /// says where each lies.
     Pieces(Vec<FaceId>),
 }
 

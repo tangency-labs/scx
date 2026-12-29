@@ -28,7 +28,7 @@
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
-use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
+use scx_brep::{Brep, Changes, FaceId, Origin, VertexId};
 use scx_num::budget::Stopped;
 use scx_num::certified::gamma;
 use scx_num::frame::Frame;
@@ -36,6 +36,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
+use super::cornered::{capped, left_of, taken_all};
 use super::walls::crossing::{Asks, Swept, clear};
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
@@ -320,8 +321,13 @@ fn extent(profile: &Region) -> Option<(Point2, Point2)> {
 }
 
 /// The roles of the united body's faces: the head's (operand 0) and the tail's (operand 1)
-/// carried through the union's changes. The start cap is the head's, the end cap the tail's;
-/// a cap the other covers entirely is gone.
+/// carried through the union's changes, each wall and cap to every face left of it: the other
+/// stretch may run through it, and what it leaves may be one face with a wall beside it. The
+/// start cap is the head's, the end cap the tail's; a cap the other covers entirely is gone.
+///
+/// # Errors
+///
+/// [`Unsupported::EndsWallLost`] for a wall no face is left of.
 fn carried(
     [head, tail]: [&Made<SweepFaces>; 2],
     body: &Brep,
@@ -342,47 +348,27 @@ fn carried(
         })
     };
     let (head, tail) = (&head.faces, &tail.faces);
-    let first = |f: FaceId| kept(body, changes, f);
-    let second = |g: FaceId| taken(changes, g);
-    let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
-    for (k, (side, map)) in head
+    let first = |f: FaceId| changes.faces.kept(f);
+    let second = |g: FaceId| taken_all(changes, g);
+    let sides = head
         .walls
         .iter()
-        .map(|w| (w, &first as &dyn Fn(FaceId) -> Option<FaceId>))
+        .map(|w| (w, &first as &dyn Fn(FaceId) -> Vec<FaceId>))
         .chain(
             tail.walls
                 .iter()
-                .map(|w| (w, &second as &dyn Fn(FaceId) -> Option<FaceId>)),
-        )
-        .enumerate()
-    {
+                .map(|w| (w, &second as &dyn Fn(FaceId) -> Vec<FaceId>)),
+        );
+    let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
+    for (k, (side, map)) in sides.enumerate() {
         let lost = || MakeError::Unsupported(Unsupported::EndsWallLost { piece: k });
-        let mut piece = Vec::with_capacity(side.len());
-        for lp in side {
-            let mut row = Vec::with_capacity(lp.len());
-            for w in lp {
-                row.push(match w {
-                    Wall::OnAxis => Wall::OnAxis,
-                    Wall::Buried => Wall::Buried,
-                    Wall::Face(f) => Wall::Face(map(*f).ok_or_else(lost)?),
-                    Wall::Split { before, after } => Wall::Split {
-                        before: map(*before).ok_or_else(lost)?,
-                        after: map(*after).ok_or_else(lost)?,
-                    },
-                    Wall::Pieces(fs) => Wall::Pieces(
-                        fs.iter()
-                            .map(|&f| map(f).ok_or_else(lost))
-                            .collect::<Result<_, _>>()?,
-                    ),
-                });
-            }
-            piece.push(row);
-        }
-        walls.push(piece);
+        let left = |w: &Wall| left_of(w, map).ok_or_else(lost);
+        let loops = side.iter().map(|lp| lp.iter().map(left).collect());
+        walls.push(loops.collect::<Result<Vec<Vec<Wall>>, MakeError>>()?);
     }
     Ok(SweepFaces {
-        start: head.start.iter().filter_map(|&f| first(f)).collect(),
-        end: tail.end.iter().filter_map(|&g| second(g)).collect(),
+        start: capped(&head.start, &[], changes),
+        end: capped(&[], &tail.end, changes),
         walls,
         corners: Vec::new(),
         basis: None,
@@ -391,15 +377,11 @@ fn carried(
         // a half left out stays said (PF3374)
         warnings: {
             let solid = super::cornered::solid_of(body);
-            let mut w = super::cornered::warned(
-                head.warnings.clone(),
-                &|f| first(f).into_iter().collect(),
-                &|v| vertex(0, v),
-                solid,
-            );
+            let mut w =
+                super::cornered::warned(head.warnings.clone(), &first, &|v| vertex(0, v), solid);
             w.extend(super::cornered::warned(
                 tail.warnings.clone(),
-                &|g| second(g).into_iter().collect(),
+                &second,
                 &|v| vertex(1, v),
                 solid,
             ));
@@ -429,26 +411,6 @@ pub(super) fn kept(body: &Brep, changes: &Changes, f: FaceId) -> Option<FaceId> 
                 .iter()
                 .find(|(_, os)| os.contains(Origin::Face(f)))
                 .map(|(id, _)| *id)
-        })
-}
-
-/// Where face `g` of a Boolean's right operand (operand 1) went: the face made from it, else
-/// the face it merged into.
-pub(super) fn taken(changes: &Changes, g: FaceId) -> Option<FaceId> {
-    let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
-    changes
-        .faces
-        .created
-        .iter()
-        .find(|(_, os)| os.contains(o))
-        .map(|(id, _)| *id)
-        .or_else(|| {
-            changes
-                .faces
-                .merged
-                .iter()
-                .find(|m| m.taken.contains(&o))
-                .map(|m| m.survivor)
         })
 }
 

@@ -150,7 +150,7 @@ use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
 
 use super::bent;
-use super::ends::{kept, taken};
+use super::ends::kept;
 use super::gap;
 use super::started;
 use super::touch::Route;
@@ -2133,7 +2133,7 @@ fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
 
 /// Every face of a Boolean's right operand's (operand 1) face `g` in its result: each piece
 /// made of it and the face it merged into.
-fn taken_all(changes: &Changes, g: FaceId) -> Vec<FaceId> {
+pub(super) fn taken_all(changes: &Changes, g: FaceId) -> Vec<FaceId> {
     let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
     changes
         .faces
@@ -2155,8 +2155,8 @@ fn taken_all(changes: &Changes, g: FaceId) -> Vec<FaceId> {
 /// A path piece's index and its walls that may be buried, `[loop][segment]`.
 pub(super) type LooseWalls = (usize, Vec<Vec<Option<Wall>>>);
 
-/// `walls` with their faces taken by `map`, a face it loses `None`.
-fn loosely(walls: Vec<LooseWalls>, map: &impl Fn(FaceId) -> Option<FaceId>) -> Vec<LooseWalls> {
+/// `walls` with their faces taken by `map` ([`left_of`]), a wall no face is left of `None`.
+fn loosely(walls: Vec<LooseWalls>, map: &dyn Fn(FaceId) -> Vec<FaceId>) -> Vec<LooseWalls> {
     walls
         .into_iter()
         .map(|(piece, loops)| {
@@ -2164,7 +2164,7 @@ fn loosely(walls: Vec<LooseWalls>, map: &impl Fn(FaceId) -> Option<FaceId>) -> V
                 .into_iter()
                 .map(|l| {
                     l.into_iter()
-                        .map(|w| w.and_then(|w| moved(w, map)))
+                        .map(|w| w.and_then(|w| left_of(&w, map)))
                         .collect()
                 })
                 .collect();
@@ -2175,41 +2175,6 @@ fn loosely(walls: Vec<LooseWalls>, map: &impl Fn(FaceId) -> Option<FaceId>) -> V
 
 /// A path piece's index and its walls, `[loop][segment]`.
 pub(super) type PieceWalls = (usize, Vec<Vec<Wall>>);
-
-/// `w` with its faces taken by `map`; `None` where one has gone.
-fn moved(w: Wall, map: &impl Fn(FaceId) -> Option<FaceId>) -> Option<Wall> {
-    Some(match w {
-        Wall::OnAxis => Wall::OnAxis,
-        Wall::Buried => Wall::Buried,
-        Wall::Face(f) => Wall::Face(map(f)?),
-        Wall::Split { before, after } => Wall::Split {
-            before: map(before)?,
-            after: map(after)?,
-        },
-        Wall::Pieces(fs) => Wall::Pieces(fs.into_iter().map(map).collect::<Option<_>>()?),
-    })
-}
-
-fn carried(
-    walls: Vec<PieceWalls>,
-    map: &impl Fn(FaceId) -> Option<FaceId>,
-) -> Result<Vec<PieceWalls>, MakeError> {
-    walls
-        .into_iter()
-        .map(|(piece, loops)| {
-            let lost = || MakeError::Unsupported(Unsupported::CornerWallLost { piece });
-            loops
-                .into_iter()
-                .map(|l| {
-                    l.into_iter()
-                        .map(|w| moved(w, map).ok_or_else(lost))
-                        .collect::<Result<Vec<Wall>, MakeError>>()
-                })
-                .collect::<Result<Vec<_>, MakeError>>()
-                .map(|l| (piece, l))
-        })
-        .collect()
-}
 
 /// The wall of these faces, each named once: one is [`Wall::Face`], two are [`Wall::Split`] and
 /// more [`Wall::Pieces`]; none, [`Wall::Buried`].
@@ -2240,14 +2205,19 @@ fn united(w: Wall, map: &dyn Fn(FaceId) -> Vec<FaceId>) -> Wall {
     wall_of(w.faces().into_iter().flat_map(map).collect())
 }
 
-/// `walls` carried: a wall `may` holds (by piece, loop and segment) by `all`, every face made of
-/// a face, as [`united`]; any other by `one`, the one that stands for it, as [`carried`]
-/// ([`Unsupported::CornerWallLost`] where `one` leaves it no face: what else a union made of such
-/// a wall, a later one may take in with no part lost).
+/// `w` carried by `map` as by [`united`]; `None` where that leaves no face of a wall that was not
+/// buried before.
+pub(super) fn left_of(w: &Wall, map: &dyn Fn(FaceId) -> Vec<FaceId>) -> Option<Wall> {
+    let now = united(w.clone(), map);
+    (now != Wall::Buried || *w == Wall::Buried).then_some(now)
+}
+
+/// `walls` carried by `map`, every face made of a face. A wall no face is left of is
+/// [`Wall::Buried`] ([`united`]) where `may` holds it (by piece, loop and segment), and
+/// [`Unsupported::CornerWallLost`] elsewhere.
 fn through(
     walls: Vec<PieceWalls>,
-    one: &dyn Fn(FaceId) -> Option<FaceId>,
-    all: &dyn Fn(FaceId) -> Vec<FaceId>,
+    map: &dyn Fn(FaceId) -> Vec<FaceId>,
     may: &dyn Fn(usize, usize, usize) -> bool,
 ) -> Result<Vec<PieceWalls>, MakeError> {
     walls
@@ -2262,9 +2232,9 @@ fn through(
                         .enumerate()
                         .map(|(g, w)| {
                             if may(piece, l, g) {
-                                Ok(united(w, all))
+                                Ok(united(w, map))
                             } else {
-                                moved(w, &one).ok_or_else(lost)
+                                left_of(&w, map).ok_or_else(lost)
                             }
                         })
                         .collect::<Result<Vec<Wall>, MakeError>>()
@@ -3949,7 +3919,7 @@ fn swept(
         // mitres cut (PF3469): the mitre-trimmed body keeps none of a wall that lies wholly
         // behind its run's mitres (an arc's inner wall next to a chord within the section's
         // reach)
-        let mut walls = through(walls, &map, &map_all, &|piece, l, g| {
+        let mut walls = through(walls, &map_all, &|piece, l, g| {
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
@@ -4328,11 +4298,12 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
                 stitched_face(changes, k, f)
             }
         };
-        walls.extend(carried(p.walls, &map)?);
-        at_corners.extend(descended(p.at_corners, &|f| map(f).into_iter().collect()));
+        let every = |f: FaceId| map(f).into_iter().collect::<Vec<_>>();
+        walls.extend(through(p.walls, &every, &|_, _, _| false)?);
+        at_corners.extend(descended(p.at_corners, &every));
         warnings.extend(warned(
             p.warnings,
-            &|f| map(f).into_iter().collect(),
+            &every,
             &|v| vertex_taken(body, changes, k, v),
             solid_of(body),
         ));
@@ -4352,7 +4323,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
 
 /// Every face a union of `a` and `b` made of the cap faces `a` (its left operand) and `b`
 /// hold, each once, in order.
-fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceId> {
+pub(super) fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = Vec::new();
     let made = a
         .iter()
@@ -4411,26 +4382,24 @@ pub(super) fn unite(
     )
     .map_err(joined)?;
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
-    let left = |f: FaceId| kept(body, changes, f);
-    let right = |g: FaceId| taken(changes, g);
-    let left_all = |f: FaceId| kept_all(changes, f);
-    let right_all = |g: FaceId| taken_all(changes, g);
-    let mut walls = through(a.walls, &left, &left_all, bury)?;
-    walls.extend(through(b.walls, &right, &right_all, bury)?);
+    let left = |f: FaceId| kept_all(changes, f);
+    let right = |g: FaceId| taken_all(changes, g);
+    let mut walls = through(a.walls, &left, bury)?;
+    walls.extend(through(b.walls, &right, bury)?);
     let mut loose = loosely(a.loose, &left);
     loose.extend(loosely(b.loose, &right));
-    let mut at_corners = descended(a.at_corners, &left_all);
-    at_corners.extend(descended(b.at_corners, &right_all));
+    let mut at_corners = descended(a.at_corners, &left);
+    at_corners.extend(descended(b.at_corners, &right));
     let solid = solid_of(body);
     let mut warnings = warned(
         a.warnings,
-        &left_all,
+        &left,
         &|v| vertex_taken(body, changes, 0, v),
         solid,
     );
     warnings.extend(warned(
         b.warnings,
-        &right_all,
+        &right,
         &|v| vertex_taken(body, changes, 1, v),
         solid,
     ));
