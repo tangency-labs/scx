@@ -600,8 +600,31 @@ fn every_variant() -> Vec<Spline> {
             ..base
         },
         SplineNumbers {
+            form: SplineForm::Involute(InvoluteNumbers {
+                module: None,
+                pressure_angle: None,
+                addendum: None,
+                dedendum: None,
+                root_fillet: None,
+                profile_shift: None,
+                thinning: None,
+                hub_addendum: None,
+                hub_root_round: None,
+                form_clearance: None,
+                ..involute
+            }),
+            ..base
+        },
+        SplineNumbers {
             form: SplineForm::Straight(straight),
             entry_chamfer: chamfer(0.65, ChamferShape::Angle(55.0)),
+            ..base
+        },
+        SplineNumbers {
+            form: SplineForm::Straight(StraightNumbers {
+                major_diameter: None,
+                ..straight
+            }),
             ..base
         },
     ]
