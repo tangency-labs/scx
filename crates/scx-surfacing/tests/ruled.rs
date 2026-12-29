@@ -1225,6 +1225,25 @@ fn a_corner_its_strips_cannot_meet_at_is_named() {
         matches!(got, StripError::Refused(StripRefusal::FarEdgesApart(at)) if is(at, p(10.0, 0.0, 10.0))),
         "{got:?}"
     );
+    // a direction along the bisector of the two edges, the strips laid along it in the top: at
+    // the corner one side turns right back on the other, and no way round is named to join them
+    for corners in [Corners::Mitre, Corners::Round] {
+        let along = Rulings::Angle {
+            angle: 0.0,
+            reference: Some(v(1.0, 1.0, 0.0)),
+        };
+        let asked = RuledStrip {
+            corners,
+            ..strip(along, 2.0, top)
+        };
+        let got = with_cx(|cx| ruled_strip(&b, &pair, &asked, cx)).unwrap_err();
+        let at = match (corners, &got) {
+            (Corners::Mitre, StripError::Refused(StripRefusal::StripsCross(at)))
+            | (Corners::Round, StripError::Refused(StripRefusal::TurnBack(at))) => *at,
+            _ => panic!("{corners:?}: {got:?}"),
+        };
+        assert!(is(at, p(10.0, 0.0, 10.0)), "{corners:?}: {got:?}");
+    }
     // angles from a direction in the top itself, to one side of it: the chord's strip leaves
     // toward its own end, the arc's away from its, and the far edges carried on cross
     let (cap, _, rim) = cap_prism(5.0, 1.5);
