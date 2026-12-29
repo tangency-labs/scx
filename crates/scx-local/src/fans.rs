@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Warning, WarningKind, rewrite};
 use scx_brep::{Absent, Brep, Changes, Entity, VertexId};
+use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
 use scx_num::units::{Accuracy, Length};
 use scx_stitch::{StitchError, ends_off};
@@ -203,6 +204,21 @@ pub fn join_vertex_fans(
     other: VertexId,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, LocalError> {
+    cx.own_budget(|budget, cx| {
+        let made = joined(body, survivor, other, budget, cx);
+        cx.scratch.note_charged(budget.used());
+        made
+    })
+}
+
+/// [`join_vertex_fans`], its work taken from `budget`.
+fn joined(
+    body: &Brep,
+    survivor: VertexId,
+    other: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Done<NoItems>, LocalError> {
     let (Some(a), Some(b)) = (body.vertex(survivor), body.vertex(other)) else {
         return Err(FanRefusal::NoVertex.into());
     };
@@ -218,9 +234,8 @@ pub fn join_vertex_fans(
     if b.edges().any(|e| e.geometry().ends.contains(&survivor)) {
         return Err(FanRefusal::ShareEdge.into());
     }
-    let mut budget = cx.budget();
-    let far = ends_off(b, a.point(), &mut budget)
-        .map_err(|e| LocalError::Stitch(StitchError::from(e)))?;
+    let far =
+        ends_off(b, a.point(), budget).map_err(|e| LocalError::Stitch(StitchError::from(e)))?;
     let mut report = Report::empty(budget.used());
     let mut draft = body.edit();
     if far > reach(a.accuracy())

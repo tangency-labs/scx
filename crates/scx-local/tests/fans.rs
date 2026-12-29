@@ -19,7 +19,7 @@ use crate::common;
 
 use common::{doc, mm, rel, with_cx};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Contact, EdgeShape, Entity, VertexId, compound};
 use scx_check::Contacts;
 use scx_local::{FanRefusal, LocalError, LocalRefusal, join_vertex_fans, split_vertex_fans};
@@ -171,6 +171,24 @@ fn a_kept_vertex_reaches_the_edges_it_takes_on() {
         assert_eq!(joined.report.warnings.len(), want.len());
         assert!(rel(vol(&joined.body), 2.0) < 1e-9);
     }
+
+    // the measuring is paid for where a caller's own budget reads it, and noted where it runs out
+    let spent = |limit: u64| {
+        let doc = doc();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = join_vertex_fans(&body, a, b, &mut cx).map(|done| done.report.work);
+        (made, scratch.charged(), scratch.unreported())
+    };
+    let (made, charged, unreported) = spent(u64::MAX);
+    let work = made.unwrap();
+    assert!(work > 0);
+    assert_eq!((charged, unreported), (work, 0));
+    let (made, charged, unreported) = spent(work - 1);
+    assert!(matches!(made, Err(LocalError::Stitch(_))), "{made:?}");
+    assert!(unreported > 0);
+    assert_eq!(charged, unreported);
 }
 
 #[test]

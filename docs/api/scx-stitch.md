@@ -5,7 +5,7 @@
 
 **Purpose:** Stitching sheets into one body (74 §4.3, ST1 to ST3).
 
-**Layer:** 8 · **Path:** `scx_stitch` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-surface`](scx-surface.md) · **Public items:** 56 (56 with a doc comment)
+**Layer:** 8 · **Path:** `scx_stitch` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-surface`](scx-surface.md) · **Public items:** 57 (57 with a doc comment)
 
 ### Entry-point functions
 
