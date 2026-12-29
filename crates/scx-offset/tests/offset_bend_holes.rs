@@ -564,3 +564,398 @@ fn a_loose_sheet_is_not_drilled_away() {
         }
     }
 }
+
+/// A finite rational half-cylinder at each end must not limit the lift
+/// or block a new intersection with the opposite end of the plate.
+#[test]
+fn circular_slot_walls_on_short_nets_turn_and_grow() {
+    use scx_local::Motion;
+    use scx_surface::Surface;
+    let plate = block([-50., -50., 0.], [100., 100., 20.]);
+    let tool = slot([-10., 0.], [10., 0.], 10.);
+    let b = cut(&plate, &tool);
+    let ids: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let top = face_at(&b, [35., 0., 20.]);
+    let first = scx_bodyq::nurbs_twin_of(&b, &ids).unwrap().body;
+    assert!(
+        first
+            .faces()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    with_cx(|cx| {
+        for &wall in &ids {
+            assert!(
+                first
+                    .circular_wall(wall, &mut cx.budget(), cx.stop)
+                    .is_some()
+            );
+        }
+        let spin = |axis: Vec3| Motion::Rotate {
+            point: Point3::new(0., 0., 20.),
+            axis: axis.normalized().unwrap(),
+            angle: 40_f64.to_radians(),
+        };
+        for m in [Motion::Offset(mm(12.)), spin(Vec3::X), spin(Vec3::Y)] {
+            let expected = scx_offset::direct::move_faces(&b, &[top], m, cx).unwrap();
+            let moved = scx_offset::direct::move_faces(&first, &[top], m, cx).unwrap();
+            assert_eq!(counts(&moved.body), counts(&expected.body));
+            assert!(rel(vol(&moved.body), vol(&expected.body)) < 1e-10);
+            assert!(
+                scx_check::check(&moved.body, cx, Scope::Full)
+                    .unwrap()
+                    .is_clean()
+            );
+            assert!(!moved.changes.faces.kept(top).is_empty());
+        }
+    });
+}
+
+/// Where the carried round reaches the base, its lower half must
+/// terminate on the original plane. Keep both caps and the remaining
+/// curved skin, with their origins, through the cut.
+#[test]
+fn round_on_a_slot_is_clipped_at_the_fixed_end() {
+    use scx_local::Motion;
+    use scx_surface::Surface;
+    let plate = block([-50., -50., 0.], [100., 100., 20.]);
+    let b = cut(&plate, &slot([-10., 0.], [10., 0.], 10.));
+    let b = fillet(&b, &[[0., 10., 20.]], 7.1);
+    let top = face_at(&b, [35., 0., 20.]);
+    let fixed = face_at(&b, [35., 0., 0.]);
+    with_cx(|cx| {
+        for (dir, angle) in [
+            (Vec3::X, 40_f64),
+            (Vec3::X, -40.),
+            (Vec3::X, 65.),
+            (Vec3::X, 70.),
+            (Vec3::Y, 75.),
+        ] {
+            let m = Motion::Rotate {
+                point: Point3::new(0., 0., 20.),
+                axis: dir.normalized().unwrap(),
+                angle: angle.to_radians(),
+            };
+            let moved = scx_offset::direct::move_faces(&b, &[top], m, cx).unwrap();
+            assert!(
+                scx_check::check(&moved.body, cx, Scope::Full)
+                    .unwrap()
+                    .is_clean()
+            );
+            let kept = moved.changes.faces.kept(fixed);
+            assert!(!kept.is_empty());
+            assert!(kept.iter().all(|&id| scx_surface::same_surface(
+                moved.body.face(id).unwrap().surface(),
+                b.face(fixed).unwrap().surface(),
+                &moved.body.bounding_box().unwrap(),
+                cx.doc.resolution()
+            )));
+            assert!(!moved.changes.faces.kept(top).is_empty());
+            assert!(
+                moved
+                    .body
+                    .faces()
+                    .any(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+            );
+            if dir == Vec3::X {
+                assert_floor(&moved.body, &kept, angle.to_radians(), 7.1);
+            }
+            if angle >= 65. {
+                // Both the low wall and the patch it used to carry
+                // have left the half-space. The opposite wall stays.
+                let (low, high) = if dir == Vec3::X {
+                    ([0., -10., 5.], [0., 10., 5.])
+                } else {
+                    ([20., 0., 5.], [-20., 0., 5.])
+                };
+                assert!(moved.changes.faces.kept(face_at(&b, low)).is_empty());
+                assert!(!moved.changes.faces.kept(face_at(&b, high)).is_empty());
+            }
+            assert!(vol(&moved.body) > 0.);
+        }
+    });
+}
+
+/// Read the surviving lower section across the middle of the opening.
+/// The centre of the descending roll is one radius behind its wall,
+/// one radius (measured normally) under the tilted plane. Once even
+/// the upper contact is below the base, the hole is open on this side.
+fn assert_floor(body: &Brep, base: &[FaceId], angle: f64, r: f64) {
+    use scx_num::fmath;
+    let zone = body.resolution().zone().mm();
+    assert!(body.vertices().all(|v| v.point().z >= -zone));
+    let y = 10. + r;
+    let h = 20. - y * fmath::tan(angle.abs()) - r / fmath::cos(angle);
+    let mut crossings = Vec::new();
+    for &id in base {
+        for u in body.face(id).unwrap().uses() {
+            let e = u.edge();
+            let [a, b] = [e.start().point(), e.end().point()];
+            if a.x * b.x < 0. && a.y * angle < 0. && b.y * angle < 0. {
+                let EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } = e.shape()
+                else {
+                    panic!("the middle of the straight run is not straight");
+                };
+                crossings.push((a.y + (b.y - a.y) * a.x / (a.x - b.x)).abs());
+            }
+        }
+    }
+    if h + r * fmath::cos(angle) < 0. {
+        assert!(crossings.is_empty(), "{crossings:?}");
+    } else {
+        assert!(h < 0.);
+        let at = y - (r * r - h * h).sqrt();
+        assert!(
+            crossings.iter().any(|v| (v - at).abs() <= zone),
+            "{crossings:?} vs {at}"
+        );
+        assert!(crossings.iter().all(|v| *v >= at - zone));
+    }
+}
+
+#[test]
+fn mitred_hole_rounds_are_clipped_even_when_a_whole_rail_is_lost() {
+    use scx_local::Motion;
+    use scx_num::fmath;
+    let r = 7.;
+    let plate = block([-50., -50., 0.], [100., 100., 20.]);
+    let b = cut(&plate, &block([-10., -10., -5.], [20., 20., 30.]));
+    let b = fillet(
+        &b,
+        &[
+            [0., -10., 20.],
+            [10., 0., 20.],
+            [0., 10., 20.],
+            [-10., 0., 20.],
+        ],
+        r,
+    );
+    let top = face_at(&b, [35., 0., 20.]);
+    let fixed = face_at(&b, [35., 0., 0.]);
+    with_cx(|cx| {
+        let prepared = scx_offset::direct::prepare(&b, &[top], cx).unwrap();
+        for (dir, deg) in [
+            (Vec3::X, 40_f64),
+            (Vec3::X, 65.),
+            (Vec3::new(0.8, 0.6, 0.), 60.),
+        ] {
+            let angle = deg.to_radians();
+            let axis = dir.normalized().unwrap();
+            let by = Motion::TurnThenShift {
+                point: Point3::ORIGIN,
+                axis,
+                angle,
+                shift: Vec3::new(
+                    -dir.y * fmath::sin(angle),
+                    dir.x * fmath::sin(angle),
+                    1. - fmath::cos(angle),
+                ) * 20.,
+            };
+            let moved = scx_offset::direct::move_faces(&b, &[top], by, cx).unwrap();
+            assert!(
+                scx_check::check(&moved.body, cx, Scope::Full)
+                    .unwrap()
+                    .is_clean()
+            );
+            let repeated = prepared.apply(by, cx).unwrap();
+            assert_eq!(counts(&moved.body), counts(&repeated.body));
+            assert_eq!(vol(&moved.body), vol(&repeated.body));
+            let lower = moved.changes.faces.kept(fixed);
+            assert_eq!(lower, repeated.changes.faces.kept(fixed));
+            assert!(!lower.is_empty());
+            assert!(!moved.changes.faces.kept(top).is_empty());
+            if dir == Vec3::X {
+                assert_floor(&moved.body, &lower, angle, r);
+            }
+            assert!(vol(&moved.body) > 0.);
+        }
+    });
+}
+
+/// The existence of a hole alone does not licence losing the outside
+/// belt. A prepared sample keeps every support or refuses it.
+#[test]
+fn an_opening_does_not_relax_a_prepared_outer_rim() {
+    use scx_local::Motion;
+    use scx_surface::Surface;
+    let plate = block([-20., -20., 0.], [40., 40., 20.]);
+    let b = cut(&plate, &block([-4., -4., -5.], [8., 8., 30.]));
+    let picks: Vec<_> = [4., 20.]
+        .into_iter()
+        .flat_map(|x| [[0., -x, 20.], [x, 0., 20.], [0., x, 20.], [-x, 0., 20.]])
+        .collect();
+    let b = fillet(&b, &picks, 2.);
+    let top = face_at(&b, [12., 0., 20.]);
+    with_cx(|cx| {
+        let prepared = scx_offset::direct::prepare(&b, &[top], cx).unwrap();
+        let about = |d: f64| Motion::Rotate {
+            point: Point3::new(0., 0., 20.),
+            axis: Vec3::X.normalized().unwrap(),
+            angle: d.to_radians(),
+        };
+        assert!(matches!(
+            prepared.apply(about(70.), cx),
+            Err(OffsetError::Unsupported(_))
+        ));
+        let next = prepared.apply(about(10.), cx).unwrap();
+        let mut count = 0;
+        for f in b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        {
+            count += 1;
+            assert_eq!(next.changes.faces.kept(f.id()).len(), 1);
+        }
+        assert_eq!(count, 8);
+        assert!(
+            scx_check::check(&next.body, cx, Scope::Full)
+                .unwrap()
+                .is_clean()
+        );
+    });
+}
+
+/// The low arc of the rolling centre folds below the floor. The
+/// exposed portion of that same cylinder must retain its contacts.
+#[test]
+fn a_fold_beyond_the_floor_keeps_the_visible_part_of_the_round() {
+    use scx_local::Motion;
+    use scx_num::fmath;
+    let plate = block([-50., -50., 0.], [100., 100., 20.]);
+    let b = cut(&plate, &slot([-10., 0.], [10., 0.], 10.));
+    let r = 7.1;
+    let b = fillet(&b, &[[0., 10., 20.]], r);
+    let top = face_at(&b, [35., 0., 20.]);
+    let bottom = face_at(&b, [35., 0., 0.]);
+    with_cx(|cx| {
+        // Include a shortened tangent flat and a mitre that would
+        // run outside the plate if its reach were not bounded.
+        for (x, y, degrees, sign) in [
+            (0.8, 0.6, 75_f64, 1.),
+            (0.8, 0.6, 75., -1.),
+            (
+                fmath::cos(15_f64.to_radians()),
+                fmath::sin(15_f64.to_radians()),
+                75.,
+                1.,
+            ),
+            (
+                fmath::cos(55_f64.to_radians()),
+                fmath::sin(55_f64.to_radians()),
+                68.,
+                1.,
+            ),
+            (
+                fmath::cos(20_f64.to_radians()),
+                fmath::sin(20_f64.to_radians()),
+                68.,
+                1.,
+            ),
+        ] {
+            let angle = degrees.to_radians();
+            let (sin, cos) = (fmath::sin(angle), fmath::cos(angle));
+            let axis = Vec3::new(x, y, 0.).normalized().unwrap();
+            let m = Motion::Rotate {
+                point: Point3::new(0., 0., 20.),
+                axis,
+                angle: angle * sign,
+            };
+            let moved = scx_offset::direct::move_faces(&b, &[top], m, cx).unwrap();
+            let wall = face_at(&b, [sign * 20., 0., 5.]);
+            if (x - y) * 10. * sin > 20. * cos {
+                let flat = face_at(&b, [0., -sign * 10., 5.]);
+                assert!(moved.changes.faces.kept(flat).is_empty());
+            }
+            let ids = moved.changes.faces.kept(wall);
+            assert_eq!(ids.len(), 1);
+            let kept = moved.body.face(ids[0]).unwrap();
+            assert!(scx_surface::same_surface(
+                kept.surface(),
+                b.face(wall).unwrap().surface(),
+                &moved.body.bounding_box().unwrap(),
+                cx.doc.resolution()
+            ));
+            let floor = moved.changes.faces.kept(bottom);
+            assert_eq!(floor.len(), 1);
+            let base = moved.body.face(floor[0]).unwrap();
+            assert!(scx_surface::same_surface(
+                base.surface(),
+                b.face(bottom).unwrap().surface(),
+                &moved.body.bounding_box().unwrap(),
+                cx.doc.resolution()
+            ));
+            assert!(
+                scx_check::check(&moved.body, cx, Scope::Full)
+                    .unwrap()
+                    .is_clean()
+            );
+            let tol = moved.body.resolution().zone().mm();
+            // The ball centre is on the bore offset and one radius
+            // under the moving plane. At contact on the wall its
+            // height is zero, at contact on the lid it is -r cos.
+            for (height, reach, shift) in [(0., 10., 0.), (-r * cos, 10. + r, r * sin)] {
+                let d = ((20. - height) * cos - r - 10. * y * sin) / ((10. + r) * sin);
+                let a = reach * d + shift;
+                let b = reach * (1. - d * d).sqrt();
+                let p = Point3::new(sign * (10. + y * a + x * b), sign * (-x * a + y * b), 0.);
+                let error = base
+                    .uses()
+                    .map(|u| {
+                        (u.edge().start().point() - p)
+                            .length()
+                            .min((u.edge().end().point() - p).length())
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(error <= tol, "{error} > {tol} at {p:?}");
+            }
+            assert!(moved.body.vertices().all(|v| v.point().z >= -tol));
+            assert!(vol(&moved.body) > 0.);
+        }
+    });
+}
+
+/// A large tilted ball fits the available stock with its true axial
+/// reach. The temporary mitre must neither cut into the outer wall
+/// nor leave the low cylinder or its auxiliary roll in the result.
+#[test]
+fn the_projection_of_a_large_slot_round_fits_the_stock() {
+    use scx_local::Motion;
+    use scx_num::fmath;
+    let plate = block([-50., -50., 0.], [100., 100., 20.]);
+    let b = cut(&plate, &slot([-16., 0.], [16., 0.], 6.));
+    let b = fillet(&b, &[[0., 6., 20.]], 8.);
+    let top = face_at(&b, [35., 0., 20.]);
+    let bottom = face_at(&b, [35., 0., 0.]);
+    let low = face_at(&b, [22., 0., 4.]);
+    let high = face_at(&b, [-22., 0., 4.]);
+    with_cx(|cx| {
+        let azimuth = 60_f64.to_radians();
+        let m = Motion::Rotate {
+            point: Point3::new(0., 0., 20.),
+            axis: Vec3::new(fmath::cos(azimuth), fmath::sin(azimuth), 0.)
+                .normalized()
+                .unwrap(),
+            angle: 68_f64.to_radians(),
+        };
+        let out = scx_offset::direct::move_faces(&b, &[top], m, cx).unwrap();
+        assert!(out.changes.faces.kept(low).is_empty());
+        for f in [top, bottom, high] {
+            assert!(!out.changes.faces.kept(f).is_empty());
+        }
+        let zone = out.body.resolution().zone().mm();
+        assert!(out.body.vertices().all(|v| v.point().z >= -zone));
+        assert!(
+            scx_check::check(&out.body, cx, Scope::Full)
+                .unwrap()
+                .is_clean()
+        );
+        assert!(vol(&out.body) > 0.);
+    });
+}

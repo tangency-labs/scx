@@ -6,6 +6,12 @@
 //! supports even when a strict local move would leave a sharp intersection.
 //! A planar end that runs past the opposite end can change the number of
 //! walls. A translated feature can open on the outside or leave altogether.
+//! A straight through cut in a single slab may also turn or move across
+//! another opening. A drag along the rulings leaves the cut unchanged.
+//! For a translation of two or more walls the caller can omit planar
+//! sides of that same opening that only slide within their own planes.
+//! Independent plane replacements may also turn a polygonal opening.
+//! The old and new normal sections must agree under one rigid motion.
 //! The result includes every separated solid (see [`Brep::lumps`]), even
 //! a small corner left beyond a cut. A zero-thickness contact may be
 //! refused. Advance the motion on the original body across that sample.
@@ -95,6 +101,7 @@ pub(crate) mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
+mod walls;
 mod window;
 
 /// Move a selection as one operation, preserving the sizes of recognised
@@ -159,7 +166,16 @@ pub fn delete_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     validate(body, faces, cx)?;
-    evaluate(cx, |cx| crate::blends::heal_picked(body, faces, cx))
+    evaluate(cx, |cx| {
+        let mut budget = cx.budget();
+        if let Some(stock) = walls::prepare(body, faces, cx, &mut budget)? {
+            let next = cx.metered(&mut budget, |cx| {
+                crate::blends::heal_picked(&stock.body, faces, cx)
+            })?;
+            return Ok(stock.then(next));
+        }
+        crate::blends::heal_picked(body, faces, cx)
+    })
 }
 
 /// Replace supports together. A hinge edit supplies the new plane through
@@ -284,6 +300,23 @@ fn edit(
     validate(body, faces, cx)?;
     evaluate(cx, |cx| {
         let mut budget = cx.budget();
+        let changes = match request {
+            Request::Motion(Motion::Translate(v)) => v != Vec3::ZERO,
+            Request::Motion(Motion::Offset(d)) => d.mm() != 0.,
+            Request::Motion(Motion::Rotate { angle, .. }) => angle != 0.,
+            Request::Motion(Motion::TurnThenShift { angle, shift, .. }) => {
+                angle != 0. || shift != Vec3::ZERO
+            }
+            Request::Supports(replacements) => replacements
+                .iter()
+                .any(|(id, s)| body.face(*id).is_some_and(|f| f.surface() != s)),
+        };
+        if changes && let Some(stock) = walls::prepare(body, faces, cx, &mut budget)? {
+            let next = cx.metered(&mut budget, |cx| {
+                edit(&stock.body, faces, request, noted, cx)
+            })?;
+            return Ok(stock.then(next));
+        }
         let aside = cx.metered(&mut budget, |cx| {
             crate::blends::Aside::off(body, faces, &[], cx)
         })?;
@@ -402,7 +435,14 @@ fn as_faces(
     cx.metered(&mut budget, |cx| {
         let out = match (recut, turn) {
             (Some(recut), _) => recut.build(body, faces, cx, step)?,
-            (None, Some(turn)) => turn.once(body, cx, step)?,
+            (None, Some(turn)) => end::roll_past(
+                body,
+                faces,
+                request,
+                std::borrow::Cow::Owned(turn),
+                cx,
+                step,
+            )?,
             (None, None) => step(body, cx)?,
         };
         Relied::hold_noted(relied, noted, out, cx)
@@ -1467,7 +1507,16 @@ impl Prepared<'_> {
             (Some(recut), _) => {
                 cx.metered(&mut budget, |cx| recut.build(body, &self.faces, cx, step))?
             }
-            (None, Some(turn)) => turn.apply(body, cx, step)?,
+            (None, Some(turn)) => cx.metered(&mut budget, |cx| {
+                end::roll_past(
+                    body,
+                    &self.faces,
+                    Request::Motion(by),
+                    std::borrow::Cow::Borrowed(turn),
+                    cx,
+                    step,
+                )
+            })?,
             (None, None) => step(body, cx)?,
         };
         Relied::hold_noted(relied, noted, out, cx)
@@ -1576,6 +1625,32 @@ fn bare(
         })
     }) {
         return trim(body, faces, request, cx, &mut budget, false);
+    }
+    // A rigid change of a through section must be recognized before
+    // treating its wall displacements as independent offsets. At a
+    // crossing those can close one another or discard a clipped side.
+    if !faces.is_empty()
+        && matches!(
+            request,
+            Request::Supports(_)
+                | Request::Motion(
+                    Motion::Rotate { .. } | Motion::TurnThenShift { .. } | Motion::Translate(_)
+                )
+        )
+        // A lone tilted plane has no parallel displacement to close.
+        // Let the end clip classify it before looking for a channel.
+        && (faces.len() > 1 || levels(body, faces, request).is_some())
+        && let Some(mut made) = cx.metered(&mut budget, |cx| {
+            feature::polygon::turn(body, faces, request, cx)
+        })?
+    {
+        let shared = end::corner::shared::of(body, faces, cx, &mut budget)?;
+        end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut budget)?;
+        made.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..made.report
+        };
+        return Ok(own(made));
     }
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
@@ -1938,6 +2013,16 @@ fn without_corners(
         {
             return Ok(include(own(made), prior));
         }
+        // A turn of an open channel can name just its terminal.
+        // Parallel changes were already considered before closure.
+        if matches!(target, Some(Surface::Plane(_))) && levels(body, faces, request).is_none() {
+            let prior = remaining.used();
+            if let Some(made) = cx.metered(remaining, |cx| {
+                feature::polygon::turn(body, faces, request, cx)
+            })? {
+                return Ok(include(own(made), prior));
+            }
+        }
     }
     if faces.len() <= 3
         && faces.iter().any(|id| {
@@ -1982,6 +2067,23 @@ fn without_corners(
         let prior = remaining.used();
         if let Some(made) = cx.metered(remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
             return Ok(include(made, prior));
+        }
+    }
+    if let Request::Supports(targets) = request {
+        let prior = remaining.used();
+        if let Some(made) = feature::reopened::replace(body, faces, targets, cx, remaining)? {
+            return Ok(include(own(made), prior));
+        }
+    }
+    if let Request::Motion(
+        by @ (Motion::Rotate { .. } | Motion::TurnThenShift { .. } | Motion::Translate(_)),
+    ) = request
+    {
+        let prior = remaining.used();
+        if let Some(made) =
+            cx.metered(remaining, |cx| feature::through_prism(body, faces, by, cx))?
+        {
+            return Ok(include(own(made), prior));
         }
     }
     let prior = remaining.used();

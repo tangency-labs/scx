@@ -33,7 +33,7 @@ pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
 /// the caller, so this cannot be reused with a different set of faces.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Turn {
     carried: Vec<Carried>,
     sharp: Done<scx_local::Deleted>,
@@ -1551,6 +1551,97 @@ impl Turn {
         c.linked = true;
         c.size = AskSize::Radius(radius);
         Ok(())
+    }
+
+    /// The sharp prism and reach needed to roll a constant round on
+    /// just the chosen lid. Mixed corners and layered chains stay on
+    /// their ordinary reblend route.
+    pub(crate) fn rounded_lid(&self, lid: FaceId) -> Option<(&Brep, f64)> {
+        if self.corner.is_some() {
+            return None;
+        }
+        let mut reach = 0_f64;
+        for c in &self.carried {
+            let AskSize::Radius(radius) = c.size else {
+                return None;
+            };
+            if !c.supports.contains(&lid)
+                || c.section != Section::Circle
+                || c.picked
+                || c.stretches.is_some()
+            {
+                return None;
+            }
+            reach = reach.max(radius.mm());
+        }
+        (reach > 0.).then_some((&self.sharp.body, reach))
+    }
+
+    /// Only a round on a proved inner contour may disappear when
+    /// opening a bore through the floor. An outer rim (or an
+    /// ambiguous contact) keeps its original all-supports contract.
+    pub(crate) fn on_openings(&self, body: &Brep, lid: FaceId) -> bool {
+        let Some(face) = body.face(lid) else {
+            return false;
+        };
+        if face.loops().nth(1).is_none() {
+            return false;
+        }
+        let rounds: BTreeSet<_> = self.carried.iter().map(|c| c.face).collect();
+        let mut inner = BTreeSet::new();
+        for lp in face.loops() {
+            let inside = lp.record().is_outer(face.surface()) == Some(false);
+            for fin in lp.uses().flat_map(|u| u.edge().fins()) {
+                if rounds.contains(&fin.face) {
+                    if !inside {
+                        return false;
+                    }
+                    inner.insert(fin.face);
+                }
+            }
+        }
+        inner == rounds
+    }
+
+    /// On a prism with a single rolled lid, an entire wall may
+    /// already have left the stock. Keep the original removal and
+    /// its history, but roll only on walls still in the section.
+    pub(crate) fn cropped(
+        &self,
+        body: &Brep,
+        lid: FaceId,
+        mut outside: impl FnMut(scx_brep::Face<'_>, &Surface, &BTreeMap<FaceId, Length>) -> bool,
+    ) -> Option<(Self, BTreeSet<FaceId>)> {
+        let mut radii = BTreeMap::new();
+        for c in &self.carried {
+            let &id = c.supports.iter().find(|&&id| id != lid)?;
+            let AskSize::Radius(radius) = c.size else {
+                return None;
+            };
+            // Repeated or divided supports need their individual
+            // stretches, not a single envelope for the whole wall.
+            if radii.insert(id, radius).is_some() {
+                return None;
+            }
+        }
+        let mut walls = BTreeSet::new();
+        for c in &self.carried {
+            let &id = c.supports.iter().find(|&&id| id != lid)?;
+            let side = self.sharp.body.face(id)?;
+            if self.sharp.changes.faces.kept(id) == [id]
+                && outside(side, body.face(c.face)?.surface(), &radii)
+            {
+                walls.insert(id);
+            }
+        }
+        if walls.is_empty() || walls.len() == self.carried.len() {
+            return None;
+        }
+        let mut short = self.clone();
+        short
+            .carried
+            .retain(|c| !c.supports.iter().any(|id| walls.contains(id)));
+        Some((short, walls))
     }
 
     pub(crate) fn apply(

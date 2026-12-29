@@ -17,12 +17,22 @@ mod station;
 pub(super) use resize::resize;
 pub(super) mod taper;
 
+struct Plan {
+    lift: scx_num::vector3d::Vec3,
+    behind: bool,
+    base: FaceId,
+    toward_lid: scx_num::vector3d::Vec3,
+    minimum: f64,
+    cos: f64,
+}
+
 fn plan(
     b: &Brep,
     id: FaceId,
     target: &Surface,
     other: Option<&(FaceId, Surface)>,
-) -> Option<(scx_num::vector3d::Vec3, bool)> {
+    reach: f64,
+) -> Option<Plan> {
     let f = b.face(id)?;
     let (Surface::Plane(old), Surface::Plane(new)) = (f.surface(), target) else {
         return None;
@@ -107,14 +117,793 @@ fn plan(
     }
     // The target height above the fixed end is affine along the
     // projected stock box. Ordinary edits clear of the base stay local.
-    if minimum > b.resolution().zone().mm() || m.cross(axis).length() <= eps {
+    // Reserve room for a roll's centre when there is a carried radius.
+    if minimum > b.resolution().zone().mm() + reach / cos || m.cross(axis).length() <= eps {
         return None;
     }
     let step = lift + h;
     if !step.is_finite() || step * eps > b.resolution().zone().mm() {
         return None;
     }
-    Some((dir * step, side > 0.))
+    Some(Plan {
+        lift: dir * step,
+        behind: side > 0.,
+        base: base.id(),
+        toward_lid: dir,
+        minimum,
+        cos,
+    })
+}
+
+/// Order the constructions from the original rails alone. The reblend
+/// and section still have to meet their own geometric checks.
+fn reaches_base(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    fixed: scx_brep::Face<'_>,
+    plane: scx_surface::Plane,
+    toward_lid: scx_num::vector3d::Vec3,
+) -> bool {
+    // A round on a square-ended prism has its centre line
+    // directly under the old top rail. Read the rail's extent
+    // projected onto the base against the target plane.
+    let Surface::Plane(lower) = fixed.surface() else {
+        return false;
+    };
+    let Surface::Plane(old) = face.surface() else {
+        return false;
+    };
+    let eps = 64. * f64::EPSILON;
+    let normal = plane.frame().z().as_vec();
+    let outward = normal * normal.dot(toward_lid).signum();
+    let height = (old.frame().origin() - lower.frame().origin()).dot(toward_lid);
+    let raised = plane.frame().origin() + toward_lid * height;
+    // perf: when a centre crosses the base before its rail can
+    // run out, avoid rolling once on the cropped rail and again
+    // on full stock. A partly cropped round returning on itself
+    // well beyond the ball's reach can still use the local edit.
+    old.frame().z().as_vec().cross(toward_lid).length() <= eps
+        && face.uses().any(|u| {
+            let edge = u.edge();
+            let Some(other) = edge
+                .fins()
+                .find(|f| f.face != face.id())
+                .and_then(|f| body.face(f.face))
+            else {
+                return false;
+            };
+            let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return false;
+            };
+            let radius = match other.surface() {
+                Surface::Cylinder(c) if c.frame().z().as_vec().dot(toward_lid).abs() <= eps => {
+                    c.radius().mm()
+                }
+                Surface::Torus(t) if t.frame().z().as_vec().cross(toward_lid).length() <= eps => {
+                    t.minor().mm()
+                }
+                _ => return false,
+            };
+            scx_curve::circle_gap::distance_range(curve, *interval, raised, -outward)
+                .is_some_and(|(lo, hi)| hi <= radius || lo.abs() <= radius)
+        })
+}
+
+/// A whole round proven outside the section. The sharp wall itself
+/// must disappear in the cut too, as checked by its history below.
+struct Outside {
+    plane: scx_num::vector3d::Point3,
+    normal: scx_num::vector3d::Vec3,
+    base: FaceId,
+    lid: FaceId,
+    zone: f64,
+}
+
+impl Outside {
+    /// At a junction tangent along the ruling, the centre stays
+    /// on the same radial half-plane for every lid inclination.
+    /// On a cylindrical bore its projection therefore runs on the
+    /// base arc enlarged by the radius. If that projected path lies
+    /// strictly beyond the cut, the whole ball is below the base:
+    /// its centre lies another radius under the target (measured
+    /// normally), hence at least a radius lower along a ruling.
+    fn bore(
+        &self,
+        stock: &Brep,
+        wall: scx_brep::Face<'_>,
+        roll: &scx_surface::Torus,
+        radii: &std::collections::BTreeMap<FaceId, scx_num::units::Length>,
+    ) -> bool {
+        let Surface::Cylinder(c) = wall.surface() else {
+            return false;
+        };
+        let r = c.radius().mm();
+        let Some(radius) = radii.get(&wall.id()) else {
+            return false;
+        };
+        let reach = r + radius.mm();
+        if (reach - roll.major().mm()).abs() > self.zone {
+            return false;
+        }
+        let mut found = false;
+        for u in wall.uses() {
+            let edge = u.edge();
+            let Some(neighbour) = edge.fins().find(|f| f.face != wall.id()) else {
+                continue;
+            };
+            if neighbour.face == self.lid {
+                continue;
+            }
+            if neighbour.face == self.base {
+                let scx_brep::EdgeShape::Curve {
+                    curve: curve @ scx_curve::Curve::Circle(arc),
+                    interval,
+                } = edge.shape()
+                else {
+                    return false;
+                };
+                let Some((lo, _)) = scx_curve::circle_gap::distance_range(
+                    curve,
+                    *interval,
+                    self.plane,
+                    self.normal,
+                ) else {
+                    return false;
+                };
+                let d = (arc.frame().origin() - self.plane).dot(self.normal);
+                if !(lo > self.zone && d + (lo - d) * (reach / r) > self.zone * (1. + reach / r)) {
+                    return false;
+                }
+                found = true;
+            } else {
+                let Some((p, n)) = stock
+                    .face(neighbour.face)
+                    .and_then(scx_brep::Face::outward_flat)
+                else {
+                    return false;
+                };
+                let Some(other) = radii.get(&neighbour.face) else {
+                    return false;
+                };
+                if (other.mm() - radius.mm()).abs() > self.zone
+                    || !matches!(
+                        edge.shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Line(_),
+                            ..
+                        }
+                    )
+                    || ((c.frame().origin() - p).dot(n) - r).abs() > self.zone
+                    || [edge.start(), edge.end()].iter().any(|v| {
+                        let d = v.point() - c.frame().origin() + n * r;
+                        d.cross(c.frame().z().as_vec()).length() > self.zone
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+        found
+    }
+
+    /// Two tangent bores of the same carried size bound the straight
+    /// centre path at their rulings. For a contact already beyond
+    /// the cut, the centre moves farther out (k > 0) and at least
+    /// a radius below the floor. A mitre or another continuation
+    /// has no such bound and must use the whole projected stock.
+    fn between_bores(
+        stock: &Brep,
+        wall: scx_brep::Face<'_>,
+        radii: &std::collections::BTreeMap<FaceId, scx_num::units::Length>,
+        zone: f64,
+    ) -> bool {
+        let (Some((p, n)), Some(size)) = (wall.outward_flat(), radii.get(&wall.id())) else {
+            return false;
+        };
+        let mut sides = 0;
+        if wall.loops().count() != 1 || wall.uses().count() != 4 {
+            return false;
+        }
+        for u in wall.uses() {
+            let edge = u.edge();
+            if !matches!(
+                edge.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            ) {
+                return false;
+            }
+            let Some(other) = edge
+                .fins()
+                .find(|f| f.face != wall.id())
+                .and_then(|f| stock.face(f.face))
+            else {
+                return false;
+            };
+            if let Surface::Cylinder(c) = other.surface() {
+                let axis = c.frame().z().as_vec();
+                let radius = c.radius().mm();
+                if radii.get(&other.id()) != Some(size)
+                    || ((c.frame().origin() - p).dot(n) - radius).abs() > zone
+                    || [edge.start(), edge.end()].iter().any(|v| {
+                        (v.point() - c.frame().origin() + n * radius)
+                            .cross(axis)
+                            .length()
+                            > zone
+                    })
+                {
+                    return false;
+                }
+                sides += 1;
+            }
+        }
+        sides == 2
+    }
+
+    /// The roll is in the material half-space (x - p) . w <= 0.
+    /// Adding any nonnegative multiple of that expression gives
+    /// a lower bound on signed distance to the target. Choose the
+    /// multiplier cancelling the wall-normal component. The bound
+    /// is affine over the projected stock box. Along a ruling the
+    /// target distance can only increase.
+    fn flat(
+        &self,
+        fixed: scx_brep::Face<'_>,
+        toward_lid: scx_num::vector3d::Vec3,
+        bounds: scx_num::extent3d::Extent3d,
+        wall: scx_brep::Face<'_>,
+        roll: &scx_surface::Cylinder,
+        short: impl FnOnce() -> bool,
+    ) -> bool {
+        use scx_num::interval::Ivl;
+        let (Some((p, w)), Some((origin, _))) = (wall.outward_flat(), fixed.outward_flat()) else {
+            return false;
+        };
+        let k = -self.normal.dot(w);
+        if k <= 0. || (roll.frame().origin() - p).dot(w) >= -self.zone {
+            return false;
+        }
+        let dir = toward_lid.map(Ivl::from);
+        let at = self.plane.map(Ivl::from);
+        let from = origin.map(Ivl::from);
+        let a = w.map(Ivl::from);
+        let v = self.normal.map(Ivl::from);
+        let weight = Ivl::from(k);
+        let side = p.map(Ivl::from);
+        let beyond = |corner: scx_num::vector3d::Point3| {
+            let q = corner.map(Ivl::from);
+            let foot = q - dir * ((q - from).dot(dir) / dir.norm_squared());
+            let d = (foot - at).dot(v) + (foot - side).dot(a) * weight;
+            d.is_finite() && d.lo > (1. + k) * self.zone
+        };
+        bounds.corners().into_iter().all(beyond)
+            || (short()
+                && wall
+                    .uses()
+                    .all(|u| beyond(u.edge().start().point()) && beyond(u.edge().end().point())))
+    }
+}
+
+/// Replace the hidden end of a bore arc by the two tangents meeting
+/// over it. Used only on auxiliary stock. The roll keeps its radius;
+/// its locus on the untouched arc and the surviving flat is unchanged.
+struct Tangent {
+    lid: FaceId,
+    support: FaceId,
+    flat: FaceId,
+    frame: scx_num::frame::Frame,
+    region: scx_planar::Region,
+}
+
+impl Outside {
+    fn tangent(
+        &self,
+        stock: &Brep,
+        wall: scx_brep::Face<'_>,
+        roll: &scx_surface::Torus,
+        radii: &std::collections::BTreeMap<FaceId, scx_num::units::Length>,
+    ) -> Option<Tangent> {
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        let Surface::Cylinder(c) = wall.surface() else {
+            return None;
+        };
+        let r = c.radius().mm();
+        let b = radii.get(&wall.id())?.mm();
+        // An internal roll runs on the cylinder of radius r + b.
+        // On the inclined plane the centre follows an ellipse whose
+        // smallest curvature radius is (r + b) cos(inclination).
+        // A regular roll needs no change of working stock.
+        if (r + b - roll.major().mm()).abs() > self.zone
+            || (r + b) * c.frame().z().as_vec().dot(self.normal).abs() >= b
+        {
+            return None;
+        }
+        let mut rim = wall
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| e.fins().any(|f| f.face == self.base));
+        let arc = rim.next()?;
+        if rim.next().is_some() {
+            return None;
+        }
+        let scx_brep::EdgeShape::Curve {
+            curve: curve @ scx_curve::Curve::Circle(a),
+            interval,
+        } = arc.shape()
+        else {
+            return None;
+        };
+        let o = a.frame().origin();
+        let axis = c.frame().z().as_vec();
+        let g = (self.normal - axis * self.normal.dot(axis))
+            .normalized()?
+            .as_vec();
+        if (a.radius().mm() - r).abs() > self.zone
+            || (o - c.frame().origin()).cross(axis).length() > self.zone
+            || a.frame().z().as_vec().cross(axis).length() > 64. * f64::EPSILON
+            || interval.length() > core::f64::consts::PI + 64. * f64::EPSILON
+        {
+            return None;
+        }
+        for u in wall.uses() {
+            let e = u.edge();
+            let Some(flat) = e.fins().find(|f| f.face != wall.id()).map(|f| f.face) else {
+                continue;
+            };
+            if flat == self.lid || flat == self.base {
+                continue;
+            }
+            let (p, n) = stock.face(flat)?.outward_flat()?;
+            if (radii.get(&flat)?.mm() - b).abs() > self.zone
+                || ((o - p).dot(n) - r).abs() > self.zone
+                || !matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Line(_),
+                        ..
+                    }
+                )
+            {
+                return None;
+            }
+            let i = -n;
+            let at = o + i * r;
+            if ![e.start(), e.end()]
+                .iter()
+                .any(|v| (v.point() - at).length() <= self.zone)
+            {
+                return None;
+            }
+            // The arc starts at a tangent ruling. Orient the local
+            // y axis into the arc, even on a reversed periodic face.
+            let mid = curve.point(interval.mid()) - o;
+            let across = axis.cross(i).normalized()?.as_vec();
+            let j = across * across.dot(mid).signum();
+            let x = i.dot(g);
+            let y = j.dot(g);
+            if x <= 0. || y <= 0. {
+                continue;
+            }
+            // On the base, let d be signed distance to the new lid
+            // and e a radial direction on this bore. The centre of
+            // the roll is at projected radius r + b, one ball radius
+            // under the lid. Even its highest point stays below the
+            // floor if d(o + (r + b)e) + b (1 - cos) > 0.
+            let cos = axis.dot(self.normal).abs();
+            let at_axis = (o - self.plane).dot(self.normal);
+            let slope = self.normal.dot(g);
+            let clearance = at_axis + b * (1. - cos);
+            let swing = (r + b) * slope;
+            // Stay on the hidden side with clearance for the final
+            // distance test; do not extend beyond the normal diameter.
+            let a = ((2. * self.zone - clearance) / swing).max(0.);
+            if !a.is_finite() || a >= x {
+                continue;
+            }
+            let h = (1. - a * a).sqrt();
+            let mut cs = x * a - y * h;
+            let mut sn = y * a + x * h;
+            // The offset tangents meet at (r + b) tan(turn/2)
+            // along j. The straight roll's section lies normal to
+            // its centre line, inclined by at most the lid angle.
+            // A radius in that section projects at most b sin(angle)
+            // along j. Use the actual rim's support in that direction.
+            // This selects a candidate only: the tool and both
+            // neighbouring rolls still have to fit the stock.
+            let mut extent = f64::NEG_INFINITY;
+            for side in stock.face(self.base)?.uses() {
+                let scx_brep::EdgeShape::Curve { curve, interval } = side.edge().shape() else {
+                    return None;
+                };
+                let (_, far) = scx_curve::circle_gap::distance_range(curve, *interval, o, j)?;
+                extent = extent.max(far);
+            }
+            let limit = (extent - b * slope) / (r + b);
+            if !limit.is_finite() || limit <= 0. {
+                continue;
+            }
+            if sn > limit * (1. + cs) {
+                let den = 1. + limit * limit;
+                cs = (1. - limit * limit) / den;
+                sn = 2. * limit / den;
+            }
+            if !(cs > scx_num::fmath::cos(interval.length()) && sn > 0.) {
+                continue;
+            }
+            let end = i * cs + j * sn;
+            let rise = r * sn / (1. + cs);
+            let corner = at + j * rise;
+            // Between the two contacts the radial projection toward
+            // g has no interior minimum. Both the removed roll and
+            // the wall below it are hidden. The original flat is
+            // extended only into the low half-space. After sectioning
+            // check that neither the added wall nor its roll survives.
+            if [at, corner]
+                .into_iter()
+                .any(|q| (q - self.plane).dot(self.normal) <= self.zone)
+                || [i, end]
+                    .into_iter()
+                    .any(|e| clearance + swing * e.dot(g) <= self.zone)
+                || end.dot(j) * x <= end.dot(i) * y
+            {
+                continue;
+            }
+            let pts = [
+                Point2::new(0., 0.),
+                Point2::new(r, 0.),
+                Point2::new(r, rise),
+                Point2::new(r * cs, r * sn),
+            ];
+            let edges = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(&p, &q)| Segment::line(p, q))
+                .collect();
+            let frame = Frame::new(o, axis * axis.dot(i.cross(j)).signum(), i)?;
+            return Some(Tangent {
+                lid: self.lid,
+                support: wall.id(),
+                flat,
+                frame,
+                region: Region::new(edges, Vec::new(), stock.resolution()).ok()?,
+            });
+        }
+        None
+    }
+}
+
+impl Tangent {
+    fn relieve(
+        &self,
+        stock: Done<Moved>,
+        base: FaceId,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Moved>, OffsetError> {
+        use scx_num::units::Length;
+        let mut budget = cx.budget();
+        let bad = || super::topology(&[self.support]);
+        let mut low = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for q in stock.body.bounding_box().ok_or_else(bad)?.corners() {
+            let h = self.frame.to_local(q).z;
+            low = low.min(h);
+            hi = hi.max(h);
+        }
+        let span = scx_make::Span::new(
+            Length::from_mm(low - (hi - low)),
+            Length::from_mm(hi + (hi - low)),
+        );
+        let tool = cx
+            .metered(&mut budget, |cx| {
+                scx_make::extrude(&self.region, &self.frame, span, cx)
+            })
+            .map_err(|e| super::feature::construction(&e))?;
+        let mut cut: Done<Moved> = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                crate::shell::solid_boolean(
+                    &stock.body,
+                    &tool.body,
+                    scx_boolean::BooleanOp::Subtract,
+                    cx,
+                )
+                .map_err(OffsetError::Boolean)
+            },
+            |d| Some(&d.report),
+        )?
+        .kind();
+        // Exactly two walls may change the contour. The tangent
+        // prolongs the old flat; its partner replaces only the end
+        // of the old cylindrical wall. Some cuts renumber that wall.
+        let f = &mut cut.changes.faces;
+        if !f.split.is_empty()
+            || f.removed.iter().any(|id| *id != self.support)
+            || f.replaced.iter().any(|(id, change)| {
+                *change != scx_brep::Touch::Boundary
+                    || ![base, self.lid, self.flat, self.support].contains(id)
+            })
+            || f.merged
+                .iter()
+                .any(|m| !m.absorbed.is_empty() || m.survivor != self.flat)
+        {
+            return Err(bad());
+        }
+        let kept = f.kept(self.support);
+        let &[cylinder] = kept.as_slice() else {
+            return Err(bad());
+        };
+        if !cut
+            .body
+            .face(cylinder)
+            .is_some_and(|w| matches!(w.surface(), Surface::Cylinder(_)))
+        {
+            return Err(bad());
+        }
+        let mut extra = f.created.iter_mut().filter(|(id, _)| *id != cylinder);
+        let Some((added, orig)) = extra.next() else {
+            return Err(bad());
+        };
+        if extra.next().is_some()
+            || !cut
+                .body
+                .face(*added)
+                .is_some_and(|w| matches!(w.surface(), Surface::Plane(_)))
+        {
+            return Err(bad());
+        }
+        // Both pieces of the cylinder carry the same radius. Their
+        // shared origin keeps the two requests together. Every other
+        // entity of the temporary cutter has no external operand.
+        *orig = Origins::new(vec![Origin::Face(self.support)]);
+        cut.changes = scx_brep::Changes::default().join(
+            &scx_brep::Changes::made(&tool.body),
+            cut.changes,
+            &cut.body,
+            scx_brep::Operand::from_raw(1),
+        );
+        Ok(stock.then(cut))
+    }
+
+    /// The new plane and the roll it carries must both disappear.
+    /// No part of the auxiliary mitre may reach the restored floor.
+    fn disposable(&self, made: &Done<Moved>, base: FaceId) -> Option<[FaceId; 2]> {
+        let kept = made.changes.faces.kept(self.support);
+        let [a, b] = kept.as_slice() else { return None };
+        let (plane, arc) = if matches!(made.body.face(*a)?.surface(), Surface::Plane(_)) {
+            (*a, *b)
+        } else {
+            (*b, *a)
+        };
+        let side = made.body.face(plane)?;
+        if !matches!(side.surface(), Surface::Plane(_))
+            || !matches!(made.body.face(arc)?.surface(), Surface::Cylinder(_))
+        {
+            return None;
+        }
+        let mut neighbours = side
+            .uses()
+            .flat_map(|u| u.edge().fins())
+            .map(|f| f.face)
+            .filter(|&f| f != plane)
+            .collect::<BTreeSet<_>>();
+        if !neighbours.remove(&arc) || !neighbours.remove(&base) || !neighbours.remove(&self.flat) {
+            return None;
+        }
+        // A mitre may also touch the end of the neighbouring flat's
+        // roll. Its axis lies in that flat, not in this tangent.
+        let (_, n) = side.outward_flat()?;
+        let mut rolls = neighbours.into_iter().filter(|&id| {
+            matches!(made.body.face(id).map(scx_brep::Face::surface),
+            Some(Surface::Cylinder(c)) if c.frame().z().as_vec().dot(n).abs()<=64.*f64::EPSILON)
+        });
+        let roll = rolls.next()?;
+        rolls.next().is_none().then_some([plane, roll])
+    }
+}
+
+/// A round carried by the lid can meet the base before its rail has
+/// room to run out. Roll it on the full prism first, then section at
+/// precisely the original base. The extrusion proof excludes shelves,
+/// lateral openings, and any second shell.
+pub(super) fn roll_past(
+    body: &Brep,
+    faces: &[FaceId],
+    request: super::Request<'_>,
+    turn: std::borrow::Cow<'_, crate::blends::Turn>,
+    cx: &mut Cx<'_>,
+    step: impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
+) -> Result<Done<Moved>, OffsetError> {
+    let ready = (|| {
+        let &[lid] = faces else { return None };
+        let (sharp, r) = turn.rounded_lid(lid)?;
+        let opening = turn.on_openings(body, lid);
+        if !opening && matches!(turn, std::borrow::Cow::Borrowed(_)) {
+            return None;
+        }
+        let plane = super::rim_target(body, lid, request)?;
+        let target = Surface::Plane(plane);
+        let Plan {
+            base,
+            minimum,
+            cos,
+            toward_lid,
+            ..
+        } = plan(sharp, lid, &target, None, if opening { r } else { 0. })?;
+        let fixed = body.face(base)?;
+        if fixed.surface() != sharp.face(base)?.surface() {
+            return None;
+        }
+        // The ball centre is at most r below the target, its lowest
+        // point another r below that. Project the clearance onto the
+        // rulings. The temporary face is strictly below both envelopes.
+        let depth = (2. * r + body.resolution().zone().mm()) / cos - minimum;
+        if !(depth > 0. && depth * 64. * f64::EPSILON <= body.resolution().zone().mm()) {
+            return None;
+        }
+        let past = opening && reaches_base(body, body.face(lid)?, fixed, plane, toward_lid);
+        let n = plane.frame().z().as_vec();
+        let outside = Outside {
+            plane: plane.frame().origin(),
+            normal: n * n.dot(toward_lid).signum(),
+            base,
+            lid,
+            zone: body.resolution().zone().mm(),
+        };
+        let bounds = sharp.bounding_box()?;
+        let mut relief = None;
+        let cropped = past
+            .then(|| {
+                turn.cropped(body, lid, |wall, roll, radii| match roll {
+                    Surface::Cylinder(c) => {
+                        outside.flat(fixed, toward_lid, bounds, wall, c, || {
+                            Outside::between_bores(sharp, wall, radii, outside.zone)
+                        })
+                    }
+                    Surface::Torus(t) => {
+                        if relief.is_none() {
+                            relief = outside.tangent(sharp, wall, t, radii);
+                        }
+                        outside.bore(sharp, wall, t, radii)
+                    }
+                    _ => false,
+                })
+            })
+            .flatten();
+        Some((
+            base,
+            fixed,
+            toward_lid * (-depth),
+            past,
+            cropped,
+            opening,
+            relief,
+        ))
+    })();
+    let Some((base, fixed, delta, past, cropped, opening, relief)) = ready else {
+        return match turn {
+            std::borrow::Cow::Borrowed(t) => t.apply(body, cx, step),
+            std::borrow::Cow::Owned(t) => t.once(body, cx, step),
+        };
+    };
+    let mut budget = cx.budget();
+    if !past || cropped.is_some() {
+        let mark = cx.scratch.owed_mark();
+        let local = cropped.as_ref().map_or(&*turn, |(cut, _)| cut);
+        match cx.metered(&mut budget, |cx| local.apply(body, cx, &step)) {
+            Ok(made)
+                if cropped.as_ref().is_some_and(|(_, walls)| {
+                    walls
+                        .iter()
+                        .any(|&w| !made.changes.faces.kept(w).is_empty())
+                }) =>
+            {
+                let _ = cx.scratch.take_owed(mark);
+            }
+            Err(e) if e.spent() => return Err(e),
+            // A whole rail can be swallowed before the reblend is
+            // even asked. Restore it on extended stock in either case.
+            Err(OffsetError::Unsupported(crate::OffsetUnsupported::Blend {
+                why: crate::BlendWhy::NoEdge,
+                ..
+            })) if opening => {
+                let _ = cx.scratch.take_owed(mark);
+            }
+            Err(OffsetError::Reblend(_)) => {
+                let _ = cx.scratch.take_owed(mark);
+            }
+            other => return other,
+        }
+    }
+    let roll = |sharp: &Brep, cx: &mut Cx<'_>, tangent: Option<&Tangent>| {
+        let mut left = cx.budget();
+        let mut stock = super::stage(
+            cx,
+            &mut left,
+            |cx| {
+                scx_local::move_faces_unread(sharp, &[base], Motion::Translate(delta), cx)
+                    .map_err(OffsetError::of_move)
+            },
+            |done| Some(&done.report),
+        )?;
+        stock.report.closed.clear();
+        if let Some(extra) = tangent {
+            stock = cx.metered(&mut left, |cx| extra.relieve(stock, base, cx))?;
+        }
+        let tilted = cx.metered(&mut left, |cx| step(&stock.body, cx))?;
+        Ok(stock.then(tilted))
+    };
+    let mut extended = None;
+    if let Some(extra) = relief {
+        let mark = cx.scratch.owed_mark();
+        let made = cx.metered(&mut budget, |cx| {
+            turn.apply(body, cx, |stock, cx| roll(stock, cx, Some(&extra)))
+        });
+        match made {
+            Err(e) if e.spent() => return Err(e),
+            Err(_) => {}
+            Ok(out) => {
+                if let Some(ids) = extra.disposable(&out, base) {
+                    extended = Some((out, Some(ids)));
+                }
+            }
+        }
+        if extended.is_none() {
+            let _ = cx.scratch.take_owed(mark);
+        }
+    }
+    let (made, temporary) = match extended {
+        Some(ready) => ready,
+        None => (
+            cx.metered(&mut budget, |cx| {
+                turn.into_owned()
+                    .once(body, cx, |stock, cx| roll(stock, cx, None))
+            })?,
+            None,
+        ),
+    };
+    let behind = fixed.shell(FaceSide::Back).region().is_solid();
+    // The full roll was gated, including all its pairs. A plain
+    // section only restricts its faces. Carry proven old joints through
+    // this cut, then compose history back to the original body. An
+    // unresolved pair on the stock precludes reusing its check.
+    let restricted = made.body.face(base).is_some()
+        && !made.body.noted().iter().any(|b| {
+            b.debts()
+                .sampled()
+                .any(|o| o == scx_num::cert::Owed::EditPairs)
+        });
+    if restricted || temporary.is_some() {
+        let stock = Done::new(
+            made.body.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(0),
+        );
+        let restore = super::Request::Motion(Motion::Translate(-delta));
+        let cut = section(
+            stock,
+            base,
+            fixed.surface(),
+            behind,
+            restricted.then_some((restore, Stock::Restricted(&made.body))),
+            cx,
+            budget,
+        )?
+        .ok_or_else(|| super::topology(faces))?;
+        if temporary.is_some_and(|ids| {
+            ids.into_iter()
+                .any(|id| !cut.changes.faces.kept(id).is_empty())
+        }) {
+            return Err(super::topology(faces));
+        }
+        return Ok(made.then(cut));
+    }
+    section(made, base, fixed.surface(), behind, None, cx, budget)?
+        .ok_or_else(|| super::topology(faces))
 }
 
 pub(super) fn trim(
@@ -127,7 +916,7 @@ pub(super) fn trim(
     if let Some(done) = reopen::part(b, id, target, other, cx)? {
         return Ok(Some(done));
     }
-    let Some((lift, behind)) = plan(b, id, target, other) else {
+    let Some(Plan { lift, behind, .. }) = plan(b, id, target, other, 0.) else {
         return Ok(None);
     };
     let mut budget = cx.budget();

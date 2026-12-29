@@ -208,6 +208,328 @@ fn bore(body: &Brep, id: FaceId) -> Option<(scx_brep::Face<'_>, &scx_surface::Cy
         .then_some((wall, c))
 }
 
+/// A caller may omit the two sides of a slot that slide in their own
+/// planes. Add a missing side only on the same closed inner rim as all
+/// picks, and only if the given translation preserves its plane exactly.
+fn rim_walls(body: &Brep, ids: &[FaceId], v: Vec3) -> Option<Vec<FaceId>> {
+    use scx_num::expansion::{dot3, vec3};
+    if ids.len() < 2 || !v.is_finite() {
+        return None;
+    }
+    let selected: BTreeSet<_> = ids.iter().copied().collect();
+    if selected.len() != ids.len() {
+        return None;
+    }
+    let motion = vec3(v);
+    let first = body.face(*selected.first()?)?;
+    for (id, _) in side_rims(first) {
+        let cap = body.face(id)?;
+        if !matches!(cap.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        for lp in cap.loops() {
+            if lp.record().is_outer(cap.surface()) != Some(false) {
+                continue;
+            }
+            let walls: BTreeSet<_> = lp
+                .uses()
+                .flat_map(|u| u.edge().fins().map(|fin| fin.face))
+                .filter(|&f| f != id)
+                .collect();
+            if walls.len() > selected.len()
+                && walls.is_superset(&selected)
+                && walls.difference(&selected).all(|&f| {
+                    body.face(f).is_some_and(|wall| match wall.surface() {
+                        Surface::Plane(p) => {
+                            dot3(&motion, &vec3(p.frame().z().as_vec())).sign() == 0
+                        }
+                        _ => false,
+                    })
+                })
+            {
+                return Some(walls.into_iter().collect());
+            }
+        }
+    }
+    None
+}
+
+pub(super) mod polygon;
+
+/// A single, straight cut can be carried through a plate. Both ends of
+/// *every* wall must be on the same pair of caps. This rules out a blind
+/// floor, a taper, a shelf, a second storey and a second piece of stock.
+struct Slab {
+    cap: FaceId,
+    frame: Frame,
+    outline: Vec<super::shoulder::Piece>,
+    round_only: bool,
+}
+
+fn slab(
+    body: &Brep,
+    ids: &[FaceId],
+    map: &Affine,
+    ruling: Option<Vec3>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Slab>, OffsetError> {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    if ids.len() == 1 && ids.first().and_then(|&id| bore(body, id)).is_none() {
+        return Ok(None);
+    }
+    let Some((picked, supports)) = bounded(body, ids, Vec3::ZERO) else {
+        return Ok(None);
+    };
+    if picked.len() != ids.len() || supports.len() != 2 || body.lumps().count() != 1 {
+        return Ok(None);
+    }
+    let Some(face) = supports.first().and_then(|&id| body.face(id)) else {
+        return Ok(None);
+    };
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(None);
+    };
+    let axis = plane.frame().z().as_vec();
+    let mut rims = face.loops().filter(|l| {
+        l.uses().any(|u| {
+            u.edge()
+                .fins()
+                .any(|fin| picked.binary_search(&fin.face).is_ok())
+        })
+    });
+    let Some(lp) = rims.next() else {
+        return Ok(None);
+    };
+    if rims.next().is_some() || lp.uses().count() != picked.len() {
+        return Ok(None);
+    }
+    // Keep the existing section route for moving circles among circles.
+    let line = |edge: scx_brep::Edge<'_>| {
+        matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        )
+    };
+    let round_only = !face.loops().any(|l| {
+        l.record().is_outer(face.surface()) == Some(false) && l.uses().any(|u| line(u.edge()))
+    });
+    // A roundoff-level direction difference must also be negligible
+    // over the entire construction, including its extension beyond the box.
+    let Some(bounds) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let reach = 4. * bounds.max_length()
+        + bounds.max_dimension()
+        + map.apply(plane.frame().origin()).max_dimension();
+    let eps = 64. * f64::EPSILON;
+    if !reach.is_finite() || eps * reach > body.resolution().zone().mm() {
+        return Ok(None);
+    }
+    for f in body.faces() {
+        super::tick(cx, budget)?;
+        if f.shell(FaceSide::Front).region().is_solid()
+            == f.shell(FaceSide::Back).region().is_solid()
+        {
+            return Ok(None);
+        }
+        if supports.contains(&f.id()) {
+            let Surface::Plane(p) = f.surface() else {
+                return Ok(None);
+            };
+            if p.frame().z().as_vec().cross(axis).length() > eps {
+                return Ok(None);
+            }
+            continue;
+        }
+        // An existing polygonal bore may already be oblique. Its
+        // direction is certified independently of the slab's ruling.
+        let axis = ruling
+            .filter(|_| picked.binary_search(&f.id()).is_ok())
+            .unwrap_or(axis);
+        let circular = match f.surface() {
+            Surface::Plane(p) if p.frame().z().as_vec().dot(axis).abs() <= eps => false,
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(axis).length() <= eps => true,
+            _ => return Ok(None),
+        };
+        if f.loops().count() != 1 || f.uses().count() != 4 {
+            return Ok(None);
+        }
+        let mut ends = BTreeSet::new();
+        for u in f.uses() {
+            let e = u.edge();
+            if e.fins().len() != 2 {
+                return Ok(None);
+            }
+            if let Some(cap) = e.fins().find(|fin| supports.contains(&fin.face)) {
+                if !ends.insert(cap.face)
+                    || if circular {
+                        !matches!(
+                            e.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            }
+                        )
+                    } else {
+                        !line(e)
+                    }
+                {
+                    return Ok(None);
+                }
+            } else if !line(e)
+                || (e.end().point() - e.start().point()).cross(axis).length()
+                    > body.resolution().zone().mm()
+            {
+                return Ok(None);
+            }
+        }
+        if ends != supports {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Slab {
+        cap: face.id(),
+        frame: *plane.frame(),
+        outline: super::shoulder::pieces(lp.uses()),
+        round_only,
+    }))
+}
+
+/// Carry the original section through the healed slab. The selected
+/// supports continue along the transformed ruling, so an axial component
+/// of a free drag cannot truncate the cut. For a tilt, bound both ends
+/// in the new frame, not at the two original mouth heights.
+pub(super) fn through_prism(
+    body: &Brep,
+    ids: &[FaceId],
+    by: scx_local::Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let Some(mut map) = by.rigid() else {
+        return Ok(None);
+    };
+    // Rotating a bore about itself leaves both its axis and support
+    // fixed. Preserve the local no-op path, including its face ids.
+    if let [id] = ids
+        && let Some((_, c)) = bore(body, *id)
+        && map.apply_vec(c.frame().z().as_vec()) == c.frame().z().as_vec()
+        && map.apply(c.frame().origin()) == c.frame().origin()
+    {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let more = match by {
+        scx_local::Motion::Translate(v) => rim_walls(body, ids, v),
+        _ => None,
+    };
+    let ids = more.as_deref().unwrap_or(ids);
+    let Some(slab) = slab(body, ids, &map, None, cx, &mut budget)? else {
+        return reopened::turn(body, ids, &map, cx, &mut budget);
+    };
+    let axis = slab.frame.z().as_vec();
+    if let scx_local::Motion::Translate(v) = by {
+        let delta = v - axis * (v.dot(axis) / axis.dot(axis));
+        if !delta.is_finite() || delta.length() == 0. {
+            return Ok(None);
+        }
+        if slab.round_only && v.dot(axis) == 0. {
+            return Ok(None);
+        }
+        if slab.round_only {
+            return cx.metered(&mut budget, |cx| translate(body, ids, delta, cx));
+        }
+        map = Affine::translation(delta);
+    }
+    cut_prism(body, ids, &slab, map, cx, &mut budget)
+}
+
+fn cut_prism(
+    body: &Brep,
+    ids: &[FaceId],
+    slab: &Slab,
+    map: Affine,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let axis = slab.frame.z().as_vec();
+    let (frame, _) = slab
+        .frame
+        .transformed(&map)
+        .ok_or_else(|| super::topology(ids))?;
+    let section = super::shoulder::profile(body, slab.cap, &slab.outline, &slab.frame, cx, budget)?;
+    let base = super::stage(
+        cx,
+        budget,
+        |cx| scx_local::delete_picks_alone(body, ids, cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )?;
+    if let [id] = ids
+        && let Some((_, c)) = bore(body, *id)
+        && frame.z().as_vec().cross(axis).length() <= 64. * f64::EPSILON
+    {
+        let o = c.frame().origin();
+        if internal_contact(body, &base.body, ids, map.apply(o) - o) {
+            return Err(super::topology(ids));
+        }
+    }
+    let mut base: Done<Moved> = base.kind();
+    let zone = body.resolution().zone().mm();
+    if base.body.edges().any(|e| {
+        e.accuracy().is_some_and(|r| {
+            matches!(r.basis, scx_num::Basis::Measured) && r.acc.length().mm() > zone
+        })
+    }) && let Some(measured) = measured::lines(&base.body, cx, budget)?
+    {
+        base = base.then(measured);
+    }
+    let cut = subtract_section(&base.body, ids, &section, &frame, cx, budget)?;
+    cx.metered(budget, |cx| finish(body, ids, &map, base.then(cut), cx))
+}
+
+fn subtract_section(
+    stock: &Brep,
+    ids: &[FaceId],
+    section: &scx_planar::CurveRegion,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let bounds = stock.bounding_box().ok_or(OffsetError::NoSolid)?;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in bounds.corners() {
+        let z = (p - frame.origin()).dot(frame.z().as_vec());
+        lo = lo.min(z);
+        hi = hi.max(z);
+    }
+    let reach = bounds.max_length();
+    let span = scx_make::Span::new(Length::from_mm(lo - reach), Length::from_mm(hi + reach));
+    let tool = cx
+        .metered(budget, |cx| {
+            scx_make::extrude_joined(&section.region, &section.joins, frame, span, cx)
+        })
+        .map_err(|e| construction(&e))?;
+    let cut = super::stage(
+        cx,
+        budget,
+        |cx| {
+            scx_boolean::boolean(stock, &tool.body, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)
+        },
+        |d| Some(&d.report),
+    )?;
+    cx.metered(budget, |cx| {
+        contact::accept(stock, &cut.body, &cut.changes, ids, cx)
+    })?;
+
+    Ok(cut.kind())
+}
+
 pub(super) fn translate(
     body: &Brep,
     ids: &[FaceId],
@@ -1185,43 +1507,66 @@ fn through(
         |base| base.as_ref().map(|d| &d.report),
     )?;
     let Some(base) = base else { return Ok(None) };
-    let bounds = base.body.bounding_box().ok_or(OffsetError::NoSolid)?;
-    let o = c.frame().origin() + v;
-    let axis = c.frame().z().as_vec();
+    let cut = drill(
+        &base.body,
+        ids,
+        c,
+        &Affine::translation(v),
+        depth,
+        cx,
+        &mut budget,
+    )?;
+    cx.metered(&mut budget, |cx| {
+        finish(body, ids, &Affine::translation(v), base.then(cut), cx)
+    })
+}
+
+/// Extend the unbounded ends of a cylindrical cutter past all the stock.
+fn drill(
+    stock: &Brep,
+    ids: &[FaceId],
+    c: &scx_surface::Cylinder,
+    map: &Affine,
+    depth: (Option<f64>, Option<f64>),
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let bounds = stock.bounding_box().ok_or(OffsetError::NoSolid)?;
+    let (support, _) = c
+        .frame()
+        .transformed(map)
+        .ok_or_else(|| super::topology(ids))?;
+    let o = support.origin();
+    let radius = c.radius();
+    let axis = support.z().as_vec();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in bounds.corners() {
         let z = (p - o).dot(axis);
         lo = lo.min(z);
         hi = hi.max(z);
     }
-    lo = depth.0.unwrap_or_else(|| lo - c.radius().mm());
-    hi = depth.1.unwrap_or_else(|| hi + c.radius().mm());
-    let frame = Frame::new(o + axis * lo, axis, c.frame().x().as_vec())
+    lo = depth.0.unwrap_or_else(|| lo - radius.mm());
+    hi = depth.1.unwrap_or_else(|| hi + radius.mm());
+    let frame = Frame::new(o + axis * lo, axis, support.x().as_vec())
         .ok_or_else(|| super::topology(ids))?;
     let tool = cx
-        .metered(&mut budget, |cx| {
-            scx_make::cylinder(&frame, c.radius(), Length::from_mm(hi - lo), cx)
+        .metered(budget, |cx| {
+            scx_make::cylinder(&frame, radius, Length::from_mm(hi - lo), cx)
         })
         .map_err(|e| construction(&e))?;
     let cut = super::stage(
         cx,
-        &mut budget,
+        budget,
         |cx| {
-            scx_boolean::boolean(&base.body, &tool.body, BooleanOp::Subtract, cx)
+            scx_boolean::boolean(stock, &tool.body, BooleanOp::Subtract, cx)
                 .map_err(OffsetError::Boolean)
         },
         |d| Some(&d.report),
     )?;
-    cx.metered(&mut budget, |cx| {
-        contact::accept(&base.body, &cut.body, &cut.changes, ids, cx)?;
-        finish(
-            body,
-            ids,
-            &Affine::translation(v),
-            base.then(cut.kind()),
-            cx,
-        )
-    })
+    cx.metered(budget, |cx| {
+        contact::accept(stock, &cut.body, &cut.changes, ids, cx)
+    })?;
+    Ok(cut.kind())
 }
 
 /// The other face at each edge of `wall`, and the edge.
@@ -1711,6 +2056,9 @@ fn finish_on(
 }
 
 mod contact;
+mod equivalent;
+mod measured;
+pub(super) mod reopened;
 pub(super) mod ridge;
 mod section;
 mod stepped;
