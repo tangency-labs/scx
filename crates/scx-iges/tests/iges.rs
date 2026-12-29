@@ -1817,12 +1817,18 @@ fn a_spline_of_little_weight_is_written_where_the_body_has_it() {
 /// millimetre short is not moved: the gap stays open and is counted.
 #[test]
 fn a_spline_trim_piece_is_closed_onto_its_corner() {
-    // The straight edge as a rational quadratic, its middle weight 3.
+    // The straight edge as a rational quadratic, each of its weights another: 2 at the origin,
+    // whichever end the piece begins at.
     let conic = |f: &mut Iges, a: V, b: V| {
         let mid: V = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
         let mut q: Vec<String> = ["2", "2", "1", "0", "0", "0"].map(str::to_owned).to_vec();
         q.extend(Iges::reals(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
-        q.extend(Iges::reals(&[1.0, 3.0, 1.0]));
+        let weights = if a[1] < b[1] {
+            [2.0, 3.0, 5.0]
+        } else {
+            [5.0, 3.0, 2.0]
+        };
+        q.extend(Iges::reals(&weights));
         q.extend(Iges::reals(&[a, mid, b].concat()));
         q.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
         f.add(126, 0, 0, &q)
@@ -1850,6 +1856,11 @@ fn a_spline_trim_piece_is_closed_onto_its_corner() {
                 assert_eq!(bodies.len(), 1, "{what}");
                 close(vol(bodies[0]), 6000.0, 1e-9);
                 close(surface_area(bodies[0]), 2200.0, 1e-9);
+                let text = scx_p21::write(&tr.exchange).unwrap();
+                let kept = ["(2.,3.,5.)", "(5.,3.,2.)"]
+                    .iter()
+                    .any(|w| text.contains(w));
+                assert!(kept, "{what}: the weights");
             } else {
                 let text = scx_p21::write(&tr.exchange).unwrap();
                 assert!(!text.contains("CLOSED_SHELL"), "{what}: the gap was closed");
