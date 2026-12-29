@@ -2230,3 +2230,34 @@ fn the_linear_ruling_keeps_the_interval_table_bit_for_bit() {
         }
     }
 }
+
+/// A cubic has the same rows with exact and general scratch lengths.
+/// Exercise both sides of repeated knots, extrapolation and zero spans.
+#[test]
+fn cubic_rows_match_the_general_interval_table() {
+    let sentinel = Ivl::new(-8., 7.);
+    let knots = [0., 0., 0., 0., 0.125, 0.125, 0.5, 0.5, 0.5, 1., 1., 1., 1.];
+    for k in 3..knots.len() - 4 {
+        for x in [
+            Ivl::from(knots[k]),
+            Ivl::from(knots[k + 1]),
+            Ivl::new(-0.02, 0.02),
+            Ivl::from(1.25),
+        ] {
+            for n in 0..=4 {
+                let (mut got, mut expected) = ([sentinel; 20], [sentinel; 20]);
+                let mut scratch = [sentinel; 36];
+                ders_basis(&knots, k, 3, n, x, &mut got, &mut scratch);
+                basis_table(&knots, k, 3, n, x, &mut expected, &mut [IZ; 32]);
+                assert_eq!(&scratch[32..], &[sentinel; 4]);
+                for (a, b) in got.into_iter().zip(expected) {
+                    assert_eq!(
+                        (a.lo.to_bits(), a.hi.to_bits()),
+                        (b.lo.to_bits(), b.hi.to_bits()),
+                        "span {k}, order {n}, x {x:?}"
+                    );
+                }
+            }
+        }
+    }
+}
