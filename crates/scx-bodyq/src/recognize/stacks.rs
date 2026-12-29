@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -271,7 +272,8 @@ pub fn stack_bores(
                         continue; // each pair once, over both buckets
                     }
                     meter.tick()?;
-                    let (Some(a), Some(b)) = (bore(i), bore(j)) else {
+                    // By index, whichever is found from the other: `apart` is not the same both ways.
+                    let (Some(a), Some(b)) = (bore(i.min(j)), bore(i.max(j))) else {
                         continue;
                     };
                     if axes_parallel(a, b, o.axis_tolerance) && apart(a, b) <= o.axis_tolerance {
@@ -549,7 +551,7 @@ impl Foot {
         let end = q + *b.axis * b.t[0];
         // Past a right angle there is no more to part by; the last term is for rounding.
         let sine = (tol / reach(b)).min(1.0);
-        let drift = tol + sine * (end.length() + tol) + 1e-12 * (q.length() + centre.length());
+        let drift = tol + sine * (norm(end) + tol) + 1e-12 * (norm(q) + norm(centre));
         if !(at.is_finite() && drift.is_finite()) {
             return None;
         }
@@ -566,6 +568,11 @@ impl Foot {
         let Vec3 { x, y, z } = self.at;
         [bucket(x, width), bucket(y, width), bucket(z, width)]
     }
+}
+
+/// The length of `v`, also where its square is past the largest number.
+fn norm(v: Vec3) -> f64 {
+    fmath::hypot(fmath::hypot(v.x, v.y), v.z)
 }
 
 /// The middle of the box of the bores' finite points; the origin where there is none.

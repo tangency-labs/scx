@@ -1190,6 +1190,50 @@ fn stacks_do_not_change_when_the_design_moves() {
     }
 }
 
+/// Two holes at the limit of `axis_tolerance` stack or not by themselves, wherever a third one is:
+/// it moves the middle the holes are looked for from, and with it which of the two finds the other.
+#[test]
+fn a_hole_elsewhere_changes_no_stack() {
+    let mut rng = scx_base::hash::Rng::new(5);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..4000 {
+        // The second hole leans, so that its far end is about the tolerance off.
+        let lean = 0.04 + some(0.01);
+        let a = hole([0.0; 3], [0.0, 1.0], 5.0);
+        let b = tilted(
+            [0.1001 - 2.0 * lean + some(1e-4), 0.0, 1.0],
+            [0.0, 2.0],
+            [lean, 0.0],
+        );
+        let pair = stacks(&[&[a], &[b]], &opts()).stacks.len();
+        stacked += pair;
+        for far in [
+            [100.0, 0.0, 150.0],
+            [-7.0, 40.0, -900.0],
+            [some(3e3), some(3e3), some(3e3)],
+        ] {
+            let c = hole(far, [0.0, 1.0], 5.0);
+            let s = stacks(&[&[a], &[b], &[c]], &opts());
+            assert_eq!(s.stacks.len(), pair, "round {round}, {b:?} beside {far:?}");
+        }
+    }
+    assert!((1000..3000).contains(&stacked), "{stacked} of 4000 stack");
+}
+
+/// Holes so far out that the square of their distance is no number are looked for as well.
+#[test]
+fn holes_past_the_square_root_of_the_largest_number_stack() {
+    for x in [1e150, 1e155, 1e300] {
+        let (a, b) = (
+            hole([x, 0.0, 0.0], [0.0, 5.0], 5.0),
+            hole([x, 0.0, 5.0], [0.0, 5.0], 5.0),
+        );
+        let s = stacks(&[&[a], &[b]], &opts());
+        assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "at {x}");
+    }
+}
+
 /// A plate of many holes over another takes about as many comparisons as it has holes, far from
 /// the origin as well.
 #[test]
