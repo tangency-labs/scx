@@ -773,6 +773,8 @@ struct Passage {
 /// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
 /// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
 /// a finer cut of the same edge, each piece still proved by its own box.
+/// A suffix of the resulting run whose boxes lie wholly outside the ball
+/// may be removed before bounding the directions.
 fn leaving(
     curve: &Curve,
     over: Extent1d,
@@ -806,13 +808,16 @@ fn leaving(
         len *= 2.0;
     }
     cuts.push(span);
+    let distance = |x0: f64, x1: f64| {
+        let (a, b) = (from_end(x0), from_end(x1));
+        let p = curve.enclose_over(a.min(b), a.max(b));
+        box_lower(v, &[p.x, p.y, p.z])
+    };
     let near = |cuts: &[f64], k: usize| {
         let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
             return false;
         };
-        let (a, b) = (from_end(x0), from_end(x1));
-        let p = curve.enclose_over(a.min(b), a.max(b));
-        box_lower(v, &[p.x, p.y, p.z]) <= r
+        distance(x0, x1) <= r
     };
     let mut pieces = cuts.len() - 1;
     let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
@@ -845,9 +850,7 @@ fn leaving(
         };
         let mut stack = vec![(x0, x1)];
         while let Some((y0, y1)) = stack.pop() {
-            let (a, b) = (from_end(y0), from_end(y1));
-            let p = curve.enclose_over(a.min(b), a.max(b));
-            if box_lower(v, &[p.x, p.y, p.z]) > r {
+            if distance(y0, y1) > r {
                 continue;
             }
             if y1 - y0 <= finest {
@@ -866,7 +869,29 @@ fn leaving(
     if run == 0 || run == pieces || !(run..pieces).all(past) {
         return None;
     }
-    let reach = *cuts.get(run)?;
+    // A doubled piece can reach back into the ball with its box
+    // alone. Its distant part can turn through a right angle, so
+    // including it in the derivative hull can lose the entire cone.
+    // Peel off only a contiguous suffix proved strictly outside.
+    // In particular a return into the ball keeps the approach to it,
+    // even if an earlier part of the curve is itself outside.
+    // perf: at most one box per halving down to the same resolution
+    // as above, before computing the finer derivative enclosures.
+    let mut reach = *cuts.get(run)?;
+    if run > 1 && !matches!(curve, Curve::Line(_)) {
+        let mut step = reach;
+        while step > finest {
+            step *= 0.5;
+            let x = reach - step;
+            if !(0.0 < x && x < reach) {
+                break;
+            }
+            let lower = distance(x, reach);
+            if lower.is_finite() && lower > r {
+                reach = x;
+            }
+        }
+    }
     let (a, b) = if at_start {
         (t0, from_end(reach))
     } else {
@@ -8491,6 +8516,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A right turn outside the ball cannot affect the cone of
+    /// directions inside it. The last doubled box straddles both the
+    /// sphere and the turn. Test the same edge from either end.
+    #[test]
+    fn a_distant_turn_does_not_widen_the_departure() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        for start in [true, false] {
+            let mut knots = vec![0., 0., 1.25, 4., 4.];
+            let mut points = vec![[0., 0., 0.], [1.25, 0., 0.], [1.25, 1.375, 0.]];
+            if !start {
+                knots.reverse();
+                for k in &mut knots {
+                    *k = 4. - *k;
+                }
+                points.reverse();
+            }
+            let knots = KnotVector::new(1, knots).unwrap();
+            let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+            let over = Extent1d::new(0., 4.).unwrap();
+            let v = Point3::new(0., 0., 0.);
+            let directions = leaving(&c, over, start, v, 1.).unwrap();
+            assert!(!directions.is_empty());
+            assert!(directions.iter().all(|d| d.x.lo > 0.));
+        }
+    }
+
+    /// The curve doubles back into the ball before finally leaving.
+    /// No suffix proof may erase the turn leading to that return.
+    #[test]
+    fn a_return_keeps_the_approach_to_the_ball() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1.125, 1.375, 4., 4.]).unwrap();
+        let points = vec![
+            [0., 0., 0.],
+            [1.125, 0., 0.],
+            [0.875, 0., 0.],
+            [3.5, 0., 0.],
+        ];
+        let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let over = Extent1d::new(0., 4.).unwrap();
+        let v = Point3::new(0., 0., 0.);
+        let directions = leaving(&c, over, true, v, 1.).unwrap();
+        assert!(directions.iter().any(|d| d.x.hi < 0.));
     }
 
     /// An arc that ends a short turn from where it starts leaves its start along its
