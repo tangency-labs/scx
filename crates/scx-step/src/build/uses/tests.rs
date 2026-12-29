@@ -214,6 +214,8 @@ enum First {
     Own,
     /// One 1 mm off the rim: the void is not flat.
     Off,
+    /// None: a net of points with rows of two lengths, which cannot be read.
+    Unread,
 }
 
 /// A solid of `kept` faces and `voids` voids of two faces, every one of them on one rim of `edges`
@@ -224,6 +226,12 @@ fn solid_on_one_rim(kept: usize, voids: usize, edges: usize, first: First) -> Ex
     let bound = text.add(&format!("FACE_OUTER_BOUND('',#{rim},.T.)"));
     let z = text.add("DIRECTION('',(0.,0.,1.))");
     let x = text.add("DIRECTION('',(1.,0.,0.))");
+    let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
+    let rows = format!("((#{p},#{p}),(#{p}))");
+    let knots = "(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.";
+    let net = text.add(&format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,{rows},.UNSPECIFIED.,.F.,.F.,.F.,{knots})"
+    ));
     let mut plane = |x_at: usize, z_at: usize| {
         let origin = text.add(&format!("CARTESIAN_POINT('',({x_at}.,0.,{z_at}.))"));
         let axes = text.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},#{z},#{x})"));
@@ -233,6 +241,7 @@ fn solid_on_one_rim(kept: usize, voids: usize, edges: usize, first: First) -> Ex
         First::Rim => vec![rims; voids],
         First::Own => (1..=voids).map(|k| plane(k, 0)).collect(),
         First::Off => vec![plane(0, 1); voids],
+        First::Unread => vec![net; voids],
     };
     let mut face = |on: u64| text.add(&format!("ADVANCED_FACE('',(#{bound}),#{on},.T.)"));
     let outer: Vec<u64> = (0..kept).map(|_| face(rims)).collect();
@@ -319,6 +328,27 @@ fn twice_the_flat_voids_on_one_loop_are_twice_the_work() {
     stop.set();
     let flat = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop)).flat(&body);
     assert_eq!(flat, Err(BuildError::Cancelled));
+}
+
+/// Voids on a surface that cannot be read are not flat. Each is charged before it is looked at, so
+/// a budget that runs out ends the search there too, and so does a stop.
+#[test]
+fn voids_on_no_plane_are_charged() {
+    const VOIDS: usize = 50;
+    let ex = solid_on_one_rim(1, VOIDS, 3, First::Unread);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let flat = |work: &mut Budget, stop: &Stop| {
+        Voids::new(&ex, &body, 1e-7, &uses, (work, stop)).flat(&body)
+    };
+    let (mut work, stop) = (Budget::new(VOIDS as u64), Stop::new());
+    assert!(flat(&mut work, &stop).unwrap().is_empty());
+    assert_eq!(work.used(), VOIDS as u64);
+    let short = flat(&mut Budget::new(VOIDS as u64 - 1), &stop);
+    assert!(matches!(short, Err(BuildError::Exhausted(_))), "{short:?}");
+    stop.set();
+    let stopped = flat(&mut Budget::unlimited(), &stop);
+    assert_eq!(stopped, Err(BuildError::Cancelled));
 }
 
 /// Four million uses out of a file of 2,000 edges are refused with no work by every way a body is

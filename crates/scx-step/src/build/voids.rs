@@ -80,6 +80,8 @@ pub(super) struct Voids<'a> {
     /// The body's allowance: how far a point may be off a plane, or past the outer shell's
     /// box, and still be within it (the pin's tolerance of the file).
     tol: f64,
+    /// The planes of the surfaces read, and `None` for one that is no plane or cannot be read.
+    planes: BTreeMap<u64, Option<Plane>>,
     /// The loops read, and `None` for one that cannot be read here.
     outlines: BTreeMap<u64, Option<Rc<Outline>>>,
     /// The curves read, and `None` for one that cannot be read or has no bounded hull.
@@ -91,7 +93,8 @@ pub(super) struct Voids<'a> {
     /// The uses looked at against a plane, and one for each bound of a loop already known: never
     /// more than the body has.
     asked: usize,
-    /// Charged one for each face looked at, and one for each point read or held against a plane.
+    /// Charged one for each void and each face looked at, and one for each point read or held against
+    /// a plane.
     work: &'a mut Budget,
     stop: &'a Stop,
 }
@@ -109,6 +112,7 @@ impl<'a> Voids<'a> {
             ex,
             reader: Reader::new(ex, body.context.units),
             tol,
+            planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
             curves: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -160,6 +164,7 @@ impl<'a> Voids<'a> {
     }
 
     fn is_flat(&mut self, faces: &[FacePlan]) -> Result<bool> {
+        self.charge(1)?;
         let Some(plane) = faces.first().and_then(|f| self.plane(f.surface)) else {
             return Ok(false);
         };
@@ -329,8 +334,18 @@ impl<'a> Voids<'a> {
     }
 
     /// The plane of the surface `id` where it is a `PLANE` (or a trimmed one): a point of it
-    /// and its normal. The face's sense does not matter here.
+    /// and its normal. The face's sense does not matter here. It is read the first time it is asked
+    /// for: the reader keeps no surface that it cannot read, and any number of faces may name one.
     fn plane(&mut self, id: u64) -> Option<Plane> {
+        if let Some(&known) = self.planes.get(&id) {
+            return known;
+        }
+        let plane = self.read_plane(id);
+        self.planes.insert(id, plane);
+        plane
+    }
+
+    fn read_plane(&mut self, id: u64) -> Option<Plane> {
         let read = self.reader.surface(id).ok()?;
         let (basis, _) = geom::untrimmed(&read);
         let file::Surface::Plane { position } = basis else {
