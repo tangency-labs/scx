@@ -1497,6 +1497,50 @@ fn led_face(blend: &Blend) -> Surface {
     Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
 }
 
+/// A face lies inside others in a record as deep as its readers go and no deeper: rounds each on
+/// the one before round-trip in both encodings with the plane under them the thirty-second
+/// surface, and one more is refused by both writers (`WriteCause::TooDeep`), not written into a
+/// record whose readers refuse it (`ReadCause::TooDeep`). A refusal leaves nothing behind that
+/// counts: a face beside others, not inside them, is the first again.
+#[test]
+fn faces_on_faces_past_the_cap_are_not_written() {
+    let on = |face: Surface| {
+        let plain = held(None);
+        let [a, b] = plain.supports().clone();
+        let a = Support::new(Arc::new(face), a.side(), a.rail().clone());
+        Blend::new(
+            [a, b],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap()
+    };
+    let mut face = led_face(&held(None));
+    for _ in 1..31 {
+        face = led_face(&on(face));
+    }
+    let (b, t) = (bin(&face), txt(&face));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == face);
+        assert!(bin(&back) == b && txt(&back) == t);
+    }
+    let past = led_face(&on(face.clone()));
+    let refused = |e: WriteError| {
+        assert_eq!(e.cause, WriteCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    };
+    let (mut w, mut tw) = (Writer::new(), TextWriter::new());
+    refused(past.put(&mut w).unwrap_err());
+    refused(past.put(&mut tw).unwrap_err());
+    // as deep as before: the writers count from none again
+    face.put(&mut w).unwrap();
+    face.put(&mut tw).unwrap();
+}
+
 /// Row `PF6768`: who wrote the record holds for a definition inside another. A chamfer held on
 /// a led chamfer's own face, each support led past its far end or its start, in version 23's
 /// spelling: read whole where neither lead is past the start, else refused at the tag of the

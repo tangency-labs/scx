@@ -19,13 +19,17 @@ use crate::wire::{Magic, Sink, Source, WrittenBy};
 #[derive(Debug, Clone, Default)]
 pub struct Writer {
     out: Vec<u8>,
+    depth: u32,
 }
 
 impl Writer {
     /// An empty writer.
     #[must_use]
     pub const fn new() -> Self {
-        Self { out: Vec::new() }
+        Self {
+            out: Vec::new(),
+            depth: 0,
+        }
     }
 
     /// The bytes written.
@@ -72,6 +76,10 @@ impl Sink for Writer {
         self.out.push(t.code());
     }
 
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
+    }
+
     fn line(&mut self) {}
 }
 
@@ -83,6 +91,7 @@ pub struct Reader<'a> {
     version: Option<u16>,
     by: WrittenBy,
     resolution: Resolution,
+    depth: u32,
 }
 
 impl<'a> Reader<'a> {
@@ -95,6 +104,7 @@ impl<'a> Reader<'a> {
             version: None,
             by: WrittenBy::Unstated,
             resolution: Resolution::DEFAULT,
+            depth: 0,
         }
     }
 
@@ -198,6 +208,10 @@ impl Source for Reader<'_> {
                 },
             )
         })
+    }
+
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
     }
 
     fn line(&mut self) {}

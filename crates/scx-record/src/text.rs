@@ -27,6 +27,7 @@ use crate::wire::{Magic, Sink, Source, WrittenBy};
 pub struct TextWriter {
     out: String,
     sep: char,
+    depth: u32,
 }
 
 impl Default for TextWriter {
@@ -42,6 +43,7 @@ impl TextWriter {
         Self {
             out: String::new(),
             sep: ' ',
+            depth: 0,
         }
     }
 
@@ -109,6 +111,10 @@ impl Sink for TextWriter {
         self.out.push_str(t.name());
     }
 
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
+    }
+
     fn line(&mut self) {
         self.sep = '\n';
     }
@@ -123,6 +129,7 @@ pub struct TextReader<'a> {
     version: Option<u16>,
     by: WrittenBy,
     resolution: Resolution,
+    depth: u32,
 }
 
 impl<'a> TextReader<'a> {
@@ -136,6 +143,7 @@ impl<'a> TextReader<'a> {
             version: None,
             by: WrittenBy::Unstated,
             resolution: Resolution::DEFAULT,
+            depth: 0,
         }
     }
 
@@ -298,6 +306,10 @@ impl Source for TextReader<'_> {
                 },
             )
         })
+    }
+
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
     }
 
     fn line(&mut self) {
