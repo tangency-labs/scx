@@ -6336,6 +6336,20 @@ impl Work<'_, '_> {
                 });
                 match hit {
                     Ok(Some((HitContact::Crossing, (p, at)))) => {
+                        // A fitted trim's accuracy ends with its recorded interval.
+                        // Beyond it the continuation is only a candidate, even
+                        // when it crosses the moved wall exactly. Let a fresh
+                        // section of the walls place the corner if this point
+                        // misses one of its three supports.
+                        if faces.len() == 3
+                            && matches!(c, Curve::Nurbs(_))
+                            && let Some((_, t)) = at
+                            && let Some(h) = held
+                            && !within_run(c, &h.interval, t)
+                            && !self.on_all(&faces, p)?
+                        {
+                            continue;
+                        }
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
                         // of the point on the curve, and no slack past the run's ends.
