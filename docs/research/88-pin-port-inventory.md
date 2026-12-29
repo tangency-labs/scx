@@ -172574,6 +172574,12 @@ refuses (docs/12 `blend-of-one-piece-beside-an-opening-ends-square`).
 - Two neighbouring pieces across one bore in different sizes: measured at one body only (a bore of
   0.602 leaning 45 degrees, chamfers 2 and 1.5: refused, though each builds alone). Row PF9754 holds
   the rest.
+- *A cone about a direction within its half angle of the edge's* (12-29) was refused at every size
+  (`AlongTheEdge`), as a bore along the edge is. Every line along the edge meets such a cone once, so no
+  part of the blend passes beside it, and the ordinary blend ends on it (`Beyond::ends_on_cone`). Where the
+  wall ends within the blend it is refused with the size that stays on it (`WallEnds`). Where the rim
+  leaves the edge within 10 degrees of its direction it stays `AlongTheEdge`: there the ordinary blend can
+  take the rim for the edge going on (`EndKind::AtSmooth`) and stop square where the edge ends.
 
 ## PF7443 slice 3 as built (12-26): two pieces parted by a slot the blend reaches past
 

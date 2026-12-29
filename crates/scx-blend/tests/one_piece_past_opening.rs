@@ -21,6 +21,7 @@ use scx_make::Span;
 use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{Net, ParamAxis};
@@ -1408,5 +1409,333 @@ fn a_rim_blended_across_a_slot_a_few_microns_wide_is_built_on_nets_too() {
                 assert!((is - truth).abs() < near, "{case}: {is}, not {truth}");
             }
         }
+    }
+}
+
+/// A round opening through the edge of [`plain`] or of [`foot`]: the outline of (along, radius)
+/// turned about the unit `axis` through `from`.
+struct Turned {
+    foot: bool,
+    from: [f64; 3],
+    axis: [f64; 3],
+    outline: Vec<[f64; 2]>,
+}
+
+/// One over the root of two.
+const H: f64 = core::f64::consts::FRAC_1_SQRT_2;
+
+impl Turned {
+    /// The part with the opening cut, the opening's seam `seam` round from the side toward the edge.
+    fn body(&self, seam: f64) -> Brep {
+        let [axis, off] = [self.axis, [30.0, 0.0, 20.0]].map(Vec3::from);
+        let off = off - Vec3::from(self.from);
+        let u = Vec3::from((off - axis * off.dot(axis)).normalized().unwrap());
+        let x = u * fmath::cos(seam) + axis.cross(u) * fmath::sin(seam);
+        // the outline's x is the radius, its y the way along the axis
+        let f = Frame::new(self.from.into(), x.cross(axis), x).unwrap();
+        let outline: Vec<[f64; 2]> = self.outline.iter().map(|[t, r]| [*r, *t]).collect();
+        let tool = crate::sc::revolve_in(&f, crate::sc::polygon(&outline));
+        cut(&if self.foot { foot() } else { plain() }, &tool)
+    }
+
+    /// Where the line along the edge through (`y`, `z`) ends, coming from the left (`way` 1) or the
+    /// right (-1), on the wall from the outline's point `on` to the next: with the radius `b + k t` at
+    /// `t` along the axis, at the nearer root of `|q|^2 - t^2 = (b + k t)^2`, or half way between the
+    /// two where there is none. Of a cone it meets once the other root is on the cone's other half.
+    fn end(&self, on: usize, (y, z): (f64, f64), way: f64) -> f64 {
+        let ([t0, r0], [t1, r1]) = (self.outline[on], self.outline[on + 1]);
+        let k = (r1 - r0) / (t1 - t0);
+        let axis = Vec3::from(self.axis);
+        let q = Vec3::from([0.0, y, z]) - Vec3::from(self.from);
+        let t = q.dot(axis);
+        let r = r0 + k * (t - t0);
+        let square = 1.0 - axis.x * axis.x * (1.0 + k * k);
+        let half = q.x - axis.x * (t + k * r);
+        let d = half * half - square * (q.dot(q) - t * t - r * r);
+        -(half + way * d.max(0.0).sqrt()) / square
+    }
+
+    /// What the blend of the piece at `pick`, which ends on the wall `on`, takes (at a foot gives).
+    fn truth(&self, on: usize, pick: [f64; 3], round: bool, size: f64) -> f64 {
+        let (way, far) = if pick == LEFT {
+            (1.0, 0.0)
+        } else {
+            (-1.0, 60.0)
+        };
+        // `u` and `v` from the edge along its two faces
+        let line = |u: f64, v: f64| {
+            let at = if self.foot {
+                (-u, 20.0 + v)
+            } else {
+                (u, 20.0 - v)
+            };
+            (self.end(on, at, way) - far).abs()
+        };
+        if !round {
+            return gauss(size, &|v| gauss(size - v, &|u| line(u, v)));
+        }
+        // about the ball's middle, from the ball out to either face
+        gauss(core::f64::consts::FRAC_PI_4, &|t| {
+            let (s, c) = (fmath::sin(t), fmath::cos(t));
+            gauss(size / c - size, &|p| {
+                let (u, v) = (size - (size + p) * c, size - (size + p) * s);
+                (size + p) * (line(u, v) + line(v, u))
+            })
+        })
+    }
+
+    /// The blend of the piece at `pick` is right ([`ends_right`]).
+    fn is_right(&self, case: &str, seam: f64, (on, pick): (usize, [f64; 3]), ask: (bool, f64)) {
+        let truth = self.truth(on, pick, ask.0, ask.1);
+        let case = format!("{case}, seam {seam}, foot {}", self.foot);
+        ends_right(&case, &self.body(seam), pick, ask.0, ask.1, truth);
+    }
+}
+
+/// `f` from 0 to `to`, by 600 panels of Gauss' three points.
+fn gauss(to: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    let half = to / 1200.0;
+    let at = 0.6_f64.sqrt() * half;
+    let panel = |i: u32| {
+        let mid = f64::from(2 * i + 1) * half;
+        half * (5.0 * f(mid - at) + 8.0 * f(mid) + 5.0 * f(mid + at)) / 9.0
+    };
+    (0..600).map(panel).sum()
+}
+
+/// Why the blend of the piece at `pick` is refused, in both modes, for that piece and a face it ends at.
+fn refused(case: &str, body: &Brep, pick: [f64; 3], round: bool, size: f64) -> BesideWhy {
+    let at = edge_at(body, pick);
+    let ends = body.edge(at).unwrap().ends();
+    let [a, b] = MODES.map(|proofs| match blended(body, &[pick], round, size, proofs) {
+        Err(InsertError::BesideOpening { edge, wall, why }) => {
+            let mut rim = body.face(wall).unwrap().uses().map(scx_brep::Use::edge);
+            assert!(
+                rim.any(|e| e.ends().iter().any(|v| ends.contains(v))),
+                "{case}"
+            );
+            assert_eq!(edge, at, "{case}");
+            why
+        }
+        Err(e) => panic!("{case}, {proofs:?}: {e:?}"),
+        Ok(d) => panic!("{case}, {proofs:?}: took {}", vol(body) - vol(&d.done.body)),
+    });
+    assert_eq!(a, b, "{case}");
+    a
+}
+
+/// Two cones foot to foot about a line along the edge, `wide` in radius where they meet and `slope`
+/// steep; the line lies `off` outside the block's corner, or inside the foot's where that is less than 0.
+fn groove(foot: bool, off: f64, wide: f64, slope: f64) -> Turned {
+    let long = wide / slope;
+    Turned {
+        foot,
+        from: [30.0, -off, 20.0 + off],
+        axis: [1.0, 0.0, 0.0],
+        outline: vec![[-long, 0.0], [0.0, wide], [long, 0.0]],
+    }
+}
+
+/// A line along the edge meets a cone about that direction once, so no line of the blend passes beside
+/// it and each ends on it: at a block's edge and at a foot, from either side, wherever the seam lies.
+#[test]
+fn a_piece_at_a_cone_lying_along_its_edge_ends_on_the_cone() {
+    for (foot, size) in [(false, 2.0), (true, 0.9)] {
+        let groove = groove(foot, 1.0, 8.0, 1.0);
+        for (seam, round, at) in [
+            (0.0, false, (0, LEFT)),
+            (0.2, true, (0, LEFT)),
+            (2.0, false, (1, RIGHT)),
+            (0.0, true, (1, RIGHT)),
+        ] {
+            groove.is_right("groove", seam, at, (round, size));
+        }
+    }
+}
+
+/// A cone of 45 degrees whose axis leans off the edge by less than that, by a hair less, and by a hair
+/// more, where a line along the edge meets it twice: the chamfer ends on it alike. With a ruling along
+/// the edge it is refused by name.
+#[test]
+fn a_piece_at_a_leaning_cone_is_built_on_both_sides_of_its_half_angle() {
+    let cone = |lean: f64| Turned {
+        foot: false,
+        from: [30.0, -1.0, 21.0],
+        axis: [fmath::cos(lean), H * fmath::sin(lean), H * fmath::sin(lean)],
+        outline: vec![[-5.0, 0.0], [0.0, 5.0], [6.0, 5.0], [6.0, 0.0]],
+    };
+    let half = core::f64::consts::FRAC_PI_4;
+    for (lean, round) in [
+        (0.3, true),
+        (half - 1e-4, false),
+        (half - 1e-4, true),
+        (half + 1e-4, false),
+    ] {
+        cone(lean).is_right(&format!("{lean} rad"), 0.2, (0, LEFT), (round, 1.0));
+    }
+    let why = refused(
+        "a ruling along the edge",
+        &cone(half).body(0.2),
+        LEFT,
+        false,
+        1.0,
+    );
+    assert_eq!(why, BesideWhy::AlongTheEdge);
+}
+
+/// A keyway along a bore, across a ring groove with leaning walls: the groove's wall goes on round the
+/// bore to the keyway's other flank, far from the blend, and is as good an end. What both pieces take is
+/// what the whole edge does with the groove cut afterwards, and either takes half of it.
+#[test]
+fn a_piece_at_the_leaning_wall_of_a_ring_groove_ends_on_the_wall() {
+    let bored = |groove: &[[f64; 2]]| {
+        let mut outline = vec![[0.0, -31.0], [10.0, -31.0]];
+        outline.extend_from_slice(groove);
+        outline.extend([[10.0, 31.0], [0.0, 31.0]]);
+        let low = 20.0 - (100.0_f64 - 1.5 * 1.5).sqrt();
+        let f = frame([30.0, -1.5, low], [0.0, H, H], [0.0, -H, H]);
+        crate::sc::revolve_in(&f, crate::sc::polygon(&outline))
+    };
+    let slab = block([0.0, -31.5, -20.0], [60.0, 60.0, 60.0]);
+    let slab = cut(&slab, &block([-1.0, -3.0, 10.0], [62.0, 3.0, 14.0]));
+    let groove = bored(&[[10.0, -5.0], [12.0, -4.5], [12.0, 4.5], [10.0, 5.0]]);
+    let (body, whole) = (cut(&slab, &groove), cut(&slab, &bored(&[])));
+    for (round, pick) in [(false, LEFT), (true, RIGHT)] {
+        let done = blended(&whole, &[LEFT], round, 0.5, Proofs::Prove).unwrap();
+        let truth = 0.5 * (vol(&body) - vol(&cut(&done.done.body, &groove)));
+        ends_right("keyway", &body, pick, round, 0.5, truth);
+    }
+}
+
+/// A cone that gives way to another within the blend is refused with the size that stays on it: on its
+/// wide side, and at a foot, where the blend goes toward the axis, before its tip.
+#[test]
+fn a_cone_that_ends_within_the_blend_is_refused_with_the_size_that_fits() {
+    // a rail `s` from the edge is `(1 + s)^2 + 1` off the axis, squared
+    let wide = (2.2_f64 * 2.2 - 1.0).sqrt() - 1.0;
+    for (what, groove, most) in [
+        ("block", groove(false, 1.0, 2.2, 0.5), wide),
+        ("foot", groove(true, -1.0, 2.2, 0.5), wide),
+        // the tip is a root of two from the edge
+        ("tip", groove(true, 1.0, 8.0, 1.0), 2.0),
+    ] {
+        let body = groove.body(1.0);
+        for (round, pick) in [(false, LEFT), (true, RIGHT)] {
+            let BesideWhy::WallEnds { fits } = refused(what, &body, pick, round, 2.5) else {
+                panic!("{what}: not refused with a size");
+            };
+            // short of it by how near is near there, a millionth of the gap; a round's foot lies as
+            // far from the edge as a chamfer's
+            assert!(
+                (fits.mm() - most).abs() < 5e-5,
+                "{what}: {fits:?}, not {most}"
+            );
+            let on = usize::from(pick == RIGHT);
+            groove.is_right(what, 1.0, (on, pick), (round, 0.99 * most));
+        }
+    }
+}
+
+/// Where the cone's rim leaves the edge within 10 degrees of its direction, the ordinary blend can take
+/// the rim for the edge going on and stop square where the edge ends: refused by name, and built just
+/// past that. The rim goes `slope sqrt(2)` to the side a mm there: 10 degrees at a slope of 0.12468.
+#[test]
+fn a_cone_whose_rim_goes_on_along_the_edge_is_refused_by_name() {
+    let body = groove(false, 1.0, 1.8, 0.124).body(1.0);
+    for (pick, round) in [(LEFT, false), (RIGHT, true)] {
+        let why = refused("9.95 degrees", &body, pick, round, 0.3);
+        assert_eq!(why, BesideWhy::AlongTheEdge);
+    }
+    let steeper = groove(false, 1.0, 1.8, 0.1255);
+    steeper.is_right("10.06 degrees", 1.0, (0, LEFT), (false, 0.3));
+    // at this foot the rims run back along the edge, and are not taken for it
+    let foot = groove(true, 1.0, 1.8, 0.124);
+    for (at, round) in [((0, LEFT), false), ((1, RIGHT), true)] {
+        foot.is_right("a foot", 1.0, at, (round, 0.3));
+    }
+}
+
+/// A bore of `radius`, its axis `turn` off the edge's direction and leaning (`y`, `z`) across it, `out`
+/// off the edge's line at x = `at`, on the side the part is not.
+fn leaning_bore(
+    foot: bool,
+    (radius, out): (f64, f64),
+    (at, turn): (f64, f64),
+    [y, z]: [f64; 2],
+) -> Turned {
+    let off = if foot { -out * H } else { out * H };
+    Turned {
+        foot,
+        from: [at, -off, 20.0 + off],
+        axis: [fmath::cos(turn), y * fmath::sin(turn), z * fmath::sin(turn)],
+        outline: vec![
+            [-150.0, 0.0],
+            [-150.0, radius],
+            [150.0, radius],
+            [150.0, 0.0],
+        ],
+    }
+}
+
+/// A blend that passes beside a bore at a small angle to the edge ends in the flat through the bore's
+/// axis, a long one. Its own border, twice as far off as the blend reaches, is nothing in its way; a
+/// thin bore along the edge through the blend is.
+#[test]
+fn a_flat_end_beside_a_bore_that_leans_to_the_edge_is_not_crowded() {
+    for (foot, turn, lean, round, pick) in [
+        (false, 0.5, [H, H], false, LEFT),
+        (false, 0.5, [H, H], true, RIGHT),
+        (false, 0.2, [H, H], false, RIGHT),
+        (true, 0.2, [H, H], true, LEFT),
+        (true, 0.2, [H, H], false, RIGHT),
+        (false, 0.2, [1.0, 0.0], false, LEFT),
+    ] {
+        let bore = leaning_bore(foot, (2.0, 1.5), (30.0, turn), lean);
+        let size = if round { 1.5 } else { 1.0 };
+        bore.is_right(&format!("{turn} rad"), 1.0, (1, pick), (round, size));
+    }
+    let thin = crate::sc::cylinder([-1.0, 0.5, 19.5], [1.0, 0.0, 0.0], 0.15, 62.0);
+    let body = cut(
+        &leaning_bore(false, (2.0, 1.5), (30.0, 0.5), [H, H]).body(1.0),
+        &thin,
+    );
+    for pick in [LEFT, RIGHT] {
+        assert_eq!(
+            refused("thin bore", &body, pick, false, 1.0),
+            BesideWhy::Crowded
+        );
+    }
+}
+
+/// A bore 0.0009 rad off the edge: the flat through its axis would be a thousand times as long as the
+/// chamfer is wide. Refused by name, not ended square where the edge ends.
+#[test]
+fn a_bore_all_but_along_the_edge_is_refused_by_name() {
+    let (s, c) = (fmath::sin(0.0009) * H, fmath::cos(0.0009));
+    let (l, off) = (4000.0, 1.5 * H);
+    let from = [0.5 * l - l * c, -off - l * s, 20.0 + off - l * s];
+    let f = frame(from, [c, s, s], [0.0, H, -H]);
+    let bore = with_cx(|cx| {
+        scx_make::cylinder(&f, mm(2.0), mm(2.0 * l), cx)
+            .unwrap()
+            .body
+    });
+    let body = cut(&block([0.0; 3], [l, 30.0, 20.0]), &bore);
+    let why = refused("bore", &body, [1.0, 0.0, 20.0], false, 1.0);
+    assert_eq!(why, BesideWhy::AlongTheEdge);
+}
+
+/// Two upright bores of radii 1 and 1.5 run together. The middle of the gap is at 30.5 along the edge
+/// and at 30.63 a line 0.9 behind it: no one plane halves it, and the end is refused by name from
+/// either side.
+#[test]
+fn an_opening_of_two_unlike_walls_is_refused_by_name() {
+    let upright = |x, r| crate::sc::cylinder([x, 0.0, -1.0], [0.0, 0.0, 1.0], r, 22.0);
+    let body = cut(&cut(&plain(), &upright(29.5, 1.0)), &upright(31.0, 1.5));
+    for pick in [LEFT, RIGHT] {
+        assert_eq!(
+            refused("bores", &body, pick, false, 2.0),
+            BesideWhy::TwoWalls
+        );
     }
 }
