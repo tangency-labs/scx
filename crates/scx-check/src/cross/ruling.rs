@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A planar shared trim can separate a cylindrical round from a
 //! spline corner, even at a pole where the spline collapses.
+//! A monotone radial coordinate also covers nonplanar trims.
 
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -183,6 +184,201 @@ fn overhang(
     off.is_finite().then_some(off)
 }
 
+/// Width of |(P-O) x Z| on the cylinder. Do not assume the stored frame
+/// is orthonormal. Each rational quarter rotates a unit pair by its
+/// rounded midpoint pair, whose squared length is constant on the arc.
+fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
+    let f = c.frame();
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
+    let (a, b) = (x.cross(z), y.cross(z));
+    let arcs = c.arcs();
+    let one = Ivl::from(1.);
+    let err = Ivl::from((a.dot(a) - one).mag()) + Ivl::from((b.dot(b) - one).mag());
+    let delta = err + Ivl::from(2.) * Ivl::from(a.dot(b).mag());
+    let mut r = None;
+    for k in 0..4 {
+        let t = (f64::from(k) + 0.5) * arcs.span();
+        let (p, q) = arcs.cos_sin(Ivl::from(t), arcs.piece(t, scx_nurbs::Approach::Above));
+        let m = p.square() + q.square();
+        r = Some(r.map_or(m, |v: Ivl| v.hull(m)));
+    }
+    let rho = r?;
+    let bound = (rho * (one + Ivl::new(-delta.hi, delta.hi))).sqrt() * Ivl::from(c.radius().mm());
+    (bound.is_finite() && bound.lo > 0.).then_some(bound)
+}
+
+/// If distance from the axis is strictly monotone across a patch,
+/// every crossing can be reached from its shared trim by walking across
+/// one parameter. The trim need not be an isoparametric curve.
+pub(super) fn radial_trim(
+    a: Face<'_>,
+    b: Face<'_>,
+    shared: &[EdgeId],
+    allowed: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    let &[id] = shared else { return None };
+    let (c, patch, n) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(c), Surface::Nurbs(n)) => (c, b, n),
+        (Surface::Nurbs(n), Surface::Cylinder(c)) => (c, a, n),
+        _ => return None,
+    };
+    if [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .any(|d| n.period(d).is_some())
+    {
+        return None;
+    }
+    let uv = patch.uv_cover()?;
+    let mut step = || {
+        stop.check().ok()?;
+        budget.charge(1).ok()
+    };
+    let mut uses = patch.uses();
+    let u = loop {
+        step()?;
+        let u = uses.next()?;
+        if u.edge().id() == id {
+            break u;
+        }
+    };
+    let edge = u.edge();
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return None;
+    };
+    let UseGeom::Pcurve {
+        curve: pc,
+        interval: on,
+    } = u.geom()
+    else {
+        return None;
+    };
+    if interval != on || edge.fins().len() != 2 {
+        return None;
+    }
+    let other = edge.uses().find(|v| v.face().id() != patch.id())?;
+    if !matches!(other.geom(), UseGeom::Pcurve { interval: t, .. } if t == on) {
+        return None;
+    }
+    // For every coordinate between the ends some trim point has
+    // exactly that coordinate. Pay the distance to the closer end
+    // for the part of the box past this guaranteed range.
+
+    match pc {
+        Curve2::Line(_) => {}
+        Curve2::Nurbs(curve)
+            if on.min() >= curve.domain().min() && on.max() <= curve.domain().max() => {}
+        _ => return None,
+    }
+    let [p, q] = [on.min(), on.max()].map(|t| pc.point_over(Ivl::from(t)));
+    let past = |lo: f64, hi: f64, a: Ivl, b: Ivl| {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::INFINITY;
+        }
+        let low = Ivl::from(a.hi.min(b.hi)) - Ivl::from(lo);
+        let high = Ivl::from(hi) - Ivl::from(a.lo.max(b.lo));
+        0_f64.max(low.hi).max(high.hi)
+    };
+    let dx = past(uv.x_min(), uv.x_max(), p.x, q.x);
+    let dy = past(uv.y_min(), uv.y_max(), p.y, q.y);
+    let across_u = dy < dx;
+    let excess = if across_u { dy } else { dx };
+    let (drift, speed) = radial_rates(c, patch.surface(), &uv, across_u, &mut step)?;
+    let z = c.frame().z().as_vec().map(Ivl::from);
+    let end = Ivl::from(excess) * Ivl::from(speed);
+    if !(end.is_finite() && end.hi < allowed) {
+        return None;
+    }
+    // A genuine intersection and the cylinder trim both have radial
+    // coordinate in r. The patch trim can differ by at most the sum
+    // of the two certified lift gaps times the axis length.
+    let r = radial_width(c)?;
+    let g = Ivl::from(crate::gaps::joint_lift(u, zone, budget, stop)?);
+    let h = Ivl::from(crate::gaps::joint_lift(other, zone, budget, stop)?);
+    let scale = z.norm();
+    let width = (Ivl::from(r.hi) - Ivl::from(r.lo)) / scale;
+    let radial = width + g + h + end;
+    // In cylindrical coordinates the squared distance is
+    // (R1-R2)^2 + R1 R2 |u1-u2|^2 + (H1-H2)^2, u a unit radial
+    // vector. Along the monotone path the length in (u,H), with
+    // angular distances scaled by the minimum radius, is at most
+    // drift times radial travel. The initial trim gap contributes
+    // no more than its full length in that metric.
+    let low = Ivl::from(r.lo) / scale - g - h - end;
+    let high = Ivl::from(r.hi) / scale + g + h + end;
+    if !(low.is_finite() && low.lo > 0.) {
+        return None;
+    }
+    let sideways = (g + end + Ivl::from(drift) * radial) * high / low;
+    let distance = ((width + h).square() + sideways.square()).sqrt();
+    (distance.hi <= allowed).then_some(())
+}
+
+/// Bound transverse drift per unit radial travel, and speed in the
+/// other parameter. Require a common strict radial sign on all spans.
+/// Split each cell once to reduce dependency between position and tangent.
+fn radial_rates(
+    c: &scx_surface::Cylinder,
+    surface: &Surface,
+    uv: &Extent2d,
+    across_u: bool,
+    step: &mut impl FnMut() -> Option<()>,
+) -> Option<(f64, f64)> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let frame = c.frame();
+    let origin = frame.origin().map(Ivl::from);
+    let z = frame.z().as_vec().map(Ivl::from);
+    let mut drift = 0_f64;
+    let mut speed = 0_f64;
+    let mut range = None;
+    let mut read = |j: Jet1| {
+        let v = (j.p - Vec3::new(origin.x, origin.y, origin.z)).cross(z);
+        let (across, along) = if across_u { (j.su, j.sv) } else { (j.sv, j.su) };
+        let w = across.cross(z);
+        let rate = v.dot(w);
+        if !rate.is_finite() || rate.mig() <= 0. {
+            return None;
+        }
+        let all = range.map_or(rate, |r: Ivl| r.hull(rate));
+        if all.mig() <= 0. {
+            return None;
+        }
+        range = Some(all);
+        // Lagrange's identity bounds arc length per unit change
+        // in radius without dividing independent speed extrema.
+        let skew = v.cross(w);
+        let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
+        let k = ((square(skew) + square(v) * across.dot(z).square()) / rate.square()).sqrt();
+        let d = along.norm();
+        if !k.is_finite() || !d.is_finite() {
+            return None;
+        }
+        drift = drift.max(k.hi);
+        speed = speed.max(d.hi);
+        Some(())
+    };
+    rectangles(n, uv, |u, v| {
+        let piece = Patch::at(surface, Point2::new(u.lo, v.lo))?;
+        let half = |t: Ivl| {
+            let m = t.lo.midpoint(t.hi);
+            [Ivl::new(t.lo, m), Ivl::new(m, t.hi)]
+        };
+        for x in half(u) {
+            for y in half(v) {
+                step()?;
+                read(piece.jet1_tight(x, y)?)?;
+            }
+        }
+        Some(())
+    })?;
+    range?;
+    Some((drift, speed))
+}
+
 /// Bound travel along a generator. For plane normal n and ruling
 /// direction z the absolute rate per unit length is
 /// |n.z| / (|n| |z|). A parallel ruling proves nothing.
@@ -219,6 +415,18 @@ fn cells(
     {
         return cells_on_copies(s, net, uv, step, read);
     }
+    rectangles(net, uv, |u, v| {
+        step()?;
+        read(Patch::at(s, Point2::new(u.lo, v.lo))?.jet1_tight(u, v)?)
+    })
+}
+
+/// Visit each knot rectangle of a non-periodic surface.
+fn rectangles(
+    net: &NurbsSurface<3>,
+    uv: &Extent2d,
+    mut visit: impl FnMut(Ivl, Ivl) -> Option<()>,
+) -> Option<()> {
     let ends = |axis, lo, hi| {
         net.knot_vector(axis)
             .breakpoints_from(lo)
@@ -231,8 +439,7 @@ fn cells(
     for x in ends(ParamAxis::U, u, uv.x_max()) {
         let mut v = uv.y_min();
         for y in ends(ParamAxis::V, v, uv.y_max()) {
-            step()?;
-            read(Patch::at(s, Point2::new(u, v))?.jet1_tight(Ivl::new(u, x), Ivl::new(v, y))?)?;
+            visit(Ivl::new(u, x), Ivl::new(v, y))?;
             v = y;
         }
         u = x;
@@ -703,6 +910,40 @@ mod exits;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radial_travel_needs_one_sign_even_across_a_knot() {
+        use scx_num::{frame::Frame, units::Length};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let c =
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(5.), Sense::Forward).unwrap();
+        let uv = Extent2d::from_bounds(0., 0., 1., 1.).unwrap();
+        let rates = |xs: [f64; 3]| {
+            let points = xs
+                .into_iter()
+                .flat_map(|x| [[x, 0., 0.], [x, 0., 1.]])
+                .collect();
+            let n = NurbsSurface::new(
+                KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap(),
+                KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+                Net::new(3, 2, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let s = Surface::Nurbs(n.into());
+            radial_rates(&c, &s, &uv, true, &mut || Some(()))
+        };
+        let r = radial_width(&c).unwrap();
+        assert!(r.lo <= 5. && r.hi >= 5.);
+        for xs in [[5., 6., 7.], [5., 4., 3.]] {
+            let (drift, speed) = rates(xs).unwrap();
+            assert!(drift < 1e-10 && speed >= 1.);
+        }
+        // The second span returns through the cylinder.
+        assert!(rates([5., 6., 4.]).is_none());
+        assert!(rates([5., 5., 4.]).is_none());
+    }
 
     /// The four walls of a unit square tube along `y`, one whole period of `u` in `[0, 4]`, a side to a
     /// unit from the floor's `(0, 0)`.

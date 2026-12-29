@@ -149,9 +149,11 @@ mod held;
 mod interrupted;
 mod lens;
 mod lone;
+pub(crate) mod mitre;
 pub use lone::one_band_alone;
 mod mouths;
 mod notch;
+mod open_strip;
 mod pierced;
 mod prism;
 mod rail;
@@ -905,6 +907,32 @@ fn closed_facing(
         .and_then(
             |plan| match apply(body, &gone, &plan, facing, work.budget, cx) {
                 Ok(made) => {
+                    if plan.verify_strip {
+                        let findings = cx
+                            .metered(work.budget, |cx| {
+                                scx_check::check_since(
+                                    &made.0,
+                                    body,
+                                    &[],
+                                    cx,
+                                    scx_check::Scope::Full,
+                                )
+                            })
+                            .map_err(|why| match why {
+                                scx_check::CheckError::Cancelled => LocalError::Stopped,
+                                scx_check::CheckError::Exhausted { limit } => LocalError::from(
+                                    CurveError::Exhausted(scx_num::budget::Exhausted { limit }),
+                                ),
+                                _ => LocalDefect::Boundary.into(),
+                            })?;
+                        if !findings.is_clean() {
+                            return Err(DeleteRefusal::GapDoesNotClose {
+                                why: NoClosure::NoMeet,
+                                faces: gone.iter().copied().collect(),
+                            }
+                            .into());
+                        }
+                    }
                     let crossed = plan
                         .apart
                         .iter()
@@ -1498,6 +1526,8 @@ impl NewRecords {
 /// Everything the draft is given.
 #[derive(Clone, Debug, Default)]
 struct Plan {
+    /// Strip plans bypass the gap cycle. Certify the resulting trims after applying them.
+    verify_strip: bool,
     /// Loops taken off, by face.
     drops: BTreeMap<FaceId, BTreeSet<usize>>,
     /// The loops among them filled in whole, nothing put in their place (a hole's rim): their
@@ -1672,6 +1702,18 @@ fn plan(
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
+    if rebuild == Rebuild::Extend
+        && loops.is_empty()
+        && reach.is_empty()
+        && gone.len() == 1
+        && let Some(plan) = gone.first().and_then(|&id| {
+            mitre::plan(body, id, None)
+                .map(|(_, plan)| plan)
+                .or_else(|| open_strip::plan(work, id))
+        })
+    {
+        return Ok(plan);
+    }
     let (mut bounds, round) = bounds(work, gone)?;
     let sheet_turn = if rebuild == Rebuild::Extend
         && loops.is_empty()

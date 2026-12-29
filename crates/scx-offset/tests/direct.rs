@@ -6605,3 +6605,74 @@ fn bevel_ridge_exchanges_with_round_arc_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn an_end_passes_both_lips_of_a_side_window() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = cube(cx);
+    let tool = scx_make::block(&frame(-15., -3., -4.), [mm(30.), mm(6.), mm(8.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let id = top(&cut);
+    for travel in [5.9, 6., 6.01, 8., 13.99, 14., 15.] {
+        let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(-travel)), cx).unwrap();
+        let left = (14. - travel).clamp(0., 8.);
+        let expected = 400. * (20. - travel) - 120. * left;
+        assert!((valid(&made.body, cx) - expected).abs() < 1e-6);
+        assert!(!made.changes.faces.kept(id).is_empty());
+    }
+}
+
+/// The upper lip of a side cut is almost tangent to the lid, but
+/// the material normals there point away from one another. The
+/// lower lip really does continue the floor. Neither is a blend to
+/// carry with the lid.
+#[test]
+fn a_cap_at_a_returning_spline_lip_can_grow_again() {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let p = Point2::new;
+    let a = p(0., 10.);
+    let b = p(0., 2.);
+    let sides = vec![
+        Segment::line(p(-5., 0.), p(20., 0.)),
+        Segment::line(p(20., 0.), p(20., 10.)),
+        Segment::line(p(20., 10.), a),
+        Segment::arc(p(-0.1, 6.), a, b, Sense::Reversed),
+        Segment::line(b, p(-5., 2.)),
+        Segment::line(p(-5., 2.), p(-5., 0.)),
+    ];
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let shape = scx_make::extrude(&region, &at, scx_make::Span::new(mm(0.), mm(5.)), cx)
+        .unwrap()
+        .body;
+    let keep: Vec<_> = shape
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let wall = scx_bodyq::nurbs_twin(&shape, &keep).unwrap().body;
+    let lid = top(&wall);
+    let volume = valid(&wall, cx);
+    let made = direct::move_faces(&wall, &[lid], Motion::Offset(mm(1.)), cx).unwrap();
+    assert!(!made.changes.faces.kept(lid).is_empty());
+    assert!((valid(&made.body, cx) - volume - 100.).abs() < 1e-6);
+
+    let cut = direct::move_faces(&wall, &[lid], Motion::Offset(mm(-1.)), cx).unwrap();
+    assert!(!cut.changes.faces.kept(lid).is_empty());
+    // Integrate the circular section over the top millimetre.
+    let r2 = 16.01;
+    let integral =
+        |h: f64| 0.5 * (h * (r2 - h * h).sqrt() + r2 * scx_num::fmath::asin(h / r2.sqrt()));
+    let removed = 5. * (20.1 - (integral(4.) - integral(3.)));
+    assert!((valid(&cut.body, cx) - (volume - removed)).abs() < 1e-6);
+}

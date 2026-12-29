@@ -160,6 +160,18 @@ pub(super) fn meets_near_sides_only(
     // eligible pair of sides survives the interval test (row PF3162).
     // For a pair the end column may dip through the plane.
     let rough = rough_heights(at, n);
+    if pad == 0.
+        && let (Some(heights), Some(uv)) = (rough.as_deref(), boxes.get(k))
+        && SIDES.into_iter().any(|side| {
+            let Some((reach, strip)) = trimmed(s, n, *uv, heights, side) else {
+                return false;
+            };
+            let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+            room >= 0. && fits(k, strip, room)
+        })
+    {
+        return true;
+    }
     if !SIDES.into_iter().any(|side| {
         far_rows_may_clear(n, rough.as_deref(), side)
             || (pad == 0.0
@@ -806,13 +818,13 @@ pub(super) fn boundary_within(
         let Some((t0, t1)) = stretch_in(pcurve, (on.min(), on.max()), strip) else {
             continue;
         };
-        // perf: one measured gap per edge use beside a side whose reach is proved and whose
-        // recorded accuracy leaves no room, over its stretch in the strip, as the bands
-        // measure theirs (row PF1483).
+        // A coarse gap bound can exceed the remaining room even
+        // if the midpoint is inside it. Subdivide against the actual
+        // cap as for a crease, charging each piece to the same budget.
+        // perf: stop as soon as the bound fits, without measuring
+        // the gap to zone precision on an accurate stretch.
         let measured =
-            super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, || {
-                budget.charge(1).ok()
-            });
+            super::band::image_gap_under(face.surface(), pcurve, curve, (t0, t1), room, budget);
         if !measured.is_some_and(|g| g <= room) {
             return false;
         }
@@ -981,6 +993,146 @@ fn rows_may_clear(
         }
     }
     true
+}
+
+/// A side of the *trimmed* face can be many spans inside the net.
+/// A lower bound on each homogeneous row gives a scalar spline below
+/// the signed height numerator everywhere across it (positive basis).
+/// Subdivide that spline at a trial parameter. If every control left
+/// on the far side is positive, a meeting must lie in the near strip.
+/// As in `within`, a path to the side of the box crosses the boundary
+/// of the face, so the strip speed and the recorded boundary error
+/// bound the depth. Never apply this to a periodic cut.
+fn trimmed(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    heights: &[Ivl],
+    side: Side,
+) -> Option<(f64, Extent2d)> {
+    let Side { axis, way, high } = side;
+    let d = n.domain();
+    let kv = n.knot_vector(axis);
+    if n.period(axis).is_some()
+        || !kv.is_clamped()
+        || kv.degree() == 0
+        || uv.x_min() < d.x_min()
+        || uv.x_max() > d.x_max()
+        || uv.y_min() < d.y_min()
+        || uv.y_max() > d.y_max()
+    {
+        return None;
+    }
+    let cut = match axis {
+        ParamAxis::U => uv.x_interval(),
+        ParamAxis::V => uv.y_interval(),
+    };
+    let a = if high { -cut.max() } else { cut.min() };
+    if a <= if high {
+        -kv.domain().max()
+    } else {
+        kv.domain().min()
+    } {
+        return None;
+    }
+    let cols = n.points().ncols();
+    let (count, across) = match axis {
+        ParamAxis::U => (n.points().nrows(), cols),
+        ParamAxis::V => (cols, n.points().nrows()),
+    };
+    let low = |i: usize| {
+        let i = if high { count - 1 - i } else { i };
+        let mut h = f64::INFINITY;
+        for j in 0..across {
+            let index = match axis {
+                ParamAxis::U => i * cols + j,
+                ParamAxis::V => j * cols + i,
+            };
+            let z = heights.get(index)?;
+            let l = if way > 0. { z.lo } else { -z.hi };
+            if !l.is_finite() {
+                return None;
+            }
+            h = h.min(l);
+        }
+        Some(h)
+    };
+    if low(count.checked_sub(1)?)? <= 0. || kv.check_continuous().is_err() {
+        return None;
+    }
+    let lows = (0..count).map(low).collect::<Option<Vec<_>>>()?;
+    let last = lows.iter().rposition(|&x| x <= 0.)?;
+    let mirror;
+    let knots = if high {
+        mirror = kv.negated();
+        &mirror
+    } else {
+        kv
+    };
+    let past = |t: f64| -> Option<bool> {
+        let span = knots.span(t, scx_nurbs::Approach::Above).ok()?;
+        if span <= last {
+            return Some(false);
+        }
+        let degree = knots.degree();
+        let base = span.checked_sub(degree)?;
+        if base > last {
+            return Some(true);
+        }
+        let k = |i| knots.knots().get(i).copied().map(Ivl::from);
+        let mut curr: Vec<_> = lows
+            .get(base..=span)?
+            .iter()
+            .copied()
+            .map(Ivl::from)
+            .collect();
+        // de Boor's triangle. Its right diagonal and the untouched
+        // controls after span are the controls on [t, end].
+        for r in 1..=degree {
+            for j in (r..=degree).rev() {
+                let left = k(base + j)?;
+                let width = k(base + j + degree + 1 - r)? - left;
+                if width.lo <= 0. {
+                    return None;
+                }
+                let alpha = (Ivl::from(t) - left) / width;
+                let x = *curr.get(j - 1)?;
+                let y = curr.get_mut(j)?;
+                *y = x + alpha * (*y - x);
+            }
+            if curr.last()?.lo <= 0. {
+                return Some(false);
+            }
+        }
+        Some(true)
+    };
+    // perf: at most 40 short triangles. Only a successful test
+    // moves the upper bound. An inconclusive strip proves nothing.
+    let mut lo = a;
+    let mut hi = knots.domain().max();
+    let mut found = false;
+    for _ in 0..40 {
+        let t = lo + 0.5 * (hi - lo);
+        if !(lo < t && t < hi) {
+            break;
+        }
+        if past(t)? {
+            hi = t;
+            found = true;
+        } else {
+            lo = t;
+        }
+    }
+    if !found {
+        return None;
+    }
+    strip_reach(
+        s,
+        n,
+        axis,
+        high,
+        (a, hi, Ivl::from(hi).sub_ulp(Ivl::from(a)).hi),
+    )
 }
 
 /// How far in space a common point of the plane and `n` may lie from `side` of its domain
@@ -1338,6 +1490,56 @@ mod tests {
 
     fn meets(a: &Surface, b: &Surface) -> bool {
         meets_near_sides_only(a, b, [unit(), unit()], NO_PADS, ALLOWED, |_, _, _| true)
+    }
+
+    #[test]
+    fn only_a_proved_trim_can_hide_an_interior_plane_crossing() {
+        let linear = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let cubic = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let plane = floor();
+        for high in [false, true] {
+            for dips in [false, true] {
+                let mut z = if dips {
+                    [-1., 4., -4., 1.]
+                } else {
+                    [-3., -1., 1., 3.]
+                };
+                if high {
+                    z.reverse();
+                }
+                let points = [0., 1.]
+                    .into_iter()
+                    .flat_map(|x| (0..4).zip(z).map(move |(j, z)| [x, f64::from(j), 3. + z]))
+                    .collect();
+                let n = NurbsSurface::new(
+                    linear.clone(),
+                    cubic.clone(),
+                    Net::new(2, 4, points).unwrap(),
+                    None,
+                )
+                .unwrap();
+                let wall = Surface::Nurbs(Arc::new(n));
+                let check = |at: f64, accept: bool| {
+                    let trim = if high {
+                        Extent2d::from_bounds(0., 0., 1., 1. - at)
+                    } else {
+                        Extent2d::from_bounds(0., at, 1., 1.)
+                    }
+                    .unwrap();
+                    meets_near_sides_only(
+                        &plane,
+                        &wall,
+                        [unit(), trim],
+                        NO_PADS,
+                        ALLOWED,
+                        |k, _, room| k == 1 && room > 0. && accept,
+                    )
+                };
+                assert!(!check(0.45, true));
+                assert!(!check(0.5, false));
+                assert_eq!(check(0.5, true), !dips);
+            }
+        }
     }
 
     /// The unit square, every test net's domain.

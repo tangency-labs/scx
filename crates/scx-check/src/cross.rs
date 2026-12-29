@@ -3250,6 +3250,7 @@ fn pair<'n, 'b: 'n>(
     let by_distance = check_contact && corners_of().is_empty();
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
+            .or_else(|| ruling::radial_trim(a, b, &shared, allowed, zone, share, stop))
     }) {
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
@@ -3279,25 +3280,56 @@ fn pair<'n, 'b: 'n>(
         (Ok(x), Ok(y)) => [x, y],
         (Err(h), _) | (_, Err(h)) => return halt(h, open, out),
     };
-    let fits = |k: usize, strip, room| {
-        let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
-            return false;
-        };
-        side::boundary_within(face, strip, acc, zone, room, budget)
-    };
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
-    if !check_contact
-        && side::meets_near_sides_only(
-            &side_a,
-            &side_b,
-            [ea, eb],
-            [side_pad_a, side_pad_b],
-            allowed,
-            fits,
-        )
-    {
-        return Ok(());
+    if !check_contact {
+        let near = |boxes, budget: &mut Budget| {
+            side::meets_near_sides_only(
+                &side_a,
+                &side_b,
+                boxes,
+                [side_pad_a, side_pad_b],
+                allowed,
+                |k, strip, room| {
+                    let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
+                        return false;
+                    };
+                    side::boundary_within(face, strip, acc, zone, room, budget)
+                },
+            )
+        };
+        if near([ea, eb], budget) {
+            return Ok(());
+        }
+        // A cut spread over several pcurves may have a control
+        // hull far past the region, notably beside a tangent.
+        // perf: only for split plane/net contacts after the cheap
+        // proof failed. Tighten this proof's box alone, never the
+        // intersection search or a periodic seam.
+        let tighter = |share: &mut Budget| {
+            let (f, mut boxes, k, n) = match (a.surface(), b.surface()) {
+                (Surface::Nurbs(n), Surface::Plane(_)) => (a, [ea, eb], 0, n),
+                (Surface::Plane(_), Surface::Nurbs(n)) => (b, [ea, eb], 1, n),
+                _ => return None,
+            };
+            if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+                return None;
+            }
+            let tight = f.uv_enclosure_within(share, stop).ok()??;
+            let loose = boxes.get_mut(k)?;
+            if *loose == tight {
+                return None;
+            }
+            *loose = tight;
+            near(boxes, share).then_some(())
+        };
+        if shared.len() > 1 {
+            match ruling::scan(budget, stop, tighter) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(reason) => return halt(reason, open, out),
+            }
+        }
     }
     // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
     // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
@@ -4063,10 +4095,9 @@ fn pair<'n, 'b: 'n>(
                 }
             }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
-            // at least the dropped runs' reach, and far enough that the certified image of
-            // each face's uv hull of the foot and its dropped runs lies in it, so the hole
-            // can take the whole run (row `PF2307`, `corner::reach_toward`). One ball, no
-            // second try at another radius.
+            // cover the dropped runs, preferably with the hull of the foot
+            // and the first kept boxes (row `PF2307`, `corner::reach_toward`).
+            // One ball, no second try at another radius.
             // perf: one hull image enclosure per face here, and the ball's charts and holes of
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
@@ -4077,6 +4108,19 @@ fn pair<'n, 'b: 'n>(
                     corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
                 })
                 .fold(least, f64::max);
+            // The kept tube can be much wider than the run is long.
+            // Do not let its optional width push the chart past its
+            // curvature limit. Keep the actual run as the lower target.
+            // Sizing only: local still proves the ball, hole proves each
+            // box taken out and the remaining boxes go to the intersector.
+            // perf: one curvature and cap reading per enlarged run.
+            let reach = if least > 0.0 && reach > least {
+                corner::widest(body, [a, b], charted, [&ba, &bb], k.vertex, allowed, reach)
+                    .filter(|w| !w.vanishing && !w.capped)
+                    .map_or(reach, |w| reach.min(w.r.max(least)))
+            } else {
+                reach
+            };
             let Local::Ball { at, r, .. } = corner::local(
                 &mut corner_reads,
                 body,

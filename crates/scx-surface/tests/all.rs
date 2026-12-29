@@ -74,6 +74,7 @@ mod seam_copies;
 mod seam_moved_extrusion;
 mod second_partials;
 mod sheet_gap;
+mod short_conic;
 mod skinned;
 mod sphere_near_pole;
 mod src_b_truth;

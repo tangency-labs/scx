@@ -232,7 +232,7 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
     })
 }
 
-fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
+fn direction(f: scx_brep::Face<'_>, signed: bool) -> Option<Vec3> {
     let Surface::Plane(p) = f.surface() else {
         return None;
     };
@@ -243,6 +243,13 @@ fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
     ) {
         (false, true) => Some(n),
         (true, false) => Some(-n),
+        // A translation or target plane supplies its own signed displacement.
+        // On a sheet the normal is just a reference axis for the sweep proof.
+        (false, false)
+            if !signed && f.shell(FaceSide::Front).id() == f.shell(FaceSide::Back).id() =>
+        {
+            Some(n)
+        }
         _ => None,
     }
 }
@@ -381,7 +388,7 @@ fn along(f: scx_brep::Face<'_>, request: Request<'_>) -> Option<(Vec3, f64)> {
     let Surface::Plane(p) = f.surface() else {
         return None;
     };
-    let n = outward(f)?;
+    let n = direction(f, matches!(request, Request::Motion(Motion::Offset(_))))?;
     let distance = match request {
         Request::Motion(Motion::Offset(d)) => d.mm(),
         Request::Motion(Motion::Translate(v)) if v.cross(n).length() <= ANGLE * v.length() => {
@@ -428,7 +435,12 @@ pub(super) fn slide(
         // A group of parallel caps can share one translation and a single
         // collision proof. Mixed directions need the general local operator.
         match lead {
-            Some((_, n, _)) if outward(f) != Some(n) => return Ok(None),
+            Some((_, n, _))
+                if direction(f, matches!(request, Request::Motion(Motion::Offset(_))))
+                    != Some(n) =>
+            {
+                return Ok(None);
+            }
             Some(_) => {}
             None => {
                 let Some((n, distance)) = along(f, request) else {
@@ -519,7 +531,7 @@ pub(super) fn may_carry(
     };
     let mut budget = cx.budget();
     paid(cx, &mut budget)?;
-    let Some((cap, n)) = b.face(id).and_then(|f| Some((f, outward(f)?))) else {
+    let Some((cap, n)) = b.face(id).and_then(|f| Some((f, direction(f, true)?))) else {
         return Ok(false);
     };
     let Some(rims) = rims(b, &[id], n, true, &[], cx, &mut budget)? else {
