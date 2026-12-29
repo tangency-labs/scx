@@ -553,6 +553,28 @@ fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
     for (name, faces, make) in made {
         let body = build(make)?.native_body(&reg, &doc, &mut budget, &stop)?;
         assert_eq!(body.checked.body().faces().len(), faces, "{name}");
+        // its sizes: a point just inside and one just outside, across and along the axis
+        let gap = 0.005;
+        let sides = match name {
+            "cylinder" => vec![([1., 0., 0.], [1., 0., 0.]), ([0., 0., 2.], [0., 0., 1.])],
+            "torus" => vec![
+                ([4., 0., 0.], [1., 0., 0.]),
+                ([0., 2., 0.], [0., -1., 0.]),
+                ([-3., 0., 1.], [0., 0., 1.]),
+            ],
+            _ => vec![
+                ([1.99, 0., 0.], [1., 0., 0.]),
+                ([0., 0.01, 0.], [0., -1., 0.]),
+                ([-1., 0., 0.99], [0., 0., 1.]),
+            ],
+        };
+        for (at, out) in sides {
+            for (by, solid) in [(-gap, true), (gap, false)] {
+                let p: Vec3 = core::array::from_fn(|k| at[k] + by * out[k]);
+                let got = inside(body.checked.body(), p);
+                assert_eq!(got, Some(solid), "{name} at {p:?}");
+            }
+        }
     }
     for (name, make) in refused {
         let near = build(make)?;
