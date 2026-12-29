@@ -719,7 +719,7 @@ fn a_line_on_a_side_that_is_only_nearly_flat_is_no_stretch() {
 
 /// A line that touches a wall bent evenly, `x = 5 - 1e-4 y^2`, on knots of which two pairs, at y = -0.05
 /// and 0.05, lie 1e-5 apart: between a pair the wall is straight to rounding, and the line is within the
-/// tolerance of it from y = -0.1 to 0.1. It is one touch, at y = 0.
+/// tolerance of it from y = -0.1 to 0.1. It is one touch, somewhere there, and no stretch from pair to pair.
 #[test]
 fn a_line_that_touches_a_bent_wall_between_close_knots_is_one_touch() {
     let inner = [-0.05 - 1e-5, -0.05, 0.05, 0.05 + 1e-5];
@@ -752,7 +752,7 @@ fn a_line_that_touches_a_bent_wall_between_close_knots_is_one_touch() {
         );
         assert!(
             matches!(found.as_deref(), Ok([CurveSurfaceHit::Point { t, contact: Contact::Tangent, .. }])
-                if (t - 3.0).abs() <= 1e-3),
+                if (t - 3.0).abs() <= 0.1),
             "{way}: {found:?}"
         );
     }
