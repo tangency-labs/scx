@@ -3905,3 +3905,45 @@ fn the_section_plane_uses_the_first_fixed_offset_in_both_orders() {
         x.rotate_left(2);
     }
 }
+
+/// A Newton correction can alternate between two positions on
+/// the same support. Only those exact positions can be reused.
+#[test]
+fn the_two_last_section_lengths_belong_to_one_station() {
+    use scx_num::budget::{Budget, Stop};
+
+    let t = 0.25;
+    let c = Vec3::new(t, 0., 0.);
+    let at = (c, Vec3::X);
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(plate(0.)), Side::Front, rail()),
+            Support::new(Arc::new(wall()), Side::Front, rail()),
+        ],
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+        Size::Chords([Length::from_mm(0.5); 2]),
+        Section::Chord,
+    )
+    .unwrap();
+    let mut reads = super::SectionReads::default();
+    let stop = Stop::new();
+    let uv = |v| [Point2::new(t, v), Point2::new(t, 0.5)];
+    let mut budget = Budget::unlimited();
+    let mut work = super::Work::new(&mut budget, &stop);
+    let a = reads.one(&b, 0, t, at, uv(0.5), &mut work).unwrap();
+    let z = reads.one(&b, 0, t, at, uv(0.2), &mut work).unwrap();
+    assert_ne!(a.1, z.1);
+    let used = work.budget.used();
+    assert!(used > 0);
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.5), &mut work), Ok(a));
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.2), &mut work), Ok(z));
+    assert_eq!(work.budget.used(), used);
+    let _ = reads
+        .one(&b, 0, t, at, uv(0.5_f64.next_up()), &mut work)
+        .unwrap();
+    assert!(work.budget.used() > used);
+    let mut none = Budget::new(0);
+    let mut ended = super::Work::new(&mut none, &stop);
+    assert!(ended.charge(1).is_none());
+    assert_eq!(reads.one(&b, 0, t, at, uv(0.2), &mut ended), Err(0));
+}

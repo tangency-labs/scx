@@ -510,6 +510,18 @@ pub(super) fn section_arc(
     work: &mut Work<'_>,
 ) -> Option<f64> {
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
+    section_between(s, c, d, [from, f], uv, work)
+}
+
+/// The same walk with the endpoint already evaluated at `uv`.
+fn section_between(
+    s: &Surface,
+    c: Vec3,
+    d: Vec3,
+    [from, f]: [Vec3; 2],
+    uv: Point2,
+    work: &mut Work<'_>,
+) -> Option<f64> {
     let ee = (f - from).dot(f - from);
     if matches!(s, Surface::Plane(_)) {
         return Some(ee.sqrt());
@@ -744,7 +756,7 @@ fn held_with<T: Ring>(
         on,
     } = size
     {
-        let (short, slope) = held_length(blend, on, t, c, d, uv, work)?;
+        let (short, slope) = reads.one(blend, on, t, (c, d), uv, work)?;
         return Ok(SizeAt::Angled {
             d: ask - T::lift(short),
             cos,
@@ -793,10 +805,13 @@ fn held_lengths(
 /// One Newton solve, at a single spine station. A held distance and
 /// its slope read only their own foot. In particular one side often
 /// settles before the other, and the wedge asks again at the accepted
-/// root. Keep the last successful quadrature per side, with exact keys.
+/// root. A correction near the rounding limit can alternate between
+/// two feet on one side while the other side is still moving.
+/// perf: keep both successful quadratures per side, with exact
+/// keys. No shared state, and no reuse at a different station.
 #[derive(Default)]
 struct SectionReads {
-    last: [Option<SectionRead>; 2],
+    last: [[Option<SectionRead>; 2]; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -806,28 +821,47 @@ struct SectionRead {
 }
 
 impl SectionReads {
-    fn lengths(
+    fn one(
         &mut self,
         blend: &Blend,
+        k: usize,
         t: f64,
         (c, d): (Vec3, Vec3),
         uv: [Point2; 2],
         work: &mut Work<'_>,
-    ) -> Result<[(f64, Vec3); 2], usize> {
-        let mut read = |k, slot: &mut Option<SectionRead>, p: Point2| {
-            let key = [p.x.to_bits(), p.y.to_bits()];
-            if let Some(old) = slot
+    ) -> Result<(f64, Vec3), usize> {
+        let [last, before] = self.last.get_mut(k).ok_or(k)?;
+        let p = uv.get(k).ok_or(k)?;
+        let key = [p.x.to_bits(), p.y.to_bits()];
+        if !work.ended() {
+            if let Some(old) = last
                 && old.key == key
-                && !work.ended()
             {
-                return Ok::<_, usize>(old.value);
+                return Ok(old.value);
             }
-            let value = held_length(blend, k, t, c, d, uv, work)?;
-            *slot = Some(SectionRead { key, value });
-            Ok(value)
-        };
-        let [a, b] = &mut self.last;
-        Ok([read(0, a, uv[0])?, read(1, b, uv[1])?])
+            if let Some(old) = before
+                && old.key == key
+            {
+                return Ok(old.value);
+            }
+        }
+        let value = held_length(blend, k, t, c, d, uv, work)?;
+        *before = last.replace(SectionRead { key, value });
+        Ok(value)
+    }
+
+    fn lengths(
+        &mut self,
+        blend: &Blend,
+        t: f64,
+        at: (Vec3, Vec3),
+        uv: [Point2; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[(f64, Vec3); 2], usize> {
+        Ok([
+            self.one(blend, 0, t, at, uv, work)?,
+            self.one(blend, 1, t, at, uv, work)?,
+        ])
     }
 }
 
@@ -843,12 +877,26 @@ fn held_length(
 ) -> Result<(f64, Vec3), usize> {
     let s = blend.supports().get(k).ok_or(k)?;
     let uv = *uv.get(k).ok_or(k)?;
-    let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
-    let length = match s.lead_at(t) {
-        None => section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv)),
-        Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
+    let surface = s.surface();
+    if let Some(lead) = s.lead_at(t) {
+        let f = surface.jet::<0>(uv, ABOVE).point();
+        let (l, g) = led_arc(lead, surface, t, c, d, uv, work).ok_or(k)?;
+        return Ok((l - (f - c).length(), g));
+    }
+
+    // perf: the chord, its correction and the slope all need this
+    // endpoint. A successful NURBS first jet contains the point of
+    // order zero bit for bit. Keep the original value evaluation
+    // for other kinds and when the derivative is unavailable.
+    let j = surface.jet::<1>(uv, ABOVE);
+    let f = if matches!(surface, Surface::Nurbs(_)) && vec_finite(j.point()) {
+        j.point()
+    } else {
+        surface.jet::<0>(uv, ABOVE).point()
     };
-    length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
+    let l = section_between(surface, c, d, [c, f], uv, work).ok_or(k)?;
+    let g = arc_slope(surface, d, c, j).ok_or(k)?;
+    Ok((l - (f - c).length(), g))
 }
 
 /// The sign that points `d x m` along support `k`'s section to the edge, at its foot at `uv`
@@ -947,8 +995,12 @@ pub(super) fn held_to(
 /// where `P = F` (the root, where it is exact; off it the step's first order): `e / (e . t)`.
 /// A plane's length is its chord, whose gradient is `e / |e|`. `None` where a jet is missing or
 /// the section runs square to its chord (`e . t = 0`, as [`section_arc`]).
-fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
-    let j = s.jet::<1>(uv, ABOVE);
+fn arc_slope(
+    s: &Surface,
+    d: Vec3,
+    from: Vec3,
+    j: scx_num::jet::SurfaceJet<Vec3, 1>,
+) -> Option<Vec3> {
     let (f, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
     let e = f - from;
     let ee = e.dot(e);
@@ -1740,7 +1792,7 @@ fn led_arc(
     work: &mut Work<'_>,
 ) -> Option<(f64, Vec3)> {
     let Crossing::At(x, x_uv, s_at) = seam_crossing(lead, s, t, c, d, uv, work)? else {
-        return section_arc(s, c, d, c, uv, work).zip(arc_slope(s, d, c, uv));
+        return section_arc(s, c, d, c, uv, work).zip(arc_slope(s, d, c, s.jet::<1>(uv, ABOVE)));
     };
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let on = lead_on(lead, x_uv, s_at, d)?;
@@ -2547,8 +2599,9 @@ fn linearised_with(
     } = at
     {
         // the distance and the angle's own way to the edge, read on the foot they are held at
-        let (short, g) =
-            held_length(blend, on, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+        let (short, g) = reads
+            .one(blend, on, t, (c, d), uvs(x), work)
+            .map_err(|k| Some(Missing::Section(k)))?;
         let to_edge = edgeward(blend, on, uvs(x), g, d).map_err(|k| Some(Missing::Section(k)))?;
         let h = ask - short;
         let at = SizeAt::Angled {
