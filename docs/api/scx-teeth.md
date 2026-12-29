@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: involute spline teeth.
 
-**Layer:** 5 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 263 (263 with a doc comment)
+**Layer:** 5 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 259 (259 with a doc comment)
 
 ### Entry-point functions
 
@@ -209,9 +209,6 @@
 | `scx_teeth::seat::AxisGap` | `struct AxisGap` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | How one line lies to an axis. |
 | `scx_teeth::seat::ChordGap` | `struct ChordGap` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | A chord against an axis. |
 | `scx_teeth::seat::Cutting` | `enum Cutting` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | What a spline is cut on, which decides which side of the rim its start is looked for. |
-| `scx_teeth::seat::Inward` | `enum Inward` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | The side a round face runs on to from its free end. |
-| `Inward::sign` | `const fn sign(self) -> f64` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | 1 for `Inward::Along`, -1 for `Inward::Against`. |
-| `Inward::flipped` | `const fn flipped(self) -> Self` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | The other side. |
 | `scx_teeth::seat::RoundFace` | `struct RoundFace` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | A round face of a part as numbers. |
 | `RoundFace::new` | `fn new(axis_point: Point3, axis: Vec3, radius: f64, start: f64, end: f64) -> Result<Self, TeethError>` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | The round face about the line through `axis_point` along `axis` (any length), of `radius`, between `start` and `end` along the axis measured from `axis_point`. |
 | `RoundFace::axis_point` | `const fn axis_point(&self) -> Point3` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | A point on the axis. |
@@ -220,7 +217,6 @@
 | `RoundFace::start` | `const fn start(&self) -> f64` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | Where the face starts along the axis, from the axis point. |
 | `RoundFace::end` | `const fn end(&self) -> f64` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | Where the face ends along the axis, from the axis point. |
 | `RoundFace::length` | `fn length(&self) -> f64` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | The length of the face along its axis. |
-| `scx_teeth::seat::SeatFrame` | `struct SeatFrame` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | Where a spline sits on a round face: shared by `scx-bodyq`, which reads bodies in it. |
 | `scx_teeth::section::ChamferSection` | `struct ChamferSection` | [section.rs](../../crates/scx-teeth/src/section.rs) | The section of a chamfer's tool in a plane through the axis, counter-clockwise, and which of its sides is the slope. |
 | `scx_teeth::section::CutterSection` | `struct CutterSection` | [section.rs](../../crates/scx-teeth/src/section.rs) | The section a cutter takes out of one tooth space where it leaves the shaft. |
 | `scx_teeth::section::EndChamfer` | `struct EndChamfer` | [section.rs](../../crates/scx-teeth/src/section.rs) | A chamfer at an end of a round face: the corner it takes off lies at `radius`, `past` beyond the face's own end (the body's own end, where that lies further out). |
@@ -336,6 +332,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_teeth::hub_for` | `hub_for` | [hub.rs](../../crates/scx-teeth/src/hub.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::inv` | `inv` | [involute.rs](../../crates/scx-teeth/src/involute.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::roll_angle` | `roll_angle` | [involute.rs](../../crates/scx-teeth/src/involute.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
+| `scx_teeth::seat::Inward` | [`scx-num`](scx-num.md) `Inward` | [seat.rs](../../crates/scx-num/src/seat.rs) | [seat.rs](../../crates/scx-teeth/src/seat.rs) |
+| `scx_teeth::seat::SeatFrame` | [`scx-num`](scx-num.md) `SeatFrame` | [seat.rs](../../crates/scx-num/src/seat.rs) | [seat.rs](../../crates/scx-teeth/src/seat.rs) |
 | `scx_teeth::spline_pair` | `spline_pair` | [hub.rs](../../crates/scx-teeth/src/hub.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 
 <!-- api:end -->

@@ -1846,6 +1846,22 @@ fn seam_crossing(
 /// may be, is refused.
 const SEAM_OFF: f64 = 1e-5;
 
+/// How far apart, in millimetres at most, `span` leaves its ends on `seam` (row `PF11352`): what is
+/// lost in rounding its start and the period to one number, where the span's end is that number,
+/// else `None`. Far from zero that is an arc, not a rounding (at `2^44` the end of a turn is 0.0019
+/// short). The curve runs no faster than its radius, or an ellipse than the larger of its semi-axes,
+/// anywhere on the arc left out. Only a circle and an ellipse say that they are periodic: a NURBS
+/// curve is not known to be closed.
+fn whole_but(seam: &scx_curve::Curve, [a, b]: [f64; 2]) -> Option<f64> {
+    let fastest = match seam {
+        scx_curve::Curve::Circle(c) => c.radius().mm(),
+        scx_curve::Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+        _ => return None,
+    };
+    let (end, lost) = scx_num::eft::two_sum(a, core::f64::consts::TAU);
+    (end == b).then(|| round_up(lost.abs() * fastest))
+}
+
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
 /// `Some(None)` for [`Crossing::Own`].
 #[allow(clippy::option_option)]
@@ -1903,9 +1919,23 @@ fn seam_met(
             best = Some((t, t, 0.0));
         }
     }
+    let mut take = |t0: f64, t1: f64, p0: Point3, p1: Point3| {
+        // the crossing nearest the foot: the plane may meet the seam more than once
+        let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
+        if best.is_none_or(|(_, _, m)| far < m) {
+            best = Some((t0, t1, far));
+        }
+    };
+    // the largest each coordinate of a sample is, for the rounding of a reading at the joint
+    let mut size = Vec3::ZERO;
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
         let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));
+        size = Vec3::new(
+            size.x.max(p0.x.abs()),
+            size.y.max(p0.y.abs()),
+            size.z.max(p0.z.abs()),
+        );
         // row PF5563: a sample in the plane is the crossing itself, an interval of no width.
         // Read by signs alone (`0.0`'s is `+`) the interval ending there was missed and the
         // one starting there taken, whose bisection read the zero at its start as the far
@@ -1921,10 +1951,30 @@ fn seam_met(
             None
         };
         if let Some((t0, t1, p0, p1)) = crossing {
-            // the crossing nearest the foot: the plane may meet the seam more than once
-            let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
-            if best.is_none_or(|(_, _, m)| far < m) {
-                best = Some((t0, t1, far));
+            take(t0, t1, p0, p1);
+        }
+    }
+    // row PF11352: a closed seam runs on from its end to its start, and the plane may cross it at
+    // that very point (the station at a rim's own vertex, its rings' vertices beside it). The ends
+    // read there are two roundings of zero: where each has the sign of the samples on its own side,
+    // no interval holds the crossing, and the plane's other one, across the ring, was taken. The
+    // seam is closed by its period ([`whole_but`]), never by how near its ends stand. How far apart
+    // the period's rounding leaves them and the end's own distance from the plane are both within
+    // the rounding of the points in space, whatever the parameter's size, and within [`SEAM_OFF`]
+    if let Some(open) = whole_but(&lead.seam, lead.span).filter(|_| n > 0) {
+        let ends = [a, b].map(|t| (t, g(t)));
+        let [(_, (ga, ..)), (_, (gb, ..))] = ends;
+        if (ga < 0.0) != (gb < 0.0) {
+            let sums = (size.x + c.x.abs()) * d.x.abs()
+                + (size.y + c.y.abs()) * d.y.abs()
+                + (size.z + c.z.abs()) * d.z.abs();
+            for (t, (off, _, p)) in ends {
+                // the plane's direction turns over the reach to the seam
+                let turned = (p - Point3::ORIGIN - c).length() * d.length();
+                let within = SEAM_OFF.min(64.0 * f64::EPSILON * (sums + turned));
+                if open <= within && off.abs() <= within {
+                    take(t, t, p, p);
+                }
             }
         }
     }

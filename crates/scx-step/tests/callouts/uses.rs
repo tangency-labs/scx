@@ -181,7 +181,7 @@ fn the_figures_of_a_callout_are_compared_with_its_lines() {
     );
     let opts = ReadOptions::default();
     let r = read(&ex, &opts);
-    let s = stated(&ex, &opts, &r);
+    let s = stated(&ex, &opts, &r).stated;
     assert_eq!(
         s.iter().map(|s| s.on).collect::<Vec<_>>(),
         [101, 101, 102, 102, 102]
@@ -216,7 +216,7 @@ fn the_figures_the_nist_files_state_of_their_callouts_are_what_is_read() {
     for (name, ex) in files {
         let opts = ReadOptions::default();
         let r = read(&ex, &opts);
-        let s = stated(&ex, &opts, &r);
+        let s = stated(&ex, &opts, &r).stated;
         for s in &s {
             n[match s.figure {
                 Figure::PolylineLength(_) => 0,

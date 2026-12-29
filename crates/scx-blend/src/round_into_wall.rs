@@ -218,6 +218,9 @@ struct EndWall {
     /// How far past the wall's plane the blend runs on to the run's walls ([`Bound::Across`]);
     /// `None` where that is not established.
     ran: Option<f64>,
+    /// Whether the blend ends on the wall's own plane ([`Bound::Around`]): all behind that plane is given
+    /// back then, in the edge's own span too, where the wall leans in along the edge (row PF11453).
+    on_plane: bool,
     /// The picked edge, its end on the wall, and its unit direction out of it there.
     pick: EdgeId,
     beyond: (Point3, Vec3),
@@ -243,6 +246,7 @@ impl EndWall {
             plane: None,
             others: Vec::new(),
             ran: Some(0.0),
+            on_plane: false,
             pick,
             beyond: end_on(body, g, pick)?,
         })
@@ -255,7 +259,7 @@ impl EndWall {
 
     /// What is given back of a wall square to the face, as regions of the face, each for every
     /// pick the column protects or for the one that ends here: `within` the run's own walls, and
-    /// `past` the edge's end what the run's region does not hold (the column gives that back, or
+    /// `past` the edge's end (or the wall's plane, [`EndWall::on_plane`]) what the run's region does not hold (the column gives that back, or
     /// it is cut under another of its walls). Read on the face, for the prisms over these regions
     /// share the foot's side, which their Boolean refuses. `None` where a region is not made.
     ///
@@ -304,33 +308,39 @@ impl EndWall {
         let all = self.past.is_none() && matches!(self.run, Some((_, true)));
         if past && !all {
             let outline = self.past_outline();
-            let (from, way) = self.beyond;
-            let from = seen(&column.frame, from);
-            let way = way_seen(&column.frame, way);
-            let (Some(wall), Some(way)) = (made(outline, &[]), way.normalized().map(Vec2::from))
-            else {
+            let Some(wall) = made(outline, &[]) else {
                 return Ok(None);
             };
-            // the half-plane past the edge's end, as far as the outline reaches and more
-            let far = 2.0
-                * outline
-                    .iter()
-                    .map(|s| (s.start() - from).length())
-                    .fold(column.above, f64::max);
-            let side = Vec2::new(-way.y, way.x) * far;
-            let (a, b) = (from - side, from + side);
-            let ahead = [
-                Segment::line(a, a + way * far),
-                Segment::line(a + way * far, b + way * far),
-                Segment::line(b + way * far, b),
-                Segment::line(b, a),
-            ];
-            let Some(ahead) = made(&ahead, &[]) else {
-                return Ok(None);
-            };
-            let Some(mut found) = op(&[wall], &ahead, RegionOp::Intersect)? else {
-                return Ok(None);
-            };
+            let mut found = vec![wall];
+            if !self.on_plane {
+                let (from, way) = self.beyond;
+                let from = seen(&column.frame, from);
+                let way = way_seen(&column.frame, way);
+                let Some(way) = way.normalized().map(Vec2::from) else {
+                    return Ok(None);
+                };
+                // the half-plane past the edge's end, as far as the outline reaches and more
+                let far = 2.0
+                    * outline
+                        .iter()
+                        .map(|s| (s.start() - from).length())
+                        .fold(column.above, f64::max);
+                let side = Vec2::new(-way.y, way.x) * far;
+                let (a, b) = (from - side, from + side);
+                let ahead = [
+                    Segment::line(a, a + way * far),
+                    Segment::line(a + way * far, b + way * far),
+                    Segment::line(b + way * far, b),
+                    Segment::line(b, a),
+                ];
+                let Some(ahead) = made(&ahead, &[]) else {
+                    return Ok(None);
+                };
+                let Some(past) = op(&found, &ahead, RegionOp::Intersect)? else {
+                    return Ok(None);
+                };
+                found = past;
+            }
             if let Some(((outer, holes), _)) = &self.run {
                 let Some(run) = made(outer, holes) else {
                     return Ok(None);
@@ -360,7 +370,7 @@ impl EndWall {
         past: bool,
         cx: &mut Cx<'_>,
     ) -> Result<Option<Brep>, InsertError> {
-        let beyond = past.then_some(self.beyond);
+        let beyond = (past && !self.on_plane).then_some(self.beyond);
         let others = self.others.iter().copied().filter(|_| past);
         let walls = Leaning {
             walls: self.plane.into_iter().chain(beyond).chain(others).collect(),
@@ -2065,6 +2075,7 @@ fn plan(
                             };
                             let mut others = Vec::new();
                             let mut ran = Some(0.0);
+                            let mut on_plane = false;
                             // (walls that stand on their half-spaces' union hold all past the
                             // end's own plane)
                             if walls.convex {
@@ -2083,7 +2094,7 @@ fn plan(
                                                 .map(|(_, (_, &w))| w),
                                         );
                                     }
-                                    Some(Bound::Around) => {}
+                                    Some(Bound::Around) => on_plane = true,
                                     // not known where the blend ends: no route, not one that
                                     // gives all of it back
                                     None => return Ok(Vec::new()),
@@ -2093,6 +2104,7 @@ fn plan(
                                 plane: Some(wall),
                                 others,
                                 ran,
+                                on_plane,
                                 ..end
                             });
                         }
@@ -2350,6 +2362,7 @@ fn plan(
                         let deep = reach(pick, f, cx)?;
                         let at = ((f, natural), [end, pick]);
                         let mut ran = Some(0.0);
+                        let mut on_plane = false;
                         let stands = match ends_on(body, at, &run, (deep, size), resolution, cx)? {
                             Some(Bound::Across {
                                 feet: by,
@@ -2378,7 +2391,10 @@ fn plan(
                                 })
                                 .map(|region| Some((region, whole)))
                             }
-                            Some(Bound::Around) => Some(None),
+                            Some(Bound::Around) => {
+                                on_plane = true;
+                                Some(None)
+                            }
                             None => None,
                         };
                         // where the blend ends is not known, or not made: no route, not one that
@@ -2386,7 +2402,12 @@ fn plan(
                         let Some(run) = stands else {
                             return Ok(Vec::new());
                         };
-                        ends.push(EndWall { run, ran, ..wall });
+                        ends.push(EndWall {
+                            run,
+                            ran,
+                            on_plane,
+                            ..wall
+                        });
                     }
                 }
                 if ends.len() != at_pick.len() {

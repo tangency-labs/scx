@@ -261,6 +261,8 @@ pub enum PmiCause {
     NoteRecord,
     /// A text note on a record that was left out.
     RecordLeftOut,
+    /// No public mapping for writing surface texture or hardness.
+    SurfaceMapping,
     /// A general tolerance with no standard, class or value.
     GeneralEmpty,
     /// A value of a general tolerance whose sizes or deviations are not finite and in order, or
@@ -334,6 +336,7 @@ impl PmiCause {
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
             Self::RecordLeftOut => "step_pmi_record_left_out",
+            Self::SurfaceMapping => "step_pmi_surface_mapping",
             Self::GeneralEmpty => "step_pmi_general_empty",
             Self::GeneralCell => "step_pmi_general_cell",
             Self::OverallItems => "step_pmi_overall_items",
@@ -440,6 +443,7 @@ impl fmt::Display for PmiCause {
             Self::NoteText => f.write_str("a note has no text"),
             Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
             Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
+            Self::SurfaceMapping => f.write_str("no mapping for writing surface requirements"),
             Self::GeneralEmpty => f.write_str("a general tolerance says nothing"),
             Self::GeneralCell => {
                 f.write_str("a general tolerance's sizes or deviations are not a range")
@@ -1096,6 +1100,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The points file would have an invalid name or the model's own name.
+    PointFileName,
     /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
     /// file's too, or is no plain path below the structure file's folder
     /// ([`Location::Marked`](crate::external::Location::Marked)).
@@ -1239,6 +1245,7 @@ impl WriteError {
             | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::DrawnPart { .. }
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Unnamed(_)
             | Self::Attribute { .. }
@@ -1269,6 +1276,7 @@ impl WriteError {
             Self::ChildDensity { .. } => "step_write_child_density",
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
+            Self::PointFileName => "step_write_point_file_name",
             Self::FileName { .. } => "step_write_file_name",
             Self::Standard { .. } => "step_write_standard",
             Self::Curve { cause, .. } => cause.name(),
@@ -1350,6 +1358,7 @@ const fn record_words(record: Record) -> (&'static str, usize) {
         Record::Target(k) => ("datum target", k),
         Record::Note(k) => ("note", k),
         Record::General(k) => ("general tolerance", k),
+        Record::Surface(k) => ("surface requirement", k),
         Record::Overall(k) => ("tolerance of the whole part", k),
         Record::Unspecified(k) => ("tolerance unless otherwise specified", k),
     }
@@ -1393,6 +1402,9 @@ impl fmt::Display for WriteError {
                 "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
                 standard.edition().unwrap_or_else(|| standard.product())
             ),
+            Self::PointFileName => {
+                f.write_str("the points file needs a plain name distinct from the model")
+            }
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -1536,6 +1548,7 @@ impl scx_brep::Located for PmiCause {
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
             | Self::NoteText
+            | Self::SurfaceMapping
             | Self::NoteRecord
             | Self::RecordLeftOut
             | Self::GeneralEmpty
@@ -1627,6 +1640,7 @@ impl scx_brep::Located for WriteError {
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }
             | Self::Recursive
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Standard { .. }
             | Self::Curve { .. }

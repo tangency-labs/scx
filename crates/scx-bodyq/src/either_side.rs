@@ -1058,14 +1058,19 @@ fn climbs(
         }
         // (past a side on a crease: two cells that climb to a ridge from its two sides do not
         // climb on it, PF10912)
-        let Some((su, sv)) = surface.partials_over(surface.past_steps(cell, over)) else {
+        let past = surface.past_steps(cell, over);
+        let Some((su, sv)) = surface.partials_over(past.uv) else {
             return Ok(false);
         };
         let size = |s: Vec3<Ivl>| (s.x * s.x + s.y * s.y + s.z * s.z).sqrt();
         let (lu, lv) = (size(su), size(sv));
         let climb = |s: Vec3<Ivl>, l: Ivl| (Ivl::from(dot(s).mig()) / Ivl::from(l.hi)).lo;
         let regular = lu.lo > 0.0 && lv.lo > 0.0;
-        if regular && climb(su, lu).max(climb(sv, lv)) > least + ROUND {
+        // (at a cut the surface steps at the slope across it is no climb, PF11373)
+        let [across_u, across_v] = past.open;
+        let cu = if across_u { 0.0 } else { climb(su, lu) };
+        let cv = if across_v { 0.0 } else { climb(sv, lv) };
+        if regular && cu.max(cv) > least + ROUND {
             continue;
         }
         match sides.side_of(cell) {

@@ -1,12 +1,14 @@
 # Written for solidcorex.
 [package]
 name = "scx-base"
-description = "solidcorex base layer: fixed hashing, seeded RNG and disjoint sets"
+description = "Fixed hashing, seeded RNG, disjoint sets and the error kinds the whole kernel shares"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # No dependencies: the base crate depends on nothing in the workspace and nothing outside it.
 [dependencies]

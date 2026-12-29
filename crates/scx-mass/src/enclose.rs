@@ -1802,7 +1802,7 @@ fn work(n: usize) -> u64 {
 }
 
 /// The work of a walk over `n` numbers, a comparison or two each: few are none.
-fn walked(n: usize) -> u64 {
+pub(crate) fn walked(n: usize) -> u64 {
     n as u64 / 16
 }
 
@@ -4274,22 +4274,22 @@ const MAX_LOST_PARTS: usize = 1 << 13;
 
 /// The most numbers that [`Slits::of`] reads between two looks at the stop flag and the budget, but
 /// for those of one trim, which are paid whole before it is read.
-const BLOCK: usize = 1 << 10;
+pub(crate) const BLOCK: usize = 1 << 10;
 
 /// Counts the numbers of a walk and pays for them block by block: a walk over many small things is
 /// charged as one over their numbers, and ends in the block where the budget does.
-struct Toll<'x, P> {
+pub(crate) struct Toll<'x, P> {
     pay: &'x mut P,
     owed: usize,
 }
 
 impl<'x, P: FnMut(u64) -> Result<(), MassError>> Toll<'x, P> {
-    fn new(pay: &'x mut P) -> Self {
+    pub(crate) fn new(pay: &'x mut P) -> Self {
         Self { pay, owed: 0 }
     }
 
     /// `n` numbers more, about to be read.
-    fn add(&mut self, n: usize) -> Result<(), MassError> {
+    pub(crate) fn add(&mut self, n: usize) -> Result<(), MassError> {
         self.owed = self.owed.saturating_add(n);
         if self.owed < BLOCK {
             return Ok(());
@@ -4298,14 +4298,14 @@ impl<'x, P: FnMut(u64) -> Result<(), MassError>> Toll<'x, P> {
     }
 
     /// Pays what is counted so far.
-    fn settle(&mut self) -> Result<(), MassError> {
+    pub(crate) fn settle(&mut self) -> Result<(), MassError> {
         let owed = core::mem::take(&mut self.owed);
         (self.pay)(walked(owed))
     }
 }
 
 /// How many numbers a use's pcurve is read from, or the curve seen through its chart.
-fn numbers(u: &UseGeom) -> usize {
+pub(crate) fn numbers(u: &UseGeom) -> usize {
     let of = |points: usize, rational: bool| points.saturating_mul(if rational { 2 } else { 1 });
     match u {
         UseGeom::Point(_) => 0,
@@ -4367,6 +4367,74 @@ fn joined<P: FnMut(u64) -> Result<(), MassError>>(
         }
     }
     Ok(())
+}
+
+/// A bound on the area of `s`, a net, over the span `[a, b]` of its knots across `dir` and the
+/// range `over` of the other parameter; not finite where it cannot be read. `pay` is asked for
+/// each patch before it is read, and for the lines between them block by block.
+pub(crate) fn span_area<E>(
+    s: &Surface,
+    dir: Dir,
+    [a, b]: [f64; 2],
+    (lo, hi): (f64, f64),
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<f64, E> {
+    let (other, axis) = match dir {
+        Dir::U => (Dir::V, ParamAxis::V),
+        Dir::V => (Dir::U, ParamAxis::U),
+    };
+    let Some(n) = s.net() else {
+        return Ok(f64::INFINITY);
+    };
+    // Over more than the net's own copy, as often as the range has copies in it.
+    let (first, last) = n.knot_vector(axis).ends();
+    let times = match patch::copies(s, axis).period() {
+        Some(p) if lo < first || last < hi => ((hi - lo) / p).ceil() + 1.0,
+        _ => 1.0,
+    };
+    let (lo, hi) = if times == 1.0 {
+        (lo, hi)
+    } else {
+        (first, last)
+    };
+    let mut block = 0;
+    let lines = inner_lines_within(s, other, (lo, hi), MAX_SEAM_PARTS, || {
+        pay(core::mem::replace(&mut block, walked(POLL)))
+    })?;
+    let Some(mut ends) = lines else {
+        return Ok(f64::INFINITY);
+    };
+    ends.insert(0, lo);
+    ends.push(hi);
+    let mut area = Ivl::from(0.0);
+    for w in ends.windows(2) {
+        let [c, d] = *w else { continue };
+        pay(work(1))?;
+        // Both within their spans, whose high ends are the next ones' ([`Patch::near`]).
+        let near = Patch {
+            u: Ivl::new(a, b),
+            v: Ivl::new(c, d),
+        }
+        .near();
+        let across = (Ivl::new(a, b), near.x);
+        let along = (Ivl::new(c, d), near.y);
+        let ((u, nu), (v, nv)) = match dir {
+            Dir::U => (across, along),
+            Dir::V => (along, across),
+        };
+        let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+        let Ok(p) = patch::eval(s, &us, &vs, Point2::new(nu, nv)) else {
+            return Ok(f64::INFINITY);
+        };
+        let speeds = norm(p.map(|c| c.at(1, 0))) * norm(p.map(|c| c.at(0, 1)));
+        area = area + speeds * (Ivl::from(b) - Ivl::from(a)) * (Ivl::from(d) - Ivl::from(c));
+    }
+    let area = area * Ivl::from(times);
+    Ok(if area.is_finite() {
+        area.hi
+    } else {
+        f64::INFINITY
+    })
 }
 
 /// The one of `[along u, along v]` that is along `dir`.
@@ -7363,6 +7431,87 @@ mod tests {
         let mut d = b.edit();
         d.face_mut(top).unwrap().surface = s;
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, top)
+    }
+
+    /// The area over a span is read on the patch of each part, also where the part is one float wide
+    /// and its middle rounds onto the next one's: a unit square, 0.98 of it over such a part, with the
+    /// parameter that has it along `v` and along `u`, over the whole of the other and over a span of
+    /// one float there.
+    #[test]
+    fn a_part_one_float_wide_is_read_on_its_own_patch() {
+        use scx_nurbs_surface::Net;
+        let (c, d) = (0.5 + f64::EPSILON / 2.0, 0.5 + f64::EPSILON);
+        assert_eq!((c.next_up(), c + (d - c) / 2.0), (d, d));
+        let knots = |k: Vec<f64>| KnotVector::new(1, k).unwrap();
+        let plain = (vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]);
+        let steep = (vec![0.0, 0.0, c, d, 1.0, 1.0], vec![0.0, 0.01, 0.99, 1.0]);
+        for (first, span, least) in [(&plain, [0.0, 1.0], 1.0), (&steep, [c, d], 0.98)] {
+            for swapped in [false, true] {
+                let (u, v) = if swapped {
+                    (&steep, first)
+                } else {
+                    (first, &steep)
+                };
+                let points = (u.1.iter()).flat_map(|&x| v.1.iter().map(move |&y| [x, y, 0.0]));
+                let net = Net::new(u.1.len(), v.1.len(), points.collect()).unwrap();
+                let net = NurbsSurface::new(knots(u.0.clone()), knots(v.0.clone()), net, None);
+                let s = Surface::Nurbs(Arc::new(net.unwrap()));
+                let dir = if swapped { Dir::V } else { Dir::U };
+                let area = span_area(&s, dir, span, (0.0, 1.0), |_| Ok::<_, ()>(())).unwrap();
+                assert!(area >= least && area < 1.1, "{span:?} {swapped}: {area}");
+            }
+        }
+    }
+
+    /// What the samples can pass by of a face with many trims is paid while it is looked for: a stop
+    /// at any payment ends it there, and so does a grant short by one.
+    #[test]
+    fn the_short_spans_of_a_face_of_many_trims_are_paid_block_by_block() {
+        use crate::face::passed_by;
+        use crate::integrand::Set;
+        use scx_nurbs_surface::Net;
+        let ends =
+            |k: &[f64]| KnotVector::new(1, [&k[..1], k, &k[k.len() - 1..]].concat()).unwrap();
+        let k = [-1.5, 0.25, 0.25_f64.next_up(), 1.5];
+        let points = k.iter().flat_map(|&x| [[x, -1.5, 1.0], [x, 1.5, 1.0]]);
+        let net = Net::new(4, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(ends(&k), ends(&[-1.5, 1.5]), net, None).unwrap();
+        let (b, id) = many_sided(Surface::Nurbs(Arc::new(net)));
+        let face = b.face(id).unwrap();
+        let run = |last: usize| {
+            let (mut paid, mut error) = (Vec::new(), [0.0; 10]);
+            let done = passed_by(face, Set::Volume, 1.0, &mut error, |work| {
+                paid.push(work);
+                if paid.len() == last {
+                    return Err(MassError::Cancelled);
+                }
+                Ok(())
+            });
+            (done, paid)
+        };
+        let (done, paid) = run(usize::MAX);
+        done.unwrap();
+        // 3,000 trims, 17 samples and 16 parts of each, once to read them and once for the span.
+        assert!(paid.len() > 90, "{}", paid.len());
+        assert!(paid.iter().all(|&w| w <= 2 * BLOCK as u64 / 8), "{paid:?}");
+        for last in 1..=paid.len() {
+            let (done, asked) = run(last);
+            assert!(matches!(done, Err(MassError::Cancelled)), "{last}");
+            assert_eq!(asked.len(), last);
+        }
+        let used: u64 = paid.iter().sum();
+        for limit in [0, used / 2, used - 1, used] {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            let done = passed_by(
+                face,
+                Set::Volume,
+                1.0,
+                &mut [0.0; 10],
+                lines_paid(face, &mut meter),
+            );
+            assert_eq!(done.is_ok(), limit == used, "{limit}");
+        }
     }
 
     /// The uses of a face are counted and paid block by block before and while they are read, straight

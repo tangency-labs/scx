@@ -45,9 +45,10 @@ The tests, in `dd.rs`:
   for `eps < 2^-54 (1 - (1 + 2^-53)/e)`.
 - `round_or(hi, lo, r, acc)`: `rounds_to_hi` with `e = 1 + 2^54 r`, for `r <= 2^-56`. When that
   fails it tries `round_ball`: whether both ends of `hi + lo ± r|hi|` round to the same double.
-  The ball is a little sharper. Only after both fail does it call `acc`.
-- `round_ball_or(hi, lo, err, acc)`: the ball test alone, for an absolute radius.
-- `round_scaled_or(hi, lo, r, k, acc)`: tests the unscaled pair, then rounds `(hi + lo) 2^k` once.
+  The ball is a little sharper. Only after both fail does it call `acc`. `round_if(hi, lo, r)` is the same
+  test. It gives no value where `round_or` calls `acc`.
+- `round_ball(hi, lo, err)`: the ball test alone, for an absolute radius.
+- `round_scaled_if(hi, lo, r, k)`: tests the unscaled pair, then rounds `(hi + lo) 2^k` once.
   That covers subnormal and overflowing results. When the unscaled test fails, or the scaled
   result is subnormal, it tries the ball of the scaled ends (`#[cold]`). It is
   `#[inline(always)]`, which saved 7 instructions on `powf`.
@@ -83,6 +84,16 @@ The results have the same bits as before.
 - **What is proved of a last phase.** For each argument in its domain, it ends, without a panic and without an
   overflow. The result is the rounding of a number within one part in `2^465` of the true value. So it is the nearest
   double, but for a value that is so near a midpoint. A power that is a double or a midpoint is found exactly.
+- **The product without an FMA.** wasm32 has no fused multiply-add (FMA), so `two_prod` and `two_prod_err` of `eft.rs`
+  use Dekker's product there, `two_prod_split`. The tag `slow-2` of the same repository has the proof, in the folders
+  `proofs/fmath_split` and `proofs/fmath_links`.
+  - `two_prod` gives the pair of the FMA, bit for bit, for all doubles. It tests the range itself.
+  - `two_prod_err` has no such test. It gives the error of the FMA, bit for bit, in this range: each factor is a zero,
+    or a normal number below `2^996` in size. The product is 0, or its size is from `2^-966` to `3 2^1020`.
+  - Below that range, for a first factor of at most `2^-900` and a second one of at most 1 in size, the error can be
+    inexact. It is then at most `2^-800`, and the pair is within `2^-800` of the product. Only `exp2` needs this case.
+  - The proof shows that each call in `fmath` is in one of these cases, or that the function does not use the result. So
+    all promises of section 4 also hold on wasm32. For `erfc` and `ln_gamma`, the tags `erfc-1` and `gamma-1` show it.
 - **`erfc`.** Its proof came later, with the tag `erfc-1` (§4.2b). Its limit is `2^441`, not `2^465`.
 - **`ln_gamma`.** Its proof came later, with the tag `gamma-1` (§4.2b). Its limit is absolute: `2^-467 (1 + |y|)`.
 - **What is not proved.** `unit2` has no proof.
@@ -119,6 +130,35 @@ The results have the same bits as before.
   The results of the slow paths alone were compared with MPFR at 1,400 bits: about 61,000 arguments of each function
   with the vendored worst cases, 31,000 of `erfc` and `ln_gamma`, and 151,000 of `powf` with `|y|` from `2^13` to
   `2^18`, where its test changed. Every result was the nearest double.
+- **`sin`, `cos`, `tan`, the functions of degrees and the inverse functions, by hand and measured** (§4.3, §4.4). We
+  did not run the proofs of these phases either. Our own check of the text: each radius is larger than the bounds that
+  the text states, added up. Every constant is right when it is computed again with integers. The rest of `2^s` mod 360
+  has the period 12 from `s = 3` for every `s` that a double has. `pi/2 - t` and `pi - t` round to the results that
+  `atan2` and `acos` give at once for each `t` below `2^-60`. MEASURED 2026-12-28 against MPFR, on 230,000 to 400,000
+  arguments each, on x86-64 and x86-64-v3, the largest relative error and the stated bound:
+
+  | Phase | Largest error seen | Bound |
+  |---|---|---|
+  | fast kernel, sine and cosine | `2^-65.5` and `2^-66.0` | `2^-61.3` and `2^-62.2` |
+  | `precise`, sine and cosine | `2^-83.4` and `2^-84.3` | `2^-82.4` and `2^-83.5` |
+  | `r pi/180` in degrees | `2^-105.7` | `2^-103` |
+  | `atan`, `asin`, `atan2`, fast | `2^-66.5` | `2^-65.3` |
+  | the same and `acos`, precise | `2^-81.2` | `2^-79.2` |
+
+  The reduced argument was within 0.79 of its bound `2^-102 |y| + 2^-127`. That includes the three doubles nearest to
+  a multiple of `pi/2` for each exponent, which we searched for again with integers. The nearest one is
+  `6381956970095103 2^797`, at `2^-60.89`. The results of the slow paths alone were compared with MPFR at 1,400 bits:
+  about 61,000 arguments of each function, with the vendored worst cases, and these nearest doubles for `sin`, `cos` and
+  `tan`. Every result was the nearest double.
+- **The product without an FMA, by hand and measured.** We did not run its proof. Our own check: a factor below
+  `2^996` does not overflow in the split. A product from `2^-966` up has factors whose last places multiply to
+  `2^-1071` or more, so no partial product loses a digit. Up to `3 2^1020`, none overflows. Then Dekker's theorem
+  gives the exact error. Of 760,000 products in that range, 500,000 of them near its ends, all were exact against
+  fractions. Each function of `fmath` was also run with the split forced on x86-64: 100 million arguments of each
+  (`ln_gamma` 10 million) gave the bits of the FMA. In 20 million arguments of each, of every size, the split left the
+  range only in two functions. `exp2` reached the case below it, for `|x|` below `2^-965`. `powi` left it where the
+  power is outside `2^-900` to `2^900`, and there it does not use the pair. This is a check of the callers in `fmath`.
+  All other code calls `two_prod`, which tests the range itself.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
@@ -127,7 +167,9 @@ The results have the same bits as before.
   slowest set is `acos`: 18.8 to 14.3 µs on x86-64 and 69.6 to 55.0 µs on wasm32.
 - **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part slow-last --scx SCX` compares
   the two texts; it needs only Python. The parts `slow-log`, `slow-exp`, `slow-trig` and `slow-inverse` compare the
-  other slow paths. `proofs/check.sh RATTLE` checks the proofs.
+  other slow paths. In a checkout of the tag `gamma-1`, `python3 proofs/compare.py --scx SCX` with no part compares all
+  functions that have a proof, the fast paths and the product without an FMA also. `proofs/check.sh RATTLE` checks the
+  proofs.
 
 ### 4.1 `exp`, `exp2`, `sinh`, `cosh`, `tanh`
 
@@ -171,10 +213,8 @@ for `powf` and the rare paths of the hyperbolic functions and `exp_m1`. `docs/06
   path returns for a finite `x` is `e^x` rounded to nearest. That proof is about a copy of Fushimi's
   Rust in Rocq. A second proof, in Rattle (<https://github.com/anthropics/rattle>), is about the text
   here: <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`, folders `proofs/fmath_exp` and, for the last
-  phase, `proofs/fmath_exp_last`. It covers all of `exp`, for each argument, with the promise of §4.0. With the
-  search above, the result is always the nearest double.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path on wasm32.
-  Tests cover it.
+  phase, `proofs/fmath_exp_last`. It covers all of `exp`, for each argument, with the promise of §4.0, on wasm32 too
+  (tag `slow-2`). With the search above, the result is always the nearest double.
 - **How to run it again.** As in §4.0. `proofs/check.sh RATTLE` needs a built Rattle, and `proofs/README.md`
   says how to build it.
 - **What differs from Fushimi.** `fast_exp` counts its steps from `FROM`, because the Rattle proof needs a
@@ -213,8 +253,7 @@ In Fushimi the product is in `fast_exp_by`, and `exp2_rn` uses it.
   returns for a finite `x` with `|x| >= 2^-54` is `2^x` rounded to nearest. That proof is about a copy of
   Fushimi's Rust in Rocq. The proof in Rattle is about the text here, for each `x`. It is in the same tag and the
   same folders as that of `exp`. It covers all of `exp2`, with the last phase and the promise of §4.0. For a whole
-  number, the result is the nearest double without a limit.
-- **What is not proved.** Only the use of the product without an FMA in the fast path on wasm32. Tests cover it.
+  number, the result is the nearest double without a limit. This holds on wasm32 too (§4.0).
 - **How to run it again.** As for `exp`.
 - **What differs from Fushimi.** `exp2` tests the range of `x` before the product. Fushimi returns 1 at once
   for `|x| < 2^-54`, and tests the range of the product. Here `fast_exp` also takes the tiny arguments.
@@ -281,9 +320,8 @@ paths leave.
 - **What is proved.** All of the five functions, for each argument, with the promise of §4.0. A value that the fast
   path or the double-double phase returns is the double nearest to the true value. The proof is in the tag `slow-1`
   of the same repository: the folder `proofs/fmath_exp` has the fast paths, `proofs/fmath_exp_rare` the
-  double-double phases and `proofs/fmath_exp_last` the last phases. A script compares the two texts.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast paths on wasm32.
-  Tests cover it.
+  double-double phases and `proofs/fmath_exp_last` the last phases. A script compares the two texts. This holds on
+  wasm32 too (§4.0, tag `slow-2`).
 - **How to run it again.** As for `exp`.
 - **The source.** The code of `hyper_fast.rs` was written for this repository. The formulas are well known, and
   Fushimi and Rattle also use them. Fushimi divides two pairs for `e^-a`, uses a series below `1/4`, and has
@@ -362,9 +400,8 @@ These take over where the rounding test of the fast path fails, 1 call in
   <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of `ln`, `log2` and `log10`, for each
   argument, with the promise of §4.0. The folder `proofs/fmath_log` has the fast paths, `proofs/fmath_log_rare` the
   double-double phases and `proofs/fmath_log_last` the last phases. With the search above, a result of `ln` or
-  `log2` is always the nearest double. A script compares the two texts and the table.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast paths of `log2`
-  and `log10` on wasm32. Tests cover it.
+  `log2` is always the nearest double. A script compares the two texts and the table. This holds on wasm32 too (§4.0,
+  tag `slow-2`).
 - **How to run it again.** As in §4.0.
 - **The source.** The numbers `c` are those of Rattle (commit `3237c149`), and `fast_ln` follows its logarithm.
   Rattle has fused multiply-adds in the reduction and the series, and `fast_ln` has none. Our `log2` and
@@ -437,9 +474,8 @@ these two now holds for `ln_1p_rare` and `log_rare`. They take the arguments tha
 - **The speed** before and after is in the docs of `log.rs`.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`, in the same folders as that of `ln`. It covers all of
-  `ln_1p` and `log`, for each argument, with the promise of §4.0. A script compares the two texts and the table.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path of `log` on
-  wasm32. Tests cover it.
+  `ln_1p` and `log`, for each argument, with the promise of §4.0. A script compares the two texts and the table. This
+  holds on wasm32 too (§4.0, tag `slow-2`).
 - **How to run it again.** As in §4.0.
 - **The source.** The fast paths were written for this repository, on `fast_ln` (its source is in §4.2) and
   `quotient` (§4.3). The sum `ln(s) + e/s` is that of `ln_1p_dd`, which was here before. `fast_ln_dd` of Fushimi
@@ -494,9 +530,8 @@ outside the range of the fast path.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of the three functions, for each
   argument, with the promise of §4.0. The folder `proofs/fmath_log` has the fast paths, `proofs/fmath_log_rare` the
-  double-double phases and `proofs/fmath_log_last` the last phases. A script compares the two texts and the table.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast paths on wasm32.
-  Tests cover it.
+  double-double phases and `proofs/fmath_log_last` the last phases. A script compares the two texts and the table. This
+  holds on wasm32 too (§4.0, tag `slow-2`).
 - **How to run it again.** As in §4.0.
 - **The source.** The formulas are those of Fushimi (commit `2a14f1be`). Fushimi has more: series near 0 and near
   1, and `ln(2a)` from `2^26`. Here, the rare paths have these arguments, and a square is possible up to `2^400`.
@@ -592,22 +627,53 @@ again from its definition at 512 bits and compare the bits. CORE-MATH's code was
 
 ### 4.3 `sin`, `cos`, `sin_cos`, `tan`
 
-The reduction: no double lies within `2^-60.89` of a multiple of `pi/2`. So the reduced argument's
-relative error is at most `2^-66.4` for the fast kernel. For the precise kernel it is `2^-104`
-relative plus `2^-127.3` absolute. The old module doc claimed `2^-120` absolute, which was untrue.
+The reduction: the reduced argument is within `2^-102` relative plus `2^-127` absolute. No double lies within
+`2^-60.89` of a multiple of `pi/2`. The proof uses only that the reduced argument is at least `2^-63` in size. So its
+relative error is at most `2^-63.9` for the fast kernel. The largest seen is `2^-68.2`.
 
 | path | bound | radius / test | seen |
 |---|---|---|---|
-| fast kernel (doubles) | `2^-61.93` with the reduction | `e = 1 + 2^-6`, good for `2^-60.02` | `2^-65.4` |
-| precise double-double | `2^-82.6` | ball `2^-81.5 |h| + 2^-126` | |
+| fast kernel (doubles) | `2^-61` with the reduction | `e = 1 + 2^-6`, good for `2^-60.02` | `2^-65.4` |
+| precise double-double | `2^-82.4` | ball `2^-81.5 |h| + 2^-126` | |
+
+These are the bounds of the proof. By hand, the first estimates were `2^-61.93` and `2^-82.6`. For `tan`, the proof
+takes `2^-60.09` for the fast kernel, with the same test.
 
 The old `2^-63` middle kernel was replaced. As a middle stage its `2^-64.5` radius sent 0.2-0.5%
 of calls to the fallback. `sin` now takes the fast path, which only `cos` had before. `tan`
 divides the fast pair and runs the same test.
 
+**12-27: the slow paths of `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd` and `sincosd` have a proof too.** The
+code in `trig.rs` and `degrees.rs` now has the text that is proved. The results have the same bits as before.
+
+- **The form.** Each slow path of `trig.rs` is in two parts. `sin_if`, `cos_if`, `sin_cos_if` and `tan_if` have the
+  two double-double phases, and give a value or none. Where they give none, `*_rare` calls the last phase.
+- **The reduction from `2^20` up** has the same bits of `2/pi`. It cuts the fraction into three parts of 43, 43 and
+  42 bits, which are exact doubles. Before, it changed a signed number of 128 bits to a double two times.
+- **`sin_cos_rare`** reduces each argument. Before, it did not reduce an argument below `pi/4`.
+- **The reduction in degrees from `2^52` up** uses that `2^s` mod 360 repeats with the period 12 from `s = 3`. So one
+  shift takes the place of a loop.
+- **A tiny rest in degrees.** Below `2^-45`, `sind` takes the angle in radians as its sine. Before, this limit was
+  `2^-900`, and the kernels took the arguments between the two.
+- **What is proved.** For each argument, each function ends without a panic. A value of a double-double phase is the
+  double nearest to the true value. A value of the last phase has the promise of §4.0. A NaN, an infinity and an exact
+  zero have their special results.
+- **Where the proof is.** <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`: `proofs/fmath_trig_rare`,
+  `proofs/fmath_degrees_rare` and `proofs/fmath_trig_last`. `proofs/fmath_trig` has the fast paths. It joins them with
+  the slow paths in one promise for each function. This holds on wasm32 too (§4.0, tag `slow-2`).
+- **What is not proved.** Of `sin_cos_terms`, the proof covers the three doubles of `accurate::sin_quadrant_terms`,
+  whose sum is within `2^-159` of the true value, but not the function itself. Tests cover it.
+- **How to run it again.** As in §4.0.
+
+- **Time.** MEASURED 2026-12-27, before and after the changes of 12-27, with the new last phase (§4.0), on a Ryzen 9
+  3900X, one core pinned. On the vendored worst cases, `sin`, `cos`, `sin_cos` and `tan` take 21% less time on x86-64
+  and 24% less on wasm32. `tan` has the slowest set: 11.9 to 9.4 µs on x86-64, and 39 to 30 µs on wasm32. In the last
+  phase, the functions of degrees take 20 to 21% less on x86-64 and 24% less on wasm32. Where the double-double phases
+  decide, the times are the same within 4%.
+
 **12-26: `sin`, `cos` and `sin_cos` have a fast path of their own**, in `wave.rs`, for `|x| <= 2048`. The
-text above holds for `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four are
-the functions from before, with the same code. They take the arguments that the fast paths leave.
+bounds in the table above are of `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four
+take the arguments that the fast paths leave.
 
 - **The reduction** is `x = k pi/128 + y + yl`, with `pi/128` in three parts. The first two products with `k`
   are exact, and so is the first difference. The size of `y + yl` is about `pi/256` at most.
@@ -624,10 +690,9 @@ the functions from before, with the same code. They take the arguments that the 
 - **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
   functions return them at once, as the functions from before do. The proof covers this.
 - **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
-  result below `2^-27` of another argument also goes to the function from before, and so does an argument
-  above 2048.
-- **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
-  128 bits, and then 512. It is the same code as before.
+  result below `2^-27` of another argument also goes to the slow path, and so does an argument above 2048.
+- **The last phase.** `accurate::sin_quadrant` takes what the two double-double phases leave: 128 bits, and then
+  512.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
   argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst
   cases of each function, 128 bits decide 487 (`sin`) and 488 (`cos`), and 512 bits decide all others. If
@@ -635,24 +700,22 @@ the functions from before, with the same code. They take the arguments that the 
 - **The time has a limit.** A call of `sin` or `cos` makes at most two evaluations, at 128 and at 512 bits. A
   call of `sin_cos` makes at most two for each of its results. The functions before had the same limit.
   The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
-  wasm32, for each of the three functions, before and now.
+  wasm32, for each of the three functions, before and after. This is of the slow paths before 12-27.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `trig-2`. A value that the fast path returns is the
   double nearest to the true value. The proof covers the three functions, all that they call in `wave.rs`,
-  and the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
-- **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
-  repository has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which
-  wasm32 uses. Tests cover these parts.
-- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part trig --scx SCX`
-  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
-  Rattle, and its `README.md` says how to build it.
+  and the table. A script compares the two texts. The tag `slow-1` has the proof of the three `*_rare` functions and of
+  `accurate::sin_quadrant` (see above), and the tag `slow-2` that for wasm32 (§4.0).
+- **How to run it again.** In a checkout of the tag `trig-2`, `python3 proofs/compare.py --part trig --scx SCX`
+  compares the texts of the fast paths; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a
+  built Rattle, and its `README.md` says how to build it.
 - **The source.** The fast path was written for this repository. `docs/06-licence-and-source.md` has an entry.
 - **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
   101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
   The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
 
 **12-26: `tan` has a fast path of its own**, also in `wave.rs` and for `|x| <= 2048`. It divides the pair of
-the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from before, with the same code.
+the sine by the pair of the cosine. `tan_rare` in `trig.rs` takes the arguments that it leaves.
 
 - **The division** (`quotient`) takes `q`, near the quotient of the two high parts. It then adds what `q` times
   the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
@@ -667,19 +730,17 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
   1,000 vendored worst cases, it takes 984.
 - **A tiny argument.** Below `2^-27` in size, also for 0, the tangent is the argument, and `tan` returns it at
   once, as the function from before does. The proof covers this.
-- **The last phase does not change.** `accurate::tan` takes what the two double-double phases leave: 128 bits,
-  and then 512. It is the same code as before.
+- **The last phase.** `accurate::tan` takes what the two double-double phases leave: 128 bits, and then 512.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
   argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst cases,
   128 bits decide 504, and 512 bits decide the other 496. If 512 bits did not decide, `ziv` would return its
   512-bit value rounded.
 - **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before. The slowest
   call seen, MEASURED 2026-12-26 on the vendored worst cases: 27 µs on x86-64 and 88 µs on wasm32 (before:
-  27 µs and 87 µs).
+  27 µs and 87 µs). This is of the slow path before 12-27.
 - **What is proved.** The same proof repository, tag `tan-2`. A value that the fast path returns is the double
-  nearest to the true value, on the targets where `two_prod_err` is a `mul_add`.
-- **What is not proved.** `tan_rare` and `accurate::tan` as they are here (the repository has proofs of later
-  texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
+  nearest to the true value. The tag `slow-1` has the proof of `tan_rare` and of `accurate::tan` (see above), and the
+  tag `slow-2` that for wasm32 (§4.0).
 - **How to run it again.** As for `sin`, in a checkout of the tag `tan-2`, with `--part tan`. This part also
   covers `sin`, `cos` and `sin_cos`.
 - **The source.** The fast path was written for this repository. The division has the form of `dd::div`, which
@@ -690,8 +751,8 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
   52 million on `wasm32-wasip1`, with the vendored worst cases. The `tan` row of §6 is of the function before.
 
 **12-26: `sind`, `cosd` and `sincosd` use the same table and the same sum**, in `wave.rs`, for `|x| <= 2^17`
-degrees. `sind_rare`, `cosd_rare` and `sincosd_rare` in `degrees.rs` are the functions from before, with the
-same code. They take the arguments that the fast path leaves. The module docs there give their bounds.
+degrees. `sind_rare`, `cosd_rare` and `sincosd_rare` in `degrees.rs` take the arguments that the fast path leaves.
+The module docs there give their bounds.
 
 - **The reduction** is `x = k 45/32 + r`, because 45/32 degrees are `pi/128`. The product and the difference
   are exact. So only `r pi/180` has an error, and it is a pair within `2^-103` of its value.
@@ -705,10 +766,10 @@ same code. They take the arguments that the fast path leaves. The module docs th
   million inputs of each function. The constants and the four entries were computed again with integers of 400 bits,
   with the same bits.
 - **What the fast path leaves.** The rounding test of `sind` fails for 7,813 of 1,000,000 random arguments in
-  `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the function from before.
+  `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the slow path.
   An argument above `2^17` in size, or below `2^-27` and not 0, goes there at once.
-- **The last phase does not change.** `accurate::sin_quadrant_deg` takes what the two double-double phases
-  leave: 128 bits, and then 512. It is the same code as before.
+- **The last phase.** `accurate::sin_quadrant_deg` takes what the two double-double phases leave: 128 bits, and
+  then 512.
 - **What decides at the limit.** No result is a midpoint of two doubles: the sine of a rational number of
   degrees is irrational, or 0, `±1/2` or `±1` (Niven). So some precision decides each argument. It is not
   proved that 512 bits are sufficient for each double, and CORE-MATH's vendored files have no cases for these
@@ -718,14 +779,13 @@ same code. They take the arguments that the fast path leaves. The module docs th
 - **The time has a limit.** A call of `sind` or `cosd` makes at most two evaluations, at 128 and at 512 bits. A
   call of `sincosd` makes at most two for each of its results. The functions before had the same limit.
   The slowest call seen, MEASURED 2026-12-26 on 514 arguments that reach the last phase or come near it:
-  13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs).
+  13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs). This is of the slow paths before 12-27.
 - **What is proved.** The proof of `sin` covers these fast paths too: a value that the fast path returns is
   the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-3` of the
-  same repository, and holds on the same targets.
-- **What is not proved.** `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` as they are
-  here (the repository has proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
-- **How to run it again.** As for `sin`, with `--part degrees`. That part also covers `sin`, `cos` and
-  `sin_cos`.
+  same repository. The tag `slow-1` has the proof of `sind_rare`, `cosd_rare`, `sincosd_rare` and
+  `accurate::sin_quadrant_deg` (see above), and the tag `slow-2` that for wasm32 (§4.0).
+- **How to run it again.** As for `sin`, in a checkout of the tag `degrees-3`, with `--part degrees`. That part
+  also covers `sin`, `cos` and `sin_cos`.
 - **The source.** The fast path was written for this repository. No code, constant or table of it is from
   Fushimi, Rattle or CORE-MATH. Fushimi and Rattle have no function of an angle in degrees.
 - **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
@@ -738,9 +798,10 @@ same code. They take the arguments that the fast path leaves. The module docs th
 | fast (`atan_dd` etc.) | `2^-65.3` | `2^-64.3` | `2^-67.28`, `2^-66.98`, `2^-67.24` (`atan`, `asin`, `atan2`) |
 | precise (`finish_precise`) | `2^-79` | `2^-78` | `2^-81.62` to `2^-81.99` |
 
-The fast bound covers four terms: the series truncation (`d^11/11`, under `2^-73.5 |d|`), the
-ratio `d` (one corrected division of double-double sums), the table (within `2^-100`), and the
-`pi/2 -` and `pi -` steps (`2^-104`).
+The fast bound covers four terms: the series with its truncation (`d^11/11`, under `2^-73.5 |d|`), the
+ratio `d` (one corrected division of double-double sums, within `2^-91`), the table, and the
+`pi/2 -` and `pi -` steps. The series makes almost all of it. The proof has these two bounds: `2^-65.3` and
+`2^-79.2`.
 
 `atan2`'s branch for a tiny ratio returned `y/x`, and that misrounds when the quotient is
 subnormal: a midpoint is possible there, and a quotient just below `2^-1022` can round up to it.
@@ -758,9 +819,34 @@ branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 least distance from a midpoint (`2^-107`) and `t^2/3` (`2^-123`). A test in `accurate.rs` has 12
 such ratios.
 
+**12-27: the slow paths of `atan`, `atan2`, `asin` and `acos` have a proof too.** The code in `inverse.rs` now has the
+text that is proved. The results have the same bits as before.
+
+- **The form.** Each slow path is in two parts. `atan_phases`, `atan2_phases`, `asin_phases` and `acos_phases` have
+  the special values and the double-double phases, and give a value or none. Where they give none, `*_rare` calls the
+  last phase.
+- **`atan2` far from the diagonal.** Where the size of `x/y` is below `2^-60`, the result is `pi/2` at once. Where the
+  size of `y/x` is below `2^-60` and `x` is negative, it is `pi` at once. The sign is that of `y`. Before, the
+  double-double phases decided these. So a change of scale is now exact, because the shorter side is at least `2^-62`
+  of the longer one.
+- **`acos` near 0.** Below `2^-60` in size, `acos_rare` gives `pi/2` at once.
+- **What is proved.** For each argument, each function ends without a panic. A value of a double-double phase is the
+  double nearest to the true value. A value of the last phase has the promise of §4.0. A NaN, an infinity and a zero
+  have their special results. The proof also covers the quotient `y/x` that `atan2` returns for a tiny ratio, and that no
+  midpoint is just below such a quotient in the last phase.
+- **Where the proof is.** <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`: `proofs/fmath_angle_rare` and
+  `proofs/fmath_angle_last`. `proofs/fmath_angle` has the fast paths. It joins them with the slow paths in one promise
+  for each function. This holds on wasm32 too (§4.0, tag `slow-2`).
+- **How to run it again.** As in §4.0.
+
+- **Time.** MEASURED 2026-12-27, before and after the changes of 12-27, with the new last phase (§4.0), on a Ryzen 9
+  3900X, one core pinned. On the vendored worst cases, a call takes 19 to 23% less time on x86-64 and 18 to 22% less
+  on wasm32. `acos` has the slowest set: 12.5 to 9.7 µs on x86-64, and 46 to 36 µs on wasm32. Where the double-double
+  phases decide, the times are the same within 1% on x86-64 and 4% on wasm32.
+
 **12-26: `atan` and `atan2` have a fast path of their own**, in `angle.rs`, within `127 2^-68` relative.
-The text above now holds for `atan_rare` and `atan2_rare` in `inverse.rs`. These are the functions as they were before. They take over where the rounding test fails,
-which is about 1 call in 130 for random arguments.
+The bounds in the table above are of the functions in `inverse.rs`. `atan_rare` and `atan2_rare` there take over
+where the rounding test fails, which is about 1 call in 130 for random arguments.
 
 - **One division.** With `t = n/d` and `c` the nearest multiple of 1/64, `u = (t - c)/(1 + t c)` needs a
   second division. The code takes `y = (t - c)/(1 + c^2)`, with `1/(1 + c^2)` from the table. For
@@ -774,9 +860,8 @@ which is about 1 call in 130 for random arguments.
   integers of 400 bits, with the same bits.
 - **The limits.** `atan` takes the fast path for `2^-27 <= |x| <= 2^60`. In `atan2` the shorter side is at
   least `2^-500`, the longer side is at most `2^500`, and their ratio is at least `2^-60`. All other
-  arguments go to the functions as they were.
-- **The last phase does not change.** `accurate::atan` and `accurate::atan2` evaluate at 128 bits, and
-  then at 512. It is the same code as before.
+  arguments go to the slow paths.
+- **The last phase.** `accurate::atan` and `accurate::atan2` evaluate at 128 bits, and then at 512.
 - **The end of the ladder.** No result of the fast path's domain is a midpoint (§5). How near one can be
   is not proved, and no complete search is known to us. Of the vendored worst cases, the nearest for
   `atan` is at `2^-106.4` of the value (`0x1.cfcfec31de1f1p-10`). The nearest for `atan2`, without the tiny
@@ -786,16 +871,14 @@ which is about 1 call in 130 for random arguments.
 - **The time has a limit.** After the fast path, a call makes at most two evaluations in double-double and
   two in `Big`, at 128 and at 512 bits. The function before had the same four. The slowest call
   seen, MEASURED 2026-12-26 on the vendored worst cases: 31 µs on x86-64 and 116 µs on wasm32 (before:
-  32 µs and 118 µs).
+  32 µs and 118 µs). This is of the slow paths before 12-27.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `atan-1`. It covers `turned` to `atan2` in `angle.rs` and
-  the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A value that the fast
-  path returns is the double nearest to the angle. A script compares the two texts.
-- **What is not proved.** `atan_rare`, `atan2_rare` and their last phases as they are here (the repository
-  has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses.
-  Tests cover these parts.
-- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part atan --scx SCX`
-  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+  the table. A value that the fast path returns is the double nearest to the angle. A script compares the two texts.
+  The tag `slow-1` has the proof of `atan_rare`, `atan2_rare` and their last phases (see above), and the tag `slow-2`
+  that for wasm32 (§4.0).
+- **How to run it again.** In a checkout of the tag `atan-1`, `python3 proofs/compare.py --part atan --scx SCX`
+  compares the texts of the fast paths; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
   Rattle, and its `README.md` says how to build it.
 - **The source.** The code and the table were written for SCX. The points `i/64` and the values
   `atan(i/64)` are those of `ATAN_TAB`; a test compares the two tables and computes `1/(1 + c^2)` again.
@@ -808,8 +891,8 @@ which is about 1 call in 130 for random arguments.
 **12-26: `asin` and `acos` have a fast path in the same way**, also in `angle.rs` and within `127 2^-68`
 relative. It uses the arctangent, the table and the rounding test of `atan`. Where the test fails, about 1
 call in 130 for random arguments in `[-1, 1]`, `asin_rare` and `acos_rare` in `inverse.rs` take over.
-`asin_rare` is `asin` as it was. `acos_rare` is `acos` as it was, without its older fast path, `fast_acos`.
-That path had the same limit for its error (`2^-61.01`), so it would seldom decide what the new one leaves.
+The older fast path of `acos`, `fast_acos`, is not in `acos_rare`. That path had the same limit for its error
+(`2^-61.01`), so it would seldom decide what the new one leaves.
 
 - **The ratio.** For `a = |x|` and `c = sqrt(1 - a^2)`, both functions use the arctangent of `a/c` for `a` below
   `sqrt(1/2)`, and of `c/a` above it. The code takes the root as `s (1 + m)`, with `s` a double and `m`
@@ -824,8 +907,7 @@ That path had the same limit for its error (`2^-61.01`), so it would seldom deci
   only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest error seen is
   `2^-64.4`, in 2,000 million inputs of each function.
 - **The limits.** `asin` takes the fast path for `2^-27 <= |x| < 1`, and `acos` for `|x| < 1`.
-- **The last phase does not change.** `accurate::asin` and `accurate::acos` evaluate at 128 bits, and then
-  at 512. It is the same code as before.
+- **The last phase.** `accurate::asin` and `accurate::acos` evaluate at 128 bits, and then at 512.
 - **The end of the ladder.** Only `acos(1) = 0` and `asin(0) = 0` are rational (§5), and the fast path takes
   neither. So no result there is a midpoint. How near one can be is not proved, and this text relies on no
   complete search. Of the vendored worst cases, the nearest for `asin` is at `2^-105.1` of the value
@@ -834,11 +916,10 @@ That path had the same limit for its error (`2^-61.01`), so it would seldom deci
 - **The time has a limit.** After the fast path, a call makes at most two evaluations in double-double for
   `asin` and one for `acos`, and then two in `Big`, at 128 and at 512 bits. These are the evaluations of the
   functions before. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 34 µs
-  on x86-64 and 127 µs on wasm32, before and now.
-- **What is proved.** Tag `asin-1` of the same repository covers all functions of `angle.rs` and the table, on
-  the same targets. A value that the fast path returns is the double nearest to the true value.
-- **What is not proved.** `asin_rare`, `acos_rare` and their last phases as they are here (the repository has
-  proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
+  on x86-64 and 127 µs on wasm32, before and after. This is of the slow paths before 12-27.
+- **What is proved.** Tag `asin-1` of the same repository covers all functions of `angle.rs` and the table. A value
+  that the fast path returns is the double nearest to the true value. The tag `slow-1` has the proof of `asin_rare`,
+  `acos_rare` and their last phases (see above), and the tag `slow-2` that for wasm32 (§4.0).
 - **How to run it again.** As for `atan`, in a checkout of the tag `asin-1`, with `--part asin`.
 - **The source.** The code was written for SCX. The two ratios are those of `asin_rare` and `acos_rare`.
 - **Seen.** The functions before and these agree bit for bit on 100 million random inputs each on x86-64,
@@ -870,9 +951,8 @@ Now they do this:
 **What is proved.** For each argument, `hypot(x, y)` and `cbrt(x)` are the double nearest to the root, ties to
 even. The proof is in Rattle (<https://github.com/anthropics/rattle>), about the text here:
 <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`, folder `proofs/fmath_root`. It covers all of `cbrt`,
-`hypot` and `exact_root`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). For wasm32, which
-uses `two_prod_split`, tests cover this link. `python3 proofs/compare.py --part slow-roots --scx SCX` compares the
-two texts in a checkout of that tag.
+`hypot` and `exact_root`, and it holds on wasm32 too (§4.0, tag `slow-2`). In a checkout of one of these tags,
+`python3 proofs/compare.py --part slow-roots --scx SCX` compares the two texts.
 
 **The search, by hand.** The text above is a claim of the author's proof, which we did not run. This is our own check.
 
@@ -1035,9 +1115,7 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
     arguments, with the promise of §4.0. The folder `proofs/fmath_power` has the fast path,
     `proofs/fmath_power_rare` the special values and the double-double phase, and `proofs/fmath_power_last` the
     last phase. The last one also proves that the check for exact powers finds each double and each midpoint.
-    A script compares the two texts.
-  - **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path on
-    wasm32. Tests cover it.
+    A script compares the two texts. This holds on wasm32 too (§4.0, tag `slow-2`).
   - **How to run it again.** As in §4.0. `proofs/check.sh RATTLE` needs a built Rattle, and `proofs/README.md`
     says how to build it.
   - **The source.** The estimate has the form of `pow_t` and `fast_pow_near` in Fushimi
@@ -1094,9 +1172,7 @@ the bullet on `powi` above is about that.
   <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of `powi`, for each `x` and `n`, with
   the promise of §4.0. The folder `proofs/fmath_powi` has the fast path, `proofs/fmath_power_rare` the special
   values and the double-double phase, and `proofs/fmath_power_last` the last phase. A script compares the two
-  texts.
-- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path on wasm32.
-  Tests cover it.
+  texts. This holds on wasm32 too (§4.0, tag `slow-2`).
 - **How to run it again.** As for `powf`.
 - **What differs from Fushimi.** `pown_small` takes `|n|` up to 8 and scales `x` to `[1/2, 1)` first. Here
   `|n|` is up to 4,096 and nothing is scaled, so the size of the last power is tested. The reciprocal

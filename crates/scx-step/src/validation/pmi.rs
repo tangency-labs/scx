@@ -8,9 +8,7 @@ use super::outcome::{Kind, Why};
 use super::{Judged, Unread, count, counted, item_name};
 use crate::pmi::Read;
 use crate::pmi::counts::{Count, Figures};
-
-/// The name every PMI validation property carries.
-pub(super) const NAME: &str = "pmi validation property";
+pub(super) use crate::pmi::property::PROPERTY as NAME;
 
 /// The number of records item `#id` states.
 pub(super) fn stated(ex: &Exchange, id: u64) -> Result<(Count, u64), Unread<'_>> {

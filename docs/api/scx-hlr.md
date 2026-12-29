@@ -5,7 +5,7 @@
 
 **Purpose:** Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form.
 
-**Layer:** 7 · **Path:** `scx_hlr` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 96 (96 with a doc comment)
+**Layer:** 6 · **Path:** `scx_hlr` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 96 (96 with a doc comment)
 
 ### Entry-point functions
 

@@ -5156,6 +5156,42 @@ where
     }
 }
 
+/// The slope `v` of a run's pcurve at `at`, a vertex between `near` (the vertices before and
+/// after it, each with its chord's length), held so that no control point beside `at` passes a
+/// side of the extent `e` that the run turns back from there (row PF10356).
+///
+/// The run turns back from a side at a vertex that is nearer it than both its neighbours. The
+/// curve stays within `e` on both sides of such a vertex, so its slope across the side vanishes
+/// as the vertex reaches it. The parabola's is then only rounding and the curve's third
+/// derivative, and as often as not points out of `e`: a round's cut that touched the wall's end
+/// had its next control `2.4e-12` past it and its span written as a chord, in a bend of radius
+/// `1.5e-4`, which the check read as half of that. The slope is cut to what keeps a control point
+/// a third of a span out within the side, for a span up to twice its chord. A run that passes on
+/// through the vertex, however near the side, keeps the parabola's: nothing here is read from the
+/// size of the coordinates.
+fn along_side(e: &Extent2d, at: Point2, near: [(Point2, f64); 2], v: Vec2) -> Vec2 {
+    let [(a, ha), (b, hb)] = near;
+    // the most a slope may be on spans of twice the chord, a third of the span to the control
+    let most = |room: f64, h: f64| 1.5 * room.max(0.0) / h;
+    let across = |x: f64, a: f64, b: f64, lo: f64, hi: f64, slope: f64| {
+        let room = if a > x && b > x {
+            x - lo
+        } else if a < x && b < x {
+            hi - x
+        } else {
+            return slope;
+        };
+        // up the parameter the control after `at` moves with the slope, the one before against it
+        let toward_after = (slope < 0.0) == (a > x);
+        let most = most(room, if toward_after { hb } else { ha });
+        slope.clamp(-most, most)
+    };
+    Vec2::new(
+        across(at.x, a.x, b.x, e.x_min(), e.x_max(), v.x),
+        across(at.y, a.y, b.y, e.y_min(), e.y_max(), v.y),
+    )
+}
+
 /// A branch's cubic Hermite spans (module docs, "Cubic branches"): the knots and the control
 /// points of the curve in space and of its two pcurves, each span's distance from its chord,
 /// and the boxes of the pcurves' control points.
@@ -5213,12 +5249,34 @@ impl Cubic {
                 return Some(t);
             }
             let r = 1.0 / len;
+            let inner = wrap || (i > 0 && i + 1 < n);
+            // the vertices beside it, across the join of a closed run
+            let count = h.len().max(1);
+            let before = if i > 0 {
+                Some(i - 1)
+            } else {
+                count.checked_sub(1)
+            };
+            let after = i % count + 1;
+            let on = |side: &Extent2d, at: fn(&Placed) -> Point2| {
+                let v = parabola_slope(&|k| step(k).map(|(a, b)| at(b) - at(a)), &h, i, wrap)?;
+                let v = v * r;
+                let near = |j: usize, k: usize| Some((at(vs.get(j)?), *h.get(k)?));
+                Some(
+                    match (
+                        vs.get(i),
+                        before.and_then(|j| near(j, j)),
+                        near(after, i % count),
+                    ) {
+                        (Some(p), Some(a), Some(b)) if inner => along_side(side, at(p), [a, b], v),
+                        _ => v,
+                    },
+                )
+            };
             Some(Tangent {
                 t: m * r,
-                vn: parabola_slope(&|k| step(k).map(|(a, b)| b.uv - a.uv), &h, i, wrap)
-                    .map(|v| v * r),
-                vf: parabola_slope(&|k| step(k).map(|(a, b)| b.q - a.q), &h, i, wrap)
-                    .map(|v| v * r),
+                vn: on(out.ne, |v| v.uv),
+                vf: on(out.fe, |v| v.q),
             })
         };
         let mut c = Self {
@@ -5385,6 +5443,12 @@ fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
 /// ([`super::march::middle_point`]), and the run is read again; a halved chord's cubic stands a
 /// quarter as far off it, so a smooth bend's spans come within the limit.
 ///
+/// So is each span over [`TIGHT_SPAN`] at a vertex that turns that far between cubics with a radius
+/// under [`TIGHT_BEND`] times the least the curve check allows the run (row PF11281). The
+/// parabola's slopes leave the cubic's curvature out by as much as the bend's changes over a span,
+/// so at 8 degrees a vertex a bend of least radius `1.03e-4` was written with `9.86e-5`, under the
+/// check's `1e-4`.
+///
 /// Where no work is spent; none of it says whether the curve is smooth there. A vertex whose turn
 /// does not fall by a quarter when its spans are halved is left, as halving does not help it (a
 /// surface's own crease is one such, but this proves none). So is a span whose halves would be one
@@ -5402,7 +5466,8 @@ fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
 /// Work: nothing but a pass over the run where no two chords turn so far. Otherwise a
 /// unit of the budget a point solved (and a net's copies where its extent is off its own knots,
 /// [`super::march::middle_point`]), two at most a vertex so turned in each round, and
-/// [`BEND_ROUNDS`] rounds at most.
+/// [`BEND_ROUNDS`] rounds at most; and in a round with such a cubic to split, a unit for each
+/// [`RUN_BLOCK`] vertices of the run ([`least_radius`]).
 fn bent_through(
     out: &Out<'_>,
     mut vs: Vec<Placed>,
@@ -5427,8 +5492,12 @@ fn bent_through(
             .collect()
     };
     // The point halving the chord from `a` to `b`, with its bound (above).
-    let mut halved = |a: &Placed, b: &Placed| -> Result<Option<Placed>, SsiError> {
-        if (b.p - a.p).length() <= 2.0 * INNER_POLE_ZONE {
+    let halved = |a: &Placed,
+                  b: &Placed,
+                  least: f64,
+                  budget: &mut Budget|
+     -> Result<Option<Placed>, SsiError> {
+        if (b.p - a.p).length() <= least {
             return Ok(None);
         }
         let end = |v: &Placed| {
@@ -5460,10 +5529,11 @@ fn bent_through(
     };
     let mut halves: Vec<bool> = Vec::new();
     // The vertices halving did not help, by their places.
-    let mut kept_turns: Vec<Point3> = Vec::new();
+    let mut kept_turns: BTreeSet<[u64; 3]> = BTreeSet::new();
+    let place = |v: &Placed| v.p.to_array().map(f64::to_bits);
     for _ in 0..BEND_ROUNDS {
         let mut at = turned(&vs);
-        at.retain(|&i| vs.get(i).is_some_and(|v| !kept_turns.contains(&v.p)));
+        at.retain(|&i| vs.get(i).is_some_and(|v| !kept_turns.contains(&place(v))));
         if at.is_empty() {
             break;
         }
@@ -5472,9 +5542,33 @@ fn bent_through(
         let chord = |k: usize| spans.get(k).is_some_and(|s| !s.cubic);
         // By the span it halves.
         let mut add: BTreeMap<usize, Placed> = BTreeMap::new();
-        for i in at.into_iter().filter(|&i| chord(i - 1) || chord(i)) {
+        // A tight bend's cubics are split only past `TIGHT_SPAN`; the run is measured only where
+        // some vertex has such a span to split.
+        let cubic = |i: usize| {
+            let long = |w: &[Placed]| matches!(w, [a, b] if (b.p - a.p).length() > TIGHT_SPAN);
+            !chord(i - 1)
+                && !chord(i)
+                && (vs.get(i - 1..=i + 1)).is_some_and(|w| w.windows(2).any(long))
+        };
+        let tight = if at.iter().any(|&i| cubic(i)) {
+            TIGHT_BEND * least_radius(&vs, budget, stop)?
+        } else {
+            0.0
+        };
+        let bends = |i: usize| {
+            cubic(i)
+                && (vs.get(i - 1..=i + 1)).is_some_and(
+                    |w| matches!(w, [a, m, b] if through_radius(a.p, m.p, b.p) < tight),
+                )
+        };
+        for i in (at.into_iter()).filter(|&i| chord(i - 1) || chord(i) || bends(i)) {
             let (Some(a), Some(m), Some(b)) = (vs.get(i - 1), vs.get(i), vs.get(i + 1)) else {
                 continue;
+            };
+            let least = if chord(i - 1) || chord(i) {
+                2.0 * INNER_POLE_ZONE
+            } else {
+                TIGHT_SPAN
             };
             let mut near = [a.p, b.p];
             let mut new = [None, None];
@@ -5482,7 +5576,7 @@ fn bent_through(
                 let span = i - 1 + k;
                 let got = match add.get(&span) {
                     Some(v) => Some(*v),
-                    None => halved(x, y)?,
+                    None => halved(x, y, least, budget)?,
                 };
                 if let (Some(v), Some(p), Some(slot)) = (got, near.get_mut(k), new.get_mut(k)) {
                     (*p, *slot) = (v.p, Some((span, v)));
@@ -5493,7 +5587,7 @@ fn bent_through(
             if angle(near) <= 0.75 * angle([a.p, b.p]) {
                 add.extend(new.into_iter().flatten());
             } else {
-                kept_turns.push(m.p);
+                kept_turns.insert(place(m));
             }
         }
         if add.is_empty() {
@@ -5517,6 +5611,48 @@ fn bent_through(
     }
     Ok((vs, halves))
 }
+
+/// The vertices [`least_radius`] measures for one unit of work.
+const RUN_BLOCK: usize = 1024;
+
+/// The least radius the curve check allows the run through `vs`, as near as its vertices tell: its
+/// box over its length. A unit of work, and the stop polled, for each [`RUN_BLOCK`] of them begun.
+fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, SsiError> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut len = 0.0;
+    let mut last: Option<Point3> = None;
+    for block in vs.chunks(RUN_BLOCK) {
+        budget.charge(1)?;
+        stop.check()?;
+        for v in block {
+            len += last.map_or(0.0, |p| (v.p - p).length());
+            last = Some(v.p);
+            for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(v.p.to_array()) {
+                (*l, *h) = (l.min(x), h.max(x));
+            }
+        }
+    }
+    let size = (Point3::from_array(hi) - Point3::from_array(lo)).length();
+    Ok(scx_curve::bounded_radius_tol(size, len))
+}
+
+/// The radius of the circle through three points; infinite or NaN where they are in line.
+fn through_radius(a: Point3, m: Point3, b: Point3) -> f64 {
+    let (x, y, z) = (m - a, b - m, b - a);
+    x.length() * y.length() * z.length() / (2.0 * x.cross(y).length())
+}
+
+/// How many times the curve check's least radius a bend may be for [`bent_through`] to halve its
+/// spans whether they are chords or not: well past the few percent a cubic on spans of eight
+/// degrees is out by.
+const TIGHT_BEND: f64 = 2.0;
+
+/// The chord above which [`bent_through`] tries to split a cubic's span in such a bend once more,
+/// mm: its halves are four of the check's inner pole zones and up. Not a bound on the spans left:
+/// one whose split cannot be solved or does not help the turn, or that the last round leaves, is
+/// longer. A bend cut off as an edge of its own ([`scx_curve::bend_pieces`]) is cut
+/// inside a span, and with spans of `1.2e-6` there no cut left both its parts out of that zone.
+const TIGHT_SPAN: f64 = 8.0 * INNER_POLE_ZONE;
 
 /// The rounds [`bent_through`] halves spans in at most: from the field's own step to the
 /// check's place in halvings, `log2(1e-2 / 1e-6)`.

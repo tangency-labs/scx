@@ -510,7 +510,7 @@ fn a_pmi_elements_figures_need_a_unit_with_a_size() {
              #110=DATUM('','',#13,.F.,'A');\n\
              #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
         ));
-        let [stated] = &elements::stated(&ex)[..] else {
+        let [stated] = &elements::stated(&ex).stated[..] else {
             panic!("one element")
         };
         assert_eq!(stated.datum_references.as_deref(), Some("A"));
@@ -1063,12 +1063,13 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         expected.push(on(t.items.clone(), Some(datums)));
     }
     let mut stated: Vec<Figures> = elements::stated(&opened.ex)
+        .stated
         .into_iter()
         .map(|s| {
             (
                 s.area.unwrap_or(0.0),
                 s.length.unwrap_or(0.0),
-                s.datum_references,
+                s.datum_references.map(|d| d.to_string()),
             )
         })
         .collect();
@@ -1102,11 +1103,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     }
     // The counts, those of the PMI given.
     let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
+        .stated
         .iter()
         .map(|c| (c.count, c.value))
         .collect();
     assert_eq!(counted, given.counts());
-    assert_eq!(counts::check(&opened.ex, &got), []);
+    assert_eq!(counts::check(&opened.ex, &got).mismatches, []);
 }
 
 /// [`check`] says of a file what [`compare`] says, but for what it passes over.
@@ -1209,4 +1211,172 @@ fn no_nist_value_that_matched_differs() {
     }
     assert_eq!(seen, 37);
     eprintln!("{items} values of items match, {boxes} boxes");
+}
+
+/// A property is a geometric validation property by its name or, where that is of what is checked,
+/// by its description, whatever the case and the spaces about it: a volume of 1000 mm³ matches and
+/// one of 2000 mm³ differs either way, for each reader of one.
+#[test]
+fn a_property_described_as_a_check_is_judged_like_one_named_so() {
+    let (parts, measured) = bodies();
+    let is = "'geometric validation property'";
+    for (name, description) in [
+        (is, "''"),
+        (is, "$"),
+        (is, "'volume of #20'"),
+        ("'volume of #20'", is),
+        ("''", is),
+        ("$", is),
+        ("'volume of #20'", "'  Geometric Validation PROPERTY '"),
+    ] {
+        for (v, outcome) in [
+            (1000.0, Outcome::Matches),
+            (
+                2000.0,
+                Outcome::Differs {
+                    stated: Value::Number(2000.0),
+                    found: Value::Number(1000.0),
+                },
+            ),
+        ] {
+            let what = format!("{name}, {description}: {v}");
+            let volume = format!(
+                "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({v:?}),#40);\n"
+            );
+            let of = format!("({name},{description},");
+            let ex = part(&property(13, 5, "#102", &volume).replace(&format!("({is},'',"), &of));
+            let report = compare(&ex, &Found::new(&parts, &measured));
+            let on = On::Part(12);
+            assert_eq!(stated(&report), [(on, Kind::Volume, outcome)], "{what}");
+            assert_eq!(report.answers[0].property, Some(100), "{what}");
+            let read = read(&ex);
+            let quantities: Vec<_> = read.iter().map(|s| s.quantity).collect();
+            assert_eq!(quantities, [Quantity::Volume(v)], "{what}");
+            let off = check(&ex, &read, &parts, &measured);
+            assert_eq!(off.len(), usize::from(v > 1500.0), "{what}: {off:?}");
+            assert_eq!(needed(&ex, &parts, None), [0, 1], "{what}");
+        }
+    }
+}
+
+/// Where the name and the description are each of a kind of validation property the name decides,
+/// and a text that only has a kind's in it is of none.
+#[test]
+fn a_property_of_two_kinds_is_what_its_name_says() {
+    let (parts, measured) = bodies();
+    let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(2000.),#40);\n";
+    let kinds = |name: &str, description: &str| {
+        let of = format!("('{name}','{description}',");
+        let text = property(13, 5, "#102", volume);
+        let ex = part(&text.replace("('geometric validation property','',", &of));
+        let report = compare(&ex, &Found::new(&parts, &measured));
+        let kinds: Vec<Kind> = stated(&report).iter().map(|a| a.1).collect();
+        (kinds, read(&ex).len(), needed(&ex, &parts, None).len())
+    };
+    let geometric = "geometric validation property";
+    for other in ["assembly", "tessellated", "attribute", "pmi", "composite"] {
+        let other = format!("{other} validation property");
+        assert_eq!(kinds(geometric, &other), (vec![Kind::Volume], 1, 2));
+        let (of_other, read, needed) = kinds(&other, geometric);
+        assert!(!of_other.contains(&Kind::Volume), "{other}: {of_other:?}");
+        assert_eq!((read, needed), (0, 0), "{other}");
+    }
+    for text in [
+        "a geometric validation property",
+        "geometric validation property of #20",
+        "geometric validation",
+        "",
+    ] {
+        assert_eq!(kinds("volume of #20", text), (vec![], 0, 0), "{text}");
+    }
+}
+
+/// NIST `stc_09` in small: a solid in a file in inches, stated through a shape aspect by properties
+/// that only their descriptions call checks. Its centre is in inches, as its context says, and
+/// matches. Its volume is counted in cubic inches: in that unit it matches, and called cubic
+/// millimetres, as `stc_09` has it, it differs. The file's unit is taken at its word.
+#[test]
+fn a_volume_in_cubic_inches_called_cubic_millimetres_differs() {
+    let (parts, measured) = bodies();
+    // The cube of 1000 mm³ about (5, 5, 5).
+    let stated_volume = 1000.0 / (25.4 * 25.4 * 25.4);
+    let c = 5.0 / 25.4;
+    for (unit, differs) in [(40, true), (54, false)] {
+        let ex = part(&format!(
+            "#50=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\n\
+             #51=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+             #52=( CONVERSION_BASED_UNIT('INCH',#50) LENGTH_UNIT() NAMED_UNIT(#51) );\n\
+             #53=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#52)) REPRESENTATION_CONTEXT('','3D') );\n\
+             #54=DERIVED_UNIT((#55));\n#55=DERIVED_UNIT_ELEMENT(#52,3.);\n\
+             #60=SHAPE_ASPECT('','solid #20',#13,.F.);\n\
+             #61=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#30,#20);\n\
+             #70=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({stated_volume:?}),#{unit});\n\
+             #71=REPRESENTATION('volume',(#70),#53);\n\
+             #72=PROPERTY_DEFINITION('volume of #20','geometric validation property',#60);\n\
+             #73=PROPERTY_DEFINITION_REPRESENTATION(#72,#71);\n\
+             #80=CARTESIAN_POINT('centre point',({c:?},{c:?},{c:?}));\n\
+             #81=REPRESENTATION('centroid',(#80),#53);\n\
+             #82=PROPERTY_DEFINITION('centroid of #20','geometric validation property',#60);\n\
+             #83=PROPERTY_DEFINITION_REPRESENTATION(#82,#81);\n"
+        ));
+        assert_eq!(needed(&ex, &parts, None), [0]);
+        let report = compare(&ex, &Found::new(&parts, &measured));
+        let [(on, Kind::Volume, volume), (of, Kind::Centre, centre)] = stated(&report)[..] else {
+            panic!("#{unit}: {report:?}")
+        };
+        assert_eq!((on, of), (On::Aspect(60), On::Aspect(60)));
+        assert_eq!(centre, Outcome::Matches, "#{unit}");
+        assert_eq!(
+            matches!(volume, Outcome::Differs { .. }),
+            differs,
+            "#{unit}: {volume:?}"
+        );
+        assert_eq!(volume == Outcome::Matches, !differs, "#{unit}: {volume:?}");
+        // What is stated of an aspect is none of the part's own figures.
+        assert_eq!(read(&ex), []);
+    }
+}
+
+/// The 331 values NIST `stc_09` states, each described as a check. The solid's centre and box match.
+/// Its volume and area differ: they are consistent with inch values labelled as millimetres (the file
+/// calls the units `CUBIC MILLIMETRE` and `SQUARE MILLIMETRE`). The other 327 are of the curves of its
+/// drawing, which are no edges, and are said not to be checked. Read from `SCX_CORPUS_CACHE`, as
+/// [`no_nist_value_that_matched_differs`] does.
+#[test]
+fn what_nist_stc_09_describes_as_checks_is_compared() {
+    let file = std::env::var_os("SCX_CORPUS_CACHE").map(|cache| {
+        std::path::Path::new(&cache)
+            .join("nist-pmi/NIST-PMI-STEP-Files/nist_stc_09_asme1_ap242-e3.stp")
+    });
+    let Some(file) = file.filter(|f| f.is_file()) else {
+        eprintln!("no NIST PMI files under SCX_CORPUS_CACHE: not read");
+        return;
+    };
+    let report = open(&std::fs::read_to_string(file).unwrap()).compare();
+    let of_items = report.answers.iter();
+    let of_items: Vec<_> = of_items.filter(|a| matches!(a.on, On::Aspect(_))).collect();
+    assert_eq!(of_items.len(), 1 + 1 + 110 + 110 + 109);
+    let mut matched = Vec::new();
+    for a in of_items {
+        match (a.kind, a.outcome) {
+            (kind, Outcome::Matches) => matched.push(kind),
+            (Kind::Volume | Kind::Area, Outcome::Differs { stated, found }) => {
+                let (Value::Number(stated), Value::Number(found)) = (stated, found) else {
+                    panic!("{a}")
+                };
+                let inch = if a.kind == Kind::Volume {
+                    25.4 * 25.4 * 25.4
+                } else {
+                    25.4 * 25.4
+                };
+                assert!((found / (stated * inch) - 1.0).abs() < 2e-4, "{a}");
+            }
+            (_, Outcome::NotChecked { why }) => assert!(matches!(why, Why::Item { .. }), "{a}"),
+            _ => panic!("{a}"),
+        }
+    }
+    matched.sort();
+    let mut both = [Kind::Centre, Kind::BoundingBox];
+    both.sort();
+    assert_eq!(matched, both);
 }

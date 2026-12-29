@@ -605,6 +605,13 @@ impl Rational {
         })
     }
 
+    /// The bits its numerator and denominator take together. Exact sums and products take time
+    /// that grows with the square of it, so a loop that adds many should charge by it.
+    #[must_use]
+    pub fn bits(&self) -> usize {
+        self.num.bit_len() + self.den.bit_len()
+    }
+
     /// `self * other`, exactly.
     pub fn try_mul(&self, other: &Self) -> Result<Self, Refusal> {
         big(self.mul_opt(other))

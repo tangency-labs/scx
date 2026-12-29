@@ -99,7 +99,7 @@ fn the_figures_the_nist_files_state_of_their_views_are_what_is_read() {
     }
     for (name, ex) in files {
         let (drawn, v) = views(&ex);
-        let figures = stated(&ex, &ReadOptions::default());
+        let figures = stated(&ex, &ReadOptions::default()).stated;
         for f in &figures {
             compared[match f.figure {
                 Figure::Count(..) => 0,

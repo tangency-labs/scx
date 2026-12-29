@@ -1300,6 +1300,10 @@ fn march_piece(
     } else {
         None
     };
+    let exits_at = [0, 1].map(|j| {
+        let bracket = leg.exits.get(j).copied().flatten()?;
+        Some(leg.rail_end(j, bracket))
+    });
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
     let mut valleys: Vec<Valley> = leg.valleys.iter().map(|v| v.1).collect();
@@ -1330,10 +1334,10 @@ fn march_piece(
         }
     }
     for (j, r) in rails.iter_mut().enumerate() {
-        if let Some(bracket) = leg.exits.get(j).copied().flatten()
+        if let Some(at) = exits_at.get(j).copied().flatten()
             && (j == swap || free || gone == Some(j))
         {
-            *r = lo_hi(bracket[1]);
+            *r = lo_hi(at);
         }
     }
     let mut curves = Vec::with_capacity(2);

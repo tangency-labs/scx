@@ -280,8 +280,10 @@ fn a_boss_on_the_side_is_in_the_end_s_way_and_a_hole_is_not() {
 /// pairs of faces, so the least budget may be a few units more.
 ///
 /// A move and a replacement also pay 15 units for reading whether the face slides (`PF10845`).
-/// An offset pays 5 for the look for rounds that rest on an edge: the pick and its 4 uses (`PF11200`).
+/// An offset pays 5 for the look for rounds that rest on an edge: the pick and its 4 uses (`PF11200`), and 4
+/// more for one a hole parts from it (`PF10906`).
 /// All three pay 22 for reading whether the end went past a second stop (`PF11267`).
+/// Each of the three pays 72 for the strips its Boolean reads (`PF9846`).
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -308,7 +310,7 @@ fn an_end_used_up_costs_what_it_reports() {
     // and four edges (PF10696)
     assert_eq!(
         costs,
-        [("move", 937, 0), ("replace", 937, 0), ("offset", 1019, 0)]
+        [("move", 1009, 0), ("replace", 1009, 0), ("offset", 1095, 0)]
     );
 }
 

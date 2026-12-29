@@ -15,7 +15,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
@@ -2450,10 +2450,10 @@ fn a_tight_bend_s_chords_are_halved_on_the_curve() {
     let mut old = vs.iter().peekable();
     for v in &got {
         if old.next_if(|o| o.p == v.p).is_none() {
-            // solved to the march's coincidence, an eighth of the bar, and no farther from the
-            // field side than its residual says
+            // solved to rounding (row PF11281), and no farther from the field side than its
+            // residual says
             let off = (scx_num::fmath::hypot(v.p.x, v.p.y) - r).abs();
-            assert!(off <= 1e-6 / super::PROVED_SHARE, "{off}");
+            assert!(off <= 1e-15, "{off}");
             assert!(off <= v.residual + 1e-15, "{off} {v:?}");
             assert!(v.p.z == 0.0 && v.err > 0.0, "{v:?}");
         }
@@ -2466,6 +2466,132 @@ fn a_tight_bend_s_chords_are_halved_on_the_curve() {
     assert_eq!((kept.len(), work), (wide.len(), 0));
     let (same, work) = bent(&fs, &fe, &run(0.9_f64.to_radians(), 9), 1e-8);
     assert_eq!((same.len(), work), (9, 0));
+}
+
+/// Row PF11281: the run's least radius is paid for and stopped as its vertices are read, and a run
+/// whose tight cubics are all too short to split is not measured.
+#[test]
+fn a_run_s_least_radius_pays_as_it_is_read() {
+    let xs: Vec<f64> = (0..3000).map(|i| 1e-3 * f64::from(i)).collect();
+    let vs = along_x(&xs, 0.0);
+    let ask = |limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = super::least_radius(&vs, &mut budget, stop);
+        (got, budget.used())
+    };
+    let (got, work) = ask(3, &Stop::new());
+    assert!((got.unwrap() - 1e-4).abs() < 1e-15);
+    assert_eq!(work, 3);
+    for limit in 0..3 {
+        assert!(matches!(
+            ask(limit, &Stop::new()).0,
+            Err(SsiError::Budget(_))
+        ));
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(ask(9, &stop), (Err(SsiError::Stopped), 1)));
+}
+
+/// Row PF10356: a run that touches the side of its extent at a vertex, in a bend of `1.5e-4`,
+/// keeps cubic spans there whatever its spacing either side: its slope across that side is zero,
+/// and no control point falls past it by a rounding. The side stands on the vertex or a rounding
+/// beyond it.
+#[test]
+fn a_run_that_touches_its_extent_s_side_keeps_its_cubics() {
+    let r = 1.5e-4;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let turn = core::f64::consts::TAU;
+    let fe = Extent2d::from_bounds(0.0, -1.0, turn * r, 1.0).unwrap();
+    let limit = |_: f64| 1e-6;
+    for beyond in [0.0, 1e-20] {
+        for k in 0..40 {
+            let [before, after] = [0.035, 0.012 + 0.001 * f64::from(k)];
+            let vs: Vec<Placed> = (-3..=3)
+                .map(|i| {
+                    let step = if i < 0 { before } else { after };
+                    let q = Point2::new((0.75 * turn + step * f64::from(i)) * r, 0.0);
+                    let p = fs.point(q);
+                    Placed {
+                        uv: Point2::new(p.x, p.y),
+                        p,
+                        q,
+                        inside: true,
+                        past: 0,
+                        err: 0.0,
+                        residual: 0.0,
+                        apart: 0.0,
+                    }
+                })
+                .collect();
+            let ne = Extent2d::from_bounds(-1.0, vs[3].p.y - beyond, 1.0, 1.0).unwrap();
+            let c = super::Cubic::new(&out(&ns, &ne, &fs, &fe), &vs, false, &limit);
+            let cubic: Vec<bool> = c.spans.iter().map(|s| s.cubic).collect();
+            assert_eq!(cubic, [true; 6], "{beyond:e} {after}");
+        }
+    }
+}
+
+/// The control beside it (review 1365P): a straight run that passes through vertices `5e-7` apart
+/// beside a side of its extent, on through every one, keeps its slope across that side, at home and
+/// `2^30` off along the plane's normal, where that distance is under a coordinate's rounding.
+#[test]
+fn a_run_that_passes_beside_its_extent_s_side_keeps_its_slope() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for off in [0.0, f64::from(1_u32 << 30)] {
+        let at = |x: f64, y: f64| Point3::new(x, y, off);
+        let ns = Surface::Plane(Plane::new(
+            Frame::new(at(0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let vs: Vec<Placed> = (1..=3)
+            .map(|k| {
+                let uv = Point2::new(5e-7 * f64::from(k), 0.1 * f64::from(k));
+                Placed {
+                    uv,
+                    p: at(uv.x, uv.y),
+                    q: uv,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect();
+        assert_eq!(ns.point(vs[1].uv), vs[1].p);
+        let c = super::Cubic::new(&out(&ns, &e, &ns, &e), &vs, false, &|_| 1e-6);
+        assert!(c.spans.iter().all(|s| s.cubic), "{off}");
+        for (k, p) in c.pn.iter().enumerate() {
+            // the vertices and the thirds between them, the middle vertex implied
+            let third = if k < 3 { k } else { k + 1 };
+            let want = 5e-7 * (1.0 + third as f64 / 3.0);
+            assert!((p[0] - want).abs() < 1e-15, "{off} {k}: {p:?}");
+        }
+    }
+}
+
+/// Only the side a run turns back from holds its slope, and only as far as its controls need:
+/// a vertex nearer the side than both its neighbours, at the least and the greatest end, and the
+/// same places passed on through.
+#[test]
+fn a_slope_is_held_only_where_the_run_turns_back() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let held = |x: [f64; 3], slope: f64| {
+        let near = [(Point2::new(x[0], 0.4), 0.1), (Point2::new(x[2], 0.6), 0.1)];
+        let v = super::along_side(&e, Point2::new(x[1], 0.5), near, Vec2::new(slope, 1.0));
+        assert_eq!(v.y, 1.0);
+        v.x
+    };
+    for s in [1e-3, -1e-3] {
+        assert_eq!(held([1e-3, 0.0, 1e-3], s), 0.0);
+        assert_eq!(held([0.75, 1.0, 0.75], s), 0.0);
+        // room for the slope: left as it is
+        assert_eq!(held([0.5, 0.25, 0.5], s), s);
+        assert_eq!(held([0.0, 1e-9, 2e-9], s), s);
+        assert_eq!(held([1.0, 1.0 - 1e-9, 1.0 - 2e-9], s), s);
+    }
 }
 
 /// A vertex where the surface itself turns by a right angle is no bend: its spans are solved

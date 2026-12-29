@@ -906,8 +906,14 @@ diff!(
             e.evaluate(v),
             e.distance_from(v),
         ),
-        (e.inversion(v), e.periodic_wrap(v), e.is_closed(v)),
+        (e.inversion(v), e.is_closed(v)),
     ))
+);
+diff!(
+    e1_periodic_wrap,
+    recorded,
+    pin_defect = crate::pin_defects::e1_periodic_wrap,
+    |a: I, v: f64| m::e1(a).map(|e| e.periodic_wrap(v))
 );
 holds!(e1_hull_value, e1_hull_value_law, |a: I, v: f64| m::e1(a)
     .map(|e| {
@@ -957,6 +963,7 @@ holds!(e1_value_tol, e1_value_tol_law, |a: I, v: f64, t: f64| xe1(
 diff!(
     e1_are_disjoint_periodic,
     recorded,
+    pin_defect = crate::pin_defects::e1_are_disjoint_periodic,
     |a: I, b: I, p: f64, t: f64| {
         m::e1(a)
             .zip(m::e1(b))
@@ -981,6 +988,7 @@ diff!(
 diff!(
     e1_periodic_value,
     recorded,
+    pin_defect = crate::pin_defects::e1_periodic_value,
     |a: I, v: f64, p: f64, t: f64| m::e1(a).map(|e| (
         e.clamp_periodic_value(v, p, t),
         e.contains_periodic_value(v, p, t),
@@ -989,6 +997,7 @@ diff!(
 diff!(
     e1_periodic_boundary,
     recorded,
+    pin_defect = crate::pin_defects::e1_periodic_boundary,
     |a: I, v: f64, p: f64, t: f64| m::e1(a).map(|e| e.is_value_on_periodic_boundary(v, p, t))
 );
 diff!(end_new_get, recorded, |d: usize, i: usize, a: I| m::e1(a)
@@ -1002,6 +1011,7 @@ diff!(end_new_get, recorded, |d: usize, i: usize, a: I| m::e1(a)
 diff!(
     end_clamp_vector,
     recorded,
+    pin_defect = crate::pin_defects::end_clamp_vector,
     |a: I, b: I, vals: List<f64>, per: Option<bool>, counts: bool| {
         m::e1(a).zip(m::e1(b)).map(|(e, f)| {
             let n = m::end(vec![e, f]);
@@ -1141,6 +1151,7 @@ holds!(e2_classify_point, e2_classify_point_law, |a: R,
 diff!(
     e2_contains_periodic_point,
     recorded,
+    pin_defect = crate::pin_defects::e2_contains_periodic_point,
     |a: R, p: P, u: f64, v: f64, t: f64| m::e2(a).map(|e| e.contains_periodic_point(
         m::p2(p),
         u,
@@ -1398,6 +1409,7 @@ diff!(
 
 crate::diff_recorder!(
     e1_value_ops,
+    e1_periodic_wrap,
     e1_are_disjoint_periodic,
     e1_intersect_periodic,
     e1_periodic_value,

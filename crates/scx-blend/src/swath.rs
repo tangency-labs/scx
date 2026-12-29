@@ -15,6 +15,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -136,6 +137,61 @@ impl Swath {
         Some(self)
     }
 
+    /// Row `PF11330`: whether the round, from the circle of radius `edge` to its rail at radius `rail`
+    /// about the swath's centre, runs past no place of the rim `trace` over the swath's sweep by `by`
+    /// or more; exactly `by` is past (D190). The two radii are the round's own, not the swath's, which
+    /// are grown.
+    ///
+    /// Read from the least and the greatest distance from the centre of each part of the rim, its own
+    /// ends and turning points, over the sweep: however short the part past the rail is, on a rim of
+    /// any size and cut anywhere, it counts. What is not told, by the rounding of the copies
+    /// ([`rounding_of_copies`]) or a number that is none, is past.
+    pub(crate) fn clears(&self, trace: &Trace, [edge, rail]: [f64; 2], by: f64) -> bool {
+        let (len, own, middle) = match *trace {
+            Trace::Line { at, dx, dy, len } => {
+                let foot = -(at.x * dx + at.y * dy);
+                (len, fmath::hypot(at.x, at.y) + len, vec![foot])
+            }
+            Trace::Circle {
+                centre: q,
+                radius,
+                len,
+                ..
+            } => {
+                let far = fmath::hypot(q.x, q.y);
+                let turns = [far, -far].map(|c| trace.angles(q.x, q.y, c));
+                (len, far + radius, turns.into_iter().flatten().collect())
+            }
+        };
+        let size = [self.centre.x, self.centre.y, self.centre.z]
+            .into_iter()
+            .fold(0.0_f64, |m, c| m.max(c.abs()))
+            + own.max(self.far);
+        let hidden = rounding_of_copies(size).mm();
+        let mut cuts = self.rays(trace);
+        cuts.extend(middle);
+        cuts.retain(|s| *s > 0.0 && *s < len);
+        cuts.extend([0.0, len]);
+        cuts.sort_unstable_by(f64::total_cmp);
+        let from_centre = |s: f64| {
+            let p = trace.at(s);
+            fmath::hypot(p.x, p.y)
+        };
+        cuts.iter().zip(cuts.iter().skip(1)).all(|(&a, &b)| {
+            if !self.over(trace.at(0.5 * (a + b))) {
+                return true;
+            }
+            // between two cuts the distance only grows or only falls
+            let (p, q) = (from_centre(a), from_centre(b));
+            let (least, most) = (p.min(q), p.max(q));
+            if rail >= edge {
+                least > rail - by + hidden || most < edge
+            } else {
+                most < rail + by - hidden || least > edge
+            }
+        })
+    }
+
     /// The whole ring the swath is part of.
     pub(crate) fn ring(self) -> Self {
         Self { span: None, ..self }
@@ -152,13 +208,16 @@ impl Swath {
 
     fn holds(&self, p: Point2) -> bool {
         let r = fmath::hypot(p.x, p.y);
-        r >= self.near
-            && r <= self.far
-            && self.span.is_none_or(|(from, to)| {
-                let mid = 0.5 * (from + to);
-                let off = (fmath::atan2(p.y, p.x) - mid + PI).rem_euclid(TAU) - PI;
-                off.abs() <= 0.5 * (to - from)
-            })
+        r >= self.near && r <= self.far && self.over(p)
+    }
+
+    /// Whether `p` is in the swath's sweep, at any distance.
+    fn over(&self, p: Point2) -> bool {
+        self.span.is_none_or(|(from, to)| {
+            let mid = 0.5 * (from + to);
+            let off = (fmath::atan2(p.y, p.x) - mid + PI).rem_euclid(TAU) - PI;
+            off.abs() <= 0.5 * (to - from)
+        })
     }
 
     /// The straight rim from `a` to `b`; `None` where they are one place.
@@ -393,6 +452,8 @@ impl Trace {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use core::f64::consts::{FRAC_PI_2, PI};
+
     use super::{Rim, Swath, Trace};
     use scx_num::fmath;
     use scx_num::vector3d::{Point3, Vec3};
@@ -501,7 +562,7 @@ mod tests {
     /// ray likewise. A rim leaning in runs nothing out.
     #[test]
     fn a_rim_past_the_end_ray_is_met_where_the_end_leans_out() {
-        let quarter = core::f64::consts::FRAC_PI_2;
+        let quarter = FRAC_PI_2;
         let s = Swath::new(
             at(0.0, 0.0),
             Vec3::X,
@@ -563,6 +624,91 @@ mod tests {
         assert!(matches!(s.met(&away), Rim::Clear));
     }
 
+    /// How far a rail passes a rim that it touches at zero, and whether that is past the rim.
+    const PAST: [(f64, bool); 7] = [
+        (-1e-5, false),
+        (0.0, false),
+        (8e-6, false),
+        (9.9999e-6, false),
+        (1e-5, true),
+        (1.0001e-5, true),
+        (2e-5, true),
+    ];
+
+    /// Row `PF11330`: a rail that touches a rim, or is past it by less than the resolution, is not past
+    /// it; by exactly the resolution it is. A straight side, a side with a vertex at the nearest place,
+    /// and a hole of radius 0.1, whole with its seam at the far side or cut at its nearest place, where
+    /// what is past the limit is 1.4e-6 long. The swath grown by the resolution or by half of it, over
+    /// an arc or all round, and moved away, where the sizes are read a rounding off.
+    #[test]
+    fn past_by_the_resolution_is_past_and_by_less_is_a_touch() {
+        for off in [0.0, 37.3, 1000.7] {
+            for ((past, met), grown) in PAST.into_iter().zip([TOL, 0.5 * TOL].into_iter().cycle()) {
+                for sweep in [None, Some(2.0)] {
+                    let c = at(off, off);
+                    // an arc starts one radian before the nearest place, straight down
+                    let start = if sweep.is_some() { 1.0 } else { 0.0 };
+                    let ray = |r: f64| at(off + r * fmath::sin(start), off - r * fmath::cos(start));
+                    let radii = [10.0, 12.0 + past];
+                    let ends = (ray(radii[0]), ray(radii[1]));
+                    let s = Swath::new(c, -Vec3::X, ends, sweep, grown).unwrap();
+                    let low = |y: f64| at(off + y, off - 12.0);
+                    let hole = at(off, off - 12.1);
+                    let round = |[a, m, b]: [f64; 3], closed| {
+                        let on = |t: f64| {
+                            hole + (at(0.1 * fmath::cos(t), 0.1 * fmath::sin(t)) - at(0.0, 0.0))
+                        };
+                        s.circle((hole, 0.1), [on(a), on(m), on(b)], closed)
+                    };
+                    let rims = [
+                        ("side", vec![s.line(low(-30.0), low(30.0)).unwrap()]),
+                        (
+                            "cut side",
+                            vec![
+                                s.line(low(-30.0), low(0.0)).unwrap(),
+                                s.line(low(0.0), low(30.0)).unwrap(),
+                            ],
+                        ),
+                        ("hole", vec![round([-FRAC_PI_2, FRAC_PI_2, 1.5 * PI], true)]),
+                        (
+                            "cut hole",
+                            vec![
+                                round([-FRAC_PI_2, 0.0, FRAC_PI_2], false),
+                                round([FRAC_PI_2, PI, 1.5 * PI], false),
+                            ],
+                        ),
+                    ];
+                    for (what, rim) in rims {
+                        let clear = rim.iter().all(|t| s.clears(t, radii, TOL));
+                        assert_eq!(!clear, met, "{what}: {past:e} at {off}, {sweep:?}, {grown}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same for a rail inside the edge's circle, beside a post; and a rim the round never gets to,
+    /// on the edge's other side or out of the sweep, is clear of it.
+    #[test]
+    fn a_rail_inside_its_edge_is_past_a_post_by_the_resolution() {
+        for (past, met) in PAST {
+            let radii = [12.0, 10.0 - past];
+            let ends = radii.map(|r| at(0.0, -r));
+            let on = [at(0.0, -9.8), at(0.0, -10.0), at(0.0, -9.8)];
+            let post = |s: &Swath| s.circle((at(0.0, -9.9), 0.1), on, true);
+            let s = Swath::new(at(0.0, 0.0), Vec3::X, (ends[0], ends[1]), None, TOL).unwrap();
+            assert_eq!(!s.clears(&post(&s), radii, TOL), met, "{past:e}");
+            let beyond = s.line(at(-30.0, -12.5), at(30.0, -12.5)).unwrap();
+            assert!(s.clears(&beyond, radii, TOL));
+            // turned from straight down towards +y a tenth of a radian: the line crosses the ring behind
+            let arc =
+                Swath::new(at(0.0, 0.0), Vec3::X, (ends[0], ends[1]), Some(0.1), TOL).unwrap();
+            let behind = arc.line(at(-30.0, 11.0), at(30.0, 11.0)).unwrap();
+            assert!(arc.clears(&behind, radii, TOL));
+            assert!(!s.clears(&behind, radii, TOL));
+        }
+    }
+
     /// Row `PF8781`: an end whose side runs from the arc straight at the axis leaves the ring
     /// at once, `tol` on. The ring's far side, half a turn round, is none of that end's: the
     /// swath stays as it is at either end, at every radius.
@@ -574,7 +720,7 @@ mod tests {
                 at(0.0, 0.0),
                 Vec3::X,
                 (at(r, 0.0), at(1.5 * r, 0.0)),
-                Some(core::f64::consts::FRAC_PI_2),
+                Some(FRAC_PI_2),
                 TOL,
             )
             .unwrap();

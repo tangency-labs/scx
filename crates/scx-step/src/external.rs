@@ -58,9 +58,10 @@
 //!
 //! A document that states it is physical (a printout) is no file and is not listed. The
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
-//! is not read here.
+//! is handled separately by [`points`] for deliveries of Cartesian points.
 
 pub mod join;
+pub mod points;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};

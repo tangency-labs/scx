@@ -644,6 +644,13 @@ pub enum ShellWhy {
         /// One of the thread's flanks.
         face: FaceId,
     },
+    /// A pocket's wall in one plane with the outside of the body beside it (row `PF11361`), such that
+    /// its thickness is not told apart from the cavity over that outside: no prism is made for it, as
+    /// beside a wall that is not square to it, and the pocket grown whole would take out both.
+    WallInCap {
+        /// The pocket's wall.
+        face: FaceId,
+    },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
     /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
     /// cavity would end on each alone, a sound solid with a wrong volume.
@@ -1128,6 +1135,14 @@ impl OffsetError {
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
+    /// Whether this says of the input that it is not to be made this way: a named refusal, or a search
+    /// that left faces undecided. Then another construction may be tried. After a stop, a spent budget
+    /// or a defect none may.
+    pub(crate) const fn declines(&self) -> bool {
+        matches!(self, Self::FacesUndecided { .. })
+            || matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    }
+
     /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
     /// refusal or a defect of the step, which its caller reads.
     pub(crate) const fn of_spent(kind: ErrorKind) -> Option<Self> {
@@ -1593,6 +1608,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::OpeningLost { face }
             | Self::LandedCut { face }
             | Self::ThreadTurnsMeet { face }
+            | Self::WallInCap { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

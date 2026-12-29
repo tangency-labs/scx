@@ -154,7 +154,9 @@ pub fn offset_faces(
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
     let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
-    let done = done.say_used_up(body, &picked);
+    let done = done.say_used_up(body, &picked, || {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)
+    })?;
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
     let done = scx_local::say_left_standing(done, body, &goes, cx);
@@ -679,47 +681,59 @@ fn joined(
     {
         return Ok(Gated::unpassed(done));
     }
+    // What the two looks below read is on one balance with the routes they leave the move to.
+    let mut budget = cx.budget();
+    let made = looked(body, own, asks, offsetting, join, &mut budget, cx);
+    made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
+}
+
+/// [`joined`] with every branch and tip off, on `budget`, which a refusal has yet to note.
+fn looked(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    join: Join,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     // A hole through a round that follows the move is filled, the move made without it, and the
     // hole drilled again (the pin's #37621, `crate::bend_holes`).
     if join == Join::Extend
-        && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, cx)?
+        && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, budget, cx)?
     {
-        let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
-        return hole.drilled(moved.done, cx).map(Gated::unpassed);
+        let around = |cx: &mut Cx<'_>| {
+            let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
+            hole.drilled(moved.done, cx)
+        };
+        let done = counted(budget, cx, around, |d| Some(&d.report))??;
+        return settled(done, budget).map(Gated::unpassed);
     }
     // A flat face that closes between others moved with it is taken out where it does, and the
     // move made in steps (row `PF10121`, `crate::between`). Read before the lens, whose deletion on
     // the body as given is no place such a move goes through.
-    if join != Join::Extend || !matches!(offsetting, Offsetting::Faces) {
-        return joined_whole(body, own, asks, offsetting, join, cx);
+    if join == Join::Extend && matches!(offsetting, Offsetting::Faces) {
+        let (read, before) = (budget.used(), cx.scratch.charged());
+        let walked = crate::between::staged(body, own, asks, budget, cx);
+        // what it read by itself is noted as its steps' work is
+        let noted = cx.scratch.charged() - before;
+        cx.scratch
+            .note_charged((budget.used() - read).saturating_sub(noted));
+        if let Some(done) = walked? {
+            return settled(done, budget).map(Gated::unpassed);
+        }
     }
-    let mut budget = cx.budget();
-    let before = cx.scratch.charged();
-    let walked = crate::between::staged(body, own, asks, &mut budget, cx);
-    // what it read by itself is noted as its steps' work is
-    let noted = cx.scratch.charged() - before;
-    cx.scratch.note_charged(budget.used().saturating_sub(noted));
-    if walked.is_err() {
-        cx.scratch.note_unreported(budget.used());
-    }
-    if let Some(done) = walked? {
-        return settled(done, &mut budget).map(Gated::unpassed);
-    }
-    // What it read of a closing it leaves to the routes below is counted with them.
+    // What they read and leave to the routes below is counted with them.
     if budget.used() == 0 {
         return joined_whole(body, own, asks, offsetting, join, cx);
     }
-    let made = counted(
-        &mut budget,
+    let Gated { done, passed } = counted(
+        budget,
         cx,
         |cx| joined_whole(body, own, asks, offsetting, join, cx),
         |g| Some(&g.done.report),
-    )?;
-    if made.is_err() {
-        cx.scratch.note_unreported(budget.used());
-    }
-    let Gated { done, passed } = made?;
-    let done = settled(done, &mut budget)?;
+    )??;
+    let done = settled(done, budget)?;
     Ok(Gated { done, passed })
 }
 

@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 395 (395 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 396 (396 with a doc comment)
 
 ### Entry-point functions
 
@@ -183,6 +183,7 @@
 | `NurbsCurve::is_rational` | `const fn is_rational(&self) -> bool` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | Whether the curve has weights. |
 | `NurbsCurve::weights_near_one` | `fn weights_near_one(&self) -> Option<Cow<'_, Self>>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The same curve with its weights multiplied by the power of two that brings the largest into `[1, 2)` (`weights_near_one`): the curve itself where they are already so (or it is not rational); `None` where the scaling is not exact. |
 | `NurbsCurve::as_polynomial` | `fn as_polynomial(&self) -> Option<Cow<'_, Self>>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The same curve as a polynomial curve where every weight is one number: the weights then cancel (the basis sums to one), so the points are the curve's exactly, on the same knots (as `NurbsSurface::as_polynomial`). |
+| `NurbsCurve::segment` | `fn segment(&self) -> Option<[[f64; D]; 2]>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The two control points of a curve that is the straight segment between them at an even pace, as it stands: degree 1, two points, polynomial. |
 | `NurbsCurve::point` | `fn point(&self, u: f64, side: Approach) -> Result<[f64; D]>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The point `C(u)`, on the piece `side` picks at a knot (`Approach`). |
 | `NurbsCurve::derivs` | `fn derivs<const K: usize>(&self, u: f64, side: Approach) -> Result<[[f64; D]; K]>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | `C(u)` and its derivatives `C^(k)(u)` for `k < K`, on the piece `side` picks. |
 | `NurbsCurve::insert_knot` | `fn insert_knot(&self, u: f64, times: usize) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The same curve with the knot `u` inserted `times` times (A5.1). |

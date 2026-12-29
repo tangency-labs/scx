@@ -36,6 +36,9 @@ pub(in crate::delete) enum Step {
     Lift,
     /// The spokes' trims with a junction moved to a point, by its bits.
     Moved(VertexId, [u64; 3]),
+    /// A walk of an interrupted rim, about to pay for its next step with so much work done
+    /// ([`super::super::interrupted::pay`]): the caller asks it to stop there.
+    Paid(u64),
 }
 
 /// The errors a call (its stop, by address) is given: the tests beside it read as they are.
@@ -339,7 +342,7 @@ fn closed_with(
     let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
     work.held = Held::of(&body, &[cut]);
     let gone = BTreeSet::from([cut]);
-    let cycles = super::super::cycles(&super::super::bounds(&work, &gone).unwrap()).unwrap();
+    let cycles = super::super::cycles(&super::super::bounds(&work, &gone).unwrap().0).unwrap();
     let mut plan = Plan::default();
     let reach = BTreeMap::new();
     let given = (&reach, true);

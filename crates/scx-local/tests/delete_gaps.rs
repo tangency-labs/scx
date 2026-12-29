@@ -11,7 +11,7 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{and_mirrored, class, doc, mm, with_cx};
+use common::{and_mirrored, class, doc, mm, total_area, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
@@ -1157,5 +1157,427 @@ fn two_flats_at_different_angles_on_one_cylinder_are_refused() {
             matches!(err, LocalError::Unsupported(_)) && format!("{err:?}").contains("Junction"),
             "{err:?}"
         );
+    }
+}
+
+/// A split, rather than a change of support, crosses the missing rim.
+/// The narrow bridge retains its arc. A central bore is well clear of
+/// the cut, although its box reaches beyond the floor's inner radius.
+#[test]
+fn a_recess_around_a_divided_rim_keeps_the_wall_patches() {
+    use scx_boolean::{Tool, split_faces};
+    use scx_surface::{Plane, Surface};
+    for (inside, taper) in [(false, false), (true, false), (false, true)] {
+        let blank = if taper {
+            with_cx(|cx| scx_make::cone(&frame_at([0.; 3]), [mm(20.), mm(18.)], mm(10.), cx))
+                .unwrap()
+                .body
+        } else {
+            cylinder_at([0.; 3], 20., 10.)
+        };
+        let stock = if taper {
+            blank
+        } else {
+            minus(
+                &blank,
+                &cylinder_at([0., 0., -1.], if inside { 8. } else { 14. }, 12.),
+            )
+        };
+        let (lo, hi) = if inside { (6., 11.) } else { (17., 23.) };
+        for (turn, quarters) in [
+            (scx_make::Turn::Full, false),
+            (scx_make::Turn::Partial { from: 0., to: PI }, false),
+            (
+                scx_make::Turn::Partial {
+                    from: 1.55,
+                    to: 1.55 + 2. * PI - 0.02,
+                },
+                false,
+            ),
+            (
+                scx_make::Turn::Partial {
+                    from: 0.05,
+                    to: 4.83,
+                },
+                true,
+            ),
+        ] {
+            let tool = turned_by(polygon(&[[lo, 8.], [hi, 8.], [hi, 12.], [lo, 12.]]), turn);
+            let cut = minus(&stock, &tool);
+            let gone: Vec<_> = cut
+                .faces()
+                .filter(|f| !stock.faces().any(|g| g.surface() == f.surface()))
+                .map(scx_brep::Face::id)
+                .collect();
+            let sides: Vec<_> = cut
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Cylinder(c) => c.radius().mm() == if inside { 8. } else { 20. },
+                    Surface::Cone(_) => taper,
+                    _ => false,
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(sides.len(), 1);
+            let plane = Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+            ));
+            let other = Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap(),
+            ));
+            let mut tools = vec![Tool::Surface(&plane)];
+            if quarters {
+                tools.push(Tool::Surface(&other));
+            }
+            let b = with_cx(|cx| split_faces(&cut, &sides, &tools, cx))
+                .unwrap()
+                .body;
+            assert!(b.faces().len() > cut.faces().len());
+            let bottom = b
+                .faces()
+                .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().origin().z==0.))
+                .unwrap()
+                .id();
+            let sheet = with_cx(|cx| scx_local::remove_faces(&b, &[bottom], cx))
+                .unwrap()
+                .done
+                .body;
+            for (input, kind) in [(&b, Class::Solid), (&sheet, Class::Sheet)] {
+                let done = delete(input, &gone).unwrap();
+                assert_eq!(class(&done.body), kind);
+                if kind == Class::Solid {
+                    close(vol(&done.body), vol(&stock));
+                }
+                assert_eq!(done.body.faces().len() + gone.len(), input.faces().len());
+                for f in input.faces() {
+                    if gone.contains(&f.id()) {
+                        assert!(done.changes.faces.removed.contains(&f.id()));
+                        assert!(done.body.face(f.id()).is_none());
+                    } else {
+                        assert_eq!(done.body.face(f.id()).unwrap().surface(), f.surface());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `stock` with `profile` (against its wall of radius `r`) turned from `from` to `to` cut out of
+/// its rim, or a full turn, the wall then divided by planes through the axis at `at`: the body
+/// and the faces of the cut.
+fn divided(
+    stock: &Brep,
+    profile: &[[f64; 2]],
+    r: f64,
+    turn: Option<[f64; 2]>,
+    at: &[f64],
+) -> (Brep, Vec<FaceId>) {
+    use scx_boolean::{Tool, split_faces};
+    let turn = turn.map_or(scx_make::Turn::Full, |[from, to]| scx_make::Turn::Partial {
+        from,
+        to,
+    });
+    let cut = minus(stock, &turned_by(polygon(profile), turn));
+    let gone = cut
+        .faces()
+        .filter(|f| !stock.faces().any(|g| g.surface() == f.surface()))
+        .map(scx_brep::Face::id)
+        .collect();
+    let wall: Vec<_> = cut
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == r))
+        .map(scx_brep::Face::id)
+        .collect();
+    let planes: Vec<_> = at
+        .iter()
+        .map(|a| {
+            let across = Vec3::new(-fmath::sin(*a), fmath::cos(*a), 0.0);
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::ORIGIN, across, Vec3::Z).unwrap(),
+            ))
+        })
+        .collect();
+    let tools: Vec<_> = planes.iter().map(Tool::Surface).collect();
+    let body = with_cx(|cx| split_faces(&cut, &wall, &tools, cx))
+        .unwrap()
+        .body;
+    (body, gone)
+}
+
+/// A wall patch that ends on the standing part of the rim, beside the cut's own neighbours, is
+/// not in the fill's way, though the box round the rim holds it: a small cut in a wall in four
+/// patches, one across the wall's seam, and a wall in six.
+#[test]
+fn a_patch_on_the_standing_rim_is_not_in_the_way() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    for (turn, at) in [
+        ([0.4, 0.7], &[0.6][..]),
+        ([0.4, 0.7], &[0., PI / 2.]),
+        ([5.5, 7.1], &[0., PI / 2.]),
+        ([0., PI], &[0.1, 1.2, 2.3]),
+        ([0.05, 4.83], &[0.1, 1.2, 2.3]),
+    ] {
+        let (b, gone) = divided(&stock, &square, 20., Some(turn), at);
+        let done = healed(&b, &gone, vol(&stock));
+        assert_eq!(done.body.faces().len() + gone.len(), b.faces().len());
+    }
+}
+
+/// A loose block in the cut, one side of it on the wall's own cylinder: filling the cut would
+/// take it in, so the deletion is refused.
+#[test]
+fn a_loose_block_on_the_walls_cylinder_is_not_filled_over() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let block = turned_by(
+        polygon(&[[19., 8.5], [20., 8.5], [20., 9.5], [19., 9.5]]),
+        scx_make::Turn::Partial { from: 1., to: 1.3 },
+    );
+    for turn in [None, Some([0.4, 2.7])] {
+        let (b, gone) = divided(&stock, &square, 20., turn, &[0., PI / 2.]);
+        let both = with_cx(|cx| boolean(&b, &block, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        assert_eq!(both.faces().len(), b.faces().len() + 6);
+        let gone: Vec<_> = both
+            .faces()
+            .filter(|f| {
+                gone.iter()
+                    .any(|g| b.face(*g).unwrap().surface() == f.surface())
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(matches!(
+            delete(&both, &gone),
+            Err(LocalError::Refused(_) | LocalError::Unsupported(_))
+        ));
+    }
+}
+
+/// A cut of one face all round, a chamfer, leaves the patches of the wall it stood on as a cut of
+/// several faces does: on a shaft and in a bore, a solid and a sheet without its floor. The bore's
+/// wall is the tool's face and looks the other way from the sheet's top.
+#[test]
+fn a_chamfer_round_a_divided_wall_leaves_its_patches() {
+    let shaft = cylinder_at([0.; 3], 20., 10.);
+    let tube = minus(&shaft, &cylinder_at([0., 0., -1.], 8., 12.));
+    for (stock, profile, r) in [
+        (&shaft, [[17., 10.], [23., 6.], [23., 12.], [17., 12.]], 20.),
+        (&tube, [[11., 12.], [5., 12.], [5., 6.], [11., 10.]], 8.),
+    ] {
+        let (b, gone) = divided(stock, &profile, r, None, &[0.1, 1.2]);
+        assert_eq!(gone.len(), 1);
+        let done = healed(&b, &gone, vol(stock));
+        assert_eq!(done.body.faces().len() + 1, b.faces().len());
+        let floor = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+            .unwrap()
+            .id();
+        let sheet = with_cx(|cx| scx_local::remove_faces(&b, &[floor], cx))
+            .unwrap()
+            .done
+            .body;
+        let done = delete(&sheet, &gone).unwrap();
+        assert_eq!(class(&done.body), Class::Sheet);
+        assert_eq!(done.body.faces().len() + 1, sheet.faces().len());
+    }
+}
+
+/// A divider of the wall that stands at the end of the cut, or nearer to it than an edge may be
+/// long, goes to that end; one farther off keeps its own arc.
+#[test]
+fn a_divider_at_the_end_of_the_cut_leaves_no_short_arc() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    for off in [-1e-3, -5e-6, 0., 5e-6, 2e-5, 1e-3] {
+        for end in [0.5, 2.9] {
+            let (b, gone) = divided(
+                &stock,
+                &square,
+                20.,
+                Some([0.5, 2.9]),
+                &[end + off / 20., 1.7],
+            );
+            let done = healed(&b, &gone, vol(&stock));
+            assert_eq!(done.body.faces().len() + gone.len(), b.faces().len());
+        }
+    }
+}
+
+/// A divider just behind the end of the cut, by the length an edge may have: read on round the
+/// rim from the cut's end it stands nearly a turn away, and the arcs with what stands of the rim
+/// make two turns. Such a chain is no rim, and the cut closes as one on a single patch does.
+#[test]
+fn a_chain_twice_round_the_rim_is_not_taken_for_the_rim() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let (b, gone) = divided(&stock, &square, 20., Some([0.5, 2.9]), &[0.5 - 1e-5 / 20.]);
+    healed(&b, &gone, vol(&stock));
+}
+
+/// The deleted faces of a sheet with the recess of radius 17 and floor 8 in its rim, read by what
+/// they lie on: a stitch names its faces anew.
+fn recess(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => c.radius().mm() == 17.0,
+            Surface::Plane(p) => {
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                z.z.abs() < 0.5 || o.z == 8.0
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A sheet whose wall has a panel left out under the standing part of its rim, and in its place one
+/// face of the wall's own cylinder that goes up from there, over the cap and round. Where it comes
+/// down through the missing arc it is in the fill's way: its foot would stand in the new wall,
+/// though it crosses no edge of the gap. Where it stops before that arc it is not, nor is the
+/// panel it stands for.
+#[test]
+fn a_patch_that_comes_down_through_the_missing_arc_is_in_the_way() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let (b, gone) = divided(&stock, &square, 20., Some([0.4, 2.7]), &[1.5, 3., 4.]);
+    let floor = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+        .unwrap()
+        .id();
+    let off = |b: &Brep, f: &[FaceId]| {
+        with_cx(|cx| scx_local::remove_faces(b, f, cx))
+            .unwrap()
+            .done
+            .body
+    };
+    let sheet = off(&b, &[floor]);
+    let whole = total_area(&off(
+        &stock,
+        &[stock
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+            .unwrap()
+            .id()],
+    ));
+    let done = delete(&sheet, &gone).unwrap();
+    assert_eq!(done.body.faces().len() + gone.len(), sheet.faces().len());
+    close(total_area(&done.body), whole);
+
+    // the panel under the rim from 3 to 4
+    let panel = sheet
+        .faces()
+        .find(|f| {
+            let c = f.bounding_box().unwrap().mid();
+            matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 20.0)
+                && (fmath::atan2(c.y, c.x).rem_euclid(2.0 * PI) - 3.5).abs() < 0.3
+        })
+        .unwrap()
+        .id();
+    let open = off(&sheet, &[panel]);
+    let panel_area = total_area(&sheet) - total_area(&open);
+    let turn = |from: f64, to: f64| scx_make::Turn::Partial { from, to };
+    let ring = |z: [f64; 2], from: f64, to: f64| {
+        turned_by(
+            polygon(&[[15., z[0]], [25., z[0]], [25., z[1]], [15., z[1]]]),
+            turn(from, to),
+        )
+    };
+    // over (angle, height): [3, 4] x [10, 12], [from, 3] x [11, 12] and, where it comes down,
+    // [from, from + 0.2] x [9, 11]
+    let tab = |from: f64, down: bool| {
+        // cut from a cylinder as the wall is, so that the two are one surface
+        let block = cylinder_at([0., 0., 9.], 20., 3.);
+        let block = minus(&block, &ring([8., 13.], 4., from + 2.0 * PI));
+        let block = minus(&block, &ring([8., 10.], 3., 4.1));
+        let block = minus(
+            &block,
+            &ring([8., 11.], if down { from + 0.2 } else { from - 0.1 }, 3.05),
+        );
+        let rest: Vec<_> = block
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 20.0))
+            .map(scx_brep::Face::id)
+            .collect();
+        let tab = off(&block, &rest);
+        assert_eq!(tab.faces().len(), 1);
+        tab
+    };
+    for (from, down) in [(1., true), (2.75, false)] {
+        let tab = tab(from, down);
+        let both =
+            with_cx(|cx| scx_stitch::stitch(&[&open, &tab], scx_stitch::Want::Sheets, cx).unwrap())
+                .done
+                .body;
+        // The stitch turned the tab over, as it goes up from an edge the wall came up to. A sheet's
+        // face may face either way, and turned back it lies on the wall's own surface.
+        let id = both
+            .faces()
+            .find(|f| f.bounding_box().unwrap().z_max() > 11.5)
+            .unwrap()
+            .id();
+        let mut draft = both.edit();
+        draft.turn_over(&doc(), &[id]).unwrap();
+        let both = draft.finish_checking_all(&doc()).unwrap().0;
+        assert_eq!(both.faces().len(), sheet.faces().len());
+        assert_eq!(both.edges().filter(|e| e.fins().len() == 2).count(), {
+            let own = |b: &Brep| b.edges().filter(|e| e.fins().len() == 2).count();
+            own(&open) + 1
+        });
+        let gone = recess(&both);
+        assert_eq!(gone.len(), 4);
+        let done = delete(&both, &gone);
+        if down {
+            let named = match &done {
+                Err(LocalError::Unsupported(scx_local::LocalCause::Delete(
+                    scx_local::DeleteUnsupported::MeetsOtherFaces { faces },
+                ))) => faces == &[id],
+                Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::PatchIntersectsFace { face },
+                ))) => *face == id,
+                _ => false,
+            };
+            assert!(named, "{id:?}: {done:?}");
+        } else {
+            let done = done.unwrap();
+            close(
+                total_area(&done.body),
+                whole - panel_area + total_area(&tab),
+            );
+            assert_eq!(done.body.faces().len() + 4, both.faces().len());
+        }
+    }
+}
+
+/// Any grant short of what a deletion takes is a spent budget, never a refusal or a body: on a wall
+/// in four patches, a part-way cut and a chamfer all round.
+#[test]
+fn a_rim_closed_on_a_short_grant_is_exhausted() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let bevel = [[17., 10.], [23., 6.], [23., 12.], [17., 12.]];
+    for (profile, turn) in [(&square, Some([0.4, 0.7])), (&bevel, None)] {
+        let (b, gone) = divided(&stock, profile, 20., turn, &[0., PI / 2.]);
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+            (out.map(|_| ()), budget.used())
+        };
+        let (out, total) = run(u64::MAX);
+        out.unwrap();
+        for limit in 0..total {
+            let (out, used) = run(limit);
+            let e = out.unwrap_err();
+            assert_eq!(
+                e.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{limit} of {total}: {e}"
+            );
+            assert!(used > limit, "{limit}: {used}");
+        }
+        assert!(run(total).0.is_ok());
     }
 }

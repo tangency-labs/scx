@@ -71,6 +71,8 @@ mod same_file;
 mod scans;
 #[path = "write/shared_plate.rs"]
 mod shared_plate;
+#[path = "write/surfaces.rs"]
+mod surfaces;
 #[path = "write/symbols.rs"]
 mod symbols;
 #[path = "write/weights.rs"]

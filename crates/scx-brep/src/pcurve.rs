@@ -75,11 +75,12 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
-    PcurveFitError, Pole, Short, Sphere, Standing, Surface, SurfaceKind, curve_surface_gap,
-    flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
-    pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
-    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
+    PcurveFitError, PcurveStart, Pole, Short, Sphere, Standing, Surface, SurfaceKind,
+    curve_surface_gap, flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap,
+    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof,
+    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, pcurve_standing_from,
+    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
+    spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -1101,19 +1102,12 @@ impl Draft {
                 let gap = certified_gap(&surface, pc, curve, interval, width, budget, stop)
                     .map_err(|cause| PcurveWriteError::Gap { edge, cause })?;
                 let bound = Length::from_mm(gap.upper());
-                let acc = Accuracy::new(bound).ok_or(PcurveWriteError::Gap {
-                    edge,
-                    cause: GapError::NotFinite,
-                })?;
-                lb.push(Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Certified(Cert {
-                        claim: Claim::PcurveOnSurface,
-                        bound,
-                        method: Method::Interval,
-                        reads: Reads::NONE,
-                    }),
-                })));
+                let rec = Recorded::certified(Claim::PcurveOnSurface, Method::Interval, bound)
+                    .ok_or(PcurveWriteError::Gap {
+                        edge,
+                        cause: GapError::NotFinite,
+                    })?;
+                lb.push(Some(Arc::new(rec)));
                 out.push(Projected { edge, gap });
             }
             bounds.push(lb);
@@ -1144,10 +1138,41 @@ impl Draft {
         res: Resolution,
         mode: &mut Mode<'_>,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        let mut items = Vec::with_capacity(uses.len());
-        for &(edge, sense) in uses {
-            items.push(self.item(surface, (edge, sense), uses, res, mode)?);
+        // Once round the loop from the first use whose place on the surface is known, each
+        // other use going on from where the one before it ends.
+        let n = uses.len();
+        let first = match &*mode {
+            Mode::Fit(f) => uses.iter().position(|u| f.known(*u).is_some()),
+            _ => None,
+        };
+        let mut items = Vec::with_capacity(n);
+        let mut end: Option<Point2> = None;
+        for &(edge, sense) in uses.iter().cycle().skip(first.unwrap_or(0)).take(n) {
+            if let Mode::Fit(f) = mode {
+                f.from = f.known((edge, sense)).or_else(|| {
+                    let view = self.edge(edge)?;
+                    let EdgeShape::Curve { interval, .. } = view.shape()? else {
+                        return None;
+                    };
+                    let at = match sense {
+                        Sense::Forward => interval.min(),
+                        Sense::Reversed => interval.max(),
+                    };
+                    end.map(|uv| PcurveStart { at, uv })
+                });
+            }
+            let item = self.item(surface, (edge, sense), uses, res, mode)?;
+            // A collapsed edge leaves its pole at any place along it, which says nothing.
+            end = match &item.kind {
+                Kind::Curve { pc, interval, .. } if first.is_some() => {
+                    let [_, end] = use_ends(pc, *interval, sense);
+                    Some(end)
+                }
+                _ => None,
+            };
+            items.push(item);
         }
+        items.rotate_right(first.unwrap_or(0));
         place_items(self, surface, lp, &items, res)
     }
 
@@ -1258,7 +1283,11 @@ impl Draft {
                     )?;
                     (g.pcurve, false, bound, None)
                 } else {
-                    let mut exact = pcurve_standing(curve, surface, interval, res);
+                    let from = match &*mode {
+                        Mode::Fit(f) => f.from,
+                        _ => None,
+                    };
+                    let mut exact = pcurve_standing_from(curve, surface, interval, from, res);
                     // An exact chart form ending at a pole whose angle turns there (a weld's
                     // circle cut beside a pole, PF3997): the body's check reads it as a
                     // dog-leg (`DogLeg`), so it is no exact form; a fit holds its `u` over the
@@ -5649,6 +5678,11 @@ struct Fitter<'a> {
     proofs: Proofs,
     /// The pcurves given, by edge and whether the use runs forward.
     given: BTreeMap<(EdgeId, bool), &'a Given>,
+    /// Where uses are known to run on the surface, by edge and whether the use is forward.
+    starts: BTreeMap<(EdgeId, bool), PcurveStart>,
+    /// The place the use being written is followed from: its own known one, or where the use
+    /// before it in the loop ends ([`Draft::loop_uses`]).
+    from: Option<PcurveStart>,
     /// The face's own tolerance, where its caller states one ([`Draft::fitted_loops_in_face`]).
     face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
@@ -5680,6 +5714,11 @@ struct Target {
 }
 
 impl Fitter<'_> {
+    /// The known place of the use `(edge, sense)`.
+    fn known(&self, (edge, sense): (EdgeId, Sense)) -> Option<PcurveStart> {
+        self.starts.get(&(edge, sense == Sense::Forward)).copied()
+    }
+
     /// `curve`'s pcurve on `surface` over `interval` as the exact form of its nearest-point
     /// projection (`pcurve_of_projection`: a cylinder's ruling for a line along its axis),
     /// its gap certified within D10's sum (the edge's reach and the zone), so no edge's
@@ -5925,7 +5964,10 @@ impl Fitter<'_> {
                 curve,
                 surface,
                 interval,
-                PcurveAim::within(within).with_proofs(self.proofs),
+                PcurveAim {
+                    start: self.from,
+                    ..PcurveAim::within(within).with_proofs(self.proofs)
+                },
                 res,
                 self.budget,
                 self.stop,
@@ -6026,6 +6068,42 @@ pub struct Given {
     pub interval: Extent1d,
     /// The record it carries, `None` where its caller knows of none.
     pub bound: Option<Arc<Recorded>>,
+}
+
+/// A place where a use is known to run on its face's surface
+/// ([`Draft::write_pcurves_fitting_from`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Start {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The use's sense.
+    pub sense: Sense,
+    /// The edge's parameter, in its interval, and the uv there.
+    pub from: PcurveStart,
+}
+
+impl FaceRecord {
+    /// Every pcurve use on this face whose edge satisfies `keep`, packaged as [`Given`] for
+    /// [`Draft::fitted_loops`] and [`Draft::write_pcurves_fitting_given`]. Collapsed point
+    /// uses ([`UseGeom::Point`]) are skipped.
+    #[must_use]
+    pub fn given_where(&self, mut keep: impl FnMut(EdgeId) -> bool) -> Vec<Given> {
+        self.loops
+            .iter()
+            .flat_map(|lp| lp.uses.iter())
+            .filter(|u| keep(u.edge))
+            .filter_map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => Some(Given {
+                    edge: u.edge,
+                    sense: u.sense,
+                    pcurve: curve.clone(),
+                    interval: *interval,
+                    bound: u.bound.clone(),
+                }),
+                UseGeom::Point(_) => None,
+            })
+            .collect()
+    }
 }
 
 /// An edge the fitting writer fitted ([`Draft::fitted_loops`]), once however many uses it
@@ -6291,7 +6369,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, Some(face)),
+            (given, &[], Some(face)),
             &[],
             *doc,
             proofs,
@@ -6322,7 +6400,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, None),
+            (given, &[], None),
             near,
             *doc,
             proofs,
@@ -6424,7 +6502,7 @@ impl Draft {
         self.fitted_loops_near(
             surface,
             loops,
-            (given, None),
+            (given, &[], None),
             &[],
             *doc,
             proofs,
@@ -6439,7 +6517,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
-        (given, face): (&[Given], Option<Length>),
+        (given, starts, face): (&[Given], &[Start], Option<Length>),
         near: &[OnSurface],
         doc: Document,
         proofs: Proofs,
@@ -6456,6 +6534,11 @@ impl Draft {
             stop,
             proofs,
             given,
+            starts: starts
+                .iter()
+                .map(|s| ((s.edge, s.sense == Sense::Forward), s.from))
+                .collect(),
+            from: None,
             face,
             near,
             done: BTreeMap::new(),
@@ -6504,6 +6587,27 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        self.write_pcurves_fitting_from(face, (given, &[]), doc, proofs, budget, stop)
+    }
+
+    /// [`Draft::write_pcurves_fitting_given`], where some uses are known to run on the face's
+    /// surface at `starts`: a net continued past the face may pass an edge twice, and the
+    /// surface's nearest point is then either place. Each such use is followed from its own
+    /// place, every other use of its loop from where the use before it ends. A loop with no
+    /// known use is written as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves_fitting`].
+    pub fn write_pcurves_fitting_from(
+        &mut self,
+        face: FaceId,
+        (given, starts): (&[Given], &[Start]),
+        doc: &Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {
             entity: face.into(),
         })?;
@@ -6514,8 +6618,17 @@ impl Draft {
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let (written, fitted) =
-            self.fitted_loops(&surface, &loops, given, doc, proofs, budget, stop)?;
+        let (alone, fitted) = self.fitted_loops_near(
+            &surface,
+            &loops,
+            (given, starts, None),
+            &[],
+            *doc,
+            proofs,
+            budget,
+            stop,
+        )?;
+        let written = placed(&surface, alone)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
@@ -7345,6 +7458,8 @@ mod pole_spline_tests {
             stop,
             proofs: Proofs::Prove,
             given: BTreeMap::new(),
+            starts: BTreeMap::new(),
+            from: None,
             face: None,
             near: &[],
             done: BTreeMap::new(),
@@ -7438,5 +7553,89 @@ mod pole_spline_tests {
             "{}",
             budget.used()
         );
+    }
+
+    #[test]
+    fn face_record_given_where_filters_edges_and_skips_point_uses() {
+        use crate::{EdgeId, EdgeUse, FaceRecord, Given, LoopRecord, ShellId, UseGeom};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::cert::Recorded;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_surface::Plane;
+
+        let e0 = EdgeId::from_raw(0);
+        let e1 = EdgeId::from_raw(1);
+        let e2 = EdgeId::from_raw(2);
+        let c0 = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::X).unwrap());
+        let c1 = Curve2::Line(Line2::new(Point2::new(1.0, 0.0), Vec2::Y).unwrap());
+        let iv0 = Extent1d::new(0.0, 1.0).unwrap();
+        let iv1 = Extent1d::new(0.0, 2.0).unwrap();
+        let rec0 = Arc::new(Recorded::measured(Length::from_mm(1e-9)).unwrap());
+        let face = FaceRecord {
+            surface: Surface::Plane(Plane::new(Frame::WORLD)),
+            sides: [ShellId::from_raw(0); 2],
+            loops: vec![
+                LoopRecord {
+                    uses: vec![
+                        EdgeUse {
+                            edge: e0,
+                            sense: Sense::Forward,
+                            geom: UseGeom::Pcurve {
+                                curve: c0.clone(),
+                                interval: iv0,
+                            },
+                            bound: Some(Arc::clone(&rec0)),
+                        },
+                        EdgeUse {
+                            edge: e1,
+                            sense: Sense::Reversed,
+                            geom: UseGeom::Pcurve {
+                                curve: c1.clone(),
+                                interval: iv1,
+                            },
+                            bound: None,
+                        },
+                    ],
+                },
+                LoopRecord {
+                    uses: vec![EdgeUse {
+                        edge: e2,
+                        sense: Sense::Forward,
+                        geom: UseGeom::Point(Point2::ORIGIN),
+                        bound: None,
+                    }],
+                },
+            ],
+            made_over: None,
+            cells: crate::cells::FaceCells::default(),
+        };
+
+        let all = face.given_where(|_| true);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            all[0],
+            Given {
+                edge: e0,
+                sense: Sense::Forward,
+                pcurve: c0.clone(),
+                interval: iv0,
+                bound: Some(rec0),
+            }
+        );
+        assert_eq!(
+            all[1],
+            Given {
+                edge: e1,
+                sense: Sense::Reversed,
+                pcurve: c1,
+                interval: iv1,
+                bound: None,
+            }
+        );
+
+        let only_e0 = face.given_where(|e| e != e1);
+        assert_eq!(only_e0.len(), 1);
+        assert_eq!(only_e0[0].edge, e0);
     }
 }

@@ -28,8 +28,10 @@
 //! - [`Resolver::resolve`] finds the caller's key, and from there on compares numbers alone: at most
 //!   [`MAX_HOPS`] references, for each a search among the ids of the exchange's references and one
 //!   among its instances. How long a name in a file is does not matter to it.
-//! - The first search among the instances of an exchange that was put together or changed by hand,
-//!   with two DATA sections or more, sorts their ids. One that was read has them sorted.
+//! - [`Resolver::new`] also sorts the ids of the instances of an exchange that was put together or
+//!   changed by hand, with two DATA sections or more. One that was read has them sorted. So no
+//!   lookup does.
+//! - [`Resolver::into_root`] finds the caller's key once for all lookups from that document.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -226,6 +228,9 @@ impl<'a> Resolver<'a> {
                 Document { key, file }
             })
             .collect();
+        for ex in &each {
+            ex.sections.prepare();
+        }
         let names: Vec<_> = each.iter().map(|ex| named(ex, compared)).collect();
         let files = each
             .iter()
@@ -258,6 +263,23 @@ impl<'a> Resolver<'a> {
         Self { documents, files }
     }
 
+    /// This with `document` found once, for any number of lookups that start there; `None` for a
+    /// key not supplied.
+    pub fn into_root(self, document: &str) -> Option<Root<'a>> {
+        self.rooted(document, &mut |_| ())
+    }
+
+    /// [`Self::into_root`], telling `compared` as [`Self::counted`] does.
+    fn rooted(self, document: &str, compared: &mut impl FnMut(usize)) -> Option<Root<'a>> {
+        let (at, d) = find(&self.documents, |d| d.key, document, compared)?;
+        let file = d.file;
+        Some(Root {
+            resolver: self,
+            at,
+            file,
+        })
+    }
+
     /// Look up an entity by its local id. Follow references iteratively, including
     /// an anchor that names another reference. A DATA id is local to its exchange.
     pub fn resolve<'s>(
@@ -281,9 +303,20 @@ impl<'a> Resolver<'a> {
             id: source,
             problem: Problem::MissingDocument(document),
         };
+        let (at, _) = find(&self.documents, |d| d.key, document, compared).ok_or(unknown)?;
+        self.follow_from(at, unknown)
+    }
+
+    /// Follows the reference `unknown` names as its source, from the document at `at` of
+    /// [`Self::documents`]; `unknown` itself where there is none. It compares numbers alone.
+    fn follow_from<'s>(
+        &'s self,
+        mut at: usize,
+        unknown: Finding<'s>,
+    ) -> Result<Target<'a>, Finding<'s>> {
+        let source = unknown.source;
         let mut seen = BTreeSet::new();
         let mut id = source;
-        let (mut at, _) = find(&self.documents, |d| d.key, document, compared).ok_or(unknown)?;
         loop {
             let Some((key, file)) = self
                 .documents
@@ -330,6 +363,48 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+}
+
+/// A [`Resolver`] and the one document that lookups start in, found once by its key
+/// ([`Resolver::into_root`]). A lookup compares no names.
+pub struct Root<'a> {
+    resolver: Resolver<'a>,
+    /// The document, among those of the resolver: of an exchange under several keys, the one
+    /// asked for.
+    at: usize,
+    file: usize,
+}
+
+impl<'a> Root<'a> {
+    fn references(&self) -> &[(u64, Bound<'a>)] {
+        let file = self.resolver.files.get(self.file);
+        file.map_or(&[], |f| f.references.as_slice())
+    }
+
+    /// The local ids its REFERENCE section gives, in id order, each once (also one defined twice,
+    /// whose lookup is [`Problem::RepeatedId`]).
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.references().iter().map(|(id, _)| *id)
+    }
+
+    /// Whether its REFERENCE section gives `id`: one search among the ids.
+    #[must_use]
+    pub fn gives(&self, id: u64) -> bool {
+        let list = self.references();
+        list.binary_search_by_key(&id, |(id, _)| *id).is_ok()
+    }
+
+    /// [`Resolver::resolve`] from this document.
+    pub fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>> {
+        let document = self.resolver.documents.get(self.at).map_or("", |d| d.key);
+        let unknown = Finding {
+            source,
+            document,
+            id: source,
+            problem: Problem::MissingDocument(document),
+        };
+        self.resolver.follow_from(self.at, unknown)
     }
 }
 

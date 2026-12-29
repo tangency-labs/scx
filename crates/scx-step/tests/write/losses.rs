@@ -1039,7 +1039,7 @@ ENDSEC;{end}"
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{bare}");
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         let is: Vec<_> = found
             .iter()
             .map(|m| (m.count, m.stated, m.read, m.skipped, m.accounted()))
@@ -1086,7 +1086,7 @@ ENDSEC;{end}"
         let got = read_pmi(&ex);
         let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
         assert_eq!(skipped, [(60, &Skip::Kind(kind.into()))]);
-        let found = counts::check(&ex, &got);
+        let found = counts::check(&ex, &got).mismatches;
         assert!(!found.is_empty(), "{kind}");
         assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
         assert!(found.iter().all(|m| m.skipped == 1), "{found:?}");
@@ -1408,6 +1408,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     ];
     assert_eq!(files.len(), WANT.len(), "{files:?}");
     let mut words = std::collections::BTreeMap::<String, usize>::new();
+    // The documents that are not the part's dimensioning standard (#2344).
+    let mut documents = std::collections::BTreeMap::<&str, usize>::new();
     let mut kept = [0; 4];
     for (file, (short, tolerances, dimensions, counted, skipped)) in files.iter().zip(WANT) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -1458,6 +1460,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
                 Skip::CentreNotOfOneFace => found.skipped[1] += 1,
                 Skip::NoValue => found.skipped[2] += 1,
                 Skip::NoItems => found.skipped[3] += 1,
+                Skip::Standard { .. } => *documents.entry(short).or_default() += 1,
                 other => panic!("{name} #{} {other:?}", s.entity),
             }
         }
@@ -1480,6 +1483,8 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
             kept[3] += p.pmi.targets.len();
         }
     }
+    let passed = [("ctc_05", 1), ("ftc_07", 1), ("ftc_10", 1), ("stc_07", 3)];
+    assert_eq!(documents.into_iter().collect::<Vec<_>>(), passed);
     // The two of a whole part are `overall`'s, above.
     assert_eq!(kept, [102, 268, 358, 21]);
     assert!(words.is_empty(), "{words:?}");
@@ -2066,8 +2071,8 @@ fn a_skipped_record_counts_for_the_figure_the_file_states() {
         let ex = parse(&text).unwrap().exchange;
         let got = read_pmi(&ex);
         assert_eq!(got.skipped.len(), 1, "{entity}");
-        let [mismatch] = counts::check(&ex, &got)[..] else {
-            panic!("{entity}: {:?}", counts::check(&ex, &got));
+        let [mismatch] = counts::check(&ex, &got).mismatches[..] else {
+            panic!("{entity}: {:?}", counts::check(&ex, &got).mismatches);
         };
         assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
     }
@@ -2310,7 +2315,10 @@ fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
         );
         let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
         let ex = parse(&text).unwrap().exchange;
-        (counts::stated(&ex).len(), elements::stated(&ex).len())
+        (
+            counts::stated(&ex).stated.len(),
+            elements::stated(&ex).stated.len(),
+        )
     };
     let links = "#85=PROPERTY_DEFINITION_REPRESENTATION(#80,#82);
 #86=PROPERTY_DEFINITION_REPRESENTATION(#81,#82);";
