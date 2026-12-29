@@ -1050,15 +1050,19 @@ fn cap_prism(r: f64, c: f64) -> (Brep, FaceId, [EdgeId; 2]) {
     (made.body, made.faces.end, rim)
 }
 
-/// Every edge of a finished strip has two faces but the ones round its outside, and the check
-/// finds nothing.
+/// Every edge of a finished strip has two faces but the ones round its outside, and no check
+/// finds anything, faces that cross among them. Returns how many of its questions the full
+/// check left open.
 #[track_caller]
-fn sound(b: &Brep, what: &str) {
+fn sound(b: &Brep, what: &str) -> usize {
     let bad = scx_testkit::bodies::check::violations(
         &b.edit(),
         scx_testkit::bodies::check::Tolerance::default(),
     );
     assert!(bad.is_empty(), "{what}: {bad:?}");
+    let full = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(full.list.is_empty(), "{what}: {:?}", full.list);
+    full.undecided.len()
 }
 
 /// A chord and an arc round one top, whose outside corners turn by `t = pi - acos(c / R)`: a
@@ -1075,6 +1079,7 @@ fn sound(b: &Brep, what: &str) {
 #[test]
 fn a_chord_and_its_arc_meet_at_their_corners() {
     let (r, d) = (5.0_f64, 2.0_f64);
+    let mut open = 0;
     for c in [3.0_f64, 0.0, -3.0] {
         let (b, top, rim) = cap_prism(r, c);
         let half = (c / r).acos();
@@ -1117,7 +1122,7 @@ fn a_chord_and_its_arc_meet_at_their_corners() {
                 assert_eq!(corners, if flat { 0 } else { 2 }, "{what}");
                 assert_eq!(body.faces().len(), 2 + corners, "{what}");
                 assert_eq!(shared(body), 2 + corners, "{what}");
-                sound(body, &what);
+                open += sound(body, &what);
                 let round = RuledStrip {
                     corners: Corners::Round,
                     ..strip(m, d, top)
@@ -1130,48 +1135,80 @@ fn a_chord_and_its_arc_meet_at_their_corners() {
                     area_of(body)
                 );
                 assert_eq!((body.faces().len(), shared(body)), (4, 4), "{what}");
-                sound(body, &what);
+                open += sound(body, &what);
             }
         }
     }
+    // a corner's triangle and the cone beside it, at 30 degrees round the large piece: the check
+    // does not decide whether they cross apart from their edge
+    assert!(open <= 1, "{open} left open");
 }
 
 /// Two edges at a cube's corner whose strips leave them along the normals of two different
 /// faces, in one plane: at the corner the strips stand a quarter turn apart. Rounded, a
-/// quarter disc joins them (area `2 (10 2) + pi`), mitred, a square (`2 (10 2) + 4`). Every
-/// such pair of edges, each strip in the plane of the face between the two edges.
+/// quarter disc joins them (area `2 (10 2) + pi`), mitred, a square (`2 (10 2) + 4`).
+///
+/// Every pair of edges, under every face. A face beside both, or beside neither (then the one
+/// they share is taken), gives them one normal, and nothing is to join. A face beside one leaves
+/// the other its own two, that agree with it equally well: for one of them the strips are in one
+/// plane, for the other their far edges pass each other, and there is no corner. Of the 48 it is
+/// 24 each.
 #[test]
 fn strips_along_two_faces_normals_are_joined_by_a_quarter_disc() {
     let b = cube();
-    let mut joined = 0;
     let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
     let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let ends = |e: EdgeId| {
+        let e = b.edge(e).unwrap();
+        [e.start(), e.end()].map(|v| (v.id(), v.point()))
+    };
+    let (mut one_plane, mut joined, mut passing) = (0, 0, 0);
     for (i, &e) in edges.iter().enumerate() {
         for &g in &edges[i + 1..] {
+            let shared = ends(e).into_iter().find(|v| ends(g).contains(v));
             for &f in &faces {
+                let what = format!("{e:?} and {g:?} under {f:?}");
                 let asked = strip(Rulings::Normal, 2.0, f);
-                let Ok(mitre) = with_cx(|cx| ruled_strip(&b, &[e, g], &asked, cx)) else {
-                    continue;
-                };
-                // one normal for both: one side between them, and nothing to join
-                if (area_of(&mitre.done.body) - 40.0).abs() < 1e-6 {
-                    continue;
-                }
-                assert!((area_of(&mitre.done.body) - 44.0).abs() < 1e-6);
                 let round = RuledStrip {
                     corners: Corners::Round,
-                    ..asked
+                    ..asked.clone()
                 };
-                let s = with_cx(|cx| ruled_strip(&b, &[e, g], &round, cx)).unwrap();
-                let body = &s.done.body;
-                assert!(rel(area_of(body), 40.0 + PI) < 1e-6, "{}", area_of(body));
-                assert_eq!((body.faces().len(), shared(body)), (3, 2));
-                sound(body, "rounded");
-                joined += 1;
+                let mitre = with_cx(|cx| ruled_strip(&b, &[e, g], &asked, cx));
+                let Some((_, corner)) = shared else {
+                    let apart = Err(StripError::Refused(StripRefusal::NotOneChain));
+                    assert_eq!(mitre.map(|_| ()), apart, "{what}");
+                    continue;
+                };
+                let beside = [e, g].map(|e| b.edge_faces(e).contains(&f));
+                if beside[0] == beside[1] {
+                    let body = mitre.unwrap().done.body;
+                    assert!(rel(area_of(&body), 40.0) < 1e-6, "{what}");
+                    assert_eq!(sound(&body, &what), 0, "{what}");
+                    one_plane += 1;
+                    continue;
+                }
+                match mitre {
+                    Ok(mitre) => {
+                        let body = &mitre.done.body;
+                        assert!(rel(area_of(body), 44.0) < 1e-6, "{what}");
+                        assert_eq!(sound(body, &what), 0, "{what}");
+                        let s = with_cx(|cx| ruled_strip(&b, &[e, g], &round, cx)).unwrap();
+                        let body = &s.done.body;
+                        assert!(rel(area_of(body), 40.0 + PI) < 1e-6, "{what}");
+                        assert_eq!((body.faces().len(), self::shared(body)), (3, 2), "{what}");
+                        assert_eq!(sound(body, &what), 0, "{what}");
+                        joined += 1;
+                    }
+                    Err(refused) => {
+                        let far = StripError::Refused(StripRefusal::FarEdgesApart(corner));
+                        assert_eq!(refused, far, "{what}");
+                        passing += 1;
+                    }
+                }
             }
         }
     }
-    assert!(joined >= 24, "{joined}");
+    assert_eq!((one_plane, joined, passing), (96, 24, 24));
 }
 
 /// The corners no strip is made for, each named at its vertex.
