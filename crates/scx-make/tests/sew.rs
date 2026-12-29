@@ -943,3 +943,217 @@ fn a_contact_line_whose_ends_meet_other_walls_closes_on_a_radial_edge() {
     clean(&body);
     assert!((volume(&body) - 16.0).abs() < 1e-9, "{}", volume(&body));
 }
+
+/// A lining that is not wholly inside one solid lines no cavity: on one of the solid's faces,
+/// along an edge of it, through it, out of it on either side, or from one solid into the next.
+/// No body is made, whichever corner of the lining is listed first: all its faces' orders are
+/// tried, before the solid's and after.
+#[test]
+fn a_cavity_that_touches_or_leaves_its_solid_is_refused() {
+    let outer = || {
+        let mut faces = box_faces(p(0., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+        faces.extend(box_faces(p(2.5, 0., 0.), Vec3::new(2.0, 3.0, 4.0)));
+        faces
+    };
+    let (touches, leaves) = (
+        [CavityCause::Touching].as_slice(),
+        [CavityCause::Outside].as_slice(),
+    );
+    let either = &[CavityCause::Touching, CavityCause::Outside];
+    for (what, o, size, want) in [
+        (
+            "on a side",
+            p(0.0, 0.75, 1.0),
+            Vec3::new(1.0, 1.5, 2.0),
+            touches,
+        ),
+        (
+            "on the far side",
+            p(1.0, 0.75, 1.0),
+            Vec3::new(1.0, 1.5, 2.0),
+            touches,
+        ),
+        (
+            "along an edge",
+            p(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 1.5, 2.0),
+            touches,
+        ),
+        (
+            "on top",
+            p(0.5, 0.75, 2.0),
+            Vec3::new(1.0, 1.5, 2.0),
+            touches,
+        ),
+        (
+            "right through",
+            p(0.5, 0.75, 0.0),
+            Vec3::new(1.0, 1.5, 4.0),
+            touches,
+        ),
+        (
+            "out near",
+            p(-1.0, 0.75, 1.0),
+            Vec3::new(2.0, 1.5, 2.0),
+            leaves,
+        ),
+        (
+            "out far",
+            p(1.0, 0.75, 1.0),
+            Vec3::new(1.25, 1.5, 2.0),
+            leaves,
+        ),
+        (
+            "out on top",
+            p(0.5, 0.75, 2.0),
+            Vec3::new(1.0, 1.5, 3.0),
+            leaves,
+        ),
+        (
+            "into the next",
+            p(1.0, 0.75, 1.0),
+            Vec3::new(2.5, 1.5, 2.0),
+            leaves,
+        ),
+        (
+            "out from a side",
+            p(0.0, 0.75, 1.0),
+            Vec3::new(2.25, 1.5, 2.0),
+            either,
+        ),
+    ] {
+        for turn in 0..6 {
+            for first in [false, true] {
+                let mut lining = cavity_faces(o, size);
+                lining.rotate_left(turn);
+                let faces = if first {
+                    lining.into_iter().chain(outer()).collect()
+                } else {
+                    let mut faces = outer();
+                    faces.extend(lining);
+                    faces
+                };
+                match sewn(&faces) {
+                    Err(MakeError::SplineBody(SplineBodyFault::Cavity { cause, .. }))
+                        if want.contains(&cause) => {}
+                    got => panic!("{what}, {turn}, {first}: {:?}", got.map(|b| volume(&b))),
+                }
+            }
+        }
+    }
+    // Sharing a corner, or every corner, with the solid is told before a cavity is looked for.
+    let corner = |size| {
+        let mut faces = outer();
+        faces.extend(cavity_faces(p(0., 0., 0.), size));
+        fault(sewn(&faces))
+    };
+    assert_eq!(corner(Vec3::new(1.0, 1.5, 2.0)), SewFault::VertexContact);
+    assert_eq!(corner(Vec3::new(2.0, 3.0, 4.0)), SewFault::Nonmanifold);
+}
+
+/// Linings among several solids: each goes in the one around it, whichever pieces come first.
+/// Two boxes with a cavity in the second; two cavities in one box; a cavity in each; and a
+/// solid standing in a cavity, with a cavity of its own. Every point is in the region the
+/// boxes give it, no two voids are one, and the volumes add up.
+#[test]
+fn each_cavity_is_in_the_solid_around_it() {
+    let unit = Vec3::new(1.0, 1.0, 1.0);
+    let big = Vec3::new(10.0, 10.0, 10.0);
+    let solid = |x: f64| box_faces(p(x, 0., 0.), big);
+    // (pieces, volume, the shells of each solid, points of the voids, points of the material)
+    type Case = (Vec<Vec<SewFace>>, f64, Vec<usize>, Vec<Point3>, Vec<Point3>);
+    let cases: Vec<Case> = vec![
+        (
+            vec![solid(0.0), solid(20.0), cavity_faces(p(24., 4., 4.), unit)],
+            1999.0,
+            vec![1, 2],
+            vec![p(24.5, 4.5, 4.5)],
+            vec![p(4.5, 4.5, 4.5), p(22., 2., 2.)],
+        ),
+        (
+            vec![
+                solid(0.0),
+                cavity_faces(p(2., 2., 2.), unit),
+                cavity_faces(p(6., 6., 6.), unit * 2.0),
+            ],
+            991.0,
+            vec![3],
+            vec![p(2.5, 2.5, 2.5), p(7., 7., 7.)],
+            vec![p(5., 5., 5.)],
+        ),
+        (
+            vec![
+                solid(0.0),
+                solid(20.0),
+                cavity_faces(p(4., 4., 4.), unit),
+                cavity_faces(p(24., 4., 4.), unit * 2.0),
+            ],
+            1991.0,
+            vec![2, 2],
+            vec![p(4.5, 4.5, 4.5), p(25., 5., 5.)],
+            vec![p(1., 1., 1.), p(21., 1., 1.)],
+        ),
+        (
+            vec![
+                solid(0.0),
+                cavity_faces(p(1., 1., 1.), unit * 8.0),
+                box_faces(p(2., 2., 2.), unit * 6.0),
+                cavity_faces(p(4., 4., 4.), unit * 2.0),
+            ],
+            1000.0 - 512.0 + 216.0 - 8.0,
+            vec![2, 2],
+            vec![p(1.5, 5., 5.), p(5., 5., 5.)],
+            vec![p(0.5, 5., 5.), p(3., 5., 5.)],
+        ),
+    ];
+    for (k, (pieces, want, bounds, voids, material)) in cases.into_iter().enumerate() {
+        // every turn of the pieces, forward and back
+        for turn in 0..12 {
+            let mut order: Vec<usize> = (0..pieces.len()).collect();
+            order.rotate_left(turn % pieces.len());
+            if turn >= 6 {
+                order.reverse();
+            }
+            let what = format!("case {k}, {order:?}");
+            // each piece from another of its faces too: that sets which corner is its first
+            let faces: Vec<SewFace> = order
+                .iter()
+                .flat_map(|&i| {
+                    let mut piece = pieces[i].clone();
+                    let faces = piece.len();
+                    piece.rotate_left((turn + i) % faces);
+                    piece
+                })
+                .collect();
+            let body = sewn(&faces).unwrap();
+            clean(&body);
+            assert!(
+                (volume(&body) - want).abs() < 1e-8,
+                "{what}: {}",
+                volume(&body)
+            );
+            assert_eq!(body.lumps().count(), bounds.len(), "{what}");
+            let outside = body.outside().id();
+            let empty: Vec<_> = voids.iter().map(|&q| region_at(&body, q)).collect();
+            let full: Vec<_> = material.iter().map(|&q| region_at(&body, q)).collect();
+            let solid_at = |r| body.region(r).unwrap().is_solid();
+            assert!(
+                empty.iter().all(|&r| !solid_at(r) && r != outside),
+                "{what}"
+            );
+            assert!(full.iter().all(|&r| solid_at(r)), "{what}");
+            // each solid with its own cavities: its outer shell and one for each of them
+            let mut shells: Vec<usize> = body
+                .regions()
+                .filter(|r| r.is_solid())
+                .map(|r| r.shells().count())
+                .collect();
+            shells.sort_unstable();
+            assert_eq!(shells, bounds, "{what}");
+            // no two voids are one, and as many materials as solids
+            assert_ne!(empty.first(), empty.get(1), "{what}");
+            let distinct: std::collections::BTreeSet<_> = full.iter().copied().collect();
+            assert_eq!(distinct.len(), bounds.len(), "{what}");
+        }
+    }
+}
