@@ -55,17 +55,29 @@ impl<P> Net<P> {
         self.points.get(i.checked_mul(self.cols)?.checked_add(j)?)
     }
 
+    // The constructor checks rows * cols == points.len(). A row inside
+    // this range can neither overflow nor run past the backing slice.
+    // perf: indexing one control row in a tensor contraction need not
+    // divide the length of the entire net by its stride.
+    fn row_range(&self, i: usize) -> Option<core::ops::Range<usize>> {
+        (i < self.rows).then(|| {
+            let start = i * self.cols;
+            start..start + self.cols
+        })
+    }
+
     /// Row `i`, the values `[i][0..cols]`, or `None` outside the net.
     #[must_use]
     pub fn row(&self, i: usize) -> Option<&[P]> {
-        self.rows().nth(i)
+        self.points.get(self.row_range(i)?)
     }
 
     /// Row `i` to write in place, or `None` outside the net (the control-row edits of
     /// [`crate::matching`] and the control-point editing that shares them).
     #[must_use]
     pub fn row_mut(&mut self, i: usize) -> Option<&mut [P]> {
-        self.points.chunks_exact_mut(self.cols).nth(i)
+        let range = self.row_range(i)?;
+        self.points.get_mut(range)
     }
 
     /// The rows in order.
@@ -217,12 +229,14 @@ mod tests {
         assert_eq!(n.get(usize::MAX, usize::MAX), None);
         assert_eq!(n.row(1), Some(&[10, 11, 12][..]));
         assert_eq!(n.row(2), None);
+        assert_eq!(n.row(usize::MAX), None);
         let mut w = n.clone();
         if let Some(r) = w.row_mut(1) {
             r[0] = 99;
         }
         assert_eq!(w.points(), [0, 1, 2, 99, 11, 12]);
         assert!(w.row_mut(2).is_none());
+        assert!(w.row_mut(usize::MAX).is_none());
         let rows: Vec<&[i32]> = n.rows().collect();
         assert_eq!(rows, [&[0, 1, 2][..], &[10, 11, 12][..]]);
         assert_eq!(n.rows().len(), 2);
