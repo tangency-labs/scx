@@ -65,6 +65,49 @@ pub(crate) fn prepare_turn(
     Ok(turn)
 }
 
+/// A solid's smooth blend must continue the material normal. The
+/// unsigned seam test alone also recognises the two sides of a cusp:
+/// e.g. a plane that has just cut into the mouth of a rounded slot.
+/// Exclude a rail only with a witness of opposite outward directions
+/// on every shared edge. No orientation is inferred for sheets.
+pub(crate) fn faces_back(body: &Brep, a: FaceId, b: FaceId) -> bool {
+    use scx_brep::{Face, FaceSide, UseGeom};
+    let (Some(first), Some(second)) = (body.face(a), body.face(b)) else {
+        return false;
+    };
+    let normal = |face: Face<'_>, geom: &UseGeom| {
+        let solid = |side| face.shell(side).region().is_solid();
+        if solid(FaceSide::Front) == solid(FaceSide::Back) {
+            return None;
+        }
+        let UseGeom::Pcurve { curve, interval } = geom else {
+            return None;
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        if lo >= hi {
+            return None;
+        }
+        let uv = curve.enclose_over(lo, hi);
+        let over = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
+        let n = face.surface().normal_direction_over(over)?;
+        Some(if solid(FaceSide::Front) { -n } else { n })
+    };
+    let mut met = false;
+    for x in first.uses() {
+        for y in x.edge().uses_on(|face| face.id() == b) {
+            let Some((n, m)) = normal(first, x.geom()).zip(normal(second, y.geom())) else {
+                return false;
+            };
+            if n.dot(m).hi < 0.0 {
+                met = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    met
+}
+
 /// Refuse a net beside one of `faces` that is no blend of `carried` and runs on smoothly both
 /// into that face and into another, the two not smooth with each other
 /// ([`BlendWhy::Unread`]). Where they are, the net and the other are pieces of one wall that
@@ -93,11 +136,12 @@ pub(super) fn all_read(
         }
         let peers = beside(body, net);
         for &moved in peers.iter().filter(|p| faces.contains(p)) {
-            if !smooth(body, net, moved, cx, &mut budget)? {
+            if !smooth(body, net, moved, cx, &mut budget)? || faces_back(body, net, moved) {
                 continue;
             }
             for &other in peers.iter().filter(|&&p| p != moved) {
                 if smooth(body, net, other, cx, &mut budget)?
+                    && !faces_back(body, net, other)
                     && !smooth(body, moved, other, cx, &mut budget)?
                 {
                     return Err(unsupported(net, BlendWhy::Unread));

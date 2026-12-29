@@ -329,12 +329,38 @@ pub(crate) fn trim_bound_until<'r>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<f64> {
-    raised(u, records, zone, |_| {
-        let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
-        budget.record(own.used().max(1));
-        found
-    })
+    raised(u, records, zone, |_| joint_lift(u, zone, budget, stop))
+}
+
+/// Distance of an edge from a trim for a joint proof. The record may
+/// cover an entire fitted intersection even if only a short piece is
+/// left. When that bound would dominate the proof, measure this piece.
+/// A failed measurement never lowers a bound. A lift already obtained
+/// while reading the records is reused, including a failed search.
+pub(crate) fn joint_bound(
+    u: Use<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    refine: impl FnOnce(f64, f64) -> bool,
+) -> Option<f64> {
+    let mut measured = None;
+    let mut read = || *measured.get_or_insert_with(|| joint_lift(u, zone, budget, stop));
+    let acc = raised(u, [u.edge().accuracy(), u.bound()], zone, |_| read())?;
+    if refine(acc, JOINT_WIDTH * zone) {
+        Some(read().map_or(acc, |gap| gap.min(acc)))
+    } else {
+        Some(acc)
+    }
+}
+
+/// Measure the actual lift to the width needed by the joint proof, even
+/// when a larger recorded accuracy already covers it.
+pub(crate) fn joint_lift(u: Use<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+    let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
+    budget.record(own.used().max(1));
+    found
 }
 
 /// Whether use `u`'s trim is proved within `limit` of its edge's curve, at the same parameter: by its
@@ -2165,6 +2191,31 @@ mod trim_tests {
             }
         }
         (fin(d), f, id)
+    }
+
+    #[test]
+    fn tightening_a_joint_uses_one_proof_and_keeps_the_bound_on_exhaustion() {
+        let z = zone();
+        let (body, f, id) = with_bump(z * 0.4, None, Some(z * 0.8), |l, a, b, side| {
+            let pts = [l.point(a), l.point(a.midpoint(b)) + side, l.point(b)].map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+            NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let stop = Stop::new();
+        let mut once = Budget::unlimited();
+        let gap = joint_lift(u, z, &mut once, &stop).unwrap();
+        let mut budget = Budget::new(once.used());
+        let bound = joint_bound(u, z, &mut budget, &stop, |acc, width| acc > width).unwrap();
+        // The middle control moves twice as far as the curve.
+        assert!((0.1999 * z..0.3 * z).contains(&bound));
+        assert_eq!(bound, gap);
+        assert_eq!(budget.used(), once.used());
+        let mut empty = Budget::new(0);
+        let fallback = joint_bound(u, z, &mut empty, &stop, |_, _| true).unwrap();
+        assert!(fallback >= 0.8 * z);
+        assert!(empty.used() > empty.limit());
     }
 
     /// One cubic control point off the line by 1.2 zones gives a lift of

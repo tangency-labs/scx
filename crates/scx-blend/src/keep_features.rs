@@ -831,6 +831,11 @@ pub(crate) fn ahead(
                         if sharp_loop || l.uses().any(|u| asked.contains(&u.edge().id())) {
                             continue;
                         }
+                        // A free edge has no bend and a loop open to the
+                        // boundary cannot enclose a detachable feature.
+                        if l.uses().any(|u| u.edge().fins().len() != 2) {
+                            continue;
+                        }
                         let Some(first) = l.uses().next() else {
                             continue;
                         };

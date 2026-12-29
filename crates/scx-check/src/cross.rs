@@ -3248,8 +3248,24 @@ fn pair<'n, 'b: 'n>(
     // Faces of shells apart that share no vertex: whether they touch is their distance
     // (module doc, shells touching).
     let by_distance = check_contact && corners_of().is_empty();
+    if by_distance
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            side::separate_planes(a, b, allowed, share)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
+            .or_else(|| ruling::radial_trim(a, b, &shared, allowed, zone, share, stop))
+            .or_else(|| ruling::sections::prove(a, b, &shared, allowed, share, stop))
     }) {
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
@@ -3261,6 +3277,25 @@ fn pair<'n, 'b: 'n>(
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
+    }
+    // A single shared line already has a cheap band proof. For a
+    // split crease, test the support of the trim before searching
+    // the gaps between its shared intervals. Contact is not at
+    // issue for a pair that shares edges.
+    if shared.len() > 1
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            side::plane_support(a, b.surface(), accs_mm[0], allowed, share)
+                .or_else(|| side::plane_support(b, a.surface(), accs_mm[1], allowed, share))
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
     }
     // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
     // "A procedural face's net"; row PF4833).
@@ -3279,25 +3314,76 @@ fn pair<'n, 'b: 'n>(
         (Ok(x), Ok(y)) => [x, y],
         (Err(h), _) | (_, Err(h)) => return halt(h, open, out),
     };
-    let fits = |k: usize, strip, room| {
-        let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
-            return false;
-        };
-        side::boundary_within(face, strip, acc, zone, room, budget)
-    };
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
-    if !check_contact
-        && side::meets_near_sides_only(
-            &side_a,
-            &side_b,
-            [ea, eb],
-            [side_pad_a, side_pad_b],
-            allowed,
-            fits,
-        )
-    {
-        return Ok(());
+    if !check_contact {
+        let at_rim = if shared.is_empty() {
+            side::at_plane_rim(faces, [ea, eb])
+        } else {
+            side::axial_rim(faces, [ea, eb])
+        };
+        if let Some((k, reach)) = at_rim
+            && let (Some(&face), Some(&uv), Some(&acc)) =
+                (faces.get(k), [ea, eb].get(k), accs_mm.get(k))
+        {
+            let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+            if room >= 0. {
+                match ruling::scan(budget, stop, |share| {
+                    side::boundary_within(face, uv, acc, zone, room, share).then_some(())
+                }) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(reason) => return halt(reason, open, out),
+                }
+            }
+        }
+        let near = |boxes, budget: &mut Budget| {
+            side::meets_near_sides_only(
+                &side_a,
+                &side_b,
+                boxes,
+                [side_pad_a, side_pad_b],
+                allowed,
+                |k, strip, room| {
+                    let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
+                        return false;
+                    };
+                    side::boundary_within(face, strip, acc, zone, room, budget)
+                },
+            )
+        };
+        if near([ea, eb], budget) {
+            return Ok(());
+        }
+        // A cut spread over several pcurves may have a control
+        // hull far past the region, notably beside a tangent.
+        // perf: only for split plane/net contacts after the cheap
+        // proof failed. Tighten this proof's box alone, never the
+        // intersection search or a periodic seam.
+        let tighter = |share: &mut Budget| {
+            let (f, mut boxes, k, n) = match (a.surface(), b.surface()) {
+                (Surface::Nurbs(n), Surface::Plane(_)) => (a, [ea, eb], 0, n),
+                (Surface::Plane(_), Surface::Nurbs(n)) => (b, [ea, eb], 1, n),
+                _ => return None,
+            };
+            if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+                return None;
+            }
+            let tight = f.uv_enclosure_within(share, stop).ok()??;
+            let loose = boxes.get_mut(k)?;
+            if *loose == tight {
+                return None;
+            }
+            *loose = tight;
+            near(boxes, share).then_some(())
+        };
+        if shared.len() > 1 {
+            match ruling::scan(budget, stop, tighter) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(reason) => return halt(reason, open, out),
+            }
+        }
     }
     // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
     // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
@@ -4063,10 +4149,9 @@ fn pair<'n, 'b: 'n>(
                 }
             }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
-            // at least the dropped runs' reach, and far enough that the certified image of
-            // each face's uv hull of the foot and its dropped runs lies in it, so the hole
-            // can take the whole run (row `PF2307`, `corner::reach_toward`). One ball, no
-            // second try at another radius.
+            // cover the dropped runs, preferably with the hull of the foot
+            // and the first kept boxes (row `PF2307`, `corner::reach_toward`).
+            // One ball, no second try at another radius.
             // perf: one hull image enclosure per face here, and the ball's charts and holes of
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
@@ -4077,6 +4162,25 @@ fn pair<'n, 'b: 'n>(
                     corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
                 })
                 .fold(least, f64::max);
+            // A circular section turns out of its tangent chart across
+            // the rolling radius. Only shorten the optional hull reach
+            // when it spans that radius. A large projected Hessian on
+            // its own can instead be due to a steep second chart.
+            // Sizing only: local and hole must prove every exclusion.
+            // perf: one curvature and cap reading for an oversized strip.
+            let reach = if least > 0.0
+                && reach > least
+                && [a, b]
+                    .into_iter()
+                    .filter_map(corner::round_radius)
+                    .any(|r| reach >= r)
+            {
+                corner::widest(body, [a, b], charted, [&ba, &bb], k.vertex, allowed, reach)
+                    .filter(|w| !w.vanishing && !w.capped)
+                    .map_or(reach, |w| reach.min(w.r.max(least)))
+            } else {
+                reach
+            };
             let Local::Ball { at, r, .. } = corner::local(
                 &mut corner_reads,
                 body,
@@ -4798,7 +4902,26 @@ fn pair<'n, 'b: 'n>(
         }
     }
     let branches = if unsettled { Some(before) } else { None };
-    let crossed = pair.crossing(&items, branches, budget, stop)?;
+    // perf: a long generator missing a rim by microns can run the
+    // length-based search to its ceiling. Test the trimmed turns instead.
+    let separate = !unsettled
+        && !coincident
+        && !shared.is_empty()
+        && items.len() >= 2
+        && items
+            .iter()
+            .all(|it| matches!(it.curve, Curve::Line(_)) && matches!(it.target, Target::Both))
+        && match ruling::scan(budget, stop, |own| {
+            ruling::separate_generators([a, b], own, stop)
+        }) {
+            Ok(yes) => yes,
+            Err(h) => return halt(h, open, out),
+        };
+    let crossed = if separate {
+        Outcome::Clean
+    } else {
+        pair.crossing(&items, branches, budget, stop)?
+    };
     // A cap found to cross the wall its own wall touches: scored again without the stretch in
     // the lens the two walls touch over (module `necked`, row PF6397). An ask, settled or not,
     // is not read so.

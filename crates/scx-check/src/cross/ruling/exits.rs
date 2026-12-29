@@ -389,3 +389,47 @@ fn only_an_exactly_held_coordinate_runs_along() {
     assert_eq!(rational(off, false), [false, false]);
     assert_eq!(rational(off, true), [false, false]);
 }
+
+/// The rail can be split both at a periodic seam and at a cut.
+/// Test each piece as the proposal, including one only a small
+/// fraction of the full arc. The whole wall still has to clear.
+#[test]
+fn split_rails_use_the_other_pieces_and_the_whole_net() {
+    for (body, want) in [
+        (sheets(Rim::Round { slanted: false }, HIGH), true),
+        (sheets(Rim::Round { slanted: true }, HIGH), false),
+        (turned_out(1.25 * A, 1.), false),
+    ] {
+        let faces: Vec<_> = body.faces().collect();
+        let id = faces[0]
+            .uses()
+            .map(Use::edge)
+            .find(|e| e.fins().any(|fin| fin.face == faces[1].id()))
+            .unwrap()
+            .id();
+        let mut draft = body.edit();
+        let (_, second) = draft.split_edge(id, 0.125).unwrap();
+        let (_, third) = draft.split_edge(second, 0.75).unwrap();
+        let split = draft
+            .finish(&Document::default())
+            .map_err(|e| e.cause)
+            .unwrap()
+            .0;
+        let mut ids = [id, second, third];
+        let faces: Vec<_> = split.faces().collect();
+        for _ in 0..3 {
+            ids.rotate_left(1);
+            for (a, b) in [(0, 1), (1, 0)] {
+                let found = near_trim(
+                    faces[a],
+                    faces[b],
+                    &ids,
+                    A,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert_eq!(found.is_some(), want, "{ids:?}");
+            }
+        }
+    }
+}

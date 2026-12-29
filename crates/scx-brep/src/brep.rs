@@ -18,7 +18,7 @@ use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::{Removed, owing};
-use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
+use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, FaceSide, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Use, Vertex};
@@ -319,6 +319,111 @@ impl Brep {
         self.at().edges()
     }
 
+    /// The unique face whose support is not represented by a plane, if
+    /// exactly one exists. Includes flat spline nets. This is a structural
+    /// filter for analytic tools, independent of material and free edges.
+    /// The face index collects it during the normal box pass.
+    #[must_use]
+    pub fn single_nonplanar_face(&self) -> Option<Face<'_>> {
+        self.face(
+            self.cells
+                .boxes(&self.t, self.resolution)
+                .single_nonplanar?,
+        )
+    }
+
+    /// Consistent front for comparing adjacent bends. On a solid this points
+    /// out of material. On a sheet it is a convention, **not** a material
+    /// classification: the first plane in each connected component (otherwise
+    /// its first face) sets the reference. Reversing the entire sheet reverses
+    /// that reference too. Absent for ambiguous or nonorientable components.
+    ///
+    /// The immutable body shares the orientation walk across all edge queries.
+    #[must_use]
+    pub fn oriented_front(&self, id: FaceId) -> Option<FaceSide> {
+        let face = self.face(id)?;
+        let a = face.shell(FaceSide::Front);
+        let b = face.shell(FaceSide::Back);
+        match (a.region().is_solid(), b.region().is_solid()) {
+            (true, false) => Some(FaceSide::Back),
+            (false, true) => Some(FaceSide::Front),
+            (false, false) if a.id() == b.id() => self
+                .cells
+                .sheet_fronts
+                .get_or_init(|| self.sheet_fronts())
+                .get(id.index())
+                .copied()
+                .flatten(),
+            _ => None,
+        }
+    }
+
+    fn sheet_fronts(&self) -> Vec<Option<FaceSide>> {
+        let mut sides = vec![None; self.face_slots()];
+        let mut bad = Vec::new();
+        // Start on planes first, independent of which edge was picked.
+        for root in self
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            .chain(self.faces())
+        {
+            if root.shell(FaceSide::Front).id() != root.shell(FaceSide::Back).id() {
+                continue;
+            }
+            let Some(slot) = sides.get_mut(root.id().index()) else {
+                continue;
+            };
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some(FaceSide::Front);
+            let mut queue = vec![(root.id(), FaceSide::Front)];
+            let mut i = 0;
+            let mut valid = true;
+            while let Some(&(id, side)) = queue.get(i) {
+                i += 1;
+                let Some(f) = self.face(id) else {
+                    valid = false;
+                    continue;
+                };
+                for u in f.uses() {
+                    let mut fins = u.edge().fins();
+                    let (Some(a), Some(b)) = (fins.next(), fins.next()) else {
+                        continue;
+                    };
+                    if fins.next().is_some() {
+                        valid = false;
+                        continue;
+                    }
+                    let other = if a.face == id { b.face } else { a.face };
+                    // Equal fin senses require opposite surface normals.
+                    let expected = if a.sense == b.sense {
+                        side.other()
+                    } else {
+                        side
+                    };
+                    if let Some(slot) = sides.get_mut(other.index()) {
+                        if let Some(old) = *slot {
+                            valid &= old == expected;
+                        } else {
+                            *slot = Some(expected);
+                            queue.push((other, expected));
+                        }
+                    }
+                }
+            }
+            if !valid {
+                bad.extend(queue.into_iter().map(|(f, _)| f));
+            }
+        }
+        for f in bad {
+            if let Some(slot) = sides.get_mut(f.index()) {
+                *slot = None;
+            }
+        }
+        sides
+    }
+
     /// The sheet of this body's faces but `gone`: those faces removed, with the edges no
     /// other face uses and the vertices left on no edge, and every region void. What is left
     /// bounds no material (a lamina, or a sheet with free edges) and keeps its records' ids.
@@ -347,8 +452,8 @@ impl Brep {
         // shell on its void side (a sheet's face has the same shell on both)
         let mut sides: Vec<(FaceId, ShellId)> = Vec::new();
         for f in self.faces().filter(|f| !without.contains(&f.id())) {
-            let front = f.shell(crate::FaceSide::Front);
-            let back = f.shell(crate::FaceSide::Back);
+            let front = f.shell(FaceSide::Front);
+            let back = f.shell(FaceSide::Back);
             let void = if front.region().is_solid() {
                 back
             } else {

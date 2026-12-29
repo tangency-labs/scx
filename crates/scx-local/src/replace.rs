@@ -501,6 +501,9 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    if let Some(done) = crate::delete::mitre::landing(body, with, cx)? {
+        return Ok(done.kind());
+    }
     replaced(body, with, Stage::Final, cx)
 }
 
@@ -526,6 +529,9 @@ fn replaced(
     // surfaces it is refused
     let once = once_each(with)?;
     let with = once.as_deref().unwrap_or(with);
+    if let Some(done) = crate::extend::rulings::caps(body, with, cx)? {
+        return Ok(done);
+    }
     let (done, touched) = replace_judged(
         body,
         with,
@@ -1103,6 +1109,9 @@ pub(crate) fn replace_carrying(
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    if let Some(done) = crate::delete::mitre::landing(body, with, cx)? {
+        return Ok(done.kind());
+    }
     let known = Known {
         carry,
         given: BTreeMap::new(),
@@ -4022,6 +4031,7 @@ impl Work<'_, '_> {
         self.cone_pairs = cone_pair::ConePairs::default();
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut free = BTreeMap::new();
         let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
         // A kept net on a plane with a pole at a moved vertex moves as that plane.
         self.continue_planes()?;
@@ -4040,6 +4050,48 @@ impl Work<'_, '_> {
             // open edge, carried with its one face). Only one whose image stops short of a new
             // end is met again, once the vertices have their places (`Self::falls_short`).
             if is_collapsed(body, e)? || self.carries_edge(e)? {
+                continue;
+            }
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            if edge.fins().len() == 1 {
+                let f = edge.fins().next().ok_or_else(|| absent(e.into()))?.face;
+                let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+                // With no neighbouring support there is no corner constraint.
+                // A lone face requires the explicit carry proven above.
+                if face.shell(scx_brep::FaceSide::Front).id()
+                    != face.shell(scx_brep::FaceSide::Back).id()
+                    || face.uses().all(|u| u.edge().fins().len() == 1)
+                {
+                    return Err(ReplaceUnsupported::NonManifold { edge: e }.into());
+                }
+                // A boundary has no second support to intersect. Transport its trim
+                // on the support, then let the ordinary corner solver limit the run.
+                let trim = if let Some(c) = self.given.get(&e) {
+                    NewCurve::Given(c.clone())
+                } else {
+                    match (face.surface(), self.surface_of(f)?, &edge.geometry().shape) {
+                        (
+                            Surface::Plane(_),
+                            Surface::Plane(p),
+                            EdgeShape::Curve {
+                                curve: Curve::Line(l),
+                                ..
+                            },
+                        ) => {
+                            let n = p.frame().z().as_vec();
+                            let foot = |x: Point3| x - n * (x - p.frame().origin()).dot(n);
+                            NewCurve::Given(
+                                Line::through(foot(l.origin()), foot(l.origin() + l.direction()))?
+                                    .into(),
+                            )
+                        }
+                        (Surface::Cylinder(_), Surface::Cylinder(_), _) => {
+                            NewCurve::Seam(self.seam(f, e)?)
+                        }
+                        _ => return Err(ReplaceUnsupported::Seam { face: f }.into()),
+                    }
+                };
+                free.insert(e, trim);
                 continue;
             }
             let [a, b] = self.fins(e)?;
@@ -4164,7 +4216,7 @@ impl Work<'_, '_> {
             }
         }
         // The new curves: carried by the map, a seam's iso line, or a section.
-        let mut curves: BTreeMap<EdgeId, NewCurve> = BTreeMap::new();
+        let mut curves = free;
         for &e in &touched {
             if collapsed.contains(&e) || !self.carries_edge(e)? {
                 continue;
@@ -6162,7 +6214,33 @@ impl Work<'_, '_> {
                                 .face(*f)
                                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
                     });
-                    let run = Some((id, kept_curved.then_some(*interval)));
+                    // A chord turning about its axis moves both ends of a
+                    // circular trim. The old interval can contain only the
+                    // *opposite* hit. Use the same branch proof as a seam
+                    // when both ends follow the same plane.
+                    let turning_chord = kept_curved
+                        && matches!(curve, Curve::Circle(_))
+                        && faces.len() <= 3
+                        && e.start().id() != e.end().id()
+                        && faces.iter().any(|&t| {
+                            self.new.get(&t).is_some_and(|s| {
+                                e.ends().into_iter().all(|v| {
+                                    body.vertex(v).is_some_and(|p| {
+                                        p.edges().any(|r| r.fins().any(|a| a.face == t))
+                                    })
+                                }) && continues_circle_cut(
+                                    curve,
+                                    true,
+                                    body.face(t).map(Face::surface),
+                                    s,
+                                    old,
+                                    self.tol,
+                                )
+                            })
+                        });
+                    // Even between two flats an unchanged line carries the
+                    // identity of its crossing with the moving cylinder.
+                    let run = Some((id, (kept_curved && !turning_chord).then_some(*interval)));
                     // A straight edge stored as a NURBS line is its line (same parameter),
                     // which runs on past its knots to a face moved past its end (#14412's
                     // cone seam, a recorded body's).
@@ -6176,7 +6254,23 @@ impl Work<'_, '_> {
                         let held = held.map(|h| (h.interval, h.acc));
                         edges.push(CornerEdge::Curve(curve.clone(), held));
                     }
-                    cands.push((0, curve, fins, run, held));
+                    // A free straight trim on a fixed plane can pivot around
+                    // its far end. A carried cylinder ruling through this
+                    // corner fixes the near end before that trim is refitted.
+                    let free = e.fins().len() == 1
+                        && !kept_curved
+                        && matches!(curve, Curve::Line(_))
+                        && vx.edges().any(|r| {
+                            r.fins().len() == 1
+                                && matches!(
+                                    curves.get(&r.id()),
+                                    Some(NewCurve::Carried(Curve::Line(_), _))
+                                )
+                                && r.fins().any(|u| {
+                                    matches!(self.surface_of(u.face), Ok(Surface::Cylinder(_)))
+                                })
+                        });
+                    cands.push((if free { 4 } else { 0 }, curve, fins, run, held));
                 }
                 continue;
             }
@@ -7565,6 +7659,14 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// Exact straight trim between two solved corners on the same plane.
+    pub(crate) fn boundary_line(p: Point3, q: Point3) -> Result<(Curve, Extent1d), LocalError> {
+        Ok((
+            Line::through(p, q)?.into(),
+            Extent1d::new(0., 1.).ok_or(LocalDefect::NoBox)?,
+        ))
+    }
+
     /// The new curve and interval of edge `e`.
     pub(crate) fn edge(
         &mut self,
@@ -7597,6 +7699,95 @@ impl Work<'_, '_> {
         // A saddle-ended edge's end, where its section leaves the knee (`saddle_ended`).
         let mut cut = None;
         let faces = self.around(e)?;
+        // A free generator rotates with the cylinder, but both corners
+        // can still be constrained by stationary trims. Accept their line
+        // only if it stays on the ruling in the original direction.
+        if let [f] = faces.as_slice()
+            && matches!(old, Curve::Line(_))
+            && let Surface::Cylinder(c) = self.surface_of(*f)?
+            && let Some(NewCurve::Carried(Curve::Line(l), _)) = new
+            && !self.given.contains_key(&e)
+            && v0 != v1
+        {
+            let axis = c.frame().z().as_vec();
+            let radial = |p: Point3| (p - c.frame().origin()).cross(axis).length();
+            if (p1 - p0).dot(l.direction()) > 0.
+                && (p1 - p0).cross(axis).length() <= self.tol
+                && [p0, p1]
+                    .into_iter()
+                    .all(|p| (radial(p) - c.radius().mm()).abs() <= self.tol)
+            {
+                return Self::boundary_line(p0, p1);
+            }
+        }
+        // The carried line is only a prediction at an open corner. A fixed
+        // neighbour can place the endpoint off that line. On a plane the two
+        // solved endpoints determine the unique straight trim.
+        if let [f] = faces.as_slice()
+            && v0 != v1
+            && matches!(old, Curve::Line(_))
+            && matches!(self.surface_of(*f)?, Surface::Plane(_))
+            && !self.given.contains_key(&e)
+            && let Some(NewCurve::Given(Curve::Line(l)) | NewCurve::Carried(Curve::Line(l), _)) =
+                new
+        {
+            // Do not turn a collapsed or reversed span into a new line.
+            if (p1 - p0).dot(l.direction()) <= 0. {
+                return Err(gap(faces, GapCause::EdgeVanishes { edge: e }).into());
+            }
+            return Self::boundary_line(p0, p1);
+        }
+        if let [f] = faces.as_slice()
+            && new.is_none()
+            && v0 != v1
+            && let Curve::Line(l) = old
+            && matches!(self.surface_of(*f)?, Surface::Plane(_))
+            && (p1 - p0).dot(l.direction()) > 0.
+            && [edge.start(), edge.end()].iter().any(|v| {
+                v.edges().any(|r| {
+                    r.fins().len() == 1
+                        && r.fins().any(|u| {
+                            self.carries_face(u.face)
+                                && matches!(self.surface_of(u.face), Ok(Surface::Cylinder(_)))
+                        })
+                })
+            })
+        {
+            return Self::boundary_line(p0, p1);
+        }
+        // A carried open arc may end against fixed coplanar trims.
+        // Intersect the actual support with the rim plane. The ordinary
+        // section picker still has to prove both ends lie on one branch.
+        let refit;
+        let new = if let ([f], Curve::Circle(rim), Some(NewCurve::Carried(c, _))) =
+            (faces.as_slice(), old, new)
+            && v0 != v1
+            && matches!(self.surface_of(*f)?, Surface::Cylinder(_))
+            && [p0, p1].iter().all(|p| {
+                (*p - rim.frame().origin())
+                    .dot(rim.frame().z().as_vec())
+                    .abs()
+                    <= self.tol
+            })
+            && (c
+                .invert_within(p0, None, self.budget, self.stop)?
+                .foot()
+                .distance
+                > self.tol
+                || c.invert_within(p1, None, self.budget, self.stop)?
+                    .foot()
+                    .distance
+                    > self.tol)
+        {
+            let surface = self.surface_of(*f)?.clone();
+            let plane = Surface::Plane(scx_surface::Plane::new(*rim.frame()));
+            let corners = self.work_box(&BTreeSet::from([v0, v1]))?;
+            refit = self.section_of(e, &surface, &plane, &corners)?;
+            Some(&refit)
+        } else {
+            new
+        };
+        let capped = self.sampled.as_ref().map(|s| &s.ends);
         let closed = v0 == v1;
         let (mut curve, mut may_turn) = match new {
             // A NURBS line runs on as its line, by the same parameter (a face moved past its
@@ -7836,7 +8027,17 @@ impl Work<'_, '_> {
             // run's against the old normals' cross. This holds however far the edge turns as
             // its faces move (a lens's edge near its event turns past square to its old start,
             // PF2011), where comparing the runs alone does not.
-            let by_faces = if closed {
+            // A hinge shared by two planes can pass through a flat angle.
+            // Their normal cross changes sign, but the two fixed endpoints
+            // still give the same oriented straight segment.
+            let fixed_hinge = matches!((old, &curve), (Curve::Line(_), Curve::Line(_)))
+                && faces.len() == 2
+                && faces
+                    .iter()
+                    .all(|&id| matches!(self.surface_of(id), Ok(Surface::Plane(_))))
+                && p0.distance(edge.start().point()) <= self.res.zone().mm()
+                && p1.distance(edge.end().point()) <= self.res.zone().mm();
+            let by_faces = if closed || fixed_hinge {
                 None
             } else {
                 let at = (old_ivl.min(), old_dir);

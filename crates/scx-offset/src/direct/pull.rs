@@ -948,6 +948,73 @@ pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> 
         .unwrap_or(travel)
 }
 
+/// A side window has a lip across two of the end's walls, facing
+/// against the end. On a wall the lip belongs to an opening, not to
+/// the loop that carries the end. Crossing the lip removes material in
+/// the swept space, not a post that lands on a shelf.
+pub(super) fn through_window(
+    body: &Brep,
+    id: FaceId,
+    travel: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    if travel <= 0.0 {
+        return Ok(false);
+    }
+    let Some(end) = body.face(id) else {
+        return Ok(false);
+    };
+    let Some((origin, n)) = outward_plane(end) else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    let mut lips = std::collections::BTreeMap::new();
+    for wall in neighbours(end) {
+        super::tick(cx, budget)?;
+        let Some(side) = body.face(wall) else {
+            return Ok(false);
+        };
+        match side.surface() {
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(n).length() == 0. => (),
+            Surface::Plane(p) if p.frame().z().as_vec().dot(n) == 0. => (),
+            _ => return Ok(false),
+        }
+        for ring in side.loops() {
+            let mut across = BTreeSet::new();
+            for u in ring.uses() {
+                super::tick(cx, budget)?;
+                across.extend(u.edge().fins().map(|fin| fin.face));
+            }
+            if across.contains(&id) || ring.record().is_outer(side.surface()) != Some(false) {
+                continue;
+            }
+            // A bridge inside a pocket also leaves inner loops on
+            // two walls. Its near lip faces the end. Only a void has
+            // a near lip facing back into the body.
+            let mut first = f64::INFINITY;
+            let mut opening = None;
+            for f in across {
+                let Some((q, m)) = body.face(f).and_then(outward_plane) else {
+                    continue;
+                };
+                let depth = (origin - q).dot(n);
+                if (m == n || m == -n) && depth < first {
+                    first = depth;
+                    opening = (m == -n).then_some(f);
+                }
+            }
+            if let Some(f) = opening
+                && first > zone
+                && first <= travel + zone
+            {
+                lips.entry(f).or_insert_with(BTreeSet::new).insert(wall);
+            }
+        }
+    }
+    Ok(lips.values().any(|walls| walls.len() >= 2))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
