@@ -4149,10 +4149,9 @@ fn pair<'n, 'b: 'n>(
                 }
             }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
-            // at least the dropped runs' reach, and far enough that the certified image of
-            // each face's uv hull of the foot and its dropped runs lies in it, so the hole
-            // can take the whole run (row `PF2307`, `corner::reach_toward`). One ball, no
-            // second try at another radius.
+            // cover the dropped runs, preferably with the hull of the foot
+            // and the first kept boxes (row `PF2307`, `corner::reach_toward`).
+            // One ball, no second try at another radius.
             // perf: one hull image enclosure per face here, and the ball's charts and holes of
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
@@ -4163,6 +4162,25 @@ fn pair<'n, 'b: 'n>(
                     corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
                 })
                 .fold(least, f64::max);
+            // A circular section turns out of its tangent chart across
+            // the rolling radius. Only shorten the optional hull reach
+            // when it spans that radius. A large projected Hessian on
+            // its own can instead be due to a steep second chart.
+            // Sizing only: local and hole must prove every exclusion.
+            // perf: one curvature and cap reading for an oversized strip.
+            let reach = if least > 0.0
+                && reach > least
+                && [a, b]
+                    .into_iter()
+                    .filter_map(corner::round_radius)
+                    .any(|r| reach >= r)
+            {
+                corner::widest(body, [a, b], charted, [&ba, &bb], k.vertex, allowed, reach)
+                    .filter(|w| !w.vanishing && !w.capped)
+                    .map_or(reach, |w| reach.min(w.r.max(least)))
+            } else {
+                reach
+            };
             let Local::Ball { at, r, .. } = corner::local(
                 &mut corner_reads,
                 body,
