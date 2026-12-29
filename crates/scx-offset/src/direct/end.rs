@@ -394,16 +394,28 @@ fn bevel_faces(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum Stock<'a> {
+    Rebuilt,
+    Isolated(&'a Brep),
+    Restricted(&'a Brep),
+}
+
 fn section(
     raised: Done<Moved>,
     id: FaceId,
     target: &Surface,
     behind: bool,
-    cap: Option<(super::Request<'_>, Option<&Brep>)>,
+    cap: Option<(super::Request<'_>, Stock<'_>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let (request, isolated) = cap.map_or((None, None), |(ask, local)| (Some(ask), local));
+    let (request, isolated) = match cap {
+        Some((ask, Stock::Isolated(b))) => (Some((ask, None)), Some(b)),
+        Some((ask, Stock::Restricted(b))) => (Some((ask, Some(b))), None),
+        Some((ask, Stock::Rebuilt)) => (Some((ask, None)), None),
+        None => (None, None),
+    };
     let cut = super::stage(
         cx,
         &mut budget,
@@ -462,10 +474,33 @@ fn capped(
     mut made: Done<Moved>,
     id: FaceId,
     target: &Surface,
-    request: Option<super::Request<'_>>,
+    request: Option<(super::Request<'_>, Option<&Brep>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // Before the cutter is attributed to the old cap, collect
+    // restrictions of original faces. Only a section of the untouched
+    // stock qualifies. A union or coincident patch could grow a face.
+    let mut clips = std::collections::BTreeMap::new();
+    let input = request.and_then(|(_, b)| b);
+    let fc = &made.changes.faces;
+    if let Some(b) = input
+        && fc.merged.is_empty()
+        && fc.coincident.is_empty()
+    {
+        for face in made.body.faces() {
+            super::tick(cx, &mut budget)?;
+            let id = face.id();
+            let source = match fc.origins(id).map(Origins::as_slice) {
+                None => id,
+                Some([Origin::Face(f)]) => *f,
+                _ => continue,
+            };
+            if b.face(source).is_some_and(|old| old.same_surface(face)) {
+                clips.insert(id, source);
+            }
+        }
+    }
     // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;
@@ -488,12 +523,23 @@ fn capped(
     }
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
-    if let Some(request) = request {
+    if let Some((request, _)) = request {
         made = super::support_chart(made, id, request, cx, &mut budget)?;
     }
-    cx.metered(&mut budget, |cx| {
-        crate::join::gate_moved(&mut made.body, cx)
-    })?;
+    if let Some(b) = input
+        && !clips.is_empty()
+    {
+        let pairs = scx_check::pairs_since(&made.body, b);
+        let mut clear = BTreeSet::new();
+        super::clear_clips(b, &made, &clips, &pairs, &mut clear, cx, &mut budget)?;
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_since(b, &mut made.body, &pairs, &clear, cx)
+        })?;
+    } else {
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_moved(&mut made.body, cx)
+        })?;
+    }
     made.report = Report {
         work: budget.used(),
         ..made.report
@@ -1032,7 +1078,7 @@ fn with_cap(
                 made
             }));
         }
-        let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))? else {
+        let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, to, tick))? else {
             return Ok(None);
         };
         if let Cut::Windows(count) = cut {
@@ -1160,7 +1206,16 @@ fn with_cap(
         id,
         target,
         behind,
-        Some((request, isolated.then_some(b))),
+        Some((
+            request,
+            if isolated {
+                Stock::Isolated(b)
+            } else if event.is_none() {
+                Stock::Restricted(b)
+            } else {
+                Stock::Rebuilt
+            },
+        )),
         cx,
         budget,
     )
@@ -1417,12 +1472,98 @@ pub(super) fn charge_trim(
     Some(())
 }
 
+/// A cap already passing through a side opening. Each curved return
+/// joins the cap to a parallel floor between two straight walls. An
+/// extension of the *old* cap edge need not exist on that return,
+/// especially near a tangency or after reaching the floor. Section
+/// the stock instead, but only when the rest is clear of the stroke.
+fn side_opening(
+    b: &Brep,
+    face: scx_brep::Face<'_>,
+    (p, n): OutwardPlane,
+    target: OutwardPlane,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Cut> {
+    if b.lumps().take(2).count() != 1 || face.loops().len() != 1 {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let mut walls = BTreeSet::new();
+    let mut returns = BTreeSet::new();
+    let mut floors = BTreeSet::new();
+    for u in face.uses() {
+        tick()?;
+        let w = u.edge().fins().find(|f| f.face != face.id())?.face;
+        match b.face(w)?.surface() {
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(n).length() == 0. => (),
+            Surface::Plane(t) if t.frame().z().as_vec().dot(n) == 0. => (),
+            Surface::Nurbs(_) => {
+                returns.insert(w);
+                continue;
+            }
+            _ => return None,
+        }
+        walls.insert(w);
+    }
+    if returns.is_empty() {
+        return None;
+    }
+    for &w in &returns {
+        tick()?;
+        let patch = b.face(w)?;
+        if patch.loops().len() != 1 {
+            return None;
+        }
+        let mut sides = BTreeSet::new();
+        let mut floor = None;
+        for u in patch.uses() {
+            tick()?;
+            let other = u.edge().fins().find(|f| f.face != w)?.face;
+            if walls.contains(&other) {
+                sides.insert(other);
+            } else if other != face.id() {
+                let (q, m) = crate::thin::outward_plane(b.face(other)?)?;
+                if m.cross(n).length() != 0.
+                    || m.dot(n) <= 0.
+                    || (q - p).dot(n) >= -zone
+                    || floor.replace(other).is_some_and(|id| id != other)
+                {
+                    return None;
+                }
+            }
+        }
+        if sides.len() != 2 {
+            return None;
+        }
+        floors.insert(floor?);
+    }
+    for f in b.faces() {
+        tick()?;
+        if f.id() == face.id() || walls.contains(&f.id()) || returns.contains(&f.id()) {
+            continue;
+        }
+        if floors.contains(&f.id()) && !behind_all(f, &[target], zone, tick)? {
+            for u in f.uses() {
+                tick()?;
+                let other = u.edge().fins().find(|fin| fin.face != f.id())?.face;
+                if !walls.contains(&other) && !returns.contains(&other) {
+                    return None;
+                }
+            }
+        } else if !behind_all(f, &[target], zone, tick)? {
+            return None;
+        }
+    }
+    Some(Cut::Section)
+}
+
 fn crosses(
     b: &Brep,
     face: scx_brep::Face<'_>,
     p: scx_num::vector3d::Point3,
     n: scx_num::vector3d::Vec3,
     d: f64,
+    target: OutwardPlane,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Cut> {
     let zone = b.resolution().zone().mm();
@@ -1441,6 +1582,9 @@ fn crosses(
         tick()?;
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
         let g = b.face(w)?;
+        if matches!(g.surface(), Surface::Nurbs(_) | Surface::Cylinder(_)) {
+            return side_opening(b, face, (p, n), target, tick);
+        }
         if matches!(g.surface(), Surface::Sphere(_) | Surface::Cone(_)) {
             if !round(g) {
                 return None;

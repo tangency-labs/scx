@@ -189,6 +189,10 @@ mod each_other;
 mod mate_net;
 mod own_face;
 mod round;
+mod round_mate;
+pub use round_mate::{MateScope, mate_sheet_edge_with_round, try_move_rounded_rim};
+mod rim;
+pub(crate) mod rulings;
 
 use each_other::{STRAIGHT, crosses_nothing_now};
 
@@ -614,6 +618,31 @@ pub fn mate_sheet_edge(
     mating: &Surface,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
+    mate(sheet, edge, mating, true, cx)
+}
+
+/// Mate only the selected boundary edge. Across a crease the common rail
+/// places the new corner and the adjoining trim keeps its far end. A cylindrical arc follows the new chord.
+///
+/// # Errors
+///
+/// As for [`mate_sheet_edge`]. Refuses corners without a supported continuation.
+pub fn mate_sheet_edge_local(
+    sheet: &Brep,
+    edge: EdgeId,
+    mating: &Surface,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
+    mate(sheet, edge, mating, false, cx)
+}
+
+fn mate(
+    sheet: &Brep,
+    edge: EdgeId,
+    mating: &Surface,
+    propagate: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
     let res = cx.doc.resolution();
     if sheet.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -628,6 +657,11 @@ pub fn mate_sheet_edge(
         .next()
         .ok_or(ExtendRefusal::NotBoundary(edge))?
         .face;
+    if let Surface::Plane(p) = mating
+        && let Some(done) = rulings::edit(sheet, face, rulings::Edit::Mate(edge, p), cx)?
+    {
+        return Ok(done);
+    }
     let on_net = matches!(
         sheet
             .face(face)
@@ -656,7 +690,7 @@ pub fn mate_sheet_edge(
             x.d = x.d.max(dist);
         }
         x.corners = x.corners()?;
-        x.plan(BTreeSet::from([edge]), cx.settings.proofs)?
+        x.plan(BTreeSet::from([edge]), cx.settings.proofs, propagate)?
     };
     let calls = x.work.calls;
     let owed = x.take_owed();
@@ -929,6 +963,7 @@ impl Runs {
 enum Keep {
     /// Those on this curve.
     On(Curve),
+    Joint(Vec<Curve>),
     /// Those on this turn's side of the axis.
     Side(Turn),
 }
@@ -944,6 +979,14 @@ impl Keep {
     ) -> Result<bool, LocalError> {
         match self {
             Self::On(c) => on_curve(c, p, tol, budget, stop),
+            Self::Joint(curves) => {
+                for c in curves {
+                    if !on_curve(c, p, tol, budget, stop)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             // a pole or an apex, on the axis, is on every side
             Self::Side(t) => Ok((p - t.base).dot(t.side) >= -tol * t.side.length()),
         }
@@ -1092,7 +1135,12 @@ impl Grow<'_, '_> {
         Ok(out)
     }
 
-    fn plan(&mut self, mut picked: BTreeSet<EdgeId>, proofs: Proofs) -> Result<Plan, LocalError> {
+    fn plan(
+        &mut self,
+        mut picked: BTreeSet<EdgeId>,
+        proofs: Proofs,
+        propagate: bool,
+    ) -> Result<Plan, LocalError> {
         let body = self.work.body;
         // The sides that run on free past a corner (the pin's `grown`, `runs_free`): their
         // vertex stays, so it takes no closure; an edge is added along the side instead.
@@ -1140,7 +1188,7 @@ impl Grow<'_, '_> {
                         _ => return Err(ExtendUnsupported::Vertex(v).into()),
                     }
                 }
-                if !seam {
+                if !seam || !propagate {
                     continue;
                 }
                 if self.mating.is_some() {
@@ -1267,6 +1315,42 @@ impl Grow<'_, '_> {
                 }
             };
             let (p0, p1) = (place(v0)?, place(v1)?);
+            if !propagate && !picked.contains(&e) && edge.fins().len() == 1 {
+                let f = edge
+                    .fins()
+                    .next()
+                    .ok_or(ExtendRefusal::NotBoundary(e))?
+                    .face;
+                let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                    return Err(ExtendUnsupported::Curve(e).into());
+                };
+                let trim = match (self.work.surface_of(f)?, curve) {
+                    (Surface::Plane(_), Curve::Line(_)) => Work::boundary_line(p0, p1)?,
+                    (
+                        Surface::Cylinder(c),
+                        Curve::Circle(_) | Curve::Ellipse(_) | Curve::Line(_),
+                    ) => {
+                        let chord = p1 - p0;
+                        let axis = c.frame().z().as_vec();
+                        let normal = chord.cross(axis).cross(chord);
+                        if chord.cross(axis).length() <= self.work.tol {
+                            if !matches!(curve, Curve::Line(_)) {
+                                return Err(ExtendUnsupported::Curve(e).into());
+                            }
+                            Work::boundary_line(p0, p1)?
+                        } else {
+                            let frame =
+                                Frame::new(p0, normal, chord).ok_or(ExtendUnsupported::Curve(e))?;
+                            let section = self.mated(e, f, Surface::Plane(Plane::new(frame)))?;
+                            self.span(e, Some(&section.curve), Runs::Alike, p0, p1, false)?
+                        }
+                    }
+                    _ => return Err(ExtendUnsupported::Curve(e).into()),
+                };
+                edges.insert(e, trim);
+                faces.insert(f);
+                continue;
+            }
             let runs = Runs::of(e, [v0, v1], &moved, body);
             let new = moved
                 .get(&e)
@@ -1892,10 +1976,22 @@ impl Grow<'_, '_> {
                 }))
             }
             // A seam runs on to the side's walls.
-            (&[first, ..], &[s], &[]) => {
+            (&[first, ..], &[s], &[]) | (&[first], &[s], &[_])
+                if others.is_empty() || self.mating.is_some() =>
+            {
                 let (k, out) = self.carried(s, v)?;
                 let wall = wall_of(first)?.wall.clone();
-                let on = self.filter(wall_of(first)?)?;
+                // Both sections must accept the same intersection. The
+                // mating plane can cut a rounded end on two parallel lines.
+                let on = if self.mating.is_some() && mine.len() > 1 {
+                    Some(Keep::Joint(
+                        mine.iter()
+                            .map(|&e| wall_of(e).map(|m| m.curve.clone()))
+                            .collect::<Result<_, _>>()?,
+                    ))
+                } else {
+                    self.filter(wall_of(first)?)?
+                };
                 let far = self.far(s, v)?;
                 let p = self
                     .reach(&k, old, out, &wall, on.as_ref(), far)?
@@ -2244,7 +2340,12 @@ impl Grow<'_, '_> {
             let CurveSurfaceHit::Point { t: th, point, .. } = h else {
                 continue;
             };
-            if point.distance(from) <= tol || point.distance(far) <= tol {
+            // A joint trim landing exactly on the opposite rail collapses
+            // this side. Let span report the collapse instead of wrapping
+            // around the period to an unrelated second hit.
+            if point.distance(from) <= tol
+                || (point.distance(far) <= tol && !matches!(on, Some(Keep::Joint(_))))
+            {
                 continue;
             }
             if let Some(c) = on
@@ -2419,6 +2520,18 @@ impl Grow<'_, '_> {
             return Err(ExtendUnsupported::Curve(e).into());
         };
         let tol = self.work.tol;
+        if !closed && p0.distance(p1) <= tol {
+            // A mate can trim a side down to nothing. In outward growth
+            // the old periodic span must instead be retained. Read its
+            // directed range first so a whole turn is reported as Wraps.
+            if self.mating.is_none()
+                && (new.is_none() || matches!(runs, Runs::Round))
+                && let Some(per) = old.domain().period()
+            {
+                self.grown_round(e, old, interval, per, [p0, p1])?;
+            }
+            return Err(ExtendRefusal::Flips(e).into());
+        }
         if let (None, Some(per), false) = (new, old.domain().period(), closed) {
             // The old curve grown at its ends. A mate may trim the curve back: ends inside the
             // old interval stay there.
@@ -2471,9 +2584,6 @@ impl Grow<'_, '_> {
                     .at
             }
         };
-        if !closed && p0.distance(p1) <= tol {
-            return Err(ExtendRefusal::Flips(e).into());
-        }
         match Extent1d::new(t0, t1) {
             Some(ivl) if t1 > t0 => Ok((curve, ivl)),
             _ => Err(ExtendRefusal::Flips(e).into()),
@@ -3071,7 +3181,7 @@ impl Grow<'_, '_> {
         } else if rows || nurbs_and_planes(sheet) || one_procedural(sheet) {
             self.nurbs(picked, how)
         } else {
-            self.plan(picked.clone(), proofs)
+            self.plan(picked.clone(), proofs, true)
         }
     }
 

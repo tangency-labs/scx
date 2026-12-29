@@ -173,7 +173,7 @@ type Landing = (Surface, f64);
 /// What [`read_through`] makes of a move.
 pub(crate) enum Swept<K> {
     /// The body with the swept spaces added and cut: a face was passed or landed on.
-    Made(Box<Done<K>>),
+    Made(Box<Done<K>>, BTreeMap<FaceId, FaceId>),
     /// No face not beside the moved ones is passed: the replacement is the move.
     Clear,
     /// Not told: a face or side that is not taken, or moved faces beside one another whose spaces
@@ -676,7 +676,7 @@ pub fn moved_through<K>(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
     Ok(match read_through(body, with, Apart::Counted, cx)? {
-        Swept::Made(done) => Some(*done),
+        Swept::Made(done, _) => Some(*done),
         Swept::Clear | Swept::Unread => None,
     })
 }
@@ -707,7 +707,7 @@ pub(crate) fn read_through<K>(
     let mut done = through(body, with, apart, cx)?;
     // What the reading cost goes with the body it made. Where the move is left to the caller it
     // stays with the scratch, for the caller's own report.
-    if let Swept::Made(done) = &mut done {
+    if let Swept::Made(done, _) = &mut done {
         done.report.work += cx.scratch.take_unreported(since);
     }
     Ok(done)
@@ -810,7 +810,8 @@ fn in_turn<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, stands.past(), with, &spaces, cx)
+        .map(|d| Swept::Made(Box::new(d), stands.clips))
 }
 
 /// The faces of `body` that `near` takes and that the `space` in the box `room`, swept by the face
@@ -1184,7 +1185,8 @@ fn through<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, stands.past(), with, &spaces, cx)
+        .map(|d| Swept::Made(Box::new(d), stands.clips))
 }
 
 /// The cut ones of `spaces` without the lumps of `body` loose in the air outside that no face of
@@ -1238,6 +1240,9 @@ fn off_loose_lumps(
 /// The faces of a sweep's result that hold a piece of a side its spaces have on a wall.
 #[derive(Default)]
 struct Stands {
+    /// Input pieces of a single subtraction, recorded before tool
+    /// origins are translated back into wall and end ids.
+    clips: BTreeMap<FaceId, FaceId>,
     /// Of [`Space::gaps`]: past the end of a hole.
     gaps: BTreeSet<FaceId>,
     /// Of [`Space::fills`]: over an opening of the wall.
@@ -1305,6 +1310,24 @@ fn summed<K>(
                 stand.retain(|&f| !(new(f) && stands_on(&step.body, f, &edges)));
             }
             stands.gaps.extend(stand);
+        }
+        // A subtraction can only restrict a face of its first operand.
+        // Do not infer this from the final history: a wall of the tool
+        // is about to be attributed to an input wall too. No merges or
+        // coincidences, even those involving the other operand.
+        let fc = &changes.faces;
+        if spaces.len() == 1 && !s.add && fc.merged.is_empty() && fc.coincident.is_empty() {
+            for face in step.body.faces() {
+                let id = face.id();
+                let source = match fc.origins(id).map(scx_brep::Origins::as_slice) {
+                    None => id,
+                    Some([Origin::Face(old)]) => *old,
+                    _ => continue,
+                };
+                if from.face(source).is_some_and(|old| old.same_surface(face)) {
+                    stands.clips.insert(id, source);
+                }
+            }
         }
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;

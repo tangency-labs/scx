@@ -124,8 +124,9 @@ pub use engulfed::{without_engulfed, without_engulfed_on};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
-    Continuation, ExtendRefusal, ExtendUnsupported, Extended, Measure, MeetRefusal,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, MateScope, Measure, MeetRefusal,
     MeetUnsupported, extend_each_other, extend_sheet, extend_sheet_to_cut, mate_sheet_edge,
+    mate_sheet_edge_local, mate_sheet_edge_with_round, try_move_rounded_rim,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
@@ -134,7 +135,8 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, replace_faces_unread,
+    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with_clips,
+    replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{

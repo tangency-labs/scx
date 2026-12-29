@@ -963,11 +963,54 @@ fn supports(
 ///
 /// perf: each picked plane is read against the balls once, and against every face where there is
 /// a window.
+pub(super) fn sheet_supports(
+    base: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    super::stage(
+        cx,
+        budget,
+        |cx| {
+            match request {
+                Request::Motion(by) => scx_local::move_faces(base, ids, by, cx),
+                Request::Supports(with) => scx_local::replace_faces(base, with, cx).map(Done::kind),
+            }
+            .map_err(OffsetError::Local)
+        },
+        |out| Some(&out.report),
+    )
+}
+
 pub(super) fn local(
     body: &Brep,
     ids: &[FaceId],
     request: Request<'_>,
     windows: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    local_clipped(
+        body,
+        ids,
+        request,
+        windows,
+        &mut BTreeMap::new(),
+        cx,
+        budget,
+    )
+}
+
+/// A window that is filled then opened again is not a restriction
+/// of the original faces. Retain clips only for a direct motion.
+pub(super) fn local_clipped(
+    body: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    windows: bool,
+    clips: &mut BTreeMap<FaceId, FaceId>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
@@ -982,6 +1025,17 @@ pub(super) fn local(
         }
     }
     if !ball {
+        if let Request::Motion(by) = request {
+            return super::stage(
+                cx,
+                budget,
+                |cx| {
+                    scx_local::move_faces_with_clips(body, ids, by, clips, cx)
+                        .map_err(OffsetError::of_move)
+                },
+                |done| Some(&done.report),
+            );
+        }
         return supports(body, ids, request, Sweep::Taken, cx, budget);
     }
     if let Some(done) = super::feature::ridge::recut(body, ids, request, cx, budget)? {
