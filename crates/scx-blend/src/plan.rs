@@ -6508,12 +6508,10 @@ fn bend_of_sides(body: &Brep, e: EdgeId, side: [Side; 2]) -> Result<Bend, PlanEr
     })?;
     let mut inside = [false; 2];
     for ((slot, fin), s) in inside.iter_mut().zip(edge.fins()).zip(side) {
-        let face = body.face(fin.face).ok_or(PlanError::Read {
-            edge: e,
-            cause: TraceError::NotTwoFaces { edge: e },
-        })?;
-        let solid_front = face.shell(FaceSide::Front).region().is_solid();
-        *slot = (s == Side::Front) == solid_front;
+        let front = body
+            .oriented_front(fin.face)
+            .ok_or(PlanError::NoBend { edge: e })?;
+        *slot = (s == Side::Front) == (front == FaceSide::Back);
     }
     match inside {
         [true, true] => Ok(Bend::Convex),
@@ -9353,6 +9351,8 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
 
+    /// The two edges share one face. Reading the first edge spends
+    /// one unit per side, even before comparing their heights.
     /// Row PF7913 (review 1259Y): a rail's leave is read onto the end face only over the one edge
     /// that face shares with the rail's own. A bow's flat wall and its curved one meet along both
     /// uprights: neither is told, but where the run covers the other. A cap and a wall share one.

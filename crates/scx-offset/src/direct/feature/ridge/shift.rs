@@ -86,25 +86,12 @@ fn crossed(a: f64, b: f64, zone: f64) -> bool {
 // check the finite edges on both actual stocks below.
 fn candidate(
     body: &Brep,
+    ball: (FaceId, Sphere),
     walls: &Walls,
     motion: Option<&Affine>,
     pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<(FaceId, Sphere)> {
-    let mut ball = None;
-    for f in body.faces() {
-        pay()?;
-        match f.surface() {
-            Surface::Plane(_) => {}
-            Surface::Sphere(s)
-                if ball.is_none()
-                    && f.shell(FaceSide::Front).region().is_solid() == (s.sense().sign() > 0.) =>
-            {
-                ball = Some((f.id(), *s));
-            }
-            _ => return None,
-        }
-    }
-    let (id, s) = ball?;
+    let (id, s) = ball;
     let z = body.resolution().zone().mm();
     let o = s.frame().origin();
     let r = s.radius().mm();
@@ -384,10 +371,21 @@ pub(super) fn recut(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // No target construction or body-wide sphere search on an ordinary
+    // plane edit. The same index also rules out multiple curved features.
+    let Some(f) = body.single_nonplanar_face() else {
+        return Ok(None);
+    };
+    let Surface::Sphere(s) = f.surface() else {
+        return Ok(None);
+    };
+    if f.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+        return Ok(None);
+    }
     let doc = *cx.doc;
     let Some((id, ball, walls, motion)) = scan(cx, budget, |pay| {
         let (walls, motion) = targets(body, ids, request, pay)?;
-        let (id, ball) = candidate(body, &walls, motion.as_ref(), pay)?;
+        let (id, ball) = candidate(body, (f.id(), *s), &walls, motion.as_ref(), pay)?;
         Some((id, ball, walls, motion))
     })?
     else {

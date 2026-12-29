@@ -322,7 +322,8 @@ fn net_heights(
 /// net lies too far off every side of its box for a side band to be proved there: the
 /// pcurve's enclosure off its nearer side, across the box, at the net's speed across at the
 /// pcurve's middle, reaches the allowance (`band`'s `slanted`, read at one point). Sizing
-/// only, a choice of when the proof is tried first: such a pair would get a tube or be asked
+/// only, a choice of when the proof is tried first. Also try a plane against a closed
+/// angle-parametrised rim of a net first. Otherwise such a pair would get a tube or be asked
 /// whole, so the proof is tried before the strips and bands; any other is tried at its first
 /// ask. The proof itself reads none of this.
 pub(in crate::cross) fn across_the_box<'a>(
@@ -335,7 +336,10 @@ pub(in crate::cross) fn across_the_box<'a>(
     if shared.is_empty() {
         return false;
     }
-    let Some(Sides { wall: face, .. }) = plane_and_wall(faces, allowed, kept) else {
+    let Some(Sides {
+        flat, wall: face, ..
+    }) = plane_and_wall(faces, allowed, kept)
+    else {
         return false;
     };
     let Some(bx) = face.uv_box() else {
@@ -347,6 +351,22 @@ pub(in crate::cross) fn across_the_box<'a>(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return false;
             };
+            // A closed conic can lie right on a side but proving its bands
+            // repeats the expensive lift bound around the periodic seam.
+            // Try the same height proof first, with both lifts still charged.
+            if matches!(flat.surface(), Surface::Plane(_))
+                && matches!(curve, Curve2::AngleLine(_))
+                && u.edge().start().id() == u.edge().end().id()
+                && matches!(
+                    u.edge().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_) | Curve::Ellipse(_),
+                        ..
+                    }
+                )
+            {
+                return true;
+            }
             let p = curve.enclose_over(interval.min(), interval.max());
             let across = usize::from(p.y.hi - p.y.lo < p.x.hi - p.x.lo);
             let (e, lo, hi) = if across == 0 {
@@ -598,6 +618,22 @@ fn image_by<'a>(
     stop.check().ok()?;
     // perf: one measured image per such edge side whose recorded accuracy is past the
     // zone, as the bands measure theirs (row PF1483).
+    // On angular trims the certified composition works on entire knot
+    // spans. Even a record inside the zone can consume the whole
+    // allowance: the lower limit in crease is at least 2 acc + acc'.
+    // Remeasure large contributions before attempting the joint proof.
+    // The trigger only chooses work. Both arguments to min are bounds.
+    let acc = if 3. * acc >= zone
+        && matches!(
+            pcurve,
+            Curve2::AngleLine(_) | Curve2::Ellipse(_) | Curve2::Circle(_)
+        )
+        && matches!(curve, Curve::Ellipse(_) | Curve::Circle(_))
+    {
+        crate::gaps::joint_lift(u, zone, budget, stop).map_or(acc, |gap| gap.min(acc))
+    } else {
+        acc
+    };
     let acc = if acc > zone {
         super::image_gap(f.surface(), pcurve, curve, span, zone, acc, || {
             stop.check().ok()?;
@@ -670,6 +706,64 @@ impl<'a> Aside<'a> {
 /// plane's face where it is a plane's, `None` from it where the proof is to end there; `beside`
 /// decides a cell beside an edge, and gives `None` where its budget ends it. `tests` is raised by one for every end an open cell is held against
 /// and every asking of the face for its side.
+/// A constant-coordinate trim spans the cell except possibly at its
+/// ends. Travel first along the trim coordinate from the nearest covered
+/// coordinate, then across it. Charge the first leg both as distance and
+/// as height error. This also covers a rounded-out box at a periodic seam.
+/// A non-monotone climb, or a gap too wide for that bound, falls back to
+/// the usual subdivision.
+fn beside_row(surface: &Surface, c: &Crease<'_>, uv: Extent2d, n: Vec3, allowed: f64) -> bool {
+    let Curve2::AngleLine(line) = c.pcurve else {
+        return false;
+    };
+    if line.rate() != 0. {
+        return false;
+    }
+    let v = Ivl::from;
+    let u = matches!(line.axis(), scx_curve::AngleAxis::U);
+    let extent = |t| {
+        let q = c.pcurve.enclose_over(t, t);
+        if u { q.x } else { q.y }
+    };
+    let (a, b) = (extent(c.span.0), extent(c.span.1));
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let left = a.hi.min(b.hi);
+    let right = a.lo.max(b.lo);
+    if left >= right {
+        return false;
+    }
+    let (lo, hi) = if u {
+        (uv.x_min(), uv.x_max())
+    } else {
+        (uv.y_min(), uv.y_max())
+    };
+    let margin = (v(left) - v(lo)).hi.max((v(hi) - v(right)).hi).max(0.);
+    let q = c.pcurve.enclose_over(c.span.0, c.span.1);
+    let Some(rect) = Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi) else {
+        return false;
+    };
+    let length = |d: Vec3<Ivl>| (d.x * d.x + d.y * d.y + d.z * d.z).sqrt().hi;
+    let dot = |d: Vec3<Ivl>| d.x * v(n.x) + d.y * v(n.y) + d.z * v(n.z);
+    let within = |j: &Jet1| {
+        let (along, across) = if u { (j.su, j.sv) } else { (j.sv, j.su) };
+        let climb = dot(across);
+        let g = climb.mig();
+        if !climb.is_finite() || g <= 0. {
+            return false;
+        }
+        let h = v(c.rise.mag()) + v(margin) * v(dot(along).mag());
+        let d = v(c.acc) + v(margin) * v(length(along)) + (h * v(length(across))).div_ulp(v(g));
+        d.is_finite() && d.hi <= allowed
+    };
+    surface
+        .jet1_over_unless(uv.union(rect), |j| !within(j))
+        .is_some()
+}
+
+/// Whether every cell of `uv` is decided (module doc, "The proof"), within [`MAX_CELLS`] and
+/// the budget (one unit a cell).
 #[allow(clippy::too_many_arguments)]
 fn cells(
     face: Face<'_>,
@@ -687,6 +781,13 @@ fn cells(
     tests: &mut usize,
 ) -> bool {
     let stopped = || stop.is_some_and(|s| s.check().is_err());
+    if creases.iter().any(|c| {
+        matches!(c.pcurve, Curve2::AngleLine(_))
+            && budget.charge(1).is_ok()
+            && beside_row(surface, c, uv, n, allowed)
+    }) {
+        return true;
+    }
     let mut stack = vec![uv];
     let mut count = 0usize;
     while let Some(cell) = stack.pop() {
