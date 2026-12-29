@@ -85,6 +85,26 @@ impl Text {
     fn sheet(mut self, faces: &[u64]) -> Exchange {
         let shell = self.add(&format!("OPEN_SHELL('',({}))", ids(faces)));
         let model = self.add(&format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        self.file(model)
+    }
+
+    /// The file whose one body is the solid of the closed shell of `outer`, with a void of the faces
+    /// of each of `voids`.
+    fn solid(mut self, outer: &[u64], voids: &[Vec<u64>]) -> Exchange {
+        let outer = self.add(&format!("CLOSED_SHELL('',({}))", ids(outer)));
+        let voids: Vec<u64> = voids
+            .iter()
+            .map(|faces| {
+                let shell = self.add(&format!("CLOSED_SHELL('',({}))", ids(faces)));
+                self.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
+            })
+            .collect();
+        let solid = self.add(&format!("BREP_WITH_VOIDS('',#{outer},({}))", ids(&voids)));
+        self.file(solid)
+    }
+
+    /// The file whose one body is `model`.
+    fn file(mut self, model: u64) -> Exchange {
         let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
         let rad = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
         let context = self.add(&format!(
@@ -181,6 +201,87 @@ fn a_body_is_read_up_to_the_limit() {
         let why = too_many(body.entity, Counted::Uses, limit + EDGES, limit);
         assert_eq!(made.unwrap_err(), why, "{how:?}");
         assert_eq!(work, 0, "{how:?}");
+    }
+}
+
+/// The plane of the first face of a void.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum First {
+    /// The rim's: the void is flat.
+    Rim,
+    /// The rim's, written for each void about another point of it: the void is flat.
+    Own,
+    /// One 1 mm off the rim: the void is not flat.
+    Off,
+}
+
+/// A solid of `kept` faces and `voids` voids of two faces, every one of them on one rim of `edges`
+/// arcs.
+fn solid_on_one_rim(kept: usize, voids: usize, edges: usize, first: First) -> Exchange {
+    let mut text = Text::default();
+    let (rims, rim) = text.disc(edges);
+    let bound = text.add(&format!("FACE_OUTER_BOUND('',#{rim},.T.)"));
+    let z = text.add("DIRECTION('',(0.,0.,1.))");
+    let x = text.add("DIRECTION('',(1.,0.,0.))");
+    let mut plane = |x_at: usize, z_at: usize| {
+        let origin = text.add(&format!("CARTESIAN_POINT('',({x_at}.,0.,{z_at}.))"));
+        let axes = text.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},#{z},#{x})"));
+        text.add(&format!("PLANE('',#{axes})"))
+    };
+    let firsts: Vec<u64> = match first {
+        First::Rim => vec![rims; voids],
+        First::Own => (1..=voids).map(|k| plane(k, 0)).collect(),
+        First::Off => vec![plane(0, 1); voids],
+    };
+    let mut face = |on: u64| text.add(&format!("ADVANCED_FACE('',(#{bound}),#{on},.T.)"));
+    let outer: Vec<u64> = (0..kept).map(|_| face(rims)).collect();
+    let voids: Vec<Vec<u64>> = firsts.iter().map(|&p| vec![face(p), face(rims)]).collect();
+    text.solid(&outer, &voids)
+}
+
+/// Of a solid with voids the faces that are kept count: a flat void's do not, any other void's do.
+/// Past the limit it is refused as before, for no more work than reading its one rim takes.
+#[test]
+fn the_faces_that_are_kept_count() {
+    const EDGES: usize = 100;
+    const VOIDS: usize = 40;
+    let limit = TIMES_LISTED * EDGES + ANY_BODY;
+    let times = limit / EDGES + 1;
+    for (outer, first) in [
+        (times, First::Rim),
+        (times, First::Own),
+        (times, First::Off),
+        (times - 2 * VOIDS, First::Off),
+    ] {
+        let ex = solid_on_one_rim(outer, VOIDS, EDGES, first);
+        let body = body_of(&ex);
+        let (made, work) = charged(|cx| build(&ex, &body, cx));
+        let kept = outer + if first == First::Off { 2 * VOIDS } else { 0 };
+        let why = too_many(body.entity, Counted::Uses, kept * EDGES, limit);
+        assert_eq!(made.unwrap_err(), why, "{outer} faces, {first:?}");
+        assert!(work <= 3 * limit as u64, "{outer} faces, {first:?}: {work}");
+    }
+}
+
+/// So many flat voids on one long rim, each on a plane written for it alone, that telling them flat
+/// would take the voids times the edges: the body is refused with all its uses, for work within a
+/// few times the limit, each way it is built.
+#[test]
+fn flat_voids_times_edges_are_refused() {
+    const N: usize = 2_000;
+    let ex = solid_on_one_rim(1, N, N, First::Own);
+    let body = body_of(&ex);
+    let limit = TIMES_LISTED * N + ANY_BODY;
+    let why = too_many(body.entity, Counted::Uses, (2 * N + 1) * N, limit);
+    let ways: [&Way<'_>; 3] = [
+        &|cx| build(&ex, &body, cx),
+        &|cx| build_closing_gaps(&ex, &body, cx),
+        &|cx| build_as_surfaces(&ex, &body, why.clone(), cx),
+    ];
+    for (k, way) in ways.into_iter().enumerate() {
+        let (made, work) = charged(way);
+        assert_eq!(made.unwrap_err(), why, "way {k}");
+        assert!(work <= 5 * limit as u64, "way {k}: {work}");
     }
 }
 

@@ -8997,6 +8997,90 @@ fn a_void_of_no_volume_is_left_out() {
     assert_eq!(s.notes, [Note::FlatVoidLeftOut { shell: inner }]);
 }
 
+/// A block of 20 x 20 x 10 with `voids` flat voids on one loop of 100 points at z = 5, a
+/// `POLY_LOOP` or, with `edges`, an `EDGE_LOOP`: each a shell of its own with two faces of its own,
+/// one of them on the loop turned round. With `hollow` a cube of side 2 is cut out of the block too.
+fn block_with_flat_voids(voids: usize, edges: bool, hollow: bool) -> Exchange {
+    const POINTS: usize = 100;
+    let mut w = W::default();
+    let sized = |w: &mut W, lo: V, hi: V| {
+        let faces = box_faces(w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+        closed_shell(w, &faces)
+    };
+    let outer = sized(&mut w, [0.0; 3], [20.0, 20.0, 10.0]);
+    let at: Vec<V> = (0..POINTS)
+        .map(|k| {
+            let turn = TAU * k as f64 / POINTS as f64;
+            [
+                10.0 + 5.0 * fmath::cos(turn),
+                10.0 + 5.0 * fmath::sin(turn),
+                5.0,
+            ]
+        })
+        .collect();
+    let rim = if edges {
+        let ends: Vec<(u64, V)> = at.iter().map(|&p| (w.vertex(p), p)).collect();
+        let uses: Vec<u64> = (0..POINTS)
+            .map(|k| {
+                let e = w.line_edge(ends[k], ends[(k + 1) % POINTS], true);
+                w.oe(e, true)
+            })
+            .collect();
+        w.add(format!("EDGE_LOOP('',({}))", list(&uses)))
+    } else {
+        let points: Vec<u64> = at.iter().map(|&p| w.pt(p)).collect();
+        w.add(format!("POLY_LOOP('',({}))", list(&points)))
+    };
+    let void = |w: &mut W, shell: u64| w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+    let mut shells: Vec<u64> = (0..voids)
+        .map(|_| {
+            let faces = [(1.0, true), (-1.0, false)].map(|(z, way)| {
+                let bound = w.add(format!("FACE_OUTER_BOUND('',#{rim},{})", b(way)));
+                let plane = w.plane([10.0, 10.0, 5.0], [0.0, 0.0, z], [1.0, 0.0, 0.0]);
+                w.face(&[bound], plane, true)
+            });
+            let shell = closed_shell(&mut w, &faces);
+            void(&mut w, shell)
+        })
+        .collect();
+    if hollow {
+        let shell = sized(&mut w, [1.0; 3], [3.0; 3]);
+        shells.push(void(&mut w, shell));
+    }
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},({}))", list(&shells)));
+    w.file(&[solid])
+}
+
+/// Any number of flat voids on one loop are left out, each by name, and do not count against the
+/// edge uses a body may have: they become no faces (#1837). 60 of them have 12,000 uses, past the
+/// limit for a file that lists 124. The volume is the block's, less the cube cut out of it.
+#[test]
+fn flat_voids_on_one_loop_do_not_count_against_the_limit() {
+    for (voids, edges, hollow) in [
+        (1, false, false),
+        (60, false, false),
+        (60, true, false),
+        (60, false, true),
+        (240, true, true),
+    ] {
+        let case = format!("{voids} voids, edges {edges}, hollow {hollow}");
+        let s = try_built(&block_with_flat_voids(voids, edges, hollow))
+            .unwrap_or_else(|e| panic!("{case}: {e} ({})", e.name()));
+        assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+        assert!(s.findings.undecided.is_empty(), "{case}");
+        let (want, cut) = if hollow {
+            ([3, 4, 12, 24, 16], 8.0)
+        } else {
+            ([2, 2, 6, 12, 8], 0.0)
+        };
+        assert_eq!(counts(&s), want, "{case}");
+        near(vol(&s), 20.0 * 20.0 * 10.0 - cut);
+        let left_out = |n: &&Note| matches!(n, Note::FlatVoidLeftOut { .. });
+        assert_eq!(s.notes.iter().filter(left_out).count(), voids, "{case}");
+        assert_eq!(s.notes.len(), voids, "{case}: {:?}", s.notes);
+    }
+}
+
 /// A void a hair out of one plane is not flat: within the allowance (1e-7 mm here) it is
 /// left out, past it the void is kept and the build refuses its two faces in one plane or
 /// builds it, but never drops it.
