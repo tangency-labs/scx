@@ -680,8 +680,16 @@ fn turns_one_way(path: &Path) -> Option<Vec3> {
             _ => return None,
         }
     }
+    one_side(&turns)
+}
+
+/// The first of `turns` where every two of them turn about the same side. Every two, not each
+/// with the first: turns that do not lie in one plane can each agree with one of them while two
+/// of the others do not, and the answer would hang on which comes first.
+fn one_side(turns: &[Vec3]) -> Option<Vec3> {
+    let agrees = |(i, a): (usize, &Vec3)| turns.iter().skip(i).all(|b| a.dot(*b) > 0.0);
     let first = *turns.first()?;
-    turns.iter().all(|t| t.dot(first) > 0.0).then_some(first)
+    turns.iter().enumerate().all(agrees).then_some(first)
 }
 
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
@@ -788,9 +796,7 @@ fn meets_cut(
     };
     let turns: Vec<Vec3> = (0..joints.len()).filter_map(turn).collect();
     let lines = joints.iter().all(|(p, _)| matches!(p, Piece::Line { .. }));
-    let convex = turns
-        .first()
-        .is_some_and(|&first| turns.iter().all(|t| t.dot(first) > 0.0));
+    let convex = one_side(&turns).is_some();
     // every corner cut: a line whose mitres meet on one side of it or the other (a line
     // split without a corner is one line, its halves alike in `meet`); a line between two
     // cut corners whose own mitres do not meet is its own run (PF4041)
@@ -4836,6 +4842,36 @@ mod tests {
             assert_eq!(kept_all(&done.changes, first), [joined], "{mirrored}");
             assert_eq!(kept_all(&done.changes, second), [joined], "{mirrored}");
             assert_eq!(capped(&[first], &[], &done.changes), [joined]);
+        }
+    }
+
+    /// Whether a closed path turns one way is the same from every corner it is started at. In one
+    /// plane it can't differ. In space three corners' turns can each lie to one side of the
+    /// fourth's while two of them, `(0, -9, 6)` and `(0, 9, 6)` here, point away from each other.
+    #[test]
+    fn a_path_turns_one_way_or_not_from_every_start() {
+        let res = Document::default().resolution();
+        let folded = [
+            [-3.0, 0.0, 1.5],
+            [0.0, -1.0, 0.0],
+            [3.0, 0.0, 1.5],
+            [0.0, 1.0, 0.0],
+        ];
+        let flat = folded.map(|[x, y, _]| [x, y, 0.0]);
+        for (corners, one_way) in [(folded, false), (flat, true)] {
+            for start in 0..4 {
+                let at = |k: usize| {
+                    let [x, y, z] = corners[(start + k) % 4];
+                    Point3::new(x, y, z)
+                };
+                let sides = [0, 1, 2, 3].map(|k| Piece::Line {
+                    from: at(k),
+                    to: at(k + 1),
+                });
+                let path = Path::new(&sides, res).unwrap();
+                let turn = turns_one_way(&path);
+                assert_eq!(turn.is_some(), one_way, "from corner {start}: {turn:?}");
+            }
         }
     }
 }
