@@ -267,6 +267,9 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
         let (Some(pi), Some(pj)) = (out.get(i).copied(), out.get(j).copied()) else {
             continue;
         };
+        let (Some(wi), Some(wj)) = (pieces.get(i), pieces.get(j)) else {
+            continue;
+        };
         if (pi.b - pj.a).length() < tol {
             if let Some(x) = out.get_mut(j) {
                 x.a = pi.b;
@@ -275,7 +278,9 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
         }
         match (pi.arc, pj.arc) {
             (None, None) => {
-                let (d1, d2) = (pi.b - pi.a, pj.b - pj.a);
+                // The ways the edges ran: a moved line keeps its own, but may have been cut to
+                // nothing at its other end.
+                let (d1, d2) = (wi.b - wi.a, wj.b - wj.a);
                 let w0 = pj.a - pi.a;
                 let cr = d1.cross(d2);
                 let den = cr.length_squared();
@@ -294,9 +299,12 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
             _ => return Err(LipCause::ArcAtCorner),
         }
     }
-    let turned =
-        |(was, is): (&Piece, &Piece)| was.arc.is_none() && (is.b - is.a).dot(was.b - was.a) <= 0.0;
-    if pieces.iter().zip(&out).any(turned) {
+    // A line of which nothing is left, or that runs the other way.
+    let closed = |(was, is): (&Piece, &Piece)| {
+        let d = was.b - was.a;
+        was.arc.is_none() && (is.b - is.a).dot(d) <= tol * d.length()
+    };
+    if pieces.iter().zip(&out).any(closed) {
         return Err(LipCause::OffsetClosesEdge);
     }
     Ok(out)

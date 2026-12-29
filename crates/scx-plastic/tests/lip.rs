@@ -322,7 +322,8 @@ fn a_band_past_the_middle_of_its_rim_is_refused() {
         let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer).unwrap();
         near(got, 400.0 - far * far, &format!("{w} wide"));
     }
-    for w in [10.1, 12.0, 25.0] {
+    // at 10 nothing is left of the far edge, and at 20 its first corner cuts a side to nothing
+    for w in [10.0, 10.1, 12.0, 19.9, 20.0, 20.1, 25.0] {
         let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer);
         assert_eq!(got, Err("offset_closes_edge".to_owned()), "{w} wide");
     }
