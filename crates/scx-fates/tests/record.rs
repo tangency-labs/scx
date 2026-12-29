@@ -708,6 +708,92 @@ fn a_huge_table_is_refused_before_it_is_allocated() {
     ));
 }
 
+/// An id a step makes is a place in a table as the start's are, so the same cap holds for it: a
+/// few bytes would otherwise ask for a table of any length, which every later step would copy.
+#[test]
+fn an_id_made_past_the_cap_is_refused_before_a_table_is_made_for_it() {
+    let (bodies, _) = chain();
+    let cap = 1000;
+    for start in [History::default(), History::new(&bodies[0])] {
+        for make in [
+            |i| Entity::Face(FaceId::from_raw(i)),
+            |i| Entity::Edge(EdgeId::from_raw(i)),
+            |i| Entity::Vertex(VertexId::from_raw(i)),
+        ] {
+            // the last id under the cap
+            let mut h = start.clone();
+            h.push(create(make(cap - 1))).unwrap();
+            let (bytes, text) = (h.to_bytes().unwrap(), h.to_text().unwrap());
+            assert_eq!(History::from_bytes(&bytes, Limits::new(cap)).unwrap(), h);
+            assert_eq!(History::from_text(&text, Limits::new(cap)).unwrap(), h);
+            // the first over it, in a step after another
+            h.push(Step::new(Changes::default())).unwrap();
+            h.push(create(make(cap))).unwrap();
+            let (bytes, text) = (h.to_bytes().unwrap(), h.to_text().unwrap());
+            for err in [
+                History::from_bytes(&bytes, Limits::new(cap)).unwrap_err(),
+                History::from_text(&text, Limits::new(cap)).unwrap_err(),
+            ] {
+                assert_eq!(err.kind(), ErrorKind::Exhausted);
+                let want = ReadCause::TooMany {
+                    count: cap + 1,
+                    limit: cap,
+                };
+                assert_eq!(read_cause(err), want);
+            }
+            assert_eq!(
+                History::from_bytes(&bytes, Limits::new(cap + 1)).unwrap(),
+                h
+            );
+
+            // the largest id there is, written over a small one: the record stays as short
+            let mut h = start.clone();
+            let mark = 0x00AB_CDEF_u32;
+            h.push(create(make(mark))).unwrap();
+            let mut bytes = h.to_bytes().unwrap();
+            let at: Vec<usize> = (0..bytes.len() - 3)
+                .filter(|&i| bytes[i..i + 4] == mark.to_le_bytes())
+                .collect();
+            assert_eq!(at.len(), 1);
+            bytes[at[0]..at[0] + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            let err = History::from_bytes(&bytes, Limits::DEFAULT).unwrap_err();
+            let want = ReadCause::TooMany {
+                count: u32::MAX,
+                limit: Limits::DEFAULT.slots,
+            };
+            assert_eq!(read_cause(err), want);
+        }
+    }
+}
+
+/// A step that does not fit is refused by its number, and what it did to the ids is not kept: a
+/// history that refuses a step is the one it was.
+#[test]
+fn a_step_that_does_not_fit_leaves_the_history_as_it_was() {
+    let (bodies, _) = chain();
+    let mut h = History::new(&bodies[0]);
+    let new = FaceId::from_raw(500);
+    let mut bad = Changes::default();
+    bad.faces.created = vec![(new, Origins::new(vec![Origin::Free]))];
+    // the edge is not there: found after the face was let in
+    bad.edges.removed = vec![EdgeId::from_raw(900)];
+    let before = h.clone();
+    h.push(Step::new(bad)).unwrap_err();
+    assert_eq!(h, before);
+    // roles are read last, against the body the step made
+    let mut roles = Roles::new();
+    roles
+        .insert(FaceId::from_raw(501), Role::Cap(End::Start))
+        .unwrap();
+    let mut good = Changes::default();
+    good.faces.created = vec![(new, Origins::new(vec![Origin::Free]))];
+    h.push(Step::new(good.clone()).with_roles(roles))
+        .unwrap_err();
+    assert_eq!(h, before);
+    h.push(Step::new(good)).unwrap();
+    assert!(h.holds(new, 1).unwrap());
+}
+
 #[test]
 fn unsorted_changes_are_written_and_refused_on_reading() {
     let f = FaceId::from_raw;

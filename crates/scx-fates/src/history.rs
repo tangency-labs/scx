@@ -26,6 +26,27 @@ pub struct History {
     pub(crate) steps: Vec<Step>,
 }
 
+/// Step number `at`, checked against what the body before it holds and entered there. After an
+/// error `held` is neither body.
+pub(crate) fn enter(step: &Step, held: &mut Alive, at: usize) -> Result<(), FateError> {
+    let c = step.changes();
+    fits(&c.faces, held, at)?;
+    fits(&c.edges, held, at)?;
+    fits(&c.vertices, held, at)?;
+    apply(&c.faces, held);
+    apply(&c.edges, held);
+    apply(&c.vertices, held);
+    check_result(&c.faces, held, at)?;
+    check_result(&c.edges, held, at)?;
+    check_result(&c.vertices, held, at)?;
+    if let Some(roles) = step.roles() {
+        for (f, _) in roles.iter() {
+            check_held(held, at, f.into())?;
+        }
+    }
+    Ok(())
+}
+
 impl History {
     /// A history starting at `start`, with no steps. [`History::default`] starts at the
     /// empty body.
@@ -69,23 +90,8 @@ impl History {
     /// [`FateError::Conflict`] for the first entity that does not fit; the history is
     /// unchanged.
     pub fn push(&mut self, step: Step) -> Result<(), FateError> {
-        let at = self.steps.len();
-        let c = step.changes();
-        fits(&c.faces, &self.head, at)?;
-        fits(&c.edges, &self.head, at)?;
-        fits(&c.vertices, &self.head, at)?;
         let mut next = self.head.clone();
-        apply(&c.faces, &mut next);
-        apply(&c.edges, &mut next);
-        apply(&c.vertices, &mut next);
-        check_result(&c.faces, &next, at)?;
-        check_result(&c.edges, &next, at)?;
-        check_result(&c.vertices, &next, at)?;
-        if let Some(roles) = step.roles() {
-            for (f, _) in roles.iter() {
-                check_held(&next, at, f.into())?;
-            }
-        }
+        enter(&step, &mut next, self.steps.len())?;
         self.head = next;
         self.steps.push(step);
         Ok(())
