@@ -13,8 +13,19 @@
 //
 // What the sliders change: whether the picked edge has the one wall on both sides (tip), closes on
 // itself at a sharp corner (a rim alone: a mitre with itself), or goes round smoothly
-// (a rim with the tip). `r` ends at 0.75: the lobe's far end bends with a radius of
-// 0.786, and past that no ball can roll along its rim.
+// (a rim with the tip), and how the lobe's rims go round its three tight bends: on either side of the
+// notch, at (0.502, -1.385) and its mirror, the outline bends with a radius of 0.775947, and at the far end,
+// (8.75, 8.75), with 0.785674. A round bigger than a bend cannot keep the ball that rolls along its rim
+// there: the two rounds beside the bend meet in a crease, and a ball of the bend's own radius rolls on
+// down it (PF11513), as at a corner rounded smaller. How far that goes:
+//   up to 0.7759    the ball goes round all three bends (from about 0.773 on the check still
+//                   finds the edge on the cap creased there, as before PF11513);
+//   to 0.7857       it takes those beside the notch by their own ball, the far one still whole;
+//   about a bend's own radius (0.7759 to 0.7775 and 0.7825 to 0.7873): refused by name, for the
+//                   edge on the cap would turn there in a few microns;
+//   to 1.383        a rim alone: from there on the corner beside the notch runs past the notch, which
+//                   is refused by name (row PF11558; a sound body exists, 557.047159015 at r 1.5, one rim);
+//   to 1.055        a rim with the tip: from there on that corner runs into the notch's own round.
 //
 // Volumes of the teardrop at r 0.5 by integrals outside the kernels: the flat outline with its
 // corner rounded, and the outline moved in by r - sqrt(r^2 - (r - z)^2) at each depth z. The lobe's at
@@ -22,14 +33,15 @@
 // by the arc of `r` that touches both sides. With the notch left sharp, the rounds of the two sides meet
 // past the ends of the wall, so the volume hangs on how they are run on: straight, as reckoned here, or
 // by the wall's own curve, about 0.0085 r^4 less for both rims (the factor varies with r). The tolerance takes in both, so it does not
-// tell which was taken.
+// tell which was taken. Past the bends the ball's part is taken off as well, by two separately written integrals that agree
+// within 0.000003.
 
 describe("edge_of_one_face", "A teardrop or a lobe pulled up from one closed spline: the sharp upright edge has the same wall on both sides; that edge and the rims rounded, alone or together");
 
 let outline = choice("outline", "teardrop", ["teardrop", "lobe"]);
 let split   = choice("split", "on", ["off", "on"]);
 let edges   = choice("edges", "all", ["none", "tip", "top", "rims", "tip_top", "all"]);
-let r       = param("r", 0.5, #{ min: 0.05, max: 0.75, unit: "mm" });
+let r       = param("r", 0.5, #{ min: 0.05, max: 2.0, unit: "mm" });
 
 let h = 10.0;
 let s = 10.0 * sqrt(3.0);
@@ -59,7 +71,16 @@ if edges != "none" {
         let volumes = #{ tip: 1038.452367659, top: 1037.198013619, rims: 1035.165542697,
                          tip_top: 1036.432797125, all: 1034.413226590 };
         expect(out, #{ check: "clean", volume: [volumes[edges], 0.00001] });
-    } else if outline == "lobe" && (edges == "top" || edges == "rims") {
+    } else if outline == "lobe" && r == 1.2 && (edges == "top" || edges == "rims") {
+        // past all three bends, the notch left sharp
+        let off = area * h - 562.110880701;
+        let rims = if edges == "top" { 1.0 } else { 2.0 };
+        expect(out, #{ check: "clean", volume: [area * h - rims * off, 0.00001 + 0.01 * r * r * r * r] });
+    } else if outline == "lobe" && r == 0.9 && (edges == "tip_top" || edges == "all") {
+        // the same with the notch rounded, which leaves nothing open
+        let volumes = #{ tip_top: 567.075725576, all: 561.826613871 };
+        expect(out, #{ check: "clean", volume: [volumes[edges], 0.00003] });
+    } else if outline == "lobe" && r <= 0.7759 && (edges == "top" || edges == "rims") {
         let rims = if edges == "top" { 1.0 } else { 2.0 };
         let quarter = 1.0 - pi() / 4.0;
         let off = 31.699842826507 * r * r * quarter - (pi() - quarter) * r * r * r * (5.0 / 3.0 - pi() / 2.0);

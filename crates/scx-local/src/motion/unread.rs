@@ -19,7 +19,7 @@ use scx_surface::Surface;
 use super::{MoveRefusal, Moved, Sweep, settled, something_left};
 use crate::error::{LocalError, LocalRefusal};
 use crate::replace::{Replaced, once_each};
-use crate::swept::{Apart, Swept};
+use crate::swept::{Apart, Search, Swept};
 
 /// [`replace_faces`](crate::replace_faces), for a caller that reads the result's crossings itself
 /// (`scx-offset`'s direct edit), as [`move_faces_unread`](super::move_faces_unread) is of a
@@ -79,7 +79,10 @@ fn on_budget(
         let swept = step(
             budget,
             cx,
-            |cx| crate::swept::read_through(body, with, Apart::Left, cx),
+            |cx| {
+                let mut search = Search::new(cx.budget());
+                crate::swept::read_through(body, with, Apart::Left, &mut search, cx)
+            },
             |swept| match swept {
                 Swept::Made(done, _) => done.report.work,
                 Swept::Clear | Swept::Unread => 0,
@@ -134,7 +137,7 @@ const fn not_the_move(e: &LocalError) -> bool {
 /// # Errors
 ///
 /// `op`'s, and the budget spent: no step succeeds past it.
-fn step<T>(
+pub(super) fn step<T>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, LocalError>,
@@ -155,7 +158,7 @@ fn step<T>(
 }
 
 /// Asks the stop and charges one unit.
-fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+pub(super) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(budget.charge(1).map_err(CurveError::from)?)
 }
@@ -615,7 +618,9 @@ mod tests {
         let b = pocketed(&mut PlainCx::new().cx(&doc));
         let with = [(end_of(&b), plane(9.001, -0.05, 0.0))];
         let space = |set: &mut PlainCx| {
-            let e = crate::swept::read_through::<Moved>(&b, &with, Apart::Left, &mut set.cx(&doc));
+            let cx = &mut set.cx(&doc);
+            let mut search = Search::new(cx.budget());
+            let e = crate::swept::read_through::<Moved>(&b, &with, Apart::Left, &mut search, cx);
             assert!(e.is_err_and(|e| not_the_move(&e)));
         };
         let alone = |set: &mut PlainCx| {
@@ -656,12 +661,10 @@ mod tests {
         let doc = Document::default();
         let b = pocketed(&mut PlainCx::new().cx(&doc));
         let with = [(end_of(&b), plane(8.99999, 0.0, 1e-9))];
-        let space = crate::swept::read_through::<Moved>(
-            &b,
-            &with,
-            Apart::Left,
-            &mut PlainCx::new().cx(&doc),
-        );
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let mut search = Search::new(cx.budget());
+        let space = crate::swept::read_through::<Moved>(&b, &with, Apart::Left, &mut search, cx);
         let Err(space) = space else {
             unreachable!("the space is made: this needs another edit whose Boolean fails");
         };

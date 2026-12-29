@@ -286,6 +286,45 @@ impl<const D: usize> NurbsSurface<D> {
         Ok(self.extended_bounded(to)?.0)
     }
 
+    /// [`Self::extended`] with no joint: each end span an end of `to` lies past is lengthened to
+    /// it, its own polynomial over the longer span
+    /// ([`NurbsCurve::lengthened`](scx_nurbs::NurbsCurve::lengthened) on each line of the net). The
+    /// same surface to rounding, on as many spans as before: none is as thin as what `to` adds, so
+    /// the control points tell which way the whole of it faces.
+    ///
+    /// A direction with a period ([`NurbsSurface::period`]) that is lengthened loses it: past the old end
+    /// the result is that polynomial, and does not repeat. A direction `to` stays inside keeps its own.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`].
+    pub fn lengthened(&self, to: Extent2d) -> Result<Self> {
+        let d = self.domain();
+        let mut s = self.clone();
+        let mut periods = self.periods();
+        for (axis, have, want) in [
+            (ParamAxis::U, d.x_interval(), to.x_interval()),
+            (ParamAxis::V, d.y_interval(), to.y_interval()),
+        ] {
+            let kept = [want.min() >= have.min(), want.max() <= have.max()];
+            if kept != [true, true] {
+                let lines = s
+                    .lines(axis)?
+                    .lengthened(want)
+                    .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
+                s = s.with_lines(axis, lines, kept)?;
+                if let Some(period) = periods.get_mut(axis_index(axis)) {
+                    *period = None;
+                }
+            }
+        }
+        Ok(if s.domain() == d {
+            s
+        } else {
+            s.with_poles_of(self).with_periods_of(periods)
+        })
+    }
+
     /// [`Self::extended`], and a certified bound on how far each control coordinate of the
     /// result (homogeneous on a rational surface, the weights counted) is from the exact
     /// continuation's: [`CompatibleCurves::extended_bounded`](scx_nurbs::CompatibleCurves::extended_bounded)
@@ -1959,6 +1998,27 @@ mod tests {
         s.with_period(ParamAxis::V).unwrap()
     }
 
+    /// The tube lengthened along itself stays closed round, and is read past its cut as before; round it,
+    /// it is open and runs on straight past its end.
+    #[test]
+    fn lengthening_keeps_the_period_of_the_other_direction() {
+        let s = tube();
+        let long = |to: [f64; 4]| {
+            let to = Extent2d::from_bounds(to[0], to[1], to[2], to[3]).unwrap();
+            s.lengthened(to).unwrap()
+        };
+        let at = |s: &NurbsSurface<3>, uv| s.point(uv, [Approach::Above; 2]).unwrap();
+        let along = long([-1.0, 0.0, 4.0, 4.0]);
+        assert_eq!(along.periods(), [None, Some(4.0)]);
+        assert!(!along.steps_at_cut(ParamAxis::V));
+        assert_eq!(at(&along, [4.0, 4.5]), [0.5, 0.0, 4.0]);
+        let round = long([0.0, 0.0, 3.0, 5.0]);
+        assert_eq!(round.periods(), [None, None]);
+        assert_eq!(at(&round, [1.0, 4.5]), [0.0, -0.5, 1.0]);
+        assert_eq!(long([-1.0, 0.0, 4.0, 5.0]).periods(), [None, None]);
+        assert_eq!(long([1.0, 1.0, 2.0, 2.0]).periods(), s.periods());
+    }
+
     /// Lines dropped along the tube leave it closed round; dropped round it, they open it.
     #[test]
     fn spans_keep_the_period_of_the_other_direction() {
@@ -2439,6 +2499,11 @@ mod tests {
         let (grown, bound) = n.extended_ruled_bounded(to).unwrap();
         let exact = n.extended(to).unwrap();
         assert!(bound < 1e-10, "{bound}");
+        // lengthened over it, the same surface on the net it had: no joint
+        let long = n.lengthened(to).unwrap();
+        let shape = |s: &NurbsSurface<3>| (s.points().nrows(), s.points().ncols());
+        assert_eq!((long.domain(), shape(&long)), (exact.domain(), shape(&n)));
+        assert_eq!(n.lengthened(n.domain()).unwrap(), n);
         assert_eq!(grown.ruling_pairs().map(|p| p.len()), Some(5 + 2 * 3));
         let axis = grown.extrusion_within(1e-12).expect("still an extrusion");
         let d = Vec3::new(0.3, -0.2, 1.7);
@@ -2455,6 +2520,9 @@ mod tests {
                 let b = exact.point(uv, [Approach::Above; 2]).unwrap();
                 let gap = Point3::from(a).distance(Point3::from(b));
                 assert!(gap < 1e-11, "{uv:?}: {gap}");
+                let c = long.point(uv, [Approach::Above; 2]).unwrap();
+                let gap = Point3::from(c).distance(Point3::from(b));
+                assert!(gap < 1e-11, "lengthened, {uv:?}: {gap}");
             }
         }
         // The bound of the continuation (row PF6348), worked out apart from this code: the

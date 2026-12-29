@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
-use scx_p21::Instance;
 use scx_p21::protocol::Ap242Edition;
+use scx_p21::{Instance, Param};
 
 /// Every entity of AP242 Editions 1 to 4, one a line, by name. The first and the last edition that
 /// have it follow, as `2-4`, where they are not the first and the fourth.
@@ -40,11 +40,18 @@ impl Editions {
     }
 
     /// The first and the last edition that have all entity types of `e`; the last can be before
-    /// the first. `None` where one of them is in none.
+    /// the first. `None` where one of them is in none. A `GPS_FILTER` with a word of
+    /// `gps_filtration_enumeration` is of edition 4, where that type came in.
     pub(crate) fn all(&self, e: &Instance) -> Option<(Ap242Edition, Ap242Edition)> {
         let any = (Ap242Edition::First, Ap242Edition::Fourth);
         e.records().iter().try_fold(any, |(first, last), r| {
-            let (came, ended) = self.of(&r.name)?;
+            let (mut came, ended) = self.of(&r.name)?;
+            if r.name == "GPS_FILTER"
+                && let Some(Param::Typed { name, .. }) = r.params.first()
+                && name == "GPS_FILTRATION_ENUMERATION"
+            {
+                came = came.max(Ap242Edition::Fourth);
+            }
             Some((first.max(came), last.min(ended)))
         })
     }

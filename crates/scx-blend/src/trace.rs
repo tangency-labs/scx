@@ -306,6 +306,8 @@ pub struct Run {
     proofs: Proofs,
     /// [`Run::stops`].
     stops: bool,
+    /// [`Run::cut`].
+    cut: crate::earlier_cut::CutEdges,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -735,6 +737,11 @@ impl Run {
     #[must_use]
     pub const fn stops(&self) -> bool {
         self.stops
+    }
+
+    /// The edges that earlier passes of its blend cut short ([`crate::plan::Earlier::cut`]).
+    pub(crate) const fn cut(&self) -> &crate::earlier_cut::CutEdges {
+        &self.cut
     }
 
     /// Where its march read the rails' exits from their faces by samples: the decision site
@@ -5556,7 +5563,7 @@ struct Tracer<'a> {
     /// Per end of the edge, how far (3D) past it a round's rail runs before it crosses the
     /// other blend's at the pin's concave corner there ([`concave_crossing`]), `0` where there
     /// is none, or for a chamfer ([`Tracer::before_crossing`]).
-    to_crossing: [f64; 2],
+    to_crossing: [Past; 2],
     /// What the last piece before a tangent end owes, its balls not proved apart, carried to
     /// the run ([`Run::fold`]).
     fold: Option<Owed>,
@@ -5571,6 +5578,8 @@ struct Tracer<'a> {
     proofs: Proofs,
     /// [`closed::Rims::stops`], carried to the run ([`Run::stops`]).
     stops: bool,
+    /// [`closed::Rims::cut`], carried to the run ([`Run::cut`]).
+    cut: &'a crate::earlier_cut::CutEdges,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
@@ -6519,6 +6528,7 @@ impl TightZone<'_, '_> {
                 fits,
                 below: None,
                 sampled,
+                bend,
             }) if self.names && edge == self.edge.named() => {
                 let asked = self.blend(self.size.clone())?;
                 let named = self.named(&asked, fits, budget, stop)?;
@@ -6529,6 +6539,7 @@ impl TightZone<'_, '_> {
                     fits: named.fits,
                     below: (named.limit > 0.0).then_some(named.limit),
                     sampled,
+                    bend,
                 })
             }
             other => other,
@@ -6551,26 +6562,35 @@ fn fatal(cause: TraceError) -> Result<(), TraceError> {
 const RUN_ROOM: f64 = 1.25;
 
 /// How far past an open end the trace runs (3D, before the spine's speed and the caps), given
-/// WR-609's reach `reach` (`2 d_hi + r_hi`) and the first-order estimate `crossing` of where
-/// the rail meets the other blend's at the pin's concave corner there
-/// ([`concave_crossing`], `0` where it does not apply).
+/// WR-609's reach `reach` (`2 d_hi + r_hi`) and where the rail meets the other blend's at the
+/// pin's concave corner there ([`concave_crossing`], `0` where it does not apply).
 ///
-/// One choice made before the trace, never after one fails: where the estimate lies within
-/// the reach the reach stands; past it, the trace runs to the estimate and the reach again
-/// beyond it. That second reach is search room, not geometry: the estimate is first order
-/// (a curved rail can cross farther than its tangent does), and past the crossing the run
-/// needs the room any open end has. The step at `crossing == reach`, from `reach` to about
-/// twice it, is that room; below it WR-609 is unchanged, so a crossing the reach covers takes
-/// no more trace than before.
-fn search_reach(reach: f64, crossing: f64) -> f64 {
-    if crossing > reach {
-        reach + crossing
+/// One choice made before the trace, never after one fails. Between two rounds the trace runs to
+/// the crossing and the reach again beyond it, however near that is: the run is counted along the
+/// spine, which a rail does not keep pace with, and a trace that ends just short of the crossing
+/// has no mitre (row PF11522). Between others the reach stands if the estimate lies within it (a
+/// chamfer's net held along its rows may have no more to follow); past it, the trace runs to the
+/// estimate and the reach again beyond it. That second reach is search room, not geometry: past
+/// the crossing the run needs the room any open end has.
+// perf: a longer trace at a concave corner of two rounds
+fn search_reach(reach: f64, crossing: Past) -> f64 {
+    if crossing.far > reach || (crossing.rounds && crossing.far > 0.0) {
+        reach + crossing.far
     } else {
         reach
     }
 }
 
-/// The first-order estimate of how far (3D) past its end `v` (`[0, 1]`: its start or end)
+/// How far (3D) past an end of its edge a blend's rail meets the other blend's
+/// ([`concave_crossing`]); none is `0`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Past {
+    far: f64,
+    /// Whether both blends are rounds.
+    rounds: bool,
+}
+
+/// The estimate of how far (3D) past its end `v` (`[0, 1]`: its start or end)
 /// the rail of edge `e` on a support runs before it crosses the rail of the other blended edge
 /// there (row `PF5799`), where `v` is the pin's concave corner of that support between the
 /// two ([`crate::corner::concave_turn`]: three edges, the other asked). The pin meets the two
@@ -6586,6 +6606,12 @@ fn search_reach(reach: f64, crossing: f64) -> f64 {
 /// built it and asked it ([`closed::Rims::asked_chain`]), measured as that chain's trace
 /// measures it ([`crate::wedge::measured`], [`crate::chamfer_section::on_chain`]). Offsets
 /// are matched to faces by id, so the links' fin orders do not matter.
+///
+/// Where both are rounds of one radius on every face, one ball touches the support and both blends'
+/// other faces, and its foot on the support is where the rails cross ([`one_ball_crossing`]): how
+/// far that stands from `v` is taken where it is farther than the tangents' crossing (row PF11522:
+/// near the largest size that has a mitre the rails turn along each other, and cross at almost
+/// twice the tangents' distance).
 ///
 /// `Ok(0.0)` where it does not apply or does not read: `v` is no such corner, the other's
 /// chain or ask is not given (rims made outside a plan), its offsets vary along it (held
@@ -6607,9 +6633,9 @@ fn concave_crossing(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, TraceError> {
+) -> Result<Past, TraceError> {
     let Some(vx) = body.vertex(v) else {
-        return Ok(0.0);
+        return Ok(Past::default());
     };
     let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
     let others: Vec<EdgeId> = edges
@@ -6618,12 +6644,17 @@ fn concave_crossing(
         .filter(|&x| x != e && rims.is_asked(x))
         .collect();
     let ([_, _, _], [other]) = (edges.as_slice(), others.as_slice()) else {
-        return Ok(0.0);
+        return Ok(Past::default());
     };
     let other = *other;
     let Some((neighbour, k)) = rims.asked_chain(other) else {
-        return Ok(0.0);
+        return Ok(Past::default());
     };
+    let circle = |s: Section| matches!(s, Section::Circle);
+    let rounds = circle(neighbour.section)
+        && rims
+            .asked_chain(e)
+            .is_some_and(|(own, _)| circle(own.section));
     // the neighbour's offsets, as its own trace measures them (a stop asked before then ends
     // the run here, as the measurement may not look)
     stop.check()?;
@@ -6636,7 +6667,7 @@ fn concave_crossing(
         stop,
     ) {
         Ok(m) => m.value,
-        Err(cause) => return fatal(cause).map(|()| 0.0),
+        Err(cause) => return fatal(cause).map(|()| Past::default()),
     };
     let mut measured = measured;
     let sizes = neighbour.chain.link_sizes(body, &neighbour.size);
@@ -6652,7 +6683,7 @@ fn concave_crossing(
         budget,
         stop,
     ) {
-        return fatal(cause).map(|()| 0.0);
+        return fatal(cause).map(|()| Past::default());
     }
     // a stop or a spent budget on any link's or run's read ends the run, whichever link the
     // estimate reads (row PF5799, t2 1218zzGA); the budget's spend is rechecked as well, as a
@@ -6669,11 +6700,11 @@ fn concave_crossing(
     }
     stop.check()?;
     let (Some(m), Some(size)) = (measured.get(k), sizes.get(k)) else {
-        return Ok(0.0);
+        return Ok(Past::default());
     };
     let mid = match &m.reading {
         Ok(r) => *r,
-        Err(cause) => return fatal(*cause).map(|()| 0.0),
+        Err(cause) => return fatal(*cause).map(|()| Past::default()),
     };
     // a chain that holds its setbacks at every station ([`run`]'s held chain, rows PF5512,
     // PF5145) has no fixed offsets to read
@@ -6692,7 +6723,7 @@ fn concave_crossing(
             Ok(None)
         )
     {
-        return Ok(0.0);
+        return Ok(Past::default());
     }
     // as the neighbour's run takes them: measured on its faces' curves where its chain
     // takes that, else turned into offsets once at its chain's wedge (row BL54a)
@@ -6705,7 +6736,7 @@ fn concave_crossing(
             neighbour.section,
         ) {
             Ok(at) => at.offsets,
-            Err(_) => return Ok(0.0),
+            Err(_) => return Ok(Past::default()),
         },
     };
     let [p0, p1] = mid.faces;
@@ -6715,7 +6746,7 @@ fn concave_crossing(
     let [g0, g1] = offsets;
     let ours = [(f0, g0), (f1, g1)];
     let (Ok((oc, [o0, o1])), Ok((_, [ta, tb]))) = (curve_of(body, other), curve_of(body, e)) else {
-        return Ok(0.0);
+        return Ok(Past::default());
     };
     let tv = if end == 0 { ta } else { tb };
     let ov = if (oc.point(o0) - vx.point()).length() <= (oc.point(o1) - vx.point()).length() {
@@ -6777,10 +6808,88 @@ fn concave_crossing(
             -(so - se * na.dot(nb)) / na.dot(b)
         };
         if past.is_finite() && past > 0.0 {
-            return Ok(past);
+            let (out, across) = if x == e { (a, na) } else { (b * -1.0, nb) };
+            let near = vx.point() + out * past + across * se;
+            let at = [(e, tv, ours), (other, ov, theirs)];
+            let foot = if rounds {
+                one_ball_crossing(body, face, at, near, budget, stop)?
+            } else {
+                None
+            };
+            let far = foot.map_or(past, |x| past.max((x - vx.point()).length()));
+            return Ok(Past { far, rounds });
         }
     }
-    Ok(0.0)
+    Ok(Past::default())
+}
+
+/// An edge at a corner: its id, its parameter there and its offsets by face.
+type AtCorner = (EdgeId, f64, [(FaceId, f64); 2]);
+
+/// The foot on `face` of the one ball that touches it and the other face of each of the two edges
+/// `at` that meet at a corner of `face`, by Newton from the ball over `near`
+/// ([`crate::turn::rail_x::ball_on`]). `None` where the four offsets are not one, a face is
+/// procedural (moving it into the solve's frame makes its net again, at a cost not known before)
+/// or no such ball is found: nothing is proved, it sizes a search.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from any reading.
+// perf: one ball's solve at each end of a blend at a concave corner
+fn one_ball_crossing(
+    body: &Brep,
+    face: FaceId,
+    at: [AtCorner; 2],
+    near: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, TraceError> {
+    let [(_, _, [(_, r), _]), _] = at;
+    let one = |(_, o): &(FaceId, f64)| (o - r).abs() <= f64::EPSILON * r;
+    if !(r > 0.0) || !at.iter().all(|(_, _, offs)| offs.iter().all(one)) {
+        return Ok(None);
+    }
+    // each edge's other face, a point between its two faces as its ball stands, and the way
+    // into that other face, on the ball's side of `face`
+    let mut sides = Vec::with_capacity(2);
+    for (edge, t, _) in at {
+        let m = match read(body, edge, t, budget, stop) {
+            Ok(m) => m,
+            Err(cause) => return fatal(cause).map(|()| None),
+        };
+        let [f0, f1] = m.faces;
+        let [i0, i1] = m.into;
+        let (far, into) = if f0 == face { (f1, i1) } else { (f0, i0) };
+        let Some(far) = body.face(far) else {
+            return Ok(None);
+        };
+        sides.push((far.surface(), m.p + (i0 + i1) * (0.5 * r), into));
+    }
+    let (Some(support), [(sa, in_a, into), (sb, in_b, _)]) = (body.face(face), sides.as_slice())
+    else {
+        return Ok(None);
+    };
+    let support = support.surface();
+    if [support, *sa, *sb]
+        .iter()
+        .any(|s| matches!(s, Surface::Procedural(_)))
+    {
+        return Ok(None);
+    }
+    match crate::turn::rail_x::ball_on(
+        [support, sa, sb],
+        support,
+        r,
+        (near, near + *into * r),
+        [*in_a, *in_b],
+        budget,
+        stop,
+    ) {
+        Ok(foot) => Ok(foot),
+        Err(crate::corner::CornerError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(crate::corner::CornerError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7166,10 +7275,10 @@ fn run<R: Reach>(
         .map(|((t, side), _)| spine.jet::<0>(t, side).point)
         .collect();
     // an open end at the pin's concave corner of a support it shares with another blended
-    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
+    // edge (row `PF5799`): the estimate of where the two blends' rails on it
     // cross sizes the trace past it ([`search_reach`])
     let vertices = e.ends(body)?;
-    let mut to_crossing = [0.0; 2];
+    let mut to_crossing = [Past::default(); 2];
     for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
         if join.is_none() {
             *c = concave_crossing(
@@ -7446,13 +7555,12 @@ fn run<R: Reach>(
         // distance). The trace's run is a parameter, the curve's a length: [`RUN_ROOM`] more for
         // what the spine's speed changes on the way
         let far: [f64; 2] = core::array::from_fn(|i| {
-            let pick = |x: [f64; 2]| x.get(i).copied().unwrap_or(0.0);
             let (t, side) = if i == 0 {
                 (ta, Approach::Above)
             } else {
                 (tb, Approach::Below)
             };
-            let own = search_reach(reach, pick(to_crossing));
+            let own = search_reach(reach, to_crossing.get(i).copied().unwrap_or_default());
             let own = vertices.get(i).map_or(own, |&v| own.max(to_side(v)));
             let asked = on.get(i).copied().flatten().map_or(0.0, |o| {
                 (o - t).abs() * spine.jet::<1>(t, side).d[0].length()
@@ -7870,12 +7978,13 @@ fn run<R: Reach>(
         exits: None,
         held: Arc::default(),
         exit_past_end: None,
-        to_crossing: [0.0; 2],
+        to_crossing: [Past::default(); 2],
         fold: None,
         rim: measured,
         on_meeting,
         proofs: rims.proofs(),
         stops: rims.stops(),
+        cut: rims.cut(),
         grown: None,
         stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
@@ -7947,7 +8056,7 @@ fn run<R: Reach>(
     let flat = |s: &Support| room::flat_net(s.surface());
     let carried = asked.held_law(section) && !tracer.blend.whole_supports().iter().all(flat);
     for (slot, crossing) in tracer.flat_past.iter_mut().zip(to_crossing) {
-        if carried && crossing > 0.0 {
+        if carried && crossing.far > 0.0 {
             let by = search_reach(reach, crossing);
             for (d, s) in slot.iter_mut().zip(tracer.blend.whole_supports()) {
                 *d = room::flat_past(s.surface(), by, stop).map_err(|_| TraceError::Stopped)?;
@@ -7986,7 +8095,7 @@ fn run<R: Reach>(
     let apart = crate::runout::open_turn_past(body, e, &links);
     let within_turn = |by: f64| turn.map_or(by, |turn| by.min(turn));
     let limit =
-        |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
+        |join: Option<VertexId>, across: bool, t: f64, dir: f64, (crossing, side): (Past, f64)| {
             let closing = if dir < 0.0 { closing_low } else { closing_high };
             match join {
                 Some(_) if !across => t,
@@ -8004,9 +8113,9 @@ fn run<R: Reach>(
             across[0],
             ta,
             -1.0,
-            [to_crossing[0], to_side[0]],
+            (to_crossing[0], to_side[0]),
         ),
-        limit(end_join, across[1], tb, 1.0, [to_crossing[1], to_side[1]]),
+        limit(end_join, across[1], tb, 1.0, (to_crossing[1], to_side[1])),
     ];
     // row PF1992 (t2 1221zzQZ item 1): the same limits with no reach, for the run on past a
     // net's open end, where the supports' grown domains take the reach's place ([`room`])
@@ -8092,6 +8201,16 @@ fn run<R: Reach>(
     // there instead (a loft's, on its end face) the chamfer runs on as at any other end
     for ((l, c), t) in lims.iter_mut().zip(&mut caps).zip([ta, tb]) {
         if kept.get(usize::from(t > tm)) == Some(&true) && turns_over(body, e, t, budget, stop)? {
+            (*l, *c) = (t, t);
+        }
+    }
+    // beside a bend tighter than the round it ends on its section there, where the bend's corner
+    // begins (row PF11513): just past it the round turns over
+    for (((l, c), t), v) in (lims.iter_mut().zip(&mut caps))
+        .zip([ta, tb])
+        .zip(e.ends(body)?)
+    {
+        if rims.holds(e, v) {
             (*l, *c) = (t, t);
         }
     }
@@ -8276,6 +8395,7 @@ fn run<R: Reach>(
                     fits,
                     below,
                     sampled: Some(Owed::BallNotEnclosed),
+                    bend: None,
                 });
             }
             // a ball that folds inside its round alone leaves a round that crosses itself along
@@ -8363,6 +8483,7 @@ fn run<R: Reach>(
                 unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
                 stops: tracer.stops,
+                cut: tracer.cut.clone(),
                 lims: m.lims,
                 room: None,
                 held_at: None,
@@ -10812,6 +10933,7 @@ fn first_solved<S>(
                 fits,
                 below: None,
                 sampled,
+                bend: None,
             },
             None => TraceError::Station { edge: e, cause },
         }
@@ -11344,6 +11466,7 @@ fn first_reads(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
     }
@@ -11709,6 +11832,7 @@ fn march_run<R: Reach>(
         unrolled: tracer.unrolled,
         proofs: tracer.proofs,
         stops: tracer.stops,
+        cut: tracer.cut.clone(),
         lims,
         room: Some(room::Room {
             caps,
@@ -15845,13 +15969,15 @@ impl<'a> Tracer<'a> {
 
     /// Whether `t`, past the edge's end toward `dir`, stands before the place where
     /// this blend's rail crosses the other's at the concave corner there (row `PF7426`):
-    /// within the first-order estimate ([`concave_crossing`]) and half as far again, the
+    /// within the estimate ([`concave_crossing`]) and half as far again, the
     /// extension factor's room ([`scx_surface::blend::SURFACE_EXTENSION`]) for a rail that
     /// bends: how far to look, no proof that they cross. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
     /// run's limit and what the corner makes of the rails are not changed.
     fn before_crossing(&self, t: f64, dir: f64) -> bool {
         let k = usize::from(dir > 0.0);
-        let (Some(&c), Some(&end)) = (self.to_crossing.get(k), self.edge_t.get(k)) else {
+        let (Some(&Past { far: c, .. }), Some(&end)) =
+            (self.to_crossing.get(k), self.edge_t.get(k))
+        else {
             return false;
         };
         if !(c > 0.0) || (t - end) * dir < 0.0 {
@@ -19953,12 +20079,13 @@ mod tests {
                 exits: None,
                 held: Arc::default(),
                 exit_past_end: None,
-                to_crossing: [0.0; 2],
+                to_crossing: [Past::default(); 2],
                 fold: None,
                 rim: None,
                 on_meeting: false,
                 proofs: Proofs::Sample,
                 stops: false,
+                cut: crate::earlier_cut::CutEdges::none(),
                 grown: None,
                 stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
@@ -21403,12 +21530,13 @@ mod tests {
             exits: None,
             held: Arc::default(),
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [Past::default(); 2],
             fold: None,
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
             stops: false,
+            cut: crate::earlier_cut::CutEdges::none(),
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -23493,12 +23621,13 @@ mod tests {
             exits: None,
             held: Arc::default(),
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [Past::default(); 2],
             fold: None,
             rim: None,
             on_meeting: false,
             proofs: Proofs::Prove,
             stops: false,
+            cut: crate::earlier_cut::CutEdges::none(),
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -24299,20 +24428,20 @@ mod tests {
     }
 
     /// Row `PF5799`: the search past a concave corner's open end is WR-609's reach where the
-    /// crossing estimate lies within it, and that estimate and the reach again (search room)
-    /// past it: one choice up front, with its step at the reach. The values are the rb 0.75
-    /// lean joint's (disc chamfer 0.05, its reach 0.186603), with the wall chamfered 0.02,
-    /// 0.05 and 0.1 (estimates 0.141679, 0.387856, 0.798152).
+    /// crossing's estimate lies within it, and that estimate and the reach again (search room)
+    /// past it. Row `PF11522`: between two rounds, it and the reach again however
+    /// near it is. The values are the rb 0.75 lean joint's (disc chamfer 0.05, its reach
+    /// 0.186603), with the wall chamfered 0.02, 0.05 and 0.1.
     #[test]
-    fn a_concave_corner_s_search_is_the_reach_until_the_crossing_passes_it() {
-        let reach = 0.186_603;
-        assert_eq!(search_reach(reach, 0.0), reach);
-        assert_eq!(search_reach(reach, 0.141_679), reach);
-        assert_eq!(search_reach(reach, reach), reach);
+    fn a_concave_corner_s_search_is_the_reach_until_an_estimate_passes_it() {
+        let reach: f64 = 0.186_603;
         let over = f64::from_bits(reach.to_bits() + 1);
-        assert_eq!(search_reach(reach, over), reach + over);
-        assert_eq!(search_reach(reach, 0.387_856), reach + 0.387_856);
-        assert_eq!(search_reach(reach, 0.798_152), reach + 0.798_152);
+        assert_eq!(search_reach(reach, Past::default()), reach);
+        for far in [0.141_679, reach, over, 0.387_856, 0.798_152] {
+            let past = if far > reach { reach + far } else { reach };
+            assert_eq!(search_reach(reach, Past { far, rounds: false }), past);
+            assert_eq!(search_reach(reach, Past { far, rounds: true }), reach + far);
+        }
     }
 
     /// The rb 0.75 lean joint (`tests/lean_cylinders_joint.rs`): cylinder `a` of radius 1
@@ -24551,7 +24680,7 @@ mod tests {
             &mut Budget::unlimited(),
             &stop,
         );
-        assert_eq!(got, Ok(0.0));
+        assert_eq!(got, Ok(Past::default()));
         let rims = closed::Rims::new(&body)
             .asked(&asked)
             .asked_chains(vec![closed::AskedChain {

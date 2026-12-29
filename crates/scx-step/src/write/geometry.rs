@@ -47,8 +47,14 @@ fn placement(f: &Frame, sign: f64) -> Placement {
 
 /// Distinct knots with their multiplicities, from a full knot vector.
 fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
-    let (mut knots, mut mults) = (Vec::<f64>::new(), Vec::<usize>::new());
-    for &k in full {
+    let (mut knots, mut mults) = (Vec::new(), Vec::new());
+    count_knots(full, &mut knots, &mut mults);
+    (knots, mults)
+}
+
+/// Adds `more` of a full knot vector to its distinct `knots` and their multiplicities.
+fn count_knots(more: &[f64], knots: &mut Vec<f64>, mults: &mut Vec<usize>) {
+    for &k in more {
         match (knots.last(), mults.last_mut()) {
             (Some(&last), Some(m)) if last == k => *m += 1,
             _ => {
@@ -57,7 +63,6 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
             }
         }
     }
-    (knots, mults)
 }
 
 /// The finest resolution, in mm, that a file of this mapping states by default: IGES's 1e-6. STEP
@@ -276,21 +281,83 @@ fn largest<'a>(points: impl Iterator<Item = &'a [f64; 3]>) -> f64 {
 /// the knots are clamped, are one point ([`one_point`]). It goes no farther from its start than
 /// its control points do. Anything else is not known without searching the curve and is written
 /// `.U.`.
-fn closed_flag(n: &NurbsCurve<3>) -> Logical {
+///
+/// `None` where `pay` ends it ([`spline`]).
+fn closed_flag(n: &NurbsCurve<3>, pay: &mut dyn FnMut(usize) -> bool) -> Option<Logical> {
     let (Some(&first), Some(&last)) = (n.points().first(), n.points().last()) else {
-        return Logical::Unknown;
+        return Some(Logical::Unknown);
     };
     if !n.knot_vector().is_clamped() {
-        return Logical::Unknown;
+        return Some(Logical::Unknown);
     }
-    let far = largest(n.points().iter());
+    let from = |p: &[f64; 3]| Point3::from(first).distance(Point3::from(*p));
+    let (mut far, mut most) = (0.0_f64, 0.0_f64);
+    for some in n.points().chunks(BLOCK) {
+        pay(some.len()).then_some(())?;
+        far = far.max(largest(some.iter()));
+        most = some.iter().map(from).fold(most, f64::max);
+    }
     let least = least(n.knot_vector().ends(), far, |t| {
         n.point(t, Approach::Above).ok()
     });
-    let from = |p: &[f64; 3]| Point3::from(first).distance(Point3::from(*p));
-    let most = n.points().iter().map(from).fold(0.0, f64::max);
     let gap = from(&last);
-    one_point([least, most], far, Some(gap), gap)
+    Some(one_point([least, most], far, Some(gap), gap))
+}
+
+/// How many knots, weights or control points of a spline are gone through at a time.
+const BLOCK: usize = 1_024;
+
+/// The STEP form of a spline ([`curve`]). `pay` is told how many knots, weights or control points
+/// come next, before they are looked at, and says whether to go on: `None` where it says no.
+///
+/// They come [`BLOCK`] at a time, but for the points and weights of a rational spline, which are
+/// also looked at once whole ([`curve_written`]).
+pub(crate) fn spline(
+    n: &NurbsCurve<3>,
+    pay: &mut dyn FnMut(usize) -> bool,
+) -> Option<Result<BSplineCurve, Unwritable>> {
+    // The points, the products and the weights, and as many again where they are rewritten.
+    if n.weights().is_some() && !pay(6 * n.points().len()) {
+        return None;
+    }
+    let n = match curve_written(n) {
+        Ok(n) => n,
+        Err(why) => return Some(Err(why)),
+    };
+    let (mut knots, mut multiplicities) = (Vec::new(), Vec::new());
+    for some in n.knots().chunks(BLOCK) {
+        pay(some.len()).then_some(())?;
+        count_knots(some, &mut knots, &mut multiplicities);
+    }
+    let mut points = Vec::new();
+    for some in n.points().chunks(BLOCK) {
+        pay(some.len()).then_some(())?;
+        points.extend_from_slice(some);
+    }
+    let mut weights = n.weights().map(|_| Vec::new());
+    if let (Some(all), Some(own)) = (&mut weights, n.weights()) {
+        for some in own.chunks(BLOCK) {
+            pay(some.len()).then_some(())?;
+            all.extend_from_slice(some);
+        }
+    }
+    let closed = closed_flag(&n, pay)?;
+    Some(Ok(BSplineCurve {
+        degree: n.degree(),
+        // A straight segment never crosses itself; any other is not known without a search.
+        self_intersect: if n.degree() == 1 && points.len() == 2 {
+            Logical::False
+        } else {
+            Logical::Unknown
+        },
+        weights,
+        points,
+        knots,
+        multiplicities,
+        form: CurveForm::Unspecified,
+        closed,
+        knot_spec: KnotSpec::Unspecified,
+    }))
 }
 
 /// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure of its lines in that
@@ -386,27 +453,9 @@ pub fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
             semi_imag_axis: k.semi_y().mm(),
         },
         Curve::Nurbs(n) => {
-            let n = &*curve_written(n)?;
-            let full = n.knots();
-            let (knots, multiplicities) = distinct(full);
-            let points: Vec<[f64; 3]> = n.points().to_vec();
-            let closed = closed_flag(n);
-            g::Curve::BSpline(Box::new(BSplineCurve {
-                degree: n.degree(),
-                weights: n.weights().map(<[f64]>::to_vec),
-                points,
-                knots,
-                multiplicities,
-                form: CurveForm::Unspecified,
-                closed,
-                // A straight segment never crosses itself; any other is not known without a search.
-                self_intersect: if n.degree() == 1 && n.points().len() == 2 {
-                    Logical::False
-                } else {
-                    Logical::Unknown
-                },
-                knot_spec: KnotSpec::Unspecified,
-            }))
+            // Nothing ends it here.
+            let made = spline(n, &mut |_| true).unwrap_or(Err(Unwritable::Curve));
+            g::Curve::BSpline(Box::new(made?))
         }
         _ => return Err(Unwritable::Curve),
     })

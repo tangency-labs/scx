@@ -337,7 +337,13 @@ pub enum BuildError {
         beside: u64,
     },
     /// The records do not make a valid body.
-    Unfinished(FinishCause),
+    Unfinished {
+        /// The face of the file the cause is at (the pin's `name_record_face`), where it names
+        /// one: its own ids are the body's, which was not made.
+        face: Option<u64>,
+        /// The cause.
+        cause: FinishCause,
+    },
     /// Closing gaps (SP4): the stitch of the faces refused or could not finish, as for a
     /// gap past the allowance that leaves an edge open. Its operand and entity name the
     /// sheets of the faces, not the file's entities.
@@ -436,7 +442,7 @@ impl BuildError {
             | Self::EitherHalf { .. }
             | Self::Folded { .. }
             | Self::RingCloses { .. }
-            | Self::Unfinished(_)
+            | Self::Unfinished { .. }
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
             Self::Curveless { cause, .. } => cause.kind(),
@@ -481,7 +487,7 @@ impl BuildError {
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
             Self::Folded { .. } => "step_folded_faces",
-            Self::Unfinished(c) => c.name(),
+            Self::Unfinished { cause, .. } => cause.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Solid { cause, .. } => cause.name(),
             Self::Area { cause, .. } => cause.name(),
@@ -587,7 +593,13 @@ impl fmt::Display for BuildError {
                 f,
                 "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
             ),
-            Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
+            Self::Unfinished { face, cause } => {
+                write!(f, "the body is not valid: ")?;
+                if let Some(face) = face {
+                    write!(f, "face #{face}: ")?;
+                }
+                write!(f, "{cause}")
+            }
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Solid { entity, cause } => write!(f, "solid #{entity}: {cause}"),
             Self::Area { entity, cause } => write!(f, "area #{entity}: {cause}"),
@@ -1684,7 +1696,7 @@ impl scx_brep::Located for BuildError {
         match self {
             Self::Curveless { cause, .. } => cause.loci(),
             Self::Pcurve { cause, .. } => cause.loci(),
-            Self::Unfinished(c0) => c0.loci(),
+            Self::Unfinished { cause, .. } => cause.loci(),
             Self::Stitch(c0) => c0.loci(),
             Self::Mass { cause, .. } => cause.loci(),
             Self::Tree { cause, .. } => cause.loci(),

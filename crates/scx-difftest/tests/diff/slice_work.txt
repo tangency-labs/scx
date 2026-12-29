@@ -41,9 +41,9 @@ interleaved-grids-4 5307
 interleaved-grids-8 22011
 lo-delete-boss 0
 lo-dome-box-top 28
-lo-move-top-in 35
-lo-move-top-out 26
-lo-move-wall-out 26
+lo-move-top-in 49
+lo-move-top-out 44
+lo-move-wall-out 44
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 895
@@ -51,7 +51,9 @@ s7-all-subtract-2-cubes 1086
 s7-all-union-3-cubes 916
 s7-all-union-chain-3-spheres 73
 s7-all-union-chain-5-boxes 1996
-s7-blend-box-edge 72
+# 77 before PF11232 and PF11545, 72 when last recorded: 4 more to look for a window's ceiling past the edge's two
+# open ends, 2 more to see whether a hole stands in an earlier round
+s7-blend-box-edge 83
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 s7-blend-cylinder-rim 74
 s7-boolean-union-3-spheres-folded 73

@@ -6,11 +6,12 @@
 //! higher. Where that point comes to stand on the blend's other end, the face is pinched there: its
 //! boundary meets itself in the middle of an edge, though the volume is right and no two faces
 //! cross. So each such point is held against the other end as it is made: each of its edges'
-//! curves over the edge's own span, or a cap's plane. The blend goes on only where the point is
-//! shown farther off than the reach that makes two points one, every distance enclosed and its lower
-//! end taken. Within the reach, on either side, it is refused, and so it is where nothing is shown:
-//! an end with no edges yet and no one plane cap, or a place so far from the origin that rounding
-//! there is as wide as the reach.
+//! curves over the edge's own span, a cap's plane, or the one point a blend closes to where its
+//! size runs to zero, which has no edge and no cap (row `PF11608`). The blend goes on only where
+//! the point is shown farther off than the reach that makes two points one, every distance enclosed
+//! and its lower end taken. Within the reach, on either side, it is refused, and so it is where
+//! nothing is shown: an end of some width with no edges yet and no one plane cap, or a place so far
+//! from the origin that rounding there is as wide as the reach.
 
 use std::collections::BTreeMap;
 
@@ -51,7 +52,7 @@ pub(crate) fn none_pinched(
             stop.check()?;
             budget.charge(1)?;
             let [a, b] = face.ends();
-            for (near, far) in [(a, b), (b, a)] {
+            for (near, (far, at)) in [(a, (b, 1)), (b, (a, 0))] {
                 let FaceEnd::Cuts { edges, cuts, .. } = near else {
                     continue;
                 };
@@ -73,9 +74,16 @@ pub(crate) fn none_pinched(
                     stop.check()?;
                     budget.charge(1)?;
                     let p = met(before, after);
-                    let clear = match cap {
-                        Some(cap) => off_plane(&p, &cap.plane, reach),
-                        None => off_ribs(&p, far, reach, budget, stop)?,
+                    let clear = match (cap, far) {
+                        (Some(cap), _) => off_plane(&p, &cap.plane, reach),
+                        (None, FaceEnd::Corner { .. }) => {
+                            let ends = face.rails().each_ref().map(|r| {
+                                let over = r.over();
+                                (r.curve(), if at == 0 { over.min() } else { over.max() })
+                            });
+                            off_point(&p, ends, reach)
+                        }
+                        (None, _) => off_ribs(&p, far, reach, budget, stop)?,
                     };
                     if !clear {
                         return Err(InsertError::Geom {
@@ -168,6 +176,21 @@ fn off_plane(p: &Met, cap: &Surface, reach: f64) -> bool {
         Ivl::difference(p.at.z, o.z),
     );
     ((from + p.off).dot(n) / n.norm()).mig() > reach
+}
+
+/// Whether `p` is shown farther than `reach` from the point `rails` run together to at the
+/// parameters given, the whole of the blend's end where its size is zero (row `PF11608`). Not where the two are
+/// not shown to end within `reach` of each other, one point of the body: the end then has a width,
+/// and what closes it is not known here. A section between two ends so close spans less than half a
+/// turn and lies no farther from either than the other does: that much is taken off too.
+fn off_point(p: &Met, [(c0, t0), (c1, t1)]: [(&Curve, f64); 2], reach: f64) -> bool {
+    let at = c0.point(t0);
+    let end = Met {
+        at,
+        off: c0.point_about(Ivl::from(t0), at),
+    };
+    let gap = apart(&end, c1, t1, t1).hi;
+    gap <= reach && (apart(p, c0, t0, t0) - Ivl::from(gap)).lo > reach
 }
 
 /// Whether `p` is shown farther than `reach` from every edge of the end `far`; not where it has none.
@@ -354,6 +377,32 @@ mod tests {
             assert_eq!(off_plane(&at(0.0, 2e-5, 0.0), &cap, REACH), near);
             assert!(off_plane(&at(0.0, 1.0, 0.0), &cap, REACH));
         }
+    }
+
+    /// A blend that closes to a point (row `PF11608`) is held against that point; two rails that end
+    /// apart are no point, however far off they are.
+    #[test]
+    fn a_zero_end_is_one_point() {
+        let line = |y: f64, toward: f64| {
+            let from = Point3::new(0.0, y, 0.0);
+            Curve::Line(Line::new(from, Vec3::new(1.0, toward, 0.0)).unwrap())
+        };
+        let (a, b) = (line(0.0, 0.5), line(0.0, -0.5));
+        let zero = [(&a, 0.0), (&b, 0.0)];
+        assert!(off_point(&at(1.0, 0.0, 0.0), zero, REACH));
+        assert!(off_point(&at(1.2e-5, 0.0, 0.0), zero, REACH));
+        assert!(!off_point(&at(0.8e-5, 0.0, 0.0), zero, REACH));
+        assert!(!off_point(&at(0.0, 0.0, 0.0), zero, REACH));
+        // a gap within the reach is one point too, and is taken off the distance
+        let near = line(0.5e-5, -0.5);
+        let close = [(&a, 0.0), (&near, 0.0)];
+        assert!(off_point(&at(1.6e-5, 0.0, 0.0), close, REACH));
+        assert!(!off_point(&at(1.4e-5, 0.0, 0.0), close, REACH));
+        assert!(!off_point(
+            &at(9.0, 0.0, 0.0),
+            [(&a, 1.0), (&b, 1.0)],
+            REACH
+        ));
     }
 
     /// What the point itself is rounded by counts too.

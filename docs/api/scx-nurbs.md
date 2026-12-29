@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 408 (408 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 409 (409 with a doc comment)
 
 ### Entry-point functions
 
@@ -129,6 +129,7 @@
 | `CompatibleCurves::split_direct` | `fn split_direct(&self, u: f64) -> Result<(Self, Self)>` | [curves.rs](../../crates/scx-nurbs/src/curves.rs) | `CompatibleCurves::split` inserting with the direct factors: `NurbsCurve::split` as `NurbsCurve::trimmed_direct` cuts (the pin's `eval::pcurve::insert_guide_knot`, which its guide restriction `segment_guide` cuts each row of a chart with, PF1828). |
 | `CompatibleCurves::elevate` | `fn elevate(&self, times: usize) -> Result<Self>` | [curves.rs](../../crates/scx-nurbs/src/curves.rs) | Every curve with its degree raised by `times`: `NurbsCurve::elevate` of each, with the same conditions, errors and accuracy. |
 | `CompatibleCurves::extended` | `fn extended(&self, to: Extent1d) -> Result<Self>` | [extend.rs](../../crates/scx-nurbs/src/extend.rs) | Every curve continued over a domain that covers `to`: `NurbsCurve::extended` of each, bit for bit, with the same conditions and errors (a weight's index is within its curve). |
+| `CompatibleCurves::lengthened` | `fn lengthened(&self, to: Extent1d) -> Result<Self>` | [extend.rs](../../crates/scx-nurbs/src/extend.rs) | Every curve with its end spans lengthened over `to`, no joint left: `NurbsCurve::lengthened` of each, with the same conditions and errors (a weight's index is within its curve). |
 | `CompatibleCurves::extended_bounded` | `fn extended_bounded(&self, to: Extent1d, err: f64) -> Result<(Self, f64)>` | [extend.rs](../../crates/scx-nurbs/src/extend.rs) | `Self::extended`, and a certified bound on how far each control coordinate of the result (homogeneous on rational curves, the weights counted) is from the exact continuation's of curves whose coordinates are each within `err` of these (module docs): `err` where nothing is continued. |
 | `scx_nurbs::ConicDegree` | `enum ConicDegree` | [conic.rs](../../crates/scx-nurbs/src/conic.rs) | The degree of a conic's form (the pin's `ConicType`). |
 | `scx_nurbs::CurveShape` | `enum CurveShape` | [shape.rs](../../crates/scx-nurbs/src/shape.rs) | The answer of `NurbsCurve::shape`. |

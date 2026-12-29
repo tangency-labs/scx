@@ -1102,18 +1102,16 @@ put on a face of a block in place of its own items, is written and reads back eq
 centres are not written back there; `a_centre_of_several_faces_is_written_with_its_plane_or_axis`
 does that on bodies of its own.
 
-**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on) has what it is
+**A tolerance's filter** (12-26). A `GPS_FILTRATION_SPECIFICATION` (from edition 2 on; the words
+of its filters from edition 4 on) has what it is
 of as its first attribute, a tolerance, a shape aspect or a property, and a list of `GPS_FILTER`s as
 its second; each of these has a word and a list of measures. One of a tolerance is a `Loss::Filter`
 of that tolerance, read or skipped, for each filter: the specification, the filter, the word and the
 values that are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
 reference is followed past the values, so a ring ends there. The lists count as looked at, as all
-that records share. The record does not hold the filter: the schema does not say which measures a
-word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
-two kinds stay in `unused/kinds.rs`' groups, where an import still counts them and `nets.rs` takes
-them: the filter is written back with its tolerance as the file had it, in edition 2 or later, or
-listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
-group, as the file does not say that it is of the tolerance.
+that records share. The schema does not say which measures each word requires or what
+each position means. The reader keeps the original records available to `nets`. A filter of the
+feature or property is independent of one attached directly to the tolerance.
 
 **Reading the filters of a frame (issue 937).** The
 [AP242 edition 4 EXPRESS long form](https://standards.iso.org/iso/ts/10303/-442/ed-7/tech/express/mim_lf.exp)
@@ -1127,16 +1125,69 @@ length a nesting index.
 
 `FrameIds::filters` belongs to the source frame, including a lower frame. An empty list
 means no specification was stated for it. A broken reference or an unrecognised type gives
-`FilterKind::Unread` on that frame. An unread parameter keeps its place. Writing the
-editable tolerance alone still drops the filter, so the loss report keeps `Loss::Filter`.
+`FilterKind::Unread` on that frame. An unread parameter keeps its place. `Loss::Filter` still
+identifies the original records that need to be preserved or replaced.
 
 The limit of 64 losses per record does not limit the frame's filters. The reader allows
 `16 × (entity count + 1024)` entries across the file and as many measures separately.
 Where a measure list does not fit, the entry keeps its references and kind with
-`truncated` set. A shorter list later can still fit. Past the entry limit each frame
-keeps one such marker for its first omitted reference. `FrameIds::filters_truncated()`
+`truncated` set. A shorter list later can still fit. Past the entry limit each
+specification keeps one such marker, for its first omitted reference, so a long list never
+hides the specification after it. `FrameIds::filters_truncated()`
 reports either limit on the affected frame, independently of `Loss::More` on the report.
 A filter or a measure that many name is read once for the file.
+
+**Writing the filters of a frame (issue 937).** Set `Tolerance::filtration` on each frame.
+For a new requirement the default is `Filtration::None`. After `on_bodies`, a frame with
+filters has `Filtration::FromFile` with the file (`FileId`, that of its nets), its entity
+number and the ids of all its specifications, also of those past the reader's limit.
+Several filters in one specification count only once.
+An unchanged specification can travel in a net mapped to that frame. If even one is
+missing, for instance after `KeptNets::only`, the writer reports the loss on that frame.
+The other nets still write unless strict export refuses the file.
+
+A frame takes the specifications it asks for and no others. The same numbers in another file
+are other records: a net of that file, one of another frame, or the same one handed in twice
+is left out and listed (`NetCause::OtherFilter`), and strict export refuses it.
+
+`FromFile` is of the frame and not of its value. A tolerance whose value alone is edited keeps
+asking for its filter, and so does a copy of a tolerance: the file's record goes to the
+frame it was on, and the copy is listed as having lost its filter. Set `Filtration::None` on the
+copy for a requirement without a filter, or `Filtration::Filters` for one of its own.
+
+For an edit, take the corresponding `FrameIds::filters`, change the ordered parameters and
+supply the whole list as `Filtration::Filters`. For example, replace the length at the
+chosen position with `FilterParameter::Length` made with `FilterLength::from_mm(1.0)`.
+Use `GpsFilter::new` to author a filter without source references. An empty replacement
+list removes the condition. The old specification no longer applies, even if its net is
+handed back. A different net that needs that specification is reported separately.
+A second frame can still keep the filter and measures it shared with the first.
+
+AP242 edition 4 takes the two types above with nonempty lists of lengths. Editions 2 and 3
+have both entities, but their `gps_filtration_type` selects a `geometric_tolerance_modifier`
+alone: `gps_filtration_enumeration` is not in their schemas (v1.101, v1.152). So a typed filter
+needs edition 4, and a net with one too (`Net::edition`). The
+writer emits one measure per parameter in millimetres, one record per filter and
+one specification per consecutive group with the same source specification on that
+frame. This preserves order within the two lists. A source number never selects the
+value to write. Each frame gets its own references, including a lower frame.
+No claim is made about a filter's application to measurement data.
+
+The filter has its own edition need. In editions 1 to 3 the tolerance can remain in the file
+without its filter. A missing, unread or truncated list also leaves the entire condition
+out, including any readable prefix. In each case `plan` and `write` give `Omitted::Filter`
+with the part, record and frame. With `refusing_unwritable` the same cause refuses the
+file before the first instance. The tests in `tests/write/filters.rs` reparse the text,
+check the owners of the three 0.020 mm requirements and look for the old 0.8 mm
+measure even among records no longer referenced.
+
+`gps_filter` WR1, the same in editions 2 to 4: on a tolerance with modifiers, one of them has
+to be a reference feature (eight words), total range, peak height, valley depth or standard
+deviation. A filter beside other modifiers alone is written and listed as
+`Omitted::Rule` (`PmiCause::FilterRule`), and strict export refuses it. The modifiers are those
+that go out, so this holds for a filter given by its values and for one that goes back in its
+net, also where only some of the frame's specifications do. The records of the net are not
+looked at.
 
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole

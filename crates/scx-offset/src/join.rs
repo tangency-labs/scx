@@ -746,11 +746,20 @@ fn looked(
     if join == Join::Extend
         && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, budget, cx)?
     {
-        let around = |cx: &mut Cx<'_>| {
-            let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
-            hole.drilled(moved.done, cx)
+        // The drilling goes on with what the move left of the grant.
+        let step = |cx: &mut Cx<'_>| joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx);
+        let mut moved = counted(budget, cx, step, |g| Some(&g.done.report))??.done;
+        // The budget has the move's work: what the drilling reports is its own, with what the move said.
+        moved.report = Report {
+            work: 0,
+            ..moved.report
         };
-        let done = counted(budget, cx, around, |d| Some(&d.report))??;
+        let done = counted(
+            budget,
+            cx,
+            |cx| hole.drilled(moved, cx),
+            |d| Some(&d.report),
+        )??;
         return settled(done, budget).map(Gated::unpassed);
     }
     // A flat face that closes between others moved with it is taken out where it does, and the
@@ -1054,6 +1063,9 @@ fn one_go(
         && rounds.is_empty()
         && let Some(done) = crate::direct::pull::offset_past_flush(body, asks, cx)?
     {
+        let mut done = done;
+        let read = crate::direct::pull::none_hung_loose(body, asks, &done, cx)?;
+        done.report = done.report.plus_work(read);
         return Ok(Gated::passed(done.kind()));
     }
     // The end of a blend round a cylinder, moved along the blend from the corner of a wall,
@@ -1122,6 +1134,24 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
+    // A wall passed whole that no route here leaves out right is named (row PF11257).
+    let left = match (offsetting, moved_planes(body, asks)) {
+        (Offsetting::Faces, Some(with)) => {
+            let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+            scx_local::none_left_behind(body, &with, &mut meter)
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = left {
+        let halt = e.spent();
+        let e = OffsetError::of_move(e);
+        let e = match e {
+            OffsetError::Local(e) if !halt => replaced(body, asks, e, &mut budget),
+            e => e,
+        };
+        cx.scratch.note_unreported(budget.used());
+        return Err(e);
+    }
     if matches!(offsetting, Offsetting::Faces) {
         // The end of a notch or a rib that closes on its way goes through its own space
         // (`crate::tip::end`, row `PF10599`).
@@ -1260,6 +1290,18 @@ fn swept(
     if crate::planar::takes(body, asks) {
         return Ok(None);
     }
+    // Flat nets are read as the planes they are, as the local move reads them (row PF11257).
+    // perf: that reading, only where an asked face is a net and geometry promotion is on.
+    let net = |f| matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)));
+    let read = if cx.promotes() && asks.iter().any(|a| net(a.0)) {
+        let mut budget = cx.budget();
+        let read = scx_local::nets_read(body, &mut budget, cx);
+        cx.scratch.note_unreported(budget.used());
+        read.map_err(OffsetError::of_move)?
+    } else {
+        None
+    };
+    let body = read.as_ref().unwrap_or(body);
     let Some(with) = moved_planes(body, asks) else {
         return Ok(None);
     };

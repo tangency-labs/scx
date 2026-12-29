@@ -234,35 +234,56 @@ fn a_wide_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore()
     }
 }
 
-/// Two cylinders crossing at a lean (the bundled `two_cylinders`). At 17 degrees and rb 0.49 the
-/// joint's round of 0.01 is not built at a corner of the joint, naming that corner first, a vertex
-/// of the input (the union, node 2) that ends one of the edges the blend took.
-/// At 15 degrees and rb 0.25 the chamfer of 0.4 is too large, naming one of those edges: at the
+/// A blend refused names what it is refused at. All the cut curves of a torus less a box
+/// (`torus_box_corner`) at half 17 and r 0.5 are past the largest size whose rounds meet beside
+/// the upright between them, `(25 - r) / sqrt 2 - r` = 16.824, so no ball stands there: the round
+/// names that corner first, a vertex of the input (node 4) that ends one of the edges the blend
+/// took. Two cylinders crossing at a lean of 15 degrees (`two_cylinders`), rb 0.25: the chamfer of
+/// 0.4 is too large, naming one of those edges: at the
 /// joint's blunt end the rim, bending round the wall it lies on, curves at `(4 - cos 15) / sin 15 * cos 15 - sin 15` = 11.06 towards
 /// the way the leaning wall runs, so sections holding a foot more than 1 / 11.06 = 0.0904 along
 /// that wall cross each other (row PF1992).
 #[test]
-fn a_leaning_joint_refused_names_the_corner_or_the_edge_it_took() {
-    let source = include_str!("../cases/two_cylinders.rhai");
-    for (blend, [rb, lean, size], name) in [
-        ("round", [0.49, 17.0, 0.01], "blend_mitre"),
-        ("chamfer", [0.25, 15.0, 0.4], "blend_too_large"),
+fn a_blend_refused_names_the_corner_or_the_edge_it_took() {
+    let num = scx_lab::case::Value::Num;
+    let text = |s: &str| scx_lab::case::Value::Text(s.into());
+    let torus = include_str!("../cases/torus_box_corner.rhai");
+    let lean = include_str!("../cases/two_cylinders.rhai");
+    for (blend, source, params, node, name) in [
+        (
+            "round",
+            torus,
+            vec![
+                ("half", num(17.0)),
+                ("r", num(0.5)),
+                ("edges", text("curves")),
+            ],
+            5,
+            "blend_mitre",
+        ),
+        (
+            "chamfer",
+            lean,
+            vec![
+                ("rb", num(0.25)),
+                ("lean", num(15.0)),
+                ("size", num(0.4)),
+                ("blend", text("chamfer")),
+            ],
+            3,
+            "blend_too_large",
+        ),
     ] {
-        let point: Point = [
-            ("rb", scx_lab::case::Value::Num(rb)),
-            ("lean", scx_lab::case::Value::Num(lean)),
-            ("size", scx_lab::case::Value::Num(size)),
-            ("blend", scx_lab::case::Value::Text(blend.into())),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
+        let point: Point = params
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
         let case = load(source, &point).unwrap_or_else(|e| panic!("{}", e.message));
         let e = shown_body(&case, Mode::Sample).map(|_| ()).unwrap_err();
         let tag = format!("{blend}: {e:?}");
-        assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
+        assert_eq!((e.node, e.name.as_str()), (node, name), "{tag}");
         let (input, took) =
-            blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+            blend_targets(&case, node, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
         if blend == "chamfer" {
             let [(2, Entity::Edge(edge))] = e.entities.as_slice() else {
                 panic!("{tag}: not one edge of the input");
@@ -270,7 +291,7 @@ fn a_leaning_joint_refused_names_the_corner_or_the_edge_it_took() {
             assert!(took.contains(edge), "{tag}: {edge} not taken");
             continue;
         }
-        let [(2, Entity::Vertex(v)), ..] = e.entities.as_slice() else {
+        let [(4, Entity::Vertex(v)), ..] = e.entities.as_slice() else {
             panic!("{tag}: no vertex of the input first");
         };
         assert!(
@@ -281,4 +302,26 @@ fn a_leaning_joint_refused_names_the_corner_or_the_edge_it_took() {
             "{tag}: {v} ends no edge taken"
         );
     }
+}
+
+/// The leaning cylinders' joint at 17 degrees and rb 0.49, rounded 0.01: refused at a corner of the
+/// joint until the mitre's march left its side point into the band between the rails (row PF11522).
+/// The round builds and checks clean.
+#[test]
+fn a_small_round_on_a_leaning_joint_builds() {
+    let num = scx_lab::case::Value::Num;
+    let point: Point = [
+        ("rb", num(0.49)),
+        ("lean", num(17.0)),
+        ("size", num(0.01)),
+        ("blend", scx_lab::case::Value::Text("round".into())),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let case = load(include_str!("../cases/two_cylinders.rhai"), &point).unwrap();
+    let (m, body) = run_mode_body(&case, Mode::Sample);
+    assert!(m.not_made.is_none(), "{:?}", m.not_made);
+    assert!(m.findings.is_empty(), "{:?}", m.findings);
+    assert!(body.is_some());
 }

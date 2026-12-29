@@ -12,7 +12,9 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
+use scx_surface::{
+    Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve, intersect_curve_ranged,
+};
 
 const TOL: f64 = 1e-6;
 
@@ -342,4 +344,70 @@ fn a_line_through_the_wall_at_the_corner_of_two_seams_is_no_touch() {
             }
         }
     }
+}
+
+/// The points of four cubic quarters round the z axis, of radius `r` at height `z`, from the direction
+/// `from` on, and their knots.
+fn four_quarters(r: f64, z: f64, from: [f64; 2]) -> (Vec<[f64; 3]>, KnotVector) {
+    let k = 4.0 / 3.0 * (sqrt(2.0) - 1.0);
+    let [x, y] = from;
+    let at = |a: f64, b: f64| [r * a, r * b, z];
+    let mut points = vec![at(x, y)];
+    for [x, y] in [[x, y], [-y, x], [-x, -y], [y, -x]] {
+        points.extend(
+            [[1.0, k], [k, 1.0], [0.0, 1.0]].map(|[a, b]| at(a * x - b * y, a * y + b * x)),
+        );
+    }
+    let knots = [0.0; 4].into_iter();
+    let knots = knots.chain([0.25; 3]).chain([0.5; 3]).chain([0.75; 3]);
+    let knots = knots.chain([1.0; 4]).collect();
+    (points, KnotVector::new(3, knots).unwrap())
+}
+
+/// The hits over `t` of the line round a barrel's belly, of radius 2.2 and from half a turn past the
+/// barrel's seam on (at `t` it is at `u = t + 0.5`), with the barrel's face over `u`, as
+/// a Boolean asks for them: a curve that lies on the wall is told by its stretches on the face.
+fn round_hits(t: [f64; 2], u: [f64; 2]) -> Vec<CurveSurfaceHit> {
+    let (points, around) = four_quarters(2.2, 2.5, [-1.0, 0.0]);
+    let line = Curve::from(NurbsCurve::new(around.clone(), points, None).unwrap());
+    let [low, belly, top] =
+        [(2.0, 0.0), (2.4, 2.5), (2.0, 5.0)].map(|(r, z)| four_quarters(r, z, [1.0, 0.0]).0);
+    let points = (low.into_iter().zip(belly).zip(top))
+        .flat_map(|((a, b), c)| [a, b, c])
+        .collect();
+    let up = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let barrel = NurbsSurface::new(around, up, Net::new(13, 3, points).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let (hits, _) = intersect_curve_ranged(
+        &line,
+        &Extent1d::new(t[0], t[1]).unwrap(),
+        &barrel.into(),
+        &Extent2d::from_bounds(u[0], 0.0, u[1], 1.0).unwrap(),
+        Resolution::new(Length::from_mm(TOL)).unwrap(),
+        &mut Budget::new(400_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    hits
+}
+
+/// A face over the seam from half a turn before it: the line starts in it past the seam, runs beside it
+/// along the wall and ends on its other side. That end is a contact of its own (row `PF11683`).
+#[test]
+fn a_line_beside_its_face_between_two_contacts_leaves_it() {
+    let found = round_hits([0.52, 1.0], [-0.5, 0.1]);
+    let [
+        CurveSurfaceHit::Overlap { t },
+        CurveSurfaceHit::Point { t: at, .. },
+    ] = found[..]
+    else {
+        panic!("{found:?}");
+    };
+    assert!(
+        (t.min() - 0.52).abs() < 1e-6 && (t.max() - 0.6).abs() < 1e-6,
+        "{t:?}"
+    );
+    assert!((at - 1.0).abs() < 1e-6, "{at}");
 }

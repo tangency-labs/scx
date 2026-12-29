@@ -1862,7 +1862,7 @@ impl LoneEnd {
             frame,
             profile,
             levels,
-            stands,
+            stands: stands.into_iter().collect(),
             supports,
             lids,
             beyond,
@@ -2106,6 +2106,10 @@ fn on_quadrics(
         };
         match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
             Columns::Made(c) => run_on.extend(c.into_iter().map(|c| (plan.clone(), c))),
+            // over a window's ceiling the ordinary blend would leave out what it cuts off there
+            Columns::Inapplicable if s.over => {
+                return Ok(Err((s.edge, s.wall, BesideWhy::NotClear)));
+            }
             Columns::Inapplicable => {}
             Columns::Failed => return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt))),
         }

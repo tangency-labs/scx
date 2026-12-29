@@ -42,9 +42,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_step::pmi::{
-    Compartment, DatumRef, Dimension, Item, Limits, Location, Material, Measured, NoteOn, On, Pmi,
-    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
-    Zone,
+    Compartment, DatumRef, Dimension, Filtration, Item, Limits, Location, Material, Measured,
+    NoteOn, On, Pmi, Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance,
+    ToleranceKind, Zone,
 };
 
 use super::document::{PERSISTENT_ID, decimal, vector};
@@ -1154,6 +1154,7 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
         runout,
         affected_planes,
         modifiers,
+        filtration,
         per_unit,
         unequal_mm,
         upper_limit_mm,
@@ -1172,6 +1173,7 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
             modifiers.len() > usize::from(t.material().is_some()),
             Unsaid::ToleranceModifier,
         ),
+        (*filtration != Filtration::None, Unsaid::Filtration),
         (per_unit.is_some(), Unsaid::PerUnit),
         (unequal_mm.is_some(), Unsaid::UnequalZone),
         (upper_limit_mm.is_some(), Unsaid::UpperLimit),

@@ -3448,8 +3448,16 @@ mod tests {
                 let found = (hits().into_iter().enumerate())
                     .map(|(i, h)| (i % 2, h, Some(Point2::new(4.0, 4.0))))
                     .collect();
-                let got =
-                    across_parts(&c, &ce, on, (&parts, [false; 2]), found, 1e-6, budget, stop);
+                let got = across_parts(
+                    &c,
+                    &ce,
+                    on,
+                    (&clip, &parts, [false; 2]),
+                    found,
+                    1e-6,
+                    budget,
+                    stop,
+                );
                 note(got.map(|h| h.len()), budget);
                 (told, used)
             };

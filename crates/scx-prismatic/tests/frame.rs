@@ -153,6 +153,45 @@ fn every_prefix_and_every_extension_is_refused() {
     ));
 }
 
+/// Bytes that decode are the bytes their parameters encode to: a hole's sizes its shape does
+/// not have, and a through hole's depth, are written as zero and read as nothing else.
+#[test]
+fn no_two_records_name_one_hole() {
+    use scx_prismatic::{Depth, Hole, Shape};
+    let simple = Shape::Simple { diameter: 5.0 };
+    let bored = Shape::Counterbore {
+        diameter: 5.5,
+        bore_diameter: 10.0,
+        bore_depth: 3.0,
+    };
+    let sunk = Shape::Countersink {
+        diameter: 6.0,
+        sink_diameter: 12.0,
+        angle: 90.0,
+    };
+    for shape in [simple, bored, sunk] {
+        for depth in [Depth::Through, Depth::Blind(7.0)] {
+            let hole = Hole {
+                at: scx_num::frame::Frame::WORLD,
+                shape,
+                depth,
+            };
+            let c = Canonical::of(&hole).unwrap();
+            assert_eq!(Canonical::decode::<Hole>(c.bytes()).unwrap(), hole);
+            for i in 6..c.bytes().len() {
+                for flip in [0x01, 0x40, 0x80, 0xff] {
+                    let mut other = c.bytes().to_vec();
+                    other[i] ^= flip;
+                    if let Ok(back) = Canonical::decode::<Hole>(&other) {
+                        let again = Canonical::of(&back).unwrap();
+                        assert_eq!(again.bytes(), other, "byte {i} by {flip:#x} of {hole:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn another_features_record_and_a_bad_header_are_refused() {
     let c = Canonical::of(&hole()).unwrap();

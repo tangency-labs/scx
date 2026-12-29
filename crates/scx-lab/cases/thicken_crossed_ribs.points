@@ -1,0 +1,25 @@
+points 1
+pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94
+
+point crossed
+  note Two ribs 20 high that cross on a floor 40 x 30, thickened by 1 to each side. Volume 4984 = 2400 + (140 - 4) x 19. solidcore's thicken refuses.
+  row PF7243
+  mode sample
+  param across 15.0
+  param along 20.0
+  param high 20.0
+  param nurbs off
+  param wall 1.0
+  pin {"area":null,"kind":"pin","name":"Status","node":9,"outcome":"Status","rank":0,"volume":null}
+  expect ahead
+
+point crossed_nurbs
+  note NURBS twin of crossed: Two ribs 20 high that cross on a floor 40 x 30, thickened by 1 to each side. Volume 4984 = 2400 + (140 - 4) x 19. solidcore's thicken refuses.
+  mode sample
+  param across 15.0
+  param along 20.0
+  param high 20.0
+  param nurbs on
+  param wall 1.0
+  pin {"area":null,"kind":"pin","name":"Status","node":9,"outcome":"Status","rank":0,"volume":null}
+  expect ahead

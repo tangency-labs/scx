@@ -636,12 +636,49 @@ pub(crate) fn edge_foot(
     {
         return Ok(None);
     }
+    foot_on((edge.id(), side), (curve, interval), p, reach, budget, stop)
+}
+
+/// [`edge_foot`] for a caller that pays for the hull test too: one unit a span, `stop` asked at each.
+///
+/// # Errors
+///
+/// As [`edge_foot`].
+pub(crate) fn edge_foot_by_span(
+    edge: Edge<'_>,
+    side: Side,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeFoot>, BooleanError> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    if let Curve::Nurbs(n) = curve
+        && hull_beyond_by_span(n, *interval, p, reach, budget, stop)?
+    {
+        return Ok(None);
+    }
+    foot_on((edge.id(), side), (curve, interval), p, reach, budget, stop)
+}
+
+/// [`edge_foot`]'s search, past its hull test.
+fn foot_on(
+    (edge, side): (EdgeId, Side),
+    (curve, interval): (&Curve, &Extent1d),
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeFoot>, BooleanError> {
     let inv = curve
         .invert_within(p, Some(interval), budget, stop)
         .map_err(|e| match e {
             CurveError::Exhausted(x) => BooleanError::of_budget(x),
             CurveError::Stopped => BooleanError::Cancelled,
-            _ => nurbs_at(edge.id(), side, NurbsSite::CurveSearch),
+            _ => nurbs_at(edge, side, NurbsSite::CurveSearch),
         })?;
     if !inv.is_inside() {
         return Ok(None);
@@ -719,20 +756,9 @@ pub(crate) fn passes_within(
 ) -> Result<bool, BooleanError> {
     budget.charge(1)?;
     if let Curve::Nurbs(n) = curve
-        && inside_domain(n, interval)
+        && hull_beyond_by_span(n, interval, p, reach, budget, stop)?
     {
-        let mut beyond = true;
-        for j in n.degree()..n.points().len() {
-            stop.check()?;
-            budget.charge(1)?;
-            if !span_beyond(n, j, interval, p, reach) {
-                beyond = false;
-                break;
-            }
-        }
-        if beyond {
-            return Ok(false);
-        }
+        return Ok(false);
     }
     let inv = curve
         .invert_within(p, Some(&interval), budget, stop)
@@ -859,6 +885,28 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
         && (n.degree()..n.points().len()).all(|j| span_beyond(n, j, interval, p, reach))
 }
 
+/// [`hull_beyond`], one unit a span read, `stop` asked at each: a curve may have any number of knots.
+fn hull_beyond_by_span(
+    n: &NurbsCurve<3>,
+    interval: Extent1d,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if !inside_domain(n, interval) {
+        return Ok(false);
+    }
+    for j in n.degree()..n.points().len() {
+        stop.check()?;
+        budget.charge(1)?;
+        if !span_beyond(n, j, interval, p, reach) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether `interval` stays within the knots' domain of `n`.
 fn inside_domain(n: &NurbsCurve<3>, interval: Extent1d) -> bool {
     let domain = n.domain();
@@ -916,6 +964,28 @@ mod tests {
             panic!("a net")
         };
         n.domain()
+    }
+
+    /// The hull test of a long curve is paid for span by span, and stops at a stop: the curve's last
+    /// span alone comes near the point.
+    #[test]
+    fn a_long_curves_hull_test_is_paid_for() {
+        let mut points = vec![[1.0, 0.0, 0.0]; 1000];
+        points.push([0.0; 3]);
+        let c = chain(points);
+        let scx_curve::Curve::Nurbs(n) = &c else {
+            panic!("a net")
+        };
+        let read = |b: &mut Budget, s: &Stop| {
+            super::hull_beyond_by_span(n, whole(&c), Point3::ORIGIN, 1e-5, b, s)
+        };
+        assert!(!read(&mut Budget::new(1000), &Stop::new()).unwrap());
+        let short = read(&mut Budget::new(999), &Stop::new());
+        assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(&mut Budget::new(1000), &stop);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
     }
 
     /// The branches at a point are counted run by run, and only on proof; a walk cut short by

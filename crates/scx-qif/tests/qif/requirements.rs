@@ -1676,6 +1676,8 @@ fn records_of_other_kinds_are_left_out_by_name() {
 /// what it says. How its numbers are shown is none of that.
 #[test]
 fn what_a_record_says_beside_its_value_is_not_passed_over() {
+    use scx_step::pmi::{FilterKind, FilterLength, FilterParameter, Filtration, GpsFilter};
+
     let p = Plate::new();
     let base = || {
         let mut t = tolerance(ToleranceKind::Position, vec![p.hole.clone()], 0.2);
@@ -1689,6 +1691,8 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         t
     };
     let free = || vec![ToleranceModifier::FreeState];
+    let length = FilterParameter::Length(FilterLength::from_mm(0.8).unwrap());
+    let filter = GpsFilter::new(FilterKind::Gaussian, vec![length]);
     let tolerances = vec![
         (with(&|t| t.non_uniform = true), Unsaid::NonUniformZone),
         (
@@ -1732,6 +1736,20 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         (
             with(&|t| t.modifiers = vec![Material::Least.into(), Material::Maximum.into()]),
             Unsaid::ToleranceModifier,
+        ),
+        (
+            with(&|t| {
+                t.filtration = Filtration::FromFile {
+                    file: scx_step::nets::FileId::default(),
+                    entity: 46,
+                    specifications: [61].into(),
+                };
+            }),
+            Unsaid::Filtration,
+        ),
+        (
+            with(&|t| t.filtration = Filtration::Filters(vec![])),
+            Unsaid::Filtration,
         ),
         (
             with(&|t| t.per_unit = Some(PerUnit::Length(25.0))),
@@ -1780,6 +1798,14 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             Unsaid::CentreOfFaces,
         ),
         // Of a frame below it, too.
+        (
+            with(&|t| {
+                let mut lower = base();
+                lower.filtration = Filtration::Filters(vec![filter.clone()]);
+                t.lower = vec![lower];
+            }),
+            Unsaid::Filtration,
+        ),
         (
             with(&|t| {
                 let mut lower = base();

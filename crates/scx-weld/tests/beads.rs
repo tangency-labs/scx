@@ -3746,3 +3746,90 @@ fn joints_meeting_end_to_end_are_one_stretch() {
     ];
     assert_eq!(stretches(&three, 1e-6).count, 1);
 }
+
+/// The joint line of a web on a base (x = 45, z = 10, y from 0 to 100), one or both of the
+/// edges along it in two pieces. Pieces that end at the same places are one joint each; those
+/// that end elsewhere share a stretch without being one joint, and are refused, whichever part
+/// comes first: weld beads along both would run twice over that stretch.
+#[test]
+fn joints_overlapping_only_in_part_are_refused() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    // `body` with its edge along the line cut at each of `at` (in y)
+    let split = |body: &Brep, at: &[f64]| {
+        at.iter().fold(body.clone(), |b, &y| {
+            let (e, t) = body_edge(&b, y);
+            let mut draft = b.edit();
+            draft.split_edge(e, t).unwrap();
+            draft.finish(&d).unwrap().0
+        })
+    };
+    let base = slab([0.0; 3], [45.0, LENGTH, 10.0]);
+    let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+    // the cuts of the web's edge and of the base's (in y), and the joints or none
+    for (on_web, on_base, want) in [
+        (&[][..], &[][..], Some(1)),
+        (&[30.0][..], &[30.0][..], Some(2)),
+        (&[30.0, 70.0][..], &[30.0, 70.0][..], Some(3)),
+        (&[30.0][..], &[60.0][..], None),
+        (&[30.0][..], &[][..], None),
+        (&[][..], &[30.0][..], None),
+        (&[30.0, 70.0][..], &[30.0][..], None),
+        (&[30.0, 70.0][..], &[70.0][..], None),
+    ] {
+        let (w, b) = (split(&web, on_web), split(&base, on_base));
+        let side = face_at(&w, [45.0, 0.0, 0.0], Vec3::X);
+        let top = face_at(&b, [0.0, 0.0, 10.0], Vec3::Z);
+        for (parts, faces) in [([&w, &b], [side, top]), ([&b, &w], [top, side])] {
+            let got = joints_between(parts, faces, &cx);
+            let Some(count) = want else {
+                assert_eq!(
+                    got.err(),
+                    Some(JointError::OverlapInPart),
+                    "{on_web:?} {on_base:?}"
+                );
+                continue;
+            };
+            // one joint for each piece, end to end over the whole line
+            let mut spans: Vec<[f64; 2]> = got
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    let [a, b] = [c.interval.min(), c.interval.max()].map(|t| c.curve.point(t).y);
+                    [a.min(b), a.max(b)]
+                })
+                .collect();
+            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            assert_eq!(spans.len(), count, "{on_web:?} {on_base:?}");
+            let stops: Vec<f64> = [0.0]
+                .into_iter()
+                .chain(on_web.iter().copied())
+                .chain([LENGTH])
+                .collect();
+            for (span, stop) in spans.iter().zip(stops.windows(2)) {
+                assert!(
+                    (span[0] - stop[0]).abs() < 1e-9 && (span[1] - stop[1]).abs() < 1e-9,
+                    "{span:?} {stop:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The edge of `body` along x = 45, z = 10 that runs over `y`, and its parameter there.
+fn body_edge(body: &Brep, y: f64) -> (EdgeId, f64) {
+    body.edges()
+        .find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let on = |q: Point3| (q.x - 45.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9;
+            let s = (y - a.y) / (b.y - a.y);
+            (on(a) && on(b) && s > 0.0 && s < 1.0).then(|| (e.id(), interval.evaluate(s)))
+        })
+        .unwrap()
+}

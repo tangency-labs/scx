@@ -16,7 +16,7 @@ use scx_blend::full_trace::{Failure, trace};
 use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -162,22 +162,176 @@ fn an_opening_does_not_count_wherever_it_lies() {
     }
 }
 
-/// Every panel is asked for its own depth, also where a split and no edge of the wall ends it.
+/// Split a wall along z = height + slope * x.
+fn along(height: f64, slope: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(
+        p3(0.0, 0.0, height),
+        Vec3::new(-slope, 0.0, 1.0),
+        Vec3::Y,
+    )))
+}
+
+/// The ball touches 5 down from the rim. Follow the same wall past a level
+/// or slanting split, also when the split is the very line of contact.
 #[test]
-fn each_panel_must_reach_the_contact() {
-    let step = cut(&body(false).0, &block([5.0, -6.0, -1.0], [21.0, 6.0, 16.0]));
-    let cuts = [across(5.0)];
-    let (s, ask) = split(&step, faces(&step, 20.0), [&cuts, &cuts]);
+fn the_contact_can_be_on_the_panel_below_the_rim() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let ids = faces(&b, z);
+        let plain = FullAsk {
+            sides: [vec![ids[0]], vec![ids[1]]],
+            middle: vec![ids[2]],
+        };
+        let whole = run(&b, &plain).unwrap();
+        let added = vol(&whole.done.body) - vol(&b);
+        assert!((added - if groove { ROUND } else { -ROUND }).abs() < 1e-6);
+        let down = if groove { 1.0 } else { -1.0 };
+        for (depth, slope) in [(2.0, 0.0), (2.0, 0.05), (5.0, 0.0)] {
+            let cuts = [along(z + down * depth, slope)];
+            let (s, ask) = split(&b, ids, [&cuts, &[]]);
+            assert_eq!(ask.sides[0].len(), 2);
+            let mut other = ask.clone();
+            other.sides[0].reverse();
+            other.sides.swap(0, 1);
+            let rim = s.edge(edge_near(&s, p3(0.0, -5.0, z), 1e-6)).unwrap();
+            let at_rim = rim.fins().find(|f| f.face != ids[2]).unwrap().face;
+            for pick in [&ask, &other] {
+                let out = run(&s, pick).unwrap();
+                full_clean(&out.done.body, "wall under the split");
+                assert!(out.done.body.face(ids[2]).is_none());
+                assert_eq!(out.radii, whole.radii);
+                assert!(out.made.iter().any(|m| m.between() == [at_rim, ids[2]]));
+                assert!((vol(&out.done.body) - vol(&whole.done.body)).abs() < 1e-6);
+            }
+        }
+        let cuts = [along(z + down, 0.0), along(z + 3.0 * down, 0.025)];
+        let (s, ask) = split(&b, ids, [&cuts, &[along(z + 5.0 * down, 0.0)]]);
+        assert_eq!(ask.sides.each_ref().map(Vec::len), [3, 2]);
+        built(
+            &turned(&s, 1e4),
+            &ask,
+            added,
+            "both walls, turned and far out",
+        );
+    }
+}
+
+/// A split from z = 14 to z = 16 crosses the rail at x = 0. Its
+/// surviving half still divides the flat wall below the round.
+#[test]
+fn the_part_of_a_slant_below_the_contact_stays() {
     let (b, z) = body(false);
-    let level = Surface::Plane(Plane::new(frame(p3(0.0, 0.0, 18.0), Vec3::Z, Vec3::X)));
-    let (t, high) = split(&b, faces(&b, z), [&[level], &[]]);
-    for (b, ask, depth) in [(&s, &ask, 4.0), (&t, &high, 2.0)] {
-        let e = run(b, ask).unwrap_err();
-        let FullError::TooShort { face, reaches, .. } = e else {
+    let (s, ask) = split(&b, faces(&b, z), [&[along(15.0, 0.05)], &[]]);
+    let out = run(&s, &ask).unwrap();
+    let done = &out.done.body;
+    full_clean(done, "a split through the contact");
+    assert!((vol(done) - vol(&b) + ROUND).abs() < 1e-6);
+    let edge = done
+        .edge(edge_near(done, p3(-10.0, -5.0, 14.5), 1e-6))
+        .unwrap();
+    assert!(
+        edge.fins()
+            .all(|f| matches!(done.face(f.face).unwrap().surface(), Surface::Plane(_)))
+    );
+}
+
+/// A ledge 4 down remains a stop even if part of the wall is much deeper.
+#[test]
+fn a_part_of_the_wall_is_too_short() {
+    let step = cut(&body(false).0, &block([5.0, -6.0, -1.0], [21.0, 6.0, 16.0]));
+    for plane in [across(5.0), along(18.0, 0.0)] {
+        let cuts = [plane];
+        let (s, ask) = split(&step, faces(&step, 20.0), [&cuts, &cuts]);
+        let e = run(&s, &ask).unwrap_err();
+        let FullError::TooShort {
+            face,
+            reaches,
+            needed,
+            ..
+        } = e
+        else {
             panic!("{e:?}")
         };
         assert!(ask.sides.iter().flatten().any(|f| *f == face));
-        assert!((reaches.mm() - depth).abs() < 1e-9, "{reaches:?}");
+        assert!((reaches.mm() - 4.0).abs() < 1e-9, "{reaches:?}");
+        assert!((needed.mm() - 5.0).abs() < 1e-9);
+    }
+}
+
+/// A slot cut through the whole length of a wall separates two panels
+/// of the same plane. The ball cannot cross the missing millimetre.
+#[test]
+fn the_contact_cannot_cross_a_slot_in_the_wall() {
+    let slot = block([-21.0, -6.0, 17.0], [21.0, -4.0, 18.0]);
+    let b = cut(&body(false).0, &slot);
+    let [top, right, middle] = faces(&b, 20.0);
+    let foot = b.edge(edge_near(&b, p3(0.0, -5.0, 0.0), 1e-6)).unwrap();
+    let low = foot
+        .fins()
+        .map(|fin| fin.face)
+        .find(|&f| {
+            b.face(f)
+                .unwrap()
+                .uses()
+                .any(|u| u.edge().start().point().z > 1.0)
+        })
+        .unwrap();
+    let ask = FullAsk {
+        sides: [vec![top, low], vec![right]],
+        middle: vec![middle],
+    };
+    let e = run(&b, &ask).unwrap_err();
+    assert!(
+        matches!(e, FullError::TooShort { face, reaches, .. }
+            if face == top && (reaches.mm() - 2.0).abs() < 1e-9),
+        "{e:?}"
+    );
+}
+
+/// Leave a strip out between two named panels, or name the lower one over
+/// just the first part of the run. Neither may carry the line of contact.
+#[test]
+fn a_gap_or_a_partial_continuation_does_not_count_as_wall() {
+    let (b, z) = body(false);
+    let ids = faces(&b, z);
+    let (s, mut ask) = split(&b, ids, [&[along(18.0, 0.0), along(17.0, 0.0)], &[]]);
+    let height = |f: &FaceId| {
+        s.face(*f)
+            .unwrap()
+            .uses()
+            .map(|u| u.edge().start().point().z)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    ask.sides[0].sort_by(|a, b| height(b).total_cmp(&height(a)));
+    assert_eq!(ask.sides[0].len(), 3);
+    ask.sides[0].remove(1);
+    let top = ask.sides[0][0];
+    assert!(matches!(run(&s, &ask), Err(FullError::TooShort { face, .. }) if face == top));
+    let (s, mut ask) = split(&b, ids, [&[along(18.0, 0.0)], &[]]);
+    let low = ask.sides[0]
+        .iter()
+        .copied()
+        .find(|&f| {
+            s.face(f)
+                .unwrap()
+                .uses()
+                .all(|u| u.edge().start().point().z < 19.0)
+        })
+        .unwrap();
+    let plane = across(7.0);
+    let parts = with_cx(|cx| split_faces(&s, &[low], &[Tool::Surface(&plane)], cx)).unwrap();
+    let pieces = parts.changes.faces.kept(low);
+    assert_eq!(pieces.len(), 2);
+    ask.sides[0].retain(|&f| f != low);
+    for piece in pieces {
+        let mut partial = ask.clone();
+        partial.sides[0].push(piece);
+        let e = run(&parts.body, &partial).unwrap_err();
+        assert!(
+            matches!(e, FullError::TooShort { face, reaches, .. }
+                if partial.sides[0].contains(&face) && (reaches.mm() - 2.0).abs() < 1e-9),
+            "{e:?}"
+        );
     }
 }
 
@@ -316,7 +470,8 @@ fn a_long_split_strip_is_read_in_proportion() {
         let e = last(&lost);
         assert!(matches!(e, FullError::Trace(Failure::Ends)), "{e:?}");
         let e = last(&below);
-        assert!(matches!(e, FullError::Between { .. }), "{e:?}");
+        // the strip below is the same wall: what is told is the end without a panel
+        assert!(matches!(e, FullError::Trace(Failure::Ends)), "{e:?}");
         costs.push([&lost, &below].map(|ask| {
             needed(|limit| {
                 let e = within(&s, ask, limit, &free).unwrap_err();
@@ -520,4 +675,398 @@ fn a_wall_that_is_not_met_is_paid_for() {
     let ((few, short), (many, long)) = (cost(10), cost(1000));
     assert!(long > 2000);
     assert_eq!(many - few, long - short);
+}
+
+/// The panels of side `k` that `pick` takes by their corners, split again by `cut`.
+fn split_some(
+    (s, ask): (Brep, FullAsk),
+    k: usize,
+    cut: &Surface,
+    pick: impl Fn(&[Point3]) -> bool,
+) -> (Brep, FullAsk) {
+    let hit = |f: &FaceId| pick(&corners(&s, *f));
+    let hit: Vec<_> = ask.sides[k].iter().copied().filter(hit).collect();
+    let done = with_cx(|cx| split_faces(&s, &hit, &[Tool::Surface(cut)], cx)).unwrap();
+    let kept = |g: &Vec<FaceId>| {
+        let faces = g.iter().flat_map(|f| done.changes.faces.kept(*f));
+        faces.collect::<Vec<_>>()
+    };
+    let (sides, middle) = (ask.sides.each_ref().map(kept), kept(&ask.middle));
+    (done.body, FullAsk { sides, middle })
+}
+
+fn corners(b: &Brep, f: FaceId) -> Vec<Point3> {
+    let uses = b.face(f).unwrap().uses();
+    uses.map(|u| u.edge().start().point()).collect()
+}
+
+/// A panel that begins below the contact may be named with the wall, however little below: the
+/// round is the unsplit wall's.
+#[test]
+fn a_panel_below_the_contact_may_be_named() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let (added, down) = if groove { (ROUND, 1.0) } else { (-ROUND, -1.0) };
+        for depth in [5.000_001, 5.000_005, 5.000_01, 5.01, 6.0, 12.0] {
+            let cuts = [along(z + down * depth, 0.0)];
+            let (s, ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+            assert_eq!(ask.sides[0].len(), 2);
+            built(&s, &ask, added, &format!("split {depth} down"));
+        }
+        // the ball reaches the first split and not the second, which stays an edge
+        let cuts = [2.0, 8.0].map(|d| along(z + down * d, 0.0));
+        let (s, ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+        built(&s, &ask, added, "splits 2 and 8 down");
+        let out = run(&s, &ask).unwrap().done.body;
+        let stays = p3(0.0, if groove { 5.0 } else { -5.0 }, z + down * 8.0);
+        let stays = [stays, p3(0.0, -stays.y, stays.z)];
+        assert!(out.edges().any(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            let mid = p + (q - p) * 0.5;
+            stays.iter().any(|s| (mid - *s).length() < 1e-6)
+        }));
+    }
+}
+
+/// A wall split along the run and across it, a half of it split along, a slant that ends on the
+/// middle's edge and splits that bend: where the splits the ball reaches are joined, the edge
+/// along the middle is whole again too.
+#[test]
+fn a_wall_split_both_ways_is_one_wall() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let ids = faces(&b, z);
+        let (added, down) = if groove { (ROUND, 1.0) } else { (-ROUND, -1.0) };
+        let at = |depth: f64, slope: f64| along(z + down * depth, -down * slope);
+        for depth in [2.0, 5.0, 8.0] {
+            let cuts = [at(depth, 0.0), across(2.0)];
+            let (s, ask) = split(&b, ids, [&cuts, &[]]);
+            assert_eq!(ask.sides[0].len(), 4);
+            built(&s, &ask, added, &format!("crossed {depth} down"));
+            built(&turned(&s, 1e4), &ask, added, "crossed, turned and far out");
+            let half = split(&b, ids, [&[across(2.0)], &[]]);
+            let (s, ask) = split_some(half, 0, &at(depth, 0.0), |c| c.iter().all(|p| p.x > 1.0));
+            assert_eq!(ask.sides[0].len(), 3);
+            built(&s, &ask, added, &format!("a half split {depth} down"));
+        }
+        let (s, ask) = split(&b, ids, [&[at(0.0, 0.1)], &[]]);
+        built(&s, &ask, added, "a slant from the middle's edge");
+        let halves = split(&b, ids, [&[across(0.0)], &[]]);
+        let bent = split_some(halves, 0, &at(5.5, -0.1), |c| c.iter().all(|p| p.x < 1.0));
+        let right = |c: &[Point3]| c.iter().all(|p| p.x > -1.0);
+        let (s, ask) = split_some(bent, 0, &at(5.5, 0.05), right);
+        assert_eq!(ask.sides[0].len(), 4);
+        built(&s, &ask, added, "a split that bends");
+    }
+}
+
+/// An opening parts a slanting split into two edges between the same two panels, one in the
+/// ball's reach and one below it: both go, and the lower one is put back.
+#[test]
+fn a_split_on_both_sides_of_an_opening_is_one_split() {
+    let (b, z) = body(false);
+    let c = cut(
+        &b,
+        &cylinder([0.0, -30.0, 15.0], [0.0, 1.0, 0.0], 1.2, 30.0),
+    );
+    let ids = faces(&c, z);
+    let plain = FullAsk {
+        sides: [vec![ids[0]], vec![ids[1]]],
+        middle: vec![ids[2]],
+    };
+    let added = vol(&run(&c, &plain).unwrap().done.body) - vol(&c);
+    let (s, ask) = split(&c, ids, [&[along(15.0, 0.05)], &[along(15.0, 0.05)]]);
+    built(&s, &ask, added, "a slant through an opening");
+}
+
+/// A strip of the wall that is not named is told in one way, whatever is named first: above
+/// the contact the panel at the middle is too short, below it the lower panel is not the
+/// wall's.
+#[test]
+fn a_strip_left_out_is_told_in_either_order() {
+    let (b, z) = body(false);
+    for (depth, reached) in [(2.0, true), (5.0, false), (8.0, false)] {
+        let cuts = [along(z - depth, 0.0), along(z - depth - 1.0, 0.0)];
+        let (s, mut ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+        let low = |c: &[Point3]| c.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        let find = |z: f64| {
+            let mut side = ask.sides[0].iter().copied();
+            side.find(|f| (low(&corners(&s, *f)) - z).abs() < 1e-9)
+        };
+        let [top, strip, foot] = [z - depth, z - depth - 1.0, 0.0].map(|z| find(z).unwrap());
+        ask.sides[0].retain(|f| *f != strip);
+        let mut other = ask.clone();
+        other.sides[0].reverse();
+        for ask in [&ask, &other] {
+            let e = run(&s, ask).unwrap_err();
+            let told = match e {
+                FullError::TooShort { face, .. } => reached && face == top,
+                FullError::Apart { face } => !reached && face == foot,
+                _ => false,
+            };
+            assert!(told, "{depth}: {e:?}");
+        }
+    }
+}
+
+/// Every short grant on walls that are joined ends as a spent budget, and a stop as a stop.
+#[test]
+fn every_short_grant_on_a_joined_wall_is_told() {
+    let free = Stop::new();
+    let (b, z) = body(false);
+    let cuts = [along(z - 5.0, 0.05), across(2.0)];
+    let (s, ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+    let kind = |limit: u64| within(&s, &ask, limit, &free).err().map(|e| e.kind());
+    let need = needed(|limit| kind(limit).is_none());
+    for limit in (0..need.min(400)).chain((400..need).step_by(97)) {
+        let kind = kind(limit);
+        assert_eq!(kind, Some(ErrorKind::Exhausted), "{limit} of {need}");
+    }
+    let set = Stop::new();
+    set.set();
+    let e = within(&s, &ask, u64::MAX, &set).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled);
+}
+
+/// `b` with a vertex drawn on the edge through each of `at`.
+fn with_vertices(b: &Brep, at: &[Point3]) -> Brep {
+    let (doc, mut b) = (Document::default(), b.clone());
+    for p in at {
+        let edge = b
+            .edges()
+            .find(|e| {
+                let ends = [e.start().point(), e.end().point()];
+                let past = ends.map(|q| (*p - q).length()).iter().sum::<f64>();
+                past - (ends[1] - ends[0]).length() < 1e-9
+            })
+            .unwrap();
+        let share = (*p - edge.start().point()).length()
+            / (edge.end().point() - edge.start().point()).length();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("a curve")
+        };
+        let t = interval.min() + interval.length() * share;
+        let (id, mut draft) = (edge.id(), b.clone().into_draft());
+        draft.split_edge(id, t).unwrap();
+        b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    }
+    b
+}
+
+/// A vertex drawn on an edge of the part, below the contact, is the part's own: it stays, as
+/// itself, whether the splits above it are joined or none is, on the other wall, under the split
+/// one, down its end between the ends of two splits, and beside another.
+#[test]
+fn vertices_that_end_no_split_stay() {
+    let (b, z) = body(false);
+    let own = [
+        p3(0.0, 5.0, 0.0),
+        p3(-3.0, 5.0, 0.0),
+        p3(4.0, -5.0, 0.0),
+        p3(20.0, 5.0, 3.0),
+        p3(20.0, -5.0, 8.0),
+        p3(20.0, -5.0, 7.0),
+    ];
+    // two slants from the ball's reach end 10 and 14 down, one on each side of the last two
+    let slants = [along(14.5, -0.225), along(12.0, -0.3)];
+    let level = |depth: f64| vec![along(z - depth, 0.0)];
+    for (cuts, joins) in [
+        (vec![], false),
+        (level(6.0), false),
+        (level(2.0), true),
+        (slants.to_vec(), true),
+    ] {
+        let (s, ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+        let s = with_vertices(&s, &own);
+        built(&s, &ask, -ROUND, "with vertices of its own");
+        let out = run(&s, &ask).unwrap().done;
+        for p in own {
+            let near = |v: &scx_brep::Vertex<'_>| (v.point() - p).length() < 1e-9;
+            let id = s.vertices().find(near).unwrap().id();
+            let kept = out.changes.vertices.kept(id);
+            assert_eq!(kept.len(), 1, "{p:?} under {} splits, {joins}", cuts.len());
+            assert!(near(&out.body.vertex(kept[0]).unwrap()), "{p:?}");
+        }
+    }
+}
+
+/// The panel told as too short is the one that ends above the contact, or the one over it, and
+/// not another whose split only happens to lie as deep: on either side, over a round arch, and
+/// either of two over one ledge.
+#[test]
+fn the_panel_told_is_where_the_wall_ends() {
+    for side in [1.0, -1.0] {
+        let span = |a: f64, b: f64| if side > 0.0 { [a, b] } else { [-b, -a] };
+        let block_at = |x: [f64; 2], z: f64| block([x[0], -6.0, -1.0], [x[1], 6.0, z]);
+        let ledge = cut(&body(false).0, &block_at(span(5.0, 21.0), 16.0));
+        let arch = cut(&body(false).0, &block_at(span(6.0, 14.0), 12.0));
+        let arch = cut(
+            &arch,
+            &cylinder([side * 10.0, -30.0, 12.0], [0.0, 1.0, 0.0], 4.0, 60.0),
+        );
+        for b in [&ledge, &arch] {
+            let halves = split(b, faces(b, 20.0), [&[across(0.0)], &[]]);
+            let on = |c: &[Point3], way: f64| c.iter().all(|p| p.x * way > -1e-9);
+            let part = split_some(halves, 0, &along(18.0, 0.0), |c| on(c, side));
+            let (s, ask) = split_some(part, 0, &along(16.0, 0.0), |c| on(c, -side));
+            assert_eq!(ask.sides[0].len(), 4);
+            let mut other = ask.clone();
+            other.sides[0].reverse();
+            for ask in [&ask, &other] {
+                let e = run(&s, ask).unwrap_err();
+                let FullError::TooShort { face, reaches, .. } = e else {
+                    panic!("{e:?}")
+                };
+                assert!((reaches.mm() - 4.0).abs() < 1e-6, "{reaches:?}");
+                assert!(ask.sides[0].contains(&face));
+                assert!(on(&corners(&s, face), side), "{side}: {face:?}");
+            }
+        }
+        // both panels over the one ledge end as deep: either is right, the sound part is not
+        let cuts = [across(side * 5.0), across(side * 12.0), along(18.0, 0.0)];
+        let (s, ask) = split(&ledge, faces(&ledge, 20.0), [&cuts, &[]]);
+        let e = run(&s, &ask).unwrap_err();
+        let FullError::TooShort { face, reaches, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert!((reaches.mm() - 4.0).abs() < 1e-9);
+        let c = corners(&s, face);
+        assert!(c.iter().all(|p| p.x * side > 5.0 - 1e-9), "{face:?}");
+    }
+}
+
+/// The rib `b` with both walls split across the run at `split_at` and 2 down is too short, `reaches`
+/// down, and the panel told is the lower one at the place `at` along the run: with the panels
+/// and the walls in either order, as it stands and turned.
+fn told_at(b: &Brep, split_at: f64, reaches: f64, at: f64) {
+    let cuts = [across(split_at), along(18.0, 0.0)];
+    let (s, ask) = split(b, faces(b, 20.0), [&cuts, &cuts]);
+    assert_eq!(ask.sides.each_ref().map(Vec::len), [4, 4]);
+    let mut asks = vec![ask; 4];
+    asks[1].sides[0].reverse();
+    asks[2].sides.swap(0, 1);
+    asks[3].sides[0].rotate_left(1);
+    let out = turned(&s, 10.0);
+    for ask in &asks {
+        for b in [&s, &out] {
+            let e = run(b, ask).unwrap_err();
+            let FullError::TooShort {
+                face, reaches: got, ..
+            } = e
+            else {
+                panic!("{at}: {e:?}")
+            };
+            assert!(
+                (got.mm() - reaches).abs() < 1e-9,
+                "{at}: {got:?} for {reaches}"
+            );
+            let c = corners(&s, face);
+            assert!(c.iter().all(|p| p.z < 18.0 + 1e-9), "{at}: {c:?}");
+            assert!(
+                c.iter().any(|p| p.x < at) && c.iter().any(|p| p.x > at),
+                "{at}: {c:?}"
+            );
+        }
+    }
+}
+
+/// Of two ledges less than the resolution apart, on either side of the depth the ball needs or
+/// both above it, the higher one ends the wall, though the other is the wider.
+#[test]
+fn the_panel_told_is_over_the_higher_of_two_ledges() {
+    for side in [1.0, -1.0] {
+        let ledge = |b: &Brep, x: [f64; 2], z: f64| {
+            let [a, c] = if side > 0.0 { x } else { [-x[1], -x[0]] };
+            cut(b, &block([a, -6.0, -1.0], [c, 6.0, z]))
+        };
+        for (wide, narrow) in [
+            (15.0, 15.000_013),
+            (15.000_006, 15.000_013),
+            (15.000_009, 15.000_011),
+            (15.000_006, 15.000_030),
+            (15.000_020, 15.000_025),
+        ] {
+            let b = ledge(&body(false).0, [-19.0, -1.0], wide);
+            let b = ledge(&b, [6.0, 14.0], narrow);
+            told_at(&b, 0.0, 20.0 - narrow, side * 10.0);
+        }
+        let b = ledge(&body(false).0, [-19.0, -1.0], 15.000_025);
+        let b = ledge(&b, [6.0, 14.0], 15.000_020);
+        told_at(&b, 0.0, 20.0 - 15.000_025, side * -10.0);
+    }
+}
+
+/// A round arch that comes a hair too near at its crest alone, 0.03 of the run, and is cut
+/// short on one side: the panel over the crest is told, with the wall split beside the arch or
+/// through it.
+#[test]
+fn the_panel_told_is_over_the_crest_of_an_arch() {
+    for side in [1.0, -1.0] {
+        let notch = |b: &Brep, x: [f64; 2], z: f64| {
+            let [a, c] = if side > 0.0 { x } else { [-x[1], -x[0]] };
+            cut(b, &block([a, -6.0, -1.0], [c, 6.0, z]))
+        };
+        for z in [12.000_050, 12.000_100] {
+            let b = notch(&body(false).0, [7.0, 13.0], z);
+            let round = cylinder([side * 10.0, -30.0, z], [0.0, 1.0, 0.0], 3.0, 60.0);
+            let b = notch(&cut(&b, &round), [6.0, 9.0], 13.0);
+            for split_at in [0.0, side * 9.5] {
+                told_at(&b, split_at, 17.0 - z, side * 10.0);
+            }
+        }
+    }
+}
+
+/// Finding the panel to tell is paid for before it is done: every grant that is short of it ends
+/// as a spent budget.
+#[test]
+fn every_short_grant_on_a_wall_too_short_is_told() {
+    let free = Stop::new();
+    let b = cut(&body(false).0, &block([6.0, -6.0, -1.0], [14.0, 6.0, 12.0]));
+    let round = cylinder([10.0, -30.0, 12.0], [0.0, 1.0, 0.0], 4.0, 60.0);
+    let b = cut(&b, &round);
+    let cuts = [across(0.0), along(18.0, 0.0)];
+    let (s, ask) = split(&b, faces(&b, 20.0), [&cuts, &[]]);
+    let kind = |limit: u64| within(&s, &ask, limit, &free).unwrap_err().kind();
+    let need = needed(|limit| kind(limit) != ErrorKind::Exhausted);
+    for limit in 0..need {
+        assert_eq!(kind(limit), ErrorKind::Exhausted, "{limit} of {need}");
+    }
+    let e = within(&s, &ask, need, &free).unwrap_err();
+    assert!(matches!(e, FullError::TooShort { .. }), "{e:?}");
+}
+
+/// A rib whose wall is cut by `n` slants from its top to its foot, all through the contact, or
+/// into `n` strips below it.
+fn many_cuts(n: u32, slants: bool) -> (Brep, FullAsk) {
+    let (b, z) = body(false);
+    let place = |k: u32| f64::from(k) / f64::from(n - 1);
+    let cuts: Vec<Surface> = (0..n)
+        .map(|k| {
+            if slants {
+                along(15.0 - 2.0 * (-12.0 + 29.0 * place(k)), 2.0)
+            } else {
+                along(z - 6.0 - 12.0 * place(k), 0.0)
+            }
+        })
+        .collect();
+    split(&b, faces(&b, z), [&cuts, &[]])
+}
+
+/// The work charged for 32 splits is about twice that for 16, joined and put back, or left where
+/// they are. It says nothing of more splits, nor of the time.
+#[test]
+fn many_splits_are_joined_in_proportion() {
+    for slants in [true, false] {
+        let work = [16, 32].map(|n| {
+            let (s, ask) = many_cuts(n, slants);
+            assert_eq!(ask.sides[0].len(), n as usize + 1);
+            built(&s, &ask, -ROUND, "many splits");
+            run(&s, &ask).unwrap().done.report.work
+        });
+        assert!(
+            work[1] > work[0] && 5 * work[1] < 12 * work[0],
+            "slants {slants}: {work:?}"
+        );
+    }
 }

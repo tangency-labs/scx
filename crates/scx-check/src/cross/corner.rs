@@ -450,7 +450,9 @@
 //! within 288). Where each face's own trim is measured (row `PF2541`), face `f`'s within
 //! `t_f <= acc` of `E`: then `|x' - c| <= t_f`, `|x - x'| <= acc + t_f`, and `h(x')` is within
 //! `t_f` of `E(s)`'s height, so `|p - E(s)| <= sqrt(acc^2 + (t_f + (acc + t_f) G_f)^2)`, the
-//! lesser over the two faces; with both trims at `acc` it is the bound above. `E` bounds both
+//! lesser over the two faces. A regular chart can tighten the height term, since the planar
+//! and normal components of the trim error have joint length at most `t_f`.
+//! See [`trim_height`]. `E` bounds both
 //! faces, so it scores at most that, plus the vertex's edge-end gap. Then the
 //! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
 //! common point past the inner disc, and the ball's bound is the larger of the inner disc's
@@ -773,6 +775,8 @@ struct Passage {
 /// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
 /// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
 /// a finer cut of the same edge, each piece still proved by its own box.
+/// A suffix of the resulting run whose boxes lie wholly outside the ball
+/// may be removed before bounding the directions.
 fn leaving(
     curve: &Curve,
     over: Extent1d,
@@ -806,13 +810,16 @@ fn leaving(
         len *= 2.0;
     }
     cuts.push(span);
+    let distance = |x0: f64, x1: f64| {
+        let (a, b) = (from_end(x0), from_end(x1));
+        let p = curve.enclose_over(a.min(b), a.max(b));
+        box_lower(v, &[p.x, p.y, p.z])
+    };
     let near = |cuts: &[f64], k: usize| {
         let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
             return false;
         };
-        let (a, b) = (from_end(x0), from_end(x1));
-        let p = curve.enclose_over(a.min(b), a.max(b));
-        box_lower(v, &[p.x, p.y, p.z]) <= r
+        distance(x0, x1) <= r
     };
     let mut pieces = cuts.len() - 1;
     let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
@@ -845,9 +852,7 @@ fn leaving(
         };
         let mut stack = vec![(x0, x1)];
         while let Some((y0, y1)) = stack.pop() {
-            let (a, b) = (from_end(y0), from_end(y1));
-            let p = curve.enclose_over(a.min(b), a.max(b));
-            if box_lower(v, &[p.x, p.y, p.z]) > r {
+            if distance(y0, y1) > r {
                 continue;
             }
             if y1 - y0 <= finest {
@@ -866,7 +871,29 @@ fn leaving(
     if run == 0 || run == pieces || !(run..pieces).all(past) {
         return None;
     }
-    let reach = *cuts.get(run)?;
+    // A doubled piece can reach back into the ball with its box
+    // alone. Its distant part can turn through a right angle, so
+    // including it in the derivative hull can lose the entire cone.
+    // Peel off only a contiguous suffix proved strictly outside.
+    // In particular a return into the ball keeps the approach to it,
+    // even if an earlier part of the curve is itself outside.
+    // perf: at most one box per halving down to the same resolution
+    // as above, before computing the finer derivative enclosures.
+    let mut reach = *cuts.get(run)?;
+    if run > 1 && !matches!(curve, Curve::Line(_)) {
+        let mut step = reach;
+        while step > finest {
+            step *= 0.5;
+            let x = reach - step;
+            if !(0.0 < x && x < reach) {
+                break;
+            }
+            let lower = distance(x, reach);
+            if lower.is_finite() && lower > r {
+                reach = x;
+            }
+        }
+    }
     let (a, b) = if at_start {
         (t0, from_end(reach))
     } else {
@@ -2954,7 +2981,7 @@ fn edge_bound(
     let band = sides[0].max(sides[1]);
     // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
     // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
-    // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
+    // whose trim lies within `t_f` of `E`, at most `t_f + (acc + t_f) G_f` along `n`.
     // Each face's term rests on the mean value theorem along a segment from a point over the
     // band to the face's trim point, at most `len` long: a regular face's graph domain is
     // convex, but a pole face's height is read only over the region its bounding along lines
@@ -2976,8 +3003,17 @@ fn edge_bound(
             .zip(m.face_gaps)
             .enumerate()
             .filter(|(_, x)| clear_of_seam(m.seam, m.inner, band, x.1))
-            .filter_map(|(f, x)| Some((path(f, segment(band, x.1))?, x)))
-            .map(|(k, ((&t, slope), fg))| face_term(t, band, k, slope, fg))
+            .filter_map(|(f, ((&t, slope), fg))| {
+                // Only a regular graph uses the straight segment and the
+                // measured Euclidean error. Pole paths and jumps keep
+                // their separate bounds.
+                if matches!(m.pole_regions.get(f), Some(None)) && fg == 0.0 && slope >= 1.0 {
+                    Some(trim_height(t, band, slope))
+                } else {
+                    let k = path(f, segment(band, fg))?;
+                    Some(face_term(t, band, k, slope, fg))
+                }
+            })
             .fold(f64::INFINITY, f64::min);
         let mut b = m
             .in_bound
@@ -3017,6 +3053,17 @@ fn segment(band: f64, fg: f64) -> f64 {
 /// longer than the band's (row `PF3136`).
 fn clear_of_seam(seam: f64, inner: f64, band: f64, fg: f64) -> bool {
     seam <= 0.0 || (seam + segment(band, fg)) * (1.0 + 4.0 * f64::EPSILON) < inner
+}
+
+/// A regular graph has a straight path to its trim. Its Euclidean
+/// trim error has planar and normal components d and z, d² + z² <= t².
+/// With gradient bound G, the height difference to the edge is at
+/// most G (band + d) + z <= G band + sqrt(1 + G²) t by Cauchy-Schwarz.
+/// Enclose the expression outward even for a nearly horizontal graph.
+fn trim_height(t: f64, band: f64, slope: f64) -> f64 {
+    let s = Ivl::from(slope);
+    let g = (s.sqr() - Ivl::from(1.)).sqrt();
+    (s * Ivl::from(t) + g * Ivl::from(band)).hi
 }
 
 /// One face's term in [`edge_bound`]: the height along `n` of a point over a band `band` wide
@@ -8493,6 +8540,51 @@ mod tests {
         }
     }
 
+    /// A right turn outside the ball cannot affect the cone of
+    /// directions inside it. The last doubled box straddles both the
+    /// sphere and the turn. Test the same edge from either end.
+    #[test]
+    fn a_distant_turn_does_not_widen_the_departure() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        for start in [true, false] {
+            let mut knots = vec![0., 0., 1.25, 4., 4.];
+            let mut points = vec![[0., 0., 0.], [1.25, 0., 0.], [1.25, 1.375, 0.]];
+            if !start {
+                knots.reverse();
+                for k in &mut knots {
+                    *k = 4. - *k;
+                }
+                points.reverse();
+            }
+            let knots = KnotVector::new(1, knots).unwrap();
+            let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+            let over = Extent1d::new(0., 4.).unwrap();
+            let v = Point3::new(0., 0., 0.);
+            let directions = leaving(&c, over, start, v, 1.).unwrap();
+            assert!(!directions.is_empty());
+            assert!(directions.iter().all(|d| d.x.lo > 0.));
+        }
+    }
+
+    /// The curve doubles back into the ball before finally leaving.
+    /// No suffix proof may erase the turn leading to that return.
+    #[test]
+    fn a_return_keeps_the_approach_to_the_ball() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1.125, 1.375, 4., 4.]).unwrap();
+        let points = vec![
+            [0., 0., 0.],
+            [1.125, 0., 0.],
+            [0.875, 0., 0.],
+            [3.5, 0., 0.],
+        ];
+        let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let over = Extent1d::new(0., 4.).unwrap();
+        let v = Point3::new(0., 0., 0.);
+        let directions = leaving(&c, over, true, v, 1.).unwrap();
+        assert!(directions.iter().any(|d| d.x.hi < 0.));
+    }
+
     /// An arc that ends a short turn from where it starts leaves its start along its
     /// tangent and stays past the ball (row `PF2343`: the crown rim's top circle at the turn
     /// of `crown_rim_turn`'s 40 degree gap, as the blend leaves it): its long doubled pieces'
@@ -10712,6 +10804,24 @@ mod tests {
             ..region
         };
         assert!(narrow.through_pole().is_none());
+    }
+
+    #[test]
+    fn the_planar_and_normal_parts_share_one_trim_error() {
+        // Gradient 3/4, slope 5/4. The extremal displacement in the
+        // normal section is (3, 4), of length 5, with a planar band of 8.
+        let height = trim_height(5., 8., 1.25);
+        assert!(height >= 4. + (8. + 3.) * 0.75);
+        assert!(height < 12.26);
+        assert!(height < face_term(5., 8., 1., 1.25, 0.));
+        for i in 0..=100 {
+            let d = f64::from(i) / 20.;
+            let z = (25. - d * d).sqrt();
+            assert!(height >= z + (8. + d) * 0.75);
+        }
+        // A flat chart can spend the full error on height.
+        assert!(trim_height(5., 8., 1.) >= 5.);
+        assert!(trim_height(0., 8., 1.25) >= 6.);
     }
 
     /// Row `PF2998` (cone-review-1): a pole face's term with a face gap `fg > 0` read on a

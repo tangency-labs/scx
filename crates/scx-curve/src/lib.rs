@@ -119,7 +119,10 @@ pub use hull::{apart_at_most, bezier_controls};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
 pub use meetings::{Meeting, Meetings};
-pub use offset::{OffsetError, OffsetMethod, PlanarOffset, hermite as offset_hermite, plane_axes};
+pub use offset::{
+    OffsetError, OffsetMethod, PlanarOffset, hermite as offset_hermite,
+    moved_end as offset_moved_end, plane_axes,
+};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 pub use pair::{
     PairAnswer, PairEquations, PairExtreme, PairGoal, PairLeast, PairValue, PairZero, RayNearest,

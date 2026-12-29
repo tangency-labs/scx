@@ -1,0 +1,54 @@
+points 1
+pin 97225bb2a3
+
+point apart
+  note A piece of the top edge stays between the two rounds. The closed form.
+  mode sample
+  param lean 45.0
+  param nurbs off
+  param order upright_first
+  param r 5.0
+  param w 26.0
+  pin {"area":1665.1285128092109,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":4070.476333890987}
+  expect match
+
+point twice_r
+  note The top is just 2 r wide: the rounds trim each other, and the leaning one ends on the circle of the other's top arc, past the arc (PF11635). The closed form; solidcore refuses (docs/12 round-over-the-last-of-a-top-edge-refused).
+  mode sample
+  param lean 45.0
+  param nurbs off
+  param order upright_first
+  param r 5.0
+  param w 20.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point twice_r_nurbs
+  note NURBS twin of twice_r. Measured failure: scx refuses the round on the nets (trace_roll_on); the closed form is 2870.502717.
+  row PF11674
+  mode sample
+  param lean 45.0
+  param nurbs on
+  param order upright_first
+  param r 5.0
+  param w 20.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  pin_wrong round-over-the-last-of-a-top-edge-refused truth 2870.502717
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":3,"outcome":"trace_roll_on","rank":0,"volume":null}
+  twin scx PF11674 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input
+
+point leaning_first
+  note The body of twice_r with the leaning edge rounded first. Measured failure: scx refuses the upright round (blend_too_large); the closed form is 2870.502717.
+  row PF11671
+  mode sample
+  param lean 45.0
+  param nurbs off
+  param order leaning_first
+  param r 5.0
+  param w 20.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  pin_wrong round-over-the-last-of-a-top-edge-refused truth 2870.502717
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}

@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_brep::{EdgeId, FaceId, VertexId};
 
 use super::is_collapsed;
@@ -126,30 +127,10 @@ pub(super) fn slits(m: &Imprint, faces: &[FaceId]) -> Option<Vec<EdgeId>> {
 
 /// The number of connected components of the graph of `edges` over their end vertices.
 fn components(edges: &[EdgeId], ends: &impl Fn(EdgeId) -> Option<[VertexId; 2]>) -> Option<usize> {
-    let mut up: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    let mut sets = Sets::default();
     for &e in edges {
         let [a, b] = ends(e)?;
-        up.entry(a).or_insert(a);
-        up.entry(b).or_insert(b);
-        let (ra, rb) = (root(&mut up, a), root(&mut up, b));
-        if ra != rb {
-            up.insert(ra.max(rb), ra.min(rb));
-        }
+        sets.join(a, b);
     }
-    let vs: Vec<VertexId> = up.keys().copied().collect();
-    let roots: BTreeSet<VertexId> = vs.into_iter().map(|v| root(&mut up, v)).collect();
-    Some(roots.len())
-}
-
-/// The root of `v` in the union-find `up`.
-fn root(up: &mut BTreeMap<VertexId, VertexId>, v: VertexId) -> VertexId {
-    let mut r = v;
-    while let Some(&u) = up.get(&r) {
-        if u == r {
-            break;
-        }
-        r = u;
-    }
-    up.insert(v, r);
-    r
+    Some(sets.keys().filter(|&v| sets.root(v) == v).count())
 }

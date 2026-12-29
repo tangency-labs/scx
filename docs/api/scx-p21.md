@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 242 (242 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 244 (244 with a doc comment)
 
 ### Entry-point functions
 
@@ -18,6 +18,7 @@
 | `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
 | `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT` in millimetres. |
+| `scx_p21::part42::write::bspline_curve_on` | `fn bspline_curve_on(w: &mut Writer, b: &BSplineCurve, points: Vec<u64>) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | The B-spline curve `b` on the `CARTESIAN_POINT`s `points`, those of `b.points` in their order: for a caller that writes the points itself, a few at a time. `curve` writes the same. |
 | `scx_p21::part42::write::curve` | `fn curve(w: &mut Writer, c: &Curve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A 3D curve. |
 | `scx_p21::part42::write::direction` | `fn direction(w: &mut Writer, d: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `DIRECTION` in model space, its ratios as given. |
 | `scx_p21::part42::write::operator` | `fn operator(w: &mut Writer, o: &Operator) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`_NON_UNIFORM` where it has a second or third scale), with an empty name and description: a replica's transformation, or an assembly relationship's. |
@@ -110,6 +111,7 @@
 | `Record::new` | `fn new(name: impl Into<String>, params: Vec<Param>) -> Self` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A record. |
 | `scx_p21::Sections` | `struct Sections` | [sections.rs](../../crates/scx-p21/src/sections.rs) | The DATA sections in file order: a slice of `DataSection`s that finds an id's first definition with one search however many sections there are. |
 | `Sections::push` | `fn push(&mut self, section: DataSection)` | [sections.rs](../../crates/scx-p21/src/sections.rs) | Adds a section after the others. |
+| `Sections::is_indexed` | `fn is_indexed(&self) -> bool` | [sections.rs](../../crates/scx-p21/src/sections.rs) | Whether a look-up is one search now. If not, the next one goes through every instance and sorts them first: the sections were changed or put together after they were read. |
 | `scx_p21::Unwatched` | `struct Unwatched` | [parse.rs](../../crates/scx-p21/src/parse.rs) | A `Progress` that never stops and hears nothing. |
 | `scx_p21::Warning` | `enum Warning` | [error.rs](../../crates/scx-p21/src/error.rs) | Something a successful read passed over or normalised, for the caller to report. |
 | `scx_p21::Writer` | `struct Writer` | [write.rs](../../crates/scx-p21/src/write.rs) | A DATA section under construction. |

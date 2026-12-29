@@ -403,7 +403,7 @@ impl Spine {
     /// # Errors
     ///
     /// `poll`'s, which ends the walk.
-    pub(super) fn breaks_walked<E>(
+    pub fn breaks_walked<E>(
         &self,
         lo: f64,
         hi: f64,

@@ -29,7 +29,7 @@ fn moved(b: &Brep, by: &Affine) -> Brep {
 }
 
 /// `text` with the inch for its unit of length, so that everything in it is 25.4 times as large.
-fn in_inches(text: &str) -> String {
+pub(crate) fn in_inches(text: &str) -> String {
     let unit = text
         .lines()
         .find(|l| l.contains(".MILLI.,.METRE."))

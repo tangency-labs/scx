@@ -40,7 +40,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
-use scx_p21::part42::geom::{Axis1, Placement, Solid};
+use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
@@ -54,10 +54,11 @@ use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
+pub(crate) use area::ahead;
 use disc::Disc;
 use touch::{Axis, Near, Touch};
 use tree::Count;
-pub(crate) use tree::{ByFaces, Met};
+pub(crate) use tree::{ByFaces, ENTRIES, Met};
 pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 
 /// What a body is planned as: what it is, and its shells.
@@ -257,6 +258,70 @@ pub(crate) fn source(ex: &Exchange, body: &ImportedBody) -> Option<SourceSolid> 
         solid => (body.entity, solid),
     };
     Some(SourceSolid { entity, solid })
+}
+
+/// The bounded plane face for a swept solid. Resolve the profile in the original
+/// exchange, including the trims, with its own length and angle units. A revolution
+/// keeps the plane of the file here: the axis is applied when reading the new solid.
+pub(crate) fn sweep_profile(
+    ex: &Exchange,
+    source: SourceSolid,
+    context: &Resolved,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Option<Brep> {
+    // The first look-up would go through the whole file and sort it, unpaid and unstopped.
+    if !ex.sections.is_indexed() {
+        return None;
+    }
+    let mut reader = Reader::new(ex, context.units);
+    let solid = reader.solid(source.entity).ok()?;
+    if solid != source.solid {
+        return None;
+    }
+    let (Solid::Extruded { swept, .. } | Solid::Revolved { swept, .. }) = solid else {
+        return None;
+    };
+    let mut met = Met::default();
+    let stopped = || cx.stop.is_set();
+    let mut count = Count::for_build(source.entity, &mut met, &stopped, work);
+    // Unlike an import, a trial is one more read of the file, and each body can ask for one.
+    let (Swept::Area(root) | Swept::Face(root)) = swept;
+    ahead(ex, root, &mut |entries| count.charge(entries)).ok()?;
+    let mut area = area::read(ex, swept, &mut reader, &mut count).ok()?;
+    area.priced = true;
+    let (region, _) = area.region(ex, context, cx, work).ok()?;
+    // Keep the spans of one curve on one edge, just as the sweep does on its wall.
+    let joins = region.joins.into_iter().map(Some).collect();
+    let made = cx.metered(work, |cx| {
+        scx_make::sheet_joined(&[region.region], &[joins], &area.frame, cx)
+    });
+    Some(made.ok()?.body)
+}
+
+/// Rebuild the writer's swept face in the output context, just as on import.
+pub(crate) fn rebuild_sweep(
+    ex: &Exchange,
+    id: u64,
+    uncertainty: f64,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Option<Brep> {
+    let mut context =
+        crate::units::resolve(ex, None, Some(scx_p21::units::Units::default())).ok()?;
+    context.uncertainty = crate::Uncertainty::Stated(uncertainty);
+    let mut reader = Reader::new(ex, context.units);
+    let solid = reader.solid(id).ok()?;
+    let mut met = Met::default();
+    let stopped = || cx.stop.is_set();
+    let mut count = Count::for_build(id, &mut met, &stopped, work);
+    ahead(ex, id, &mut |entries| count.charge(entries)).ok()?;
+    let mut plan = planned(ex, id, &solid, &mut reader, &context, &mut count).ok()?;
+    if let Plan::Extruded(area, _) | Plan::Revolved(area, ..) = &mut plan {
+        area.priced = true;
+    }
+    let (body, notes) = made(ex, id, plan, &context, cx, work).ok()?;
+    notes.is_empty().then_some(body)
 }
 
 /// Rebuild the writer's candidate primitive by the same rules as an import. Its records

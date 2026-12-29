@@ -17,6 +17,11 @@
 //! the far cap met no body there ([`UpToCause::PartlyClear`], or
 //! [`UpToCause::NothingWithin`] when it ends on no body at all).
 //!
+//! Where the prism starts and ends is told by whoever made it ([`PrismEnds`]), never by an
+//! angle (row PF11633): a start cap may be oblique to `along`, and a drafted side is a side
+//! whichever way it leans. A caller holding only the body of a straight prism, square to its way,
+//! asks [`PrismEnds::square`].
+//!
 //! The pin unites the bodies and runs a subtraction and an intersection; the merge gives
 //! both selections from one set of stages, and the lineage of every body's faces
 //! ([`carry`]) as the pin's `Origin` provenance does. Where the profile starts inside the
@@ -30,6 +35,7 @@ use scx_boolean::{BooleanError, Faces, Membership, NoItems, Rule, merge};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Carry, Changes, EdgeId, FaceId, FaceSide, Operand, RegionId, Touch, carry};
 use scx_make::{MakeError, Span, extrude};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -113,22 +119,34 @@ pub enum UpToCause {
     NoStops,
     /// More than [`MAX_BODIES`] bodies were given. [`ErrorKind::Refused`].
     TooManyBodies(usize),
-    /// No face of the prism faces back along `along` (no start cap). [`ErrorKind::Refused`].
+    /// The prism has no start cap: none was named, or, for [`PrismEnds::square`], no face of it
+    /// faces straight back along `along`. [`ErrorKind::Refused`].
     NoStartCap,
+    /// The prism has no end to miss by: neither a far cap nor a tip was named, or, for
+    /// [`PrismEnds::square`], no face of it faces straight along `along`.
+    /// [`ErrorKind::Refused`].
+    NoFarCap,
+    /// The ends name a face or an edge the prism does not have. [`ErrorKind::Refused`].
+    NotOfPrism,
+    /// The ends name one face as a start and as a far cap. [`ErrorKind::Refused`].
+    StartIsFar {
+        /// The face.
+        face: FaceId,
+    },
     /// The extrusion was not made. The constructor's own cause.
     Make(MakeError),
     /// The merge of the prism and the bodies failed, with its own cause.
     Boolean(BooleanError),
-    /// No part of the prism ends on a body: it runs on to its far cap.
+    /// No part of the prism ends on a body: it runs on to its far cap or its tip.
     /// [`ErrorKind::Refused`].
     NothingWithin,
     /// No piece of the start cap is left in air or in the bodies' material.
     /// [`ErrorKind::Defect`].
     StartLost,
-    /// Part of the profile meets no body: it runs on to the far cap, `near` a point of the
-    /// far cap on that part. [`ErrorKind::Refused`].
+    /// Part of the profile meets no body: it runs on to the far cap or the tip, `near` a point
+    /// there on that part. [`ErrorKind::Refused`].
     PartlyClear {
-        /// A point on the far cap of the part that meets nothing.
+        /// A point on the far cap, or the tip, of the part that meets nothing.
         near: Point3,
     },
     /// Part of the profile runs on past the side of a body in its way: the kept solid would
@@ -167,6 +185,9 @@ impl Caused for UpToCause {
             | Self::NoStops
             | Self::TooManyBodies(_)
             | Self::NoStartCap
+            | Self::NoFarCap
+            | Self::NotOfPrism
+            | Self::StartIsFar { .. }
             | Self::NothingWithin
             | Self::PartlyClear { .. } => ErrorKind::Refused,
             Self::Make(e) => e.kind(),
@@ -185,6 +206,9 @@ impl Caused for UpToCause {
             Self::NoStops => "no_stops",
             Self::TooManyBodies(_) => "too_many_bodies",
             Self::NoStartCap => "no_start_cap",
+            Self::NoFarCap => "no_far_cap",
+            Self::NotOfPrism => "not_of_prism",
+            Self::StartIsFar { .. } => "start_is_far",
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::NothingWithin => "nothing_within",
@@ -233,12 +257,141 @@ pub fn extrude_to_next(up_to: &UpTo<'_>, stops: &[&Brep], cx: &mut Cx<'_>) -> Re
         cx,
     )
     .map_err(|e| fail(Stage::Make, UpToCause::Make(e)))?;
-    prism_to_next(&made.body, *up_to.plane.z(), stops, cx)
+    let ends = PrismEnds {
+        start: vec![made.faces.start],
+        far: vec![made.faces.end],
+        tip: Vec::new(),
+    };
+    prism_to_next(&made.body, &ends, *up_to.plane.z(), stops, cx)
+}
+
+/// Where a To Next prism starts and ends ([`prism_to_next`]), as its maker knows it: neither a
+/// cap oblique to the way run nor a drafted side shows by its angle what it is. The pin's
+/// `PrismEnds`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrismEnds {
+    /// The faces it starts from.
+    pub start: Vec<FaceId>,
+    /// The faces it ends in where no body stops it.
+    pub far: Vec<FaceId>,
+    /// The edges it ends in instead, where its drafted sides meet before the far cap.
+    pub tip: Vec<EdgeId>,
+}
+
+impl PrismEnds {
+    /// The caps of a straight prism whose caps are square to `along`, for a caller that holds its
+    /// body alone: the faces whose proved normal angle with `along` is a half turn (start) or
+    /// nothing (far), each to [`CAP_ANGLE`]. A prism that leans, is drafted or narrows to an edge
+    /// is not one of these: its maker names its ends.
+    ///
+    /// # Errors
+    ///
+    /// [`FeatureError::Op`] at [`Stage::Params`]: [`UpToCause::Direction`],
+    /// [`UpToCause::NoStartCap`], [`UpToCause::NoFarCap`], and the budget.
+    pub fn square(prism: &Brep, along: Vec3, cx: &Cx<'_>) -> Result<Self, Error> {
+        let params = |c| fail(Stage::Params, c);
+        if !runs(along) {
+            return Err(params(UpToCause::Direction));
+        }
+        let mut budget = cx.budget();
+        let mut ends = Self::default();
+        for f in prism.faces() {
+            let angle = face_normal_angle(prism, f.id(), along, &mut budget, cx.stop)
+                .map_err(|e| params(of_bodyq(e)))?;
+            let Some([lo, hi]) = angle else { continue };
+            if lo >= START_CAP_ANGLE {
+                ends.start.push(f.id());
+            }
+            if hi <= CAP_ANGLE {
+                ends.far.push(f.id());
+            }
+        }
+        if ends.start.is_empty() {
+            return Err(params(UpToCause::NoStartCap));
+        }
+        if ends.far.is_empty() {
+            return Err(params(UpToCause::NoFarCap));
+        }
+        Ok(ends)
+    }
+}
+
+/// [`PrismEnds`] read: every entry of `prism`'s, each once however often it was named.
+struct Ends {
+    start: BTreeSet<FaceId>,
+    far: BTreeSet<FaceId>,
+    tip: BTreeMap<EdgeId, Tag>,
+}
+
+/// `ids`, each once, all of them `held`: every entry drawn is paid for, with the stop asked.
+fn listed<I: Ord + Copy>(
+    ids: impl Iterator<Item = I>,
+    held: impl Fn(I) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<I>, UpToCause> {
+    let mut out = BTreeSet::new();
+    for id in ids {
+        pay(1, budget, stop)?;
+        if !held(id) {
+            return Err(UpToCause::NotOfPrism);
+        }
+        out.insert(id);
+    }
+    Ok(out)
+}
+
+/// `units` of work charged, and the stop asked.
+fn pay(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), UpToCause> {
+    budget
+        .charge(units as u64)
+        .map_err(|_| UpToCause::Exhausted)?;
+    stop.check().map_err(|_| UpToCause::Cancelled)
+}
+
+impl Ends {
+    fn read(
+        ends: &PrismEnds,
+        prism: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, UpToCause> {
+        if ends.start.is_empty() {
+            return Err(UpToCause::NoStartCap);
+        }
+        if ends.far.is_empty() && ends.tip.is_empty() {
+            return Err(UpToCause::NoFarCap);
+        }
+        let face = |f| prism.face(f).is_some();
+        let start = listed(ends.start.iter().copied(), face, budget, stop)?;
+        let far = listed(ends.far.iter().copied(), face, budget, stop)?;
+        if let Some(&face) = start.intersection(&far).next() {
+            return Err(UpToCause::StartIsFar { face });
+        }
+        let edge = |e| prism.edge(e).is_some();
+        let tip = listed(ends.tip.iter().copied(), edge, budget, stop)?
+            .into_iter()
+            .map(|e| {
+                let tag = Tag {
+                    far: true,
+                    ..Tag::default()
+                };
+                (e, tag)
+            })
+            .collect();
+        Ok(Self { start, far, tip })
+    }
+}
+
+/// Whether `along` is a direction to run along.
+fn runs(along: Vec3) -> bool {
+    along.is_finite() && along.length() != 0.0
 }
 
 /// What a face of the prism-and-bodies merge stands for: the prism faces it is a piece of,
 /// whether one of them is the start or the far cap, and the faces of the bodies it is a
-/// piece of (`(body, face)`). The pin's `Origin`.
+/// piece of (`(body, face)`). Of the edges only the prism's tip ([`PrismEnds::tip`]) has one,
+/// `far` alone. The pin's `Origin`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Tag {
     prism: BTreeSet<FaceId>,
@@ -290,15 +443,20 @@ struct Kept {
     tags: BTreeMap<FaceId, Tag>,
     lumps: Vec<RegionId>,
     faces: Vec<FaceId>,
+    /// An edge of them that is a piece of the prism's tip.
+    tip: Option<EdgeId>,
 }
 
-/// The lumps of `done` holding a piece of the start cap, with every face's tag; `None` when
-/// none does.
+/// The lumps of `done` holding a piece of the start cap, with every face's tag and a piece of
+/// the prism's `tip`; `None` when none does.
 fn starting(
     done: Done<NoItems>,
     own: &BTreeMap<FaceId, Tag>,
     of: &[&BTreeMap<FaceId, Tag>],
-) -> Option<Kept> {
+    tip: &BTreeMap<EdgeId, Tag>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Kept>, UpToCause> {
     let tags = carry(&done.changes.faces, own, of, &Join);
     let mut lumps = Vec::new();
     let mut faces = Vec::new();
@@ -319,12 +477,61 @@ fn starting(
             faces.extend(mine);
         }
     }
-    (!lumps.is_empty()).then_some(Kept {
+    if lumps.is_empty() {
+        return Ok(None);
+    }
+    let tip = if tip.is_empty() {
+        None
+    } else {
+        tip_left(&done, &faces, tip, budget, stop)?
+    };
+    Ok(Some(Kept {
         done,
         tags,
         lumps,
         faces,
-    })
+        tip,
+    }))
+}
+
+/// An edge of `faces` that is a piece of the prism's `tip`: the walk over the edges' changes and
+/// over the faces' edges is paid for as it goes.
+fn tip_left(
+    done: &Done<NoItems>,
+    faces: &[FaceId],
+    tip: &BTreeMap<EdgeId, Tag>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, UpToCause> {
+    // What `carry` reads, paid before it runs.
+    let edges = &done.changes.edges;
+    let plain = [
+        tip.len(),
+        edges.removed.len(),
+        edges.split.len(),
+        edges.coincident.len(),
+    ];
+    pay(plain.iter().sum(), budget, stop)?;
+    for (_, origins) in &edges.created {
+        pay(1 + origins.iter().count(), budget, stop)?;
+    }
+    for m in &edges.merged {
+        pay(1 + m.absorbed.len() + m.taken.len(), budget, stop)?;
+    }
+    let left = carry(edges, tip, &[], &Join);
+    let uses = faces
+        .iter()
+        .filter_map(|&f| done.body.face(f))
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses);
+    for u in uses {
+        pay(1, budget, stop)?;
+        let e = u.edge().id();
+        if left.contains_key(&e) {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
 }
 
 /// An operand of the To Next merge beside the prism: a near body given, or a group of them
@@ -412,15 +619,18 @@ fn of_bodyq(e: BodyqError) -> UpToCause {
     }
 }
 
-/// A solid extrude To Next: the straight prism `prism`, run along `along` from its start
+/// A solid extrude To Next: the prism `prism`, run along `along` from its start
 /// cap past every body, cut where each part of it first meets the material of `bodies`; where
 /// the profile starts inside their material, cut where it leaves it (the pin's ops
-/// `stop::extrude_to_next`). Each line of the prism along `along` keeps what lies before the
+/// `stop::prism_to_next`). Each line of the prism along `along` keeps what lies before the
 /// first face of a body it crosses.
 ///
-/// The prism's caps are told by the proved normal angle of its faces with `along`
-/// ([`CAP_ANGLE`]): the start cap faces against it, the far cap with it. The prism is the
-/// caller's: its other faces are taken to run along `along`, as the pin takes them. Bodies
+/// The prism is the caller's, and so is the word on its ends (`ends`): no angle is asked, so
+/// its caps may be oblique to `along` and its sides drafted either way. A drafted side bounds
+/// the prism as a straight one does; a kept part still holds nothing behind a body, whose faces
+/// looking back are refused in it. A part that runs on to the far cap or the tip met no body.
+/// [`straight_wall`](crate::straight_wall) names the ends of a rib's wall,
+/// [`PrismEnds::square`] those of a straight prism square to its way. Bodies
 /// whose box is apart from the prism's stop nothing and are left out before the merge.
 /// Where more than 63 are near, they are united a group of 64 at a time first (a merge
 /// takes 64 operands), as the pin unites them all. The inputs are unchanged.
@@ -428,19 +638,20 @@ fn of_bodyq(e: BodyqError) -> UpToCause {
 /// # Errors
 ///
 /// [`FeatureError::Op`] with an [`UpToCause`]: `along`, an empty `bodies`, more than
-/// [`MAX_BODIES`] bodies and a prism with no start cap at [`Stage::Params`]; the
+/// [`MAX_BODIES`] bodies and `ends` with no start, no end or an entity the prism does not have
+/// at [`Stage::Params`]; the
 /// unions and the merge at [`Stage::Boolean`]; the kept lumps' refusals, the build and the budget at
 /// [`Stage::Select`]. [`FeatureError::Contract`] when the result fails the contract.
 pub fn prism_to_next(
     prism: &Brep,
+    ends: &PrismEnds,
     along: Vec3,
     bodies: &[&Brep],
     cx: &mut Cx<'_>,
 ) -> Result<Next, Error> {
     let params = |c| fail(Stage::Params, c);
     let select = |c| fail(Stage::Select, c);
-    if !(along.x.is_finite() && along.y.is_finite() && along.z.is_finite()) || along.length() == 0.0
-    {
+    if !runs(along) {
         return Err(params(UpToCause::Direction));
     }
     if bodies.is_empty() {
@@ -449,6 +660,8 @@ pub fn prism_to_next(
     if bodies.len() > MAX_BODIES {
         return Err(params(UpToCause::TooManyBodies(bodies.len())));
     }
+    let mut budget = cx.budget();
+    let ends = Ends::read(ends, prism, &mut budget, cx.stop).map_err(params)?;
     // A body apart from the prism's box changes no cell of the merge.
     let near: Vec<usize> = match prism.bounding_box() {
         Some(pb) => (0..bodies.len())
@@ -462,25 +675,20 @@ pub fn prism_to_next(
         None => (0..bodies.len()).collect(),
     };
 
-    // The prism's faces, each its own tag; the caps by their proved normal angle.
-    let mut budget = cx.budget();
-    let mut own = BTreeMap::new();
-    for f in prism.faces() {
-        let angle = face_normal_angle(prism, f.id(), along, &mut budget, cx.stop)
-            .map_err(|e| params(of_bodyq(e)))?;
-        own.insert(
-            f.id(),
-            Tag {
+    // The prism's faces, each its own tag; the ends as the caller names them.
+    pay(prism.faces().len(), &mut budget, cx.stop).map_err(params)?;
+    let own: BTreeMap<FaceId, Tag> = prism
+        .faces()
+        .map(|f| {
+            let tag = Tag {
                 prism: BTreeSet::from([f.id()]),
-                start: angle.is_some_and(|[lo, _]| lo >= START_CAP_ANGLE),
-                far: angle.is_some_and(|[_, hi]| hi <= CAP_ANGLE),
+                start: ends.start.contains(&f.id()),
+                far: ends.far.contains(&f.id()),
                 body: BTreeSet::new(),
-            },
-        );
-    }
-    if !own.values().any(|t| t.start) {
-        return Err(params(UpToCause::NoStartCap));
-    }
+            };
+            (f.id(), tag)
+        })
+        .collect();
     let boolean = |e| fail(Stage::Boolean, UpToCause::Boolean(e));
     let mut members = Vec::with_capacity(near.len());
     for &j in &near {
@@ -578,8 +786,12 @@ pub fn prism_to_next(
             .as_ref()
             .map_or(0, |d| d.report.work.saturating_sub(merged.work())),
     );
-    let inside = inside.and_then(|d| starting(d, &own, &of));
-    let (kept, is_inside) = match (starting(air, &own, &of), inside) {
+    let mut start = |d| starting(d, &own, &of, &ends.tip, &mut budget, cx.stop).map_err(select);
+    let inside = match inside {
+        Some(d) => start(d)?,
+        None => None,
+    };
+    let (kept, is_inside) = match (start(air)?, inside) {
         (Some(_), Some(_)) => return Err(select(UpToCause::Mixed)),
         (Some(k), None) => (k, false),
         (None, Some(k)) => (k, true),
@@ -590,6 +802,7 @@ pub fn prism_to_next(
         tags,
         lumps,
         faces,
+        tip,
     } = kept;
     let body_of = |j: usize| near.binary_search(&j).ok().map(|_| j);
     let tag = |f: FaceId| tags.get(&f).ok_or_else(|| select(UpToCause::Build));
@@ -602,26 +815,33 @@ pub fn prism_to_next(
             hit.extend(t.body.iter().map(|&(b, _)| b));
         }
     }
-    // A part that runs on to the far cap met nothing: told first, as the plainest reason.
+    // A part that runs on to the far cap or the tip met nothing: told first, as the plainest
+    // reason.
+    let mut missed = tip;
     for &f in &faces {
         let t = tag(f)?;
         if t.far && !t.start {
-            if hit.is_empty() {
-                return Err(select(UpToCause::NothingWithin));
-            }
-            let near = done
+            let edge = done
                 .body
                 .face(f)
                 .into_iter()
                 .flat_map(scx_brep::Face::loops)
                 .flat_map(scx_brep::Loop::uses)
-                .find_map(|u| edge_middle(&done.body, u.edge().id()))
+                .map(|u| u.edge().id())
+                .find(|&e| edge_middle(&done.body, e).is_some())
                 .ok_or_else(|| select(UpToCause::Build))?;
-            return Err(select(UpToCause::PartlyClear { near }));
+            missed = Some(edge);
+            break;
         }
     }
+    if let Some(edge) = missed {
+        if hit.is_empty() {
+            return Err(select(UpToCause::NothingWithin));
+        }
+        let near = edge_middle(&done.body, edge).ok_or_else(|| select(UpToCause::Build))?;
+        return Err(select(UpToCause::PartlyClear { near }));
+    }
     // Every face that is a piece of a body faces away from the start all over.
-    let mut budget = cx.budget();
     for &f in &faces {
         let t = tag(f)?;
         if t.start || (!t.prism.is_empty() && t.body.is_empty()) {
@@ -693,4 +913,35 @@ pub fn prism_to_next(
         hit: hit.into_iter().collect(),
         inside: is_inside,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop set while a long list is read ends the reading at the next entry, and a grant
+    /// ends it where it runs out.
+    #[test]
+    fn a_long_list_stops_where_it_is_told() {
+        let read = |stop_at: u32, limit: u64, bad: u32| {
+            let stop = Stop::new();
+            let ids = (0..100_000_u32).inspect(|&i| {
+                if i == stop_at {
+                    stop.set();
+                }
+            });
+            let mut budget = Budget::new(limit);
+            let got = listed(ids, |i| i != bad, &mut budget, &stop).map(|s| s.len());
+            // One unit an entry: how many were drawn.
+            (got, budget.used())
+        };
+        let none = u32::MAX;
+        assert_eq!(read(none, u64::MAX, none), (Ok(100_000), 100_000));
+        let stopped = (Err(UpToCause::Cancelled), 70_001);
+        assert_eq!(read(70_000, u64::MAX, none), stopped);
+        let short = (Err(UpToCause::Exhausted), 50_001);
+        assert_eq!(read(none, 50_000, none), short);
+        let late = (Err(UpToCause::NotOfPrism), 100_000);
+        assert_eq!(read(none, u64::MAX, 99_999), late);
+    }
 }

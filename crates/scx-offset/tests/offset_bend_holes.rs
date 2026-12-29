@@ -13,13 +13,14 @@ use scx_brep::{
 };
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Line};
+use scx_local::{DeleteUnsupported, LocalCause, LocalError};
 use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{HoleWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{BlendWhy, HoleWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_planar::{Region, Segment, Sense};
 
 use crate::sc_b12::{
@@ -293,7 +294,8 @@ fn a_nurbs_sheet_keeps_its_hole_through_the_bend() {
 #[test]
 fn a_flange_moved_away_whole_is_refused() {
     let sheet = bent(3.0, 3.0);
-    for b in [cut(&sheet, &bore([54.6, 20.0], 1.2)), sheet] {
+    let holed = cut(&sheet, &bore([54.6, 20.0], 1.2));
+    for (b, drilled) in [(holed, true), (sheet, false)] {
         let made = offset_at(&b, &[([10.0, 25.0, 3.0], 28.0)]);
         assert!(
             matches!(
@@ -305,6 +307,26 @@ fn a_flange_moved_away_whole_is_refused() {
             "{:?}",
             made.err()
         );
+        // The direct move takes the inner round off first, which names it: the one the hole runs through as
+        // no blend to delete, the whole one as left with no edge to go back on.
+        let top = face_at(&b, [10.0, 25.0, 3.0]);
+        let by = scx_local::Motion::Offset(mm(28.0));
+        let pulled = with_cx(|cx| scx_offset::direct::move_faces(&b, &[top], by, cx));
+        let named = pulled.map(|done| vol(&done.body)).unwrap_err();
+        // The middle of the round, turned about x 54, z 6.
+        let mid = 3.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let round = face_at(&b, [54.0 + mid, 25.0, 6.0 - mid]);
+        let as_known = match &named {
+            OffsetError::Local(LocalError::Unsupported(LocalCause::Delete(
+                DeleteUnsupported::NeighbourCount { faces, count: 6 },
+            ))) => drilled && *faces == [round],
+            OffsetError::Unsupported(OffsetUnsupported::Blend {
+                face,
+                why: BlendWhy::NoEdge,
+            }) => !drilled && *face == round,
+            _ => false,
+        };
+        assert!(as_known, "{drilled}: {named:?}");
     }
 }
 

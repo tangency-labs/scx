@@ -37,6 +37,7 @@ scx-taper = { path = "../scx-taper" }
 scx-nurbs = { path = "../scx-nurbs" }
 # Shells and drafts (PF7686, `hollow`).
 scx-offset = { path = "../scx-offset" }
+scx-stitch = { path = "../scx-stitch" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
 scx-local = { path = "../scx-local" }

@@ -1,19 +1,69 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! The filters of a frame, in the order of the two lists in AP242 edition 4.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::Param;
 
 use super::losses::{FILTRATION, Room, clip, members, word};
-use super::{FrameIds, Reader};
+use super::{FrameIds, On, Reader, Tolerance};
+use crate::nets::FileId;
+
+/// What to write with a tolerance frame. When editing an imported requirement, set
+/// [`Tolerance::filtration`] to [`Self::Filters`] with the
+/// edited [`FrameIds::filters`]. This replaces even a specification supplied in kept nets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Filtration {
+    /// A new requirement without filtration.
+    #[default]
+    None,
+    /// [`on_bodies`](super::on_bodies) found specifications on this source frame. Its records
+    /// can go back unchanged through [`nets`](crate::nets). The writer reports a loss
+    /// if any of `specifications` is missing, and takes no other in their place: a net of another
+    /// file, or of another frame, is left out and listed
+    /// ([`NetCause::OtherFilter`](crate::write::NetCause::OtherFilter)).
+    ///
+    /// This is of the frame and not of its value. A tolerance whose value is edited, or one made
+    /// as a copy, still asks for the same specifications: set [`Self::None`] for a requirement
+    /// without them, or [`Self::Filters`] for others.
+    FromFile {
+        /// The file that the ids below are of ([`Read::file`](super::Read::file)): the same as
+        /// [`Nets::file`](crate::nets::Nets::file) of the nets that have the records.
+        file: FileId,
+        /// The tolerance frame in the source file.
+        entity: u64,
+        /// The ids of every `GPS_FILTRATION_SPECIFICATION` of the frame, also of those whose
+        /// filters a reader limit left out.
+        specifications: BTreeSet<u64>,
+    },
+    /// The complete ordered list for this frame. An empty list explicitly removes
+    /// filtration and reports the loss. An unread or truncated list cannot be written
+    /// in part.
+    Filters(Vec<GpsFilter>),
+}
+
+/// Keep just the source identities on the bound frame. Several filters can share
+/// a specification. The caller may have supplied typed values before binding.
+pub(super) fn mark_sources(frames: &mut [Tolerance<On>], ids: &[FrameIds], file: FileId) {
+    let mut open: Vec<_> = frames.iter_mut().zip(ids).collect();
+    while let Some((frame, source)) = open.pop() {
+        if !source.filters.is_empty() && frame.filtration == Filtration::None {
+            frame.filtration = Filtration::FromFile {
+                file,
+                entity: source.entity,
+                specifications: source.filters.iter().map(|f| f.specification).collect(),
+            };
+        }
+        open.extend(frame.lower.iter_mut().zip(&source.lower));
+    }
+}
 
 /// One entry of a frame's filtration specification. The owning tolerance is
 /// [`FrameIds::entity`](super::FrameIds::entity). A missing or unreadable list still
 /// gives an entry, so it cannot mean the frame has no filter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpsFilter {
-    /// The `GPS_FILTRATION_SPECIFICATION`.
+    /// The `GPS_FILTRATION_SPECIFICATION`, zero for a new specification.
     pub specification: u64,
     /// The reference as given, even where it does not lead to a `GPS_FILTER`.
     pub filter: Option<u64>,
@@ -24,6 +74,21 @@ pub struct GpsFilter {
     /// The reader had no room for this entry's measures or for the rest of the list.
     /// The reference and kind are still given. See [`FrameIds::filters_truncated`].
     pub truncated: bool,
+}
+
+impl GpsFilter {
+    /// A new filter. Consecutive entries with the same `specification` go into one
+    /// list. The writer assigns fresh references to the filter and its measures.
+    #[must_use]
+    pub const fn new(kind: FilterKind, parameters: Vec<FilterParameter>) -> Self {
+        Self {
+            specification: 0,
+            filter: None,
+            kind,
+            parameters,
+            truncated: false,
+        }
+    }
 }
 
 /// The choices of `GPS_FILTRATION_ENUMERATION` this reader recognises.
@@ -63,6 +128,17 @@ pub struct FilterLength {
 impl Eq for FilterLength {}
 
 impl FilterLength {
+    /// A finite length in millimetres. New measures have no source ids (both are zero).
+    #[must_use]
+    pub fn from_mm(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self {
+            measure: 0,
+            unit: 0,
+            value,
+            mm_per_unit: 1.0,
+        })
+    }
+
     /// The number in the file.
     #[must_use]
     pub const fn value(self) -> f64 {
@@ -180,6 +256,9 @@ impl Reader<'_> {
 
     /// Each specification belongs to one target, but any number of them may name the
     /// same filter. Charge each occurrence and each copy of its measures separately.
+    ///
+    /// Every specification has an entry, also past the room: who writes the frame back has to know
+    /// of each. These are no more than the file has specifications.
     pub(super) fn frame_filters(&self, frame: &mut FrameIds, room: &mut Room) {
         let Some(specifications) = self.filters.get(&frame.entity) else {
             return;
@@ -204,9 +283,9 @@ impl Reader<'_> {
                     truncated: true,
                 };
                 let Some(left) = room.filter_entries.checked_sub(1) else {
-                    // Keep the first omitted reference, at most one extra per frame.
+                    // Its first omitted reference stands for the rest of its list.
                     frame.filters.push(entry);
-                    return;
+                    break;
                 };
                 room.filter_entries = left;
                 if let Some(left) = room.filter_values.checked_sub(count) {
@@ -350,5 +429,22 @@ ENDSEC;END-ISO-10303-21;",
         assert!(marker.truncated && marker.parameters.is_empty());
         assert_eq!(walked(&room, 82), Some(false));
         assert!(measures(&room).is_empty());
+    }
+
+    /// With no room at all each specification of the frame is still said, once.
+    #[test]
+    fn every_specification_past_the_room_is_told() {
+        let ex = file(1);
+        let reader = Reader::new(&ex);
+        for entries in 0..3 {
+            let mut room = Room::new(ex.len());
+            room.filter_entries = entries;
+            let mut first = frame(46);
+            reader.frame_filters(&mut first, &mut room);
+            let told: Vec<_> = first.filters.iter().map(|f| f.specification).collect();
+            assert_eq!(told, [61, 71]);
+            let cut = first.filters.iter().filter(|f| f.truncated).count();
+            assert_eq!(cut, 2 - entries);
+        }
     }
 }

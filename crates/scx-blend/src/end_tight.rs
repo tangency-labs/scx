@@ -6,7 +6,9 @@
 //! what is not shown is answered `false`, and the end is left as it was without the rule.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::vector2d::Point2;
@@ -392,21 +394,31 @@ pub(crate) fn past_end_plane(body: &Brep, e: EdgeId, v: VertexId, l: &Leave) -> 
     ahead_of_cap(body, e, v, l, within).is_some_and(|a| a.hi < -body.resolution().approx().mm())
 }
 
-/// The direction in which `e` leaves its end `v`, back along the run, of any length.
-fn into_run(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3<Ivl>> {
+/// The direction in which `e` leaves its end `v`, back along the run, of any length: every value its first
+/// derivative there can have, from the edge's own side, so zero is among them where that vanishes.
+pub(crate) fn into_run(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3<Ivl>> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let (t, side, back) = if edge.start().id() == v {
-        (interval.min(), Approach::Above, 1.0)
+    if edge.start().id() == v {
+        Some(into(curve, *interval, true))
     } else if edge.end().id() == v {
-        (interval.max(), Approach::Below, -1.0)
+        Some(into(curve, *interval, false))
     } else {
-        return None;
+        None
+    }
+}
+
+/// [`into_run`] of `curve` over `interval`, from its start or else from its end.
+fn into(curve: &Curve, interval: Extent1d, start: bool) -> Vec3<Ivl> {
+    let (t, side, back) = if start {
+        (interval.min(), Approach::Above, 1.0)
+    } else {
+        (interval.max(), Approach::Below, -1.0)
     };
     let [d] = curve.jet_over::<Ivl, 1>(Ivl::from(t), side).d;
-    Some(d * Ivl::from(back))
+    d * Ivl::from(back)
 }
 
 /// How far a point within `p`'s bound may lie before the plane through a point within `v`'s

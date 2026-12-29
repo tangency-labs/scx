@@ -5,7 +5,7 @@
 //! `solidcore_ops::sweep::extrude`, and a body split by a sheet, the piece at a point kept.
 //! (A trim is `solidcore_ops::trim::trim_sheet` as it is.)
 
-use scx_lab::sheet::{Sheet, settles};
+use scx_lab::sheet::{Sheet, Thick, settles};
 use solidcore_ops as ops;
 use solidcore_ops::Body;
 use solidcore_ops::measure::PointClass;
@@ -28,6 +28,36 @@ pub fn make(s: &Sheet) -> ops::Result<Body> {
         DraftCorner::Curvature,
         false,
     )
+}
+
+/// How near two edges must lie to be stitched, mm: the lab's sheets share theirs exactly.
+const STITCH: f64 = 1e-6;
+
+/// `sheets` stitched ([`Thick`]'s module docs), left as they come: two faces to an edge.
+///
+/// # Errors
+///
+/// The pin's.
+pub fn stitched(sheets: &[Body]) -> ops::Result<Body> {
+    let all: Vec<&Body> = sheets.iter().collect();
+    ops::stitch::stitch(ops::stitch::gather(&all)?, STITCH).map(|(body, _)| body)
+}
+
+/// `sheet` thickened as `t` says. The pin grows one way, or both ways alike.
+///
+/// # Errors
+///
+/// The pin's; [`ops::Error::Argument`] for two walls that differ, which it has no call for.
+pub fn thickened(t: &Thick, sheet: &Body) -> ops::Result<()> {
+    if t.inside == 0.0 {
+        ops::offset::thicken(sheet, t.out, false)
+    } else if t.out == 0.0 {
+        ops::offset::thicken(sheet, -t.inside, false)
+    } else if t.out == t.inside {
+        ops::offset::thicken(sheet, t.out + t.inside, true)
+    } else {
+        Err(ops::Error::Argument)
+    }
 }
 
 /// `body` split by the sheet `tool`, the piece at `at`: a solid's side of the tool that `at`

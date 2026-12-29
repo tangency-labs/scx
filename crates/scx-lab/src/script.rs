@@ -1448,6 +1448,35 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    e.register_fn("stitch", move |all: Array| -> Fallible<Shape> {
+        let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parts = Vec::with_capacity(all.len());
+        for shape in all {
+            let Some(shape) = shape.try_cast::<Shape>() else {
+                return fail("stitch: a list of sheets".to_string());
+            };
+            parts.push(st.known(shape)?);
+        }
+        if parts.len() < 2 {
+            return fail("stitch: two sheets or more".to_string());
+        }
+        Ok(st.push(Node::Stitched(parts)))
+    });
+    let s = Rc::clone(state);
+    e.register_fn(
+        "thicken",
+        move |body: Shape, out: Dynamic, inside: Dynamic| -> Fallible<Shape> {
+            let out = finite(num(&out, "thicken out")?, "thicken out")?;
+            let inside = finite(num(&inside, "thicken inside")?, "thicken inside")?;
+            if out < 0.0 || inside < 0.0 || out + inside <= 0.0 {
+                return fail("thicken: two walls, neither below 0 nor both 0".to_string());
+            }
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Thickened(crate::sheet::Thick { body, out, inside })))
+        },
+    );
+    let s = Rc::clone(state);
     e.register_fn(
         "trim",
         move |body: Shape, tool: Shape, keep: Array| -> Fallible<Shape> {

@@ -110,6 +110,7 @@ impl<'a> Reads<'a> {
             style: self.reader.style(&[Some(m.entity), link]),
             layers: self.layers.get(&m.entity).cloned().unwrap_or_default(),
             invisible: self.invisible.contains(&m.entity),
+            scanners: Arc::clone(&m.scanners),
             mesh,
         }
     }
@@ -150,7 +151,11 @@ impl<'a> Reads<'a> {
     /// Each of `listed`: as it was kept, else read now.
     pub(crate) fn of(mut self, listed: &[ListedMesh]) -> Vec<ImportedMesh> {
         let each = |m: &ListedMesh| match self.kept.remove(&m.entity) {
-            Some((_, read)) => read,
+            Some((_, mut read)) => {
+                // A holder can be read before the final list assigns its scanner records.
+                read.scanners = Arc::clone(&m.scanners);
+                read
+            }
             None => self.one(m),
         };
         listed.iter().map(each).collect()

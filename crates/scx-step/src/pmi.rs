@@ -73,7 +73,7 @@ use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
-use crate::nets::PmiEntity;
+use crate::nets::{FileId, PmiEntity};
 use crate::units::scaled;
 
 mod body_contexts;
@@ -118,7 +118,7 @@ pub use dimension::{
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
 pub(crate) use dimensions::MAX_NOTES;
-pub use filter::{FilterKind, FilterLength, FilterParameter, GpsFilter};
+pub use filter::{FilterKind, FilterLength, FilterParameter, Filtration, GpsFilter};
 pub use format::{Format, Unit};
 pub use general::{Allowed, Applies, Cell, General};
 pub(crate) use held::MAX_HELD;
@@ -377,9 +377,10 @@ pub struct FrameIds {
     /// then those of its directed or oriented zone.
     pub datums: Vec<u64>,
     /// The filters stated directly on this frame, in list order within each specification.
-    /// Empty only when none is stated. See [`Self::filters_truncated`] for the reader's limit.
-    /// These are file data, so [`Loss::Filter`] still warns
-    /// that writing the [`Tolerance`] alone would leave them out.
+    /// Empty only when none is stated: each specification has an entry, also past the reader's
+    /// limit ([`Self::filters_truncated`]).
+    /// Supply the edited list in [`Filtration::Filters`] on the corresponding tolerance.
+    /// [`Loss::Filter`] warns that the original records alone need preservation.
     pub filters: Vec<GpsFilter>,
     /// Those of the frames below it, as in [`Tolerance::lower`].
     pub lower: Vec<Self>,
@@ -498,6 +499,9 @@ pub struct Read {
     /// `DATUM`s of the same letters ([`Loss::DuplicateDatumLetters`]) are here also where neither
     /// is a record's, so not every entry joins one.
     pub partial: Vec<Partial>,
+    /// Which file the entity ids are of. It is given where the file has a filter
+    /// ([`FrameIds::filters`]), whose records can go back only with the nets of the same file.
+    pub file: Option<FileId>,
 }
 
 impl Read {
@@ -521,7 +525,11 @@ impl Read {
 /// with what a record does not hold in [`Read::partial`].
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
-    read_by(&Reader::new(ex), losses::Room::new(ex.instances().count()))
+    let r = Reader::new(ex);
+    let mut read = read_by(&r, losses::Room::new(ex.instances().count()));
+    // perf: a pass over every record of the file, so only where something asks for it.
+    read.file = (!r.filters.is_empty()).then(|| FileId::of(ex));
+    read
 }
 
 /// [`read`], of the file `r` was made of, with `room` for what the records do not hold.
@@ -660,6 +668,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
             .collect(),
         skipped,
         partial: done.partial,
+        file: None,
     }
 }
 
@@ -711,6 +720,8 @@ pub struct OnBodies {
 /// item becomes every item of every body that stands for it, a centre the one face it derives
 /// from. A record with an item that came in as nothing is left out and listed with that item.
 /// What the reader itself left out comes along in the same two lists.
+/// A frame with a source filter gets [`Filtration::FromFile`]. To edit it, supply
+/// [`Filtration::Filters`] with the edited list from its [`FrameIds::filters`].
 #[must_use]
 pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) -> OnBodies {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
@@ -789,11 +800,16 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
             .parts
             .iter()
             .map(|part| {
-                let (pmi, left) = part.pmi.map(on);
+                let (mut pmi, left) = part.pmi.map(on);
+                let ids = part.ids.without(&left);
+                let file = read.file.unwrap_or_default();
+                filter::mark_sources(&mut pmi.tolerances, &ids.tolerances, file);
+                filter::mark_sources(&mut pmi.overall, &ids.overall, file);
+                filter::mark_sources(&mut pmi.unspecified, &ids.unspecified, file);
                 PartOnBodies {
                     shape: part.shape,
                     pmi,
-                    ids: part.ids.without(&left),
+                    ids,
                     left,
                 }
             })
@@ -1953,6 +1969,10 @@ impl<'a> Reader<'a> {
         let (Param::Typed { name, value }, unit) = self.measured(id).ok_or(Skip::Broken)? else {
             return Err(Skip::Broken);
         };
+        // A type within it would say something else of the number than `name` does.
+        if matches!(**value, Param::Typed { .. }) {
+            return Err(Skip::Broken);
+        }
         let v = value.as_f64().ok_or(Skip::Broken)?;
         // A length is not so many radians or kilograms, nor an angle so many millimetres.
         let of = match name.as_str() {
@@ -2021,6 +2041,7 @@ impl<'a> Reader<'a> {
             runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: held::held_modifiers(e),
+            filtration: Filtration::None,
             per_unit: self.per_unit(e),
             unequal_mm: self.unequal(e),
             upper_limit_mm: self.upper_limit(e),

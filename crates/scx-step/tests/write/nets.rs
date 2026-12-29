@@ -14,6 +14,9 @@ use scx_step::write::{
     write_files,
 };
 
+#[path = "filters.rs"]
+mod filters;
+
 const SIZE: V = [40.0, 24.0, 10.0];
 
 /// A file that was read: its bodies and what a caller keeps beside them.
@@ -294,6 +297,102 @@ fn a_net_reads_back_as_it_was() {
     let same = plain.instances().zip(now.ex.instances());
     assert_eq!(same.filter(|(a, b)| a == b).count(), plain.len());
     assert_eq!(now.ex.len(), plain.len() + 4);
+}
+
+// An AP242 record the import does not use. The number in the string is not a link to the seat.
+const INDEPENDENT: &str = "#900001=REQUIREMENT_ASSIGNMENT('independent','#900012','','');";
+
+/// scx#935, scx#561: after an edit the caller supplies the successors of the old face.
+/// Only the requirement on that face needs a unique successor.
+#[test]
+fn unused_nets_follow_the_callers_face_mapping_after_an_edit() {
+    let was = boxed(&format!(
+        "{INDEPENDENT}{}",
+        requirement(90001, "@ADVANCED_FACE")
+    ));
+    assert_eq!(was.net(0).records(), [900_001]);
+    assert!(was.net(0).anchors().is_empty());
+    assert_eq!(was.net(1).records(), [900_010, 900_011, 900_012, 900_013]);
+    let old = all_of(&was.ex, "ADVANCED_FACE")[0];
+
+    // Make the box taller and put the seat on a different face by hand for comparison.
+    // Only the original file's saved nets go to the writer.
+    let mut size = SIZE;
+    size[2] += 5.0;
+    let text = written(&block([0.0; 3], size), "Box").into_parts().0.text;
+    let edited = Was::new(beside(&text, &requirement(90001, "@ADVANCED_FACE.4")));
+    let faces = all_of(&edited.ex, "ADVANCED_FACE");
+    assert_ne!(was.told(old), edited.told(faces[4]));
+    let successors = [4, 5].map(|i| edited.now(Anchor::Face(faces[i])).unwrap());
+    let with = |items: &[NewItem]| {
+        keeping(KeptNets::new(Arc::clone(&was.nets), |anchor| {
+            if anchor == Anchor::Face(old) {
+                items.to_vec()
+            } else {
+                was.now(anchor).into_iter().collect()
+            }
+        }))
+    };
+
+    // Compare the references by the corners of the face they reach, not by entity numbers.
+    let (w, now) = edited.with(&with(&successors[..1]).refusing_unwritable());
+    assert!(w.omitted.is_empty());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (2, 5));
+    assert_eq!(
+        now.forms(),
+        [was.form(was.net(0)), edited.form(edited.net(0))]
+    );
+    whole(&now.ex);
+
+    for (items, cause) in [
+        (&successors[..0], NetCause::NoItem { anchor: old }),
+        (
+            &successors[..],
+            NetCause::Split {
+                anchor: old,
+                items: 2,
+            },
+        ),
+    ] {
+        let opts = with(items);
+        let planned = run(|cx| plan(&[edited.part()], 0, &opts, cx)).unwrap();
+        let (w, now) = edited.with(&opts);
+        assert_eq!(planned.omitted, w.omitted);
+        assert_eq!(left(&w), [(net(1), cause)]);
+        assert_eq!((w.nets.nets.len(), w.nets.records), (1, 1));
+        assert_eq!(w.nets.nets[0].at, net(0));
+        assert_eq!(now.forms(), [was.form(was.net(0))]);
+        assert_eq!(all_of(&now.ex, "REQUIREMENT_ASSIGNMENT").len(), 1);
+        for kind in [
+            "REQUIREMENT_ASSIGNED_OBJECT",
+            "SHAPE_ASPECT",
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+        ] {
+            assert!(all_of(&now.ex, kind).is_empty(), "{kind}");
+        }
+        whole(&now.ex);
+        let strict = opts.refusing_unwritable();
+        let err = run(|cx| write(&[edited.part()], 0, &strict, cx)).unwrap_err();
+        assert!(matches!(err, WriteError::Net { at, cause: c } if at == net(1) && c == cause));
+    }
+}
+
+/// With no nets handed back, even a strict write has nothing to omit. The import gave the warning.
+#[test]
+fn unused_nets_not_handed_to_the_writer_are_reported_on_import() {
+    let was = boxed(INDEPENDENT);
+    assert!(was.imp.read.report.warnings.iter().any(|w| matches!(
+        w,
+        ImportWarning::Unused { what, count: 1, first: 900_001 } if what == "requirements and evidence"
+    )));
+    let opts = WriteOptions::default()
+        .without_validation()
+        .refusing_unwritable();
+    let (w, now) = was.with(&opts);
+    assert!(w.omitted.is_empty());
+    assert_eq!((w.nets.nets.len(), w.nets.records), (0, 0));
+    assert!(now.nets.is_empty());
+    assert!(all_of(&now.ex, "REQUIREMENT_ASSIGNMENT").is_empty());
 }
 
 /// The table of scx#561: a person that two requirements share is written once.
@@ -1001,15 +1100,22 @@ fn the_filter_of_a_tolerance_goes_with_it() {
     let value = ["LENGTH_MEASURE_WITH_UNIT", "a unit"];
     assert_eq!(kinds, filter.into_iter().chain(value).collect());
     assert_eq!((w.nets.nets.len(), w.nets.records), (1, 4));
-    assert_eq!(w.edition, Ap242Edition::Second);
+    // Editions 2 and 3 have the entities, but not the word.
+    assert_eq!(was.net(0).edition(), Some(Ap242Edition::Fourth));
+    assert_eq!(w.edition, Ap242Edition::Fourth);
     said(&now.ex);
     assert_eq!(was.forms(), now.forms());
-    // Edition 1 has no filter: it is listed, and the tolerance is written.
-    let first = keeping(was.kept()).in_edition(Ap242Edition::First);
-    let (w, now) = was.with(&first);
-    assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
-    assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
-    assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    // The others have no such filter: it is listed, and the tolerance is written.
+    for edition in [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+    ] {
+        let (w, now) = was.with(&keeping(was.kept()).in_edition(edition));
+        assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
+        assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
+        assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    }
     // Without its tolerance it is listed too.
     let mut part = was.part();
     part.pmi.tolerances[0].value_mm = -1.0;

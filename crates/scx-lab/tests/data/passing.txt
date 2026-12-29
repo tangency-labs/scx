@@ -35,13 +35,13 @@ doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
 pin acid_9_twisted_loft bore_ball_nurbs
-pin foot_over_split_lines square_inside_the_lines_nurbs
 pin post_pushed_back under_7_push_nurbs
 pin slit_in_block blind_end_knife_nurbs
 pin slit_in_block blind_knife_edge_nurbs
 pin slit_in_block blind_run_off_nurbs
 pin slit_in_block blind_run_off_prove_nurbs
 pin slit_in_block blind_run_on_nurbs
+pin spindles crossed_turned_200_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin variable_fillets boss_drawn_longer_nurbs
@@ -62,6 +62,7 @@ scx angled_corner_block rim_chamfer_0_5_nurbs
 scx angled_corner_block rim_chamfer_1
 scx angled_corner_block rim_chamfer_1_corner_10
 scx angled_corner_block rim_chamfer_1_corner_10_nurbs
+scx angled_corner_block rim_round_1_3_nurbs
 scx angled_corner_block side_chamfer_1_corner_15
 scx angled_corner_block side_chamfer_1_corner_15_nurbs
 scx angled_corner_block side_chamfer_1_corner_20
@@ -235,6 +236,9 @@ scx eccentric_seal_groove both_chamfer
 scx eccentric_seal_groove closed_chamfer
 scx eccentric_seal_groove closed_chamfer_nurbs
 scx edge_of_one_face all
+scx edge_of_one_face bend_round_notch
+scx edge_of_one_face bend_round_notch_nurbs
+scx edge_of_one_face bend_sharp_notch
 scx edge_of_one_face notch_all
 scx edge_of_one_face notch_all_half
 scx edge_of_one_face notch_top
@@ -244,6 +248,7 @@ scx flat_disc_corner drawn_100_below
 scx foot_over_split_lines ellipse_over_inner
 scx foot_over_split_lines ellipse_over_outer
 scx foot_over_split_lines over_inner
+scx foot_over_split_lines over_inner_nurbs
 scx foot_over_split_lines over_outer
 scx foot_over_split_lines square_over_outer
 scx foot_over_split_lines triangle_over_inner
@@ -347,6 +352,7 @@ scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
 scx hole_tangent_wall three_walls_round_2
+scx leaning_side_rounds twice_r
 scx pad_corner_rounds corner_5_kept
 scx pad_corner_rounds corner_5_rolled
 scx pad_corner_rounds tops_5_kept
@@ -513,6 +519,10 @@ scx step_edge_pocket one_span
 scx step_edge_pocket slot
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
+scx thicken_crossed_ribs crossed
+scx thicken_crossed_ribs crossed_nurbs
+scx thicken_floor_with_rib tee
+scx thicken_floor_with_rib tee_nurbs
 scx tilted_notch design
 scx tilted_notch other_lean
 scx torus_box_corner fold_15_75_r_1_5

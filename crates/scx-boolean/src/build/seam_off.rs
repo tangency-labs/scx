@@ -49,7 +49,7 @@ use scx_brep::op::{Raise, Trace, Warning};
 use std::collections::BTreeMap;
 
 use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, or_left, seam_room_in_draft};
-use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, Refusal, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -124,12 +124,19 @@ pub(super) fn turn_off_curves(
         // one: the pin's `DeleteTopologicalVertex` for curves that are not coincident
         // ([`scx_brep::Draft::join_curves_at_kept`]). A refused join puts the draft back.
         let mut kept = BTreeMap::new();
-        let joined = done.is_ok()
-            && p.inner.iter().all(|&w| {
-                m.draft
-                    .join_curves_at_kept(w, &doc, m.proofs, &mut kept)
-                    .is_ok()
-            });
+        let mut joined = done.is_ok();
+        for &w in &p.inner {
+            if !joined {
+                break;
+            }
+            match (m.draft).join_curves_at_kept(w, &doc, m.proofs, &mut kept, budget) {
+                Ok(_) => {}
+                Err(Refusal::Exhausted(x)) => {
+                    return Err(BooleanError::Exhausted { limit: x.limit });
+                }
+                Err(_) => joined = false,
+            }
+        }
         match done {
             Ok(t) if joined && holds(m, &p, &t) => turned.push(f),
             // Atomic (module docs): the edit did not do what the class asks.

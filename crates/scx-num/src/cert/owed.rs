@@ -71,6 +71,7 @@ owed_kinds! {
     ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type", pending;
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces", pending;
     SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type", pending;
+    BendRolled = 131, "bend_rolled", "none", decision;
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants", pending;
     MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", pending;
     NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;

@@ -67,10 +67,11 @@ fn check(given: &CurveSet<'_>, got: &scx_step::CurveSet) {
 fn roundtrip(parts: &[Part<'_>], edition: Ap242Edition) -> (Exchange, Import) {
     let opts = WriteOptions::default().in_edition(edition);
     let planned = run(|cx| plan(parts, 0, &opts, cx)).unwrap();
-    let written = run(|cx| write(parts, 0, &opts, cx)).unwrap();
     assert_eq!(planned.edition, edition);
+    assert!(planned.omitted.is_empty(), "{:?}", planned.omitted);
+    let written = run(|cx| write(parts, 0, &opts, cx)).unwrap();
+    assert_eq!(written.edition, edition);
     assert_eq!(planned.omitted, written.omitted);
-    assert!(written.omitted.is_empty());
     let file = written.into_parts().0;
     assert!(!file.text.contains("POLYLINE"));
     assert!(!file.text.contains("ANNOTATION"));
@@ -207,11 +208,95 @@ fn each_placement_gets_the_wire_and_only_the_block_is_a_body() {
     assert_eq!(starts, [Point3::ORIGIN, Point3::new(30.0, 0.0, 0.0)]);
 }
 
+fn check_middle_reference(ex: &Exchange, got: &Import, back: &scx_step::FreeCurve) {
+    let tree = &got.read.products;
+    let [item] = tree.construction.as_slice() else {
+        panic!("expected one construction axis")
+    };
+    assert_eq!(item.part, Some(0));
+    assert_eq!(tree.curves.len(), 2);
+    for set in &tree.curves {
+        assert_eq!(set.part, item.part);
+        assert_ne!(set.representation, item.representation);
+        assert_eq!(get(ex, set.entity).name(), "GEOMETRIC_CURVE_SET");
+    }
+    assert_eq!(item.name, "middle reference");
+    assert_eq!(item.kind, scx_step::ConstructionKind::Placement);
+    assert!(item.numbers.is_empty());
+    assert!(got.built.is_empty() && got.construction.is_empty());
+    assert_eq!(
+        get(ex, item.representation).name(),
+        "CONSTRUCTIVE_GEOMETRY_REPRESENTATION"
+    );
+
+    // The axis shares the line's origin and direction. Only the trim runs backwards.
+    let axis = get(ex, item.entity);
+    assert_eq!(axis.name(), "AXIS1_PLACEMENT");
+    let trim = get(ex, back.entity);
+    assert_eq!(trim.name(), "TRIMMED_CURVE");
+    assert_eq!(trim.params()[4].as_bool(), Some(false));
+    let line = get(ex, rid(&trim.params()[1]));
+    assert_eq!(line.name(), "LINE");
+    let vector = get(ex, rid(&line.params()[2]));
+    assert_eq!(rid(&axis.params()[1]), rid(&line.params()[1]));
+    assert_eq!(rid(&axis.params()[2]), rid(&vector.params()[1]));
+    assert_eq!(coords(ex, rid(&axis.params()[1])), [0.0; 3]);
+    assert_eq!(coords(ex, rid(&axis.params()[2])), [0.6, 0.8, 0.0]);
+    assert_eq!(vector.params()[2].as_f64(), Some(5.0));
+}
+
+// Neither edition needs topology or a length constraint to write these two sets.
+fn check_independent_trims(ex: &Exchange, expected: usize) {
+    let mut trims = 0;
+    for (id, entity) in ex.instances() {
+        for record in entity.records() {
+            match record.name.as_str() {
+                "TRIMMED_CURVE" => trims += 1,
+                "EDGE"
+                | "EDGE_CURVE"
+                | "ORIENTED_EDGE"
+                | "PATH"
+                | "ORIENTED_PATH"
+                | "CURVE_BASED_PATH"
+                | "EDGE_WITH_LENGTH"
+                | "CONNECTED_EDGE_WITH_LENGTH_SET_REPRESENTATION"
+                | "BOUNDED_CURVE_WITH_LENGTH"
+                | "EDGE_BOUNDED_CURVE_WITH_LENGTH"
+                | "EDGE_BASED_TOPOLOGICAL_REPRESENTATION_WITH_LENGTH_CONSTRAINT" => {
+                    panic!("unexpected #{}={}", id, record.name)
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(trims, expected);
+}
+
+fn line_or_arc_length(curve: &scx_step::FreeCurve) -> f64 {
+    let piece = &curve.pieces[0];
+    match &piece.curve {
+        Curve::Line(_) => {
+            let [a, b] = piece.ends();
+            (b - a).length()
+        }
+        Curve::Circle(c) => c.radius().mm() * piece.range.length(),
+        _ => panic!("expected a line or an arc"),
+    }
+}
+
 #[test]
 fn removing_a_use_leaves_a_gap_and_keeps_the_other_direction() {
     let before = Curve::Line(Line::through(Point3::new(-1.0, 0.0, 0.0), Point3::ORIGIN).unwrap());
     let (line, arc) = (line(), circle());
     let middle = member("middle", &line, 0.0, 1.0);
+    let origin = line.point(middle.range.min());
+    let reference = Construction::Axis {
+        name: "middle reference",
+        origin,
+        direction: (line.point(middle.range.max()) - origin)
+            .normalized()
+            .unwrap(),
+    };
     for edition in [Ap242Edition::Second, Ap242Edition::Third] {
         let mut path = vec![
             member("start", &before, 0.0, 1.0),
@@ -223,6 +308,7 @@ fn removing_a_use_leaves_a_gap_and_keeps_the_other_direction() {
                 path.remove(1);
             }
             let parts = [Part {
+                construction: vec![reference],
                 curves: vec![
                     CurveSet {
                         name: "out",
@@ -245,10 +331,15 @@ fn removing_a_use_leaves_a_gap_and_keeps_the_other_direction() {
             }
             let out = &got.curves[0].curves;
             let back = &got.curves[1].curves[0];
+            check_middle_reference(&ex, &got, back);
+            check_independent_trims(&ex, out.len() + 1);
+            let length = out.iter().map(line_or_arc_length).sum::<f64>();
             if remove {
+                close(length, 1.0 + PI, 1e-12);
                 let gap = out[1].pieces[0].ends()[0] - out[0].pieces[0].ends()[1];
                 close(gap.length(), 5.0, 1e-12);
             } else {
+                close(length, 6.0 + PI, 1e-12);
                 let basis = |id| rid(&get(&ex, id).params()[1]);
                 assert_ne!(out[1].entity, back.entity);
                 assert_eq!(basis(out[1].entity), basis(back.entity));
@@ -338,7 +429,13 @@ fn an_unwritable_member_is_refused_at_the_same_place_in_plan_and_write() {
             curve: Some(1),
             cause,
         };
-        assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), error);
+        for target in [
+            &opts,
+            &WriteOptions::default().in_edition(Ap242Edition::Second),
+            &WriteOptions::default().in_edition(Ap242Edition::Third),
+        ] {
+            assert_eq!(run(|cx| plan(&parts, 0, target, cx)).unwrap_err(), error);
+        }
         assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(), error);
         parts[1].curves[0].curves.clear();
         assert_eq!(

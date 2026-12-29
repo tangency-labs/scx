@@ -135,7 +135,7 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with_clips,
+    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with_clips, nets_read,
     replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
@@ -154,6 +154,6 @@ pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
-pub use swept::moved_through;
+pub use swept::{moved_through, none_left_behind, walls_turned};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

@@ -2,6 +2,9 @@
 //! The solids of ISO 10303-42 that are swept from a plane area or a face, along a line or round an
 //! axis, each against its formulas.
 
+#[path = "swept_export.rs"]
+pub(super) mod writing;
+
 use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 

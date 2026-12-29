@@ -103,7 +103,7 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_surface::patch::Jet1;
 use scx_surface::{AlongKept, Surface, net_normal};
 
-use crate::gaps::trim_bound_until;
+use crate::gaps::joint_bound;
 
 pub(in crate::cross) mod halves;
 
@@ -610,30 +610,19 @@ fn image_by<'a>(
         budget.charge(1).ok()?;
         return Some(image(acc));
     }
-    // A bound on the image's distance from the edge, as the bands read it: the records raise it and
-    // never stand for it, since the gaps prove none under their allowance.
-    // perf: PF7318: the lift searched once per such edge side whose records are under its
-    // allowance, in place of taking them at their word; charged to the pair.
-    let acc = trim_bound_until(u, [edge.accuracy(), u.bound()], zone, budget, stop)?;
+    // A fitted spline trace can be much closer to the edge on the
+    // retained piece than its record. The rise estimate counts that
+    // distance twice and divides by the sine of the crossing angle.
+    // The trigger only chooses work, never an acceptance threshold.
+    let acc = joint_bound(u, zone, budget, stop, |acc, width| match (pcurve, curve) {
+        (Curve2::Nurbs(_), Curve::Nurbs(_)) => acc > width,
+        (
+            Curve2::AngleLine(_) | Curve2::Ellipse(_) | Curve2::Circle(_),
+            Curve::Ellipse(_) | Curve::Circle(_),
+        ) => 3. * acc >= zone,
+        _ => false,
+    })?;
     stop.check().ok()?;
-    // perf: one measured image per such edge side whose recorded accuracy is past the
-    // zone, as the bands measure theirs (row PF1483).
-    // On angular trims the certified composition works on entire knot
-    // spans. Even a record inside the zone can consume the whole
-    // allowance: the lower limit in crease is at least 2 acc + acc'.
-    // Remeasure large contributions before attempting the joint proof.
-    // The trigger only chooses work. Both arguments to min are bounds.
-    let acc = if 3. * acc >= zone
-        && matches!(
-            pcurve,
-            Curve2::AngleLine(_) | Curve2::Ellipse(_) | Curve2::Circle(_)
-        )
-        && matches!(curve, Curve::Ellipse(_) | Curve::Circle(_))
-    {
-        crate::gaps::joint_lift(u, zone, budget, stop).map_or(acc, |gap| gap.min(acc))
-    } else {
-        acc
-    };
     let acc = if acc > zone {
         super::image_gap(f.surface(), pcurve, curve, span, zone, acc, || {
             stop.check().ok()?;

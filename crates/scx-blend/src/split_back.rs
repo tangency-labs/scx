@@ -62,7 +62,7 @@
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
 use scx_brep::op::{Cx, Done, Warning, carried, marked};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
@@ -326,8 +326,51 @@ pub(crate) fn blend_put_back(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let PutBack { on, floors, may_go } = back;
+    restore(on.changes, &floors, may_go, budget, cx, |cx| {
+        // a floor's lines go out before the blend's other steps, so it goes through them all; a
+        // corner's split goes out past them
+        if may_go {
+            return blend_run_out(&on.body, &on.asks, opts, cx);
+        }
+        let earlier = crate::plan::Earlier::default();
+        blend_placed(&on.body, &on.asks, opts, earlier, cx)
+    })
+}
+
+/// Build on the joined faces and restore any surviving pieces of the splits.
+/// Charge the imprints and report the changes from the body before the joins.
+///
+/// # Errors
+///
+/// The blend's own, a failed imprint, a spent budget or a stop.
+pub(crate) fn restore(
+    changes: Changes,
+    floors: &[(FaceId, Vec<Cut>)],
+    may_go: bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    build: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
     let before = cx.scratch.charged();
-    let built = put_back(back, opts, budget, cx);
+    let built = cx.metered(budget, build).and_then(|mut blended| {
+        for (face, cuts) in floors.iter().rev() {
+            blended = drawn_back(blended, *face, (cuts, may_go), budget, cx)?;
+        }
+        let Blended {
+            done,
+            made,
+            corners,
+            ends: _,
+        } = blended;
+        let corners = crate::made_corner::traced(corners, &changes);
+        let changes = changes.then(done.changes, &done.body, |o| o);
+        Ok(Blended::new(
+            Done::new(done.body, changes, done.report),
+            made,
+            corners,
+        ))
+    });
     // the blend's work is in the scratch already; the reads before it and the imprints are not
     let blend = cx.scratch.charged().saturating_sub(before);
     let own = budget.used().saturating_sub(blend);
@@ -336,41 +379,6 @@ pub(crate) fn blend_put_back(
         Err(_) => cx.scratch.note_unreported(own),
     }
     built
-}
-
-/// [`blend_put_back`], all of it on `budget`.
-fn put_back(
-    back: PutBack,
-    opts: &BlendOptions,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let PutBack { on, floors, may_go } = back;
-    let mut blended = cx.metered(budget, |cx| {
-        // a floor's lines go out before the blend's other steps, so it goes through them all; a
-        // corner's split goes out past them
-        if may_go {
-            return blend_run_out(&on.body, &on.asks, opts, cx);
-        }
-        let earlier = crate::plan::Earlier::default();
-        blend_placed(&on.body, &on.asks, opts, earlier, cx)
-    })?;
-    for (face, cuts) in floors.iter().rev() {
-        blended = drawn_back(blended, *face, (cuts, may_go), budget, cx)?;
-    }
-    let Blended {
-        done,
-        made,
-        corners,
-        ends: _,
-    } = blended;
-    let corners = crate::made_corner::traced(corners, &on.changes);
-    let changes = on.changes.then(done.changes, &done.body, |o| o);
-    Ok(Blended::new(
-        Done::new(done.body, changes, done.report),
-        made,
-        corners,
-    ))
 }
 
 /// `blended` with those of `cuts` that cut what its face `face` became drawn on it again, all it
@@ -499,6 +507,7 @@ impl scx_brep::Located for BackError {
 }
 
 mod floor;
+mod nets;
 mod zone;
 
 pub(crate) use floor::floor_splits;

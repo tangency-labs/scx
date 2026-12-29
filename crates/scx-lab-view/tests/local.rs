@@ -20,6 +20,10 @@ use scx_lab_view::pin::{
 };
 use scx_lab_view::wire::{Ask, compared_of, pin_body_of, pin_text, untimed};
 
+/// The published cases solidcore refuses at the values they open with: it does not thicken a sheet
+/// with an edge of three or more faces (PF7243). It builds a body for every other case.
+const NO_PIN_BODY: [&str; 2] = ["thicken_crossed_ribs", "thicken_floor_with_rib"];
+
 /// Natively the viewer computes the solidcore side itself: no server is asked (none is
 /// running here), and the answer is the comparison of the published case, with its time. The
 /// pin's body comes first, before the comparison (lab-pin-early-1), and the comparison shown
@@ -91,12 +95,15 @@ fn a_published_case_is_compared_in_process_with_no_server() {
         assert_eq!(rows(got), rows(&expected), "{name}");
         assert_eq!(got.standing, expected.standing, "{name}");
         assert_eq!(got.check.as_deref(), Some("feature"), "{name}");
-        assert!(got.scene.is_ok(), "{name}: {:?}", got.scene.as_ref().err());
+        let refused = got.scene.as_ref().err().map(String::as_str);
+        let none = NO_PIN_BODY.contains(name).then_some("the pin made no body");
+        assert_eq!(refused, none, "{name}");
         // the in-process pin runs as the mode does (PF5984): Sample, "Certify geometry" off
         assert_eq!(got.view.certified, Some(false), "{name}");
         // the solidcore view's Full source comes from the in-process route too (PF5920)
-        assert!(
+        assert_eq!(
             got.view.full.is_ok(),
+            none.is_none(),
             "{name}: {:?}",
             got.view.full.as_ref().err()
         );

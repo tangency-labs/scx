@@ -137,7 +137,7 @@ Six strengths of determinism need to be kept apart:
 D3 is the subject here. D0 and D1 are needed whatever is decided about D3 (owner, 11-26: "the same
 operation executed twice always yields the same answer").
 
-D3t matters because solidcorex is a public library. `rust-toolchain.toml` pins 1.100.0 for this
+D3t matters because solidcorex is a public library. `rust-toolchain.toml` pins 1.100.1 for this
 workspace only; a consumer builds it with their own rustc. Both precedents make the compiler part
 of the condition: Rapier's local determinism holds "using the same version of Rapier, and the same
 version of the Rust compiler", and Box2D warns that "Compiler versions can break it" (REVIEWED).

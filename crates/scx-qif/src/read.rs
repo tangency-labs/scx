@@ -37,8 +37,9 @@ pub use plan::{
     plan_document, plan_file,
 };
 pub use results::{
-    Characteristic, Component, Measurement, PlanReference, Quantity, Reference, Requirement,
-    ResultSet, Results, Skipped, Status, Unreadable, results,
+    Characteristic, Component, DeviceId, Measurement, PlanReference, ProcessId, Quantity,
+    Reference, Requirement, ResourceError, ResourceRole, ResultSet, Results, Skipped, Status,
+    Unreadable, results,
 };
 pub use tree::{MAX_ELEMENTS, MAX_WORK};
 pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};

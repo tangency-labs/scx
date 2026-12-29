@@ -21,18 +21,18 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # CD3: the writer reads a body with brep, tells a solid's outer shell from its voids with mass's
 # certified volume sign, and reads procedural definitions through surface (all below step).
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.2.0" }
-scx-brep = { path = "../scx-brep", version = "=0.2.0" }
-scx-cadir-model = { path = "../scx-cadir-model", version = "=0.1.1" }
-scx-check = { path = "../scx-check", version = "=0.2.0" }
-scx-curve = { path = "../scx-curve", version = "=0.2.0" }
-scx-mass = { path = "../scx-mass", version = "=0.2.0" }
-scx-num = { path = "../scx-num", version = "=0.2.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.2.0" }
-scx-p21 = { path = "../scx-p21", version = "=0.2.0" }
-scx-step = { path = "../scx-step", version = "=0.2.0" }
-scx-stitch = { path = "../scx-stitch", version = "=0.2.0" }
-scx-surface = { path = "../scx-surface", version = "=0.2.0" }
+scx-base = { path = "../scx-base", version = "=0.3.0" }
+scx-brep = { path = "../scx-brep", version = "=0.3.0" }
+scx-cadir-model = { path = "../scx-cadir-model", version = "=0.3.0" }
+scx-check = { path = "../scx-check", version = "=0.3.0" }
+scx-curve = { path = "../scx-curve", version = "=0.3.0" }
+scx-mass = { path = "../scx-mass", version = "=0.3.0" }
+scx-num = { path = "../scx-num", version = "=0.3.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.3.0" }
+scx-p21 = { path = "../scx-p21", version = "=0.3.0" }
+scx-step = { path = "../scx-step", version = "=0.3.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.3.0" }
+scx-surface = { path = "../scx-surface", version = "=0.3.0" }
 
 [lints]
 workspace = true

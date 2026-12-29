@@ -32,18 +32,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
-
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, Use,
     UseGeom, VertexId,
 };
+use scx_curve::Curve;
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::geom::{self as g, Placement};
 use scx_p21::part42::write as p42;
@@ -52,6 +52,7 @@ use scx_surface::{Definition, NetProof, Procedural, Surface, TorusPart};
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
+use crate::solids::ENTRIES;
 
 mod ball;
 
@@ -59,6 +60,8 @@ mod ball;
 pub(crate) enum Fault {
     Body(BodyCause),
     Exchange(P21Error),
+    /// The trial of a sweep's face is spent or stopped ([`Item::pace`]).
+    Ended,
 }
 
 impl From<P21Error> for Fault {
@@ -140,6 +143,11 @@ struct Item<'a> {
     uncertainty: f64,
     /// What the feet of a ball's rims are charged to, and what stops their search.
     search: (&'a mut Budget, &'a Stop),
+    /// Whether to stop, for a face that is only tried: asked for each use of an edge, before
+    /// it is collected and before it is written, before a spline is prepared, and for each
+    /// control point; `search` pays for each. `None` where a body
+    /// is written.
+    pace: Option<&'a dyn Fn() -> bool>,
     vertices: BTreeMap<VertexId, u64>,
     /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
     edges: BTreeMap<(EdgeId, usize), u64>,
@@ -576,6 +584,29 @@ fn split<'b>(
     Ok((*only, Vec::new()))
 }
 
+/// Write only the bounded profile of a sweep. A shell or a surface model
+/// around it would introduce an extra item in the file. It is a trial: on what is left of
+/// `work`, and `stopped` is asked all along the loops.
+pub(super) fn profile(
+    w: &mut Writer,
+    sheet: &Brep,
+    uncertainty: f64,
+    work: &mut Budget,
+    stop: &Stop,
+    stopped: &dyn Fn() -> bool,
+) -> Option<u64> {
+    let mut faces = sheet.faces();
+    let face = faces.next()?;
+    if faces.next().is_some() {
+        return None;
+    }
+    let (named, mut out) = (Named::default(), Out::default());
+    let name = |_| String::new();
+    let mut item = Item::new(w, sheet, &name, &named, uncertainty, (work, stop), &mut out);
+    item.pace = Some(stopped);
+    item.face(face, FaceSide::Back).ok()
+}
+
 impl<'a> Item<'a> {
     fn new(
         w: &'a mut Writer,
@@ -593,11 +624,23 @@ impl<'a> Item<'a> {
             named,
             uncertainty,
             search,
+            pace: None,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             sectors: true,
             out,
         }
+    }
+
+    /// Where the face is only tried, pays `units` for what comes next, unless it is to stop.
+    fn go_on(&mut self, units: usize) -> Result<()> {
+        let Some(stopped) = self.pace else {
+            return Ok(());
+        };
+        if stopped() || self.search.0.charge(units as u64).is_err() {
+            return Err(Fault::Ended);
+        }
+        Ok(())
     }
 
     /// The `CLOSED_SHELL` or `OPEN_SHELL` of faces between regions without material.
@@ -687,11 +730,15 @@ impl<'a> Item<'a> {
         };
         let [a, z] = edge.ends();
         let (start, end) = (self.vertex(a)?, self.vertex(z)?);
-        let curve = geometry::curve(&curve).map_err(|what| BodyCause::Unwritable {
+        let unwritable = |what| BodyCause::Unwritable {
             at: Entity::Edge(edge.id()),
             what,
-        })?;
-        let c = p42::curve(self.w, &curve)?;
+        };
+        let c = if let (Some(_), Curve::Nurbs(n)) = (self.pace, &curve) {
+            self.tried(n, &unwritable)?
+        } else {
+            p42::curve(self.w, &geometry::curve(&curve).map_err(unwritable)?)?
+        };
         let id = self.w.add_distinct(Instance::simple(
             "EDGE_CURVE",
             vec![s(), r(start), r(end), r(c), boolean(true)],
@@ -701,6 +748,24 @@ impl<'a> Item<'a> {
             .edges
             .push((edge.id(), id, edge.accuracy().map(|a| a.acc.length().mm())));
         Ok(id)
+    }
+
+    /// The spline `n` of a face that is only tried, as [`p42::curve`] writes it: what it is
+    /// prepared from is paid for in blocks, and each control point before it is written.
+    fn tried(
+        &mut self,
+        n: &NurbsCurve<3>,
+        unwritable: &dyn Fn(Unwritable) -> BodyCause,
+    ) -> Result<u64> {
+        let mut pay = |entries: usize| self.go_on(entries.div_ceil(ENTRIES)).is_ok();
+        let spline = geometry::spline(n, &mut pay).ok_or(Fault::Ended)?;
+        let spline = spline.map_err(unwritable)?;
+        let mut points = Vec::new();
+        for &p in &spline.points {
+            self.go_on(1)?;
+            points.push(p42::point(self.w, p)?);
+        }
+        Ok(p42::bspline_curve_on(self.w, &spline, points)?)
     }
 
     /// The `VERTEX_LOOP` at the vertex `v`, whose point the file has `at`.
@@ -775,7 +840,16 @@ impl<'a> Item<'a> {
             ))?);
             ball.rims
         } else {
-            face.loops().map(|lp| lp.uses().collect()).collect()
+            let mut loops = Vec::with_capacity(face.loops().len());
+            for lp in face.loops() {
+                let mut uses = Vec::new();
+                for u in lp.uses() {
+                    self.go_on(1)?;
+                    uses.push(u);
+                }
+                loops.push(uses);
+            }
+            loops
         };
         for (i, mut uses) in loops.into_iter().enumerate() {
             if !natural_out {
@@ -785,6 +859,7 @@ impl<'a> Item<'a> {
             let mut lone = None;
             for u in uses {
                 let edge = u.edge();
+                self.go_on(1)?;
                 if point(u) {
                     lone = lone.or_else(|| Some(edge.ends()[0]));
                     continue;

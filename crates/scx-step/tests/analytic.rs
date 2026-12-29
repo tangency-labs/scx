@@ -742,7 +742,7 @@ fn two_vertices_at_one_point_are_not_joined() {
         // The loops do not join and the records do not finish, as the pin refuses a loop
         // that is not connected. A vertex 1 mm off also leaves its line 1 mm off a face,
         // past the largest tolerance a record takes, but the pin reads the loop first.
-        assert!(matches!(e, BuildError::Unfinished(_)), "{off}: {e:?}");
+        assert!(matches!(e, BuildError::Unfinished { .. }), "{off}: {e:?}");
     }
 }
 
@@ -3131,7 +3131,7 @@ fn a_solid_with_small_edge_gaps_is_closed_by_close_gaps() {
     let off = imported(&ex, &ReadOptions::default());
     assert!(off.built.is_empty());
     assert!(
-        matches!(off.unbuilt[0].why, BuildError::Unfinished(_)),
+        matches!(off.unbuilt[0].why, BuildError::Unfinished { .. }),
         "{:?}",
         off.unbuilt
     );
@@ -3203,7 +3203,7 @@ fn a_gap_past_the_allowance_is_refused_with_a_typed_error() {
     assert_eq!(why.kind(), scx_num::error::ErrorKind::Refused);
     assert_eq!(why.name(), "not_solid");
     let off = imported(&ex, &ReadOptions::default());
-    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished(_)));
+    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished { .. }));
 }
 
 /// A solid that closes as written is built exactly as without the option: no stitch runs.
@@ -4508,9 +4508,10 @@ fn an_edge_past_a_patch_side_collapsed_to_a_point_is_refused() {
         matches!(
             past,
             Err(BuildError::PastPatch { .. }
-                | BuildError::Unfinished(FinishCause::Geometry(
-                    GeometryCause::UseEndOffVertex { .. }
-                )))
+                | BuildError::Unfinished {
+                    cause: FinishCause::Geometry(GeometryCause::UseEndOffVertex { .. }),
+                    ..
+                })
         ),
         "{:?}",
         past.as_ref().map(|b| (&b.notes, &b.findings))
@@ -5204,9 +5205,10 @@ fn a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected() {
         assert!(
             matches!(
                 r,
-                Err(BuildError::Unfinished(FinishCause::Structure(
-                    StructureCause::ShellNotConnected { .. }
-                )))
+                Err(BuildError::Unfinished {
+                    cause: FinishCause::Structure(StructureCause::ShellNotConnected { .. }),
+                    ..
+                })
             ),
             "{name}: {:?}",
             r.map(|b| counts(&b))

@@ -71,7 +71,7 @@ use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
 mod one_turn;
-mod rail_x;
+pub(crate) mod rail_x;
 mod sampled;
 pub(crate) mod slight;
 
@@ -2656,6 +2656,29 @@ struct Nets<'a> {
     edges: [EdgeId; 2],
 }
 
+impl Nets<'_> {
+    /// The band of the first net a rib from `ends[0]` to `ends[1]` runs in, where those stand on
+    /// its side rail and on its shared one, each within `reach`: `None` where they do not, or the
+    /// side rail is no row of the net.
+    ///
+    /// The rib leaves the side point into this band, and not always the way the chord to the
+    /// shared rails' crossing points: two rounds of the curves a box cuts on a torus meet in a rib
+    /// that starts along the upright, up toward the torus, and comes down past the side point's
+    /// height again before it ends (row PF11522: every size whose crossing is the lower of the two).
+    fn band(&self, ends: &MitreEnds, reach: f64) -> Option<Extent2d> {
+        let ([[_, side], _], [d, _], [s, _]) = (self.rails, self.d, self.s);
+        let [(_, [x, _]), (_, [c, _])] = ends;
+        let on = |foot: &Point2, row: f64| {
+            let there = Point2::new(foot.x, row);
+            s.point(*foot).distance(s.point(there)) <= reach
+        };
+        if !(on(x, row(side)?) && on(c, self.row_a)) {
+            return None;
+        }
+        Extent2d::from_bounds(d.x_min(), x.y.min(c.y), d.x_max(), x.y.max(c.y))
+    }
+}
+
 /// A mitre's rib traced between its ends ([`sampled::mitre_between`]): its curve, its pcurves
 /// and the samples' largest deviation, in mm.
 type Retraced = (NurbsCurve<3>, [Curve2; 2], f64);
@@ -3077,6 +3100,7 @@ fn marched_mitre(
         return Ok(None);
     };
     let tol = res.approx().mm();
+    let band = n.band(&ends, reach);
     let m = match crate::rib_march::between(
         n.s[0],
         n.s[1],
@@ -3084,7 +3108,7 @@ fn marched_mitre(
         ends,
         tol,
         reach,
-        None,
+        band.as_ref(),
         budget,
         stop,
     ) {

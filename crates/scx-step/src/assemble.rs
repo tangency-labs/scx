@@ -52,8 +52,9 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, Fin, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
+    FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
+    Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
@@ -3046,6 +3047,19 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
+    /// A finish's refusal with the file's face it is at: the first face `cause` names that one of
+    /// the file's was made as (the pin's `name_record_face`).
+    fn unfinished(&self, cause: FinishCause) -> BuildError {
+        let named = cause.loci().into_iter().find_map(|l| match l {
+            Locus::Entity(Entity::Face(id)) => {
+                let f = self.faces.iter().find(|f| f.id == Some(id))?;
+                Some(f.entity)
+            }
+            _ => None,
+        });
+        BuildError::Unfinished { face: named, cause }
+    }
+
     fn finish_draft(
         &mut self,
         shells: &[ShellPair],
@@ -3059,7 +3073,7 @@ impl<'a> Assembler<'a> {
         // second finish checks the result.
         let (body, _) = draft
             .finish_unoriented(self.doc)
-            .map_err(|u| BuildError::Unfinished(u.cause))?;
+            .map_err(|u| self.unfinished(u.cause))?;
         let mut turn = Vec::new();
         let premised: BTreeSet<usize> = self
             .neighbours
@@ -3151,7 +3165,7 @@ impl<'a> Assembler<'a> {
         }
         let (body, _) = draft
             .finish(self.doc)
-            .map_err(|u| BuildError::Unfinished(u.cause))?;
+            .map_err(|u| self.unfinished(u.cause))?;
         Ok(body)
     }
 }

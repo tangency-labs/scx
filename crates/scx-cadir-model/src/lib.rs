@@ -56,7 +56,7 @@
 //! that holds a number that is not finite has no text.
 //!
 //! **Versions.** The structs are made by writing out their fields. A new field or variant is
-//! therefore a new minor version (0.2.0 after 0.1.x), and gets a new format name in the text.
+//! therefore a new minor version (0.N+1.0 after 0.N.x), and gets a new format name in the text.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

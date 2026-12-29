@@ -90,6 +90,7 @@ impl Run {
         let Self {
             pieces,
             stops,
+            cut,
             faces,
             blend,
             spans,
@@ -156,6 +157,7 @@ impl Run {
         Some(Self {
             pieces: pieces.clone(),
             stops: *stops,
+            cut: cut.clone(),
             joined: *joined,
             faces: swap(*faces),
             blend: blend.other_way(),

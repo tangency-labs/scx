@@ -8802,6 +8802,12 @@ pub(crate) enum SidesFrom {
         /// Whether they do.
         alike: bool,
     },
+    /// The blend face `like`, which it need not meet along an edge, with whether the two
+    /// surfaces' normals leave the solid alike (row `PF11513`: at a point both pass through).
+    Like {
+        /// Whether they do.
+        alike: bool,
+    },
 }
 
 /// A rib between two faces of one corner, at `slot` past its rounds' slots: its curve over

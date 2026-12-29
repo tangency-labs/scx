@@ -318,6 +318,7 @@ pub(super) fn on_neighbour(
             },
             unrolled: tracer.unrolled,
             stops: tracer.stops,
+            cut: tracer.cut,
             swapped: tracer.swapped,
             // the swapped slot is the neighbour's surface
             ruled: {
@@ -337,7 +338,7 @@ pub(super) fn on_neighbour(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,

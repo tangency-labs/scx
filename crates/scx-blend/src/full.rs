@@ -53,9 +53,13 @@
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
-//! width determines the radius. Each wall piece must pass the same reach check as an
-//! unsplit wall: one that ends at a slanting split above the contact is too short,
-//! whatever its neighbour has below it.
+//! width determines the radius. Where a straight split ends a panel at or above the
+//! contact, name the continuation in the same side. Only panels joined across their
+//! shared edges count: every split the ball reaches is taken out for the round, however
+//! the wall is cut up, and what of it lies below the contact is put back. A panel that
+//! begins below the contact may be named too. The whole outer edge must leave room for the
+//! contact, as on the unsplit wall. A ledge under just part of the run still cuts the
+//! round short.
 //!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
 //! ([`FullError::NotFlat`]) and several faces outside that case
@@ -234,8 +238,8 @@ pub fn blend_full(
         |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
             (_, Ok(faces)) => rounded(body, &faces, budget, cx),
             ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
-                let round = split::read(body, ask, e, budget, cx.stop)?;
-                build(body, vec![round], budget, cx)
+                let (round, walls) = split::read(body, ask, e, budget, cx)?;
+                build(body, vec![round], walls, budget, cx)
             }
             (_, Err(e)) => Err(e),
         },
@@ -354,13 +358,14 @@ fn rounded(
         rounds.push(Full::read(body, *faces, budget, cx.stop)?);
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
-    build(body, rounds, budget, cx)
+    build(body, rounds, None, budget, cx)
 }
 
 /// Build the edge rounds once, after all wall checks.
 fn build(
     body: &Brep,
     mut rounds: Vec<Full>,
+    walls: Option<split::Walls>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
@@ -381,7 +386,10 @@ fn build(
         ..BlendOptions::default()
     };
     let blended = cx
-        .metered(budget, |cx| blend_with(body, &edges, &past, cx))
+        .metered(budget, |cx| match walls {
+            Some(walls) => walls.blend(&edges, &past, cx),
+            None => blend_with(body, &edges, &past, cx),
+        })
         .map_err(FullError::blend)?;
     if let Some(left) = rounds.iter().find(|r| stays(&blended, r.faces.middle)) {
         return Err(FullError::MiddleStays {
@@ -902,19 +910,11 @@ impl Corner {
                 .filter(|&(i, _)| i == 0 || i == own);
             for e in bounds.flat_map(|(_, l)| l) {
                 pay(1, budget, stop)?;
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    continue;
-                };
                 if self.edges.binary_search(&e.id()).is_ok() {
                     continue;
                 }
-                let ends = [e.start().point(), e.end().point()];
-                let [shallow, deep] = if curve.as_line().is_some() {
-                    under.depths(ends.map(|p| under.place(p))).map(Ivl::from)
-                } else {
-                    under
-                        .curve_depths(curve, interval, budget, stop)?
-                        .ok_or(FullError::Unread { edge: e.id() })?
+                let Some([shallow, deep]) = under.edge_depths(e, budget, stop)? else {
+                    continue;
                 };
                 // clear of the run, or on the side of it where the middle face is
                 if deep.lo <= 0.0 {
@@ -1475,6 +1475,28 @@ impl Under {
                 .map_err(FullError::curve)?;
         }
         Ok(out)
+    }
+
+    /// The least and the greatest depth of the edge under the run, each enclosed. `None` for an
+    /// edge without a curve.
+    fn edge_depths(
+        &self,
+        edge: &Edge<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Ivl; 2]>, FullError> {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        if curve.as_line().is_some() {
+            let ends = [edge.start().point(), edge.end().point()];
+            let depths = self.depths(ends.map(|p| self.place(p)));
+            return Ok(Some(depths.map(Ivl::from)));
+        }
+        let depths = self.curve_depths(curve, interval, budget, stop)?;
+        depths
+            .map(Some)
+            .ok_or(FullError::Unread { edge: edge.id() })
     }
 
     /// The least and the greatest depth of the curve under the run, each enclosed: a point under

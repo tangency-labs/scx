@@ -634,7 +634,7 @@ fn boss(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
@@ -747,7 +747,7 @@ mod tests {
 
     /// `edge` of `body` on a curve of straight pieces by the same parameter, `n` poles, the last but one
     /// `off` its line.
-    fn redrawn(body: &Brep, edge: EdgeId, n: u32, off: f64) -> Brep {
+    pub(in super::super) fn redrawn(body: &Brep, edge: EdgeId, n: u32, off: f64) -> Brep {
         let e = body.edge(edge).unwrap();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             panic!("no curve")

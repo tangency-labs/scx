@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
-use scx_prismatic::{FeatureError, Next, UpToCause, prism_to_next};
+use scx_prismatic::{FeatureError, Next, PrismEnds, UpToCause, prism_to_next};
 use scx_testkit::bodies::made::{block, cylinder};
 
 type Out = Result<Next, FeatureError<UpToCause>>;
@@ -118,7 +118,9 @@ impl Place {
 
     fn next(&self, proofs: Proofs, prism: &Brep, bodies: &[&Brep]) -> Out {
         run(proofs, |cx| {
-            prism_to_next(prism, self.way([1.0, 0.0, 0.0]), bodies, cx)
+            let along = self.way([1.0, 0.0, 0.0]);
+            let ends = PrismEnds::square(prism, along, cx)?;
+            prism_to_next(prism, &ends, along, bodies, cx)
         })
     }
 }

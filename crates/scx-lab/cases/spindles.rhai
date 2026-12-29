@@ -55,8 +55,11 @@
 // 329.834763001 at tilt 1, 315.492186996 at 0.3, 310.175656540 at 0.045, 309.339934643 at
 // 0.005, 309.244864710 at 0.00045 (45 times the zone, 1e-5: two surfaces, never one).
 //
-// Known: PF7136 (`crossed` with a copy tilted 0.045 is refused). With `nurbs` on scx leaves a
-// revolution as it is.
+// `crossed` at tilt 0.5, turned 200: 584.445303041 (8 faces), the common part 378.752255342, the
+// difference 102.846523850, which touches itself at two points. At every turn all four spindles pass
+// through one point, four times over (PF11523).
+//
+// With `nurbs` on scx leaves a revolution as it is.
 
 describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");
 

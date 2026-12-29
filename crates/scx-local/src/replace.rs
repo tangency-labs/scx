@@ -862,6 +862,7 @@ fn translated_seam(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(delta),
         faces: BTreeSet::from([*id]),
+        still: BTreeSet::new(),
         // no net
         promotes: false,
     })
@@ -897,6 +898,7 @@ fn lone_sheet_carry(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
     Some(Carry {
         map: Affine::translation(z * t),
         faces: BTreeSet::from([*g]),
+        still: BTreeSet::new(),
         // no face beside it to continue it for
         promotes: false,
     })
@@ -1090,6 +1092,10 @@ pub(crate) struct Carry {
     pub(crate) map: Affine,
     /// The faces it moves.
     pub(crate) faces: BTreeSet<FaceId>,
+    /// Faces beside those whose surfaces it leaves in place, none of them replaced: an edge between
+    /// one and a face it moves is carried too, so a round slides along its other wall with no
+    /// tangent meet (row PF11620). An edge or a vertex among these alone stays as it is.
+    pub(crate) still: BTreeSet<FaceId>,
     /// Whether a net among them may be read as another surface to be continued as that
     /// ([`Cx::promotes`]).
     pub(crate) promotes: bool,
@@ -1833,7 +1839,11 @@ fn replace_once(
     // run proved off its walls afresh (PF3009; a union's closed crevice's mouth line moved
     // with both its faces, PF2995).
     // perf: one certified curve-surface gap per face of each such edge (a touch's line).
-    let carried = known.carry.as_ref().map(|c| &c.faces);
+    let carried: Option<BTreeSet<FaceId>> = known
+        .carry
+        .as_ref()
+        .map(|c| c.faces.union(&c.still).copied().collect());
+    let carried = carried.as_ref();
     // The kept edges with no record before that are recorded now (PF3021): their faces'
     // pcurves are fitted, as a recorded edge's are.
     let mut fresh = BTreeSet::new();
@@ -3609,12 +3619,22 @@ impl Work<'_, '_> {
         self.carry.as_ref().is_some_and(|c| c.faces.contains(&f))
     }
 
-    /// Whether the carry moves both faces of edge `e`.
+    /// Whether the carry moves one of `faces` and moves or leaves in place each other.
+    fn carries_all(&self, faces: &[FaceId]) -> bool {
+        self.carry.as_ref().is_some_and(|c| {
+            faces.iter().any(|f| c.faces.contains(f))
+                && faces
+                    .iter()
+                    .all(|f| c.faces.contains(f) || c.still.contains(f))
+        })
+    }
+
+    /// Whether the carry moves edge `e`: every face of it, or one of them along the others.
     fn carries_edge(&self, e: EdgeId) -> Result<bool, LocalError> {
         if self.carry.is_none() {
             return Ok(false);
         }
-        Ok(self.around(e)?.iter().all(|&f| self.carries_face(f)))
+        Ok(self.carries_all(&self.around(e)?))
     }
 
     /// Whether the carry moves every face round vertex `v`.
@@ -3623,12 +3643,12 @@ impl Work<'_, '_> {
             return Ok(false);
         }
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut faces = Vec::new();
         for e in vx.edges() {
-            if !self.around(e.id())?.iter().all(|&f| self.carries_face(f)) {
-                return Ok(false);
-            }
+            faces.extend(self.around(e.id())?);
         }
-        Ok(true)
+        // a vertex of no edge has no face the map leaves behind
+        Ok(faces.is_empty() || self.carries_all(&faces))
     }
 
     /// The old geometry of edge `e` under the carry's map.

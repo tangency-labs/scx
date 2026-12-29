@@ -42,6 +42,9 @@
 //! face and another is met on their nets by the general intersector, its image's pcurves
 //! fitted.
 //!
+//! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
+//!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
 //! face's smooth edge or seam off its iso lines; a crease sharp over part of its length only
@@ -214,7 +217,9 @@ enum Moved {
 /// [`Join::Round`] is refused.
 ///
 /// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted).
+/// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
+/// is that of its parts and of their unions, with the units reading the sheet and taking it apart
+/// were charged.
 ///
 /// # Errors
 ///
@@ -257,10 +262,25 @@ pub fn thicken(
     // noted their own.
     let mut budget = cx.budget();
     let mut nested = 0;
-    let made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
+    // sheet is thickened part by part and joined.
+    if let Err(e) = &made
+        && many_faced(sheet_body, e)
+    {
+        made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
+    }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
     made
+}
+
+/// Whether `e` is the refusal of a sheet for an edge three or more of its faces meet in.
+fn many_faced(body: &Brep, e: &OffsetError) -> bool {
+    let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e else {
+        return false;
+    };
+    (body.edge(*edge)).is_some_and(|e| crate::shared_edge::shared(&e))
 }
 
 /// [`thicken`] of a sheet whose arguments passed, on the operation's `budget`; `nested`
@@ -296,24 +316,26 @@ fn metered_thicken(
     // one inside to read the room of.
     match made {
         Err(e)
-            if !matches!(
-                e,
-                OffsetError::Thickness { .. }
-                    | OffsetError::OtherDocument
-                    | OffsetError::NotSheet
-                    | OffsetError::SideOnPlane { .. }
-                    | OffsetError::Unsupported(
-                        OffsetUnsupported::Join { .. }
-                            | OffsetUnsupported::Sheet(
-                                SheetWhy::Pieces { .. }
-                                    | SheetWhy::FacingApart { .. }
-                                    | SheetWhy::NotOrientable { .. }
-                            )
-                    )
-            ) && !matches!(
-                e.kind(),
-                ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
-            ) =>
+            if !many_faced(sheet_body, &e)
+                && !matches!(
+                    e,
+                    OffsetError::Thickness { .. }
+                        | OffsetError::OtherDocument
+                        | OffsetError::NotSheet
+                        | OffsetError::SideOnPlane { .. }
+                        | OffsetError::Unsupported(
+                            OffsetUnsupported::Join { .. }
+                                | OffsetUnsupported::Sheet(
+                                    SheetWhy::Pieces { .. }
+                                        | SheetWhy::FacingApart { .. }
+                                        | SheetWhy::NotOrientable { .. }
+                                )
+                        )
+                )
+                && !matches!(
+                    e.kind(),
+                    ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
+                ) =>
         {
             match no_room(sheet_body, how, budget, cx)? {
                 Some(no_room) => Err(no_room),
@@ -829,6 +851,39 @@ fn on_plane(
 
 fn same_dir(a: Vec3, b: Vec3) -> bool {
     (a - b).length() <= SAME
+}
+
+/// The one point of `crease` where every one of `joints` crosses it, all within `zone`: the
+/// crossings along the crease, and each joint's distance there. Joints that leave the crease at
+/// small slants pass close to one another's crossing while the crossings lie far apart, so that
+/// distance alone does not tell. The middle of the crossings, whichever joint is given first.
+///
+/// `None` where they do not agree, there is no joint, or a joint runs so nearly along the crease
+/// that the rounding of its stored place moves its crossing by more than `zone`.
+fn crossing(crease: &Line, joints: &[Line], zone: f64) -> Option<Point3> {
+    let (at, d) = (crease.origin(), crease.direction());
+    let off = |w: Vec3, d: Vec3| w - d * (w.dot(d) / d.dot(d));
+    let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut span: Option<[f64; 2]> = None;
+    for joint in joints {
+        let j = joint.direction();
+        let across = off(d, j);
+        let sine = across.length() / d.length();
+        if sine <= SAME {
+            return None;
+        }
+        // the crease's point nearest the joint's line
+        let t = off(joint.origin() - at, j).dot(across) / across.dot(across);
+        let p = at + d * t;
+        let size = far(at).max(far(joint.origin())).max(far(p));
+        let rounding = scx_num::tol::rounding_of_copies(size).mm();
+        if off(p - joint.origin(), j).length() > zone || rounding > zone * sine {
+            return None;
+        }
+        span = Some(span.map_or([t, t], |[lo, hi]| [lo.min(t), hi.max(t)]));
+    }
+    let [lo, hi] = span?;
+    ((hi - lo) * d.length() <= zone).then(|| at + d * (lo + (hi - lo) / 2.0))
 }
 
 /// How an edge of the sheet is thickened.
@@ -3160,27 +3215,59 @@ impl Read {
             return Err(fail());
         };
         let round = self.ups.get(&v).ok_or_else(defect)?;
-        let target = match self.walls_at.get(&v) {
+        let first = match self.walls_at.get(&v) {
             Some(w) => Some(w),
             None => round
                 .iter()
                 .find(|(k, _)| *k != f && *k != g)
                 .and_then(|(k, _)| faces.get(k)),
         };
-        // A closed crease met only by smooth edges (a seam of each face beside it, as round
-        // a hexagonal ring's crease circles, row `PF2720`): no wall or third face ends it, so
-        // the vertex's offset is where a smooth edge's image (a line on its face's offset)
-        // crosses the crease's image, in closed form.
-        let p = if let Some(target) = target {
+        // Where the crease's image crosses `target`, if that is on every face's offset round `v`.
+        let mut on_target = |target: &Surface| -> Result<Option<Point3>, OffsetError> {
             let Surface::Plane(pl) = target else {
-                return Err(fail());
+                return Ok(None);
             };
-            on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
-                .ok_or_else(fail)?
-        } else {
-            self.seam_on_crease(body, v, curve, edges)
-                .ok_or_else(fail)?
+            let near = vertex.point();
+            let Some(p) = on_plane(curve, pl, near, body.resolution(), budget, stop)? else {
+                return Ok(None);
+            };
+            for (k, _) in round {
+                let s = faces.get(k).ok_or_else(defect)?;
+                if !on(s, p, zone, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(p))
         };
+        if let Some(first) = first {
+            if let Some(p) = on_target(first)? {
+                return Ok(p);
+            }
+            // A plane that runs on from `f` or `g` holds a straight crease's image: it ends
+            // nothing. Another face round the vertex may, or the joints there.
+            if self.walls_at.contains_key(&v) || !matches!(curve, Curve::Line(_)) {
+                return Err(fail());
+            }
+            let up_on = |k: FaceId| round.iter().find(|(o, _)| *o == k).map(|&(_, up)| up);
+            let ups = [up_on(f), up_on(g)];
+            let ends = |&&(k, up): &&(FaceId, Vec3)| {
+                let holds = matches!(faces.get(&k), Some(Surface::Plane(_)))
+                    && ups.iter().flatten().any(|&u| same_dir(u, up));
+                k != f && k != g && !holds
+            };
+            if let Some(next) = round.iter().find(ends).and_then(|(k, _)| faces.get(k)) {
+                return on_target(next)?.ok_or_else(fail);
+            }
+        }
+        // A closed crease met only by smooth edges (a seam of each face beside it, as round
+        // a hexagonal ring's crease circles, row `PF2720`), or a straight one that runs on through
+        // the joint of two flat halves: no wall or third face ends it, so the vertex's offset is
+        // where a smooth edge's image (a line on its face's offset) crosses the crease's image, in
+        // closed form.
+        let p = self
+            .seam_on_crease(body, v, curve, edges)
+            .or_else(|| self.joint_on_crease(body, v, curve, edges, zone))
+            .ok_or_else(fail)?;
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
             if !on(s, p, zone, budget, stop)? {
@@ -3380,6 +3467,36 @@ impl Read {
         Ok(true)
     }
 
+    /// Where a straight crease runs on through `v`, at the joint of two faces that are one plane
+    /// (a floor in two halves with a wall along its end, row `PF7243`): where the images of the
+    /// smooth edges at `v`, all lines, cross its image `crease` ([`crossing`]). `None` where one of
+    /// them is no line.
+    fn joint_on_crease(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        crease: &Curve,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+    ) -> Option<Point3> {
+        let Curve::Line(crease) = crease else {
+            return None;
+        };
+        let joints = body
+            .vertex(v)?
+            .edges()
+            .filter(|e| matches!(self.kinds.get(&e.id()), Some(Kind::Smooth(_))))
+            .map(|e| match edges.get(&e.id()) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(joint),
+                    ..
+                }) => Some(*joint),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        crossing(crease, &joints, zone)
+    }
+
     /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the
     /// image `crease` of the closed crease there, a circle or an ellipse: the conic's point on
     /// the plane through the line and the conic's centre (a line meeting a conic lies in
@@ -3452,13 +3569,17 @@ impl Read {
 /// such edge), not turned to agree: a stitched sheet already faces one way (the stitch turns
 /// its faces, row `PF3566`), and a sheet given with a face turned on purpose keeps it. A seam
 /// whose two fins on one face run one way is [`SheetWhy::NotOrientable`]; faces not joined
-/// across their edges are [`SheetWhy::Pieces`].
+/// across their edges are [`SheetWhy::Pieces`]. An edge of three or more faces has no one way:
+/// [`SheetWhy::Edge`], on which [`thicken`] takes the sheet part by part.
 fn one_way(body: &Brep, faces: &[FaceId]) -> Result<(), OffsetError> {
     let twins = |e: &scx_brep::Edge<'_>| match e.fins().collect::<Vec<Fin>>().as_slice() {
         [a, b] => Some((*a, *b)),
         _ => None,
     };
     for e in body.edges() {
+        if crate::shared_edge::shared(&e) {
+            return Err(sheet(SheetWhy::Edge { edge: e.id() }));
+        }
         if let Some((a, b)) = twins(&e)
             && a.face != b.face
             && a.sense == b.sense
@@ -4965,6 +5086,42 @@ mod tests {
             .unwrap()
             .done
             .body
+    }
+
+    /// Two joints 0.001 mm apart along the crease, each within 1.1e-6 mm of the other's crossing
+    /// (review 1379S), are no one place, whichever is given first; two that cross in one are.
+    #[test]
+    fn joints_that_cross_a_crease_apart_give_no_corner() {
+        let line = |at: [f64; 3], d: [f64; 3]| {
+            let [x, y, z] = at;
+            let [a, b, c] = d;
+            Line::new(Point3::new(x, y, z), Vec3::new(a, b, c)).unwrap()
+        };
+        let crease = line([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
+        let zone = 1e-5;
+        let on_floor = line([0.0, 0.0, 1.0], [1000.0, 1.0, 0.0]);
+        let apart = line([0.0, 1.0, 0.0], [1000.001, 0.0, 1.0]);
+        let same = line([0.0, 1.0, 0.0], [1000.0, 0.0, 1.0]);
+        // 2e-6 apart: one place, between the two
+        let near = line([0.0, 1.0, 0.0], [1_000.000_002, 0.0, 1.0]);
+        for turn in [false, true] {
+            let at =
+                |a: Line, b: Line| crossing(&crease, &if turn { [b, a] } else { [a, b] }, zone);
+            assert_eq!(at(on_floor, apart), None);
+            for (other, x) in [(same, 1000.0), (near, 1_000.000_001)] {
+                let p = at(on_floor, other).unwrap();
+                assert!((p - Point3::new(x, 1.0, 1.0)).length() < 1e-9, "{p:?}");
+            }
+        }
+        // each alone crosses, and one beside the crease or along it does not
+        assert!(crossing(&crease, &[apart], zone).is_some());
+        let beside = line([0.0, 0.0, 1.0001], [1000.0, 1.0, 0.0]);
+        assert_eq!(crossing(&crease, &[beside], zone), None);
+        assert_eq!(crossing(&crease, &[crease], zone), None);
+        // so slight a slant that the stored place of the joint does not tell where
+        let slight = line([0.0, 1.0 - 1e-4, 1.0], [1000.0, 2e-5, 0.0]);
+        assert_eq!(crossing(&crease, &[slight], zone), None);
+        assert_eq!(crossing(&crease, &[], zone), None);
     }
 
     /// Where the edges of a sheet lie on its faces is found in one walk of each face, however many

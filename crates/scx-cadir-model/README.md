@@ -77,11 +77,13 @@ both.
 
 ## Versions
 
-The structs have public fields and are made by writing them out, so a new field breaks the code that
+The crate has the version of scx's kernel crates and is published with every release of them, also
+when nothing in it changed: 0.3.0 follows 0.1.0. The version says nothing about a text; its `format`
 does. While the version is 0.x:
 
-- A new field or a new variant is a new minor version: 0.2.0 after 0.1.x.
-- 0.1.x changes neither the types nor the text.
+- The structs have public fields and are made by writing them out, so a new field breaks the code
+  that does. A new field or a new variant is a new minor version, as any API break in the kernel is.
+- A new patch version, 0.N.1 after 0.N.0, changes neither the types nor the text.
 - A new field or variant also gets a new format name, and so does a looser rule for which sizes and
   sections make a blend. A reader that does not know the name refuses the text by it.
 

@@ -57,13 +57,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::Convexity;
 use scx_brep::op::{Closure, Cx, Done, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, EntityChanges, FaceId, Merge, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Merge, VertexId};
 use scx_curve::{Curve, PointQuery, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
+use scx_num::math::EFF_ZERO_RAD;
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
@@ -71,6 +73,7 @@ use scx_surface::Surface;
 
 use crate::LocalError;
 use crate::motion::TANGENT_ANGLE;
+use crate::runs_on::Meter;
 
 /// A moved plane: its point and outward unit normal.
 #[derive(Clone, Copy)]
@@ -112,13 +115,106 @@ pub enum PassError {
 /// where no face closes or the events are not read. Where the move ends with every moved
 /// plane meeting a face that stays ([`landing`]), the whole move is made here.
 ///
+/// The events are heights over planes. Where an asked face or one beside it is a net, they are read
+/// on `body` with every net proved to be a plane read as one ([`crate::motion::nets_read`]), and a
+/// body made here is made of that reading: the plain move would carry a facet beside the closing
+/// wall over the new strip (row PF11257).
+///
 /// # Errors
 ///
 /// [`PassError::DoesNotClose`] naming the closing face and the moved faces where its gap does
-/// not close; the deletion's defect or stop as [`PassError::Local`].
+/// not close; the deletion's defect or stop as [`PassError::Local`], and so
+/// [`MoveRefusal::PassesAsNet`](crate::MoveRefusal::PassesAsNet) where such a reading has a face
+/// close and geometry promotion is off.
+///
+/// perf: that reading, only where an asked face or one beside it is a net.
 pub fn squeezed<K>(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Squeezed<K>>, PassError> {
+    // One grant for all that is read here.
+    let mut walls = cx.budget();
+    let made = squeezed_on(body, asks, &mut walls, cx);
+    cx.scratch.note_unreported(walls.used());
+    made
+}
+
+/// [`squeezed`], its reading paid for from `walls`.
+pub(crate) fn squeezed_on<K>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    walls: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Squeezed<K>>, PassError> {
+    // Nothing closes where nothing moves, or where all of the body does: no net is looked for.
+    let still = asks.len() >= body.faces().len() || asks.iter().all(|a| a.1.mm() == 0.0);
+    if still || !nets_near(body, asks, &mut Meter::new(walls, cx.stop)).map_err(halted)? {
+        return squeezed_as_read(body, asks, walls, cx);
+    }
+    let Some(read) = crate::motion::nets_read(body, walls, cx).map_err(halted)? else {
+        return squeezed_as_read(body, asks, walls, cx);
+    };
+    let made = squeezed_as_read(&read, asks, walls, cx)?;
+    if made.is_none() {
+        let mut with = Vec::with_capacity(asks.len());
+        for &(f, by) in asks {
+            let face = read.face(f);
+            let Some((face, out)) = face.and_then(|g| Some((g, outward_plane_of(g)?))) else {
+                continue;
+            };
+            let by = scx_num::math::Affine::translation(out * by.mm());
+            let to = face.surface().transformed(&by);
+            with.push((f, to.map_err(|e| PassError::Local(e.into()))?.0));
+        }
+        crate::swept::none_left_behind(&read, &with, &mut Meter::new(walls, cx.stop))
+            .map_err(halted)?;
+    }
+    if made.is_some() && !cx.promotes() {
+        let faces = asks.iter().map(|a| a.0).collect();
+        return Err(PassError::Local(
+            crate::MoveRefusal::PassesAsNet { faces }.into(),
+        ));
+    }
+    Ok(made)
+}
+
+/// Whether an asked face, or one beside it, is a net.
+fn nets_near(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let net = |f| {
+        body.face(f)
+            .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)))
+    };
+    for &(f, _) in asks {
+        if net(f) {
+            return Ok(true);
+        }
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            meter.spend(crate::swept::looks(u.edge()))?;
+            if u.edge().fins().any(|x| net(x.face)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn halted(e: LocalError) -> PassError {
+    match e {
+        LocalError::Stopped => PassError::Stopped,
+        e => PassError::Local(e),
+    }
+}
+
+/// [`squeezed`] on `body` as it stands.
+fn squeezed_as_read<K>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Squeezed<K>>, PassError> {
     let Some(Split {
@@ -164,7 +260,7 @@ pub fn squeezed<K>(
         gone,
         steps,
         joins,
-    }) = landing(cur, &moved, distance, tol)
+    }) = landing(cur, &moved, distance, tol, &mut Meter::new(walls, cx.stop)).map_err(halted)?
     {
         if beside_others(cur, &gone, &other_faces) {
             return Ok(None);
@@ -567,20 +663,32 @@ fn then<K>(prev: Option<Done<K>>, cut: Done<K>) -> Done<K> {
 /// with the landing planes and the faces that close beside them at the distance deleted
 /// ([`crate::delete_faces`]). The planes that do not land move on, on that body, and meet
 /// the face that stays as the pin's do. `None` where no moved plane lands.
-fn landing(body: &Brep, moved: &Moving, distance: f64, tol: f64) -> Option<Landing> {
+///
+/// One beside which a wall closes in part ([`closes_in_part`]) does not land here: no deletion takes that part
+/// off, and the space the plane sweeps does ([`crate::swept`]). Told from the body, before anything is deleted,
+/// so a deletion that fails is always the answer.
+fn landing(
+    body: &Brep,
+    moved: &Moving,
+    distance: f64,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Landing>, LocalError> {
     let mut landed = Vec::new();
     let mut gone = Vec::new();
     let mut misses = Misses::default();
     let mut steps = Vec::new();
     let mut joins = Vec::new();
     for &f in &moved.asked {
-        let p = outward_plane(body, f)?;
+        let (Some(p), Some(face)) = (outward_plane(body, f), body.face(f)) else {
+            return Ok(None);
+        };
         let mut meets = false;
         let mut closing_here = Vec::new();
         let (mut stays, mut left, mut warned) = (None, 0.0_f64, Vec::new());
         // the faces that stay that the moved plane joins
         let mut into: Vec<FaceId> = Vec::new();
-        for u in body.face(f)?.uses() {
+        for u in face.uses() {
             for c in u.edge().fins().map(|x| x.face) {
                 if moved.contains(c) {
                     continue;
@@ -600,7 +708,7 @@ fn landing(body: &Brep, moved: &Moving, distance: f64, tol: f64) -> Option<Landi
                     // its bottom) is no landing: the solid between closes, the winding
                     // route's collapse.
                     if closing.meets_staying() && !closing.merges {
-                        return None;
+                        return Ok(None);
                     }
                     if closing.meets_staying() {
                         meets = true;
@@ -624,7 +732,7 @@ fn landing(body: &Brep, moved: &Moving, distance: f64, tol: f64) -> Option<Landi
                 }
             }
         }
-        if meets {
+        if meets && !closes_in_part(body, f, &into, &closing_here, meter)? {
             landed.push(f);
             joins.push((f, into));
             gone.push(f);
@@ -644,14 +752,70 @@ fn landing(body: &Brep, moved: &Moving, distance: f64, tol: f64) -> Option<Landi
         }
     }
     if landed.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(Landing {
+    Ok(Some(Landing {
         all: landed.len() == moved.asked.len(),
         gone,
         steps,
         joins,
-    })
+    }))
+}
+
+/// Whether a flat face beside the moved plane `f` that is none of the faces `closing` with it closes in part
+/// where `f` lands on the faces `into`: it lies on one side of `f` and, at another edge, on the other side of
+/// a face of `into`, which faces as `f` does. What of it is between the two heights there goes, and the rest
+/// stays: the front of a block over whose edge a rib's level underside stands out.
+fn closes_in_part(
+    body: &Brep,
+    f: FaceId,
+    into: &[FaceId],
+    closing: &[FaceId],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    // An edge that is not told counts for neither: the deletion then says.
+    let convex = |e: EdgeId| match scx_bodyq::convex_mid(body, e, EFF_ZERO_RAD) {
+        Ok(Convexity::Convex) => Some(true),
+        Ok(Convexity::Concave) => Some(false),
+        _ => None,
+    };
+    let mut set = |faces: &[FaceId]| {
+        let mut held = BTreeSet::new();
+        for &f in faces {
+            meter.spend(1)?;
+            held.insert(f);
+        }
+        Ok::<_, LocalError>(held)
+    };
+    let (into, closing) = (set(into)?, set(closing)?);
+    let mut read = BTreeSet::new();
+    for u in face.uses() {
+        let e = u.edge();
+        for side in e.fins().map(|x| x.face) {
+            meter.spend(1)?;
+            let flat = |g: &scx_brep::Face<'_>| matches!(g.surface(), Surface::Plane(_));
+            let Some(g) = body.face(side).filter(flat) else {
+                continue;
+            };
+            if side == f || closing.contains(&side) || into.contains(&side) || !read.insert(side) {
+                continue;
+            }
+            let Some(under) = convex(e.id()) else {
+                continue;
+            };
+            for w in g.uses() {
+                let w = w.edge();
+                meter.spend(crate::swept::looks(w))?;
+                if w.fins().any(|x| into.contains(&x.face)) && convex(w.id()) == Some(!under) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What [`landing`] found: the faces to delete, whether every moved plane lands, each
@@ -1830,5 +1994,49 @@ mod tests {
                 "{a}..{b}: {hi:?} vs {shi}"
             );
         }
+    }
+
+    /// Whether a side of a post closes in part where its top lands: each face the landing joins or closes is
+    /// paid for once, not once for each side, and a grant that ends on the way is spent. No side does.
+    #[test]
+    fn the_faces_of_a_landing_are_listed_once() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let n = 24_u32;
+        let ring = |z: f64| {
+            (0..n).map(move |i| {
+                let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                Point3::new(20.0 * fmath::cos(a), 20.0 * fmath::sin(a), z)
+            })
+        };
+        let corners: Vec<Point3> = ring(0.0).chain(ring(10.0)).collect();
+        let k = n as usize;
+        let mut rings: Vec<Vec<usize>> = vec![(0..k).rev().collect(), (k..2 * k).collect()];
+        rings.extend((0..k).map(|i| vec![i, (i + 1) % k, k + (i + 1) % k, k + i]));
+        let post = scx_make::polyhedron(&corners, &rings, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 5.0);
+        let top = post.faces().find(top).unwrap().id();
+        let stop = Stop::new();
+        let read = |others: u32, grant: u64| {
+            let others: Vec<FaceId> = (0..others).map(|i| FaceId::from_raw(1000 + i)).collect();
+            let mut budget = Budget::new(grant);
+            let meter = &mut Meter::new(&mut budget, &stop);
+            let made = closes_in_part(&post, top, &others, &others, meter);
+            (budget.used(), made)
+        };
+        let (bare, made) = read(0, u64::MAX);
+        assert!(!made.unwrap());
+        let (all, made) = read(300, u64::MAX);
+        assert!(!made.unwrap());
+        assert_eq!(all, bare + 600);
+        for grant in 0..all {
+            let (_, made) = read(300, grant);
+            let spent = |e: &LocalError| e.kind() == scx_num::error::ErrorKind::Exhausted;
+            assert!(made.as_ref().is_err_and(spent), "{grant}: {made:?}");
+        }
+        stop.set();
+        assert!(matches!(read(300, u64::MAX), (0, Err(LocalError::Stopped))));
     }
 }

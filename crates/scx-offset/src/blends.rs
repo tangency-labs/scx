@@ -3457,7 +3457,18 @@ fn carried_through(
         if rest.is_empty() {
             return Ok(None);
         }
-        let moved = step(removed, cx)?;
+        let read = none_turned_over(removed, &rest, &carried, cx)?;
+        let moved = match step(removed, cx) {
+            Ok(Some(mut moved)) => {
+                moved.done.report = moved.done.report.plus_work(read);
+                Some(moved)
+            }
+            // No report carries it.
+            other => {
+                cx.scratch.note_unreported(read);
+                other?
+            }
+        };
         // A declined step ends the route here, before the blends go back (the error is
         // not passed on).
         declined = moved.is_none();
@@ -3467,6 +3478,75 @@ fn carried_through(
         return Ok(None);
     }
     done.map(Gated::unpassed).map(Some)
+}
+
+/// Refuses, on the body `removed` with the blends `carried` off, a face of `asks` that passes whole the
+/// other wall of its blend: the wall turns round, and a hollow round put back on the edge would
+/// bulge ([`scx_local::walls_turned`], row PF11257). What the reading cost, for the caller's report.
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] naming the blend, the wall and the face.
+fn none_turned_over(
+    removed: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    cx: &mut Cx<'_>,
+) -> Result<u64, OffsetError> {
+    cx.own_budget(|budget, cx| {
+        turned_over(
+            removed,
+            asks,
+            carried,
+            &mut scx_local::Meter::new(budget, cx.stop),
+        )?;
+        Ok(budget.used())
+    })
+}
+
+/// [`none_turned_over`] on `meter`.
+fn turned_over(
+    removed: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    meter: &mut scx_local::Meter<'_>,
+) -> Result<(), OffsetError> {
+    // The blends on each support, listed once.
+    let mut on: BTreeMap<FaceId, Vec<&Carried>> = BTreeMap::new();
+    for c in carried {
+        for &s in &BTreeSet::from(c.supports) {
+            meter.spend(1).map_err(OffsetError::of_move)?;
+            on.entry(s).or_default().push(c);
+        }
+    }
+    for &(f, d) in asks {
+        meter.spend(1).map_err(OffsetError::of_move)?;
+        let Some(on) = on.get(&f) else {
+            continue;
+        };
+        let turned = scx_local::walls_turned(removed, f, d, meter).map_err(OffsetError::of_move)?;
+        for c in on {
+            meter
+                .spend(c.supports.len())
+                .map_err(OffsetError::of_move)?;
+            let Some(&wall) = c
+                .supports
+                .iter()
+                .find(|&s| *s != f && turned.contains_key(s))
+            else {
+                continue;
+            };
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: BTreeSet::from([c.face, wall, f]).into_iter().collect(),
+                    cause: Some(crate::TopologyCause::Gap(scx_local::GapCause::FaceCloses {
+                        face: wall,
+                    })),
+                },
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
@@ -5976,5 +6056,100 @@ mod pf9762 {
         for budget in [0, 1, 1000] {
             assert!(pick(budget, &Stop::new()).unwrap().is_some(), "{budget}");
         }
+    }
+}
+
+#[cfg(test)]
+mod turned_over_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// A block whose rib along a side ends 5 over its underside, the underside moved in by 6, with many
+    /// blends on that underside and many faces asked with it. Every blend is on a wall that stays: none is
+    /// named, and the blends are listed once, not once for each face asked. The last one on the wall that
+    /// turns is found. A grant that ends on the way is spent.
+    #[test]
+    fn the_blends_of_many_faces_are_listed_once() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), &mut own.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let stock = block([0.0; 3], [36.0, 18.0, 12.0]);
+        let rib = block([0.0, 18.0, 5.0], [36.0, 6.0, 4.0]);
+        let body = boolean(&stock, &rib, BooleanOp::Union, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        // the one flat face whose corners all lie at `at` along `axis`, and under 5.5
+        let flat = |axis: usize, at: f64| {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().all(|u| {
+                    let p = u.start().point().to_array();
+                    (p[axis] - at).abs() < 1e-9 && p[2] < 5.5
+                })
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        let front = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().y < 1e-9);
+        let (under, turns) = (flat(2, 0.0), flat(1, 18.0));
+        let stays = body.faces().find(front).unwrap().id();
+        let blend = |i: u32, wall| Carried {
+            face: FaceId::from_raw(1000 + i),
+            supports: [under, wall],
+            size: AskSize::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        let stop = Stop::new();
+        let read = |n: u32, last, grant: u64| {
+            let mut carried: Vec<Carried> = (0..n).map(|i| blend(i, stays)).collect();
+            carried.push(blend(n, last));
+            let mut asks: Vec<(FaceId, Length)> = (0..n)
+                .map(|i| (FaceId::from_raw(5000 + i), Length::from_mm(1.0)))
+                .collect();
+            asks.push((under, Length::from_mm(-6.0)));
+            let mut budget = Budget::new(grant);
+            let meter = &mut scx_local::Meter::new(&mut budget, &stop);
+            let made = turned_over(&body, &asks, &carried, meter);
+            (budget.used(), made)
+        };
+        let [once, twice, four] = [50, 100, 200].map(|n| {
+            let (used, made) = read(n, stays, u64::MAX);
+            made.unwrap();
+            used
+        });
+        assert!(four - twice == 2 * (twice - once), "{once} {twice} {four}");
+        assert_eq!(twice - once, 50 * 5);
+        for grant in 0..once {
+            let (_, made) = read(50, stays, grant);
+            let spent = |e: &OffsetError| e.kind() == ErrorKind::Exhausted;
+            assert!(made.as_ref().is_err_and(spent), "{grant}: {made:?}");
+        }
+        let (_, named) = read(50, turns, u64::MAX);
+        let mut faces = vec![FaceId::from_raw(1050), turns, under];
+        faces.sort_unstable();
+        assert!(
+            matches!(
+                &named,
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces: f,
+                    cause: Some(crate::TopologyCause::Gap(scx_local::GapCause::FaceCloses { face })),
+                })) if *f == faces && *face == turns
+            ),
+            "{named:?}"
+        );
     }
 }

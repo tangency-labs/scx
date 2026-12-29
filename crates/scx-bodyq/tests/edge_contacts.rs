@@ -700,6 +700,82 @@ fn flanges_bent_over_different_angles_share_the_stretch_they_both_turn_through()
     assert!(flush_round(&a, &sector(20.0, 30.0, 100.0, 170.0, 0.0), 1.0).is_empty());
 }
 
+/// The stretches two bends share, whichever way round they lie: each case is the two sectors'
+/// angles and the angles they share, in either order of the bodies, on the top and on the
+/// bottom. An arc is read from its own start, so one that begins before the other, one over
+/// the angle 0, and two of more than half a turn (which share a stretch at each end) all need
+/// the other arc a turn on or back.
+#[test]
+fn bends_share_their_angles_from_any_start() {
+    let quarter = [0.0, 90.0];
+    // an overlap of half the tolerance along the outside of the inner bend, and of twice it
+    let sliver = (TOL / 20.0).to_degrees();
+    type Turn = [f64; 2];
+    let cases: [(Turn, Turn, Vec<Turn>); 10] = [
+        (quarter, [45.0, 135.0], vec![[45.0, 90.0]]),
+        (quarter, [30.0, 60.0], vec![[30.0, 60.0]]),
+        (quarter, [315.0, 405.0], vec![[0.0, 45.0]]),
+        ([350.0, 440.0], quarter, vec![[0.0, 80.0]]),
+        ([200.0, 290.0], [250.0, 340.0], vec![[250.0, 290.0]]),
+        // 270 degrees each, half a turn apart, and 350 each, their openings 10 wide
+        (
+            [0.0, 270.0],
+            [180.0, 450.0],
+            vec![[0.0, 90.0], [180.0, 270.0]],
+        ),
+        (
+            [0.0, 350.0],
+            [340.0, 690.0],
+            vec![[0.0, 330.0], [340.0, 350.0]],
+        ),
+        // end to end, and past each other by less than the tolerance and by more
+        (quarter, [90.0, 180.0], vec![]),
+        (quarter, [90.0 - 0.5 * sliver, 180.0], vec![]),
+        (
+            quarter,
+            [90.0 - 2.0 * sliver, 180.0],
+            vec![[90.0 - 2.0 * sliver, 90.0]],
+        ),
+    ];
+    for (inner, outer, want) in cases {
+        let a = sector(10.0, 20.0, inner[0], inner[1], 0.0);
+        let b = sector(20.5, 30.0, outer[0], outer[1], 0.0);
+        for (first, second, r) in [(&a, &b, 20.0), (&b, &a, 20.5)] {
+            let found = flush_round(first, second, 1.0);
+            let what = format!("{inner:?} {outer:?} {r}: {found:?}");
+            for z in [0.0, 5.0] {
+                let on: Vec<_> = found
+                    .iter()
+                    .filter(|j| (j.run[0].z - z).abs() < 1e-9)
+                    .collect();
+                assert_eq!(on.len(), want.len(), "{what}");
+                for w in &want {
+                    let ends = w.map(|t| {
+                        let (s, c) = scx_num::fmath::sin_cos(t.to_radians());
+                        Point3::new(r * c, r * s, z)
+                    });
+                    let near = |p: Point3, q: Point3| (p - q).length() < 1e-9;
+                    let run = on.iter().find(|j| {
+                        // the run goes up in angle about its own axis
+                        let [p, q] = if j.axis.z > 0.0 {
+                            ends
+                        } else {
+                            [ends[1], ends[0]]
+                        };
+                        near(j.run[0], p) && near(j.run[1], q)
+                    });
+                    let run = run.unwrap_or_else(|| panic!("no {w:?} at {z}: {what}"));
+                    // closer than `close`: the sliver's whole sweep is 1e-6
+                    let sweep = (w[1] - w[0]).to_radians();
+                    assert!((run.sweep - sweep).abs() < 1e-12, "{sweep}: {what}");
+                    close(run.gap[0], 0.5);
+                }
+            }
+            assert_eq!(found.len(), 2 * want.len(), "{what}");
+        }
+    }
+}
+
 // contacts and open_stretches_among (the pin's #27333): every contact of two parts, and a run
 // cut by several others in turn.
 

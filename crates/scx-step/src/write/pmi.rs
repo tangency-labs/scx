@@ -8,6 +8,7 @@
 mod centre;
 mod check;
 mod dimensions;
+mod filter;
 mod general;
 mod notes;
 mod records;
@@ -147,6 +148,8 @@ struct Out<'w, 'a, 'm> {
     checks: Option<&'m Checks>,
     /// Whether the file's edition takes those.
     on_records: bool,
+    /// Whether this edition holds filtration specifications.
+    filters: bool,
     done: Written,
 }
 
@@ -186,6 +189,7 @@ pub(crate) fn write(
         measure,
         checks,
         on_records: checks.is_some_and(|c| c.held),
+        filters: records.filters,
         done: Written::default(),
     };
     for &(k, d) in &records.datums {
@@ -768,6 +772,7 @@ impl Out<'_, '_, '_> {
             self.w.add_distinct(Instance::complex(records))?
         };
         self.zone(rec, t, tolerance)?;
+        self.filters(tolerance, &t.filtration)?;
         let references = t
             .datums
             .iter()

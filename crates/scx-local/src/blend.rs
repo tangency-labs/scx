@@ -1383,7 +1383,7 @@ pub fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
 
 /// Whether an edge on a face of `surface` runs along its spine: a line on a cylinder or a
 /// cone (a ruling), a circle coaxial with a torus (a parallel).
-fn is_rail(surface: &Surface, curve: &Curve, zone: f64) -> bool {
+pub(crate) fn is_rail(surface: &Surface, curve: &Curve, zone: f64) -> bool {
     match (surface, curve) {
         (Surface::Cylinder(_) | Surface::Cone(_), Curve::Line(_)) => true,
         (Surface::Torus(t), Curve::Circle(c)) => {

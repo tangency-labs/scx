@@ -75,6 +75,13 @@ impl Sections {
         later
     }
 
+    /// Whether a look-up is one search now. If not, the next one goes through every instance and
+    /// sorts them first: the sections were changed or put together after they were read.
+    #[must_use]
+    pub fn is_indexed(&self) -> bool {
+        self.list.len() < 2 || self.index.get().is_some()
+    }
+
     /// The index, filled if it is not yet. Asked of two sections or more.
     fn index(&self) -> &[Place] {
         self.index.get_or_init(|| places(&self.list).0)
@@ -85,12 +92,6 @@ impl Sections {
         if self.list.len() > 1 {
             self.index();
         }
-    }
-
-    /// Whether a look-up finds the index filled, or needs none.
-    #[cfg(test)]
-    pub(crate) fn is_prepared(&self) -> bool {
-        self.list.len() < 2 || self.index.get().is_some()
     }
 
     /// The instance that stands at `place`.

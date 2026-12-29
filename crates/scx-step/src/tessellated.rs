@@ -18,9 +18,9 @@
 //! - **Point clouds** are read beside them: `POINT_CLOUD_DATASET` and its kinds with normals,
 //!   colours and intensities, `POINT_CLOUD_SUPERDATASET` and `SCAN_3D_MODEL`. They are no
 //!   tessellated items to the schema, but are listed, styled and placed as a point set is, and are
-//!   one here ([`TessellatedPoints`] has what they give each point). No writer writes them. A
-//!   `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`], and what took a scan
-//!   is not read.
+//!   one here ([`TessellatedPoints`] has what they give each point). [`Scanner`] gives the device
+//!   and its frame at acquisition separately from the placements of the scan.
+//!   A `TRIANGULATED_POINT_CLOUD_DATASET` is [`TessellatedError::Unsupported`].
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
 //!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
@@ -56,6 +56,7 @@ mod lines;
 mod pieces;
 mod placed;
 mod reads;
+mod scanner;
 mod soup;
 
 pub use cubic::{CubicMesh, CubicOrder, cubic_mesh};
@@ -66,6 +67,7 @@ pub(crate) use item::{items_of, listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
 pub use reads::read;
+pub use scanner::Scanner;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };

@@ -11275,7 +11275,7 @@ impl Ctx<'_> {
             if !on_f || !crate::plan::continues_at(self.body, e, o, v.id()) {
                 continue;
             }
-            let reach = crate::plan::Reach::of_run(self.run);
+            let reach = (crate::plan::Reach::of_run(self.run), self.run.cut());
             match crate::plan::run_on_fin(self.body, v.id(), e, o, reach, budget, self.stop) {
                 Ok(Some(fin)) => return Ok(Some(fin)),
                 Err(crate::PlanError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),

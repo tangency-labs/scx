@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7).
 
-**Layer:** 13 · **Path:** `scx_offset` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-blend`](scx-blend.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 76 (76 with a doc comment)
+**Layer:** 13 · **Path:** `scx_offset` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-blend`](scx-blend.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 78 (78 with a doc comment)
 
 ### Entry-point functions
 
@@ -59,6 +59,8 @@
 | `scx_offset::Rail` | `enum Rail` | [rail.rs](../../crates/scx-offset/src/sheets/rail.rs) | Why an edge has no fitted image on a procedural offset (`EdgeImage::Rail`). |
 | `scx_offset::Route` | `enum Route` | [surface.rs](../../crates/scx-offset/src/surface.rs) | How a face's offset surface was made. |
 | `Route::name` | `const fn name(&self) -> &'static str` | [surface.rs](../../crates/scx-offset/src/surface.rs) | The route in words. |
+| `scx_offset::SharedWhy` | `enum SharedWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why the walls of three or more faces that meet in one edge are not joined there (`SheetWhy::Shared`). |
+| `SharedWhy::words` | `const fn words(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause in words. |
 | `scx_offset::SheetFace` | `struct SheetFace` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | One offset face in an `OffsetSheets`. |
 | `scx_offset::SheetWhy` | `enum SheetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a sheet is not thickened or offset (`OffsetUnsupported::Sheet`). |
 | `scx_offset::ShellWhy` | `enum ShellWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a shell is not built (`OffsetUnsupported::Shell`). |
@@ -137,6 +139,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_offset::Part` | `Part` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Rail` | `Rail` | [rail.rs](../../crates/scx-offset/src/sheets/rail.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Route` | `Route` | [surface.rs](../../crates/scx-offset/src/surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::SharedWhy` | `SharedWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::SheetFace` | `SheetFace` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::SheetWhy` | `SheetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::ShellWhy` | `ShellWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |

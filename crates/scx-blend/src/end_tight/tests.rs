@@ -155,3 +155,44 @@ fn a_crossing_is_past_the_plane_only_beyond_every_error() {
         assert!(past(edge + 5.1e-4, loose), "beyond it");
     }
 }
+
+/// The direction in which a curve leaves its end holds the first derivative there, wherever the
+/// curve stands and whichever way it is stored (t2 1379D). The curve leaves its end upward and turns
+/// down a little on. 2^30 mm along x the plain tangent took the second derivative, which points down.
+/// Mirrored, it leaves downward, and that is shown at both places too.
+#[test]
+fn the_way_off_an_end_is_the_first_derivatives_wherever_the_curve_stands() {
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    for h in [0.0, scx_num::fmath::powi(2.0, 30)] {
+        for up in [1.0, -1.0] {
+            let poles = vec![
+                [h, 0.0, 0.0],
+                [h, 0.0003, 0.0003 * up],
+                [h, 0.001, -0.001 * up],
+            ];
+            let back = poles.iter().rev().copied().collect();
+            for (poles, start) in [(poles, true), (back, false)] {
+                let c = Curve::Nurbs(Arc::new(
+                    scx_nurbs::NurbsCurve::new(knots(), poles, None).unwrap(),
+                ));
+                let z = into(&c, whole, start).z;
+                let what = format!("at {h}, up {up}, from its start {start}: {z:?}");
+                assert!((z * Ivl::from(up)).lo > 0.0, "{what}");
+                assert!(z.lo <= 0.0006 * up && 0.0006 * up <= z.hi, "{what}");
+            }
+        }
+    }
+}
+
+/// Where the first derivative vanishes at the end, no side is shown.
+#[test]
+fn an_end_with_no_first_derivative_shows_no_side() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let poles = vec![[0.0; 3], [0.0; 3], [0.0, 0.0, 1.0]];
+    let c = Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap(),
+    ));
+    let z = into(&c, Extent1d::new(0.0, 1.0).unwrap(), true).z;
+    assert!(z.lo <= 0.0 && 0.0 <= z.hi, "{z:?}");
+}

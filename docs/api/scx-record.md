@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 6: the record format (research 63 §7), bytes and text, no files.
 
-**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 101 (101 with a doc comment)
+**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 102 (102 with a doc comment)
 
 ### Entry-point functions
 
@@ -92,6 +92,7 @@
 | `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The record is over: refuse anything after it (`ReadCause::Trailing`). |
 | `Source::header` | `fn header(&mut self, magic: Magic) -> Result<u16, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a top-level record's header: `magic`, then the version, refused when it is 0 or newer than `FORMAT_VERSION`, or one of `UNKNOWN_VERSIONS`. Returns the version, for the record's `match`. |
 | `Source::bool` | `fn bool(&mut self) -> Result<bool, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a flag. |
+| `Source::unused_f64` | `fn unused_f64(&mut self, record: &'static str) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an `f64` that says nothing: a field the value has no number for (one left out, or one its kind does not have), which the writer writes as `+0.0`. |
 | `Source::count` | `fn count(&mut self) -> Result<usize, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a count of entries that each take at least one byte: refused as `ReadCause::Truncated` when the input has fewer bytes left. |
 | `Source::list` | `fn list<T>(&mut self, mut take: impl FnMut(&mut Self) -> Result<T, ReadError>) -> Result<Vec<T>, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a list: its length, then each item through `take`. |
 | `Source::slots` | `fn slots<R>(&mut self, limit: u32, mut take: impl FnMut(&mut Self, u32) -> Result<R, ReadError>) -> Result<Vec<Option<R>>, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a table by id (01 §2.2): its length, then live records through `take` and runs of deleted slots, each run at least 1, never two in a row, and none past the table's end (`ReadCause::BadRun`). |

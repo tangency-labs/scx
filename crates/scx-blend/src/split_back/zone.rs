@@ -64,10 +64,14 @@ impl Zone {
         for s in steps {
             m.pay(1)?;
             let concave = body.edge(s.edge).is_some_and(|e| {
-                matches!(
-                    scx_bodyq::convex_at(body, e.id(), e.start().id(), crate::corner::FLUSH),
-                    Ok(scx_bodyq::Convexity::Concave)
-                )
+                let [start, end] = e.ends();
+                // an edge that closes on itself has no end to be read at
+                let read = if start == end {
+                    scx_bodyq::convex_mid(body, e.id(), crate::corner::FLUSH)
+                } else {
+                    scx_bodyq::convex_at(body, e.id(), start, crate::corner::FLUSH)
+                };
+                matches!(read, Ok(scx_bodyq::Convexity::Concave))
             });
             if !concave {
                 return Ok(None);

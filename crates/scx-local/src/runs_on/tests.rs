@@ -2,12 +2,13 @@
 //! What the reading of a passed corner spends, and what is left of it where its grant ends early.
 use super::*;
 use crate::{Motion, move_faces};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{NoTrace, Scratch, Settings};
 use scx_make::{Span, extrude_joined};
 use scx_num::error::ErrorKind;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
@@ -250,13 +251,19 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
         ] {
             let asks = order.map(|i: usize| (goes[i].0, Goes::By(goes[i].1)));
             let read = |budget: &mut Budget, stop: &Stop| {
-                refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+                refuse_spent(
+                    &made,
+                    &body,
+                    &asks,
+                    Proofs::Prove,
+                    &mut Meter::new(budget, stop),
+                )
             };
             let refused = |e: LocalError| match e {
                 LocalError::Refused(crate::LocalRefusal::Move(MoveRefusal::PassesEnd {
                     faces,
                 })) => {
-                    assert_eq!(faces, [bad], "{order:?}");
+                    assert_eq!(faces.first(), Some(&bad), "{order:?}");
                 }
                 e => panic!("{order:?}: {e:?}"),
             };
@@ -306,7 +313,14 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
         // Without the bad end the lip is said, and the refusal's reading is in the work reported.
         let asks = [(slope, Goes::By(goes[0].1))];
         let mut all = Budget::unlimited();
-        refuse_spent(&made, &body, &asks, &mut Meter::new(&mut all, &stop)).unwrap();
+        refuse_spent(
+            &made,
+            &body,
+            &asks,
+            Proofs::Prove,
+            &mut Meter::new(&mut all, &stop),
+        )
+        .unwrap();
         let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
         assert_eq!(done.report.work, made.report.work + all.used());
         let lip = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
@@ -403,7 +417,13 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
         let asks = [(side, Goes::By(by))];
         let stop = Stop::new();
         let read = |budget: &mut Budget, stop: &Stop| {
-            refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+            refuse_spent(
+                &made,
+                &body,
+                &asks,
+                Proofs::Prove,
+                &mut Meter::new(budget, stop),
+            )
         };
         let mut all = Budget::unlimited();
         read(&mut all, &stop).unwrap();
@@ -419,5 +439,594 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
         assert!(matches!(stopped, Err(LocalError::Stopped)));
         let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
         assert_eq!(done.report.work, made.report.work + work);
+    });
+}
+
+/// The wall of a rod cut in two along its length is one face to the reading of what an end has gone round, from either
+/// half. The top is another.
+#[test]
+fn a_cylinder_in_two_pieces_is_one_face() {
+    with_cx(|cx| {
+        let at = |z: Vec3| Frame::new(Point3::new(0., 0., 0.), z, Vec3::X).unwrap();
+        let [r, h] = [5., 10.].map(Length::from_mm);
+        let rod = scx_make::cylinder(&at(Vec3::Z), r, h, cx).unwrap().body;
+        let round = |b: &Brep| -> Vec<FaceId> {
+            let on = |f: &Face<'_>| matches!(f.surface(), scx_surface::Surface::Cylinder(_));
+            b.faces().filter(on).map(Face::id).collect()
+        };
+        let cut: scx_surface::Surface = scx_surface::Plane::new(at(Vec3::Y)).into();
+        let tools = [scx_boolean::Tool::Surface(&cut)];
+        let body = scx_boolean::split_faces(&rod, &round(&rod), &tools, cx);
+        let body = body.unwrap().body;
+        let walls: BTreeSet<FaceId> = round(&body).into_iter().collect();
+        assert_eq!(walls.len(), 2);
+
+        let top = facing(&body, Vec3::Z, 10.);
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let goes = Goes::By(Vec3::Z);
+        let mut end = End::of(&body, top, &goes, meter).unwrap().unwrap();
+        for &wall in &walls {
+            assert_eq!(end.pieces(wall, meter).unwrap(), walls);
+        }
+        let bottom = facing(&body, Vec3::ZERO - Vec3::Z, 0.);
+        assert_eq!(end.pieces(bottom, meter).unwrap(), BTreeSet::from([bottom]));
+    });
+}
+
+/// The stretches of an edge that stand beside the holes of a plate, 40 by 40 with its top at 20: one post of `n` sides and
+/// radius 5 stands in the middle, or a round one.
+fn beside(
+    body: &Brep,
+    curve: &scx_curve::Curve,
+    over: [f64; 2],
+    meter: &mut Meter<'_>,
+) -> Result<Vec<([f64; 2], bool)>, LocalError> {
+    let top = body.face(facing(body, Vec3::Z, 20.)).unwrap();
+    let holes = over_holes::Holes::of(body, top, meter)?;
+    let foot = |p: Point3| Point3::new(p.x, p.y, 20.);
+    holes.beside(curve, over, Vec3::Z, foot, 1e-5, meter)
+}
+
+fn line(a: [f64; 3], way: Vec3) -> scx_curve::Curve {
+    scx_curve::Line::new(Point3::new(a[0], a[1], a[2]), way)
+        .unwrap()
+        .into()
+}
+
+/// Only the stretch over a hole or on its rim is not beside the end: a long edge that crosses a small hole keeps both its
+/// ends, whether or not it is cut there; a post's own edges are over the hole whole, and an edge that stands
+/// clear of it is not touched.
+#[test]
+fn only_the_stretch_over_a_hole_is_exempt() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let square = between([-2., -2., 20.], [2., 2., 25.], cx);
+        let square = boolean(&plate, &square, BooleanOp::Union, cx).unwrap().body;
+        let at = Frame::new(Point3::new(0., 0., 20.), Vec3::Z, Vec3::X).unwrap();
+        let round = scx_make::cylinder(&at, Length::from_mm(2.), Length::from_mm(5.), cx).unwrap();
+        let round = boolean(&plate, &round.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let near = |a: &[([f64; 2], bool)], b: &[[f64; 2]]| {
+            let same = |x: f64, y: f64| (x - y).abs() < 1e-3;
+            a.len() == b.len()
+                && (a.iter().zip(b))
+                    .all(|(&([a, b], doubt), &[c, d])| !doubt && same(a, c) && same(b, d))
+        };
+        for body in [&square, &round] {
+            let across = line([0., 0., 24.], Vec3::X);
+            for over in [
+                [-15_f64, 15.],
+                [-15., 2.],
+                [-2., 15.],
+                [-15., 0.3],
+                [-1., 1.],
+            ] {
+                let want: Vec<[f64; 2]> = [[over[0], over[1].min(-2.)], [over[0].max(2.), over[1]]]
+                    .into_iter()
+                    .filter(|x| x[1] - x[0] > 1e-9)
+                    .collect();
+                let told = beside(body, &across, over, meter).unwrap();
+                assert!(near(&told, &want), "{over:?}: {told:?}");
+            }
+            // Sloped, so that it is no copy of its foot.
+            let sloped = line([0., 0., 24.], Vec3::X + Vec3::Z * 0.2);
+            let told = beside(body, &sloped, [-15., 15.], meter).unwrap();
+            assert!(told.len() == 2 && told.iter().all(|x| !x.1), "{told:?}");
+            let clear = beside(body, &line([0., 2.5, 24.], Vec3::X), [-15., 15.], meter).unwrap();
+            assert_eq!(clear, [([-15., 15.], false)]);
+        }
+        // The posts' own edges, at their tops and down their sides.
+        for body in [&square, &round] {
+            let own = body
+                .edges()
+                .filter(|e| [e.start(), e.end()].iter().any(|v| v.point().z > 20.1));
+            let mut asked = 0;
+            for e in own {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let told = beside(body, curve, [interval.min(), interval.max()], meter).unwrap();
+                assert!(told.is_empty(), "{told:?}");
+                asked += 1;
+            }
+            assert!(asked > 0);
+        }
+        // Along the side of the square post, and on past it.
+        let told = beside(&square, &line([0., 2., 24.], Vec3::X), [-15., 15.], meter).unwrap();
+        assert!(near(&told, &[[-15., -2.], [2., 15.]]), "{told:?}");
+    });
+}
+
+/// A circle that is nearly a round hole's rim stands on it only where it is within the resolution of it: its centre and its
+/// radius count together, and where the closed edge starts says nothing. A post cut flat has no rim along the flat.
+#[test]
+fn a_circle_near_a_round_rim_is_exempt_only_within_the_resolution() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let at = Frame::new(Point3::new(0., 0., 20.), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&at, mm(2.), mm(5.), cx).unwrap().body;
+        let round = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let off = between([1., -5., 10.], [5., 5., 30.], cx);
+        let cut = boolean(&post, &off, BooleanOp::Subtract, cx).unwrap().body;
+        let cut = boolean(&plate, &cut, BooleanOp::Union, cx).unwrap().body;
+        // Its mirror image, whose rim may run the other way about its axis.
+        let over = Vec3::X * 0.6 + Vec3::Y * 0.8;
+        let over = scx_num::math::Affine::reflection(Point3::ORIGIN, over).unwrap();
+        let mut image = cut.edit();
+        image.transform(&over, cx.doc).unwrap();
+        let (image, _) = image.finish(cx.doc).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let mut kept = |body: &Brep, d: f64, r: f64, start: Vec3| {
+            let at = Frame::new(Point3::new(d, 0., 24.), Vec3::Z, start).unwrap();
+            let circle = scx_curve::Circle::new(at, mm(r), Sense::Forward)
+                .unwrap()
+                .into();
+            let told = beside(body, &circle, [0., core::f64::consts::TAU], meter).unwrap();
+            let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+            (told, long)
+        };
+        for start in [Vec3::X, Vec3::Y, Vec3::X * 0.6 - Vec3::Y * 0.8] {
+            for d in [0., 4e-6] {
+                assert_eq!(kept(&round, d, 2. + d, start).0, [], "{d} {start:?}");
+            }
+            // At the angle t from the way of the shift the circle is d (1 + cos t) outside the rim.
+            for d in [9e-6, 11e-6] {
+                let (told, long) = kept(&round, d, 2. + d, start);
+                let want = 2. * scx_num::fmath::acos(1e-5 / d - 1.);
+                assert!((long - want).abs() < 1e-2, "{d} {start:?}: {told:?}");
+                assert!(told.iter().all(|x| !x.1), "{d} {start:?}: {told:?}");
+            }
+            // The third of the circle that stands past the flat.
+            for body in [&cut, &image] {
+                let (told, long) = kept(body, 0., 2., start);
+                let third = core::f64::consts::TAU / 3.;
+                assert!((long - third).abs() < 1e-4, "{start:?}: {told:?}");
+                assert!(told.iter().all(|x| !x.1), "{start:?}: {told:?}");
+            }
+        }
+        // A piece shorter than twice the resolution, its middle on the rim and its far end off it.
+        let across = line([0., 0., 24.], Vec3::X);
+        let told = beside(&round, &across, [2. + 1e-6, 2. + 18e-6], meter).unwrap();
+        let [([a, b], false)] = told[..] else {
+            panic!("{told:?}")
+        };
+        assert!((a - 2. - 1e-5).abs() < 3e-6 && b == 2. + 18e-6, "{told:?}");
+    });
+}
+
+/// `body` moved by `by`, which its coordinates hold exactly where they are whole numbers.
+fn carried_out(body: &Brep, by: Vec3, cx: &Cx<'_>) -> Brep {
+    let mut draft = body.edit();
+    let by = scx_num::math::Affine::translation(by);
+    draft.transform(&by, cx.doc).unwrap();
+    draft.finish(cx.doc).unwrap().0
+}
+
+/// The places that a verdict must not hang on: at home, and as far out as a double still holds the case, each way.
+fn places(far: f64) -> Vec<Vec3> {
+    let ways = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Y];
+    let out = ways.into_iter().flat_map(|w| [w * far, w * -far]);
+    [Vec3::ZERO].into_iter().chain(out).collect()
+}
+
+/// [`beside`] on the top of a plate with one post, wherever it stands.
+fn beside_at(
+    body: &Brep,
+    by: Vec3,
+    curve: &scx_curve::Curve,
+    over: [f64; 2],
+) -> Vec<([f64; 2], bool)> {
+    let up = |f: &Face<'_>| f.outward_flat().is_some_and(|(_, n)| n.z > 0.9);
+    let top = body
+        .faces()
+        .find(|f| up(f) && f.record().loops.len() == 2)
+        .unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let meter = &mut Meter::new(&mut budget, &stop);
+    let holes = over_holes::Holes::of(body, top, meter).unwrap();
+    let foot = |p: Point3| Point3::new(p.x, p.y, 20. + by.z);
+    holes
+        .beside(curve, over, Vec3::Z, foot, 1e-5, meter)
+        .unwrap()
+}
+
+/// A circle outside a round rim by more than the resolution is kept whole wherever the body stands, and one within it is
+/// over the hole. Far out no coordinate of a point between holds the difference: it is taken from the rim's own centre.
+#[test]
+fn a_round_edge_far_out_is_told_from_the_rims_centre() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let at = Frame::new(Point3::new(0., 0., 20.), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&at, mm(2.), mm(5.), cx).unwrap().body;
+        let home = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let power = |n: i32| (0..n.abs()).fold(1., |x, _| if n > 0 { x * 2. } else { x / 2. });
+        let circle = |by: Vec3, off: Vec3, start: Vec3, r: f64| -> scx_curve::Curve {
+            let at = Point3::new(0., 0., 24.) + by + off;
+            let at = Frame::new(at, Vec3::Z, start).unwrap();
+            scx_curve::Circle::new(at, mm(r), Sense::Forward)
+                .unwrap()
+                .into()
+        };
+        let mut wrong = Vec::new();
+        for (far, e, h) in [
+            (power(40), power(-12), 0.000_064),
+            (power(33), power(-16), 0.000_010_3),
+        ] {
+            for by in places(far) {
+                let body = carried_out(&home, by, cx);
+                // Its middle nearest to the rim's, and all of it more than the resolution outside.
+                for way in [Vec3::X, Vec3::Y, Vec3::X * -1., Vec3::Y * -1.] {
+                    let told = beside_at(
+                        &body,
+                        by,
+                        &circle(by, way * e, way, 2. + h - e),
+                        [-0.01, 0.01],
+                    );
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - 0.02).abs() > 1e-12 {
+                        wrong.push(format!("{by:?} {way:?} by {e}: {told:?}"));
+                    }
+                }
+                let turn = core::f64::consts::TAU;
+                for (gap, out) in [(0., false), (5e-6, false), (0.0002, true)] {
+                    let round = circle(by, Vec3::ZERO, Vec3::Y, 2. + gap);
+                    let told = beside_at(&body, by, &round, [0., turn]);
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - if out { turn } else { 0. }).abs() > 1e-9 {
+                        wrong.push(format!("{by:?} gap {gap}: {told:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// The same for a straight edge along the side of a square post: on it, and outside it by the least step that a double
+/// has there.
+#[test]
+fn a_straight_edge_far_out_is_told_from_the_rims_line() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let square = between([-2., -2., 20.], [2., 2., 25.], cx);
+        let home = boolean(&plate, &square, BooleanOp::Union, cx).unwrap().body;
+        let far = (0..40).fold(1., |x, _| x * 2.);
+        let step = 1. / 4096.;
+        let mut wrong = Vec::new();
+        for by in places(far) {
+            let body = carried_out(&home, by, cx);
+            for (side, along) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::X)] {
+                for (gap, out) in [(0., false), (step, true)] {
+                    let at = Point3::new(0., 0., 24.) + by + side * (2. + gap);
+                    let told = beside_at(&body, by, &line([at.x, at.y, at.z], along), [-2., 2.]);
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - if out { 4. } else { 0. }).abs() > 1e-9 {
+                        wrong.push(format!("{by:?} {side:?} gap {gap}: {told:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// Two readings of one corner are one cut, and no length goes with them: what lies between is left to the piece beside it.
+/// A stretch whose ends are near each other is not short for that.
+#[test]
+fn cuts_closer_than_the_resolution_are_one() {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let meter = &mut Meter::new(&mut budget, &stop);
+    let straight = line([0., 0., 0.], Vec3::X);
+    let mut told = |curve: &scx_curve::Curve, cuts: &[f64]| {
+        gone_round::apart(curve, cuts, 1e-5, meter).unwrap()
+    };
+    let e = 1e-14;
+    assert_eq!(
+        told(&straight, &[0., e, 2., 2. + e, 5. - e, 5.]),
+        [0., 2., 5.]
+    );
+    // Short pieces in a row are a long one together.
+    let row = [0., 6e-6, 1.2e-5, 1.8e-5, 1.];
+    assert_eq!(told(&straight, &row), [0., 1.2e-5, 1.]);
+    assert_eq!(told(&straight, &[0., 4e-6]), [0., 4e-6]);
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let round = scx_curve::Circle::new(at, Length::from_mm(2.), Sense::Forward);
+    let round = round.unwrap().into();
+    let turn = core::f64::consts::TAU;
+    assert_eq!(told(&round, &[0., turn - 1e-9, turn]), [0., turn]);
+}
+
+/// A curve of 4,000 spans over a square hole, out of it only near its end. Each box round a stretch of it is paid for by
+/// the spans it walks, before it is made; a short grant is spent and a late stop is a stop.
+#[test]
+fn a_dense_curve_is_paid_for_by_its_spans() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let square = between([-2., -2., 20.], [2., 2., 25.], cx);
+        let body = boolean(&plate, &square, BooleanOp::Union, cx).unwrap().body;
+        let curve = |spans: usize| -> scx_curve::Curve {
+            let inner = (1..spans).map(|i| i as f64 / spans as f64);
+            let knots = [0.; 4].into_iter().chain(inner).chain([1.; 4]).collect();
+            let n = spans + 3;
+            let points = (0..n)
+                .map(|i| [-1.9 + 4.4 * i as f64 / (n - 1) as f64, 0.3, 24.])
+                .collect();
+            let knots = KnotVector::new(3, knots).unwrap();
+            scx_nurbs::NurbsCurve::new(knots, points, None)
+                .unwrap()
+                .into()
+        };
+        let top = body.face(facing(&body, Vec3::Z, 20.)).unwrap();
+        let read =
+            |curve: &scx_curve::Curve, meter: &mut Meter<'_>, late: Option<(usize, &Stop)>| {
+                let holes = over_holes::Holes::of(&body, top, meter)?;
+                let feet = AtomicUsize::new(0);
+                let foot = |p: Point3| {
+                    let n = 1 + feet.fetch_add(1, Ordering::Relaxed);
+                    if let Some((_, stop)) = late.filter(|x| x.0 == n) {
+                        stop.set();
+                    }
+                    Point3::new(p.x, p.y, 20.)
+                };
+                holes.beside(curve, [0., 1.], Vec3::Z, foot, 1e-5, meter)
+            };
+        let stop = Stop::new();
+        let work = |spans: usize| {
+            let (curve, mut all) = (curve(spans), Budget::unlimited());
+            let told = read(&curve, &mut Meter::new(&mut all, &stop), None).unwrap();
+            let [([a, b], false)] = told[..] else {
+                panic!("{told:?}")
+            };
+            assert!((curve.point(a).x - 2.).abs() < 2e-5 && b == 1., "{told:?}");
+            all.used()
+        };
+        let (few, many) = (work(4), work(4000));
+        // The whole of it at least once, and each halving down to the hole's side reads half as much again.
+        assert!(many > few + 4000 && many < few + 5 * 4000, "{few} {many}");
+        let dense = curve(4000);
+        for grant in [0, 1, many / 4, many / 2, many - 1] {
+            let mut short = Budget::new(grant);
+            let e = read(&dense, &mut Meter::new(&mut short, &stop), None).unwrap_err();
+            assert!(spent(&e) && short.used() <= grant + 4100, "{grant}: {e:?}");
+        }
+        read(&dense, &mut Meter::new(&mut Budget::new(many), &stop), None).unwrap();
+        for after in [1, 5, 20] {
+            let (late, mut all) = (Stop::new(), Budget::unlimited());
+            let meter = &mut Meter::new(&mut all, &late);
+            let e = read(&dense, meter, Some((after, &late))).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped), "{after}: {e:?}");
+        }
+    });
+}
+
+/// A post of 2,000 sides in the plate: each of its edges is over the hole, for work that goes with the rim and not with
+/// its square. A grant one short is spent and a stop is a stop, wherever they come.
+#[test]
+fn a_dense_rim_is_read_once_and_paid_for() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let post = |n: usize, cx: &mut Cx<'_>| {
+            let post = prism(n, [0., 0.], 5., 20., 25., cx);
+            boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+        };
+        // `late` sets a stop at that many feet.
+        let read = |body: &Brep, meter: &mut Meter<'_>, late: Option<(usize, &Stop)>| {
+            let top = body.face(facing(body, Vec3::Z, 20.)).unwrap();
+            let holes = over_holes::Holes::of(body, top, meter)?;
+            let feet = AtomicUsize::new(0);
+            let foot = |p: Point3| {
+                let n = 1 + feet.fetch_add(1, Ordering::Relaxed);
+                if let Some((_, stop)) = late.filter(|x| x.0 == n) {
+                    stop.set();
+                }
+                Point3::new(p.x, p.y, 20.)
+            };
+            for e in body.edges() {
+                let ends = [e.start().point(), e.end().point()];
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                if ends.iter().all(|p| p.z > 24.9) {
+                    let over = [interval.min(), interval.max()];
+                    let told = holes.beside(curve, over, Vec3::Z, foot, 1e-5, meter)?;
+                    assert!(told.is_empty(), "{told:?}");
+                }
+            }
+            Ok::<(), LocalError>(())
+        };
+        let stop = Stop::new();
+        let work = |body: &Brep| {
+            let mut all = Budget::unlimited();
+            read(body, &mut Meter::new(&mut all, &stop), None).unwrap();
+            all.used()
+        };
+        let (few, many) = (post(250, cx), post(2000, cx));
+        let (a, b) = (work(&few), work(&many));
+        assert!(b < 8 * a * 3, "{a} {b}");
+        for grant in [0, 1, b / 100, b / 10, b / 2, b - 1] {
+            let mut short = Budget::new(grant);
+            let e = read(&many, &mut Meter::new(&mut short, &stop), None).unwrap_err();
+            // The uses of a loop are asked for in one charge.
+            assert!(spent(&e) && short.used() <= grant + 2100, "{grant}: {e:?}");
+        }
+        read(&many, &mut Meter::new(&mut Budget::new(b), &stop), None).unwrap();
+        for after in [1, 100, 1500] {
+            let (late, mut all) = (Stop::new(), Budget::unlimited());
+            let meter = &mut Meter::new(&mut all, &late);
+            let e = read(&many, meter, Some((after, &late))).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped), "{after}: {e:?}");
+        }
+    });
+}
+
+/// `body` with nothing derived kept from before: no box is built.
+fn cold(body: &Brep, cx: &Cx<'_>) -> Brep {
+    let out = body.edit().finish(cx.doc).unwrap().0;
+    assert!(!boxed(&out));
+    out
+}
+
+/// Whether the boxes of `body` are built.
+fn boxed(body: &Brep) -> bool {
+    let text = format!("{body:?}");
+    let (yes, no) = (text.contains("boxes: true"), text.contains("boxes: false"));
+    assert_ne!(yes, no);
+    yes
+}
+
+/// The quarter of a block raised past the flat beside it, a second stop, with a post of 1,500 sides apart from it that no
+/// part of the reading is about. How coarse the finished body is, is read off its corners as they are paid
+/// for: no box of it is built before that, where a grant ends as where it doesn't, and one built before changes neither
+/// the verdict nor the charge.
+#[test]
+fn a_cold_result_is_not_read_through_unpaid() {
+    with_cx(|cx| {
+        let corners = [[0., 0.], [30., 0.], [30., 30.], [0., 30.]];
+        let low = corners.map(|[x, y]| Point3::new(x, y, -1.5 * x + 1.4 * y - 9.));
+        let high = corners.map(|[x, y]| Point3::new(x, y, 90.));
+        let all: Vec<Point3> = low.into_iter().chain(high).collect();
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        rings.extend((0..4).map(|i| vec![i, (i + 1) % 4, 4 + (i + 1) % 4, 4 + i]));
+        let quarter = scx_make::polyhedron(&all, &rings, cx).unwrap().body;
+        let block = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let block = boolean(&block, &quarter, BooleanOp::Subtract, cx).unwrap();
+        let post = prism(1500, [200., 0.], 5., 0., 25., cx);
+        let body = boolean(&block.body, &post, BooleanOp::Union, cx).unwrap();
+        let body = body.body;
+        let bad = facing(&body, Vec3::new(1.5, -1.4, 1.), 19.);
+        let goes = Vec3::Z * 60.;
+        let made = crate::move_faces_unread(&body, &[bad], Motion::Translate(goes), cx).unwrap();
+        let stop = Stop::new();
+        let picks = BTreeSet::from([bad]);
+        let free = &mut Budget::unlimited();
+        let went = Went::of(&made.changes.faces, &mut Meter::new(free, &stop)).unwrap();
+        // The reading by itself, on a grant of its own.
+        let read = |on: &Brep, grant: Option<u64>| {
+            let free = &mut Budget::unlimited();
+            let meter = &mut Meter::new(free, &stop);
+            let mut end = End::of(&body, bad, &Goes::By(goes), meter)
+                .unwrap()
+                .unwrap();
+            let mut own = grant.map_or_else(Budget::unlimited, Budget::new);
+            let meter = &mut Meter::new(&mut own, &stop);
+            let told = end.gone_round(&picks, on, &went, &[], Proofs::Prove, meter);
+            (told.map(|r| (r.first, r.second, r.unread)), own.used())
+        };
+        let corners = made.body.vertices().len() as u64;
+        assert!(corners > 3000);
+        for grant in [0, 100, corners / 2, corners] {
+            let on = cold(&made.body, cx);
+            let (told, _) = read(&on, Some(grant));
+            assert!(spent(&told.unwrap_err()) && !boxed(&on), "{grant}");
+        }
+        let (on, warm) = (cold(&made.body, cx), cold(&made.body, cx));
+        assert!(warm.bounding_box().is_some() && boxed(&warm));
+        let (told, work) = read(&on, None);
+        let told = told.unwrap();
+        assert!(told.1.is_some() && !told.2, "{told:?}");
+        assert!(work > corners, "{work}");
+        let (again, same) = read(&warm, None);
+        assert_eq!((again.unwrap(), same), (told.clone(), work));
+        for on in [cold(&made.body, cx), warm] {
+            assert_eq!(read(&on, Some(work)).0.unwrap(), told);
+            assert!(spent(&read(&on, Some(work - 1)).0.unwrap_err()));
+        }
+    });
+}
+
+/// The corners of a finished body are paid for one by one. A stop at one is a stop before the next, and one too
+/// far out to place a point to the resolution leaves the edge unread, wherever it comes.
+#[test]
+fn corners_are_read_one_by_one_and_a_far_one_is_too_coarse() {
+    let edge = line([0., 0., 0.], Vec3::X);
+    let over = scx_num::extent1d::Extent1d::new(0., 10.).unwrap();
+    let at = |i: usize| Point3::new(i as f64 * 0.01, if i == 500 { 0. } else { 1. }, 0.);
+    let read = |far: Option<usize>, halt: Option<usize>, grant: Option<u64>| {
+        let (stop, seen) = (Stop::new(), AtomicUsize::new(0));
+        let places = (0..1000).map(|i| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            if halt == Some(i) {
+                stop.set();
+            }
+            let out = if far == Some(i) { 1e9 } else { 0. };
+            at(i) + Vec3::Z * out
+        });
+        let mut own = grant.map_or_else(Budget::unlimited, Budget::new);
+        let told =
+            gone_round::corners_on(&edge, over, places, 1e-5, &mut Meter::new(&mut own, &stop));
+        (told, seen.load(Ordering::Relaxed), own.used())
+    };
+    let (told, _, work) = read(None, None, None);
+    let told = told.unwrap().unwrap();
+    assert!(told.len() == 1 && (told[0] - 5.).abs() < 1e-9, "{told:?}");
+    assert!(work >= 1000);
+    for at in [0, 400, 999] {
+        assert_eq!(read(Some(at), None, None).0.unwrap(), None);
+        let (told, seen, _) = read(None, Some(at), None);
+        assert!(matches!(told, Err(LocalError::Stopped)) && seen == at + 1);
+    }
+    for grant in [0, 1, work / 2, work - 1] {
+        let (told, seen, _) = read(None, None, Some(grant));
+        assert!(spent(&told.unwrap_err()) && seen as u64 <= grant + 1);
+    }
+}
+
+/// A wall as a net against its place after: lengthened it holds the outline before; moved square it is measured off it; cut
+/// to a stretch that neither holds nor is held by the one before, its outline's feet are on the net's rim, and nothing
+/// is told.
+#[test]
+fn a_foot_on_the_rim_of_a_net_is_no_measured_miss() {
+    with_cx(|cx| {
+        let net = |x0: f64, x1: f64, y: f64, cx: &mut Cx<'_>| {
+            let b = between([x0, y, 0.], [x1, y + 5., 10.], cx);
+            let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            let front = facing(&b, Vec3::ZERO - Vec3::Y, 0.);
+            (b, front)
+        };
+        let old = net(0., 10., 0., cx);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let top = facing(&old.0, Vec3::Z, 10.);
+        let end = End::of(&old.0, top, &Goes::Out(1.), meter)
+            .unwrap()
+            .unwrap();
+        let told = [
+            net(-3., 14., 0., cx),
+            net(-3., 14., 0.5, cx),
+            net(5., 15., 0., cx),
+        ]
+        .map(|new| {
+            end.outline_on((&old.0, old.1), (&new.0, new.1), meter)
+                .unwrap()
+        });
+        assert_eq!(told, [Some(true), Some(false), None]);
     });
 }

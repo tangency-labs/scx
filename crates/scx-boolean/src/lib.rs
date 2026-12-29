@@ -118,6 +118,7 @@ mod strip_crossing;
 mod tangent_along;
 mod tangent_ball;
 mod tangent_wall;
+mod three_spindles;
 mod together;
 mod trim;
 mod trim_dropped;

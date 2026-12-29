@@ -464,6 +464,12 @@ fn holds_in(kind: &str, row: &Row) {
                 for (got, want) in [c.x, c.y, c.z].into_iter().zip(centre) {
                     near(got, want, 100.0 * mm, &format!("{what}: centroid"));
                 }
+                if matches!(
+                    source.solid,
+                    Solid::Extruded { .. } | Solid::Revolved { .. }
+                ) {
+                    swept::writing::never_another_body(&ex, &got, &what);
+                }
                 if !whole {
                     comes_back(&b.body, row.faces, &format!("{what}, written"));
                 }

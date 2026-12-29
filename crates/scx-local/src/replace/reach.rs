@@ -401,6 +401,19 @@ impl Work<'_, '_> {
                     continue;
                 };
                 met = true;
+                // A round slides along this face: their edge is carried, with no meet to read.
+                if let Some(c) = self.carry.as_ref()
+                    && c.still.contains(&f)
+                    && c.faces.contains(&g)
+                {
+                    for v in edge.ends() {
+                        let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                        let far = c.map.apply(p).distance(p);
+                        found.shift = found.shift.max(far);
+                        found.reach = found.reach.max(far);
+                    }
+                    continue;
+                }
                 let Some(new) = self.moved_beside(f, g)? else {
                     continue;
                 };

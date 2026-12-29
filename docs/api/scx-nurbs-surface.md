@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`.
 
-**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 631 (631 with a doc comment)
+**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 632 (632 with a doc comment)
 
 ### Entry-point functions
 
@@ -217,6 +217,7 @@
 | `NurbsSurface::split_rounded` | `fn split_rounded(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | `NurbsSurface::split` with a side of one point left as the lines' own rounding has it, a rounding or so apart (row `PF7215`): for a cut read within its rounding bound. |
 | `NurbsSurface::with_ends` | `fn with_ends(&self, to: Extent2d) -> Result<Self>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | The surface on the same net over the box `to`: along each direction, the repeats of an end knot that is not `to`'s end are moved there, so the end span is stretched or shortened to it. |
 | `NurbsSurface::extended` | `fn extended(&self, to: Extent2d) -> Result<Self>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | The same surface over a domain that covers `to`: along each direction, every line of the net continued past each end `to` reaches beyond, as its own end piece's polynomial (`NurbsCurve::extended` on each line, on the homogeneous points for a rational surface). |
+| `NurbsSurface::lengthened` | `fn lengthened(&self, to: Extent2d) -> Result<Self>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | `Self::extended` with no joint: each end span an end of `to` lies past is lengthened to it, its own polynomial over the longer span (`NurbsCurve::lengthened` on each line of the net). |
 | `NurbsSurface::extended_bounded` | `fn extended_bounded(&self, to: Extent2d) -> Result<(Self, f64)>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | `Self::extended`, and a certified bound on how far each control coordinate of the result (homogeneous on a rational surface, the weights counted) is from the exact continuation's: `CompatibleCurves::extended_bounded` along u, then along v from that bound. |
 | `NurbsSurface::extended_within` | `fn extended_within(&self, to: Extent2d) -> Result<(Self, Option<f64>)>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | `Self::extended`, and a certified bound on how far it is, at any parameter, from the surface's exact continuation (this surface itself, on its domain): `Self::extended_bounded`'s homogeneous bound carried to the points (`Self::moved_by`, `None` where that has none). |
 | `NurbsSurface::extended_within_over` | `fn extended_within_over(&self, to: Extent2d, used: Extent2d) -> Result<Option<f64>>` | [edit.rs](../../crates/scx-nurbs-surface/src/edit.rs) | `Self::extended_within` at the parameters of the box `used` alone (row PF9615): how far this surface continued to `to` is there from its exact continuation. |

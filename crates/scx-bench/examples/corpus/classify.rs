@@ -140,7 +140,7 @@ pub fn of_build_error(e: &BuildError) -> Outcome {
             _ => Outcome::new(Category::SkippedPending, waits.name()),
         },
         BuildError::Undecided { .. } => Outcome::new(Category::SkippedUndecided, e.name()),
-        BuildError::Unfinished(_)
+        BuildError::Unfinished { .. }
         | BuildError::Check(_)
         | BuildError::Mass { .. }
         | BuildError::TableFull(_) => Outcome::new(Category::Failed, e.name()),

@@ -676,6 +676,43 @@ pub enum ShellWhy {
     },
 }
 
+/// Why the walls of three or more faces that meet in one edge are not joined there
+/// ([`SheetWhy::Shared`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SharedWhy {
+    /// No two of the faces run on smoothly into each other through the edge, so none of them is
+    /// the floor the others stand on.
+    NoneRunsOn,
+    /// Which faces run on into each other is not clear: one has more than one possible
+    /// continuation, or the proof leaves a pair open.
+    Unclear,
+    /// Faces that are one part elsewhere come back to the edge: the part would stand on itself.
+    OnItself,
+    /// The wall is not the same on both sides of the sheet, and which side each part grows to is
+    /// not said.
+    SideNotSaid,
+}
+
+impl SharedWhy {
+    /// The cause in words.
+    #[must_use]
+    pub const fn words(&self) -> &'static str {
+        match self {
+            Self::NoneRunsOn => {
+                "three or more faces meet in an edge and no two of them run on through it"
+            }
+            Self::Unclear => {
+                "three or more faces meet in an edge and it is not clear which of them run on through it"
+            }
+            Self::OnItself => "a part of the sheet comes back to an edge it stands on itself",
+            Self::SideNotSaid => {
+                "three or more faces meet in an edge and the wall is not the same on both sides: which side each part grows to must be said"
+            }
+        }
+    }
+}
+
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -692,12 +729,20 @@ pub enum SheetWhy {
         face: FaceId,
     },
     /// The edge is not a line or a circle, or the face uses it twice ([`crate::offset_sheet`]);
-    /// for [`crate::thicken`], an edge with no faces or more than two, or a rim or smooth
+    /// for [`crate::thicken`], an edge with no faces, or a rim or smooth
     /// edge whose image on the offset is not built: not a line or circle in closed form, nor
     /// on an iso line of a spline face.
     Edge {
         /// The edge.
         edge: EdgeId,
+    },
+    /// Three or more faces meet in the edge and [`crate::thicken`] does not join them there (row
+    /// `PF7243`).
+    Shared {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        why: SharedWhy,
     },
     /// The sheet falls into this many pieces (faces joined through edges): [`crate::thicken`]
     /// builds one piece, whose faces' natural normals give one side.
@@ -794,6 +839,7 @@ impl fmt::Display for OffsetUnsupported {
                 "the open pieces of a ball could not be put on one ball"
             }
             Self::Shell(_) => "this shell is not built yet",
+            Self::Sheet(SheetWhy::Shared { why, .. }) => why.words(),
             Self::Sheet(_) => "this sheet is not built yet",
             Self::Blend {
                 why: BlendWhy::OtherPatch,
@@ -1608,6 +1654,7 @@ impl scx_brep::Located for SheetWhy {
         match self {
             Self::NotPlane { face } | Self::Net { face } => face.loci(),
             Self::Edge { edge }
+            | Self::Shared { edge, .. }
             | Self::NotOrientable { edge }
             | Self::Crease { edge }
             | Self::Wall { edge } => edge.loci(),

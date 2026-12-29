@@ -5601,7 +5601,25 @@ fn on_face(
         .collect();
     // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
     let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;
-    for h in hits {
+    // PF11523: an edge between two spindles crosses a third where the three walls meet.
+    let (hits, owing) = crate::three_spindles::placed(
+        ops,
+        (side, ed),
+        (curve, interval),
+        (fc, &uv_box),
+        hits,
+        reach,
+        budget,
+        stop,
+    )?;
+    let mut owing = owing.into_iter().peekable();
+    // Where the contacts of the last hit start, if its place on the edge owes a proof.
+    let mut from: Option<usize> = None;
+    for (i, h) in hits.into_iter().enumerate() {
+        if let Some(from) = from.take() {
+            owe_the_foot(&mut contacts, from, (side, e), budget, stop)?;
+        }
+        from = owing.next_if_eq(&i).map(|_| contacts.len());
         match h {
             CurveSurfaceHit::Point {
                 t,
@@ -5986,7 +6004,27 @@ fn on_face(
             }
         }
     }
+    if let Some(from) = from {
+        owe_the_foot(&mut contacts, from, (side, e), budget, stop)?;
+    }
     Ok((contacts, spans, apart))
+}
+
+/// Marks the contacts from `from` on, those of a crossing moved along `edge` of `side` to a foot on it
+/// (PF11523), as owing that foot's proof.
+fn owe_the_foot(
+    contacts: &mut [Contact],
+    from: usize,
+    (side, edge): (Side, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(contacts.len().saturating_sub(from) as u64)?;
+    for c in contacts.iter_mut().skip(from) {
+        *c = c.owing(Some(Owed::NurbsEdgeFoot), side, edge);
+    }
+    Ok(())
 }
 
 /// The contact at the end `t` of a span of edge `e` (of `side`) on face `f` of the other side,

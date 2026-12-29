@@ -348,8 +348,8 @@ fn a_top_moved_past_a_shelf_cuts_its_own_footprint() {
 
 /// A knob on the part's side stands whole on a wall that goes on past it, so the plain move past
 /// part of it builds, with the void on the way gone. A pad that comes up the same wall from the
-/// part's foot ends the wall there: passed, it is refused still, with the knob beside it. So is a
-/// knob at the wall's own edge, whose foot is part of the wall's outline.
+/// part's foot ends the wall there: passed, it stands whole too, and the move says so (ruling D129).
+/// So does a knob at the wall's own edge, whose foot is part of the wall's outline.
 #[test]
 fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
     let stock = less(
@@ -370,21 +370,18 @@ fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
             clean_volume(&made.body, cx)
         });
         assert!((got - (1600. * 41. + 216.)).abs() < 1e-6, "{got}");
-        for b in [&pad, &corner] {
-            let top = [level(b, 60.)];
-            let moved = run(proofs, |cx| {
+        for (b, stands) in [(&pad, 216. + 60. * 42.), (&corner, 216.)] {
+            let (got, said) = run(proofs, |cx| {
                 let to = Motion::Translate(Vec3::Z * -19.);
-                move_faces(b, &top, to, cx).map(|m| m.body)
+                let made = move_faces(b, &[level(b, 60.)], to, cx).unwrap();
+                let left = |w: &scx_brep::op::Warning| {
+                    matches!(w.kind, scx_brep::op::WarningKind::LeftStanding { .. })
+                };
+                let said = made.report.warnings.iter().any(left);
+                (clean_volume(&made.body, cx), said)
             });
-            assert!(
-                matches!(
-                    &moved,
-                    Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))
-                        if faces == &top
-                ),
-                "{:?}",
-                moved.map(|b| b.faces().count())
-            );
+            assert!((got - (1600. * 41. + stands)).abs() < 1e-6, "{got}");
+            assert!(said, "what stands is not said");
         }
     }
 }

@@ -75,6 +75,37 @@ The document and the plan keep their identifiers through an edit. Results that n
 plan would find the edited one, so give both new identifiers before you use it beside the
 original.
 
+## Devices and processes in results
+
+For an 8 mm diameter, the characteristic item may permit devices 41 and 42 while a
+reading of 8.01 mm names only 42 and manufacturing process 71. `read::results` gives
+the caller three independent links within that document.
+
+| Field | QIF source | Target |
+|---|---|---|
+| `measurement.requirement.permitted_devices` | Item's `MeasurementDeviceIds` | `DeviceId` in `MeasurementResources/MeasurementDevices` |
+| `measurement.used_devices` | Reading's `MeasurementDeviceIds` | `DeviceId` in the same table |
+| `measurement.manufacturing_process` | Reading's `ManufacturingProcessId` | `ProcessId` in `ManufacturingProcessTraceabilities` |
+
+The device lists keep the local targets in file order. A missing list gives `None`.
+An empty list gives `Some(vec![])` and `ResourceError::EmptyList`, since QIF 3.0
+requires at least one entry in a present list. Neither identifies a device. Even
+when the item permits only one device, the reader never infers its use.
+
+`Skipped::Resource` gives the set, measurement, role and reason for each problem.
+A number with the wrong kind of target and one with no target are distinct. So is a
+number that any second QIF element of the document has, read here or not and also inside
+an element of another namespace: such a link is
+left out. External references are reported without following them. Only XML's white
+space may stand round a number. A bad entry leaves the other local links, value and
+verdict intact. Readings that share an item each get its list: past the limit on
+these copies, a reading has none and says so (`ResourceError::Limit`).
+
+These reasons are given for links that a reading or its item asks for. A wrong or
+repeated number in a table that no link asks for, and a list's `n`, are not checked.
+Malformed XML, text beside elements and the reader's limits still end the read. The
+application decides suitability.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),

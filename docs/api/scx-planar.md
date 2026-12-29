@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 629 (629 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 630 (630 with a doc comment)
 
 ### Entry-point functions
 
@@ -119,6 +119,7 @@
 | `scx_planar::region_of_curves` | `fn region_of_curves(pieces: &[(Curve, Extent1d)], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<CurveRegions, CurveRegionsError>` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | The regions the closed loops of `pieces` bound in the plane they lie in, at `res`. |
 | `scx_planar::regions_apart` | `fn regions_apart(regions: &[Region], gap: f64) -> bool` | [clearance.rs](../../crates/scx-planar/src/clearance.rs) | Whether no two of `regions` meet or come within `gap` of each other: their boundaries are farther apart than `gap` and none lies inside another (one inside another's hole is apart). |
 | `scx_planar::regions_in_frame` | `fn regions_in_frame(pieces: &[(Curve, Extent1d)], frame: &Frame, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<CurveRegion>, CurveRegionsError>` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | The regions the closed loops of `pieces` bound in the `x, y` plane of `frame`, at `res`: `region_of_curves` in the caller's plane (an extrusion's, square to its direction; a revolution's, through its axis), every piece within the zone of it. |
+| `scx_planar::regions_in_frame_paid` | `fn regions_in_frame_paid(pieces: &[(Curve, Extent1d)], frame: &Frame, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<CurveRegion>, CurveRegionsError>` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | `regions_in_frame` with every step charged to `budget`, for a caller who only tries whether the pieces bound a region: the regions are the same, or it ends where the budget or `stop` ends it. |
 | `scx_planar::regions_overlap` | `fn regions_overlap(a: &Region, b: &Region, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<bool, RegionBooleanError>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Whether `a` and `b` share area: their `boolean_chorded` intersection at `res` is not empty. |
 | `scx_planar::rolling_circle::rolling_circle_cut` | `fn rolling_circle_cut<C, T>(rolling: &Rolling<'_, C, T>, margin: f64) -> Result<Option<RollingCut>, RollingError>` | [rolling_circle.rs](../../crates/scx-planar/src/rolling_circle.rs) | Where the circle cuts deepest into the curve it traces: a point of that curve nearer than `radius - margin` to some centre, the nearest found. `None` where no cut was found. |
 | `scx_planar::scale_point` | `fn scale_point(point: Point2, scale: f64) -> Point2` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale coordinates, with no refusal policy of its own (the reader's decides). |
@@ -906,6 +907,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::region_of_curves` | `region_of_curves` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::regions_apart` | `regions_apart` | [clearance.rs](../../crates/scx-planar/src/clearance.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::regions_in_frame` | `regions_in_frame` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::regions_in_frame_paid` | `regions_in_frame_paid` | [curve_regions.rs](../../crates/scx-planar/src/curve_regions.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::regions_overlap` | `regions_overlap` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::scale_point` | `scale_point` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::scale_value` | `scale_value` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |

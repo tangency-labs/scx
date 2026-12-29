@@ -96,8 +96,8 @@ fn the_index_of_the_instances_is_made_with_the_resolver() {
     let mut ex = relayed('b');
     let section = DataSection::new(None, vec![(9000, Instance::simple("B", Vec::new()))]).0;
     ex.sections.push(section);
-    assert!(!ex.sections.is_prepared());
+    assert!(!ex.sections.is_indexed());
     let resolver = Resolver::new(BTreeMap::from([("file", &ex)]));
-    assert!(ex.sections.is_prepared());
+    assert!(ex.sections.is_indexed());
     assert_eq!(resolver.resolve("file", 1).unwrap().id, MANY as u64 + 2);
 }

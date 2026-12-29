@@ -425,6 +425,10 @@ pub enum Node {
         /// The point the piece kept is at.
         at: [f64; 3],
     },
+    /// Sheets stitched into one along the edges they share ([`crate::sheet::stitched`], PF7243).
+    Stitched(Vec<usize>),
+    /// A sheet made a solid of one thickness ([`crate::sheet::Thick`], PF7243).
+    Thickened(crate::sheet::Thick),
     /// A body hollowed to a wall ([`crate::hollow::Shell`], PF7686).
     Shell(crate::hollow::Shell),
     /// Faces of a body drafted ([`crate::hollow::Draft`], PF7687).
@@ -867,7 +871,8 @@ impl Case {
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 Some(Node::Turned(t)) => todo.push(t.body),
                 Some(Node::Moved(m)) => todo.push(m.body),
-                Some(Node::Bodies(all)) => todo.extend(all),
+                Some(Node::Bodies(all) | Node::Stitched(all)) => todo.extend(all),
+                Some(Node::Thickened(t)) => todo.push(t.body),
                 Some(Node::Shell(s)) => todo.push(s.body),
                 Some(Node::Draft(d)) => todo.push(d.body),
                 Some(Node::Pushed(p)) => todo.push(p.body),
@@ -945,7 +950,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's, a draft's or a push's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a stitch's all, a blend's, a shell's, a thicken's, a draft's or a push's body). `None` for a
     /// primitive, a placed copy or several bodies shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -960,6 +965,8 @@ impl Case {
             Node::Blend { body, .. } => vec![*body],
             Node::Shell(s) => vec![s.body],
             Node::Draft(d) => vec![d.body],
+            Node::Stitched(all) => all.clone(),
+            Node::Thickened(t) => vec![t.body],
             Node::Pushed(p) => vec![p.body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }

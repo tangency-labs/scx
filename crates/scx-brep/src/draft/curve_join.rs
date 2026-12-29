@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, Line, enclosure_units};
 use scx_num::cert::Method;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -50,6 +50,10 @@ const LENGTH_STEPS: u32 = 5;
 /// certified bound alone (the pin's `remove_join_knot` constant, `1e-3 * max_gap`). It is asked of
 /// the bound, never of two evaluated points: those can round to one far from the origin.
 pub(super) const JOINT: f64 = 1e-3;
+
+/// The share of the join's gap that moving one end of a piece onto a knot may take ([`at_knots`]):
+/// the four ends of a pair together take half of [`JOINT`], and leave the rest to the joint knot.
+const CUT: f64 = JOINT / 8.0;
 
 /// One edge of the pair: its curve and interval.
 #[derive(Clone, Copy)]
@@ -404,7 +408,13 @@ pub(super) fn run_on_gap(curve: &Curve, i0: Extent1d, i1: Extent1d) -> f64 {
 /// onto an edge with a recorded accuracy, which grows by the scaled zero: an exact edge
 /// has nowhere to record that the circle is not its curve to the bit, so it keeps the
 /// joined B-spline.
+///
+/// Each piece is cut at its curve's own knot where the joint is within a rounding of one and the
+/// cut moves the end by less than a small share of `gap` ([`at_knots`]).
 fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<Joined, Why> {
+    let ((first, cut0), (second, cut1)) =
+        (at_knots(first, true, gap), at_knots(second, false, gap));
+    let cut = cut0 + cut1;
     let (Ok(a), Ok(b)) = (
         first.curve.nurbs_over(first.interval),
         second.curve.nurbs_over(second.interval),
@@ -422,8 +432,8 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
         return Ok(Joined {
             curve: Curve::Line(line),
             interval,
-            grown: 0.5 * moved + merged,
-            removed: merged,
+            grown: 0.5 * moved + merged + cut,
+            removed: merged + cut,
             method: Method::Bernstein,
         });
     }
@@ -433,18 +443,83 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
         return Ok(Joined {
             curve: Curve::Circle(circle),
             interval: angles,
-            grown: 0.5 * moved + merged + scaled_zero,
-            removed: merged,
+            grown: 0.5 * moved + merged + cut + scaled_zero,
+            removed: merged + cut,
             method: Method::Bernstein,
         });
     }
     Ok(Joined {
         curve,
         interval,
-        grown: 0.5 * moved + merged,
-        removed: merged,
+        grown: 0.5 * moved + merged + cut,
+        removed: merged + cut,
         method: Method::Bernstein,
     })
+}
+
+/// The work of [`join`]'s cuts at knots ([`at_knots`]) at most, charged before it: one enclosure
+/// over part of one span at each end of a spline's piece.
+pub(super) fn knot_units(first: Piece, second: Piece) -> u64 {
+    [first, second]
+        .iter()
+        .filter(|p| matches!(p.curve, Curve::Nurbs(_)))
+        .map(|p| 2 * enclosure_units(p.curve))
+        .sum()
+}
+
+/// The piece of a spline whose end at the joint (its high end where `high`) lies within a rounding
+/// of a knot, moved onto that knot, and a bound on the arc that adds or takes off; any other piece
+/// as it is. Its far end is the joined edge's, and stays, but where a knot lies that near inside
+/// it, which would leave the span.
+///
+/// An edge's interval can end some units in the last place off the knot its curve ends at. The
+/// curve run on past that knot and cut there kept a span of `1e-15`, its control points rounded to
+/// one: the joined curve had no tangent at the vertex or a kink, and its joint could not be taken
+/// out (row PF11522: a torus's cut curve run on to a round).
+///
+/// Each end is moved only where the parameter is off by a rounding ([`RUN_ON`], as two intervals
+/// run on) that is also a small part of the knot span it lies in, **and** the arc between is
+/// bounded by [`CUT`] of the `gap`. The rounding alone grows with the parameter: at knots from
+/// `2^39` on it took a quarter of a millimetre off an edge. An end that fails either stays.
+fn at_knots(p: Piece, high: bool, gap: f64) -> (Piece, f64) {
+    let Curve::Nurbs(n) = p.curve else {
+        return (p, 0.0);
+    };
+    let (domain, knots, was) = (n.domain(), n.knots(), p.interval);
+    // the knot the end at `t` moves onto, and the arc's bound
+    let onto = |t: f64, joint: bool| {
+        let i = knots.partition_point(|&k| k < t);
+        let sides = [
+            i.checked_sub(1).and_then(|i| knots.get(i)).copied(),
+            knots.get(i).copied(),
+        ];
+        let near = |k: f64| (k - t).abs();
+        let span = match sides {
+            [Some(a), Some(b)] => b - a,
+            _ => was.length(),
+        };
+        let k = sides
+            .into_iter()
+            .flatten()
+            .filter(|&k| domain.min() <= k && k <= domain.max())
+            .min_by(|&a, &b| near(a).total_cmp(&near(b)))
+            .filter(|&k| k != t && (joint || (was.min() < k && k < was.max())))
+            .filter(|&k| near(k) <= (RUN_ON * (1.0 + t.abs())).min(JOINT * span))?;
+        let speed = p.curve.enclose_jet_over(k.min(t), k.max(t)).d[0].norm().hi;
+        let arc = near(k) * speed * (1.0 + 4.0 * f64::EPSILON);
+        // no bound (infinite or no number) is none within the share
+        (arc <= CUT * gap).then_some((k, arc))
+    };
+    let (lo, cut_lo) = onto(was.min(), !high).unwrap_or_else(|| (was.min(), 0.0));
+    let (hi, cut_hi) = onto(was.max(), high).unwrap_or_else(|| (was.max(), 0.0));
+    let Some(interval) = Extent1d::new(lo, hi).filter(|i| i.length() > 0.0) else {
+        return (p, 0.0);
+    };
+    let to = Piece {
+        curve: p.curve,
+        interval,
+    };
+    (to, cut_lo + cut_hi)
 }
 
 /// The joined curve with the joint at `u` taken out where its two pieces are one polynomial
@@ -469,6 +544,7 @@ mod tests {
     use scx_curve::{Circle, Ellipse};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_nurbs::{Approach, KnotVector};
 
     use super::*;
 
@@ -632,6 +708,224 @@ mod tests {
         let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 3.0, 4.0)).unwrap();
         let got = run_on_gap(&Curve::Line(line), over(0.0, 1.0), over(1.0 + step, 2.0));
         assert!(got >= 5.0 * step && got < 5.001 * step, "{got}");
+    }
+
+    /// Where the torus (20, 5) meets the wall `x = 16`: `z = sqrt(25 - (hypot(16, y) - 20)^2)` for
+    /// `y` in `[a, b]`, as a cubic through points and slopes on spans of a quarter.
+    fn wall_cut(a: f64, b: f64) -> NurbsCurve<3> {
+        let at = |y: f64| {
+            let rho = fmath::hypot(16.0, y);
+            let z = (25.0 - (rho - 20.0) * (rho - 20.0)).sqrt();
+            ([16.0, y, z], -(rho - 20.0) * y / (rho * z))
+        };
+        let n = ((b - a) * 4.0).round() as usize;
+        let h = (b - a) / n as f64;
+        let mut knots = vec![a; 4];
+        let mut points = vec![at(a).0];
+        for i in 0..n {
+            let (lo, hi) = (a + h * i as f64, a + h * (i + 1) as f64);
+            let ((p, s), (q, t)) = (at(lo), at(hi));
+            points.push([16.0, p[1] + h / 3.0, p[2] + s * h / 3.0]);
+            points.push([16.0, q[1] - h / 3.0, q[2] - t * h / 3.0]);
+            if i + 1 < n {
+                knots.extend([hi; 2]);
+            } else {
+                points.push(q);
+            }
+        }
+        knots.extend([b; 4]);
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+    }
+
+    /// A quarter of a circle of radius 5, a rational quadratic over `[1, 2]`.
+    fn quarter() -> NurbsCurve<3> {
+        NurbsCurve::new(
+            KnotVector::new(2, vec![1.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+            vec![[5.0, 0.0, 0.0], [5.0, 5.0, 0.0], [0.0, 5.0, 0.0]],
+            Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap()
+    }
+
+    /// The joined curve of a curve and itself run on past its end `end`: no span of a rounding's
+    /// length, one tangent across the vertex, and what it moved stated.
+    fn smooth_at(end: f64, first: (&Curve, Extent1d), second: (&Curve, Extent1d), tag: &str) {
+        let p = |(curve, interval)| Piece { curve, interval };
+        let (first, second) = (p(first), p(second));
+        for recorded in [false, true] {
+            let j = join(first, second, GAP, recorded, false).unwrap();
+            if !recorded {
+                let most = truth(first, second, &j);
+                assert!(j.grown >= most - 1e-14, "{tag}: {} for {most}", j.grown);
+            }
+            assert!(j.grown <= JOINT * GAP, "{tag}: {}", j.grown);
+            let Curve::Nurbs(n) = &j.curve else {
+                assert!(recorded && matches!(j.curve, Curve::Circle(_)), "{tag}");
+                continue;
+            };
+            let ends = [first.interval.min(), second.interval.max()];
+            assert_eq!([j.interval.min(), j.interval.max()], ends, "{tag}");
+            let spans = n
+                .knots()
+                .iter()
+                .zip(n.knots().iter().skip(1))
+                .map(|(a, b)| b - a);
+            let least = spans.filter(|&w| w > 0.0).fold(f64::INFINITY, f64::min);
+            assert!(least > 0.05, "{tag}: a span of {least:e}");
+            let way = |side| {
+                let d = j.curve.jet::<1>(end, side).d[0];
+                assert!(d.length() > 0.5, "{tag}: speed {}", d.length());
+                d * (1.0 / d.length())
+            };
+            let turn = way(Approach::Below).cross(way(Approach::Above)).length();
+            assert!(turn < 1e-9, "{tag}: a turn of {turn:e}");
+        }
+    }
+
+    /// Row PF11522: the two edges meet some units in the last place off the curve's end knot, to
+    /// either side of it, at either end of the curve and both ways along it. The far ends, as near
+    /// a knot, stay where they are.
+    #[test]
+    fn a_curve_run_on_past_a_knot_its_edge_ends_just_off_joins_smoothly() {
+        for (own, by) in [(wall_cut(12.0, 16.0), 0.35), (quarter(), 0.3)] {
+            for (own, high) in [
+                (own.clone(), true),
+                (own.clone(), false),
+                (own.reversed(), true),
+                (own.reversed(), false),
+            ] {
+                let (lo, hi) = (own.domain().min(), own.domain().max());
+                let (end, far) = if high { (hi, hi + by) } else { (lo, lo - by) };
+                let longer = own.extended(over(lo.min(far), hi.max(far))).unwrap();
+                let own = Curve::Nurbs(Arc::new(own));
+                let longer = Curve::Nurbs(Arc::new(longer));
+                for ulps in [-6.0, 0.0, 6.0] {
+                    let tag = format!("at {end}, high {high}, {ulps} units");
+                    let t = end + ulps * end.abs() * f64::EPSILON;
+                    let inside = t.clamp(lo, hi);
+                    if high {
+                        let first = (&own, over(lo + 6.0 * lo.abs() * f64::EPSILON, inside));
+                        smooth_at(end, first, (&longer, over(t, far)), &tag);
+                    } else {
+                        let second = (&own, over(inside, hi - 6.0 * hi.abs() * f64::EPSILON));
+                        smooth_at(end, (&longer, over(far, t)), second, &tag);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `2^39`, where a quarter is a rounding of the parameter.
+    const FAR: f64 = 549_755_813_888.0;
+    /// `2^-30`, a span's length.
+    const FAST: f64 = 1.0 / 1_073_741_824.0;
+    /// `2^-41`, how far an end is off its knot.
+    const OFF: f64 = 1.0 / 2_199_023_255_552.0;
+
+    /// A degree-one spline through `points`, its knots `from + at`.
+    fn chain(from: f64, at: &[f64], points: &[[f64; 3]]) -> NurbsCurve<3> {
+        let ends = |i: usize| from + at[i.saturating_sub(1).min(at.len() - 1)];
+        let knots = (0..at.len() + 2).map(ends).collect();
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    /// Joins `a` over `over_a`, running into the vertex, to `b` over the whole of it, and the same
+    /// two run the other way: the joined edge keeps both far ends and the joint, and nothing is
+    /// said to have moved but by rounding.
+    fn kept_whole(a: &NurbsCurve<3>, over_a: Extent1d, b: &NurbsCurve<3>, tag: &str) {
+        let spline = |c: &NurbsCurve<3>| Curve::Nurbs(Arc::new(c.clone()));
+        let of = |curve, interval| Piece { curve, interval };
+        let (there, back) = (
+            [spline(a), spline(b)],
+            [spline(&a.reversed()), spline(&b.reversed())],
+        );
+        let ways = [
+            (of(&there[0], over_a), of(&there[1], b.domain())),
+            (
+                of(&back[1], b.domain().negated()),
+                of(&back[0], over_a.negated()),
+            ),
+        ];
+        for (first, second) in ways {
+            let j = join(first, second, GAP, false, false).unwrap();
+            assert!(j.grown <= 1e-14, "{tag}: grown by {}", j.grown);
+            let at = |p: Piece, t: f64| p.curve.point(t);
+            let ends = [
+                at(first, first.interval.min()),
+                at(second, second.interval.max()),
+            ];
+            let got = [j.interval.min(), j.interval.max()].map(|t| j.curve.point(t));
+            let off = got.iter().zip(ends).map(|(p, q)| (*p - q).length());
+            assert!(off.fold(0.0, f64::max) <= 1e-14, "{tag}: {got:?}, {ends:?}");
+            let joint = at(first, first.interval.max());
+            let Curve::Nurbs(n) = &j.curve else {
+                panic!("{tag}: no spline")
+            };
+            let held = |q: &[f64; 3]| (Point3::new(q[0], q[1], q[2]) - joint).length() <= 1e-14;
+            assert!(n.points().iter().any(held), "{tag}: the joint moved");
+        }
+    }
+
+    /// Row PF11522: the rounding of a parameter grows with it, and a quarter of a unit past a knot
+    /// is within it at `2^39`. The quarter of a millimetre there stays on the edge, at its far end
+    /// and at the joint, as it does from an origin of 0.
+    #[test]
+    fn an_edge_on_knots_far_from_zero_keeps_its_ends() {
+        let corner = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]];
+        for from in [0.0, FAR, -FAR] {
+            let a = chain(from, &[0.0, 1.0, 2.0], &corner);
+            let on = |t: f64, p: [f64; 3], q: [f64; 3]| chain(from + t, &[0.0, 1.0], &[p, q]);
+            let far = on(2.0, corner[2], [3.0, 1.0, 0.0]);
+            let near = on(0.75, [0.75, 0.0, 0.0], [0.75, 2.0, 0.0]);
+            kept_whole(&a, over(from + 0.75, from + 2.0), &far, "the far end");
+            kept_whole(&a, over(from, from + 0.75), &near, "the joint");
+        }
+    }
+
+    /// Row PF11522: a span of `1e-9` that runs a millimetre. An end `2^-41` off its knot is within
+    /// a rounding and a small part of the span, and 4.5e-4 mm from it: it stays.
+    #[test]
+    fn an_end_a_rounding_off_a_knot_on_a_fast_span_stays() {
+        let (fast, off) = (FAST, OFF);
+        let corner = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]];
+        let a = chain(0.0, &[0.0, fast, 1.0], &corner);
+        let far = chain(1.0, &[0.0, 1.0], &[corner[2], [3.0, 1.0, 0.0]]);
+        kept_whole(&a, over(fast - off, 1.0), &far, "the far end");
+        let x = 1.0 - off / fast;
+        let near = chain(0.0, &[0.0, 1.0], &[[x, 0.0, 0.0], [x, 2.0, 0.0]]);
+        kept_whole(&a, over(0.0, fast - off), &near, "the joint");
+    }
+
+    /// Row PF11522: each end is moved or not on its own. The low end of the curve's first span
+    /// lies a rounding inside a slow one's knot and goes onto it, the high end a rounding off a
+    /// fast one's and stays, whichever is the joint; an end on its knot costs nothing.
+    #[test]
+    fn each_end_goes_onto_its_knot_by_its_own_arc() {
+        let (fast, off) = (FAST, OFF);
+        let points = [
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let c = Curve::Nurbs(Arc::new(chain(0.0, &[0.0, 1.0, 2.0, 2.0 + fast], &points)));
+        let slow = off / 8.0;
+        let was = over(1.0 - slow, 2.0 + fast - off);
+        for high in [false, true] {
+            let p = Piece {
+                curve: &c,
+                interval: was,
+            };
+            let (to, cut) = at_knots(p, high, GAP);
+            assert_eq!(to.interval, over(1.0, was.max()), "{high}");
+            assert!(cut >= slow && cut <= 3.0 * slow, "{high}: {cut}");
+        }
+        let p = Piece {
+            curve: &c,
+            interval: over(1.0, 2.0),
+        };
+        assert_eq!(at_knots(p, true, GAP).1, 0.0);
+        assert_eq!(knot_units(p, p), 4);
     }
 }
 

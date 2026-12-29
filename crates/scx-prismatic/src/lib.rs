@@ -6,7 +6,8 @@
 //! crate holds its features' frame and the features: [`to_next`] (FE2) cuts walls or an
 //! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
-//! a profile, and [`prism_to_next`] a prism, up to the first solid in its way; [`pattern`] (`FE6b`) lays out copies of a cut
+//! a profile, and [`prism_to_next`] a prism, up to the first solid in its way, [`straight_wall`]
+//! making the prism of a rib grown along any direction; [`pattern`] (`FE6b`) lays out copies of a cut
 //! or boss and makes them in one n-ary Boolean. The other feature families (gears, plastic,
 //! surfacing, paths) are crates of their own, each with its own errors and results.
 //!
@@ -39,7 +40,7 @@ mod hole;
 mod params;
 mod pattern;
 mod pocket;
-
+mod straight_wall;
 mod to_next;
 
 pub use cut::{CutCause, Order, Quantity};
@@ -47,7 +48,8 @@ pub use error::{Cause, Caused, FeatureError, Stage, StepName};
 pub use exit::{Featured, contacts_of, exit, exit_since};
 pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{
-    CAP_ANGLE, MAX_BODIES, Next, NextFace, UpTo, UpToCause, extrude_to_next, prism_to_next,
+    CAP_ANGLE, MAX_BODIES, Next, NextFace, PrismEnds, UpTo, UpToCause, extrude_to_next,
+    prism_to_next,
 };
 pub use hole::{Depth, Hole, Shape, hole};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
@@ -57,6 +59,9 @@ pub use pattern::{
 };
 pub use pocket::{Pocket, pocket};
 pub use scx_boolean::stop::{DEPTH, Side, TOUCH, Work, side};
+pub use straight_wall::{
+    StraightWall, WallCause, WallDraft, WallError, WallFaces, WallPart, WallPlane, straight_wall,
+};
 pub use to_next::{
     ON_PAST, Reach, SIDE_SAMPLES, Start, ToNext, ToNextCause, stop_extension, to_next,
 };

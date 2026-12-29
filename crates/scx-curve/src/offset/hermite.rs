@@ -310,8 +310,8 @@ type Scaled = Vec<Ivl>;
 /// coefficients over the span, enclosed. Halving halves these. The positions are never halved:
 /// far from the origin the rounding of a halved position is more than a short span's turn, and
 /// what is differentiated from it need not hold the curve's (row `PF7924`).
-struct Bends {
-    d1: Vec<[Ivl; 2]>,
+pub(super) struct Bends {
+    pub(super) d1: Vec<[Ivl; 2]>,
     d2: Vec<[Ivl; 2]>,
 }
 
@@ -374,7 +374,7 @@ fn over_span(ctrl: &[[Ivl; 2]], knots: &[f64], a: f64, b: f64) -> Option<Vec<[Iv
 }
 
 /// The span of `c` that starts at its knot `k`; `None` where the knots there are not `c`'s.
-fn bends(c: &NurbsCurve<2>, k: usize) -> Option<Bends> {
+pub(super) fn bends(c: &NurbsCurve<2>, k: usize) -> Option<Bends> {
     let p = c.degree();
     let first = k.checked_sub(p)?;
     let ctrl: Vec<[Ivl; 2]> = c
@@ -398,7 +398,7 @@ fn bends(c: &NurbsCurve<2>, k: usize) -> Option<Bends> {
 }
 
 /// The Bezier points `c` over each half of their span, enclosed (de Casteljau at 1/2).
-fn halved(c: &[[Ivl; 2]]) -> [Vec<[Ivl; 2]>; 2] {
+pub(super) fn halved(c: &[[Ivl; 2]]) -> [Vec<[Ivl; 2]>; 2] {
     let half = Ivl::from(0.5);
     let (mut left, mut right) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
     let mut d = c.to_vec();
@@ -566,6 +566,23 @@ pub fn near_fold(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
         splits: MAX_BOUND_SPLITS,
     };
     !ask.proved(profile, left)
+}
+
+/// Whether the offset by `d` of `profile` is proved to run on everywhere: the profile stops nowhere
+/// and the factor `1 + d kappa` of its offset's speed is above zero, however little. Paid and read
+/// from the enclosed derivatives as [`near_fold`] is.
+pub(super) fn runs_on(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
+    let ask = |square: Ivl, lean: Option<f64>| Ask {
+        slow: Ivl::from(0.0),
+        cube: Ivl::from(1.0),
+        square,
+        lean,
+        splits: MAX_TURN_SPLITS,
+    };
+    // no radius asked: |B'|^6 > 0. The offset is asked with it, as a straight piece's lean is
+    // level where it stops too.
+    ask(Ivl::from(0.0), None).proved(profile, left)
+        && ask(squared(d), Some(d)).proved(profile, left)
 }
 
 /// The halvings of a span in which [`turns_no_tighter`] is proved: the least of a radius just

@@ -2810,7 +2810,7 @@ pub(super) fn image_gap(
 /// [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
 /// "Measured edges"): `None` where the budget runs out, an enclosure fails, or a piece's
 /// middle is measured at `cap` or past it.
-fn image_gap_under(
+pub(super) fn image_gap_under(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,
@@ -3370,6 +3370,85 @@ enum Verdict {
     Not,
 }
 
+/// Neighbouring piece pairs repeatedly cover many of the same
+/// rational B-spline spans. The curve's enclosure takes the hull of
+/// individual Bezier pieces for rational curves. Splitting only at
+/// existing knots preserves those pieces, including the two partial
+/// spans at the ends. Both sides of an interior break are still read.
+/// A polynomial uses a different bound for a run of whole spans.
+struct TangentHulls<'a> {
+    curve: &'a Curve,
+    cuts: Vec<f64>,
+    blocks: Vec<Option<Vec3<Ivl>>>,
+    ends: BTreeMap<(u64, u64), Vec3<Ivl>>,
+}
+impl<'a> TangentHulls<'a> {
+    fn new(curve: &'a Curve) -> Self {
+        let mut cuts = Vec::new();
+        if let Curve::Nurbs(n) = curve
+            && n.is_rational()
+            && n.knots().len() >= 64
+        {
+            // At most 256 cuts. These limits choose the work to
+            // share, not the precision or the samples to test.
+            let knots = n.knots();
+            let step = knots.len().div_ceil(256).max(16);
+            let d = n.domain();
+            for &t in knots.iter().step_by(step) {
+                if d.min() < t && t < d.max() && cuts.last() != Some(&t) {
+                    cuts.push(t);
+                }
+            }
+        }
+
+        let blocks = vec![None; cuts.len().saturating_sub(1)];
+        Self {
+            curve,
+            cuts,
+            blocks,
+            ends: BTreeMap::new(),
+        }
+    }
+
+    fn over(&mut self, a: f64, b: f64) -> Vec3<Ivl> {
+        if self.cuts.is_empty() || a >= b || !a.is_finite() || !b.is_finite() {
+            return self.curve.enclose_jet_over(a, b).d[0];
+        }
+        let first = self.cuts.partition_point(|&x| x <= a);
+        let last = self.cuts.partition_point(|&x| x < b);
+        let Some(cuts) = self.cuts.get(first..last) else {
+            return self.curve.enclose_jet_over(a, b).d[0];
+        };
+        let (Some(&x), Some(&y)) = (cuts.first(), cuts.last()) else {
+            return self.curve.enclose_jet_over(a, b).d[0];
+        };
+        let curve = self.curve;
+        let mut end = |a: f64, b: f64| {
+            let key = (a.to_bits(), b.to_bits());
+            if let Some(&v) = self.ends.get(&key) {
+                return v;
+            }
+            let v = curve.enclose_jet_over(a, b).d[0];
+            // Bound storage even if every pair has different ends.
+            if self.ends.len() < 4096 {
+                self.ends.insert(key, v);
+            }
+            v
+        };
+        let mut out = end(a, x).hull(end(y, b));
+        let Some(slots) = self.blocks.get_mut(first..last - 1) else {
+            return curve.enclose_jet_over(a, b).d[0];
+        };
+        for (pair, slot) in cuts.windows(2).zip(slots) {
+            let &[lo, hi] = pair else {
+                return curve.enclose_jet_over(a, b).d[0];
+            };
+            out = out.hull(*slot.get_or_insert_with(|| curve.enclose_jet_over(lo, hi).d[0]));
+        }
+        out
+    }
+}
+
 /// Whether the bands on the edge's `cut` are proved (module doc): with each
 /// side's tube boxes (empty for a side band) when they are; `None` when the budget runs out
 /// or an enclosure fails.
@@ -3631,6 +3710,7 @@ fn proved(
     );
     // The edge's plane, where it has one (module doc, "Planar edges"): read only where a pair
     // of pieces is not settled otherwise.
+    let mut hulls = TangentHulls::new(curve);
     let [pa, pb] = &pieces;
     for p in pa {
         for q in pb {
@@ -3659,9 +3739,9 @@ fn proved(
             };
             // The tangent the link follows: the edge's, or side `b`'s image's where the
             // images are linked directly (module doc, "Images measured against each other").
-            let tangent = |a: f64, b: f64| match via {
+            let mut tangent = |a: f64, b: f64| match via {
                 Some(v) => image_tangent(&v.surface, v.pcurve, a, b),
-                None => Some(curve.enclose_jet_over(a, b).d[0]),
+                None => Some(hulls.over(a, b)),
             };
             let (tau, seam) = match reach {
                 Stretch::Within(a, b) => (tangent(a, b)?, 0.0),
@@ -4237,6 +4317,43 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn rational_tangent_hulls_keep_partial_spans_and_both_sides_of_knots() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = [
+            vec![0.; 4],
+            (1..48).flat_map(|i| [f64::from(i); 3]).collect(),
+            vec![48.; 4],
+        ]
+        .concat();
+        let k = KnotVector::new(3, knots).unwrap_or_else(|_| unreachable!());
+        let points = (0..145)
+            .map(|i| [f64::from(i), f64::from(i % 7), f64::from(i % 3)])
+            .collect();
+        let weights = (0..145).map(|i| 1. + 0.25 * f64::from(i % 4)).collect();
+        let c = Curve::Nurbs(
+            NurbsCurve::new(k, points, Some(weights))
+                .unwrap_or_else(|_| unreachable!())
+                .into(),
+        );
+        let mut h = TangentHulls::new(&c);
+        for (a, b) in [
+            (0., 48.),
+            (12., 33.75),
+            (0.5, 35.),
+            (7., 8.),
+            (8., 9.),
+            (12., 33.75),
+            (8., 8.),
+            (4.75, 47.875),
+            (0., 48.),
+        ] {
+            assert_eq!(h.over(a, b), c.enclose_jet_over(a, b).d[0], "{a}..{b}");
+        }
+        assert!(h.blocks.iter().any(Option::is_some));
+        assert!(!h.ends.is_empty());
+    }
+
     fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
         let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
         let bx =
@@ -4494,6 +4611,25 @@ mod tests {
                 .unwrap_or_else(|_| unreachable!()),
         );
         ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
+    }
+
+    #[test]
+    fn a_trim_strip_spends_only_the_room_left_after_its_reach() {
+        use scx_num::{frame::Frame, vector3d::Point3};
+        let wall = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let edge = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        // A peak between initial cuts. The image is at most 4.1e-6 mm
+        // from the line, but the first variation bound overshoots it.
+        let uv = through(vec![[0., 0.], [1. / 3., 4.1e-6], [2. / 3., 0.], [1., 0.]]);
+        let span = (0., 1.);
+        assert!(image_gap(&wall, &uv, &edge, span, 1e-5, 4.2e-6, || Some(())).is_none());
+        let mut budget = Budget::unlimited();
+        let mut gap = |room| image_gap_under(&wall, &uv, &edge, span, room, &mut budget);
+        assert!(gap(4.2e-6).is_some_and(|g| g > 4.0e-6 && g < 4.2e-6));
+        assert!(gap(4.0e-6).is_none());
+        assert!(image_gap_under(&wall, &uv, &edge, span, 4.2e-6, &mut Budget::new(0)).is_none());
     }
 
     #[test]

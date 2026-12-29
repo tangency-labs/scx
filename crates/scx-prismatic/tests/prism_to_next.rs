@@ -21,7 +21,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_prismatic::{Caused, FeatureError, Next, NextFace, UpToCause, prism_to_next};
+use scx_prismatic::{Caused, FeatureError, Next, NextFace, PrismEnds, UpToCause, prism_to_next};
 use scx_testkit::bodies::made::{block, cone, cylinder};
 
 type Out = Result<Next, FeatureError<UpToCause>>;
@@ -79,12 +79,18 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6 * b.abs().max(1.0)
 }
 
+/// `prism_to_next` of a prism square to its way.
+fn square_to_next(prism: &Brep, along: Vec3, bodies: &[&Brep], cx: &mut Cx<'_>) -> Out {
+    let ends = PrismEnds::square(prism, along, cx)?;
+    prism_to_next(prism, &ends, along, bodies, cx)
+}
+
 /// `prism_to_next` twice, the inputs unchanged and the two answers the same.
 fn next_of(prism: &Brep, bodies: &[&Brep], along: Vec3) -> Out {
     let before: Vec<Brep> = bodies.iter().map(|b| (*b).clone()).collect();
     let prism_before = prism.clone();
-    let a = run(|cx| prism_to_next(prism, along, bodies, cx));
-    let b = run(|cx| prism_to_next(prism, along, bodies, cx));
+    let a = run(|cx| square_to_next(prism, along, bodies, cx));
+    let b = run(|cx| square_to_next(prism, along, bodies, cx));
     for (s, o) in bodies.iter().zip(&before) {
         assert!(s.same_content(o), "body unchanged");
     }

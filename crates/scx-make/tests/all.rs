@@ -251,6 +251,7 @@ mod shallow_dip;
 mod sheet_joined;
 mod sheet_side;
 mod slot_ends_on_spline_wall;
+mod sphere_parts_contact;
 mod spindle_nets;
 mod spire;
 mod spline_body;
