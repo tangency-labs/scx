@@ -310,7 +310,8 @@ fn a_band_that_closes_an_edge_is_refused() {
 }
 
 /// A lip wider than half its rim's outline has its far edge turned inside out, a sound rectangle
-/// again but the wrong one: refused.
+/// again but the wrong one: refused. At just half of it the far edges have no length, which is
+/// refused by the same name.
 #[test]
 fn a_band_past_the_middle_of_its_rim_is_refused() {
     let body = rim(
@@ -322,7 +323,7 @@ fn a_band_past_the_middle_of_its_rim_is_refused() {
         let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer).unwrap();
         near(got, 400.0 - far * far, &format!("{w} wide"));
     }
-    for w in [10.1, 12.0, 25.0] {
+    for w in [10.0, 10.1, 12.0, 20.0, 25.0] {
         let got = both(&body, (9.0, 0.0, 4.0), w, Rim::Outer);
         assert_eq!(got, Err("offset_closes_edge".to_owned()), "{w} wide");
     }

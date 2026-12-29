@@ -280,7 +280,17 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
                 let cr = d1.cross(d2);
                 let den = cr.length_squared();
                 if den < 1e-24 {
-                    return Err(LipCause::ParallelEdges);
+                    // An edge the joint before cut to nothing has no direction left: it is that
+                    // which is wrong, unless the two were parallel before the offset.
+                    let was = |k: usize| pieces.get(k).map(|p| p.b - p.a);
+                    let parallel = was(i)
+                        .zip(was(j))
+                        .is_none_or(|(a, b)| a.cross(b).length_squared() < 1e-24);
+                    return Err(if parallel {
+                        LipCause::ParallelEdges
+                    } else {
+                        LipCause::OffsetClosesEdge
+                    });
                 }
                 let t = w0.cross(d2).dot(cr) / den;
                 let x = pi.a + d1 * t;
