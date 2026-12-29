@@ -3416,12 +3416,25 @@ impl Build<'_> {
                 .flat_map(|g| g.ends)
                 .collect();
             given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
-            let boundary: Vec<(EdgeId, Sense)> = loops
-                .iter()
-                .flatten()
-                .filter(|(p, _, _)| p.t.is_some())
-                .map(|(p, s, _)| (p.edge, *s))
-                .collect();
+            // A loop starts at a pinch where it has one: started elsewhere, at a vertex the loop
+            // passes twice itself (two bores' rims touching inside, the wider one's seam on the
+            // touch line), the walk is back at its start with pinches still open, and
+            // [`pinched_cycles`] leaves them unsplit.
+            let mut boundary: Vec<(EdgeId, Sense)> = Vec::new();
+            for l in &loops {
+                let mut uses: Vec<(EdgeId, Sense)> = l
+                    .iter()
+                    .filter(|(p, _, _)| p.t.is_some())
+                    .map(|(p, s, _)| (p.edge, *s))
+                    .collect();
+                if let Some(k) = uses.iter().position(|&(e, s)| {
+                    self.geometry(e)
+                        .is_some_and(|g| pinches.contains(&g.start(s)))
+                }) {
+                    uses.rotate_left(k);
+                }
+                boundary.extend(uses);
+            }
             self.trace(
                 view.surface(),
                 &boundary,
@@ -5343,6 +5356,7 @@ fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
 
 /// The cycles of a boundary with no cut, `halves` in its loops' order, split at each of
 /// `pinches` it passes twice: from the second pass back to the first is a cycle of its own.
+/// Each loop with a pinch must start at one of them: a path back at its start is closed there.
 /// `None` where the halves do not chain into closed loops.
 fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<Vec<usize>>> {
     let mut cycles = Vec::new();

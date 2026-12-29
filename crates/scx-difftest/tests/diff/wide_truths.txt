@@ -412,6 +412,11 @@
 36678-shell-seam-across-recess-rim
 3669-shell-lofted-square-frustum
 3671-intersect-tool-in-top-face-beside-rib
+36787-fill-a-pocket-15e-6-wider bounded
+36787-fill-a-tapered-pocket bounded
+36787-raise-floor-of-a-leaning-hole bounded
+36787-raise-floor-of-two-holes-leaning-apart bounded
+36787-raise-pocket-floor-between-leaning-walls bounded
 3702-board-in-cavity-of-filleted-rim-case
 3703-two-face-extrudes-join-keep-the-step
 3729-extrude-to-point-on-step-edge

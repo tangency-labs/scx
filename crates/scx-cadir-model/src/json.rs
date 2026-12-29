@@ -55,6 +55,7 @@
 //! and nesting is limited to [`MAX_DEPTH`].
 
 use core::fmt::{self, Write as _};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 mod definition;
@@ -930,6 +931,21 @@ fn fail<T>(at: &str, cause: ReadCause) -> Result<T, ReadError> {
     })
 }
 
+/// Whether `key` is one of `fields`' keys. The few keys of an object of the form are compared one
+/// by one; past [`SCANNED`] they are kept in `seen`, so a long object takes a search for each key
+/// and not a pass over all of those before it.
+fn repeats(fields: &[Member], seen: &mut BTreeSet<String>, key: &str) -> bool {
+    /// More keys than any object of the form has.
+    const SCANNED: usize = 32;
+    if fields.len() < SCANNED {
+        return fields.iter().any(|m| m.key == key);
+    }
+    if seen.is_empty() {
+        seen.extend(fields.iter().map(|m| m.key.clone()));
+    }
+    !seen.insert(key.to_owned())
+}
+
 impl Parser<'_> {
     fn syntax(&self, expected: &'static str) -> ReadError {
         ReadError {
@@ -1007,6 +1023,7 @@ impl Parser<'_> {
                 }
                 self.pos += 1;
                 let mut fields: Vec<Member> = Vec::new();
+                let mut seen = BTreeSet::new();
                 self.space();
                 if self.peek() == Some(b'}') {
                     self.pos += 1;
@@ -1019,7 +1036,7 @@ impl Parser<'_> {
                     }
                     let offset = self.pos;
                     let key = self.string()?;
-                    if fields.iter().any(|m| m.key == key) {
+                    if repeats(&fields, &mut seen, &key) {
                         return Err(ReadError {
                             at: format!("byte {offset}"),
                             cause: ReadCause::DuplicateKey(key),

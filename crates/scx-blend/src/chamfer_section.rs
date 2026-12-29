@@ -790,6 +790,28 @@ impl Measure {
         self.curved().is_some() && self.exact().is_some_and(Exact::twinned)
     }
 
+    /// Where its feet stand on the faces' curves at the sizes asked, from the edge's point and in
+    /// the reading's face order: on an exact section alone, whether or not a pair of offsets states
+    /// them (row `PF11621`). `None` where a distance runs past half its face's circle, an angle's
+    /// line misses the other face, or a face is in the way of the line between them.
+    pub(crate) fn feet_as_asked(&self, faces: [FaceId; 2]) -> Option<[Vec3; 2]> {
+        let exact = self.exact().filter(|x| x.in_the_way().is_none())?;
+        let [a, b] = supports(exact.wedge, exact.kappa);
+        let fa = a.arc_at(exact.asked.first())?;
+        let fb = match exact.asked {
+            Asked::Distances([_, d]) => b.arc_at(d)?,
+            Asked::DistanceAngle { angle, .. } => ray_meets(&b, a.point(fa), a.leaving(fa, angle))?,
+        };
+        let (_, [x, y]) = exact.at;
+        let to3 = |f: Vec2| x * f.x + y * f.y;
+        let [fa, fb] = [to3(a.point(fa)), to3(b.point(fb))];
+        Some(if faces[0] == exact.along {
+            [fa, fb]
+        } else {
+            [fb, fa]
+        })
+    }
+
     /// Its section, where that is exact.
     const fn exact(&self) -> Option<&Exact> {
         match self {
@@ -844,6 +866,11 @@ impl Exact {
         let [a, b] = supports(self.wedge, self.kappa);
         // the first size is the distance to its foot, whatever the second is
         twin_nearer(&a, &b, self.asked.first(), ra)
+    }
+
+    /// Whether the size asked is two distances.
+    pub(crate) const fn of_distances(&self) -> bool {
+        matches!(self.asked, Asked::Distances(_))
     }
 
     /// The face the chamfer on the faces' curves may not run through ([`in_the_way`]).
@@ -1127,9 +1154,7 @@ pub(crate) fn measured<'s>(
             angle,
             along,
         } => {
-            if !(angle.is_finite() && angle > 0.0) {
-                return Err(refuse(SizeError::AngleOutOfRange { angle }));
-            }
+            crate::size::angle_in_range(angle).map_err(refuse)?;
             (
                 Asked::DistanceAngle {
                     distance: positive(distance)?,

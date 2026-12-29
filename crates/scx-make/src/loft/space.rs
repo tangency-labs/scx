@@ -64,7 +64,7 @@
 //! on top of each other; a rail that misses a section, or whose parameters at the sections
 //! turn back; two rails meeting on a section; and the rail loft's refusals for its stations.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use std::sync::Arc;
 
 use scx_curve::{Curve, CurveError, Foot};
@@ -83,15 +83,16 @@ use scx_nurbs_surface::NurbsSurface;
 
 use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::free::GAUSS_8;
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{
-    Around, Rounds, Start, WireAt, check_tolerance, rail_corners, rounds, turned_sections,
-    turned_skin,
+    Around, Rounds, Start, WireAt, any_lean, check_tolerance, paid, pay, rail_corners, rounds,
+    smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
 use super::rails::{
-    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
-    met_on, one_way, owe_choices, section_normals, slab_between,
+    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
+    loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
 };
 use super::rolled::Rolled;
 use super::runs::{Unified, unify_column};
@@ -147,7 +148,7 @@ pub fn loft_rails_space(
     let mut budget = cx.budget();
     let doc = *cx.doc;
     let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
-        |(done, shape, choices)| {
+        |(done, shape, choices, warnings)| {
             let mut made = if let Shape::Closed(caps) = shape {
                 tube(done, caps, cx)?
             } else {
@@ -157,9 +158,11 @@ pub fn loft_rails_space(
                     faces: SpaceLoft {
                         skin: SpaceSkin::Sheet(faces.face),
                         certificate: faces.certificate,
+                        warnings: Vec::new(),
                     },
                 }
             };
+            made.faces.warnings = warnings;
             // the choices its stations were built on are the finished sheet's or tube's debt
             owe_choices(&choices, &mut made.body, cx);
             Ok(made)
@@ -177,6 +180,9 @@ pub struct SpaceLoft {
     pub skin: SpaceSkin,
     /// How it was made and proved.
     pub certificate: LoftCertificate,
+    /// The sections of a tube along one rail that may stand across a corner of it, run through smooth
+    /// ([`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)).
+    pub warnings: Vec<Warning>,
 }
 
 /// How [`loft_rails_space`] ends at its first and last sections (the pin's
@@ -319,6 +325,7 @@ fn tube(
                 held: done.held,
                 limited: None,
             },
+            warnings: Vec::new(),
         },
     })
 }
@@ -336,7 +343,7 @@ fn held(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Rounds, Shape, Vec<Owed>), MakeError> {
+) -> Result<(Rounds, Shape, Vec<Owed>, Vec<Warning>), MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
@@ -553,10 +560,25 @@ fn held(
     }
     // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
     let mut shares = Vec::new();
+    let mut warnings = Vec::new();
     if closed {
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
         let tol = tolerance.length().mm();
         shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, anchors.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|a| a.t).collect();
+            if any_lean(&normals) {
+                let middles = middles(&curves, budget, stop)?;
+                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
+                if let Some(refusal) = step {
+                    return Err(LoftError::Refused(refusal).into());
+                }
+                let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
+                let smooth =
+                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
+                warnings.extend(smooth.into_iter().map(may_straddle));
+            }
+        }
         if !shares.is_empty() {
             plain = turned_skin(&compatible, &v, &shares, budget, stop)?.surface;
         }
@@ -648,7 +670,7 @@ fn held(
             Shape::Closed(Some(caps(sections, &done.skinned.surface, &done.sections)?))
         }
     };
-    Ok((done, shape, guides.choices()))
+    Ok((done, shape, guides.choices(), warnings))
 }
 
 /// The pin's floor on the length of a unit facing turned square to a straight section's line
@@ -1333,6 +1355,28 @@ pub fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> Segmen
     }
 }
 
+/// The middle of each of the section `curves`, by length; of one that is a point, that point.
+// perf: each curve's control points, and eight points of it a knot span, charged as they are read.
+fn middles(
+    curves: &[NurbsCurve<3>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, LoftError> {
+    let mut out = Vec::with_capacity(curves.len());
+    for (k, c) in curves.iter().enumerate() {
+        let points = c.points();
+        let point = paid(points.len(), budget, stop, || {
+            let first = points.first()?;
+            points.iter().all(|p| p == first).then_some(*first)
+        })?;
+        out.push(match point {
+            Some(p) => Point3::from_array(p),
+            None => centroid_by(c, k, || pay(GAUSS_8.len(), budget, stop))?,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1353,6 +1397,54 @@ mod tests {
     /// The degree-1 knots of a square loop: corners at the quarters.
     fn square() -> KnotVector {
         KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap()
+    }
+
+    /// The middles of sections are work: a square of 4000 chords and a point are charged by control point
+    /// and by span read, a grant one short says so, and a stop between two spans ends the walk there.
+    #[test]
+    fn the_middles_of_sections_are_charged_and_polled() {
+        let n = 1000_i32;
+        let side = |i: i32| 2.0 * f64::from(i) / f64::from(n) - 1.0;
+        let mut points = Vec::new();
+        for turn in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+            points.extend((0..n).map(|i| {
+                let [c, s] = turn;
+                [3.0 + c * side(i) + s, 5.0 + s * side(i) - c, 7.0]
+            }));
+        }
+        points.extend(points.first().copied());
+        let chords = points.len() - 1;
+        let mut knots = vec![0.0];
+        knots.extend((0..=chords).map(|i| i as f64));
+        knots.push(chords as f64);
+        let knots = KnotVector::new(1, knots).expect("knots");
+        let dense = NurbsCurve::new(knots, points, None).expect("a section");
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).expect("knots");
+        let point = NurbsCurve::new(knots, vec![[1.0, 2.0, 9.0]; 2], None).expect("a point");
+        let curves = [dense, point];
+        let mut budget = Budget::new(1 << 20);
+        let got = middles(&curves, &mut budget, &Stop::new()).expect("read");
+        assert!(
+            got[0].distance(Point3::new(3.0, 5.0, 7.0)) < 1e-9,
+            "{got:?}"
+        );
+        assert_eq!(got[1], Point3::new(1.0, 2.0, 9.0));
+        assert_eq!(budget.used(), 4001 + 8 * 4000 + 2);
+        for grant in [4000, 4001 + 8 * 2000, budget.used() - 1] {
+            let short = middles(&curves, &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+        }
+        let (stop, budget) = (Stop::new(), &mut Budget::new(1 << 20));
+        let mut spans = 0;
+        let stopped = centroid_by(&curves[0], 0, || {
+            spans += 1;
+            if spans == 5 {
+                stop.set();
+            }
+            pay(8, budget, &stop)
+        });
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+        assert_eq!(spans, 5);
     }
 
     /// A foot within roundings of `u = 0` or `1` is the seam's only where it is that point: on a

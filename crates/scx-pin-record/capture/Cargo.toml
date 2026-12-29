@@ -23,6 +23,8 @@ real_ops = { package = "solidcore-ops", path = "../../../.scx-pin/solidcore/crat
 solidcore = { path = "../../../.scx-pin/solidcore/crates/solidcore" }
 solidcore-record = { path = "../../../.scx-pin/solidcore/crates/solidcore-record" }
 solidcore-convert = { path = "../../../.scx-pin/solidcore/crates/solidcore-convert" }
+solidcore-nurbs = { path = "../../../.scx-pin/solidcore/crates/solidcore-nurbs" }
+cad-geom = { path = "../../../.scx-pin/solidcore/crates/cad-geom" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 flate2 = "1.1"

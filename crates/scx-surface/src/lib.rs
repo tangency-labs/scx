@@ -222,7 +222,7 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circles_clear, conic_off_wall,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circle_beyond, circles_clear, conic_off_wall,
     curve_curve_gap, curve_point_past, curve_surface_end_gaps, curve_surface_gap,
     curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
     pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap,
@@ -282,8 +282,8 @@ pub use procedural::{
     SectionFault, Separator, Smoothness, Sweep, ThreadGroove, Turning, WholeBox, as_screw,
     as_screw_within, climb, collapses_everywhere, continued_along_meridian,
     continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, net_screw_within, offset_revolved, offset_revolved_rimmed, offset_screwed,
-    revolution_axis, revolution_twin, same_revolution, screw_line, turning,
+    net_revolution_proved, net_screw, net_screw_within, offset_revolved, offset_revolved_rimmed,
+    offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};

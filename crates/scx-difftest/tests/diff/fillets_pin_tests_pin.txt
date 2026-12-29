@@ -1,4 +1,4 @@
-# pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94 driver d7323f3f575e5a1f
+# pin 6589c047a1de203725af9c08baec97b0453d1bdb driver d7323f3f575e5a1f
 pt-002fe2a6810988e2%230 7d615fa1c0cfe981 built ok 40d39c2422b94a3e ok
 pt-0056cfff6f7efc83%230 ebd33f0e3b140ceb built ok 40c96b3333333335 ok
 pt-00898e766f7c904d%230 6aab0d29e0cd794a built ok 4092aad70123ab18 ok
@@ -265,7 +265,7 @@ pt-2b2a1574fc833b71%230 4c860dbfcc6f3ce1 built ok 40ae44b2691b5154 ok
 pt-2b540f49d49be709%230 85c3ed3777e87e4a built ok 40b972ae35d0cfc1 ok
 pt-2b5fbe06e6f8da78%230 c2b0c663f7612c20 built ok 40c945fffffffffe ok
 pt-2b72cca215cbd1ef%230 b6d539b18ad20d25 built ok 40f8006465a3a49e ok
-pt-2b7ce7c31cf7462c%230 bafdfa06c64065b2 refused no%20room
+pt-2b7ce7c31cf7462c%230 bafdfa06c64065b2 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-2ba5b69ddfeb725f%230 b806ca1e75114d7c built ok 410921361e34691a ok
 pt-2bd1d470eb839545%230 710c9d520dcf2f25 built ok 40ebf2363d66c017 ok
 pt-2c10495009889db6%230 888186786d1fbae0 built ok 403dd2e8911c4f97 ok
@@ -329,7 +329,7 @@ pt-35356bef4eeebbbf%230 75c309d4fe940fd5 built ok 40b5c0e138751ee0 ok
 pt-354d79c4f680b5a8%230 4f9bccdcc09e0d10 built ok 403525651128294a ok
 pt-35517a2c9554170f%230 588344c98363565d built ok 40e23d4f76ca7e1f ok
 pt-35eff6149841572e%230 92e1aae48e1e7773 built ok 40d4d8caa8167be7 ok
-pt-361358f15e4c5b73%230 56cb3d68f9fb9b95 refused no%20room
+pt-361358f15e4c5b73%230 56cb3d68f9fb9b95 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-3618768d518d6554%230 504392907cfd7853 built ok 40d11b18bb866fdc ok
 pt-3632034755c83a4d%230 1d9b2319a228d0b5 built ok 40898cdcff87e50d ok
 pt-365ff61b7489c770%230 5a8c83b0d38b1a26 built ok 40ed004768c225cc ok
@@ -345,7 +345,7 @@ pt-38ac98e366272d35%230 a93e64cd2d8f4db6 built ok 40ceb78a0397dcfb ok
 pt-38af5f8c6332d1c5%230 7c88a95c04baa91f built ok 40d63a8b883c78bd ok
 pt-38afc04e4d0cd199%230 49e671ae2a24c621 built ok 4190739cbc1de943 ok
 pt-390d2b9d8eb655cf%230 e34905ffd2690e7e refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.9999999999997726
-pt-39e5ba4f06c6b316%230 5938ea742eacccec refused no%20room
+pt-39e5ba4f06c6b316%230 5938ea742eacccec refused no%20room:%20a%20rail%20rolled%20over%20a%20smooth%20edge%20of%20its%20face%2c%20the%20whole%20length%2c%20is%20not%20proved%20to%20lie%20on%20the%20face%20beyond
 pt-39e6406c8cf16ce4%230 52b4b076e64cf6a7 built ok 40e747c31ca1bf79 ok
 pt-39f6195cfb975686%230 70445e0839e88375 built ok 40ed2f77a87371d0 ok
 pt-3a0bcbca492aeffe%230 e800efec9b062c1d built ok 410618417a5885c4 ok
@@ -365,7 +365,7 @@ pt-3b1bbbae6452f27f%230 9ec3d7079f072565 built ok 40e23d4fe5edc96d ok
 pt-3b1cace50ff3cac2%230 2885575c2beed9cf built ok 3ef7ec4a4f98db56 ok
 pt-3b55f1bc13b899e2%230 b984d2d8b7a66b3e built ok 40d0fea4678e076a ok
 pt-3b8a208cd6c2fad9%230 013336ebcb12ec33 built ok 4131ba9dfc63a12e ok
-pt-3bcb4c3cc3509107%230 e93555dcbb3d24e1 refused no%20room
+pt-3bcb4c3cc3509107%230 e93555dcbb3d24e1 refused no%20room:%20the%20round%27s%20contact%20line%20lies%20off%20a%20face%20it%20rolls%20on%20all%20along%20its%20edge
 pt-3bcdafb31ec710fa%230 036bd66bca31078d built ok 40c9af0000000002 ok
 pt-3c8b6fa7f36328e9%230 ff41983cae33a2db built ok 4095e60161b37225 ok
 pt-3ca66576a5d37606%230 01fc4448059cdc11 built ok 40b9f9023a35934a ok
@@ -421,7 +421,7 @@ pt-42ad5388d2c02f90%230 a108f39f0506b430 built ok 40c30fa8b03719a0 ok
 pt-42b86f9120017e8e%230 8674edc7556c91f2 built ok 40c26ab6bf04dffd ok
 pt-42d6ef380d7e8781%230 ddce81fc517ed97f built ok 40f2718e0d78e379 ok
 pt-42f8b5eca04fde2b%230 9e189895e068bdb9 built ok 40c73a597b8254a0 ok
-pt-4423cd428a5090fa%230 a4066bd0d33e0b41 refused no%20room
+pt-4423cd428a5090fa%230 a4066bd0d33e0b41 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-442b79669ab71109%230 ae4792f9b46755af built ok 40f7a410e4c120a1 ok
 pt-444d74fbdab22231%230 c86405eb1112734a built ok 40c3c3c390613ac2 ok
 pt-4459b1ddc7769fa3%230 e400fc1bbe7292b0 built ok 40393267bba4a375 ok
@@ -456,7 +456,7 @@ pt-498c9c7efec8448e%230 1709185831fe359a refused too%20large:%20it%20builds%20at
 pt-49bd2706a6e2fc49%230 58782185e288c416 built ok 4116f2ec27e90ff9 ok
 pt-4a065ceac1f7ce2b%230 d619886bb244dab9 refused the%20setback%20at%20vertex%207%20does%20not%20fit:%20below%209.98999999999996%20fits
 pt-4aa063a2d45a544c%230 e83e13cc8ea83b4c built ok 40ad5940274938ba ok
-pt-4adf2d14458f8e5a%230 a1a61be17409bf69 refused no%20room
+pt-4adf2d14458f8e5a%230 a1a61be17409bf69 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-4aec5641da24237d%230 7d9014cc8e400b72 built ok 41ec84dd122a2d8c ok
 pt-4af211a43be26642%230 c57af137c2ed57d9 built ok 40c970db135914f8 ok
 pt-4af65457f7922955%230 9cad746b30d4c534 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.6443571595102549
@@ -472,7 +472,7 @@ pt-4cb609e636c2ab7c%230 32bfeb2f58a58224 built ok 40ebf2363d66c017 ok
 pt-4cc93aa75cb34c3e%230 dff87e1cc0747945 built ok 40df428c494e3791 ok
 pt-4d1a0f10f49402bb%230 6d2f515eb16f62b1 built ok 40d656707cc81fca ok
 pt-4d593ea59fed52b9%230 92a82a165576bf65 built ok 40fcf686b0c4e1d0 ok
-pt-4d76d55c0caaf9ae%230 53d70601e7dd2d01 refused no%20room
+pt-4d76d55c0caaf9ae%230 53d70601e7dd2d01 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-4da26420675d2fbe%230 bb4e2813917f748b built ok 40a82e99df02b827 ok
 pt-4de5d0149a0688be%230 dd41985fbfe7a2a1 refused not%20supported%20yet:%20a%20convex%20and%20a%20concave%20round%20meeting%20at%20a%20vertex%20of%20four%20edges%20are%20not%20supported%20unless%20one%20continues%20the%20other%20across%20a%20tangent%20seam:%20they%20lie%20on%20opposite%20sides%20of%20their%20faces%20there%20and%20have%20no%20crossing%20to%20mitre%20on%2c%20at%20any%20size%20%28%2310876%29
 pt-4e35579697103d7d%230 29ec87a23f63661d built ok 4035256511282957 ok
@@ -745,7 +745,7 @@ pt-6f067a24a67b4b10%230 9cb64a5a0da1f04a built ok 4179ed058d88e48f ok
 pt-6f3a7fc59b261c24%230 c43bd9812fe31065 built ok 40a03e44617848e0 ok
 pt-6f3fe1d3a10d5f8d%230 31f95520ce904f26 built ok 40c03a26faa8838c ok
 pt-6f41a7f98046a6a4%230 4437f339381fac8e built ok 40def2ce51d7c0a6 ok
-pt-6f4d8b5b5838e972%230 5b2f99063644ee1e refused no%20room
+pt-6f4d8b5b5838e972%230 5b2f99063644ee1e refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-6f5a40b330ca5844%230 9fc7ffb72d500397 built ok 40df7cba00166d5b ok
 pt-6f6f8d5e26d11475%230 5ae214e7499a6b2c built ok 40ebf2363d66c017 ok
 pt-6fa18c9b2add6a92%230 13788fe6a51afa8e refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20corner%20was%20refused%20at%20its%20vertex%20%28the%20error%20info%20says%20why%29
@@ -851,7 +851,7 @@ pt-8055f27421794b06%230 ca5178f17cc07d95 built ok 4116f2ec27d9ba1b ok
 pt-8060d36b21a6e12e%230 907d125dc15b1a5b built ok 418db37d9f4f878f ok
 pt-8066cdaffdb5be72%230 a6432ad991fe85ad built ok 40c967a6847dab62 ok
 pt-807967c3b524fd30%230 cf45471102cfe46e built ok 40993e88e702635f ok
-pt-808ce1a218b74503%230 2042631c684a65e9 refused no%20room
+pt-808ce1a218b74503%230 2042631c684a65e9 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-80a01e8f41c71bc2%230 139240ff20f25536 built ok 40f802ccca39828e ok
 pt-80a5bf76d8bb5c96%230 1a8fa5ed608550aa built ok 40393267bba4a376 ok
 pt-80ab8fcef7a7b08e%230 7025e0854daad238 built ok 403927a0a08a12fc ok
@@ -924,7 +924,7 @@ pt-8aafe5fa1bce0479%230 b66dafc9c79f2566 built ok 40c02a8d5a738110 ok
 pt-8ab36a242c443e65%230 d969c1c04cb2d641 built ok 40c037ed1eebbcf3 ok
 pt-8aca77cefa96a4b6%230 45ae2f9f247911a9 built ok 40393267bba4a378 ok
 pt-8acd4f75f7519fe7%230 bbc62c3876d0de36 built ok 4082a63f6e7bffa8 ok
-pt-8ad007f5a43cfdfa%230 776556c6576967e6 refused no%20room
+pt-8ad007f5a43cfdfa%230 776556c6576967e6 refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-8b48a432e594b060%230 195cbff2238f4b69 built ok 4099cadccee684ed ok
 pt-8b67c23c30d21e10%230 92ab8fc75bc39064 built ok 40f7a410e4c120a1 ok
 pt-8bad8f9ec073381c%230 465423b83c1d8f56 built ok 40a420ec579b2cdb ok
@@ -1339,7 +1339,7 @@ pt-c74a6bf134757d2c%230 37b2ce8d2ff1e992 built ok 40ea95ad66817809 ok
 pt-c785bce9b2e1b811%230 500ddb7c511214a9 built ok 40b936c3988a6431 ok
 pt-c78a8344d1176513%230 b116b3755b405923 built ok 40f27878a978ad3a ok
 pt-c78d6e255043e10d%230 17d200ebdb14f624 built ok 40bdad4000000000 ok
-pt-c7b91a37dba51b1f%230 24791a44adae6339 built ok 4138386a34228983 ok
+pt-c7b91a37dba51b1f%230 24791a44adae6339 built ok 4138386a34228984 ok
 pt-c7cfdc933da8c55a%230 53d73f6debb51f70 built ok 4105f6a679df4885 ok
 pt-c7f587c8da3a92a1%230 2b448abbf49049a3 built ok 40b4eb000c957b48 ok
 pt-c7fb9fb61a10df33%230 8826c5dbed0f85e8 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.6628437636047602
@@ -1537,7 +1537,7 @@ pt-e384466ab08f4ae5%230 7793c318340e3fae built ok 410aaed9204fc8cd ok
 pt-e38c67c35421a03d%230 1d11e31cfacf9fb7 built ok 4035256511282958 ok
 pt-e39e75338d14ada6%230 d7188589645b9a67 built ok 40c5d1b550d60cbc ok
 pt-e3f42bb04672a074%230 55c0cdbb6ceb7d2c built ok 40ecd72af3e7ef49 ok
-pt-e459aa60b2cc2309%230 873775d67e87417d refused no%20room
+pt-e459aa60b2cc2309%230 873775d67e87417d refused no%20room:%20a%20blend%27s%20rail%20runs%20inside%20the%20band%20another%20blend%20takes%20off%20a%20face%20they%20share%20%28the%20blends%20are%20larger%20than%20the%20face%20allows%29
 pt-e48fd58fa63048d5%230 94fba4abeb500706 built ok 4035f161135b7d50 ok
 pt-e4aa5820749e2daf%230 19e49508425ab079 built ok 40f801a77253b81c ok
 pt-e50ed6a7d935c2a4%230 855bffd47788e25e built ok 4092aad6ff7d51c8 ok
@@ -1568,7 +1568,7 @@ pt-e8ae46a488f22cc7%230 618d445c58cd19f5 built ok 40e9961bb6f3ed3a ok
 pt-e8f29138f8410d77%230 3d2e9ee100d1dcd9 built ok 40a21b2f8fe6643a ok
 pt-e933645c2b318bc5%230 9a101a00c3f3baed built ok 40393267bba4a374 ok
 pt-e9388d681426d5e5%230 af94efa3fce0331b refused too%20large:%20it%20builds%20at%20a%20Radius%20of%201.9406862682775463
-pt-e98485a8ee468f6a%230 c7fbc242fc695efb refused no%20room
+pt-e98485a8ee468f6a%230 c7fbc242fc695efb refused no%20room:%20one%20blend%20runs%20inside%20the%20band%20another%20takes%20off%20a%20face%20they%20share
 pt-e9a488b4255d382c%230 49c3b99eca3cd78e built ok 40fcf68e618f1a73 ok
 pt-e9df13b4bce3728b%230 c983230161c9b94b built ok 40af270a66fff602 ok
 pt-e9fb9f2b200ce2e3%230 d4336df47811627b refused too%20large:%20it%20builds%20at%20a%20Distance%20of%200.25582147766380736

@@ -1223,6 +1223,101 @@ pub fn asks_capture(
     crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
 }
 
+/// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Necks {
+    /// Walls of one radius on axes that meet, or read as that: the section's two curves cross in two nodes.
+    Nodes,
+    /// One wall touches the other from inside: the section's two curves cross in a node there, and pass each other
+    /// at the other neck.
+    One,
+    /// The section is where the stored walls cross: two curves that pass each other at both necks.
+    Branches,
+    /// The axes lean so little over the shorter wall that the two are parallel within the tolerance there: the walls
+    /// stand within two tolerances of each other wherever both are, and no place of a neck can be told.
+    Along,
+}
+
+/// How far the axis of `a` stands from that of `b` along `z_a x z_b`, with its sign: the triple product of the
+/// stored places and directions, exact until it is rounded once, over the length of the cross product. It is
+/// the axes' distance the section of the two is computed from, so a caller that reads a seam against that
+/// section takes it from here: a difference of two heights far out keeps none of it. `None` for parallel axes.
+#[must_use]
+pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
+    let axis = |c: &Cylinder| (c.frame().origin(), c.frame().z().as_vec());
+    // `(o_a - o_b) . (z_a x z_b)`: the triple is `(o_b - o_a) . (z_a x z_b)`.
+    let (axb, t) = nodal::triple([axis(a), axis(b)]);
+    let [x, y, z] = [&axb[0], &axb[1], &axb[2]].map(|e| e.enclosure().mid());
+    let apart = -t.enclosure().mid() / Vec3::new(x, y, z).length();
+    apart.is_finite().then_some(apart)
+}
+
+/// How the closed form reads the section of two cylinders that all but meet in two nodes: its own decision,
+/// for a caller that reads a seam against the section before it asks for that, with the `places` it will ask it by.
+/// A pair that meets in a node at one neck alone is given as that where the tee takes it ([`nodal`]). Else it is
+/// given as two nodes where one sphere is inscribed in both walls to the tolerance, though its walls pass each other
+/// at the other neck, and is traced where none is. `None` for any other pair.
+///
+/// [`Necks::Nodes`] puts a node where the walls may pass each other, so it is said only of a pair whose section
+/// **is** given so: the closed form is asked for it, over these extents, and a route before the ellipses' or a step
+/// of theirs that declines leaves the pair to the walls as stored. Walls parallel over the extent of either are said
+/// to be that alone ([`Necks::Along`]), in either order, though the closed form asks it of the second one's only.
+///
+/// # Errors
+///
+/// What `pay` answers. It is asked once, before that section is solved, and not where none has to be.
+pub fn necks<E>(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+    places: Places,
+    pay: impl FnOnce() -> Result<(), E>,
+) -> Result<Option<Necks>, E> {
+    let reach = coincident(res, acc_a, acc_b);
+    let (tol, zone) = (reach.mm(), res.zone().mm());
+    let (Some(wa), Some(wb)) = (
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ) else {
+        return Ok(None);
+    };
+    let walls = [&wa, &wb];
+    let Some(pair) = crossing::Pair::of(&wa, &wb, tol) else {
+        return Ok(None);
+    };
+    // The walls as stored: a node at the neck they touch at, if they do at one.
+    let stored = pair.touches(tol).then_some(Necks::One);
+    if [[&wa, &wb], [&wb, &wa]]
+        .iter()
+        .any(|[x, y]| quadric::Parallel::of(x, y, tol, zone).is_some())
+    {
+        return Ok(Some(Necks::Along));
+    }
+    let capture = match places {
+        Places::Rounded { capture } => Some(capture.mm()),
+        Places::AsStored | Places::Stated => None,
+    };
+    // In the order the closed forms are asked in.
+    if nodal::is_tee(walls, tol, capture.is_some()) {
+        return Ok(Some(Necks::One));
+    }
+    let ellipses = pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c));
+    if !ellipses && stored.is_none() {
+        return Ok(Some(Necks::Branches));
+    }
+    if !ellipses && quadric::one_inscribed(walls, tol).is_none() {
+        return Ok(stored);
+    }
+    pay()?;
+    let mut nodes = false;
+    let how = (ThinLens::Touch, places);
+    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, &mut nodes);
+    Ok(if nodes { Some(Necks::Nodes) } else { stored })
+}
+
 /// Whether the section of the cylinders `a` and `b`, nearly equal and their axes not parallel,
 /// crosses the ruling of `a` through `at` on both sides of the neck there, where the walls pass
 /// within the tolerance: a seam of `a` that dips through `b` by less than the tolerance is then cut

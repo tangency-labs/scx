@@ -2329,3 +2329,181 @@ fn read_throughput_on_a_generated_file() {
     }
     println!("expand: {n} entities, {:.1} ms", best * 1e3);
 }
+
+/// A block's entities are in the space its insert is in, model or paper, through nested
+/// inserts and every cell of an array: the insert that stands in the drawing says it. An
+/// entity's own 67 inside a block says nothing.
+#[test]
+fn a_blocks_entities_are_in_the_space_of_its_insert() {
+    let paper = || vec![i(67, 1)];
+    let mut own = line_ent((0.0, 0.0), (0.0, 1.0));
+    own.insert(1, i(67, 1));
+    let blocks = cat(vec![
+        block(
+            "IN",
+            (0.0, 0.0),
+            cat(vec![line_ent((0.0, 0.0), (1.0, 0.0)), own]),
+        ),
+        block(
+            "OUT",
+            (0.0, 0.0),
+            cat(vec![
+                line_ent((0.0, 0.0), (2.0, 0.0)),
+                insert("IN", (5.0, 0.0), 1.0, 1.0, 0.0, vec![]),
+                insert("IN", (6.0, 0.0), 1.0, 1.0, 0.0, paper()),
+            ]),
+        ),
+    ]);
+    let cells = |extra: Vec<G>| {
+        cat(vec![
+            extra,
+            vec![i(70, 2), i(71, 3), r(44, 10.0), r(45, 10.0)],
+        ])
+    };
+    for (extra, count, want) in [
+        (vec![], 5, false),
+        (paper(), 5, true),
+        (cells(vec![]), 30, false),
+        (cells(paper()), 30, true),
+    ] {
+        // One insert, between a line of each space: neither takes the other's.
+        let mut flagged = line_ent((0.0, 0.0), (9.0, 0.0));
+        flagged.insert(1, i(67, 1));
+        let body = cat(vec![
+            flagged,
+            insert("OUT", (0.0, 0.0), 1.0, 1.0, 0.0, extra),
+            line_ent((0.0, 0.0), (8.0, 0.0)),
+        ]);
+        let d = ok(&file(vec![], blocks.clone(), body));
+        let e = expand(&d);
+        assert!(e.refused.is_empty(), "{:?}", e.refused);
+        let spaces: Vec<bool> = e.entities.iter().map(|e| e.paper_space).collect();
+        let mut all = vec![want; count];
+        all.insert(0, true);
+        all.push(false);
+        assert_eq!(spaces, all, "{count} entities");
+    }
+}
+
+/// An ellipse arc, a whole ellipse, a spline of control points (rational), one of fit points and
+/// a point placed by an insert, under a similarity, a mirror and unequal scales, turned or not,
+/// at one level or two: each is the source's image, point for point where the parameter is
+/// kept, and its ends are the images of the source's ends (swapped where the mirror runs the
+/// arc the other way round).
+#[test]
+fn ellipses_splines_and_points_in_a_block_are_their_images() {
+    let near = |a: Point2, b: Point2| (a.x - b.x).abs() < 1e-12 && (a.y - b.y).abs() < 1e-12;
+    let fit = [(0.0, 0.0), (1.0, 2.0), (3.0, 3.0), (4.0, 0.5)];
+    let mut by_fit = vec![t(0, "SPLINE"), i(70, 8), i(71, 3), i(74, 4)];
+    by_fit.extend(
+        fit.iter()
+            .flat_map(|&(x, y)| [r(11, x), r(21, y), r(31, 0.0)]),
+    );
+    let body = cat(vec![
+        ell((1.0, 2.0), (3.0, 4.0), 0.5, 0.25, 1.75, vec![]),
+        ell((1.0, 2.0), (3.0, 4.0), 0.5, 0.0, TAU, vec![]),
+        spline_ctrl(
+            2,
+            &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+            &[(0.0, 0.0), (1.0, 3.0), (2.0, -1.0), (4.0, 0.0)],
+            &[1.0, 0.5, 2.0, 1.0],
+        ),
+        by_fit,
+        vec![t(0, "POINT"), r(10, 1.5), r(20, -2.5), r(30, 0.0)],
+    ]);
+    let source = ok(&ents(body.clone()));
+    let (at, base) = ((3.0, 1.0), (0.5, -1.0));
+    let scales = [
+        (2.0, 2.0),
+        (-1.0, 1.0),
+        (1.0, -3.0),
+        (-2.0, -2.0),
+        (2.0, 1.0),
+        (-2.0, 1.0),
+    ];
+    for ((sx, sy), rot, nested) in scales.into_iter().flat_map(|s| {
+        [0.0, 90.0, 30.0]
+            .into_iter()
+            .flat_map(move |rot| [(s, rot, false), (s, rot, true)])
+    }) {
+        // Nested, an outer insert mirrors y and moves by (10, 0).
+        let blocks = cat(vec![
+            block("B", base, body.clone()),
+            block("O", (0.0, 0.0), insert("B", at, sx, sy, rot, vec![])),
+        ]);
+        let top = if nested {
+            insert("O", (10.0, 0.0), 1.0, -1.0, 0.0, vec![])
+        } else {
+            insert("B", at, sx, sy, rot, vec![])
+        };
+        let x = expand(&ok(&file(vec![], blocks, top)));
+        let what = format!("scale ({sx}, {sy}), turned {rot}, nested {nested}");
+        assert!(x.refused.is_empty(), "{what}: {:?}", x.refused);
+        assert_eq!(x.entities.len(), source.entities.len(), "{what}");
+        let (s, c) = fmath::sincosd(rot);
+        let map = |q: Point2| {
+            let (u, v) = (sx * (q.x - base.0), sy * (q.y - base.1));
+            let q = p(at.0 + c * u - s * v, at.1 + s * u + c * v);
+            if nested { p(10.0 + q.x, -q.y) } else { q }
+        };
+        let mirror = (sx * sy < 0.0) != nested;
+        let mut seen = [0; 3];
+        for (from, to) in source.entities.iter().zip(&x.entities) {
+            match (&from.geometry, &to.geometry) {
+                (Geometry::Ellipse(a), Geometry::Ellipse(b)) => {
+                    seen[0] += 1;
+                    assert_eq!(b.sweep() == TAU, a.sweep() == TAU, "{what}");
+                    for k in 0..=16 {
+                        let part = f64::from(k) / 16.0;
+                        let q = map(a.point(a.start() + a.sweep() * part));
+                        assert!(b.residual(q).abs() < 1e-12, "{what}: {part}");
+                        if sx.abs() == sy.abs() {
+                            let part = if mirror { 1.0 - part } else { part };
+                            let on = b.point(b.start() + b.sweep() * part);
+                            assert!(near(on, q), "{what}: {on:?}, not {q:?}");
+                        }
+                    }
+                    if a.sweep() < TAU {
+                        let ends = [map(a.start_point()), map(a.end_point())];
+                        let got = [b.start_point(), b.end_point()];
+                        let want = if mirror { [ends[1], ends[0]] } else { ends };
+                        assert!(
+                            near(got[0], want[0]) && near(got[1], want[1]),
+                            "{what}: {got:?}, not {want:?}"
+                        );
+                        // The same arc, not the rest of the turn.
+                        let mid = map(a.point(a.start() + 0.5 * a.sweep()));
+                        let on = (0..=4000)
+                            .map(|k| b.point(b.start() + b.sweep() * f64::from(k) / 4000.0))
+                            .fold(f64::MAX, |d, q| d.min(q.distance(mid)));
+                        assert!(on < 1e-2, "{what}: {on} from the arc's middle");
+                    }
+                }
+                (Geometry::Spline(a), Geometry::Spline(b)) => {
+                    seen[1] += 1;
+                    assert_eq!(a.curve.knots(), b.curve.knots(), "{what}");
+                    assert_eq!(a.curve.weights(), b.curve.weights(), "{what}");
+                    assert_eq!((&a.source, a.closed), (&b.source, b.closed), "{what}");
+                    for k in 0..=16 {
+                        let u = f64::from(k) / 16.0;
+                        let [q, on] = [a, b].map(|s| {
+                            let q = s.curve.point(u, Approach::Below).unwrap();
+                            p(q[0], q[1])
+                        });
+                        assert!(near(on, map(q)), "{what}: spline at {u}");
+                    }
+                    assert_eq!(a.fit_points.len(), b.fit_points.len(), "{what}");
+                    for (&q, &on) in a.fit_points.iter().zip(&b.fit_points) {
+                        assert!(near(on, map(q)), "{what}: fit point {q:?}");
+                    }
+                }
+                (Geometry::Point(a), Geometry::Point(b)) => {
+                    seen[2] += 1;
+                    assert!(near(*b, map(*a)), "{what}: {b:?}");
+                }
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+        assert_eq!(seen, [2, 2, 1], "{what}");
+    }
+}

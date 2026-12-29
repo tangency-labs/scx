@@ -480,6 +480,8 @@ enum Frame<'d> {
         next: usize,
         place: Placement,
         inherit: LayerId,
+        /// Whether the insert that stands in the drawing is in paper space.
+        paper: bool,
         node: Option<usize>,
         root: bool,
         within: Option<&'d RawName>,
@@ -491,6 +493,8 @@ enum Frame<'d> {
         block: &'d Block,
         outer: Placement,
         inherit: LayerId,
+        /// Whether the insert that stands in the drawing is in paper space.
+        paper: bool,
         node: usize,
         cell: u64,
     },
@@ -506,6 +510,8 @@ impl Drawing {
     ///   becomes an ellipse arc, and a spline's control points move with its knots and
     ///   weights kept.
     /// - An entity on layer `0` inside a block takes the insert's layer.
+    /// - A block's entities are in the space, model or paper, of the insert that stands in the
+    ///   drawing, through nested inserts; an entity's own flag inside a block says nothing.
     /// - An insert that names no block, an external reference, a cycle, or a placement with no
     ///   ellipse-arc image is returned in [`Expanded::refused`]; the rest is expanded.
     /// - The work is on the budget: one unit per entity visited, per array cell, per path
@@ -527,6 +533,7 @@ impl Drawing {
             next: 0,
             place: Placement::IDENTITY,
             inherit: LayerId(0),
+            paper: false,
             node: None,
             root: true,
             within: None,
@@ -544,6 +551,7 @@ impl Drawing {
                     next,
                     place,
                     inherit,
+                    paper,
                     node,
                     root,
                     within,
@@ -556,6 +564,7 @@ impl Drawing {
                         next: next + 1,
                         place,
                         inherit,
+                        paper,
                         node,
                         root,
                         within,
@@ -566,7 +575,7 @@ impl Drawing {
                         inherit
                     };
                     let Geometry::Insert(ins) = &e.geometry else {
-                        place_entity(e, layer, &place, root, within, &mut out, budget)?;
+                        place_entity(e, layer, paper, &place, root, within, &mut out, budget)?;
                         continue;
                     };
                     let refuse = |cause, out: &mut Expanded| {
@@ -612,6 +621,7 @@ impl Drawing {
                         block,
                         outer: place,
                         inherit: layer,
+                        paper: if root { e.paper_space } else { paper },
                         node: nodes.len() - 1,
                         cell: 0,
                     });
@@ -622,6 +632,7 @@ impl Drawing {
                     block,
                     outer,
                     inherit,
+                    paper,
                     node,
                     cell,
                 } => {
@@ -640,6 +651,7 @@ impl Drawing {
                         block,
                         outer,
                         inherit,
+                        paper,
                         node,
                         cell: cell + 1,
                     });
@@ -659,6 +671,7 @@ impl Drawing {
                         next: 0,
                         place: local.then(&outer),
                         inherit,
+                        paper,
                         node: Some(node),
                         root: false,
                         within: Some(&block.name),
@@ -674,6 +687,7 @@ impl Drawing {
 fn place_entity(
     e: &Entity,
     layer: LayerId,
+    paper: bool,
     place: &Placement,
     root: bool,
     within: Option<&RawName>,
@@ -720,7 +734,7 @@ fn place_entity(
                     elevation: place.za * e.elevation + place.zb + 0.0,
                     thickness: place.za * e.thickness + 0.0,
                     normal: Normal::Up,
-                    paper_space: e.paper_space,
+                    paper_space: paper,
                     line: e.line,
                     open_turn,
                 });

@@ -528,6 +528,36 @@ fn a_repeated_key_names_the_byte_of_its_second_opening_quote() {
     assert_eq!(err.at, format!("byte {offset}"));
 }
 
+/// An object of any length has each key once: the second of two alike is named by its byte,
+/// wherever the first stands, and an object of as many keys, none alike, reads (unknown keys are
+/// ignored). A key of an object inside, or beside it, is none of its own. Three hundred thousand
+/// keys take a moment, not the hundreds of times longer that comparing each two took.
+#[test]
+fn a_repeated_key_is_found_among_any_number() {
+    let whole = write(&with_units(LengthUnit::Millimetre)).unwrap();
+    let rest = whole.trim_start().strip_prefix('{').unwrap();
+    for n in [1, 2, 30, 31, 32, 33, 34, 100, 300_000] {
+        let mut text = String::from("{");
+        for k in 0..n {
+            // an object inside with the same keys as the one around it
+            if k == n / 2 {
+                text += "\"inside\":{\"k0\":0,\"k1\":[{\"k0\":1}]},";
+            }
+            text += &format!("\"k{k}\":{k},");
+        }
+        read(&format!("{text}{rest}")).unwrap_or_else(|e| panic!("{n} keys: {e:?}"));
+        for again in [0, n / 2, n - 1] {
+            let err = refused(&format!("{text}\"k{again}\":0,{rest}"));
+            assert_eq!(
+                err.cause,
+                ReadCause::DuplicateKey(format!("k{again}")),
+                "{n}"
+            );
+            assert_eq!(err.at, format!("byte {}", text.len()), "{n} keys, k{again}");
+        }
+    }
+}
+
 #[test]
 fn hostile_text_is_refused_naming_where_and_why() {
     let good = write(&every_kind()).unwrap();

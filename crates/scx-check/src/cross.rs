@@ -342,6 +342,9 @@
 //! apart, and the search spent minutes on them. Decided from the two faces before the strips, the
 //! bands and the asks. Faces of shells apart are asked as before, since they may touch along such
 //! a rim.
+//! The rim need not lie on a plane: where a sweep is cut on the curve equally far from both paths, a
+//! surface through the rim they share stands between the walls (row PF11512). Either way a common point
+//! within the allowance of a rim is not told, only that there is none farther from both.
 //!
 //! Two pieces of nets are last tried against a plane between them, any way it stands: the strips
 //! beside a curved shared edge have boxes many times their own size, which meet those of most
@@ -3506,10 +3509,14 @@ fn pair<'n, 'b: 'n>(
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
-        // Two walls either side of a plane that the rims of both lie on (module doc, "Either side of
-        // a plane"): every common point is within the allowance of one of the rims, so no crossing.
+        // Two walls either side of a plane that the rims of both lie on, or of a surface through the rim
+        // they share (module doc, "Either side of a plane"): every common point is within the allowance
+        // of one of the rims, so no crossing farther from both than that.
         // Whether shells apart touch there is left to the search.
         // perf: the cells of two faces for a pair of analytic walls about to be traced.
+        // perf: where the shared rim lies on no plane, its pieces and their pairs too, 1,000 to 7,100
+        // units where two tubes were proved and 10,000 at most, proved or not; the pair is then not
+        // traced where it is proved (PF11512).
         if !check_contact {
             match scx_bodyq::meet_at_rims_on_a_plane(a, b, allowed, budget, stop) {
                 Ok(Some(near)) if near <= allowed => return Ok(()),

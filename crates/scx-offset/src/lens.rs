@@ -143,6 +143,7 @@ use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO_RAD;
@@ -156,7 +157,7 @@ use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::join::Offset;
 use crate::thin::{net_cover, net_hull, outward_plane};
-use crate::used_up::Tip;
+use crate::used_up::{End, Left, Tip, spread};
 
 mod twin;
 
@@ -523,8 +524,41 @@ pub(crate) fn empty(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Lens>, OffsetError> {
+    let mut end = End::of(body, asks);
+    let mut budget = cx.budget();
+    let found = found(&mut end, &mut budget, cx);
+    let Some((lens, side)) = found.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?
+    else {
+        cx.scratch.note_unreported(budget.used());
+        return Ok(None);
+    };
+    let deleted = scx_local::delete_picks_alone(body, &[lens], cx);
+    let closed = match body.face(lens) {
+        Some(f) => shut(&mut end, f, &mut budget, cx.stop),
+        None => Ok(None),
+    };
+    cx.scratch.note_unreported(budget.used());
+    let mut cut = deleted.map_err(|e| match e {
+        LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
+        LocalError::Stopped => OffsetError::Stopped,
+        e => OffsetError::Local(e),
+    })?;
+    cut.report.closed = closed?.into_iter().collect();
+    Ok(Some(Lens {
+        cut,
+        face: lens,
+        side,
+    }))
+}
+
+/// The lens of [`empty`], and its side.
+fn found(
+    end: &mut End<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(FaceId, Side)>, OffsetError> {
+    let (body, asks) = (end.body, end.asks);
     let tol = body.resolution().xsect().mm();
-    let mut found = None;
     for f in body.faces() {
         // A face beside moved planes that closes as they pass it is the pin's offset of
         // faces' event: squeezed out on the way with every face that closes beside it
@@ -535,10 +569,14 @@ pub(crate) fn empty(
         // the exclusion ahead of those.
         let closes = || crate::passes::closes(body, asks, f.id(), cx.stop);
         let side = match (outward_plane(f), f.surface()) {
-            (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol).filter(|_| !closes()),
+            (Some((o, n)), _) => {
+                plane_lens(end, f, (o, n), tol, budget, cx.stop)?.filter(|_| !closes())
+            }
             (None, _) if closes() => continue,
             (None, Surface::Nurbs(net)) => match spline_lens(body, f, net, asks, tol, cx)? {
-                None => crate::used_up::shut_among_planes(body, f, asks, tol).map(Side::Tip),
+                None => {
+                    crate::used_up::shut_among_planes(end, f, tol, budget, cx.stop)?.map(Side::Tip)
+                }
                 found => found,
             },
             (None, _) => round_lens(body, f, asks, tol, cx)?,
@@ -546,36 +584,17 @@ pub(crate) fn empty(
         if let Some(side) = side
             && bends(body, f, side.bend(), cx)?
         {
-            found = Some((f.id(), side));
-            break;
+            return Ok(Some((f.id(), side)));
         }
         if let Some((o, n)) = outward_plane(f)
             && let Some(bore) = ceiling_lens(body, f, asks, (o, n), tol)
             && !closes()
             && under_skin(body, f, bore, cx)?
         {
-            found = Some((f.id(), Side::Ceiling));
-            break;
+            return Ok(Some((f.id(), Side::Ceiling)));
         }
     }
-    let Some((lens, side)) = found else {
-        return Ok(None);
-    };
-    let mut cut = scx_local::delete_picks_alone(body, &[lens], cx).map_err(|e| match e {
-        LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
-        LocalError::Stopped => OffsetError::Stopped,
-        e => OffsetError::Local(e),
-    })?;
-    cut.report.closed = body
-        .face(lens)
-        .and_then(|f| shut(body, f, asks))
-        .into_iter()
-        .collect();
-    Ok(Some(Lens {
-        cut,
-        face: lens,
-        side,
-    }))
+    Ok(None)
 }
 
 /// The greatest height of two faces' meet along a normal, once moved.
@@ -588,16 +607,47 @@ type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
 /// evenly with the distances. They do beside planes, a cylinder and a cone (whose section only
 /// scales about its apex), not beside a ball that moves or whose cutting plane does: its circle's
 /// radius is `√(R² - e²)`. There, and on a curved face, how far the move had gone is not told.
-pub(crate) fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+///
+/// # Errors
+///
+/// As [`End::thin`].
+pub(crate) fn shut(
+    end: &mut End<'_>,
+    f: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Closure>, OffsetError> {
+    let (body, asks) = (end.body, end.asks);
     let far = crate::used_up::farthest(asks);
     let one = crate::used_up::one_distance(asks, far);
     let convex = crate::polygons::convex(body);
-    if let Some((used, after)) = crate::used_up::closing(body, f, asks, far, convex) {
-        return Some(Closure {
+    let used = end.closing(f, convex, budget, stop)?;
+    Ok(match used {
+        Some((used, after)) => Some(Closure {
             faces: vec![used],
             after: one.then(|| Mm::new(after)),
-        });
-    }
+        }),
+        None => met_over(body, f, asks, one.then_some(far)),
+    })
+}
+
+/// Whether the top of the meet of the two of `pair` goes evenly with the move, as beside planes, a cylinder
+/// and a cone, and beside a ball where neither moves ([`shut`]).
+fn evenly(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> bool {
+    let ball = |f: FaceId| {
+        let is = |f: Face<'_>| matches!(f.surface(), Surface::Sphere(_));
+        body.face(f).is_none_or(is)
+    };
+    !pair.into_iter().any(ball) || pair.iter().all(|&g| asked(asks, g) == 0.0)
+}
+
+/// [`shut`] of a face whose two neighbours meet over it, `far` how far the move goes where that is told.
+fn met_over(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    far: Option<f64>,
+) -> Option<Closure> {
     let of_plane = |pair: [FaceId; 2], top: Top| {
         let (o, n) = outward_plane(f)?;
         let level = n.dot(o.to_vec());
@@ -605,12 +655,11 @@ pub(crate) fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Optio
         let over = top(body, pair, asks, n)? - level - asked(asks, f.id());
         (before > 0.0 && before > over).then(|| (before / (before - over)).min(1.0))
     };
-    let evenly = |pair: [FaceId; 2]| {
-        let ball = moved(body, pair, &[]).is_none_or(|m| matches!(m.round, Round::Ball { .. }));
-        !ball || pair.iter().all(|&g| asked(asks, g) == 0.0)
-    };
     let (pair, part) = if let Some(pair) = lens_of(f) {
-        (pair, of_plane(pair, meet_top).filter(|_| evenly(pair)))
+        (
+            pair,
+            of_plane(pair, meet_top).filter(|_| evenly(body, pair, asks)),
+        )
     } else {
         strip_of(f)?
             .into_iter()
@@ -631,39 +680,104 @@ pub(crate) fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Optio
             met: pair.to_vec(),
             asked: (own != 0.0).then(|| Mm::new(own)),
         }],
-        after: part.filter(|_| one).map(|t| Mm::new(t * far)),
+        after: part.zip(far).map(|(t, far)| Mm::new(t * far)),
     })
 }
 
 /// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`
 /// is a lens or a strip whose offset is empty: its neighbours' meet cut off by the face, and
-/// below the face's moved plane once moved (within the resolution: a face moved to a line
-/// goes too, the pin's `empty::collapsed`).
+/// below the face's moved plane once moved, or over it by so little that nothing of it stays
+/// ([`Left::stays`]; a face moved to a line goes too, the pin's `empty::collapsed`).
+///
+/// # Errors
+///
+/// As [`End::thin`].
 fn plane_lens(
-    body: &Brep,
+    end: &mut End<'_>,
     f: Face<'_>,
-    asks: &[(FaceId, Length)],
     (o, n): (Point3, Vec3),
     tol: f64,
-) -> Option<Side> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Side>, OffsetError> {
+    let (body, asks) = (end.body, end.asks);
     let level = n.dot(o.to_vec());
     let height = level + asked(asks, f.id());
-    let gone = |before: Option<f64>, after: Option<f64>| {
-        before.is_some_and(|t| t > level + tol) && after.is_some_and(|t| t <= height + tol)
+    let far = crate::used_up::farthest(asks);
+    let mut gone = |top: Top, pair: [FaceId; 2]| {
+        let before = top(body, pair, &[], n).map(|t| t - level);
+        let over = top(body, pair, asks, n).map(|t| t - height);
+        let (Some(before), Some(over)) = (before.filter(|t| *t > tol), over) else {
+            return Ok(false);
+        };
+        if over <= 0.0 || over > tol {
+            return Ok(over <= 0.0);
+        }
+        let thin = end.thin(budget, stop)?;
+        // Where the width is not made out, only a rounding is nothing.
+        let rounding = body.resolution().zone().mm() - thin;
+        let left = |spread: f64| Left {
+            wide: over * spread,
+            high: over,
+            // Beside a ball the meet does not come down evenly, and how far it had to go is not told.
+            way: if before > over && evenly(body, pair, asks) {
+                far * over / (before - over)
+            } else {
+                f64::INFINITY
+            },
+        };
+        let spread = spreads(body, pair, asks, n);
+        Ok(over <= rounding || spread.is_some_and(|s| !left(s).stays(thin)))
     };
     let empty = if let Some(pair) = lens_of(f) {
-        gone(meet_top(body, pair, &[], n), meet_top(body, pair, asks, n))
-    } else if let Some(pairs) = strip_of(f) {
-        pairs
-            .into_iter()
-            .any(|pair| gone(line_top(body, pair, &[], n), line_top(body, pair, asks, n)))
+        gone(meet_top, pair)?
+    } else if let Some([p, q]) = strip_of(f) {
+        gone(line_top, p)? || gone(line_top, q)?
     } else {
         false
     };
     // Among planes the finished body is held to the tip they make, whichever test found it.
-    crate::used_up::shut_among_planes(body, f, asks, tol)
-        .map(Side::Tip)
-        .or_else(|| empty.then_some(Side::Plane { n, height }))
+    let tip = crate::used_up::shut_among_planes(end, f, tol, budget, stop)?.map(Side::Tip);
+    Ok(tip.or_else(|| empty.then_some(Side::Plane { n, height })))
+}
+
+/// [`spread`] of the face with the normal `n` between the two of `pair`, once moved, under the top of their
+/// meet: there the meet runs level, along `t`, and square to it each goes down
+/// from the top as its tangent plane there does, a round one off that by the square of the height over its
+/// radius. A round neighbour's normals square to `t` are read off its axis, or its circle's
+/// top; a cone has two, and the wider counts. `None` where that is not made out.
+fn spreads(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) -> Option<f64> {
+    let (m, other): (Vec3, [Vec3; 2]) =
+        if let Some(Moved { m, level, round }) = moved(body, pair, asks) {
+            let t = m.cross(n).normalized()?.as_vec();
+            let found = match round {
+                Round::Axial { z, k, .. } => {
+                    // `r - k z`, `r` a unit vector square to the axis, is square to `t`.
+                    let (side, up) = (t - z * t.dot(z), z.cross(t));
+                    let long = side.length();
+                    let part = k * t.dot(z) / long;
+                    let rest = 1.0 - part * part;
+                    if rest.is_nan() || rest < 0.0 {
+                        return None;
+                    }
+                    let of = |s: f64| (side * part + up * (s * rest.sqrt())) * (1.0 / long) - z * k;
+                    [of(1.0), of(-1.0)]
+                }
+                Round::Ball { o, big } => {
+                    let e = level - m.dot(o.to_vec());
+                    let out = (n - m * n.dot(m)).normalized()?.as_vec();
+                    [m * e + out * (big * big - e * e).max(0.0).sqrt(); 2]
+                }
+            };
+            (m, found)
+        } else {
+            let [Some(x), Some(y)] = pair.map(|f| body.face(f)) else {
+                return None;
+            };
+            (outward_plane(x)?.1, [outward_plane(y)?.1; 2])
+        };
+    let [a, b] = other;
+    Some(spread(n, m, a)?.max(spread(n, m, b)?))
 }
 
 /// The bore of the lens `f` (point `o`, outward normal `n`), the ceiling of a bore that breaks
@@ -2540,7 +2654,10 @@ mod tests {
             .unwrap()
             .id();
         let told = |face: FaceId, by: f64| {
-            let closed = shut(&b, flat, &[(face, Length::from_mm(by))]).unwrap();
+            let asks = [(face, Length::from_mm(by))];
+            let mut budget = Budget::unlimited();
+            let closed = shut(&mut End::of(&b, &asks), flat, &mut budget, &Stop::new());
+            let closed = closed.unwrap().unwrap();
             let [used] = &closed.faces[..] else {
                 panic!("{closed:?}")
             };

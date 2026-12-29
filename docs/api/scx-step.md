@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 849 (849 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 850 (850 with a doc comment)
 
 ### Entry-point functions
 
@@ -720,8 +720,9 @@
 | `Provenance::lines` | `fn lines(&self) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified, each at most `STEP_LINE` characters: see `Self::lines_within`. |
 | `Provenance::lines_within` | `fn lines_within(&self, width: usize) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified: one per group (sampled, deferred, decided, export, unbounded, in that order), each `not certified: `, the group and its proofs' record words (`Owed::record_word`) with their counts, e.g. |
 | `Provenance::read` | `fn read<S: AsRef<str>>(lines: &[S]) -> Result<Option<Self>, Unreadable>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The provenance a file's description lines state (a STEP file's `FILE_DESCRIPTION`, a model's description, an IGES start section): read from the trailing run of lines that start `not certified: `, which the writer always puts last (`Self::lines_within`), merged. |
-| `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A plain point cloud in a part's frame. |
+| `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A point cloud in a part's frame. |
 | `Scan::new` | `fn new(name: impl Into<String>, part: usize, points: Vec<Point3>) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | One dataset of `part`, with no channels or scanner record. |
+| `scx_step::write::ScanChannel` | `enum ScanChannel` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A list supplied alongside the points of a scan. |
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Target` | `enum Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | What an identifier is handed in for. |
 | `scx_step::write::Unnamed` | `struct Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A record written that something named where it was read, and does not here: that has entities of its own in the file, as a tolerance has a shape aspect of its own. |
@@ -1182,6 +1183,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::STEP_LINE` | `STEP_LINE` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Scan` | `Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::ScanCause` | `ScanCause` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::ScanChannel` | `ScanChannel` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::StyleFault` | `StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Target` | `Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unnamed` | `Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | [write.rs](../../crates/scx-step/src/write.rs) |

@@ -12,6 +12,7 @@ use core::ops::RangeInclusive;
 use scx_brep::{LoopRecord, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_surface::Surface;
@@ -312,6 +313,14 @@ fn turns_near(a: &Cell, b: &Cell, periods: [Option<f64>; 2]) -> Near {
     }
 }
 
+/// Whether two boxes in the uv of `surface` are proved to have no place in common, whatever whole turns
+/// either is drawn away.
+pub(crate) fn boxes_apart(a: Extent2d, b: Extent2d, surface: &Surface) -> bool {
+    let [a, b] =
+        [a, b].map(|b| [b.x_interval(), b.y_interval()].map(|e| Ivl::new(e.min(), e.max())));
+    turns_near(&a, &b, periods(surface)) == Near::Never
+}
+
 /// Whether `a`, moved `by`, is proved clear of `b`.
 fn apart<'a>(
     (a, by): (Part<'a>, Cell),
@@ -364,6 +373,26 @@ mod tests {
 
     fn cell(u: [f64; 2], v: [f64; 2]) -> Cell {
         [Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])]
+    }
+
+    /// On a cylinder two boxes drawn whole turns apart have the places of one another; where `v`, or `u`
+    /// whatever the turn, keeps them apart they have none.
+    #[test]
+    fn boxes_turns_apart_are_one_place() {
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let bar = scx_surface::Cylinder::new(
+            Frame::WORLD,
+            Length::from_mm(1.0),
+            scx_num::frame::Sense::Forward,
+        );
+        let bar = Surface::Cylinder(bar.unwrap());
+        let at = |u: f64, v: f64| Extent2d::from_bounds(u, v, u + 0.5, v + 0.5).unwrap();
+        let far = 3.0 * core::f64::consts::TAU;
+        assert!(!boxes_apart(at(0.0, 0.0), at(far + 0.4, 0.0), &bar));
+        assert!(!boxes_apart(at(far + 0.4, 0.0), at(0.0, 0.0), &bar));
+        assert!(boxes_apart(at(0.0, 0.0), at(far + 0.6, 0.0), &bar));
+        assert!(boxes_apart(at(0.0, 0.0), at(far, 0.6), &bar));
     }
 
     /// Two boxes that touch exactly `k` turns apart, where the rounded number of turns is a little more

@@ -39,8 +39,9 @@
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
 //!   asked for. With validation properties the file states how many triangles a part's have,
 //!   their area with its centroid and their box ([`MeshValidation`]).
-//! - **Scans.** [Plain point clouds](WriteOptions::with_scans) follow their part's
-//!   placements. Their coordinates stay local. They need AP242 edition 2 or later.
+//! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
+//!   placements. Coordinates and normal directions stay local. Normals, colours and
+//!   intensities can travel together or separately in AP242 edition 2 or later.
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -120,7 +121,7 @@ pub use mesh::{Mesh, MeshCause, MeshFace, MeshLinks, UnresolvedMeshLink};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause};
+pub use scan::{Scan, ScanCause, ScanChannel};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
@@ -214,10 +215,10 @@ pub struct WriteOptions {
     /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
     /// body that is past it is left out and listed ([`Omitted::Mesh`]).
     pub meshes: Vec<Mesh>,
-    /// Plain scans attached to parts, empty by default.
+    /// Scans with optional per-point channels attached to parts, empty by default.
     pub scans: Vec<Scan>,
-    /// Total samples allowed across all scans, initially zero. The reader's
-    /// [limit](crate::tessellated::MAX_CLOUD_POINTS) also applies.
+    /// Total points plus channel entries across all reachable scans, initially zero.
+    /// The reader's [limit](crate::tessellated::MAX_CLOUD_POINTS) on points also applies.
     pub max_scan_points: usize,
     /// The persistent identifiers the file carries, none by default. They need edition 4 of
     /// AP242, so with one handed in that writes and no [`edition`](Self::edition) named the file
@@ -349,7 +350,9 @@ impl WriteOptions {
     }
 
     /// Add `scans` and set the budget for all scans together to `max_points`.
-    /// A shared scan counts once, however many times its part is placed.
+    /// Count one for each point and one for each normal, RGB triple and intensity.
+    /// For example, three points with normals and colours cost nine. A shared scan
+    /// counts once, however many times its part is placed, also across split files.
     /// Edition 1 leaves each out with a report. It refuses the write in strict mode
     /// or if no other geometry would remain.
     #[must_use]

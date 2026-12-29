@@ -2039,7 +2039,11 @@ fn a_shallow_loop_through_a_proved_rim_crossing_is_traced() {
     let r = (2.0 * 3.0 * delta - delta * delta).sqrt();
     let ask = |at: Point2| {
         let [(a, ae), (b, be)] = &case.pair;
-        let crossing = [crate::general::RimCrossing::Through { side: 1, uv: at }];
+        let crossing = [crate::general::RimCrossing::Through {
+            side: 1,
+            uv: at,
+            parted: false,
+        }];
         crate::general::intersect_crossing(
             a,
             ae,

@@ -1,0 +1,86 @@
+points 1
+pin 97225bb2a3
+
+point along
+  note The design's swept edges rounded, its end left sharp: 572.511276 is h times the area of one level slice, the integral in the script, no kernel in it. Solidcore is 0.935 over.
+  mode sample
+  param along round
+  param along_size 1.0
+  param d 8.0
+  param end none
+  param end_size 1.0
+  param h 10.0
+  param nurbs off
+  param twist 360.0
+  param w 8.0
+  pin {"area":416.9449078568176,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":573.4464808282363}
+  expect truth 572.511276 tol 0.0001 bug twisted-sweep-along-rounds-volume
+
+point along_nurbs
+  note NURBS twin of along: The design's swept edges rounded, its end left sharp: 572.511276 is h times the area of one level slice, the integral in the script, no kernel in it. Solidcore is 0.935 over.
+  mode sample
+  param along round
+  param along_size 1.0
+  param d 8.0
+  param end none
+  param end_size 1.0
+  param h 10.0
+  param nurbs on
+  param twist 360.0
+  param w 8.0
+  pin {"area":416.94494696011196,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":573.4464808280624}
+  expect truth 572.511276 tol 0.0001 bug twisted-sweep-along-rounds-volume
+
+point design
+  note A failure: the user's design. scx refuses the end's round. Truth 564.597233, by level slices as end_small's; solidcore is 0.468 over, most of it from the swept edges' rounds.
+  row PF11065
+  mode sample
+  param along round
+  param along_size 1.0
+  param d 8.0
+  param end round
+  param end_size 1.0
+  param h 10.0
+  param nurbs off
+  param twist 360.0
+  param w 8.0
+  pin {"area":396.67640333059995,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":565.0648358436894}
+  pin_wrong twisted-sweep-along-rounds-volume truth 564.597233
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":2,"outcome":"trace_station","rank":0,"volume":null}
+
+point end_small
+  note The end's outline rounded 0.25 after the swept edges: 571.997249, by level slices between the wall's outline and the arcs of the balls at rest under the end, the same to 1e-6 at two step sizes. Solidcore is 0.732 over, from the swept edges' rounds.
+  mode sample
+  param along round
+  param along_size 1.0
+  param d 8.0
+  param end round
+  param end_size 0.25
+  param h 10.0
+  param nurbs off
+  param twist 360.0
+  param w 8.0
+  pin {"area":410.7192519262653,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":572.7292817265952}
+  expect truth 571.997249 tol 0.0001 bug twisted-sweep-along-rounds-volume
+
+point end_small_nurbs
+  note A failure: NURBS twin of end_small. scx refuses the end's round; it builds the analytic one.
+  row PF11066
+  mode sample
+  param along round
+  param along_size 1.0
+  param d 8.0
+  param end round
+  param end_size 0.25
+  param h 10.0
+  param nurbs on
+  param twist 360.0
+  param w 8.0
+  pin {"area":410.71920384133574,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":572.7292763972052}
+  pin_wrong twisted-sweep-along-rounds-volume truth 571.997249
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+  twin scx PF11066 verdict right=analytic
+  twin pin trim-beside-a-round-runs-at-its-own-pace readback,undecided-patches,undecided-shape right=nurbs
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both

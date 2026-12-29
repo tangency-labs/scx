@@ -265,6 +265,13 @@ impl ThreadGroove {
         self.pitch
     }
 
+    /// Which of the two flanks, in the order they were given, bounds the groove from below along
+    /// the axis.
+    #[must_use]
+    pub const fn lower(&self) -> usize {
+        self.lower
+    }
+
     /// Over the radii `r` the width along the axis of the groove with its flanks, in the order
     /// they were given, moved out of it by `moves`: enclosed at every turn, and below nought where the flanks
     /// have passed each other. `Ok(None)` where it is not read over so wide a range.
@@ -333,13 +340,97 @@ impl ThreadGroove {
         self.held(moves, radii, (budget, stop), |w| w)
     }
 
+    /// Whether the groove with its flanks moved by `moves` is at least `least` wide at every radius of
+    /// `radii`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::width`].
+    pub fn wider(
+        &self,
+        moves: [f64; 2],
+        radii: [f64; 2],
+        least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<OverRadii, Halted> {
+        self.kept(moves, radii, (budget, stop), |w| w - Ivl::from(least))
+    }
+
+    /// Whether at least `least` is left between one turn of the groove and the next, with its flanks
+    /// moved by `moves`, at every radius of `radii`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::width`].
+    pub fn land_wider(
+        &self,
+        moves: [f64; 2],
+        radii: [f64; 2],
+        least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<OverRadii, Halted> {
+        let rest = Ivl::from(self.pitch) - Ivl::from(least);
+        self.kept(moves, radii, (budget, stop), |w| rest - w)
+    }
+
+    /// Whether less than `least` is left between one turn of the groove and the next, with its flanks
+    /// moved by `moves`, at every radius of `radii`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::width`].
+    pub fn land_gone(
+        &self,
+        moves: [f64; 2],
+        radii: [f64; 2],
+        least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<OverRadii, Halted> {
+        let rest = Ivl::from(self.pitch) - Ivl::from(least);
+        self.held(moves, radii, (budget, stop), |w| w - rest)
+    }
+
     /// Whether `room` of the width is above nought at every radius (module docs).
     fn held(
         &self,
         moves: [f64; 2],
+        radii: [f64; 2],
+        work: (&mut Budget, &Stop),
+        room: impl Fn(Ivl) -> Ivl,
+    ) -> Result<OverRadii, Halted> {
+        self.over(moves, radii, work, |w| match room(w) {
+            x if x.lo > 0.0 => Some(true),
+            x if x.hi <= 0.0 => Some(false),
+            _ => None,
+        })
+    }
+
+    /// Whether `room` of the width is nought or above at every radius.
+    fn kept(
+        &self,
+        moves: [f64; 2],
+        radii: [f64; 2],
+        work: (&mut Budget, &Stop),
+        room: impl Fn(Ivl) -> Ivl,
+    ) -> Result<OverRadii, Halted> {
+        self.over(moves, radii, work, |w| match room(w) {
+            x if x.lo >= 0.0 => Some(true),
+            x if x.hi < 0.0 => Some(false),
+            _ => None,
+        })
+    }
+
+    /// Whether `holds` says yes of the width at every radius, asked of cells of them: yes or no where
+    /// that is proved of the whole cell.
+    fn over(
+        &self,
+        moves: [f64; 2],
         [from, to]: [f64; 2],
         (budget, stop): (&mut Budget, &Stop),
-        room: impl Fn(Ivl) -> Ivl,
+        holds: impl Fn(Ivl) -> Option<bool>,
     ) -> Result<OverRadii, Halted> {
         let mut pending = vec![(Ivl::new(from.min(to), from.max(to)), 0_u32)];
         let mut decided = true;
@@ -351,12 +442,10 @@ impl ThreadGroove {
                     OverRadii::Undecided
                 });
             };
-            let room = self.width(moves, cell, budget, stop)?.map(&room);
-            if room.is_some_and(|x| x.lo > 0.0) {
-                continue;
-            }
-            if room.is_some_and(|x| x.hi <= 0.0) {
-                return Ok(OverRadii::Fails);
+            match self.width(moves, cell, budget, stop)?.and_then(&holds) {
+                Some(true) => continue,
+                Some(false) => return Ok(OverRadii::Fails),
+                None => {}
             }
             let mid = cell.mid();
             if depth >= DEPTH || !(cell.lo < mid && mid < cell.hi) {

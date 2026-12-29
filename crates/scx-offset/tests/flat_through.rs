@@ -455,15 +455,16 @@ fn no_offset_reports_more_work_than_its_limit() {
     // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses,
     // and past its uses for one a hole parts from it, 4.
     // Each reads for a second stop passed after it (row PF11267): 18 units, or 27.
+    // Both read what the move closes on the way: 85, and 53 for a pocket.
     let pinned = [
-        ("slot past a bore", "offset", 712, 0),
-        ("slot past a bore", "move", 1064, 0),
-        ("pocket past a bore", "offset", 510, 2),
-        ("pocket past a bore", "move", 827, 0),
-        ("slot over a bore", "offset", 414, 0),
-        ("slot over a bore", "move", 595, 0),
-        ("slot", "offset", 541, 0),
-        ("slot", "move", 291, 0),
+        ("slot past a bore", "offset", 797, 0),
+        ("slot past a bore", "move", 1149, 0),
+        ("pocket past a bore", "offset", 563, 2),
+        ("pocket past a bore", "move", 880, 0),
+        ("slot over a bore", "offset", 499, 0),
+        ("slot over a bore", "move", 680, 0),
+        ("slot", "offset", 626, 0),
+        ("slot", "move", 376, 0),
     ];
     assert_eq!(costs, pinned);
 }

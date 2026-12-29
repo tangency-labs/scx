@@ -386,3 +386,47 @@ fn a_drop_across_a_nurbs_periodic_seam_is_one_piece() {
     let got = worst(&c, e, &pieces[0], cylinder_foot(10.0));
     assert!(got <= aim, "{got} past {aim}");
 }
+
+/// A drop's run ends where the foot leaves the surface, wherever on its line the curve's
+/// range lies: a tenth of a millimetre at the parameter 1000 has its ends as far apart as two
+/// neighbouring numbers, wider than the range's own share the search narrows to. The line runs
+/// along a cylinder's NURBS image and passes its end, leaving it or coming onto it.
+#[test]
+fn a_run_ends_at_the_surfaces_edge_far_along_the_curve() {
+    let cylinder = Cylinder::new(world(), mm(10.0), Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(1.0, 0.0, 6.0, 40.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cylinder.to_nurbs(&over).unwrap()));
+    let (len, cross) = (0.1, 0.043);
+    let (x, y) = (12.0 * 0.3_f64.cos(), 12.0 * 0.3_f64.sin());
+    for start in [0.0, 1.0, 1000.0, -1000.1, 4096.0, -70_000.0] {
+        for leaves in [true, false] {
+            // At `start + cross` the line is at the height 40, the image's end.
+            let sign = if leaves { 1.0 } else { -1.0 };
+            let at = start + cross;
+            let c = Curve::Line(
+                Line::new(p(x, y, 40.0 - sign * at), Vec3::new(0.0, 0.0, sign)).unwrap(),
+            );
+            let e = ext(start, start + len);
+            let (pieces, _) = trace_drop(
+                &c,
+                e,
+                &nurbs,
+                res(),
+                &mut Budget::new(2_000_000),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|x| panic!("from {start}, leaves {leaves}: {x:?}"));
+            assert_eq!(pieces.len(), 1, "from {start}, leaves {leaves}");
+            let run = pieces[0].extent;
+            let (kept, cut) = if leaves {
+                (run.min() - e.min(), run.max() - at)
+            } else {
+                (run.max() - e.max(), run.min() - at)
+            };
+            assert_eq!(kept, 0.0, "from {start}, leaves {leaves}");
+            assert!(cut.abs() < 1e-7, "from {start}, leaves {leaves}: {cut}");
+            let got = worst(&c, run, &pieces[0], cylinder_foot(10.0));
+            assert!(got <= res().approx().mm(), "from {start}: {got}");
+        }
+    }
+}

@@ -267,11 +267,16 @@ says_nothing!(
     loft::ApexFaces,
     loft::HullFaces,
     loft::RailSheet,
-    loft::SpaceLoft,
     scx_brep::FaceId,
     Vec<scx_brep::FaceId>,
     Vec<loft::SheetFace>,
 );
+
+impl Record for loft::SpaceLoft {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+}
 
 impl Record for SweepFaces {
     fn warnings(&self) -> &[Warning] {

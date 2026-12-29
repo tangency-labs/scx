@@ -8675,7 +8675,7 @@ pub(super) fn traced(
     let rim_crossings: Vec<Point2> = crossings
         .iter()
         .filter_map(|c| match *c {
-            super::RimCrossing::Through { side, uv } if side == nside => Some(uv),
+            super::RimCrossing::Through { side, uv, .. } if side == nside => Some(uv),
             _ => None,
         })
         .collect();

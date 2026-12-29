@@ -37,6 +37,7 @@ mod overhung;
 mod parted;
 mod parting;
 mod post;
+mod radial;
 mod reclip;
 mod resize;
 mod ridge_arc;

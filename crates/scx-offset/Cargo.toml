@@ -13,35 +13,35 @@ autotests = false
 
 [dependencies]
 # The contraction a spline sheet's sweep is proved one to one by (PF655).
-scx-algo = { path = "../scx-algo", version = "=0.1.0" }
-scx-base = { path = "../scx-base", version = "=0.1.0" }
+scx-algo = { path = "../scx-algo", version = "=0.2.0" }
+scx-base = { path = "../scx-base", version = "=0.2.0" }
 # Join::Round's edge tubes and vertex balls: the rolling ball on the extended offset (OF4).
-scx-blend = { path = "../scx-blend", version = "=0.1.0" }
+scx-blend = { path = "../scx-blend", version = "=0.2.0" }
 # outline_touch's exact distances from a vertex to an edge (OF3a).
-scx-bodyq = { path = "../scx-bodyq", version = "=0.1.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.2.0" }
 # The shell's Boolean route, where the rim is not one face gaining one hole (CO14).
-scx-boolean = { path = "../scx-boolean", version = "=0.1.0" }
-scx-brep = { path = "../scx-brep", version = "=0.1.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.2.0" }
+scx-brep = { path = "../scx-brep", version = "=0.2.0" }
 # The executive's gate: no two faces of the result pass through each other (OF3a).
-scx-check = { path = "../scx-check", version = "=0.1.0" }
-scx-curve = { path = "../scx-curve", version = "=0.1.0" }
+scx-check = { path = "../scx-check", version = "=0.2.0" }
+scx-curve = { path = "../scx-curve", version = "=0.2.0" }
 # The executive's edge meets and vertex placement, topology kept (LO3, OF3a).
-scx-local = { path = "../scx-local", version = "=0.1.0" }
+scx-local = { path = "../scx-local", version = "=0.2.0" }
 # The shell's plane reading: the cavity revolved or extruded from its section (CO13).
-scx-make = { path = "../scx-make", version = "=0.1.0" }
-scx-num = { path = "../scx-num", version = "=0.1.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.1.0" }
+scx-make = { path = "../scx-make", version = "=0.2.0" }
+scx-num = { path = "../scx-num", version = "=0.2.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.2.0" }
 # A result plane face's loops read as a region (no crossing; OF3a).
-scx-planar = { path = "../scx-planar", version = "=0.1.0" }
+scx-planar = { path = "../scx-planar", version = "=0.2.0" }
 # offset_sheets' stitch of the offset faces (OF7).
-scx-stitch = { path = "../scx-stitch", version = "=0.1.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.2.0" }
 # thicken's crease between faces not both planes: the meet of their offsets (PF1049).
-scx-ssi = { path = "../scx-ssi", version = "=0.1.0" }
-scx-surface = { path = "../scx-surface", version = "=0.1.0" }
+scx-ssi = { path = "../scx-ssi", version = "=0.2.0" }
+scx-surface = { path = "../scx-surface", version = "=0.2.0" }
 # A thin feature's NURBS faces read by their control nets (the pin's #23953).
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.1.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.2.0" }
 # A closed sheet's side read by the sign of the volume it encloses (thicken's room, PF4474).
-scx-mass = { path = "../scx-mass", version = "=0.1.0" }
+scx-mass = { path = "../scx-mass", version = "=0.2.0" }
 
 [dev-dependencies]
 scx-record = { path = "../scx-record" }

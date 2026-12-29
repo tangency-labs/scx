@@ -676,11 +676,8 @@ fn thickened(
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
     // bend thickened both ways, its axis's side by its radius or more, row `PF5777`), the
     // high layer is the one kept and the low one is mated across the collapse. This is scx's
-    // choice: the pin's symmetric thicken (`solidcore_ops::offset::thicken`) takes a fixed
-    // signed half step back and shells across, which loses the bend at the other sign
-    // (docs/12 `symmetric-thicken-past-a-bend-loses-the-bend`); scx keeps whichever layer
-    // keeps every face, at either sign and unequal distances. A collapse on both sides
-    // stays the refusal.
+    // choice: scx keeps whichever layer keeps every face, at either sign and unequal
+    // distances. A collapse on both sides stays the refusal.
     let (kept, new) = if kept != 0.0
         && !kept_layer.collapse.faces.is_empty()
         && new_layer.collapse.faces.is_empty()

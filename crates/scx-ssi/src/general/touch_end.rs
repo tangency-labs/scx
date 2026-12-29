@@ -63,7 +63,7 @@ use crate::error::SsiError;
 
 use super::cover::{Chart, chart_box};
 use super::loops::Judged;
-use super::march::PIN_ON_CURVE;
+use super::march::{FIT, PIN_ON_CURVE, THETA_MAX};
 use super::sampled::{Turn, turn};
 
 mod corner;
@@ -89,6 +89,43 @@ pub(crate) struct Bend {
     pub(crate) off: f64,
     /// The radius it turns on there.
     pub(crate) radius: f64,
+}
+
+/// The radius, in coincidences, under which a neck is a corner to the resolution ([`Bend::is_corner`]).
+///
+/// On a bend of radius `r` a step of the march is `h = THETA_MAX r` long, for it turns the tangent by
+/// [`THETA_MAX`]. The trace may lie [`FIT`] of a coincidence off the curve on either side ([`FIT`] is the
+/// room a step's span is sized for), so a step's own direction is known to `2 FIT tol / h` only. Where that
+/// is more than the step turns, the trace does not say how the branch bends, nor which way it goes on:
+/// `2 FIT tol / (THETA_MAX r) > THETA_MAX`, so `r < 2 FIT / THETA_MAX^2` coincidences, 69 of them.
+///
+/// That is derived for the shape of the branches alone. On such necks the survey's solves may also end
+/// undecided at the resolution, and the touch, kept as an end, answers for the squares by it: for those
+/// the bound is only measured to be enough (docs/research/88, row PF9974).
+const CORNER: f64 = 2.0 * FIT / (THETA_MAX * THETA_MAX);
+
+impl Bend {
+    /// Whether the march cannot tell the bend at the coincidence `tol` ([`CORNER`]): the two curves of
+    /// the neck are then read as meeting at the point.
+    pub(crate) fn is_corner(self, tol: f64) -> bool {
+        self.radius < CORNER * tol
+    }
+}
+
+/// What the height between two walls at a point is known to, `scale` the point's largest coordinate: a
+/// touch's gap is proved past this much only.
+#[must_use]
+pub fn height_rounding(scale: f64) -> f64 {
+    1024.0 * f64::EPSILON * scale
+}
+
+/// Whether two surfaces that stand `height` apart over a point where they are parallel, the first over
+/// the second along the normal, go by each other there on a bend that is a corner at `tol`
+/// (row `PF9974`): the tracer then ends their curves in one node, and a caller that knows of crossings
+/// beside it reads them as that node. `form` is the first surface's second fundamental form less the
+/// second's (`xx`, `xy`, `yy` in the tangent plane), indefinite.
+pub fn neck_is_corner(height: f64, form: [f64; 3], tol: f64) -> bool {
+    bend(height, form.map(Ivl::from)).is_corner(tol)
 }
 
 /// A proved common tangency of the two surfaces, a crossing node the march's branches
@@ -146,6 +183,29 @@ impl TouchEnd {
                 x.zip(y)
                     .is_some_and(|(x, y)| by.radius > x.min(y) / PIN_BEND)
             }
+        })
+    }
+
+    /// Whether two crossings the caller has proved stand by the point, so that no branch ends there
+    /// whatever its bend (row `PF9974`): the curves pass it off the coincidence `tol`, and two of the
+    /// places `met`, each on both surfaces, are within the touch's own reach (or twice as far as the
+    /// curves pass) and more than `tol` apart. Joined at the point, the branches would lose both. Not so
+    /// at a corner ([`Bend::is_corner`]), unless the caller has decided that they part there (the flag
+    /// beside each place, [`super::RimCrossing`]).
+    pub(crate) fn is_between(&self, met: &[(Point3, bool)], tol: f64) -> bool {
+        self.bend.is_some_and(|by| {
+            let reach = self.err.max(2.0 * by.off);
+            let corner = by.is_corner(tol);
+            let by_it: Vec<Point3> = met
+                .iter()
+                .filter(|(p, parted)| (*parted || !corner) && (*p - self.point).length() <= reach)
+                .map(|(p, _)| *p)
+                .collect();
+            by.off > tol
+                && by_it
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| by_it.iter().skip(i + 1).any(|q| (*q - *p).length() > tol))
         })
     }
 
@@ -827,7 +887,7 @@ fn contact_at(
         .iter()
         .map(|q| q.x.abs().max(q.y.abs()).max(q.z.abs()))
         .fold(0.0_f64, f64::max);
-    let rounding = 1024.0 * f64::EPSILON * scale;
+    let rounding = height_rounding(scale);
     // Contact only where the gap's enclosure lies within the resolution.
     let gap_hi = (pa - pb).length() + rounding;
     // The node covers the whole square, wherever in it the tangency lies.

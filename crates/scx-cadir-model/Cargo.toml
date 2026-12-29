@@ -9,7 +9,7 @@ edition.workspace = true
 license.workspace = true
 # Its own version, not the workspace's: it moves when the types or the JSON form do (README.md,
 # "Versions").
-version = "0.1.0"
+version = "0.1.1"
 rust-version.workspace = true
 # LICENSE and NOTICE are copies of the root's, so that the package holds them. `cargo xtask lint`
 # checks both, and which crates may be published (xtask/src/publish.rs).

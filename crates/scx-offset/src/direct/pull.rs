@@ -647,16 +647,16 @@ pub(crate) fn past_flush(
 /// # Errors
 ///
 /// That reading's.
-pub(super) fn parted(
+pub(crate) fn parted<C>(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    made: &Done<Moved>,
+    made: &Done<C>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let zone = body.resolution().zone().mm();
     // An end stands on one lump, and each piece keeps a face of it.
     let apart: Vec<_> = asks
         .iter()
+        .copied()
         .filter(|(id, _)| {
             body.face(*id).is_some_and(|end| {
                 lumps(&made.body, &carried(made, &own_faces(body, end))).len() > 1
@@ -666,6 +666,21 @@ pub(super) fn parted(
     if apart.is_empty() {
         return Ok(Vec::new());
     }
+    parting(body, &apart, cx)
+}
+
+/// Those of `asks`, ends whose lump of `body` their pull left in more than one piece, that came past no face that
+/// faces as the end does ([`parted`]).
+///
+/// # Errors
+///
+/// That of the reading of the nets.
+pub(crate) fn parting(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let zone = body.resolution().zone().mm();
     let analytic = read(body, asks, cx)?;
     let b = analytic.as_ref().unwrap_or(body);
     let passes = |&&(id, d): &&(FaceId, Length)| {
@@ -673,15 +688,15 @@ pub(super) fn parted(
             .and_then(|end| level(end, b, -1.))
             .is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()))
     };
-    Ok(apart
-        .into_iter()
+    Ok(asks
+        .iter()
         .filter(|ask| !passes(ask))
         .map(|&(id, _)| id)
         .collect())
 }
 
 /// The faces that `made` leaves of `stock`.
-pub(super) fn carried(made: &Done<Moved>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+pub(super) fn carried<C>(made: &Done<C>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     let kept = |&f: &FaceId| made.changes.faces.kept(f);
     stock.iter().flat_map(kept).collect()
 }

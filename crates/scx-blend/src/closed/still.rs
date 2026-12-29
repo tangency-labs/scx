@@ -197,7 +197,7 @@ pub(super) fn turned(
         return Ok(None);
     };
     let mut rails = vec![Rail3::Curve(spine)];
-    rails.insert(pk, Rail3::Point);
+    rails.insert(pk, Rail3::Point(tip.1));
     Ok(Some(Turned {
         centre: Some(c),
         blend,

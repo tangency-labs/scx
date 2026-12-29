@@ -25,8 +25,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_prismatic::{
-    Depth, FeatureError, Featured, Hole, Layout, Leg, LegFault, Op, Orient, Pattern, PatternCause,
-    Pocket, Seed, Shape, Skip, Spacing, Stage, hole, pattern,
+    Depth, FeatureError, Featured, Hole, Layout, Leg, LegFault, MOST_INSTANCES, Op, Orient,
+    Pattern, PatternCause, Pocket, Seed, Shape, Skip, Spacing, Stage, hole, pattern,
 };
 use scx_testkit::bodies::made::block;
 
@@ -484,6 +484,69 @@ fn holes_along_a_path_cut_n_cylinders() {
         SLAB - 4.0 * PI * r * r * 20.0,
         "4 holes on a path",
     );
+}
+
+/// A count no pattern has is refused before its maps are made, whatever the layout: four thousand
+/// million of them would take hundreds of gigabytes, and an allocation that fails ends the process.
+/// The largest count is laid out.
+#[test]
+fn a_layout_has_a_largest_count() {
+    let zone = doc().resolution().zone().mm();
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let legs = [Leg::Line {
+        to: Point3::new(10.0, 0.0, 0.0),
+    }];
+    let layouts = |count: u32| {
+        [Spacing::Fill, Spacing::Step(1e-9)].map(|spacing| {
+            [
+                Layout::Linear { step: x, count },
+                Layout::Grid {
+                    steps: [x, y],
+                    counts: [count, 1],
+                },
+                Layout::Grid {
+                    steps: [x, y],
+                    counts: [1, count],
+                },
+                Layout::Circular {
+                    origin: Point3::ORIGIN,
+                    axis: z,
+                    count,
+                    spacing,
+                },
+                Layout::Path {
+                    start: Point3::ORIGIN,
+                    legs: &legs,
+                    count,
+                    spacing,
+                    orient: Orient::Follow,
+                },
+            ]
+        })
+    };
+    let most = MOST_INSTANCES;
+    for count in [u32::MAX, 1 << 31, most + 1] {
+        for l in layouts(count).iter().flatten() {
+            assert_eq!(l.maps(zone).unwrap_err(), PatternCause::Count, "{l:?}");
+        }
+    }
+    let grid = |n, m| Layout::Grid {
+        steps: [x, y],
+        counts: [n, m],
+    };
+    for (n, m) in [(65_535, 65_537), (1 << 16, 1 << 16), (1025, 1024)] {
+        assert_eq!(grid(n, m).maps(zone).unwrap_err(), PatternCause::Count);
+    }
+    for l in [
+        Layout::Linear {
+            step: x,
+            count: most,
+        },
+        grid(1024, 1024),
+    ] {
+        assert_eq!(l.maps(zone).unwrap().len(), most as usize, "{l:?}");
+    }
 }
 
 #[test]

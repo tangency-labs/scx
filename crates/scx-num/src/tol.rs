@@ -314,6 +314,32 @@ pub fn coincidence_reach_3d(res: Resolution, a: Accuracy, b: Accuracy, size: f64
     coincident(res, a, b) + rounding_of_copies(size)
 }
 
+/// [`rounding_of_copies`] along one direction: how far the distance between two places parted along `n` can
+/// stand off the true one by the rounding of both. `at` is the largest `|x|`, the largest `|y|` and the largest `|z|`
+/// of the body they are places of, each for itself: a floor `25 - 24.99999` thick stands at zero with the rounding
+/// of the 25. A coordinate counts by its share of `n`, so how far out a floor lies along its own plane adds
+/// nothing. `n` needs no unit length; one of no length, or a term that is not finite, gives NaN.
+#[must_use]
+pub fn rounding_along(n: Vec3, at: [f64; 3]) -> Length {
+    let [x, y, z] = at;
+    let sum = n.x.abs() * x.abs() + n.y.abs() * y.abs() + n.z.abs() * z.abs();
+    Length::from_mm(gamma(32) * sum / n.length())
+}
+
+/// The least distance at which two places parted along `n` are two: the resolution, less the
+/// rounding of both ([`rounding_along`], twice). A wall, a floor, a gap or an edge exactly the resolution long stays
+/// (Brett's D190, 12-28); drawn in doubles it is a rounding over or under it, so what is under by no more
+/// than that rounding counts as at it. For objects known no worse than the resolution: one that
+/// states a wider accuracy is held to that ([`coincidence_reach_3d`]).
+///
+/// `None` where it cannot be told: the rounding is a sixteenth of the resolution or more, or a term is not
+/// finite. Never read as apart.
+#[must_use]
+pub fn least_apart_along(res: Resolution, n: Vec3, at: [f64; 3]) -> Option<Length> {
+    let (zone, off) = (res.zone().mm(), 2.0 * rounding_along(n, at).mm());
+    (off < zone / 16.0).then(|| Length::from_mm(zone - off))
+}
+
 /// The largest distance at which two places held to tolerance `zone` are one place: that
 /// tolerance and the rounding of the copies past it, `size` the largest coordinate of either
 /// place. Not upstream. For a site where the body's own tolerances decide, so the contact

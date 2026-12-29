@@ -34,7 +34,10 @@ use scx_brep::{
     Brep, EdgeId, FaceId, FinishCause, GeometryCause, RegionId, ShellId, StructureCause,
 };
 use scx_num::error::ErrorKind;
-use scx_record::{Limits, ReadCause, ReadError, decode, encode, write_text};
+use scx_record::{
+    Limits, ReadCause, ReadError, Reader, Record, TextReader, decode, encode, write_text,
+};
+use scx_surface::Surface;
 use scx_testkit::bodies::Kind;
 
 // ---- the probe ---------------------------------------------------------------------------
@@ -771,6 +774,89 @@ fn counts_past_the_input_are_refused_cheaply() {
         decode(&bytes, &doc(), Limits::new(11)).unwrap_err().kind(),
         ErrorKind::Exhausted
     );
+}
+
+/// A surface read inside another ends at the reader's cap, however deep the input goes on: an
+/// offset's base and a blend's support may each be another offset or blend, a level for a few
+/// bytes or one, and a million of them are refused by name and do not end the process. The stack
+/// is Windows' main thread's and a wasm module's, a mebibyte.
+#[test]
+fn surfaces_nested_without_end_are_refused() {
+    // the tag of each kind that starts with another surface, and its fields before it
+    let (offset, blend) = (
+        (
+            9_u8,
+            "offset
+false false
+",
+        ),
+        (
+            6_u8, "blend
+",
+        ),
+    );
+    let (net, coarse) = (
+        (
+            8_u8,
+            "blend_net
+",
+        ),
+        (
+            15_u8,
+            "blend_coarse
+",
+        ),
+    );
+    let (across, revolved) = (
+        (
+            11_u8,
+            "blend_across
+",
+        ),
+        (
+            14_u8,
+            "blend_revolved
+",
+        ),
+    );
+    let levels = [
+        vec![offset],
+        vec![blend],
+        vec![net, offset],
+        vec![coarse, across, revolved, blend],
+    ];
+    let run = move || {
+        for level in &levels {
+            for (n, refused) in [(1_000_000, true), (32, true), (31, false)] {
+                let (mut bytes, mut text) = (Vec::new(), String::new());
+                for (code, word) in level.iter().cycle().take(n) {
+                    bytes.push(*code);
+                    if *code == 9 {
+                        bytes.extend([0, 0]);
+                    }
+                    text += word;
+                }
+                for e in [
+                    Surface::take(&mut Reader::new(&bytes)).unwrap_err(),
+                    Surface::take(&mut TextReader::new(&text)).unwrap_err(),
+                ] {
+                    if refused {
+                        assert_eq!((e.name(), e.kind()), ("too_deep", ErrorKind::Exhausted));
+                        assert!(e.at < 32 * 40, "{level:?}, {n}: at {}", e.at);
+                    } else {
+                        // the innermost is let in, and there the input ends
+                        assert_ne!(e.name(), "too_deep", "{level:?}, {n}");
+                    }
+                }
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

@@ -29,6 +29,8 @@
 //!   where the first derivative vanishes;
 //! - edits by value: [`Curve::restrict`], [`Curve::reversed`] and [`Curve::transformed`]
 //!   (with the parameter's [`ParamShift`]), and `restrict` and `reversed` on [`Curve2`];
+//! - [`certificate`]: proofs that a NURBS curve lies on a circle, turns one way about an axis
+//!   and sweeps an angle there;
 //! - [`CurveError`]: why one cannot be built, restricted or transformed, or a query not
 //!   answered.
 //!
@@ -52,6 +54,7 @@ mod as_arc;
 mod axial;
 mod blend;
 pub mod boost_line;
+pub mod certificate;
 mod chart;
 pub mod chart_invert;
 pub mod circle_gap;

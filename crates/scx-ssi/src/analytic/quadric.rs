@@ -76,7 +76,12 @@ use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
 /// Two curved surfaces off one axis (module docs), `ra` and `rb` their revolutions and
-/// `clip` their extents: `General` for every other pair.
+/// `clip` their extents: `General` for every other pair. `nodes` is set where the answer is that of
+/// two cylinders given as the ellipses that cross in two nodes, and by no other route.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents, how it is read and what it was given as"
+)]
 pub(super) fn pair(
     (a, ae): (&Surface, &Extent2d),
     b: &Surface,
@@ -85,6 +90,7 @@ pub(super) fn pair(
     tol: f64,
     zone: f64,
     lens: ThinLens,
+    nodes: &mut bool,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
         return answer;
@@ -123,7 +129,9 @@ pub(super) fn pair(
                 }
             })
         }
-        (Surface::Cylinder(_), Surface::Cylinder(_)) => cylinders((a, ae), [ra, rb], clip, tol),
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => {
+            cylinders((a, ae), [ra, rb], clip, tol, nodes)
+        }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {
                 // A cone and a cylinder sharing a generator (PF1996). perf: a few dot
@@ -718,7 +726,7 @@ fn common_apex(
 /// The linear `L(x) = g . (x - O) + c` of a cylinder or cone about a sphere centred at `O`
 /// on its axis (module docs), `g = s z` along the axis's unit direction `z`.
 #[derive(Clone, Copy, Debug)]
-struct Polar {
+pub(super) struct Polar {
     z: Vec3,
     s: f64,
     c: f64,
@@ -789,12 +797,14 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
 /// else the section itself ([`crossing`]). Decided by where the branches run, not by how near the
 /// two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass each other 0.08 mm apart,
 /// and cut as if they crossed a face there had two sides (PF7179). Pairs that are not nearly equal
-/// ([`crossing::Pair::of`]) are the general method's.
+/// ([`crossing::Pair::of`]) are the general method's. `nodes` as [`pair`]'s: every step that may still
+/// decline the ellipses, their planes, the branch points and the clipping, is behind it.
 fn cylinders(
     (a, ae): (&Surface, &Extent2d),
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
+    nodes: &mut bool,
 ) -> Closed<Intersection> {
     let Some(pair) = crossing::Pair::of(ra, rb, tol) else {
         return Closed::General;
@@ -806,7 +816,9 @@ fn cylinders(
     let near = pair.node(tol);
     let stored = near.is_none() && (clip.capture()).is_some_and(|c| pair.stored([ra, rb], tol, c));
     if !stored && pair.touches(tol) {
-        return miller_goldman((a, ae), [ra, rb], clip, tol);
+        let answer = miller_goldman((a, ae), [ra, rb], clip, tol);
+        *nodes = matches!(answer, Closed::Solved(_));
+        return answer;
     }
     if near.is_none() && !stored {
         return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
@@ -840,7 +852,31 @@ fn cylinders(
             }
         }
     }
+    *nodes = matches!(answer, Closed::Solved(_));
     answer
+}
+
+/// The sphere inscribed in `ra` at the axes' common normal, its centre, radius and polar, where `rb`'s is the same
+/// within the tolerance: the pairs [`miller_goldman`] takes.
+pub(super) fn one_inscribed([ra, rb]: [&Revolution; 2], tol: f64) -> Option<(Point3, f64, Polar)> {
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let w = za.cross(zb);
+    let ww = w.dot(w);
+    if ww == 0.0 {
+        return None;
+    }
+    // The axes' nearest points.
+    let between = rb.axes.o - ra.axes.o;
+    let o = ra.axes.o + za * (between.dot(zb.cross(w)) / ww);
+    let ob = rb.axes.o + zb * (between.dot(za.cross(w)) / ww);
+    let ((rho, la), (rho_b, _)) = (inscribed(ra, o)?, inscribed(rb, ob)?);
+    // The sections lie on `a` and within the move of `b`: a move at the tolerance itself
+    // leaves them that far from `b` plus the rounding of evaluating them, past its reach,
+    // so the move must clear the tolerance by that rounding (one place or two at the
+    // boundary is the general path's).
+    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
+    let past = o.distance(ob) + (rho - rho_b).abs() > tol - rounding;
+    (!past).then_some((o, rho, la))
 }
 
 /// Two cylinders or cones sharing an inscribed sphere within the tolerance: `a`'s sections
@@ -851,27 +887,10 @@ fn miller_goldman(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Closed<Intersection> {
-    let (za, zb) = (ra.axes.z, rb.axes.z);
-    let w = za.cross(zb);
-    let ww = w.dot(w);
-    if ww == 0.0 {
-        return Closed::General;
-    }
-    // The axes' nearest points.
-    let between = rb.axes.o - ra.axes.o;
-    let o = ra.axes.o + za * (between.dot(zb.cross(w)) / ww);
-    let ob = rb.axes.o + zb * (between.dot(za.cross(w)) / ww);
-    let (Some((rho, la)), Some((rho_b, _))) = (inscribed(ra, o), inscribed(rb, ob)) else {
+    let Some((o, rho, la)) = one_inscribed([ra, rb], tol) else {
         return Closed::General;
     };
-    // The sections lie on `a` and within the move of `b`: a move at the tolerance itself
-    // leaves them that far from `b` plus the rounding of evaluating them, past its reach,
-    // so the move must clear the tolerance by that rounding (one place or two at the
-    // boundary is the general path's).
-    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
-    if o.distance(ob) + (rho - rho_b).abs() > tol - rounding {
-        return Closed::General;
-    }
+    let zb = rb.axes.z;
     // `b` moved onto `o` with the sphere's radius: its polar there.
     let lb = match rb.form {
         Form::Cylinder { .. } => Polar {

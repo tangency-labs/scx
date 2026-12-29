@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::product::{self, ProductStructure, representation_params};
 use scx_p21::{Exchange, Instance, Param};
 
+use super::holds::contents;
 use super::{Long, Presentation, Style, surface};
 use crate::callouts::{definition_of, refs};
 use crate::products::Related;
-use crate::{tessellated, unused};
+use crate::tessellated;
 
 pub(super) const OVERRIDE: &str = "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM";
 
@@ -51,8 +52,16 @@ pub(super) struct Contexts {
     paths: OnceCell<Paths>,
     /// The members of each presentation, layer and body asked about.
     members: BTreeMap<u64, BTreeSet<u64>>,
-    /// The visits made below the bodies asked about, of [`MAX_VISITS`].
+    below: Below,
+}
+
+/// The walk below the bodies asked about.
+#[derive(Default)]
+struct Below {
+    /// The visits made, of [`MAX_VISITS`].
     visited: usize,
+    /// What each entity visited holds ([`contents`]), its lists read once for every body.
+    held: BTreeMap<u64, Vec<u64>>,
 }
 
 impl Contexts {
@@ -91,11 +100,11 @@ impl Contexts {
             return on.contains(&styled) || on.contains(&item);
         }
         if product::body_kind(e.name()).is_some() {
-            let visited = &mut self.visited;
+            let below = &mut self.below;
             return self
                 .members
                 .entry(rep)
-                .or_insert_with(|| within(ex, rep, visited))
+                .or_insert_with(|| below.within(ex, rep))
                 .contains(&item);
         }
         shape(e)
@@ -500,51 +509,27 @@ impl Paths {
     }
 }
 
-/// The body `body` and what it holds, as far as `visited` stays under [`MAX_VISITS`].
-fn within(ex: &Exchange, body: u64, visited: &mut usize) -> BTreeSet<u64> {
-    let mut seen = BTreeSet::new();
-    let mut open = vec![body];
-    while let Some(id) = open.pop() {
-        if *visited >= MAX_VISITS {
-            break;
+impl Below {
+    /// The body `body` and what it holds, as far as the visits stay under [`MAX_VISITS`].
+    fn within(&mut self, ex: &Exchange, body: u64) -> BTreeSet<u64> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![body];
+        while let Some(id) = open.pop() {
+            if self.visited >= MAX_VISITS {
+                break;
+            }
+            self.visited += 1;
+            if seen.insert(id)
+                && let Some(e) = ex.get(id)
+            {
+                open.extend(
+                    self.held
+                        .entry(id)
+                        .or_insert_with(|| contents(ex, e))
+                        .iter(),
+                );
+            }
         }
-        *visited += 1;
-        if seen.insert(id)
-            && let Some(e) = ex.get(id)
-        {
-            open.extend(contents(ex, e));
-        }
+        seen
     }
-    seen
-}
-
-/// Follow containment only. In particular a mesh's link to exact geometry
-/// and a mapped item's source representation are not children of the item.
-fn contents(ex: &Exchange, e: &Instance) -> Vec<u64> {
-    if tessellated::is_item(e) {
-        return tessellated::items_of(e)
-            .iter()
-            .filter_map(Param::as_ref_id)
-            .filter(|&id| ex.get(id).is_some_and(tessellated::is_item))
-            .collect();
-    }
-    let geometry = |child: &Instance| {
-        child.records().iter().any(|r| {
-            let name = r.name.as_str();
-            matches!(name, "DIRECTION" | "CARTESIAN_POINT")
-                || unused::CURVES.contains(&name)
-                || unused::SURFACES.contains(&name)
-                || (unused::THROUGH.contains(&name)
-                    && !matches!(
-                        name,
-                        "MAPPED_ITEM" | "REPRESENTATION_MAP" | "SYMBOL_REPRESENTATION_MAP"
-                    ))
-        })
-    };
-    e.records()
-        .iter()
-        .flat_map(|r| &r.params)
-        .flat_map(unused::refs)
-        .filter(|&id| ex.get(id).is_some_and(geometry))
-        .collect()
 }

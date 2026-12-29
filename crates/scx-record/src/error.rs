@@ -130,6 +130,13 @@ pub enum ReadCause {
         /// The cap.
         limit: u32,
     },
+    /// A surface is read inside more others than the format's cap for it: an offset's base, a
+    /// blend's support or a face it rolled off, each of which may be another offset or blend.
+    /// [`ErrorKind::Exhausted`]: a level costs a byte on the wire and a frame each of the stack.
+    TooDeep {
+        /// The cap.
+        limit: u32,
+    },
     /// A frame's axes as read are not a frame ([`Frame::from_axes`]): its cause.
     ///
     /// [`Frame::from_axes`]: scx_num::frame::Frame::from_axes
@@ -273,7 +280,7 @@ impl ReadCause {
                     ErrorKind::Unsupported
                 }
             }
-            Self::TooMany { .. } => ErrorKind::Exhausted,
+            Self::TooMany { .. } | Self::TooDeep { .. } => ErrorKind::Exhausted,
         }
     }
 
@@ -291,6 +298,7 @@ impl ReadCause {
             Self::NonFinite => "non_finite",
             Self::BadRun => "bad_run",
             Self::TooMany { .. } => "too_many",
+            Self::TooDeep { .. } => "too_deep",
             Self::Frame(_) => "bad_frame",
             Self::Curve(_) => "bad_curve",
             Self::Surface(_) => "bad_surface",
@@ -331,6 +339,9 @@ impl fmt::Display for ReadCause {
             Self::BadRun => f.write_str("a run of deleted slots is empty, doubled or too long"),
             Self::TooMany { count, limit } => {
                 write!(f, "a table claims {count} slots, over the limit of {limit}")
+            }
+            Self::TooDeep { limit } => {
+                write!(f, "a surface lies inside others over the limit of {limit} deep")
             }
             Self::Frame(_) => f.write_str("a frame record is no frame"),
             Self::Curve(_) => f.write_str("a curve record does not build"),
@@ -468,6 +479,12 @@ pub enum WriteCause {
         /// The cap.
         limit: u32,
     },
+    /// A surface inside more others than the format's cap for it, which a reader refuses
+    /// ([`ReadCause::TooDeep`]). [`ErrorKind::Exhausted`], as the reader's.
+    TooDeep {
+        /// The cap.
+        limit: u32,
+    },
 }
 
 impl WriteCause {
@@ -476,7 +493,9 @@ impl WriteCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NonFinite => ErrorKind::Refused,
-            Self::TooLong { .. } | Self::TooMany { .. } => ErrorKind::Exhausted,
+            Self::TooLong { .. } | Self::TooMany { .. } | Self::TooDeep { .. } => {
+                ErrorKind::Exhausted
+            }
             Self::MixedRational { .. } => ErrorKind::Defect,
             Self::NoRecord { .. } => ErrorKind::Unsupported,
         }
@@ -491,6 +510,7 @@ impl WriteCause {
             Self::MixedRational { .. } => "mixed_rational",
             Self::NoRecord { .. } => "no_record",
             Self::TooMany { .. } => "too_many",
+            Self::TooDeep { .. } => "too_deep",
         }
     }
 }
@@ -507,6 +527,12 @@ impl fmt::Display for WriteCause {
             Self::NoRecord { record } => write!(f, "this {record} kind has no record"),
             Self::TooMany { count, limit } => {
                 write!(f, "{count} entries are over the format's cap of {limit}")
+            }
+            Self::TooDeep { limit } => {
+                write!(
+                    f,
+                    "a surface lies inside others over the format's cap of {limit} deep"
+                )
             }
         }
     }
@@ -528,6 +554,7 @@ impl scx_brep::Located for ReadCause {
             | Self::NonFinite
             | Self::BadRun
             | Self::TooMany { .. }
+            | Self::TooDeep { .. }
             | Self::Frame(..)
             | Self::Curve(..)
             | Self::Surface(..)

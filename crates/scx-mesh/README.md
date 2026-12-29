@@ -30,8 +30,8 @@ Meshes made from a body come from [scx-tess](../scx-tess/README.md).
 - Builds on [scx-num](../scx-num/README.md), [scx-algo](../scx-algo/README.md),
   [scx-curve](../scx-curve/README.md), [scx-surface](../scx-surface/README.md),
   [scx-planar](../scx-planar/README.md), [scx-brep](../scx-brep/README.md),
-  [scx-mass](../scx-mass/README.md), [scx-tess](../scx-tess/README.md),
-  [scx-boolean](../scx-boolean/README.md) and [scx-make](../scx-make/README.md).
+  [scx-mass](../scx-mass/README.md), [scx-boolean](../scx-boolean/README.md) and
+  [scx-make](../scx-make/README.md).
 - Used by [scx-step](../scx-step/README.md), [scx-paths](../scx-paths/README.md) and
   [scx-hybrid](../scx-hybrid/README.md).
 

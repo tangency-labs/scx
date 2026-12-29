@@ -1608,7 +1608,26 @@ pub(super) fn coaxial_lens(
     be: &Extent2d,
     tol: Length,
     zone: f64,
+    how: (ThinLens, Places),
+) -> Closed<Intersection> {
+    coaxial_told(a, ae, b, be, tol, zone, how, &mut false)
+}
+
+/// [`coaxial_lens`], and whether its answer is two cylinders' given as two nodes (`super::quadric::pair`):
+/// what [`super::necks`] reads, so that it says of a pair what the pair is given.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents, how it is read and what it was given as"
+)]
+pub(super) fn coaxial_told(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: Length,
+    zone: f64,
     (lens, places): (ThinLens, Places),
+    nodes: &mut bool,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     let (Some(pa), Some(pb), Some(ra), Some(rb)) = (
@@ -1631,9 +1650,9 @@ pub(super) fn coaxial_lens(
         }
     }
     // Off one axis; a pair the quadrics leave open may still be told by its least distance.
-    let off_axis = || {
+    let mut off_axis = || {
         let clip = Clip::new(pa, pb, tol).placed(places, zone);
-        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens) {
+        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens, nodes) {
             Closed::General => {
                 let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
                 let delta = on_axis(&ra.axes, rb.axes.o).1 + tilt * rb.reach;

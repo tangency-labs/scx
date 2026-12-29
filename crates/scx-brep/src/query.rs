@@ -151,6 +151,25 @@ impl FaceRecord {
         Ok(slot.get_or_init(|| Box::new(made)))
     }
 
+    /// Reads the record's region, `pay` asked before each step of it ([`Face::read_region_within`]).
+    pub(crate) fn region_by<E>(&self, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
+        for u in self.loops.iter().flat_map(|l| &l.uses) {
+            pay(crate::boundary::outline_work(&u.geom) as u64)?;
+        }
+        pay(crate::boundary::undone_work(self) as u64)?;
+        self.boundary_by(pay).map(|_| ())
+    }
+
+    /// [`Face::read_region_within`] of the record.
+    pub(crate) fn region_within(&self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
+        self.region_by(|units| {
+            stop.check()?;
+            // a boundary read before is asked for whole: it ends at the unit a first read ends at
+            budget.charge(units.min(budget.remaining().saturating_add(1)))?;
+            Ok(())
+        })
+    }
+
     /// A cache hit must fail at the same unit as a cold search, even
     /// when the remaining grant covers only part of the recorded work.
     fn extent_within(
@@ -543,7 +562,8 @@ impl Face<'_> {
 
     /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
     /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
-    /// has filled it or not: 1 for each use, and the control points of its pcurve.
+    /// has filled it or not: 1 for each use, and the control points of its pcurve, then what [`Face::uv_box_by`]
+    /// tells.
     ///
     /// perf: with no meter those are not counted, so a box that is filled and not cut is read off.
     fn net_cover_past_by<E, F: FnMut(u64) -> Result<(), E>>(
@@ -557,6 +577,7 @@ impl Face<'_> {
             for u in self.uses() {
                 charge(1 + u.geom().stored_points())?;
             }
+            self.uv_box_by(&mut *charge)?;
         }
         let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
         let Some(reach) = self.uv_reach_by(&mut charge)? else {
@@ -613,8 +634,8 @@ impl Face<'_> {
     /// that is read for the plane already, and to read it again costs the loops' stored numbers once more.
     ///
     /// `charge` is told before each read how much it is. A plane costs nothing. A net costs 1 for each use of the
-    /// face and the control points of its pcurve, for the loops' box; what [`Face::uv_reach_by`] tells; and the
-    /// net's own weights, where the face runs on past it, and control points. All that is the same whether an earlier read has
+    /// face and the control points of its pcurve, for the loops' box, and what [`Face::uv_box_by`] tells of finding it;
+    /// what [`Face::uv_reach_by`] tells; and the net's own weights, where the face runs on past it, and control points. All that is the same whether an earlier read has
     /// filled the box or not.
     ///
     /// # Errors
@@ -752,6 +773,19 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_box(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uv_box()
+    }
+
+    /// Pays for reading the face's region ([`Face::uv_box`], [`Face::contains_uv`],
+    /// [`Face::side_of_cell`]) and fills what those keep, so that the reads after it are short: the
+    /// passes over its uses and their stored points, then each enclosure of a part of a pcurve as
+    /// [`Face::uv_box_by`] tells it. The sum is the same whether or not an earlier read has filled it.
+    /// `stop` is polled before each; an interrupted read keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn read_region_within(self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
+        self.rec.region_within(budget, stop)
     }
 
     /// [`Face::uv_box`] for a caller that pays for it or may stop it: the boundary it is read from is

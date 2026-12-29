@@ -110,7 +110,12 @@ pub enum Leg {
     },
 }
 
-/// Where the instances lie. Counts include the seed.
+/// The most instances a layout has, its seed included, in all of its directions together: more are
+/// refused ([`PatternCause::Count`]) before any is laid out, since a map takes memory for each and
+/// a count is only a number.
+pub const MOST_INSTANCES: u32 = 1 << 20;
+
+/// Where the instances lie. Counts include the seed, and are at most [`MOST_INSTANCES`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Layout<'a> {
@@ -197,7 +202,7 @@ impl LegFault {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum PatternCause {
-    /// A count of zero, or a grid whose instances do not fit a `u32`. [`ErrorKind::Refused`].
+    /// A count of zero, or more than [`MOST_INSTANCES`] in all. [`ErrorKind::Refused`].
     Count,
     /// A linear or grid step not finite or no longer than the resolution.
     /// [`ErrorKind::Refused`].
@@ -315,7 +320,7 @@ impl Layout<'_> {
         let maps = match *self {
             Self::Linear { step, count } => {
                 check_step(step, zone)?;
-                (0..nonzero(count)?)
+                (0..counted(count)?)
                     .map(|i| Affine::translation(step * f64::from(i)))
                     .collect()
             }
@@ -323,10 +328,8 @@ impl Layout<'_> {
                 for s in steps {
                     check_step(s, zone)?;
                 }
-                let (n, m) = (nonzero(counts[0])?, nonzero(counts[1])?);
-                if n.checked_mul(m).is_none() {
-                    return Err(PatternCause::Count);
-                }
+                let [n, m] = counts;
+                counted(n.checked_mul(m).ok_or(PatternCause::Count)?)?;
                 (0..m)
                     .flat_map(|j| {
                         (0..n).map(move |i| {
@@ -341,7 +344,7 @@ impl Layout<'_> {
                 count,
                 spacing,
             } => {
-                let n = nonzero(count)?;
+                let n = counted(count)?;
                 if !(origin.is_finite() && axis.is_finite()) || axis.normalized().is_none() {
                     return Err(PatternCause::Axis);
                 }
@@ -369,7 +372,7 @@ impl Layout<'_> {
                 count,
                 spacing,
                 orient,
-            } => path_maps(start, legs, nonzero(count)?, spacing, orient, zone)?,
+            } => path_maps(start, legs, counted(count)?, spacing, orient, zone)?,
         };
         for (i, m) in maps.iter().enumerate() {
             if !m.is_finite() {
@@ -380,8 +383,9 @@ impl Layout<'_> {
     }
 }
 
-fn nonzero(count: u32) -> Result<u32, PatternCause> {
-    if count == 0 {
+/// `count`, from one to [`MOST_INSTANCES`].
+fn counted(count: u32) -> Result<u32, PatternCause> {
+    if count == 0 || count > MOST_INSTANCES {
         Err(PatternCause::Count)
     } else {
         Ok(count)

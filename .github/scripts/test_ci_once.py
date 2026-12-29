@@ -173,7 +173,7 @@ class Jobs(unittest.TestCase):
         for k in ({"event": "pull_request", "ref": "refs/pull/5/merge"}, {"repo": "someone/scx"}, {"ref": "refs/heads/ci/area-x"}):
             self.assertEqual(ran(twin="true", **k, **self.FULL), {"gate", "lint"} | SUITES | TESTS, k)
         for ref in ("refs/heads/main", "refs/heads/ci/gate-1300"):
-            self.assertEqual(ran(ref=ref, twin="true", **self.FULL), {"gate", "lint", "fast", "bench-compile"} | SUITES | TESTS)
+            self.assertEqual(ran(ref=ref, twin="true", **self.FULL), {"gate", "lint", "fast", "bench-compile", "pack"} | SUITES | TESTS)
         self.assertEqual(ran(lint="failure", twin="true", **self.FULL), {"gate", "lint"})
         light = {"light": "true", "lab": "false", "view": "true", "pin": "false"}
         self.assertEqual(ran(twin="true", **light), {"gate", "lint-static", "lab-view"})

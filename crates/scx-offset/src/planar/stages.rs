@@ -1000,10 +1000,13 @@ mod tests {
     /// budget.
     #[test]
     fn the_work_of_every_stage_is_reported() {
+        use scx_brep::Changes;
+        use scx_brep::op::{Cx, Done, Report, Warning};
+        type Built = (Brep, Changes, Vec<Warning>);
         let doc = Document::default();
         let plain = &mut scx_brep::op::PlainCx::new();
         let cx = &mut plain.cx(&doc);
-        let block = |lo: [f64; 3], size: [f64; 3], cx: &mut scx_brep::op::Cx<'_>| {
+        let block = |lo: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
             let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
             scx_make::block(&at, size.map(Length::from_mm), cx)
                 .unwrap()
@@ -1017,25 +1020,33 @@ mod tests {
         let all = |b: &Brep, d: f64| -> Vec<(FaceId, Length)> {
             b.faces().map(|f| (f.id(), Length::from_mm(d))).collect()
         };
-        // Each stage's body is checked on the same budget.
-        let gate = |b: &mut Brep, total: &mut Budget, cx: &mut scx_brep::op::Cx<'_>| {
-            cx.metered(total, |cx| crate::join::gate(b, cx)).unwrap();
-        };
+        // Each stage's body is checked on the same budget, and what closed in it named: a hole that closes just
+        // where the stage ends is looked at for what is left of it.
+        let checked =
+            |from: &Brep, asks: &[_], built: Built, total: &mut Budget, cx: &mut Cx<'_>| {
+                let mut b = built.0;
+                cx.metered(total, |cx| crate::join::gate(&mut b, cx))
+                    .unwrap();
+                let done = Done::new(b, built.1, Report::empty(0));
+                crate::used_up::closures(from, asks, &done, total, cx.stop).unwrap();
+                done.body
+            };
         let total = &mut Budget::unlimited();
         let (mut body, mut left, mut splits) = (b.clone(), 5., 0);
         loop {
-            match planar_offset(&body, &all(&body, left), Some(BETWEEN), total, cx).unwrap() {
+            let now = all(&body, left);
+            match planar_offset(&body, &now, Some(BETWEEN), total, cx).unwrap() {
                 Some(Planar::Closes { at }) => {
                     let now = all(&body, left * at);
                     let made = planar_offset(&body, &now, Some(BETWEEN), total, cx).unwrap();
                     let Some(Planar::Solid(built)) = made else {
                         panic!("a stage is split again")
                     };
-                    (body, left, splits) = (built.0, left * (1. - at), splits + 1);
-                    gate(&mut body, total, cx);
+                    body = checked(&body, &now, *built, total, cx);
+                    (left, splits) = (left * (1. - at), splits + 1);
                 }
-                Some(Planar::Solid(mut built)) => {
-                    gate(&mut built.0, total, cx);
+                Some(Planar::Solid(built)) => {
+                    checked(&body, &now, *built, total, cx);
                     break;
                 }
                 _ => panic!("refused"),
@@ -1053,6 +1064,6 @@ mod tests {
         let mut report = done.report;
         assert!(!report.closed.is_empty());
         report.closed.clear();
-        assert_eq!(report, scx_brep::op::Report::empty(total.used()));
+        assert_eq!(report, Report::empty(total.used()));
     }
 }

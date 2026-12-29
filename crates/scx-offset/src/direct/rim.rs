@@ -838,7 +838,7 @@ pub(super) fn flats(
     // A move that goes from closing to closing (`crate::between`) takes these bevels
     // out in their turn, and with them one that closes only where the move ends.
     if let Some(asks) = super::levels(body, faces, request)
-        && super::walked(body, &asks, budget, cx)?
+        && super::walked(body, &asks, &mut Vec::new(), budget, cx)?
     {
         return Ok(None);
     }
@@ -1158,7 +1158,8 @@ mod tests {
         let asks: Vec<_> = ends.iter().map(|&f| (f, Length::from_mm(-1.4))).collect();
         let mut budget = Budget::unlimited();
         let cx = &mut PlainCx::new();
-        let taken = crate::direct::walked(b, &asks, &mut budget, &mut cx.cx(&doc)).unwrap();
+        let taken = crate::direct::walked(b, &asks, &mut Vec::new(), &mut budget, &mut cx.cx(&doc))
+            .unwrap();
         assert!(!taken);
         budget.used()
     }

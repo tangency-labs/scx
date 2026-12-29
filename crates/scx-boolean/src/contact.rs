@@ -54,7 +54,7 @@ use crate::faceface::{read_spindles, spindle_torus};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::over_seam::{OverSeams, SeamMemo};
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::reading::Readings;
 use crate::sampled;
 use crate::together::together;
@@ -5320,18 +5320,27 @@ fn on_face(
     } else {
         false
     };
-    // PF10947: a cylinder's own seam over the neck of its section with a nearly equal cylinder. The
-    // branches pass farther apart there than the reach, so the seam is cut where each crosses it.
-    // Read as one touch it ran on uncut through the piece the other body takes away.
-    // perf: once per seam of a cylinder with a touch on another: arithmetic on the two frames.
+    // A seam can dip less than the reach between two branches of the section (#698): it is
+    // split where each crosses it. One that passes as close outside, the section off it, meets
+    // nothing: a place on it there would be on neither body's edge.
+    let past = if let (Curve::Line(l), Surface::Cylinder(_)) = (curve, fc.surface()) {
+        (touched.apart()).seam_past(ops, (side, ed), (l, *interval), fc, reach, budget, stop)?
+    } else {
+        None
+    };
+    let clear = past == Some(SeamPast::Clear);
+    // PF10947: `seam_past` leaves walls that lean by no more than a hundredth to what is read of them here. Such a seam
+    // over the neck of the section is cut too where each branch crosses it, farther apart than the reach.
+    // perf: once per seam of a cylinder with a touch on another that leans so little: arithmetic on the two frames.
     // A seam has two fins, both of its one face; an open edge has one. No radial list is walked.
     let mut fins = ed.fins();
-    let seam_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
-        (true, 2, Some(x), Some(y)) if x.face == y.face => ops.of(side).face(x.face),
+    let slight_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
+        (true, 2, Some(x), Some(y)) if x.face == y.face => (ops.of(side).face(x.face))
+            .filter(|g| crate::own_crossing::lean_slightly(g.surface(), fc.surface())),
         _ => None,
     };
     let seam_crossed = |t: f64| {
-        seam_wall
+        slight_wall
             .and_then(|g| Some((g.surface(), g.uv_box()?)))
             .is_some_and(|(wall, over)| {
                 scx_ssi::analytic::seam_crossed(
@@ -5347,8 +5356,11 @@ fn on_face(
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        if !planes_cross && !seam_crossed(t) {
+        if !planes_cross && !matches!(past, Some(SeamPast::Cuts { .. })) && !seam_crossed(t) {
             return None;
+        }
+        if let Some(SeamPast::Cuts { at: Some(at), .. }) = past {
+            return crate::faceface::told_crossings(l, *interval, at, t, reach);
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)
     };
@@ -5514,6 +5526,10 @@ fn on_face(
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            } if clear => vec![],
             CurveSurfaceHit::Point {
                 t,
                 contact: HitContact::Tangent,
@@ -5740,6 +5756,8 @@ fn on_face(
                 // the axes, dropped).
                 // PF6253: a seam through the face beside its rim, apart from the wall that rim
                 // bounds, is on neither the rim nor a vertex of it.
+                // PF9974: but where that rim is a seam that crosses this one's wall at the same place, the
+                // two and the section meet in it, and the point is on both.
                 // PF7022: but where both walls end in a chamfer there, the two chamfers' own edges cross
                 // the curve the lens closes on, and may cross it at one place by both corners.
                 let past_both = touched.apart().meets_past_both(side, ed, fc);
@@ -5752,6 +5770,7 @@ fn on_face(
                             let rim = ops.of(fside).edge(x.0);
                             let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
                             !touched.apart().edge(side, e, walls)
+                                || (touched.apart()).cross_at_one(ops, side, [e, x.0], point, x.3)
                         });
                         list.is_empty()
                     }

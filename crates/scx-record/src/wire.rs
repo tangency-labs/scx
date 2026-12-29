@@ -267,6 +267,9 @@ pub trait Sink {
     fn f64(&mut self, v: f64) -> Result<(), WriteError>;
     /// Write an enum's tag.
     fn tag<T: Tag>(&mut self, t: T);
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new sink.
+    fn depth(&mut self) -> &mut u32;
     /// Start the next field on a new line. Layout only: binary writes nothing, and the
     /// reader states the same breaks with [`Source::line`].
     fn line(&mut self);
@@ -391,6 +394,9 @@ pub trait Source {
     fn f64(&mut self) -> Result<f64, ReadError>;
     /// Read an enum's tag, refusing one that names no variant.
     fn tag<T: Tag>(&mut self) -> Result<T, ReadError>;
+    /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
+    /// record alone; 0 in a new source.
+    fn depth(&mut self) -> &mut u32;
     /// The next field starts on a new line, as the writer's [`Sink::line`].
     fn line(&mut self);
     /// The record is over: refuse anything after it ([`ReadCause::Trailing`]).

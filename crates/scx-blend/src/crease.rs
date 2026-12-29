@@ -166,8 +166,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, boolean, boolean_given};
-use scx_brep::op::Cx;
+use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
 };
@@ -212,13 +212,14 @@ use crate::set_aside::Way;
 use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
-    Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeCorner, MadeFace, Overflow, Plan,
-    PlanError, RollWhy, Size, WallCause, law_at_wedge,
+    Bend, BlendAsk, CornerEvent, CornerKind, CornerRoute, EndKind, InsertError, MadeCorner,
+    MadeFace, Overflow, Plan, PlanError, RollWhy, Size, TurnKind, WallCause, law_at_wedge,
 };
 
 mod nets;
 mod own_seam;
 mod passed;
+mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
 mod past_touch;
@@ -228,6 +229,7 @@ pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
 pub(crate) use end_piece::past_its_piece;
+pub(crate) use past_rims::plate;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
 
@@ -723,6 +725,31 @@ pub(crate) fn crease(
     crease_stopped(body, plan, asks, overflow, (&[], &[]), budget, cx)
 }
 
+/// [`crease`] of a plan whose corners are routed (`routes`): two concave rounds whose turn is the
+/// mitre on the face may meet on that mitre past the face's rim too (row PF10771).
+///
+/// # Errors
+///
+/// [`crease`]'s.
+pub(crate) fn crease_routed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    routes: &[(VertexId, CornerRoute)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    sides::pay(routes.len(), budget, cx.stop)?;
+    let mitre = CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre));
+    let mitred = routes.iter().filter(|(_, r)| *r == mitre);
+    let given = Given {
+        mitred: mitred.map(|(v, _)| *v).collect(),
+        ..Given::default()
+    };
+    crease_given(body, plan, asks, overflow, &given, budget, cx)
+}
+
 /// [`crease`] with each round's region kept on the open side of the walls `stops` gives it
 /// ([`PastSide::stop`], row PF4948), a chamfer's section cut at its `floors` ([`Floor`]).
 ///
@@ -738,11 +765,40 @@ pub(crate) fn crease_stopped(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
+    let given = Given {
+        stops,
+        floors,
+        mitred: BTreeSet::new(),
+    };
+    crease_given(body, plan, asks, overflow, &given, budget, cx)
+}
+
+/// What the insert has decided of a plan before the crease trim takes it.
+#[derive(Default)]
+struct Given<'a> {
+    /// The walls over a round's end it stops on ([`crease_stopped`]).
+    stops: &'a [(EdgeId, StopWall)],
+    /// The floors a chamfer's section is cut at.
+    floors: &'a [Floor],
+    /// The turns whose two rounds meet on their mitre ([`crease_routed`]).
+    mitred: BTreeSet<VertexId>,
+}
+
+/// [`crease`] of what is `given`.
+fn crease_given(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    given: &Given<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
     // a ring of rounds on one net, whose rails leave it across its rim (row PF7501): no closed
     // form reads a turned section off a net, so the pin's own route takes it, its sheet traced
     // past the rim with its corners in it ([`crate::crease_sheet::ring_trim`]). Chosen from the
     // plan and the face's kind before anything is built
-    if stops.is_empty()
+    if given.stops.is_empty()
         && let Some(face) = crate::crease_sheet::net_ring(body, plan, asks)
     {
         let why = RollWhy::NetRing { face };
@@ -754,15 +810,7 @@ pub(crate) fn crease_stopped(
         });
     }
     let entry = Entry::Overflow;
-    let ready = match prepare(
-        body,
-        plan,
-        asks,
-        overflow,
-        (entry, stops, floors),
-        budget,
-        cx,
-    ) {
+    let ready = match prepare(body, plan, asks, overflow, (entry, given), budget, cx) {
         Ok(r) => r,
         // a round on a plane and a cone wall, decided from the geometry in closed form before
         // any march, with no cause to refuse or with its centres folding back past an end of
@@ -917,7 +965,7 @@ pub(crate) fn meet(
         plan,
         asks,
         overflow,
-        (Entry::Meet, &[], &[]),
+        (Entry::Meet, &Given::default()),
         budget,
         cx,
     )?;
@@ -1232,7 +1280,7 @@ pub(crate) fn walled_fill(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[], &[]),
+        (Entry::Overflow, &Given::default()),
         budget,
         cx,
     )?;
@@ -2542,16 +2590,132 @@ fn off_its_plane(
     Ok(None)
 }
 
+/// Before the asks are parted, whether two unequal rounds must go to the crease trim
+/// together (#649). Only the ask whose first foot is off the flat would go first.
+/// Read the same two sections as [`cut_rounds`] without building either blend.
+///
+/// # Errors
+///
+/// A failed section read, a spent budget or a stop.
+pub(crate) fn unequal_rims_meet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let [a, b] = asks else { return Ok(false) };
+    if plan.chains().len() != 2
+        || a.section != Section::Circle
+        || b.section != Section::Circle
+        || !matches!((&a.size, &b.size), (Size::Radius(r), Size::Radius(s)) if r != s)
+    {
+        return Ok(false);
+    }
+    // the two picks' own edges first, each a whole circle: a plan of anything else is not walked
+    let single = |c: &crate::plan::Planned| {
+        let [link] = c.chain().links() else {
+            return None;
+        };
+        let e = link.pieces().single()?;
+        let whole = c.bend() == Bend::Convex
+            && c.chain().is_closed()
+            && matches!(
+                body.edge(e)?.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+        whole.then_some((c.ask(), e, body.edge_face_pair(e)?))
+    };
+    let [first, second] = plan.chains() else {
+        return Ok(false);
+    };
+    let (Some(first), Some(second)) = (single(first), single(second)) else {
+        return Ok(false);
+    };
+    let surface = |f| body.face(f).map(scx_brep::Face::surface);
+    let flat = first
+        .2
+        .into_iter()
+        .find(|f| second.2.contains(f) && matches!(surface(*f), Some(Surface::Plane(_))));
+    let Some(face) = flat else { return Ok(false) };
+    let rims = [first, second];
+    let on_walls = rims.iter().all(|(_, _, pair)| {
+        let mut walls = pair.iter().filter(|&&f| f != face);
+        matches!(
+            (walls.next().and_then(|&w| surface(w)), walls.next()),
+            (Some(Surface::Cylinder(_)), None)
+        )
+    });
+    if !on_walls {
+        return Ok(false);
+    }
+    // one foot off the flat, of one of the two; a run may name many leaves
+    let mut off = None;
+    for o in plan.overflows() {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        match *o {
+            Overflow::Off {
+                chain,
+                edge,
+                face: f,
+            } if off.is_none() && f == face && rims.get(chain).is_some_and(|r| r.1 == edge) => {
+                off = Some(chain);
+            }
+            Overflow::Leaves { .. } => {}
+            _ => return Ok(false),
+        }
+    }
+    let Some(off) = off else { return Ok(false) };
+    let mut rounds = Vec::with_capacity(2);
+    let mut flats = Flats::default();
+    for (i, (a, edge, _)) in rims.into_iter().enumerate() {
+        let Some(ask) = asks.get(a) else {
+            return Ok(false);
+        };
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Ok(mut r) = section(
+            body,
+            i,
+            a,
+            ask,
+            edge,
+            false,
+            &Nets::default(),
+            &mut flats,
+            budget,
+            cx,
+        )?
+        else {
+            return Ok(false);
+        };
+        // the plan names the flat itself, and a whole circle has no join to run on across
+        let named = r.faces.map(|f| i == off && f == face);
+        r.off = other_side_off(body, &r, named, ask, budget, cx)?;
+        rounds.push(r);
+    }
+    let zone = cx.doc.resolution().zone().mm();
+    Ok(returning_rims(body, &rounds, face, zone)
+        && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
+}
+
 /// Whether `rounds` are the two whole rims of a disc and of a hole off its centre in the plane
-/// `face`, of one radius, that cross at the thin end and leave flat between them at the wide end
+/// `face`, crossing at the thin end and leaving flat between them at the wide end
 /// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
 /// regions are the ones taken away where the first stations lie on the flat and the trace records
 /// two leaves: neither has end cuts to be parted at in [`all_apart`].
 ///
-/// On the line of centres the widths are `R - H - d` and `R - H + d`. Both walls are cylinders square
-/// to the face; [`walls_past`] says that they reach down past the rounds.
+/// On the line of centres the widths are `R - H - d` and `R - H + d`: at the thin end up to the radius
+/// and the resolution, where a rail that is off the flat only touches the other rim. Both walls are
+/// cylinders square to the face; [`walls_past`] says that they reach down past the rounds.
 fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
-    let [a, b] = rounds else { return false };
+    let [first, second] = rounds else {
+        return false;
+    };
     let Some(flat) = body.face(face) else {
         return false;
     };
@@ -2574,13 +2738,13 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
         let radial = between(r.start, t.centre).dot(held(foot));
         Some((t, size, radial))
     };
-    let (Some((a, r, da)), Some((b, s, db))) = (rim(a), rim(b)) else {
+    let (Some((a, r, da)), Some((b, s, db))) = (rim(first), rim(second)) else {
         return false;
     };
-    let (outer, hole) = if da.hi < 0. && db.lo > 0. {
-        (a, b)
+    let (outer, hole, outer_size) = if da.hi < 0. && db.lo > 0. {
+        (a, b, r)
     } else if db.hi < 0. && da.lo > 0. {
-        (b, a)
+        (b, a, s)
     } else {
         return false;
     };
@@ -2589,12 +2753,22 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let thin = width - distance;
     let wide = width + distance;
     let margin = Ivl::from(zone);
-    let radius = Ivl::from(r);
-    r == s
-        && thin.lo > zone
-        && thin.hi < (radius - margin).lo
-        && wide.lo > (radius + radius + margin).hi
-        && (Ivl::from(outer.radius) - radius).lo > zone
+    let rail = Ivl::from(outer.radius) - Ivl::from(outer_size);
+    // Each foot that starts off the flat must reach past the opposite rim.
+    // The other may stay on the flat throughout. At the wide end the two
+    // insets together must leave some flat. For unequal sizes also check
+    // that the outer rail has not shrunk clear of the bore on its near side.
+    let off = match (first.off.contains(&true), second.off.contains(&true)) {
+        (true, true) => r.min(s),
+        (true, false) => r,
+        (false, true) => s,
+        (false, false) => return false,
+    };
+    thin.lo > zone
+        && thin.hi < (Ivl::from(off) + margin).lo
+        && wide.lo > (Ivl::from(r) + Ivl::from(s) + margin).hi
+        && rail.lo > zone
+        && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
 }
 
 /// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
@@ -3072,7 +3246,7 @@ fn prepare(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops, floors): (Entry, &[(EdgeId, StopWall)], &[Floor]),
+    (entry, given): (Entry, &Given<'_>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Ready, InsertError> {
@@ -3085,7 +3259,7 @@ fn prepare(
         rounds,
         ends_of,
         net_ends,
-        walls_of,
+        mut walls_of,
         flats,
         fill,
         near,
@@ -3095,7 +3269,7 @@ fn prepare(
         plan,
         asks,
         overflow,
-        (entry, stops, floors),
+        (entry, given.stops, given.floors),
         budget,
         cx,
     )?;
@@ -3110,9 +3284,16 @@ fn prepare(
     {
         return Err(refuse(RollWhy::Interacts { chain }));
     }
+    if fill {
+        let mut floors = past_rims::Floors::default();
+        for ((r, cuts), walls) in rounds.iter().zip(&ends_of).zip(&mut walls_of) {
+            let more = floors.walls_past(body, r, cuts, walls, tol, budget, cx.stop)?;
+            walls.extend(more);
+        }
+    }
     // where one round runs on into the next, the section the two share
     let ends = rounds.iter().map(|r| (r.chain, r.ends));
-    let pairs = sides::pairs(&joins, ends, budget, cx.stop)?;
+    let pairs = sides::pairs((&joins, &given.mitred), ends, budget, cx.stop)?;
     let mut sections = Vec::with_capacity(rounds.len());
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
@@ -3849,10 +4030,31 @@ fn taken(
             // step's input `at`, a face an earlier step split or made from one of `body`'s
             // traced back to it through the steps so far (row PF5598, as
             // [`crate::room::opened`])
-            if r.turned.is_some()
-                && let Some(face) = strayed(body, step, plan, r, walls, &cut, &others)
-            {
-                return Err(refuse(RollWhy::Blocked { face }));
+            if r.turned.is_some() {
+                let mut ok = stray_ok(body, plan, r, walls);
+                ok.extend(&others);
+                if let Some(face) = changed_off(body, step, &ok, &cut) {
+                    // a wall the round's rail only touches took the touch, wherever its rim
+                    // starts; the edit's other faces are read once more, against those walls too
+                    let zone = cx.doc.resolution().zone().mm();
+                    let touch = if fill {
+                        BTreeSet::new()
+                    } else {
+                        touched_walls(body, r, zone, budget, cx.stop)?
+                    };
+                    let more = if touch.contains(&face) {
+                        changed_past(body, step, (&ok, &touch), &cut, |n| {
+                            cx.stop.check()?;
+                            budget.charge(n as u64)?;
+                            Ok::<(), InsertError>(())
+                        })?
+                    } else {
+                        Some(face)
+                    };
+                    if let Some(face) = more {
+                        return Err(refuse(RollWhy::Blocked { face }));
+                    }
+                }
             }
             // a region run on out through an end plane that touches its edge, past that face's own
             // edge into the body beside it (row PF11417)
@@ -5023,6 +5225,7 @@ fn section(
     // (no wedge: as `Size::at_wedge` reads one)
     let wedged = wedge.is_finite() && wedge > 0.0 && wedge <= std::f64::consts::PI;
     let cusp = !wedged && law.is_none() && walls.iter().any(Option::is_some);
+    let mut stands = None;
     let at = if cusp {
         let (_, gap) = decide_sides(body, edge, &reading, size.scale().mm()).map_err(|cause| {
             InsertError::Plan(PlanError::Trace {
@@ -5054,8 +5257,13 @@ fn section(
             Some(x) => law_at_wedge(x, edge, 0.0, wedge),
             None => size.at_wedge(edge, reading.faces, wedge, ask.section),
         };
-        let Ok(at) = at else {
-            return Ok(Err(RollWhy::Section));
+        // two distances need no chamfer on the straight section, their feet stand on the faces'
+        // curves (below); every other size is taken only where it has one there
+        let two = matches!(size, Size::Chamfer(crate::Chamfer::Distances { .. }));
+        let at = match at {
+            Ok(at) => Some(at),
+            Err(_) if two => None,
+            Err(_) => return Ok(Err(RollWhy::Section)),
         };
         // a chamfer beside a wall that bends in the section is measured on its curve (row
         // PF2094, [`crate::chamfer_section`]), as the trace measures it; sizes with no chamfer
@@ -5074,12 +5282,32 @@ fn section(
                 ) {
                     Ok(m) => {
                         // the trace refuses it on the face (`SizeError::ChamferThroughFace`)
-                        // nor is it placed by offsets that belong to nearer feet too (row
-                        // PF9405): it came out as a sliver past two arcs cut short by a flat
-                        if m.through(ask.section).is_some() || m.twinned() {
+                        if m.through(ask.section).is_some() {
                             return Ok(Err(RollWhy::Section));
                         }
-                        if let Some(c) = m.curved() {
+                        // the offsets of its feet belong to nearer feet too (row PF9405: placed by
+                        // them it came out as a sliver past two arcs cut short by a flat), or no
+                        // offsets state them (row PF11621: 1.8 down a flat and 9.2 round a shaft of
+                        // 15 were built as 6.1 and 14.6): the feet stand where they are asked, as
+                        // the trace holds them
+                        let curved = m.curved().filter(|_| !m.twinned());
+                        let asked = match curved {
+                            Some(_) => None,
+                            None => m.feet_as_asked(reading.faces),
+                        };
+                        if let Some(feet) = asked {
+                            let Ok(Some(law)) = size.held(edge, reading.faces, wedge, ask.section)
+                            else {
+                                return Ok(Err(RollWhy::Section));
+                            };
+                            stands = Some(feet);
+                            let setbacks = feet.map(Vec3::length);
+                            crate::size::AtWedge {
+                                size: law.size(),
+                                offsets: setbacks,
+                                setbacks,
+                            }
+                        } else if let Some(c) = curved {
                             crate::size::AtWedge {
                                 size: scx_surface::blend::Size::Offsets(
                                     c.offsets.map(Length::from_mm),
@@ -5091,8 +5319,15 @@ fn section(
                             // read on the straight section: named where its sizes are not the
                             // ones asked (row PF4830, as the trace names its links, PF4823)
                             if let crate::chamfer_section::Measure::Exact { exact, .. } = m {
+                                // two distances with no feet on the faces' curves have no chamfer
+                                if exact.of_distances() {
+                                    return Ok(Err(RollWhy::Section));
+                                }
                                 note = exact.note(tol);
                             }
+                            let Some(at) = at else {
+                                return Ok(Err(RollWhy::Section));
+                            };
                             at
                         }
                     }
@@ -5102,7 +5337,10 @@ fn section(
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }
-            _ => at,
+            _ => match at {
+                Some(at) => at,
+                None => return Ok(Err(RollWhy::Section)),
+            },
         }
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's
@@ -5167,7 +5405,9 @@ fn section(
     // on a wall, the ball (a chord's offsets' meet) is placed on the plane and the wall's
     // circle, or on the two walls' circles; a chord width is the feet's distance there, not
     // across the edge's wedge
-    if walls.iter().any(Option::is_some) {
+    if let Some(at_feet) = stands {
+        feet = at_feet.map(back);
+    } else if walls.iter().any(Option::is_some) {
         let offsets = match ask.size {
             Size::ChordWidth(width) => match wall_width(walls, [ia, ib], dir, width.mm()) {
                 Some(r) => [r; 2],
@@ -8918,6 +9158,7 @@ fn section_reach(r: &Round, w: Vec3, x0: Vec3) -> [f64; 2] {
 /// trim does not certify. `step` is the step's input and the edit to it from `body`, on which
 /// `changes` is read ([`changed_off`]); the face named is `body`'s. `also`: faces other
 /// regions taken in the same Boolean may change (row PF6256, [`Tool`]).
+#[cfg(test)]
 fn strayed(
     body: &Brep,
     step: (&Brep, Option<&Changes>),
@@ -8932,7 +9173,7 @@ fn strayed(
     changed_off(body, step, &ok, changes)
 }
 
-/// The faces of `body` [`strayed`] lets `r`'s region change.
+/// The faces of `body` `r`'s region may change; [`changed_off`] names one that is not.
 fn stray_ok(body: &Brep, plan: &Plan, r: &Round, walls: &[FillWall]) -> Vec<FaceId> {
     let faces_of = |e: EdgeId| -> Vec<FaceId> {
         body.edge(e)
@@ -9010,6 +9251,227 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
     out
 }
 
+/// The cylinder walls the rail of the whole circle `r` touches the rim of on a flat, from within or
+/// from outside (#649, a wall between two rims as thick as the round). The region then reaches the
+/// wall at the touch alone, and the Boolean joins the two there. [`openings`] names the walls a rail
+/// runs over; this one runs over none.
+///
+/// A wall counts where all of it is shown, each within `zone` and what rounding adds to a gap of
+/// exactly that:
+/// - its rim is an arc of a circle tangent to the rail, the lean of either counted, the whole
+///   enclosed error inside;
+/// - the arc itself comes to the point they touch at ([`arc_comes_to`]), inside it or at an end (a
+///   joint of two);
+/// - it is a cylinder square to the flat that stands at the rail's point of the touch: its axis,
+///   its radius and the lean of both share the one allowance. Below the rim it goes straight down,
+///   and the round only draws back from it.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every use of the flats and every fin of an arc touched is charged.
+fn touched_walls(
+    body: &Brep,
+    r: &Round,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut out = BTreeSet::new();
+    let Some(t) = r.turned.filter(|t| t.whole) else {
+        return Ok(out);
+    };
+    for (f, foot) in r.faces.iter().zip(r.feet) {
+        let Some(flat) = body.face(*f) else {
+            continue;
+        };
+        let Surface::Plane(plane) = flat.surface() else {
+            continue;
+        };
+        let normal = held(Vec3::from(plane.frame().z()));
+        let rail = (between(r.start, t.centre) + held(foot))
+            .norm_squared()
+            .sqrt();
+        let rail = Rail {
+            centre: t.centre,
+            axis: t.axis,
+            radius: rail,
+            normal,
+        };
+        for u in flat.uses() {
+            stop.check()?;
+            budget.charge(1)?;
+            let edge = u.edge();
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } = edge.shape()
+            else {
+                continue;
+            };
+            if edge.id() == r.edge {
+                continue;
+            }
+            let Some(touch) = rail.touch(c, interval, zone) else {
+                continue;
+            };
+            for g in edge.fins() {
+                stop.check()?;
+                budget.charge(1)?;
+                let own = match body.face(g.face).map(scx_brep::Face::surface) {
+                    Some(Surface::Cylinder(w)) => rail.stands(&touch, w),
+                    _ => false,
+                };
+                if own {
+                    out.insert(g.face);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The whole circle a round's rail runs on a flat of the unit `normal`.
+struct Rail {
+    centre: Point3,
+    axis: Vec3,
+    radius: Ivl,
+    normal: Vec3<Ivl>,
+}
+
+/// Where a [`Rail`] touches a rim.
+struct RimTouch {
+    /// The rail's own point of the touch, from the rail's centre.
+    at: Vec3<Ivl>,
+    /// The rim's radius.
+    radius: Ivl,
+    /// The resolution, and what rounding adds to a gap of exactly that.
+    band: f64,
+}
+
+impl Rail {
+    /// How far a circle of radius `by` about `axis` stands off the flat's own.
+    fn lean(&self, axis: Vec3, by: Ivl) -> Ivl {
+        by * held(axis).cross(self.normal).norm_squared().sqrt()
+    }
+
+    /// Where the rail touches the rim `over` of `c`, from within or from outside, to within `zone`:
+    /// the whole enclosed gap, the lean of either counted, and shown on the arc itself
+    /// ([`arc_comes_to`]). All of it is read from the two centres' difference, so where the two
+    /// lie in space, along their axes or across them, buys no allowance.
+    fn touch(&self, c: &Circle, over: &Extent1d, zone: f64) -> Option<RimTouch> {
+        let centre = c.frame().origin();
+        let radius = Ivl::from(c.radius().mm());
+        let apart = between(centre, self.centre);
+        let d = apart.norm_squared().sqrt();
+        // the few roundings of the distance and the radii in the gap
+        let band = zone + 32.0 * f64::EPSILON * (d.hi + radius.hi + self.radius.hi);
+        // round one centre the rail misses the rim or runs along it
+        if d.lo <= band {
+            return None;
+        }
+        let off = self.lean(Vec3::from(c.frame().z()), radius) + self.lean(self.axis, self.radius);
+        let touches = |far: Ivl| {
+            let gap = d - far;
+            gap.lo - off.hi >= -band && gap.hi + off.hi <= band
+        };
+        // the way from the rim's centre to the touch: on from the rail's where the rim lies
+        // within it, else back towards it
+        let way = if touches(self.radius - radius) {
+            centre - self.centre
+        } else if touches(radius - self.radius) || touches(self.radius + radius) {
+            self.centre - centre
+        } else {
+            return None;
+        };
+        let foot = way * (c.radius().mm() / way.length());
+        if !arc_comes_to(c, over, foot, band) {
+            return None;
+        }
+        let at = times((apart + held(foot)).unit()?, self.radius);
+        Some(RimTouch { at, radius, band })
+    }
+
+    /// Whether the cylinder `w` stands square to the flat at the touch: its axis, its radius and
+    /// the leans share the touch's one allowance.
+    fn stands(&self, touch: &RimTouch, w: &scx_surface::Cylinder) -> bool {
+        let axis = Vec3::from(w.frame().z());
+        let from = between(self.centre, w.frame().origin()) + touch.at;
+        let aside = from.cross(held(axis)).norm_squared().sqrt();
+        let off = Ivl::from((aside - Ivl::from(w.radius().mm())).mag());
+        let leans = self.lean(axis, touch.radius) + self.lean(self.axis, self.radius);
+        (off + leans).hi <= touch.band
+    }
+}
+
+/// Whether the arc `over` of `c` comes within `near` of the point `foot` from its centre: shown by
+/// a parameter of the arc whose point is read again, from the centre too. A parameter far out is
+/// rounded to its last digit, which may be a good part of the arc, so that an angle just past an
+/// end can fall on it.
+fn arc_comes_to(c: &Circle, over: &Extent1d, foot: Vec3, near: f64) -> bool {
+    let (x, y) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().y()));
+    let (r, turned) = (c.radius().mm(), c.sense().sign());
+    let angle = fmath::atan2(turned * foot.dot(y), foot.dot(x));
+    let from_start = (angle - over.min()).rem_euclid(std::f64::consts::TAU);
+    [over.min() + from_start, over.min(), over.max()]
+        .into_iter()
+        .filter(|t| over.min() <= *t && *t <= over.max())
+        .any(|t| {
+            let on = x * (r * fmath::cos(t)) + y * (turned * r * fmath::sin(t));
+            (on - foot).length() <= near
+        })
+}
+
+/// [`changed_off`] against `ok` and `also` together, in one reading of the edits: `pay` is asked for
+/// a unit before each face allowed, each entry of the edit so far, each face of `body`, each face
+/// one of those went to and each face the step changed, so that the caller's budget and stop end
+/// it between any two.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+fn changed_past<E>(
+    body: &Brep,
+    (at, so_far): (&Brep, Option<&Changes>),
+    (ok, also): (&[FaceId], &BTreeSet<FaceId>),
+    changes: &Changes,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<FaceId>, E> {
+    let mut allowed: BTreeSet<FaceId> = BTreeSet::new();
+    for f in ok.iter().chain(also) {
+        pay(1)?;
+        allowed.insert(*f);
+    }
+    let index = match so_far {
+        Some(c) => Some(c.faces.kept_index(&mut pay)?),
+        None => None,
+    };
+    // a face of `body` outside those that each face of the step's input came from, the first
+    let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for f in body.faces().map(scx_brep::Face::id) {
+        pay(1)?;
+        if allowed.contains(&f) {
+            continue;
+        }
+        let Some(index) = &index else {
+            from.insert(f, f);
+            continue;
+        };
+        for n in index.of(f) {
+            pay(1)?;
+            if at.face(n).is_some() {
+                from.entry(n).or_insert(f);
+            }
+        }
+    }
+    for g in touched(changes) {
+        pay(1)?;
+        if let Some(f) = from.get(&g) {
+            return Ok(Some(*f));
+        }
+    }
+    Ok(None)
+}
+
 /// The radius of `r` where it is a circle of constant size on its two planes along a line
 /// (no law, no wall, not turned): the round [`crate::room::opened`] reads in closed form.
 fn constant_circle(r: &Round) -> Option<f64> {
@@ -9046,12 +9508,12 @@ fn turned_start(old: (&EdgeShape, Sense), new: (&EdgeShape, Sense)) -> bool {
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
 /// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
 /// through, or a face across one of its edges, nor a face a rail of `r`'s chain leaves onto
-/// (the crease it is cut at, as [`strayed`] allows) or one across that face's edges (the
+/// (the crease it is cut at, as [`stray_ok`] allows) or one across that face's edges (the
 /// rest of the crease the region cuts along the edge), nor a face the round is wider than
 /// (an [`Overflow::Off`] of its chain) or one across that face's edges (row `PF2007`). The
 /// run-on carries the round on through the end face to the creases beyond it, the pin's
 /// crease trim; a face farther off is another feature the prism reached, which the trim does
-/// not take. Read on the step's input `step` as [`strayed`]; the face named is `body`'s.
+/// not take. Read on the step's input `step` as [`stray_ok`]; the face named is `body`'s.
 fn ran_past(
     body: &Brep,
     step: (&Brep, Option<&Changes>),
@@ -9113,7 +9575,7 @@ fn past_ok(
 }
 
 /// The first face a step changed (`changes`: replaced, split or removed) that came from a
-/// face of `body` outside `ok` (faces of `body`), named by that face of `body`: [`strayed`]'s
+/// face of `body` outside `ok` (faces of `body`), named by that face of `body`: [`stray_ok`]'s
 /// and [`ran_past`]'s reading. `changes` is the step's edit of its input `at`, and `so_far`
 /// the edit from `body` to `at` (`None`: `at` is `body`). After earlier steps (the crease's
 /// earlier rounds, its flattened faces) a face of `body` may stand in `at` as pieces or new
@@ -9558,7 +10020,20 @@ fn turned_off(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<[bool; 2], InsertError> {
-    let mut off = [0, 1].map(|k| off_face(body, plan, r, k));
+    let off = [0, 1].map(|k| off_face(body, plan, r, k));
+    other_side_off(body, r, off, ask, budget, cx)
+}
+
+/// [`turned_off`] with the sides the plan names, `off`, read already: where it names one of the two,
+/// whether the round is off the other as well, read on its own face.
+fn other_side_off(
+    body: &Brep,
+    r: &Round,
+    mut off: [bool; 2],
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<[bool; 2], InsertError> {
     if off == [false; 2] || off == [true; 2] {
         return Ok(off);
     }
@@ -11055,7 +11530,8 @@ fn region(
     if let Some(p) = foot {
         w = less_foot(w, p, cx)?;
     }
-    // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458)
+    // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458,
+    // [`past_rims`]), its Boolean on the crease's own budget
     for wall in walls {
         w = match wall.wall {
             Continued::Plane { at, normal } => {
@@ -11074,12 +11550,22 @@ fn region(
                         .fold(0.0, f64::max)
                     + 1.0;
                 let n = -normal;
-                let Some(e1) = unit(r.dir.cross(n)) else {
+                // a direction in the wall: across the edge, but where the wall stands square to it
+                // (row PF10771) that is nothing but rounding, and across the foot it is not
+                let (edge, foot) = (r.dir.cross(n), ua.cross(n));
+                let far = if edge.dot(edge) < foot.dot(foot) {
+                    foot
+                } else {
+                    edge
+                };
+                let Some(e1) = unit(far) else {
                     return Ok(Err(RollWhy::Concave));
                 };
                 let c = r.start + mid;
-                let foot = c - n * (c - at).dot(n);
-                keep_side(&w, foot, n, e1, big, cx)?
+                // (read off the wall's own plane, whose origin may lie far off along it)
+                let level = past_rims::Level::of(body, wall.face, (at, normal));
+                let foot = c - normal * level.height(c).mid();
+                paid(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
             }
             Continued::Cone {
                 origin,
@@ -11732,6 +12218,40 @@ pub(crate) fn keep_side(
     big: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, CreaseError> {
+    half_of(w, foot, n, e1, big, cx).map(|d| d.body)
+}
+
+/// The body of the Boolean `f`, run on what `budget` has left and charged to it, built or not: a
+/// Boolean states its work in its report, and what a failed one spent only the scratch has. `budget`
+/// is noted in the scratch by the blend it is of, so nothing is noted here.
+///
+/// # Errors
+///
+/// `f`'s, or a spent budget.
+fn paid(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
+) -> Result<Brep, CreaseError> {
+    let since = cx.scratch.unreported();
+    let made = cx.metered(budget, f);
+    let work = match &made {
+        Ok(d) => d.report.work,
+        Err(_) => cx.scratch.take_unreported(since),
+    };
+    budget.charge(work).map_err(CreaseError::Exhausted)?;
+    made.map(|d| d.body)
+}
+
+/// [`keep_side`], with the Boolean's report.
+fn half_of(
+    w: &Brep,
+    foot: Point3,
+    n: Vec3,
+    e1: Vec3,
+    big: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, CreaseError> {
     let e2 = n.cross(e1);
     let mut corners = Vec::with_capacity(8);
     for lift in [0.0, big] {
@@ -11753,9 +12273,7 @@ pub(crate) fn keep_side(
     let half = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
-    Ok(boolean(w, &half, BooleanOp::Intersect, cx)
-        .map_err(CreaseError::Boolean)?
-        .body)
+    boolean(w, &half, BooleanOp::Intersect, cx).map_err(CreaseError::Boolean)
 }
 
 /// `w` kept on the material side of the cone about the line through `origin` along `axis`
@@ -13494,6 +14012,399 @@ mod tests {
         assert!(!is(&arc(2.1, 1.0, 1.0 + TAU), same));
     }
 
+    /// The rail of a disc's round, half a millimetre in, touches the rim of a hole whose wall is that
+    /// thick, to the tolerance. The search over the flat pays a unit a use, here with the hole's
+    /// rim cut into 40 arcs, and polls the stop.
+    #[test]
+    fn a_rail_that_touches_a_dense_rim_names_its_walls_and_pays_a_use() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (off, touches) in [
+            (9.5, true),
+            (9.5 - 1e-6, true),
+            (9.5 - 1e-5, true),
+            (9.4, false),
+            (9.6, false),
+        ] {
+            let mut post = |x: f64, z: f64, r: f64, h: f64| {
+                let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+                scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
+            };
+            let (disc, hole) = (post(0.0, 0.0, 15.0, 5.0), post(off, -1.0, 5.0, 7.0));
+            let bored = boolean(&disc, &hole, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let circle = |r: f64| {
+                let at_top = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => c.frame().origin().z == 5.0 && c.radius() == mm(r),
+                    _ => false,
+                };
+                bored.edges().find(at_top).unwrap()
+            };
+            let (outer, inner) = (circle(15.0).id(), circle(5.0));
+            let EdgeShape::Curve { interval, .. } = inner.shape() else {
+                unreachable!()
+            };
+            let mut draft = bored.edit();
+            for k in (1..40).rev() {
+                let t = interval.min() + interval.length() * f64::from(k) / 40.0;
+                draft.split_edge(inner.id(), t).unwrap();
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let ask = BlendAsk {
+                edges: vec![outer],
+                size: Size::Radius(mm(0.5)),
+                section: Section::Circle,
+            };
+            let (nets, mut flats) = (Nets::default(), Flats::default());
+            let mut free = Budget::unlimited();
+            let r = section(
+                &body, 0, 0, &ask, outer, true, &nets, &mut flats, &mut free, &cx,
+            )
+            .unwrap()
+            .unwrap();
+            let tol = body.resolution().zone().mm();
+            let mut free = Budget::unlimited();
+            let walls = touched_walls(&body, &r, tol, &mut free, &stop).unwrap();
+            assert_eq!(walls.len(), usize::from(touches), "{off}");
+            // the disc's rim and the 40 arcs, and the two faces at each arc of the joint the rail
+            // touches at; the disc's other face is no flat
+            let paid = if touches { 45 } else { 41 };
+            assert_eq!(free.used(), paid, "{off}");
+            assert!(touched_walls(&body, &r, tol, &mut Budget::new(paid), &stop).is_ok());
+            let short = touched_walls(&body, &r, tol, &mut Budget::new(paid - 1), &stop);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let set = Stop::new();
+            set.set();
+            let mut free = Budget::unlimited();
+            let stopped = touched_walls(&body, &r, tol, &mut free, &set);
+            assert_eq!(stopped, Err(InsertError::Stopped));
+            assert_eq!(free.used(), 0);
+        }
+    }
+
+    /// A hole whose wall is two faces, the disc's rail touching its rim at `(14.5, 0)`: with the
+    /// walls split fore and aft of it only the wall the rail touches may change, with the split
+    /// at the touch both. A cut into the remote wall is named, one into the touched wall is not,
+    /// and the reading pays a unit a face and polls the stop. A gap of the resolution is a touch
+    /// from either side, a tenth more is none.
+    #[test]
+    fn a_rail_that_touches_one_of_two_walls_lets_only_that_one_change() {
+        use scx_planar::{Region, Segment, Sense};
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(15.0), mm(5.0), &mut cx).unwrap();
+        // the hole's axis at `off`, its walls split at the ends of the diameter along `(x, y)`
+        let bored = |off: f64, [x, y]: [f64; 2]| {
+            let mid = Point2::new(off, 0.0);
+            let ends = [1.0, -1.0].map(|k| Point2::new(off + 5.0 * k * x, 5.0 * k * y));
+            let half = |a, b| Segment::arc(mid, a, b, Sense::Forward);
+            let segs = vec![half(ends[0], ends[1]), half(ends[1], ends[0])];
+            let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+            let span = Span::new(mm(-1.0), mm(6.0));
+            let mut plain = scx_brep::op::PlainCx::new();
+            let tool = extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc)).unwrap();
+            minus(&disc.body, &tool.body).0
+        };
+        let wall_at = |body: &Brep, q: Point3| -> FaceId {
+            let on = |f: &scx_brep::Face<'_>| {
+                let b = f.bounding_box().unwrap();
+                let mid = b.min().to_vec() + (b.max() - b.min()) * 0.5;
+                matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(5.0))
+                    && (mid.x - q.x).abs() < 2.6
+                    && (mid.y - q.y).abs() < 2.6
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        let round = |body: &Brep, cx: &mut Cx<'_>| {
+            let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => c.frame().origin().z == 5.0 && c.radius() == mm(15.0),
+                _ => false,
+            };
+            let edge = body.edges().find(rim).unwrap().id();
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(0.5)),
+                section: Section::Circle,
+            };
+            let (nets, mut flats) = (Nets::default(), Flats::default());
+            let mut free = Budget::unlimited();
+            section(
+                body, 0, 0, &ask, edge, true, &nets, &mut flats, &mut free, cx,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let zone = doc.resolution().zone().mm();
+        let read = |body: &Brep, r: &Round| {
+            touched_walls(body, r, zone, &mut Budget::unlimited(), &stop).unwrap()
+        };
+        // split across the touch: the near wall alone
+        let body = bored(9.5, [0.0, 1.0]);
+        let (near, remote) = (
+            wall_at(&body, Point3::new(12.0, 0.0, 2.5)),
+            wall_at(&body, Point3::new(7.0, 0.0, 2.5)),
+        );
+        assert_ne!(near, remote);
+        let r = round(&body, &mut cx);
+        let touch = read(&body, &r);
+        assert_eq!(touch, BTreeSet::from([near]));
+        // a notch in either wall, half way down
+        let notch = |x: f64| minus(&body, &cuboid([x - 0.2, -0.5, 2.0], [0.4, 1.0, 1.0])).1;
+        let (fore, aft) = (notch(14.5), notch(4.5));
+        let past = |step: &Changes, budget: &mut Budget, stop: &Stop| {
+            changed_past(&body, (&body, None), (&r.faces, &touch), step, |n| {
+                stop.check()?;
+                budget.charge(n as u64)?;
+                Ok::<(), InsertError>(())
+            })
+        };
+        assert_eq!(
+            changed_off(&body, (&body, None), &r.faces, &fore),
+            Some(near)
+        );
+        for (step, named) in [(&fore, None), (&aft, Some(remote))] {
+            let mut free = Budget::unlimited();
+            assert_eq!(past(step, &mut free, &stop), Ok(named));
+            let paid = free.used();
+            assert!(paid > body.faces().count() as u64, "{paid}");
+            assert_eq!(past(step, &mut Budget::new(paid), &stop), Ok(named));
+            let short = past(step, &mut Budget::new(paid - 1), &stop);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let set = Stop::new();
+            set.set();
+            let stopped = past(step, &mut Budget::unlimited(), &set);
+            assert_eq!(stopped, Err(InsertError::Stopped));
+        }
+        // split at the touch: the walls on both sides of the joint
+        let body = bored(9.5, [1.0, 0.0]);
+        let sides = [2.5, -2.5].map(|y| wall_at(&body, Point3::new(9.5, y, 2.5)));
+        assert_ne!(sides[0], sides[1]);
+        let r = round(&body, &mut cx);
+        assert_eq!(read(&body, &r), BTreeSet::from(sides));
+        // the band, to either side
+        let gaps = [(1.0, true), (1.000_05, false), (1.1, false)];
+        for (gap, touches) in gaps.into_iter().flat_map(|(g, t)| [(g, t), (-g, t)]) {
+            let body = bored(9.5 + gap * zone, [0.0, 1.0]);
+            let r = round(&body, &mut cx);
+            assert_eq!(read(&body, &r).len(), usize::from(touches), "{gap}");
+        }
+    }
+
+    /// A rail of radius 14.5 and a bore of radius 5 at any height on their common axis direction: a
+    /// gap of the resolution is a touch from either side, and a hair more is none, however far from
+    /// the origin the flat lies. The wall stands at the touch, and one as far off as the gap is
+    /// wide again does not.
+    #[test]
+    fn a_touch_is_no_wider_for_a_flat_far_from_the_origin() {
+        let mm = Length::from_mm;
+        let zone = Document::default().resolution().zone().mm();
+        let over = Extent1d::new(-1.5, 1.5).unwrap();
+        for z in [0.0, 5.0, 1e5, f64::from(1 << 28), f64::from(1 << 30)] {
+            let rail = Rail {
+                centre: Point3::new(0.0, 0.0, z),
+                axis: Vec3::Z,
+                radius: Ivl::from(14.5),
+                normal: held(Vec3::Z),
+            };
+            let bore = |x: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let wall =
+                |x: f64| scx_surface::Cylinder::new(bore(x), mm(5.0), Sense::Forward).unwrap();
+            let gaps = [(1.0, true), (1.000_05, false), (1.1, false), (2.0, false)];
+            for (gap, touches) in gaps.into_iter().flat_map(|(g, t)| [(g, t), (-g, t)]) {
+                let x = 9.5 + gap * zone;
+                let rim = Circle::new(bore(x), mm(5.0), Sense::Forward).unwrap();
+                let touch = rail.touch(&rim, &over, zone);
+                assert_eq!(touch.is_some(), touches, "{z} {gap}");
+                if let Some(touch) = touch {
+                    assert!(rail.stands(&touch, &wall(x)), "{z} {gap}");
+                    assert!(!rail.stands(&touch, &wall(9.5 + 1.000_05 * gap * zone)));
+                    assert!(!rail.stands(&touch, &wall(9.5 + 2.0 * gap * zone)));
+                }
+            }
+        }
+    }
+
+    /// The arc of the rim of radius 5 round `(9.5, 0)` that starts at a parameter of `2^47` and
+    /// ends short of the point `(14.5, 0)`, where a unit in the last place is a 32nd: that point's
+    /// angle rounds onto its end, and it is not there. An arc through the point comes to it, also
+    /// one that starts a million turns out.
+    #[test]
+    fn an_arc_comes_to_a_point_only_where_it_runs() {
+        let f = Frame::new(Point3::new(9.5, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+        let rim = Circle::new(f, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let at = Point3::new(14.5, 0.0, 5.0);
+        let comes = |from: f64, sweep: f64| {
+            let over = Extent1d::new(from, from + sweep).unwrap();
+            arc_comes_to(&rim, &over, at - f.origin(), 1e-5)
+        };
+        let far = f64::from(1 << 24) * f64::from(1 << 23);
+        let over = Extent1d::new(far, far + 3.0625).unwrap();
+        assert!(rim.invert(at, Some(&over)).is_inside());
+        assert!((rim.point(far + 3.0625) - at).length() > 0.07);
+        assert!(!comes(far, 3.0625));
+        assert!(comes(-1.0, 2.0) && comes(5.5, 1.5) && comes(6e6, 6.0));
+        // an end of it, and one just short
+        assert!(comes(0.0, 3.0) && comes(1e-6, 3.0) && !comes(3e-6, 3.0));
+    }
+
+    /// A step's input whose edit so far left one face in thousands of pieces, most of them gone
+    /// since, and made another of all the walls: every entry and piece is paid for and polls the
+    /// stop, and the wall not allowed among that face's origins, the last of them, is named.
+    #[test]
+    fn a_long_edit_so_far_is_read_once_and_paid_by_the_entry() {
+        let body = cuboid([0.0; 3], [1.0; 3]);
+        let f: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let [split, made, .., last] = f[..] else {
+            unreachable!()
+        };
+        let mut so_far = Changes::default();
+        let pieces = (0..5000).map(|k| FaceId::from_raw(100 + k)).chain([split]);
+        so_far.faces.split = vec![scx_brep::Split {
+            from: split,
+            pieces: pieces.collect(),
+        }];
+        let origins = f.iter().map(|g| Origin::Face(*g)).collect();
+        so_far.faces.created = vec![(made, Origins::new(origins))];
+        let mut step = Changes::default();
+        step.faces.removed = vec![made];
+        let read = |ok: &[FaceId], also: &BTreeSet<FaceId>, limit: usize, halt: usize| {
+            let (mut used, stop) = (0, Stop::new());
+            let got = changed_past(&body, (&body, Some(&so_far)), (ok, also), &step, |n| {
+                stop.check()?;
+                used += n;
+                if used == halt {
+                    stop.set();
+                }
+                if used > limit {
+                    return Err(InsertError::Exhausted(
+                        Budget::new(0).charge(1).unwrap_err(),
+                    ));
+                }
+                Ok::<(), InsertError>(())
+            });
+            (got, used)
+        };
+        let (all, but_last) = (BTreeSet::from([last]), BTreeSet::new());
+        let ok = &f[..f.len() - 1];
+        for (also, named) in [(&all, None), (&but_last, Some(last))] {
+            let (got, used) = read(ok, also, usize::MAX, 0);
+            assert_eq!(got, Ok(named));
+            // the faces allowed, the split and its pieces, the origins, the body's faces, and the
+            // face changed; of the wall left out, itself and the face made of it
+            let left_out = if named.is_some() { 2 } else { 0 };
+            assert_eq!(
+                used,
+                ok.len() + also.len() + 1 + 5001 + 2 * f.len() + left_out + 1
+            );
+            assert_eq!(read(ok, also, used, 0).0, Ok(named));
+            let short = read(ok, also, used - 1, 0).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            // a stop in the walk ends it at the next entry
+            for halt in [1, 2500, 5010, used - 1] {
+                let (got, at) = read(ok, also, usize::MAX, halt);
+                assert_eq!((got, at), (Err(InsertError::Stopped), halt));
+            }
+        }
+        // the split face not allowed: each piece is walked, and only the live one is named
+        step.faces.removed = vec![split];
+        let step_named = changed_past(
+            &body,
+            (&body, Some(&so_far)),
+            (&f[1..], &but_last),
+            &step,
+            |_| Ok::<(), InsertError>(()),
+        );
+        assert_eq!(step_named, Ok(Some(split)));
+    }
+
+    /// Two unequal rounds on a disc's rim and an eccentric hole's, only the disc's first foot off the
+    /// flat, read at the same cost whether the flat has 24 more holes or none (#649): every unit is
+    /// paid and the stop is polled, also where the last look, down the disc's wall, says no. Where
+    /// both feet are off, the plan's own list says no, and reading it is paid for too.
+    #[test]
+    fn unequal_rims_are_read_without_walking_the_flat() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut read = |hole: Vec3, notched: bool, more: u32| {
+            let mut post = |[x, y, z]: [f64; 3], r: f64, high: f64, seam: Vec3| {
+                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, seam).unwrap();
+                let made = scx_make::cylinder(&f, mm(r), mm(high), &mut cx);
+                made.unwrap().body
+            };
+            let mut tools = vec![post([9.9, 0.0, -1.0], 5.0, 7.0, hole)];
+            if notched {
+                // up to 0.3 below the top, less than the disc's round reaches down
+                tools.push(post([-15.0, 0.0, -1.0], 1.0, 5.7, Vec3::X));
+            }
+            tools.extend((0..more).map(|k| {
+                let (x, y) = (f64::from(k % 4) * 1.5 - 8.0, f64::from(k / 4) * 1.5 - 4.0);
+                post([x, y, -1.0], 0.4, 7.0, Vec3::X)
+            }));
+            let disc = post([0.0; 3], 15.0, 5.0, -Vec3::X);
+            let body = tools.iter().fold(disc, |b, tool| {
+                let cut = boolean(&b, tool, BooleanOp::Subtract, &mut cx);
+                cut.unwrap().body
+            });
+            let asks = [(15.0, 0.5), (5.0, 0.3)].map(|(r, size)| {
+                let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => c.frame().origin().z == 5.0 && c.radius() == mm(r),
+                    _ => false,
+                };
+                BlendAsk {
+                    edges: vec![body.edges().find(rim).unwrap().id()],
+                    size: Size::Radius(mm(size)),
+                    section: Section::Circle,
+                }
+            });
+            let meets = hole == Vec3::X && !notched;
+            let tol = doc.resolution().approx();
+            let mut free = Budget::unlimited();
+            let plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
+            let meet = |budget: &mut Budget, stop: &Stop| {
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                unequal_rims_meet(&body, &plan, &asks, budget, &cx)
+            };
+            let mut free = Budget::unlimited();
+            assert_eq!(meet(&mut free, &stop), Ok(meets));
+            let paid = free.used();
+            assert_eq!(meet(&mut Budget::new(paid), &stop), Ok(meets));
+            for grant in [0, paid - 1] {
+                let short = meet(&mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(short, Err(InsertError::Exhausted(_))),
+                    "{grant} of {paid}: {short:?}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let mut free = Budget::unlimited();
+            assert_eq!(meet(&mut free, &set), Err(InsertError::Stopped));
+            assert_eq!(free.used(), 0);
+            paid
+        };
+        for (hole, notched) in [(Vec3::X, false), (Vec3::X, true), (-Vec3::X, false)] {
+            let case = format!("hole's seam {hole:?}, notched {notched}");
+            assert_eq!(read(hole, notched, 0), read(hole, notched, 24), "{case}");
+        }
+    }
+
     /// Every use of both walls is paid for and polls the stop, the rims and seams passed over among
     /// them, though a circle's heights cost nothing (row `PF9841`): on a disc with a blind hole 3
     /// deep, both top rims whole, the disc's lower one in 20 arcs. A round of 1 clears both floors;
@@ -13540,13 +14451,13 @@ mod tests {
             .find(|f| rims.iter().all(|r| f.uses().any(|u| u.edge().id() == *r)))
             .unwrap()
             .id();
-        let rounds = |size: f64| -> Vec<Round> {
-            let ask = BlendAsk {
-                edges: rims.to_vec(),
-                size: Size::Radius(mm(size)),
-                section: Section::Circle,
-            };
-            let one = |(i, &e): (usize, &EdgeId)| {
+        let rounds = |sizes: [f64; 2]| -> Vec<Round> {
+            let one = |(i, (e, size)): (usize, (EdgeId, f64))| {
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(mm(size)),
+                    section: Section::Circle,
+                };
                 let (nets, mut flats) = (Nets::default(), Flats::default());
                 let mut free = Budget::unlimited();
                 section(
@@ -13555,7 +14466,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
             };
-            rims.iter().enumerate().map(one).collect()
+            rims.into_iter().zip(sizes).enumerate().map(one).collect()
         };
         let walls = body.faces().filter(|f| f.id() != top);
         let uses: usize = walls
@@ -13563,8 +14474,15 @@ mod tests {
             .map(|f| f.uses().count())
             .sum();
         assert!(uses >= 25, "{uses}");
-        for (size, clears) in [(1.0, true), (4.0, false)] {
-            let rounds = rounds(size);
+        // The hole is only 3 deep. A 4 mm round fits on the disc alone.
+        for (outer, inner, clears) in [
+            (1.0, 1.0, true),
+            (4.0, 4.0, false),
+            (4.0, 1.0, true),
+            (1.0, 4.0, false),
+        ] {
+            let size = format!("{outer}/{inner}");
+            let rounds = rounds([outer, inner]);
             let walk = |budget: &mut Budget, stop: &Stop| {
                 walls_past(&body, &rounds, top, 1e-5, budget, stop)
             };

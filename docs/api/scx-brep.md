@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 788 (788 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 790 (790 with a doc comment)
 
 ### Entry-point functions
 
@@ -339,6 +339,7 @@
 | `Face::net_reach` | `fn net_reach(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::uv_cover` of a face on a net, not cut where the face runs on past an open end: a box holding all of the face, for a caller that reads the net's continuation there. |
 | `Face::uv_reach_by` | `fn uv_reach_by<E>(self, mut charge: impl FnMut(u64) -> Result<(), E>) -> Result<Option<Extent2d>, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | A box of uv that holds all of the face, on any surface: `Face::uv_box`, but where that is cut to an open end or at a net's period, a side stays on the cut only if every use is proved on the near side of it (`UseGeom::stays`), and is the loops' own enclosure otherwise. |
 | `Face::uv_box` | `fn uv_box(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | A box holding the face's region in uv: the hull of its loops when it has an outer loop, one window of its surface's domain when it is holes in the whole domain, and `None` when that is unbounded or a pcurve cannot be enclosed. |
+| `Face::read_region_within` | `fn read_region_within(self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError>` | [query.rs](../../crates/scx-brep/src/query.rs) | Pays for reading the face's region (`Face::uv_box`, `Face::contains_uv`, `Face::side_of_cell`) and fills what those keep, so that the reads after it are short: the passes over its uses and their stored points, then each enclosure of a part of a pcurve as `Face::uv_box_by` tells it. |
 | `Face::uv_box_by` | `fn uv_box_by<E>(self, charge: impl FnMut(u64) -> Result<(), E>) -> Result<Option<Extent2d>, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::uv_box` for a caller that pays for it or may stop it: the boundary it is read from is what every other read of the face's uv starts with, and on a thin loop of many curves its area takes hundreds of enclosures a curve before its sign shows. |
 | `Face::uv_cover` | `fn uv_cover(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::uv_box` for a caller that proves something of the whole face from it: nothing of the face is left out at the cut of a closed net. |
 | `Face::uv_uncut` | `fn uv_uncut(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::uv_box` before it is cut to the surface's domain: the loops' own enclosure, with what of it lies past an end or a cut, whether the loops pass it or only their rounding does. |
@@ -464,6 +465,7 @@
 | `PaidRegion::record` | `const fn record(&self) -> &FaceRecord` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The record. |
 | `PaidRegion::into_record` | `fn into_record(self) -> FaceRecord` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The record, the boundary dropped. |
 | `PaidRegion::is_bounded` | `fn is_bounded(&self) -> Option<bool>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | `FaceRecord::is_bounded_region`. |
+| `PaidRegion::drawn_box` | `fn drawn_box(&self) -> Option<Extent2d>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies whole turns away, the loops wind round nothing. |
 | `PaidRegion::use_ends` | `fn use_ends(&self) -> &[(Point2<Ivl>, Point2<Ivl>)]` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Enclosures of where each use starts and ends, the uses in the loops' order and each in its loop's direction: what the boundary itself joins. |
 | `PaidRegion::side_cell` | `fn side_cell<E>(&self, cell: Extent2d, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<Option<UvSide>, E>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Where the whole of `cell` lies: `UvSide::Inside` or `UvSide::Outside` where the boundary is proved off it, `UvSide::Near` where it may meet it, `None` where that is not told. |
 | `scx_brep::Pinch` | `struct Pinch` | [pinch.rs](../../crates/scx-brep/src/pinch.rs) | A vertex whose link is in more than one piece. |

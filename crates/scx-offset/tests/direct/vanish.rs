@@ -1580,13 +1580,17 @@ fn closing_the_last_spans_consumes_only_the_contracting_triangles() {
                         )
                     })
                     .collect();
+                // The one moved farther closes first, and is named.
+                let first = with[1].0;
+                let named = |cause: &_| {
+                    let gap = scx_local::GapCause::FaceCloses { face: first };
+                    *cause == Some(scx_offset::TopologyCause::Gap(gap))
+                };
                 assert!(matches!(
                     direct::replace_faces(&cut, &with, cx),
-                    Err(scx_offset::OffsetError::Local(
-                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
-                            scx_local::ReplaceRefusal::GapDoesNotClose { .. }
-                        ))
-                    ))
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::TopologyChanges { cause, .. }
+                    )) if named(&cause)
                 ));
             }
             for factor in [1., 1.5] {

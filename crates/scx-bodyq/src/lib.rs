@@ -124,7 +124,8 @@
 //! body lies on one side of a plane.
 //!
 //! **Either side of a plane.** [`meet_at_rims_on_a_plane`] proves that two curved faces lie on
-//! either side of a plane both have a rim on, so that they meet nowhere but beside those rims, and
+//! either side of a plane both have a rim on, or of a surface near a plane through the rim they share,
+//! so that they meet nowhere but beside those rims, and
 //! [`rims_show`] that the rims show every place where they do.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]

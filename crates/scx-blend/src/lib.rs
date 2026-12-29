@@ -152,6 +152,7 @@ pub mod full_exact;
 pub mod full_trace;
 mod gap_under;
 mod geom;
+mod graze;
 mod groove_net;
 mod groove_rim;
 mod groove_ring;
@@ -348,7 +349,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use split_back::BackError;
-pub use square_end::{SquareEnd, square_end_at, square_ends, square_ends_of};
+pub use square_end::{SquareEnd, folds_back, square_end_at, square_ends, square_ends_of};
 pub use tangent_roll::ROLL_BASIS;
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;

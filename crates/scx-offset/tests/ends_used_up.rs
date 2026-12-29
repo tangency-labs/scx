@@ -8,7 +8,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::Motion;
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -276,14 +276,140 @@ fn a_boss_on_the_side_is_in_the_end_s_way_and_a_hole_is_not() {
     }
 }
 
+/// The same end, its boss and a second face of the block that moves by an amount of its own: the end still
+/// leaves the boss on nothing, and is refused by its name, whichever is picked first. So too with the wall opposite,
+/// which stands behind the end's plane and faces a little against it, but stays 18 away from the notch. Without the
+/// boss both moves are made.
+#[test]
+fn a_boss_on_the_side_is_in_the_end_s_way_when_a_face_elsewhere_moves() {
+    let end = End {
+        slant: 0.05,
+        rise: 0.0,
+        start: 0.0,
+    };
+    let bare = with_cx(Proofs::Prove, |cx| end.body(false, cx));
+    let boss = with_cx(Proofs::Prove, |cx| {
+        let tool = between([-0.45, 0.0, 0.1], [-0.3, 2.0, 0.2], cx);
+        of(&bare, &tool, BooleanOp::Union, cx)
+    });
+    // The notch runs out through the face at its far end.
+    for (n, by, area) in [
+        (Vec3::Z, 0.1, LONG * LONG),
+        (Vec3::new(0.0, -1.0, 0.0), 0.1, LONG * 17.0 - WIDE * HIGH),
+        (Vec3::new(-1.0, 0.0, 0.0), -1.0, LONG * 17.0),
+    ] {
+        for (proofs, last) in [
+            (Proofs::Prove, false),
+            (Proofs::Prove, true),
+            (Proofs::Sample, false),
+        ] {
+            let what = format!("{n:?} {proofs:?} {last}");
+            let to = |b: &Brep| {
+                let level = |f: &scx_brep::Face<'_>| {
+                    f.outward_flat().map_or(f64::MIN, |(p, m)| {
+                        m.dot(n).floor() * 1e3 + p.to_vec().dot(n)
+                    })
+                };
+                let far = b.faces().max_by(|f, g| level(f).total_cmp(&level(g)));
+                let mut asks = [(end.face(b), mm(-0.2)), (far.unwrap().id(), mm(by))];
+                if last {
+                    asks.reverse();
+                }
+                with_cx(proofs, |cx| offset_faces(b, &asks, Join::Extend, cx))
+            };
+            let said = to(&boss).unwrap_err();
+            let OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                MoveRefusal::Separates { faces },
+            ))) = said
+            else {
+                panic!("{what}: {said:?}");
+            };
+            assert_eq!(faces, [end.face(&boss)]);
+            let made = to(&bare).unwrap().body;
+            let off = clean_volume(&made, &what) - (BLOCK - WIDE * HIGH * LONG + by * area);
+            assert!(off.abs() < 1e-7, "{what}: {off}");
+        }
+    }
+}
+
+/// Two blocks on a neck 2 by 2 whose sides both move in past each other, and the end of one block that moves out:
+/// the neck closes and the two blocks are left. So too where each side alone would have gone through the other.
+#[test]
+fn a_neck_whose_sides_meet_parts_the_body() {
+    let b = with_cx(Proofs::Prove, |cx| {
+        let [one, two] = [0.0, 20.0].map(|x| ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]));
+        let neck = between([5.0, 4.0, 4.0], [25.0, 6.0, 6.0], cx);
+        let half = of(&between(one.0, one.1, cx), &neck, BooleanOp::Union, cx);
+        of(&half, &between(two.0, two.1, cx), BooleanOp::Union, cx)
+    });
+    let on = |n: Vec3, h: f64| {
+        let is = |f: &scx_brep::Face<'_>| {
+            let (p, m) = f.outward_flat().unwrap();
+            (m - n).length() < 1e-9 && (p.to_vec().dot(n) - h).abs() < 1e-9
+        };
+        b.faces().find(is).unwrap().id()
+    };
+    let (up, down) = (on(Vec3::Y, 6.0), on(Vec3::new(0.0, -1.0, 0.0), -4.0));
+    for by in [-1.3, -2.5] {
+        for pair in [[up, down], [down, up]] {
+            let [one, two] = pair.map(|f| (f, mm(by)));
+            let asks = [one, two, (on(Vec3::X, 30.0), mm(0.1))];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{by} {pair:?} {proofs:?}");
+                let made = with_cx(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx));
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                let solids = made.regions().filter(|r| r.is_solid()).count();
+                assert_eq!(solids, 2, "{what}");
+                let off = clean_volume(&made, &what) - 2010.0;
+                assert!(off.abs() < 1e-7, "{what}: {off}");
+            }
+        }
+    }
+}
+
+/// The same end with every face a net, turned and a thousand away. Along nets there the cut of its space is
+/// refused; the steps read them as the planes they are, and are chosen for it before either is tried.
+/// (A replacement by a net that far out is refused, its faces read by no step.)
+#[test]
+fn an_end_between_nets_far_out_is_used_up() {
+    let end = End {
+        slant: 0.3,
+        rise: 0.0,
+        start: 0.0,
+    };
+    let flat = with_cx(Proofs::Prove, |cx| end.body(false, cx));
+    let face = end.face(&flat);
+    let turn = Affine::rotation(Point3::new(0.3, -2.0, 5.0), Vec3::new(1.0, 2.0, 3.0), 0.7);
+    let place = Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn.unwrap();
+    let doc = Document::default();
+    let mut edit = flat.edit();
+    edit.transform(&place, &doc).unwrap();
+    let placed = edit.finish(&doc).unwrap().0;
+    let body = scx_bodyq::nurbs_twin(&placed, &[]).unwrap().body;
+    let by = -end.closes() * -end.normal().y;
+    for far in [1.0, 1.1] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for way in ["move", "offset"] {
+                let what = format!("{far}, {way}, {proofs:?}");
+                let made = with_cx(proofs, |cx| moved(&body, face, by * far, way, cx));
+                let (made, _, _) = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let off = clean_volume(&made, &what) - (BLOCK - WIDE * HIGH * LONG);
+                assert!(off.abs() < 1e-7, "{what}: {off}");
+                assert!(made.face(face).is_none(), "{what}");
+            }
+        }
+    }
+}
+
 /// The work reported is the work done: one unit less runs out. The check at the end shares what is left between
 /// pairs of faces, so the least budget may be a few units more.
 ///
 /// A move and a replacement also pay 15 units for reading whether the face slides (`PF10845`).
-/// An offset pays 5 for the look for rounds that rest on an edge: the pick and its 4 uses (`PF11200`), and 4
-/// more for one a hole parts from it (`PF10906`).
+/// An offset goes through the end's own space in one cut, before the looks for rounds that rest on an edge
+/// (`PF11200`, `PF10906`), and pays for none.
 /// All three pay 22 for reading whether the end went past a second stop (`PF11267`).
 /// Each of the three pays 72 for the strips its Boolean reads (`PF9846`).
+/// All three read what the move closes on the way, the two direct edits once more than the offset.
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -310,7 +436,7 @@ fn an_end_used_up_costs_what_it_reports() {
     // and four edges (PF10696)
     assert_eq!(
         costs,
-        [("move", 1009, 0), ("replace", 1009, 0), ("offset", 1095, 0)]
+        [("move", 1129, 0), ("replace", 1129, 0), ("offset", 1001, 0)]
     );
 }
 

@@ -538,8 +538,8 @@ fn lines_that_start_on_the_foot_are_drawn_on_from_the_round() {
 ///
 /// - The triangle over its two squares (`PF10769`): rounded 2.5 it is built as without them. At 5 the ball
 ///   runs off the cube all round, and no size is told either way. With its walls leaning in 5 degrees, as
-///   the user drew it, 2.1 is built, and 2.5 is refused naming no size (`PF10771`): two rounds meet past
-///   the cube's edge.
+///   the user drew it, 2.1 is built, and so is 2.5, where two rounds meet past the cube's edge
+///   (`PF10771`).
 /// - A square boss of 14, a square of 17 round it: at 3.5 the band leaves the cube's top, and a size under
 ///   3 is named.
 /// - A square pocket of 12, 5 deep, a line across its floor: at 5.5 the ball is over the walls, and a size
@@ -599,7 +599,7 @@ fn a_size_named_over_drawn_lines_builds_over_them() {
     ];
     for ((name, cut, bare, z), sizes) in cases.into_iter().zip([
         vec![(2.5, None), (5.0, Some(0.0))],
-        vec![(2.1, None), (2.5, Some(0.0))],
+        vec![(2.1, None), (2.5, None)],
         vec![(3.5, Some(2.9))],
         vec![(5.5, Some(4.9))],
     ]) {

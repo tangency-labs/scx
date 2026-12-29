@@ -94,12 +94,12 @@ fn joins(a: &Brep, b: &Brep, want: f64) {
 
 /// The plug filling a bore tangent inside a wider, shallower one joins into one solid, the
 /// touch line kept (radial contacts), the volume the closed form's, whichever operand is first
-/// and wherever the seams stand, the wider bore's off the touch line (on it the union still
-/// refuses: the draft does not close).
+/// and wherever the seams stand. With the wider bore's seam on the touch line the floor's one
+/// loop starts at the touch, where the two rims meet.
 #[test]
 fn a_plug_filling_a_bore_tangent_inside_a_wider_one_joins() {
     let slab = slab();
-    for [wide, narrow] in seams().filter(|&[wide, _]| wide != 0.0) {
+    for [wide, narrow] in seams() {
         let part = run(
             &slab,
             &cyl([0.0, 0.0, 15.0], 8.0, 6.0, wide),

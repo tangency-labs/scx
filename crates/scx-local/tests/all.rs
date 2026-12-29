@@ -66,6 +66,7 @@ mod sc_b36_through;
 mod sc_d7_local;
 mod sc_edit_face;
 mod seam_step;
+mod seam_walls;
 mod split_joint;
 mod src_c_local;
 mod subdivide;

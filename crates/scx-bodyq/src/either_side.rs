@@ -25,6 +25,10 @@
 //!
 //! What is not proved is not told.
 //!
+//! Where the rims the two share stand further off every plane than that takes, a surface through the rims
+//! takes the plane's place, and what they stand off is not in the bound ([`over_rim`]). It is asked only
+//! by [`meet_at_rims_on_a_plane`], and only of faces that share an edge of one body. Which of the two is told from the rims' heights, before either.
+//!
 //! **The order.** The heights and a few points of the rims are read first, and the climb is asked for the
 //! least that they leave: a wall that stands flat on the plane at one of them, as a round's does along its
 //! rail, is told by that alone. For [`rims_show`] what the caller knows comes next: most pairs have none of
@@ -85,6 +89,8 @@ use scx_surface::{Aim, GapError, Short, Surface};
 
 use crate::error::BodyqError;
 
+mod over_rim;
+
 /// The most cells of one face's uv box the climb is read over. A torus of up to half a turn takes a
 /// few dozen; a face that needs more is not proved.
 const MOST_CELLS: u32 = 512;
@@ -123,8 +129,8 @@ type Level = (Point3, UnitVec3);
 type Near = (f64, Option<RimsShow>);
 
 /// A bound on the distance from a common point of `a` and `b` to the nearer of their two rims, `reach` at
-/// most, where the faces are proved to lie on either side of a plane that both rims lie on within `reach`
-/// ([module](self)). A rim is its edges' curves.
+/// most, where the faces are proved to lie on either side of a plane that both rims lie on within `reach`,
+/// or of a surface near a plane through the rim they share ([module](self)). A rim is its edges' curves.
 ///
 /// Faces that only touch there are not told from faces that share a rim, nor from faces that lap over
 /// each other by less than `reach`. The rims need not show where those cross
@@ -245,17 +251,31 @@ fn asked(
     {
         return Ok(None);
     }
-    let left = budget.remaining();
-    let mut own = Budget::new(left.min(MOST_WORK));
+    let mut own = Budget::new(budget.remaining().min(MOST_WORK));
     let near = on_either_side(faces, reach, known, &mut own, stop);
-    budget.record(own.used());
-    match near {
-        // the limit here, and not the caller's
-        Err(BodyqError::Exhausted { .. }) if left > MOST_WORK => Ok(None),
+    settled(near, &own, budget)
+}
+
+/// The `answer` of a proof on `own`, a part of what `budget` has left, booked on `budget`. Where the limit of
+/// `own` alone ended it there is none, and no more than that limit is booked: the charge that failed may be for
+/// many units, and nothing was read for it. Where `budget` had no more to give, it has run out.
+fn settled<T>(
+    answer: Result<Option<T>, BodyqError>,
+    own: &Budget,
+    budget: &mut Budget,
+) -> Result<Option<T>, BodyqError> {
+    let alone = own.limit() < budget.remaining();
+    budget.record(if alone {
+        own.used().min(own.limit())
+    } else {
+        own.used()
+    });
+    match answer {
+        Err(BodyqError::Exhausted { .. }) if alone => Ok(None),
         Err(BodyqError::Exhausted { .. }) => Err(BodyqError::Exhausted {
             limit: budget.limit(),
         }),
-        near => near,
+        answer => answer,
     }
 }
 
@@ -285,11 +305,20 @@ fn on_either_side(
         };
         told = told.max(here);
     }
-    for (o, n) in levels(b, on_a, on_b, budget, stop)? {
+    // the planes beside a rim the two share that the rims stand too far off for the proof with a plane
+    let mut beside = Vec::new();
+    for ((o, n), of_shared) in levels(b, on_a, on_b, budget, stop)? {
+        let mut off = |told_off: bool| {
+            if told_off && of_shared && known.is_none() {
+                beside.push((o, n));
+            }
+        };
         let Some([a_lo, a_hi]) = seen(on_a, (o, n), reach, budget, stop)? else {
+            off(true);
             continue;
         };
         let Some([b_lo, b_hi]) = seen(on_b, (o, n), reach, budget, stop)? else {
+            off(true);
             continue;
         };
         // which of the two is the lower one, by a few points of the rims
@@ -300,35 +329,54 @@ fn on_either_side(
         } else {
             continue;
         };
-        let sides = [(a, on_a, up), (b, on_b, -up)];
-        let near = parted(sides, o, (reach, told), known, budget, stop)?;
+        let Some(low_a) = rim_low((a, on_a), (o, up), (reach, told), budget, stop)? else {
+            off(true);
+            continue;
+        };
+        let Some(low_b) = rim_low((b, on_b), (o, -up), (reach, told), budget, stop)? else {
+            off(true);
+            continue;
+        };
+        let least = least_climb([&low_a, &low_b], reach);
+        off(least > SQUARE);
+        let sides = [(a, low_a, up), (b, low_b, -up)];
+        let near = parted(sides, o, (reach, least), known, budget, stop)?;
         if near.is_some() {
             return Ok(near);
+        }
+    }
+    if beside.is_empty() {
+        return Ok(None);
+    }
+    // ids of two bodies can be equal: only here is it told that they share an edge
+    let Some(rims) = over_rim::Rims::of(on_a, on_b, budget, stop)? else {
+        return Ok(None);
+    };
+    let sides = [(a, on_a), (b, on_b)];
+    for level in beside {
+        if over_rim::parted_by_rim(sides, &rims, level, reach, budget, stop)? {
+            return Ok(Some((reach, None)));
         }
     }
     Ok(None)
 }
 
-/// [`asked`] for one plane through `o`: each face with its rim and the way from it over the plane. `told` is
-/// how finely the coordinates tell a height.
+/// The least climb that can do, by what is told of the rims so far: a wall without it is not
+/// proved, however near its images are to the edges, and those are dear to tell.
+fn least_climb([a, b]: [&RimLow<'_>; 2], reach: f64) -> f64 {
+    (a.top + b.top) / 2.0 / (reach - a.image.max(b.image))
+}
+
+/// [`asked`] for one plane through `o`: each face with what is told of its rim and the way from it over the
+/// plane. `least` is their [`least_climb`].
 fn parted(
-    sides: [(Face<'_>, &[Use<'_>], UnitVec3); 2],
+    [(a, low_a, up_a), (b, low_b, up_b)]: [(Face<'_>, RimLow<'_>, UnitVec3); 2],
     o: Point3,
-    (reach, told): (f64, f64),
+    (reach, least): (f64, f64),
     known: Option<(RimsKnown<'_>, SpanOf<'_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Near>, BodyqError> {
-    let [(a, on_a, up_a), (b, on_b, up_b)] = sides;
-    let Some(low_a) = rim_low((a, on_a), (o, up_a), (reach, told), budget, stop)? else {
-        return Ok(None);
-    };
-    let Some(low_b) = rim_low((b, on_b), (o, up_b), (reach, told), budget, stop)? else {
-        return Ok(None);
-    };
-    // The least climb that can do, by what is told of the rims so far: a wall without it is not
-    // proved, however near its images are to the edges, and those are dear to tell.
-    let least = (low_a.top + low_b.top) / 2.0 / (reach - low_a.image.max(low_b.image));
     // Two tori that one cut left: their exposed arcs can show what the whole rims do not.
     let ends = known.filter(|(known, _)| {
         !known.cuts.is_empty()
@@ -639,14 +687,9 @@ fn on_a_share<T>(
     budget: &mut Budget,
     ask: impl FnOnce(&mut Budget) -> Result<Option<T>, BodyqError>,
 ) -> Result<Option<T>, BodyqError> {
-    let left = budget.remaining();
-    let mut own = Budget::new(left.min(ALONG_WORK));
+    let mut own = Budget::new(budget.remaining().min(ALONG_WORK));
     let answer = ask(&mut own);
-    budget.record(own.used());
-    match answer {
-        Err(BodyqError::Exhausted { .. }) if left > ALONG_WORK => Ok(None),
-        answer => answer,
-    }
+    settled(answer, &own, budget)
 }
 
 /// Whether some of `edges` bound the face `cut`, and each of the others has an end on one that does.
@@ -696,11 +739,17 @@ fn rim<'a>(face: Face<'a>, budget: &mut Budget, stop: &Stop) -> Result<Vec<Use<'
 
 /// One unit, and the stop asked.
 fn one_read(budget: &mut Budget, stop: &Stop) -> Result<(), BodyqError> {
-    stop.check().map_err(|_| BodyqError::Cancelled)?;
-    budget.charge(1).map_err(BodyqError::of_budget)
+    reads(1, budget, stop)
 }
 
-/// The planes tried ([module](self), "Which faces"), each once, in the order of the rims' edges. One
+/// The stop asked, and `units` paid, before what they are for is read.
+fn reads(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), BodyqError> {
+    stop.check().map_err(|_| BodyqError::Cancelled)?;
+    budget.charge(units).map_err(BodyqError::of_budget)
+}
+
+/// The planes tried ([module](self), "Which faces"), each once, in the order of the rims' edges, and whether
+/// each is that of an edge the two share, by the id of `b`: a guess where the faces are of two bodies. One
 /// unit an edge and each face at it.
 fn levels(
     b: Face<'_>,
@@ -708,13 +757,13 @@ fn levels(
     on_b: &[Use<'_>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Level>, BodyqError> {
-    let mut out: Vec<Level> = Vec::new();
+) -> Result<Vec<(Level, bool)>, BodyqError> {
+    let mut out: Vec<(Level, bool)> = Vec::new();
     let mut held = BTreeSet::new();
-    let mut add = |(o, n): Level| {
+    let mut add = |(o, n): Level, of_shared: bool| {
         let v = n.as_vec();
         if held.insert([o.x, o.y, o.z, v.x, v.y, v.z].map(f64::to_bits)) {
-            out.push((o, n));
+            out.push(((o, n), of_shared));
         }
     };
     let mut shared = Vec::new();
@@ -730,7 +779,7 @@ fn levels(
             // only the faces are read, and no use is looked for in their loops
             let planes = |beside: Face<'_>| {
                 if let Surface::Plane(p) = beside.surface() {
-                    add((p.frame().origin(), p.frame().z()));
+                    add((p.frame().origin(), p.frame().z()), false);
                 }
                 false
             };
@@ -743,7 +792,7 @@ fn levels(
     for edge in shared {
         one_read(budget, stop)?;
         if let Some(level) = level_of(edge) {
-            add(level);
+            add(level, true);
         }
     }
     Ok(out)
@@ -954,39 +1003,44 @@ fn rim_top<'a>(
         near: rim.near(reach),
     };
     for (edge, own, heights) in rim.each {
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        let Some(off) = image_gap(face, edge, own, reach, budget, stop)? else {
             return Ok(None);
         };
-        one_read(budget, stop)?;
-        let aim = Aim::Width(reach * FINE);
-        let off = match scx_surface::pcurve_edge_gap(
-            face.surface(),
-            own,
-            curve,
-            interval,
-            aim,
-            budget,
-            stop,
-        ) {
-            Ok(gap) => gap.upper(),
-            Err(GapError::Undecided {
-                why: Short::Exhausted(x),
-                ..
-            }) => return Err(BodyqError::of_budget(x)),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => return Err(BodyqError::Cancelled),
-            Err(_) => return Ok(None),
-        };
-        if off.is_nan() || off > reach {
-            return Ok(None);
-        }
         held.edge_top = held.edge_top.max(heights);
         held.top = held.top.max((Ivl::from(heights) + Ivl::from(off)).hi);
         held.image = held.image.max(off);
     }
     Ok(Some(held))
+}
+
+/// The farthest the image of `own` on `face` is from `edge`, told to [`FINE`] of `reach`. `None` where it is
+/// not enclosed or is past `reach`. One unit and what the search takes.
+fn image_gap(
+    face: Face<'_>,
+    edge: Edge<'_>,
+    own: &Curve2,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    one_read(budget, stop)?;
+    let aim = Aim::Width(reach * FINE);
+    let gap = scx_surface::pcurve_edge_gap(face.surface(), own, curve, interval, aim, budget, stop);
+    match gap {
+        Ok(gap) => Ok(Some(gap.upper()).filter(|off| *off <= reach)),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(BodyqError::of_budget(x)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BodyqError::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Whether each of `edges` is within [`TOGETHER`] of `reach` of `surface` over its whole length.
@@ -1115,7 +1169,8 @@ fn halved(cell: Extent2d, across_u: bool) -> Option<[Extent2d; 2]> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::covers_cap;
+    use super::{ALONG_WORK, MOST_WORK, covers_cap, on_a_share, reads, settled};
+    use crate::error::BodyqError;
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
     use scx_brep::Document;
     use scx_num::budget::{Budget, Stop};
@@ -1123,6 +1178,47 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::cylinder;
+
+    /// A proof that its own limit ends takes that limit from the caller and no more, however large the charge
+    /// that failed; a caller with less than the limit hears that it ran out, and of a stop either way.
+    #[test]
+    fn a_failed_charge_is_not_taken_from_a_caller_with_more_to_give() {
+        let ask = |left: u64, first: u64, next: u64, stop: &Stop| {
+            let (mut budget, free) = (Budget::new(left), Stop::new());
+            let mut own = Budget::new(left.min(MOST_WORK));
+            let answer = reads(first, &mut own, &free)
+                .and_then(|()| reads(next, &mut own, stop))
+                .map(Some);
+            (settled(answer, &own, &mut budget), budget.remaining())
+        };
+        let go = Stop::new();
+        assert!(matches!(ask(10_050, 9_900, 250, &go), (Ok(None), 50)));
+        assert!(matches!(ask(10_050, 9_900, 100, &go), (Ok(Some(())), 50)));
+        assert!(matches!(ask(30_000, 1, 20_000, &go), (Ok(None), 20_000)));
+        // the caller's own end: with less than the limit left, and with just that
+        for left in [9_950, MOST_WORK] {
+            let (answer, rest) = ask(left, 9_900, 250, &go);
+            assert!(matches!(answer, Err(BodyqError::Exhausted { limit }) if limit == left));
+            assert_eq!(rest, 0);
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            ask(10_050, 9_900, 250, &stop),
+            (Err(BodyqError::Cancelled), 150)
+        ));
+        // the share of the search along the other face is settled the same way
+        let along = |left: u64| {
+            let mut budget = Budget::new(left);
+            let answer = on_a_share(&mut budget, |own| reads(20_000, own, &go).map(Some));
+            (answer, budget.remaining())
+        };
+        assert!(matches!(along(ALONG_WORK + 50), (Ok(None), 50)));
+        assert!(matches!(
+            along(ALONG_WORK),
+            (Err(BodyqError::Exhausted { .. }), 0)
+        ));
+    }
 
     /// A plane through the rim's centre exposes half the circle. A span over the
     /// wrong half or one that stops short of the exposed end cannot stand for it.

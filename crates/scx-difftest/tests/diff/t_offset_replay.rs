@@ -1638,8 +1638,9 @@ fn cases_chamfers(v: &mut Vec<Case>) {
             Truth::Vol(polytope_shell(&all, &[plane], t)),
         ));
     }
-    // Inset open at a chamfer: the pin refuses it (no manifold solid); the cavity opens
-    // through the chamfer into the body's corner, so a refusal is the truth the test holds.
+    // Inset open at a chamfer: the cavity's two walls meet in a line on the chamfer's plane, so
+    // the body would touch itself there and a refusal is the truth. The pin builds it
+    // (`bug:shell-touching-its-open-face-builds`).
     v.push(case(
         "wr657-all-chamfered-shell--1-open-chamfer0-refused",
         body_all(),

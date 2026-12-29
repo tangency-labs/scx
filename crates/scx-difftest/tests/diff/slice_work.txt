@@ -64,7 +64,8 @@ s7-imprint-crossing-boxes 92
 s7-imprint-resting-box-edges 47
 s7-imprint-resting-box-faces 56
 s7-meet-cylinder-through-plate 12
-s7-meet-equal-crossed-cylinders 32
+# PF9974: 32 before; the edges of both walls, read for their records and seams, and the section asked for before a seam is read are paid for
+s7-meet-equal-crossed-cylinders 43
 s7-meet-overlapping-cubes 42
 s7-planar-discs-subtract 233
 s7-planar-discs-union 233

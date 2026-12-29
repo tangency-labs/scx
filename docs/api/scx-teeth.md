@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: involute spline teeth.
 
-**Layer:** 5 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 259 (259 with a doc comment)
+**Layer:** 4 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 259 (259 with a doc comment)
 
 ### Entry-point functions
 

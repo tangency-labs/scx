@@ -5,7 +5,7 @@
 
 **Purpose:** Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role.
 
-**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 590 (590 with a doc comment)
+**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 591 (591 with a doc comment)
 
 ### Entry-point functions
 
@@ -533,6 +533,7 @@
 | `Guides::nodes` | `fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Where each rail passes through `wire`, one node per rail in order. |
 | `Guides::station` | `fn station(&self, span: usize, f: f64, skin: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | The station between sections `span` and `span + 1` at the share `f` of the step, from `skin`, the skin's row there: a curve of `skin`'s form (its degree and knots), with segment `j` on `[j, j + 1]` as every wire's. |
 | `Guides::wide` | `fn wide(&self, _span: usize, _f: f64) -> bool` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Whether two wires `f` of the step between sections `span` and `span + 1` apart are too far apart for the skin to follow what the guide makes between them, the rails held or not; the loop then puts a station there. |
+| `Guides::between` | `fn between(&self, _places: &[(usize, f64)], _budget: &mut Budget, _stop: &Stop) -> Result<(), LoftError>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | Refuses a loft that the guide does not make between the wires at `places`, in order, each the span and the share of it: asked of the last ones, whose skin every rail is held to. Never by default. |
 | `Guides::held` | `fn held(&self) -> Vec<RailHeld>` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | The rails held through a section's point farther than the resolution from where they meet it (`LoftCertificate::held`); none by default. |
 
 ### Errors

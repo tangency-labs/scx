@@ -173,6 +173,14 @@ impl PaidRegion {
         (self.boundary.is_decided()).then(|| self.boundary.is_bounded_region())
     }
 
+    /// The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies
+    /// whole turns away, the loops wind round nothing. `None` where one has no enclosure, and of a
+    /// record with no loop.
+    #[must_use]
+    pub fn drawn_box(&self) -> Option<Extent2d> {
+        self.boundary.tree.as_ref()?.hull
+    }
+
     /// Enclosures of where each use starts and ends, the uses in the loops' order and each in its
     /// loop's direction: what the boundary itself joins. Empty where a use has none, and none for
     /// those of a loop of points alone.
@@ -1797,9 +1805,18 @@ fn use_ends(u: &EdgeUse, pay: &mut impl Payer) -> Option<Ended> {
     }
 }
 
+/// What the passes over a use's own stored points take at most: its two ends and its control box
+/// ([`use_ends`]), a chart curve's points too. No enclosure of its parts is in it.
+pub(crate) fn outline_work(geom: &UseGeom) -> usize {
+    match geom {
+        UseGeom::Pcurve { curve, .. } => 3 + 2 * poles(curve) / READ_PER_UNIT,
+        UseGeom::Point(_) => 1,
+    }
+}
+
 /// What finding the uses that undo each other takes at most ([`LoopRecord::undone`]): the uses
 /// sorted, and the uses of each edge compared, pole by pole, with each other.
-fn undone_work(rec: &FaceRecord) -> usize {
+pub(crate) fn undone_work(rec: &FaceRecord) -> usize {
     let mut of: HashMap<u32, (usize, usize), FixedState> = HashMap::default();
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
         let poles = match &u.geom {
@@ -2066,6 +2083,7 @@ mod tests {
     use core::f64::consts::TAU;
 
     use scx_curve::{Circle2, Line2};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Frame2};
@@ -2073,6 +2091,7 @@ mod tests {
     use scx_surface::{Cylinder, Plane, Surface};
 
     use super::*;
+    use crate::cells::FaceCell;
     use crate::id::{EdgeId, ShellId};
     use crate::record::{EdgeUse, LoopRecord};
 
@@ -2150,6 +2169,57 @@ mod tests {
                 interval: Extent1d::new(0.0, n as f64).unwrap(),
             },
         )])
+    }
+
+    /// Row PF11295: a dense region is paid for before it is read, its stored outline and then each
+    /// enclosure, the same sum whether it was read before or not. A grant or a stop that ends it at any
+    /// step keeps nothing, and the next read is whole.
+    #[test]
+    fn a_dense_region_is_paid_and_a_late_stop_keeps_nothing() {
+        let dense = || face(plane(), vec![zigzag(400)]);
+        // level with none of the loop's points
+        let within = Point2::new(0.0123, 0.0171);
+        let kept = |f: &FaceRecord| Boundary::slot(&f.cells).get().is_some();
+        let whole = |f: &FaceRecord| {
+            let (mut asked, mut sum) = (0_u64, 0_u64);
+            let Ok(()) = f.region_by(|w| {
+                (asked, sum) = (asked + 1, sum + w);
+                Ok::<_, core::convert::Infallible>(())
+            });
+            (asked, sum)
+        };
+        let f = dense();
+        let (asked, cold) = whole(&f);
+        assert!(asked > 50 && kept(&f), "{asked}");
+        assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        let (again, warm) = whole(&f);
+        assert!(again < asked, "{again}");
+        assert_eq!(warm, cold);
+        let outline = outline_work(&f.loops[0].uses[0].geom) + undone_work(&f);
+        assert!(outline > 400 / READ_PER_UNIT, "{outline}");
+        assert_eq!(cold, (outline + Boundary::of(&f).work()) as u64);
+        for k in [0, 1, asked / 2, asked - 1] {
+            let (f, stop, mut seen) = (dense(), Stop::new(), 0);
+            let got = f.region_by(|_| {
+                if seen == k {
+                    stop.set();
+                }
+                seen += 1;
+                stop.check()
+            });
+            assert!(got.is_err() && !kept(&f), "{k}");
+            assert_eq!(seen, k + 1, "asked again after its stop");
+            assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        }
+        for grant in [0, 1, cold / 2, cold - 1, cold] {
+            let new = dense();
+            for f in [&new, &f] {
+                let mut budget = Budget::new(grant);
+                let got = f.region_within(&mut budget, &Stop::new());
+                assert_eq!(got.is_ok(), grant == cold, "{grant}");
+            }
+            assert_eq!(kept(&new), grant == cold, "{grant}");
+        }
     }
 
     /// The circle of radius 3 about (1000, 1000) as one rational quadratic NURBS of four

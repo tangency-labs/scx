@@ -409,9 +409,8 @@ impl Pair {
     /// 0.7 degrees, exact ones at the origin among them. Until it does, a lean under a sine of
     /// [`SHALLOW`] leaves the pair to the two branches, whose body it meshes.
     ///
-    /// Owed: a Boolean takes a seam's crossing within its capture distance of a node into the
-    /// node, and refuses the pair (bars of 5 crossing square at the origin, a seam 0.1 degrees
-    /// from a node). Until it does not, such a seam leaves the pair to the two branches.
+    /// A seam farther off than the node takes in crosses each ellipse by itself, however near the node: a
+    /// Boolean reads it against the same answer ([`super::necks`]) and cuts it there (row PF10092).
     pub(super) fn stored(&self, walls: [&Revolution; 2], tol: f64, capture: f64) -> bool {
         if !self.a_rounding_apart() {
             return false;
@@ -434,8 +433,7 @@ impl Pair {
                 let off = |along: f64| (along * along + y * y + sagitta * sagitta).sqrt() + slack;
                 let ellipse = off(y * (1.0 + self.c) / self.s);
                 let branch = off(((y * y + m).sqrt() + self.c * y) / self.s);
-                (ellipse <= tol && branch <= capture)
-                    || (y - slack > capture && h2 / y + slack <= tol)
+                (ellipse <= tol && branch <= capture) || (ellipse > tol && h2 / y + slack <= tol)
             })
         })
     }

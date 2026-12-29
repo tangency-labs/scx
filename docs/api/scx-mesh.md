@@ -5,7 +5,7 @@
 
 **Purpose:** Triangle meshes (research 78 §3, task ME1).
 
-**Layer:** 11 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md), [`scx-tess`](scx-tess.md) · **Public items:** 123 (123 with a doc comment)
+**Layer:** 11 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 123 (123 with a doc comment)
 
 ### Entry-point functions
 

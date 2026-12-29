@@ -140,8 +140,8 @@ fn parted(r: &Rod, x: f64, n: u32, doc: Document) -> Brep {
 }
 
 /// The walls of a pair parted into many faces are asked once: a unit a pair of faces for the
-/// closed form, and a few scans. Every pair of their faces then answers with the two lines, one
-/// unit less is refused, and a stop is heard.
+/// closed form, three a pair within reach for its necks, and a few scans. Every pair of their faces then
+/// answers with the two lines, one unit less is refused, and a stop is heard.
 #[test]
 fn walls_in_many_faces_are_decided_once_within_the_budget() {
     let doc = Document::default();
@@ -172,7 +172,13 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     assert!(!got.is_empty());
     let scan = a.faces().count() + b.faces().count();
     let used = budget.used();
-    assert_eq!(used, (1 + 2 * scan + wa.len() * wb.len()) as u64);
+    // Three units a pair of wall faces before its box, and before each of the two closed forms that say how
+    // near a node its branches pass, whether or not the walls were asked already.
+    let each = pairs
+        .iter()
+        .filter(|(f, g)| wa.contains(f) && wb.contains(g))
+        .count();
+    assert_eq!(used, (1 + 2 * scan + wa.len() * wb.len() + 3 * each) as u64);
     for limit in [0, 1, used / 2, used - 1] {
         assert_eq!(
             OwnCrossings::of(ops, &pairs, true, &mut Budget::new(limit), &Stop::new()).unwrap_err(),

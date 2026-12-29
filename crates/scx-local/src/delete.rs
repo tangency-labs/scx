@@ -10939,9 +10939,28 @@ fn kept_corner(
     if matches!(sa, Surface::Nurbs(_)) && work.carries(&spoke.1, &sa, jn, corners)? {
         return Ok(None);
     }
-    let Some(t) = work.hit(&spoke.1, &sa, jn, corners)? else {
+    let Some(mut t) = work.hit(&spoke.1, &sa, jn, corners)? else {
         return Ok(None);
     };
+    // A spoke that crosses a curved face twice has a place on either side of its junction, and the
+    // nearer one can be the wrong one by a hair (row PF10396: a drum's wall moved, with a round on its
+    // rim). The other spoke tells its own place too, and `T` is the one that moves the two least.
+    let far = (q + 2) % 3;
+    if let Some(i) = spoke_at.iter().position(|&j| j == far) {
+        let other = nth(spokes, i)?;
+        let jo = nth(runs, far)?.junction;
+        let jo = body.vertex(jo).ok_or_else(|| absent(jo.into()))?.point();
+        let sb = work.surface_of(rb.face)?.clone();
+        if let Some(u) = work.hit(&other.1, &sb, jo, corners)?
+            && u.distance(t) > tol
+        {
+            let near = [t, u].map(|x| (x.distance(jn) + x.distance(jo), x));
+            let Some(least) = least_moved(&near, tol, (work.budget, work.stop))? else {
+                return Ok(None);
+            };
+            t = least;
+        }
+    }
     for r in runs {
         let s = work.surface_of(r.face)?.clone();
         if work.foot(&s, t)?.1 > tol {
