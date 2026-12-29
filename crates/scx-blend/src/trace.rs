@@ -3870,6 +3870,19 @@ impl LinkAsk<'_, '_> {
         neighbours: bool,
         budget: &mut Budget,
     ) -> Result<R::Out, TraceError> {
+        self.run_reading::<R>(first, from_join, on, neighbours, None, budget)
+    }
+
+    /// The same link read at one of several start parameters by [`Along`].
+    fn run_reading<R: Reach>(
+        &self,
+        first: Option<f64>,
+        from_join: bool,
+        on: [Option<f64>; 2],
+        neighbours: bool,
+        marches: Option<&mut EndMarches>,
+        budget: &mut Budget,
+    ) -> Result<R::Out, TraceError> {
         let asked = self.m.reading.as_ref().ok();
         let held = asked
             .filter(|_| self.size.held_law(self.section))
@@ -3915,6 +3928,7 @@ impl LinkAsk<'_, '_> {
             self.crossed,
             self.whole,
             self.crossings,
+            marches,
             &mut owed,
             budget,
             self.stop,
@@ -4712,11 +4726,21 @@ impl Along<'_, '_> {
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
             Err(_) => Err(()),
         };
+        // One immutable body, one link. Each independent station may
+        // ask for the same meeting of the original walls past either end.
+        let mut marches = EndMarches::default();
         for &t in at {
             let found = match &ask {
                 Err(()) => At::Unsolved,
                 Ok(None) => At::None,
-                Ok(Some(ask)) => match ask.run::<R>(t, [None; 2], budget) {
+                Ok(Some(ask)) => match ask.run_reading::<R>(
+                    t,
+                    false,
+                    [None; 2],
+                    ask.neighbours,
+                    Some(&mut marches),
+                    budget,
+                ) {
                     Ok(Some(c)) => At::Contact(c),
                     Ok(None)
                     | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => {
@@ -6810,6 +6834,7 @@ fn run<R: Reach>(
     crossed: [bool; 2],
     whole: Option<&ChainSamples<'_>>,
     crossings: Option<&Crossings>,
+    marches: Option<&mut EndMarches>,
     owed: &mut Option<Owed>,
     budget: &mut Budget,
     stop: &Stop,
@@ -7219,6 +7244,8 @@ fn run<R: Reach>(
     let mut by_period = [false; 2];
     let mut swapped = [None; 2];
     let mut ruled = [false; 2];
+    // Both extensions below are disabled when reading only a station.
+    let mut marches = marches.filter(|_| R::SOLVED);
     let mut continued = [false; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
@@ -7411,6 +7438,10 @@ fn run<R: Reach>(
         } else {
             support
         };
+        if !own {
+            // A replacement net or unrolled seam isn't identified by the face.
+            marches = None;
+        }
         supports.push(support);
     }
     for ((uv, seed), r) in reading.uv.iter_mut().zip(seeds).zip(rolled) {
@@ -7422,9 +7453,9 @@ fn run<R: Reach>(
     // row PF1992: past an end where a wall of a held chamfer is ruled on, its spine is the
     // wall's own side there, the edge's tangent line; the edge's curve carried on leaves the
     // wall, and its sections would be held from a point off both faces
-    let past_open = |spine: Spine,
-                     supports: &[Support],
-                     budget: &mut Budget|
+    let mut past_open = |spine: Spine,
+                         supports: &[Support],
+                         budget: &mut Budget|
      -> Result<(Spine, [bool; 2], Stops), TraceError> {
         let ends = ruled_ends(
             body,
@@ -7470,6 +7501,7 @@ fn run<R: Reach>(
             open,
             far,
             tol,
+            marches.as_deref_mut(),
             budget,
             stop,
         )?;
@@ -9651,6 +9683,31 @@ const CURVE_SHARE: f64 = 0.125;
 /// were not continued past their domains.
 type Stops = [Option<LineEnd>; 2];
 
+/// One successful march per end, local to a single [`Along::read`].
+/// The ordered faces name their own unmodified surfaces on that body.
+/// Their domains follow from them and `runs_on`. Compare every numerical
+/// input to [`crate::rib_march::onward`] by bits, including signed zeros.
+type EndMarches = [Option<Box<EndMarch>>; 2];
+
+#[derive(PartialEq, Eq)]
+struct MarchStart {
+    faces: [FaceId; 2],
+    runs_on: bool,
+    point: [u64; 3],
+    feet: [[u64; 2]; 2],
+    along: [u64; 3],
+    length: u64,
+    tolerance: u64,
+}
+
+struct EndMarch {
+    start: MarchStart,
+    work: u64,
+    curve: Curve,
+    over: Extent1d,
+    ended: bool,
+}
+
 /// An end of the curve two walls, continued, go on meeting in ([`Stops`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LineEnd {
@@ -9695,6 +9752,7 @@ fn met_past(
     open: [bool; 2],
     far: [f64; 2],
     tol: f64,
+    mut marches: Option<&mut EndMarches>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Spine, Stops), TraceError> {
@@ -9769,25 +9827,61 @@ fn met_past(
         } else {
             dom
         };
-        let (on, ended) = match crate::rib_march::onward(
-            a,
-            b,
-            dom,
-            (jet.point, at),
-            along,
-            far.max(chord),
-            tol,
-            budget,
-            stop,
-        ) {
-            Ok(Onward::Runs { on, ended }) => (*on, ended),
-            Ok(Onward::Touch | Onward::Side) => continue,
-            Ok(Onward::Stalled) | Err(crate::rib_march::Miss::Declined) => return Err(stalled),
-            Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(crate::rib_march::Miss::Stopped) => return Err(TraceError::Stopped),
+        let length = far.max(chord);
+        let slot = marches
+            .as_deref_mut()
+            .and_then(|ends| ends.get_mut(usize::from(after)));
+        let start = MarchStart {
+            faces,
+            runs_on,
+            point: jet.point.to_array().map(f64::to_bits),
+            feet: at.map(|uv| uv.to_array().map(f64::to_bits)),
+            along: along.to_array().map(f64::to_bits),
+            length: length.to_bits(),
+            tolerance: tol.to_bits(),
         };
-        let last = on.over.max();
-        let Ok(joined) = out.joined(after, t, on.curve, on.over.min(), true, gap) else {
+        // perf: a held chamfer can otherwise follow the same intersection
+        // once for every interior section. Rejoin it to this spine below.
+        // On a short budget let the march fail at its original charge.
+        let (curve, over, ended) = if let Some(saved) = slot.as_deref().and_then(Option::as_deref)
+            && saved.start == start
+            && budget.remaining() >= saved.work
+        {
+            stop.check()?;
+            budget.charge(saved.work)?;
+            (saved.curve.clone(), saved.over, saved.ended)
+        } else {
+            let before = budget.used();
+            let (on, ended) = match crate::rib_march::onward(
+                a,
+                b,
+                dom,
+                (jet.point, at),
+                along,
+                length,
+                tol,
+                budget,
+                stop,
+            ) {
+                Ok(Onward::Runs { on, ended }) => (*on, ended),
+                Ok(Onward::Touch | Onward::Side) => continue,
+                Ok(Onward::Stalled) | Err(crate::rib_march::Miss::Declined) => return Err(stalled),
+                Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(crate::rib_march::Miss::Stopped) => return Err(TraceError::Stopped),
+            };
+            if let Some(slot) = slot {
+                *slot = Some(Box::new(EndMarch {
+                    start,
+                    work: budget.used() - before,
+                    curve: on.curve.clone(),
+                    over: on.over,
+                    ended,
+                }));
+            }
+            (on.curve, on.over, ended)
+        };
+        let last = over.max();
+        let Ok(joined) = out.joined(after, t, curve, over.min(), true, gap) else {
             return Err(stalled);
         };
         // row PF8640: one curve gone on, so one curvature. The edge's fit is right in place, and
@@ -19712,8 +19806,8 @@ mod tests {
         let supports = [faces[0], faces[1]]
             .map(|f| Support::new(Arc::new(surface(f)), Side::Front, rail.clone()));
         let stop = Stop::new();
-        let run = |far: f64, past: f64| {
-            let budget = &mut Budget::unlimited();
+        let mut marches = EndMarches::default();
+        let run = |far: f64, past: f64, memo: Option<&mut EndMarches>, budget: &mut Budget| {
             let (spine, _) = met_past(
                 &body,
                 &edge.id().into(),
@@ -19724,10 +19818,10 @@ mod tests {
                 [false, true],
                 [far; 2],
                 1e-5,
+                memo,
                 budget,
                 &stop,
-            )
-            .unwrap();
+            )?;
             let size = scx_surface::blend::Size::Chords([mm(1.41), mm(1.41)]);
             let t = tb + past / spine.jet::<1>(tb, Approach::Below).d[0].length();
             let blend = Blend::new(supports.clone(), spine, size, Section::Chord).unwrap();
@@ -19741,8 +19835,22 @@ mod tests {
             });
             spine_on_walls(edge.id(), &blend, t, near, 1e-5, budget, &stop)
         };
-        assert_eq!(run(30.0, 22.0), Ok(()));
-        let short = run(7.0, 22.0);
+        let mut cold = Budget::unlimited();
+        assert_eq!(run(30.0, 22.0, Some(&mut marches), &mut cold), Ok(()));
+        assert!(marches[1].as_ref().is_some_and(|m| m.work > 0));
+        let mut warm = Budget::new(cold.used());
+        assert_eq!(run(30.0, 22.0, Some(&mut marches), &mut warm), Ok(()));
+        assert_eq!(warm.used(), cold.used());
+        let mut short_budget = Budget::new(cold.used() - 1);
+        let mut reference = short_budget;
+        assert_eq!(
+            run(30.0, 22.0, Some(&mut marches), &mut short_budget),
+            run(30.0, 22.0, None, &mut reference),
+        );
+        assert_eq!(short_budget, reference);
+        // Same edge and starting data but a different length. The long
+        // march must not stand in for the shorter one.
+        let short = run(7.0, 22.0, Some(&mut marches), &mut Budget::unlimited());
         assert!(
             matches!(short, Err(TraceError::SpineOffWall { off, .. }) if off > 1e-4),
             "{short:?}"
@@ -19853,6 +19961,7 @@ mod tests {
                     open,
                     [far; 2],
                     1e-5,
+                    None,
                     &mut Budget::unlimited(),
                     &stop,
                 )
@@ -20211,6 +20320,7 @@ mod tests {
                 [None; 2],
                 None,
                 [false; 2],
+                None,
                 None,
                 None,
                 &mut None,
