@@ -25,6 +25,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -411,6 +412,114 @@ fn a_sheet_that_closes_nothing_is_refused_and_leaves_the_solid() {
             StitchUnsupported::SolidOperand { .. }
         ))
     ));
+}
+
+/// #2386: at exactly 2^-13 mm the two ends used to join without their edge.
+/// Turning the sheets rounds the gap, sometimes in opposite directions at
+/// the two ends. Either result is sound there if the whole side agrees.
+#[test]
+fn a_sheet_edge_and_both_ends_join_at_the_gap_limit() {
+    let gap: f64 = 1.0 / 8192.0;
+    let u = ([1.0, 0.0, 0.0], 2.0);
+    let v = ([0.0, 1.0, 0.0], 1.0);
+    let [world, turned, far] = At::all();
+    let tilted = At::new([0.0; 3], Vec3::new(1.0, 2.0, 3.0), Vec3::X);
+    let apart = (8, 8, 8);
+    let joined = (7, 6, 6);
+    let check = |at: At, tolerance: f64, reverse: bool, exact: bool| {
+        let a = at.rect([0.0; 3], u, v);
+        let b = at.rect([2.0 + gap, 0.0, 0.0], u, v);
+        let sheets = if reverse { [&b, &a] } else { [&a, &b] };
+        let d = doc();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&d);
+        let stitched =
+            stitch_within(&sheets, Length::from_mm(tolerance), Want::Sheets, cx).unwrap();
+        let body = &stitched.done.body;
+        let found = scx_check::check(body, cx, Scope::Full).unwrap();
+        let case = format!("{:?}, {:?}, {tolerance} mm, reversed {reverse}", at.o, at.z);
+        assert!(found.is_proved(), "{case}: {found:?}");
+        assert_eq!(body.faces().len(), 2, "{case}");
+        let counts = (
+            body.edges().len(),
+            scx_stitch::open_edges(body).len(),
+            body.vertices().len(),
+        );
+        assert!(counts == apart || counts == joined, "{case}: {counts:?}");
+        let report = &stitched.report;
+        let joins = usize::from(counts == joined);
+        assert_eq!(report.joined.len(), joins, "{case}");
+        assert_eq!(report.identified.len(), 2 * joins, "{case}");
+        if exact && counts == joined {
+            // The reported upper bound must equal the gap at equality.
+            let bound = report.joined[0].gap.mm();
+            assert!((gap..=tolerance).contains(&bound), "{case}: {bound}");
+        }
+        counts
+    };
+    for (at, exact) in [
+        (world, true),
+        (turned, false),
+        (far, false),
+        (tilted, false),
+    ] {
+        let rows = [0.0001220703124, gap, 0.0001220703126];
+        for tolerance in rows.into_iter().chain(exact.then_some(gap.next_down())) {
+            let counts = check(at, tolerance, false, exact);
+            assert_eq!(check(at, tolerance, true, exact), counts);
+            if exact || tolerance != gap {
+                assert_eq!(counts, if tolerance < gap { apart } else { joined });
+            }
+        }
+    }
+}
+
+/// Two sheets whose facing sides have a vertex half way, 1e-4 apart within 1e-4: rounding puts
+/// each of the three pairs of vertices on its own side of the limit. The middle one is the end of
+/// both edges, and stays one vertex where either joins (#2386): no sheet hangs on by a point.
+#[test]
+fn a_vertex_between_two_sides_at_the_gap_limit_joins_with_either() {
+    let gap = 1e-4;
+    let sheet = |at: &At, o: [f64; 3], c: &[[f64; 2]]| {
+        let c: Vec<Point2> = c.iter().map(|&p| Point2::from(p)).collect();
+        let ring = (0..c.len())
+            .map(|i| Segment::line(c[i], c[(i + 1) % c.len()]))
+            .collect();
+        let r = Region::new(ring, vec![], doc().resolution()).unwrap();
+        let f = at.frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let mut parts = 0;
+    for k in 0..12 {
+        let t = 0.37 * f64::from(k);
+        let at = At::new(
+            [7.3 * t, -3.1 * t, 11.9 * t],
+            Vec3::new(sin(t), 0.4 * cos(t), 1.0 + 0.1 * t),
+            Vec3::new(1.0, 0.2 * t, -0.3 * t),
+        );
+        let a = [[0.0, 0.0], [2.0, 0.0], [2.0, 0.5], [2.0, 1.0], [0.0, 1.0]];
+        let b = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0], [0.0, 0.5]];
+        let a = sheet(&at, [0.0; 3], &a);
+        let b = sheet(&at, [2.0 + gap, 0.0, 0.0], &b);
+        for sheets in [[&a, &b], [&b, &a]] {
+            let d = doc();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&d);
+            let done = stitch_within(&sheets, Length::from_mm(gap), Want::Sheets, cx).unwrap();
+            let found = scx_check::check(&done.done.body, cx, Scope::Full).unwrap();
+            assert!(found.is_proved(), "placement {k}: {found:?}");
+            let (sides, ends) = (done.report.joined.len(), done.report.identified.len());
+            assert_eq!(
+                ends,
+                if sides == 0 { 0 } else { sides + 1 },
+                "placement {k}"
+            );
+            parts += usize::from(sides == 1);
+        }
+    }
+    assert!(parts > 0, "no placement joins one side of the two");
 }
 
 /// The cap stands 1e-4 off the cube: beyond coincidence, so it is left open; within a gap that

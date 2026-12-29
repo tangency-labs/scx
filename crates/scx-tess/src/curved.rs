@@ -43,7 +43,7 @@ pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
 pub(crate) use sections::{Poll, Sections, Share};
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -1378,10 +1378,19 @@ impl Reader<'_> {
             _ => {
                 // A boundary side that fails alone holds the triangle out whatever is put
                 // inside: it is cut instead of a point added.
+                // Not where two corners are one point, a seam's two copies joined across the
+                // face: the triangle has no area, so any side of it seems to fold, and the
+                // halves of one cut are joined so again, without end. A point inside parts
+                // them (PF11286).
+                let [p0, p1, p2] = c.pole;
+                let joined = [(a, b, p0 && p1), (b, cc, p1 && p2), (cc, a, p2 && p0)]
+                    .into_iter()
+                    .any(|(x, y, pole)| x == y && !pole);
                 let on = boundary.get_or_insert_with(|| boundary_sides(s));
                 let mut cuts = Vec::new();
                 for (i, j, p, q) in [(0, 1, t0, t1), (1, 2, t1, t2), (2, 0, t2, t0)] {
-                    if on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                    if !joined
+                        && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
                         && (self.side)(&c, i, j)
                         && let Some(k) = crate::shape::cuttable(s, p, q, self.zone)
                     {
@@ -2301,6 +2310,10 @@ pub(crate) struct Points {
     /// [`unfold`] cannot mend then asks the edge segments it leans on halved
     /// ([`Points::leaned`]); past it, it is refused.
     pub(crate) cut_folds: bool,
+    /// The faces whose shaping joined two sheets of theirs ([`crate::shape::Shaped::Joins`]):
+    /// shaped held to the chord from the start in every later round, as they would join them
+    /// again (PF11286). Kept across the mesh's faces and rounds.
+    pub(crate) joins: BTreeSet<FaceId>,
     /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
     /// the last [`unfold`] lean on.
     pub(crate) leaned: Vec<Split>,
@@ -2885,7 +2898,7 @@ impl Points {
         }
     }
 
-    fn pop(&mut self) {
+    pub(crate) fn pop(&mut self) {
         self.uv.pop();
         self.at.pop();
         self.mesh.pop();
@@ -3786,6 +3799,7 @@ pub(crate) fn gather(
 }
 
 /// The points' state before shaping ([`Points::mark`]).
+#[derive(Clone)]
 struct Mark {
     points: usize,
     xy: usize,
@@ -4179,6 +4193,7 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
+    let has_pole = s.pole.contains(&true);
     // A spline or procedural face that closes on a point: beside it the rows shrink with the
     // distance to the point while the wall bends as much along them, so a long triangle folds.
     // Its centroid makes others as long; its longest side halved ends it (PF11286). Not in a
@@ -4186,14 +4201,14 @@ pub(crate) fn refine(
     let pointed = !rims
         && cap.is_none()
         && s.fan.is_none()
-        && s.pole.contains(&true)
+        && has_pole
         && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let taper = pointed || !rims && cap.is_none() && positive_round(surface);
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
     let mut turning = 0;
-    // The folds a pointed face's first turn halved.
+    // The points a pointed face's first turn added.
     let mut walking = None;
     // Under a cap the failing triangles' sides are split in place ([`split_sides`]), but on a
     // face with a pole (whose middles, taken off the pole, may fall on an edge through it and
@@ -4203,14 +4218,14 @@ pub(crate) fn refine(
     // triangulation a centroid turned the lattice's next cell into a triangle two columns long,
     // which failed in its turn, a column a round along a wall, past the rounds.
     let spline = rims && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
-    let in_place = (cap.is_some() || spline) && s.shape.is_none() && !s.pole.iter().any(|&p| p);
+    let in_place = (cap.is_some() || spline) && s.shape.is_none() && !has_pole;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
     let mut cuts: Vec<[u32; 2]> = Vec::new();
     // The crease sides folded triangles stand on, to halve ([`faces_away`]).
     let mut halve: Vec<[u32; 2]> = Vec::new();
     // Read only of a face with a pole ([`along_ruling`]).
-    let size = if s.pole.contains(&true) {
+    let size = if has_pole {
         s.at.iter().fold(0.0, |m: f64, p| {
             m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
         })
@@ -4225,7 +4240,7 @@ pub(crate) fn refine(
     let mut shaping = s.shape;
     if let Some(min) = s.fan
         && s.fans.is_empty()
-        && s.pole.contains(&true)
+        && has_pole
     {
         let holds = |c: &Corners| {
             let [a, b, cc] = c.at;
@@ -4237,6 +4252,11 @@ pub(crate) fn refine(
         };
         if !crate::cap::fan_poles(s, surface, min, chord.mm(), &holds).ok_or_else(lost)? {
             shaping = None;
+            // Past the cut rounds no cap comes (a tip whose fan folds however small it is, as a
+            // slender horn's): the face stays unshaped, and that is what limited it (PF11286).
+            if !s.cut_folds {
+                s.limit(crate::ShapeLimit::Rounds);
+            }
         }
     }
     // A cusp strip whose edges' points do not yet face each other is meshed once they do
@@ -4380,7 +4400,7 @@ pub(crate) fn refine(
             let mut added = Vec::new();
             // A whole row can ask for the same two rail cuts at each
             // column. Keep one request per wire segment as we go.
-            let mut shared = std::collections::BTreeSet::new();
+            let mut shared = BTreeSet::new();
             let mut blocked = false;
             // Whether every failure is a fold to mend by inner bisection.
             let mut only_away = true;
@@ -4760,9 +4780,10 @@ pub(crate) fn refine(
             if let Some(room) = room {
                 added.truncate(room);
             }
-            // Folds can advance along the rim a cell or two at a time. Beside a pole folds can
-            // also multiply, each halved into more: a walk is never more folds than it began
-            // with, and what grows past that is held to the rounds (PF11286).
+            // Folds can advance along the rim a cell or two at a time. Beside a pole they can
+            // also multiply, each halved into more: on a pointed face a turn is free of the
+            // rounds only while it adds no more points (repeated ones taken out, centroids
+            // among them) than the first turn that came here did (PF11286).
             let walks = !pointed || added.len() <= *walking.get_or_insert(added.len());
             if (narrow || taper) && walks && only_away && turning < TURNS {
                 turning += 1;
@@ -4818,18 +4839,31 @@ pub(crate) fn refine(
             // order: its shaping starts from the face's triangulation held to the sag). Where
             // shaping leaves a triangle off the chord, the face keeps that triangulation,
             // named unshaped (PF2851).
-            let sh = crate::shape::Shaping {
+            let mut sh = crate::shape::Shaping {
                 min,
                 chart,
                 zone,
                 chord: s.tol,
                 surface,
+                held: s.joins.contains(&id),
                 starts: crate::shape::Starts::default(),
             };
             // perf: a copy of the face's sides and fans once a shaped face, to put back
             // where shaping falls short.
             let mark = s.mark();
-            let shaped = crate::shape::shape(s, &tris, &sh, &reader, budget, stop);
+            let asked = s.splits.len();
+            let named = s.limits.clone();
+            let mut shaped = crate::shape::shape(s, &tris, &sh, &reader, budget, stop);
+            // The flips join two sheets of a thin face: from the start again, held to the chord.
+            // perf: a second shaping, on such a face only and once a mesh (PF11286).
+            if matches!(shaped, Ok(crate::shape::Shaped::Joins)) {
+                s.joins.insert(id);
+                s.restore(mark.clone());
+                s.splits.truncate(asked);
+                s.limits = named;
+                sh.held = true;
+                shaped = crate::shape::shape(s, &tris, &sh, &reader, budget, stop);
+            }
             if sh.starts.searched() {
                 // The sampled search ran (site pending: under any mode), found or not.
                 s.searched.push(face_index(id));
@@ -4840,7 +4874,7 @@ pub(crate) fn refine(
                     worst: w,
                     leaning: l,
                 }) => (tris, worst, leaning) = (t, w, l),
-                Ok(crate::shape::Shaped::Short) => {
+                Ok(crate::shape::Shaped::Short | crate::shape::Shaped::Joins) => {
                     s.restore(mark);
                     if s.limits.is_empty() {
                         s.limit(crate::ShapeLimit::Points);
@@ -7369,7 +7403,7 @@ fn lay_ears(
     if queue.is_empty() {
         return Ok(0);
     }
-    let mut standing: std::collections::BTreeSet<u32> = queue.iter().copied().collect();
+    let mut standing: BTreeSet<u32> = queue.iter().copied().collect();
     let mut sides = Sides::default();
     for (i, t) in tris.iter().enumerate() {
         let i = u32::try_from(i).map_err(|_| lost())?;
@@ -7581,11 +7615,11 @@ fn hole_at(
     let [a, b, c] = rotated(*tris.get(i).ok_or_else(lost)?, k);
     let first = u32::try_from(i).map_err(|_| lost())?;
     let (mut out, mut made) = (vec![first], Vec::new());
-    let mut gone = std::collections::BTreeSet::from([first]);
+    let mut gone = BTreeSet::from([first]);
     // The hole's outline still to join to the corner, the way round it runs; the first side is
     // always opened. The points on it, each once.
     let mut open = vec![[a, b]];
-    let mut points = std::collections::BTreeSet::from([a, b]);
+    let mut points = BTreeSet::from([a, b]);
     while let Some([p, q]) = open.pop() {
         ends.stop.check()?;
         let new = [p, q, c];

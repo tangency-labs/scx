@@ -1529,6 +1529,16 @@ pub enum WarningKind {
         /// The two segments as given, the lesser first; the same twice for one against itself.
         segments: [usize; 2],
     },
+    /// A section of a loft along one rail may stand across a corner of the rail, and the loft ran through
+    /// it smooth: the rail turns on both sides of the section, between two straight stretches too long to be
+    /// part of an even bend, as estimated from the turn and chord lengths, and the sections go round with
+    /// it. The same rail may be drawn for a bend in a few chords or for a corner cut off or rounded, where a smooth loft
+    /// gives the wrong size beside it (row `PF11526`). A section where the rail starts to turn and one where
+    /// it has turned settle it. On the outside region, the body as a whole; one a section.
+    SectionMayStraddleCorner {
+        /// The section, in loft order.
+        section: usize,
+    },
     /// Whether two segments of a loft's closed section cross was not decided: the search did not
     /// finish, and found no place where they may
     /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if

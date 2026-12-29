@@ -28,6 +28,8 @@ mod half_spaces;
 mod numbers;
 #[path = "solids/operations.rs"]
 mod operations;
+#[path = "solids/points.rs"]
+mod points;
 #[path = "solids/primitives.rs"]
 mod primitives;
 #[path = "solids/source.rs"]

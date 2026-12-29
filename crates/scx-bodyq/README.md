@@ -32,9 +32,8 @@ and what features a part has. Nothing here changes a body.
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),
   [scx-algo](../scx-algo/README.md), [scx-nurbs-surface](../scx-nurbs-surface/README.md),
   [scx-curve](../scx-curve/README.md), [scx-surface](../scx-surface/README.md),
-  [scx-planar](../scx-planar/README.md), [scx-teeth](../scx-teeth/README.md),
-  [scx-forms](../scx-forms/README.md), [scx-ssi](../scx-ssi/README.md) and
-  [scx-brep](../scx-brep/README.md).
+  [scx-planar](../scx-planar/README.md), [scx-forms](../scx-forms/README.md),
+  [scx-ssi](../scx-ssi/README.md) and [scx-brep](../scx-brep/README.md).
 - Used by most of the crates above it.
 
 ## More

@@ -5,7 +5,7 @@
 
 **Purpose:** Tessellation of a body (research 72 §6): a mesh whose shared edges are sampled once, as a pure function of the edge, so a closed body gives a closed mesh, with a proved chord bound rather than a target.
 
-**Layer:** 5 · **Path:** `scx_tess` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-interchange`](scx-interchange.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md), [`scx-tess-model`](scx-tess-model.md) · **Public items:** 48 (48 with a doc comment)
+**Layer:** 5 · **Path:** `scx_tess` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md), [`scx-tess-model`](scx-tess-model.md) · **Public items:** 48 (48 with a doc comment)
 
 ### Entry-point functions
 

@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2).
 
-**Layer:** 5 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 113 (113 with a doc comment)
+**Layer:** 4 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 113 (113 with a doc comment)
 
 ### Entry-point functions
 

@@ -151,6 +151,25 @@ impl FaceRecord {
         Ok(slot.get_or_init(|| Box::new(made)))
     }
 
+    /// Reads the record's region, `pay` asked before each step of it ([`Face::read_region_within`]).
+    pub(crate) fn region_by<E>(&self, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
+        for u in self.loops.iter().flat_map(|l| &l.uses) {
+            pay(crate::boundary::outline_work(&u.geom) as u64)?;
+        }
+        pay(crate::boundary::undone_work(self) as u64)?;
+        self.boundary_by(pay).map(|_| ())
+    }
+
+    /// [`Face::read_region_within`] of the record.
+    pub(crate) fn region_within(&self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
+        self.region_by(|units| {
+            stop.check()?;
+            // a boundary read before is asked for whole: it ends at the unit a first read ends at
+            budget.charge(units.min(budget.remaining().saturating_add(1)))?;
+            Ok(())
+        })
+    }
+
     /// A cache hit must fail at the same unit as a cold search, even
     /// when the remaining grant covers only part of the recorded work.
     fn extent_within(
@@ -232,8 +251,10 @@ impl UseGeom {
         }
     }
 
-    /// How many control points the enclosure of the use reads, its own or those of the curve on the chart.
-    fn stored_points(&self) -> u64 {
+    /// How many control points the enclosure of the use reads, its own or those of the curve on the chart: what a
+    /// caller pays for before the first read of the face's box ([`Face::uv_box`]).
+    #[must_use]
+    pub fn stored_points(&self) -> u64 {
         #[cfg(test)]
         tests::count();
         let Self::Pcurve { curve, .. } = self else {
@@ -750,6 +771,19 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_box(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uv_box()
+    }
+
+    /// Pays for reading the face's region ([`Face::uv_box`], [`Face::contains_uv`],
+    /// [`Face::side_of_cell`]) and fills what those keep, so that the reads after it are short: the
+    /// passes over its uses and their stored points, then each enclosure of a part of a pcurve as
+    /// [`Face::uv_box_by`] tells it. The sum is the same whether or not an earlier read has filled it.
+    /// `stop` is polled before each; an interrupted read keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn read_region_within(self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
+        self.rec.region_within(budget, stop)
     }
 
     /// [`Face::uv_box`] for a caller that pays for it or may stop it: the boundary it is read from is

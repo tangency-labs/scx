@@ -29,6 +29,8 @@
 //!   where the first derivative vanishes;
 //! - edits by value: [`Curve::restrict`], [`Curve::reversed`] and [`Curve::transformed`]
 //!   (with the parameter's [`ParamShift`]), and `restrict` and `reversed` on [`Curve2`];
+//! - [`certificate`]: proofs that a NURBS curve lies on a circle, turns one way about an axis
+//!   and sweeps an angle there;
 //! - [`CurveError`]: why one cannot be built, restricted or transformed, or a query not
 //!   answered.
 //!
@@ -52,6 +54,7 @@ mod as_arc;
 mod axial;
 mod blend;
 pub mod boost_line;
+pub mod certificate;
 mod chart;
 pub mod chart_invert;
 pub mod circle_gap;
@@ -129,8 +132,8 @@ pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero, enclosure_units};
 pub use sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 pub use shape_check::{
-    BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest,
-    ShapeVerdict, bounded_radius_tol, unsmooth_corners, zero_speed_stretch,
+    AskPass, BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, Pass, ShapeCheck,
+    ShapeTest, ShapeVerdict, bounded_radius_tol, unsmooth_corners, zero_speed_stretch,
 };
 pub use sharp_ends::{
     BendPiece, SHARP_END_CUTS, bend_pieces, sharp_end_cut, split_sharp_ends, turn_near_end_cut,

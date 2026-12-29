@@ -15,9 +15,9 @@ use std::sync::Arc;
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, LoopRecord, ShellId, VertexId, VertexRecord,
 };
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Proofs, Reads, Recorded};
+use scx_num::cert::{Claim, EdgeEnd, Method, Proofs, Recorded};
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_surface::{Surface, vertex_curve_gap};
 
 use super::Work;
@@ -26,17 +26,10 @@ use crate::import::BuildError;
 
 /// The record of a certified distance `upper`; `None` within the zone.
 fn recorded(upper: f64, claim: Claim, zone: f64) -> Option<Arc<Recorded>> {
-    let bound = Length::from_mm(upper);
-    let acc = Accuracy::new(bound).filter(|_| upper > zone)?;
-    Some(Arc::new(Recorded {
-        acc,
-        basis: Basis::Certified(Cert {
-            claim,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    }))
+    (upper > zone)
+        .then(|| Recorded::certified(claim, Method::Interval, Length::from_mm(upper)))
+        .flatten()
+        .map(Arc::new)
 }
 
 impl Assembler<'_> {

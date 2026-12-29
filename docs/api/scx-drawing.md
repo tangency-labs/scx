@@ -5,7 +5,7 @@
 
 **Purpose:** Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions.
 
-**Layer:** 5 · **Path:** `scx_drawing` · **Depends on:** [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-profile`](scx-profile.md) · **Public items:** 138 (138 with a doc comment)
+**Layer:** 4 · **Path:** `scx_drawing` · **Depends on:** [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-profile`](scx-profile.md) · **Public items:** 138 (138 with a doc comment)
 
 ### Entry-point functions
 

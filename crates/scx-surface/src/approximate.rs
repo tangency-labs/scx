@@ -197,7 +197,7 @@ use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsError};
 use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
 use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
-pub(crate) use box_jet::BoxJet;
+pub(crate) use box_jet::{BoxJet, factorial};
 pub(crate) use by_pieces::{PieceBound, PieceProof};
 
 mod box_jet;

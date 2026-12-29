@@ -47,7 +47,7 @@ fn run(trim: &NurbsCurve<2>, s: &Surface) -> Vec<Fault> {
         trim,
         s,
         |_| true,
-        |_, _| false,
+        |_, _, _| Ok(false),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -323,7 +323,7 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
         &c,
         &s,
         |_| true,
-        |_, _| false,
+        |_, _, _| Ok(false),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -337,7 +337,7 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
         &c,
         &s,
         |_| false,
-        |_, _| false,
+        |_, _, _| Ok(false),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

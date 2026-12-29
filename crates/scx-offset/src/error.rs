@@ -1135,6 +1135,14 @@ impl OffsetError {
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
+    /// Whether this says of the input that it is not to be made this way: a named refusal, or a search
+    /// that left faces undecided. Then another construction may be tried. After a stop, a spent budget
+    /// or a defect none may.
+    pub(crate) const fn declines(&self) -> bool {
+        matches!(self, Self::FacesUndecided { .. })
+            || matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    }
+
     /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
     /// refusal or a defect of the step, which its caller reads.
     pub(crate) const fn of_spent(kind: ErrorKind) -> Option<Self> {

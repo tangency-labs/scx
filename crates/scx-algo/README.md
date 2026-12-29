@@ -24,6 +24,7 @@ solvers take the caller's function and pass its error type through.
 - `global_solve` with `split_tree::SplitTree`.
 - `ode::{OdeIntegrator, Quadrature}`.
 - `cdt::{triangulate, Triangulation}`.
+- `box_grid2d::BoxGrid2d`: the boxes near a box in the plane, by a grid.
 - `box_tree::BoxTree`, `point_set::PointSet`, `pseudo_box::PseudoBox`, `hash_table::HashTable`.
 - `executor::{Executor, Serial, Scoped}`: an operation hands its independent items to the caller's
   executor.

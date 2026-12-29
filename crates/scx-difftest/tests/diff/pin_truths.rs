@@ -2,7 +2,8 @@
 //! Pin defects judged by an oracle ([`TruthDefect`]), one per test: results whose true value
 //! is a short formula over the inputs, recomputed here without scx. The catalogue
 //! (`docs/12-solidcore-bugs.md`) describes them: `bug:nan-depends-on-argument-order`,
-//! `bug:box-sentinels-lose-far-coordinates` and `bug:crossing-of-a-large-box-lost`.
+//! `bug:box-sentinels-lose-far-coordinates`, `bug:crossing-of-a-large-box-lost` and
+//! `bug:periodic-extent-wrong-at-its-ends`.
 //!
 //! Nearly all are NaN operands. scx takes extremes with `f64::max` and `f64::min`, which
 //! skip a NaN operand; the pin's `a > b ? a : b` answers NaN or not by the operands' order.
@@ -31,6 +32,11 @@ const NAN_MOVE: &str = "the pin moves bounds by a NaN distance or keeps a negati
                         inverted image; scx moves none and orders the image";
 const NAN_PERIOD: &str = "the pin's scaled zero of a NaN period is NaN, so no tolerance \
                           holds; scx's is EFF_ZERO, the NaN skipped";
+const SEAM_START: &str = "the pin leaves the start of an extent across the seam out of it; and \
+                          the scaled zero of a NaN period (`NAN_PERIOD`)";
+const SEAM_PAIR: &str = "the pin leaves the start of an extent across the seam out of it, and \
+                         puts nothing, or the whole period, in the wrong extents; and the \
+                         scaled zero of a NaN period (`NAN_PERIOD`)";
 const HULL_START: &str = "the pin's empty hull [1e20, -1e20] loses values of that size; \
                           scx's hull skips NaN";
 
@@ -331,8 +337,44 @@ pub fn e3_expand() -> TruthDefect<(B, f64)> {
 // the period itself; their truth is their definition, written out here.
 
 /// The extent `a` (min, max, period) with 0 for a NaN period.
-fn zero_nan_period(a: V) -> V {
-    [a[0], a[1], if a[2].is_nan() { 0.0 } else { a[2] }]
+/// The stored form of the empty extent.
+fn nothing(a: V) -> bool {
+    a[0] == BIG_DOUBLE && a[1] == -BIG_DOUBLE
+}
+
+/// Whether the extent `a`, the whole period when `full`, holds `v`: each end reaches out by the
+/// period's scaled zero, also where the extent crosses the seam.
+fn held(a: V, full: bool, v: f64) -> bool {
+    let sz = scaled_zero(&[a[2]]).0;
+    if full || nothing(a) {
+        full
+    } else if (a[0] - a[1]).abs() < sz {
+        (a[0] - v).abs() < sz || (a[1] - v).abs() < sz
+    } else if a[0] < a[1] {
+        v > a[0] - sz && v < a[1] + sz
+    } else {
+        v > a[0] - sz || v < a[1] + sz
+    }
+}
+
+/// Whether `a` lies in `b`: nothing lies in everything, and the whole period only in itself.
+fn within((a, f): (V, bool), (b, g): (V, bool)) -> bool {
+    let sz = scaled_zero(&[a[2]]).0;
+    if g || nothing(a) {
+        return true;
+    }
+    if f || nothing(b) {
+        return false;
+    }
+    let crosses = |e: V| e[1] < e[0];
+    match (crosses(a), crosses(b)) {
+        (true, true) => a[1] < b[1] + sz && a[0] > b[0] - sz,
+        (true, false) => false,
+        (false, true) => {
+            a[..2].iter().all(|&v| v < b[1] + sz) || a[..2].iter().all(|&v| v > b[0] - sz)
+        }
+        (false, false) => a[..2].iter().all(|&v| held(b, g, v)),
+    }
 }
 
 /// `value` mapped into `[0, period]` by at most one period, after snapping values within
@@ -358,15 +400,9 @@ fn normalize(a: V, v: f64) -> f64 {
 }
 
 pub fn pe_values() -> TruthDefect<(V, bool, f64)> {
-    on_disagreement(NAN_PERIOD, |&(a, f, v)| {
-        #[allow(unused_imports)]
-        use crate::facade::x::ext::*;
+    on_disagreement(SEAM_START, |&(a, f, v)| {
         let n = normalize(a, v);
-        want((
-            n,
-            n,
-            crate::facade::x::pe(zero_nan_period(a), f).contains_value(v),
-        ))
+        want((n, n, held(a, f, v)))
     })
 }
 
@@ -380,12 +416,13 @@ pub fn pe_set_min_max() -> TruthDefect<(V, bool, f64, f64, Option<f64>, bool)> {
         let sz = scaled_zero(&[p]).0;
         let e = if (y - x).abs() < sz {
             if sp {
-                PeriodicExtent1d::from_parts(x, y, p, false)
+                // a point, its ends in order
+                PeriodicExtent1d::from_parts(x.min(y), x.max(y), p, false)
             } else {
                 PeriodicExtent1d::from_parts(0.0, p, p, true)
             }
         } else {
-            PeriodicExtent1d::from_parts(x, y, p, p - (y - x).abs() < sz)
+            PeriodicExtent1d::from_parts(x, y, p, p - (y - x) < sz)
         };
         let r = if x < 0.0 || x > p || y < 0.0 || y > p {
             Err(scx_num::NumError::InvalidInput {
@@ -400,13 +437,13 @@ pub fn pe_set_min_max() -> TruthDefect<(V, bool, f64, f64, Option<f64>, bool)> {
 }
 
 pub fn pe_pair() -> TruthDefect<(V, bool, V, bool)> {
-    on_disagreement(NAN_PERIOD, |&(a, f, b, g)| {
-        #[allow(unused_imports)]
-        use crate::facade::x::ext::*;
-        let (e, h) = (
-            crate::facade::x::pe(zero_nan_period(a), f),
-            crate::facade::x::pe(zero_nan_period(b), g),
-        );
-        want((e.is_contained_by(&h), e.are_disjoint(&h)))
+    on_disagreement(SEAM_PAIR, |&(a, f, b, g)| {
+        let apart = !(f || g)
+            && (nothing(a)
+                || nothing(b)
+                || !(a[..2].iter().any(|&v| held(b, g, v))
+                    || b[..2].iter().any(|&v| held(a, f, v))
+                    || within((b, g), (a, f))));
+        want((within((a, f), (b, g)), apart))
     })
 }
