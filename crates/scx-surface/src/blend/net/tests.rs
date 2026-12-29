@@ -6669,3 +6669,65 @@ fn spline_plane_round_encloses_the_bend_near_the_curvature_radius() {
         assert!(used > 0, "no residual certificate at {r}");
     }
 }
+
+/// Building from fresh stations and planning from the rows alone must give the same
+/// spans, including the proofs on each side of the change in curvature.
+#[test]
+fn reusing_a_chamfer_station_keeps_the_bend_and_its_bounds() {
+    use super::{How, Layout, Open, SectionMemo, Spend, Tight, bend, decide, knot};
+    let blend = cove(0.2);
+    let along = run(0., 2.);
+    let tolerance = 5e-6;
+    let layout = Layout::Chord;
+    let stop = Stop::new();
+    for how in [How::Sampled, How::Deferred] {
+        let mut memo = SectionMemo::new();
+        let mut budget = Budget::unlimited();
+        let knots = [0., 1., 2.].map(|t| knot(&blend, layout, t, &mut memo, how).unwrap());
+        let fit = NetFit::Exact;
+        let pieces = Open::between(&knots).collect();
+        let spans = decide(
+            &blend,
+            along,
+            tolerance,
+            fit,
+            layout,
+            (pieces, &[]),
+            &mut budget,
+            &stop,
+            &mut memo,
+            how,
+        )
+        .unwrap();
+        let tight = Tight {
+            blend: &blend,
+            layout,
+            tolerance,
+            fit,
+            along,
+            how,
+        };
+        let plan = |known: &[super::Knot]| {
+            let mut budget = Budget::unlimited();
+            let mut spend = Spend::new(&mut budget, &stop);
+            bend::bent(
+                &tight,
+                spans.clone(),
+                &[],
+                known,
+                &mut spend,
+                &mut SectionMemo::new(),
+            )
+            .unwrap()
+        };
+        let cold = plan(&[]);
+        let fresh = plan(&knots);
+        assert!(cold.len() > spans.len());
+        assert_eq!(cold.len(), fresh.len());
+        for (a, b) in cold.iter().zip(fresh) {
+            assert_eq!(a.t, b.t);
+            assert_eq!(a.rows, b.rows);
+            assert_eq!(a.proof, b.proof);
+        }
+    }
+}

@@ -4935,14 +4935,13 @@ impl Blend {
             return Err(NetError::EndSliver { t });
         }
         meet_at_ends(&mut knots, tolerance, [true, true]);
-        let pieces = Open::between(&knots).collect();
         finish(
             self,
             along,
             tolerance,
             fit,
             layout,
-            (pieces, &held),
+            (&knots, &held),
             budget,
             stop,
             &mut memo,
@@ -5136,7 +5135,7 @@ impl Blend {
         let mut spend = Spend::new(budget, stop);
         let mut each: Vec<(usize, Laid)> = Vec::new();
         for ((k, spans), tight) in done.into_iter().zip(&tights) {
-            let spans = bend::bent(tight, spans, &[], &mut spend, &mut memo)?;
+            let spans = bend::bent(tight, spans, &[], &[], &mut spend, &mut memo)?;
             each.extend(spans.into_iter().map(|l| (k, l)));
         }
         let done: Vec<Laid> = cut_run_ons(&tights, each, &mut spend, &mut memo)?
@@ -5625,14 +5624,24 @@ fn finish(
     tolerance: f64,
     fit: NetFit,
     layout: Layout,
-    pieces: (Vec<Piece>, &[f64]),
+    (knots, held): (&[Knot], &[f64]),
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<BlendNet, NetError> {
+    let pieces = Open::between(knots).collect();
     let done = decide(
-        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
+        blend,
+        along,
+        tolerance,
+        fit,
+        layout,
+        (pieces, held),
+        budget,
+        stop,
+        memo,
+        how,
     )?;
     let tight = Tight {
         blend,
@@ -5643,7 +5652,7 @@ fn finish(
         how,
     };
     let mut spend = Spend::new(budget, stop);
-    let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
+    let done = bend::bent(&tight, done, &[], knots, &mut spend, memo)?;
     let done = cut_run_on(tight, done, &mut spend, memo)?;
     build(
         blend,
@@ -8026,7 +8035,7 @@ impl BlendNet {
         let mut spend = Spend::new(budget, stop);
         // a crease the net stores stays one
         let stay = bend::creases(self.laid(), self.layout, self.tolerance);
-        let done = bend::bent(&tight, done, &stay, &mut spend, &mut memo)?;
+        let done = bend::bent(&tight, done, &stay, &[], &mut spend, &mut memo)?;
         let done = cut_run_on(tight, done, &mut spend, &mut memo)?;
         build(
             blend,
