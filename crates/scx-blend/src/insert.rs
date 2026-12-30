@@ -6287,46 +6287,72 @@ pub(crate) fn asks_as_given(mut e: InsertError, places: &[usize]) -> InsertError
 /// laws over different edge sets that share an edge give that edge two radii, kept for the
 /// plan to refuse ([`PlanError::Twice`]).
 fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
-    let edge_set = |a: &BlendAsk| a.edges.iter().copied().collect::<BTreeSet<EdgeId>>();
-    let same = |a: &BlendAsk, b: &BlendAsk| {
-        a.size == b.size
-            && a.section == b.section
-            && (!matches!(a.size, crate::Size::Law(_)) || edge_set(a) == edge_set(b))
-    };
-    // each ask's edges less those an earlier pick of an equal ask (its own included) names
-    let kept: Vec<Vec<EdgeId>> = asks
+    // Group occurrences, not requests. A drag can have one pick with many edges or
+    // many picks of one edge each. In either case only a repeated edge needs a
+    // comparison of sizes, and the original order still decides which pick wins.
+    let mut picks: Vec<_> = asks
         .iter()
         .enumerate()
-        .map(|(i, a)| {
-            let earlier: Vec<&BlendAsk> = asks.iter().take(i).filter(|b| same(a, b)).collect();
-            let mut edges: Vec<EdgeId> = Vec::with_capacity(a.edges.len());
-            for &e in &a.edges {
-                if !edges.contains(&e) && !earlier.iter().any(|b| b.edges.contains(&e)) {
-                    edges.push(e);
-                }
-            }
-            edges
-        })
+        .flat_map(|(i, a)| a.edges.iter().enumerate().map(move |(j, &e)| (e, i, j)))
         .collect();
-    if asks
-        .iter()
-        .zip(&kept)
-        .all(|(a, k)| a.edges.len() == k.len())
-    {
+    picks.sort_unstable();
+    let mut repeated = BTreeSet::new();
+    let mut earlier = Vec::new();
+    // Compare each repeated law's edge set once, even when two picks share
+    // a whole chain. Give equal sets one number without retaining pairs.
+    let mut chains = BTreeMap::new();
+    let mut numbers = BTreeMap::new();
+    let mut chain = |i, a: &BlendAsk| {
+        *numbers.entry(i).or_insert_with(|| {
+            let next = chains.len();
+            *chains
+                .entry(a.edges.iter().copied().collect::<BTreeSet<_>>())
+                .or_insert(next)
+        })
+    };
+    for group in picks.chunk_by(|x, y| x.0 == y.0).filter(|g| g.len() > 1) {
+        earlier.clear();
+        for &(_, i, j) in group {
+            let Some(a) = asks.get(i) else { continue };
+            let same = |&(k, b): &(usize, &BlendAsk)| {
+                if i == k {
+                    return true;
+                }
+                if a.section != b.section || a.size != b.size {
+                    return false;
+                }
+                !matches!(a.size, crate::Size::Law(_)) || chain(i, a) == chain(k, b)
+            };
+            if earlier.iter().any(same) {
+                repeated.insert((i, j));
+            } else {
+                earlier.push((i, a));
+            }
+        }
+    }
+    if repeated.is_empty() {
         return None;
     }
     let (given, asks) = asks
         .iter()
-        .zip(kept)
         .enumerate()
-        .filter(|(_, (a, edges))| a.edges.is_empty() || !edges.is_empty())
-        .map(|(i, (a, edges))| {
-            let ask = BlendAsk {
-                edges,
-                size: a.size.clone(),
-                section: a.section,
-            };
-            (i, ask)
+        .filter_map(|(i, a)| {
+            let edges: Vec<_> = a
+                .edges
+                .iter()
+                .enumerate()
+                .filter_map(|(j, &e)| (!repeated.contains(&(i, j))).then_some(e))
+                .collect();
+            (a.edges.is_empty() || !edges.is_empty()).then(|| {
+                (
+                    i,
+                    BlendAsk {
+                        edges,
+                        size: a.size.clone(),
+                        section: a.section,
+                    },
+                )
+            })
         })
         .unzip();
     Some(OnePickEach { asks, given })
@@ -44768,6 +44794,53 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    #[test]
+    fn repeated_edges_keep_the_first_matching_ask_and_its_order() {
+        use super::{BlendAsk, EdgeId, Length, VertexId, one_pick_each};
+        use crate::{EdgeLaw, Size};
+        use scx_surface::blend::{LawRound, Measure, Section};
+        let radius = Size::Radius(Length::from_mm(1.0));
+        let law = Size::Law(
+            EdgeLaw::new(
+                Measure::Radius,
+                LawRound::RollingBall,
+                &[Length::from_mm(1.0), Length::from_mm(2.0)],
+                VertexId::from_raw(2),
+            )
+            .unwrap()
+            .into(),
+        );
+        let ask = |edges: &[u32], size: &Size, section| BlendAsk {
+            edges: edges.iter().copied().map(EdgeId::from_raw).collect(),
+            size: size.clone(),
+            section,
+        };
+        let asks = [
+            ask(&[5, 3, 5], &radius, Section::Circle),
+            ask(&[3, 5], &radius, Section::Circle),
+            ask(&[7, 5, 2, 7], &radius, Section::Circle),
+            ask(&[], &radius, Section::Circle),
+            ask(&[3], &radius, Section::Chord),
+            ask(&[4, 8], &law, Section::Circle),
+            ask(&[8, 4, 8], &law, Section::Circle),
+            ask(&[4, 6], &law, Section::Circle),
+        ];
+        let once = one_pick_each(&asks).unwrap();
+        assert_eq!(once.given, [0, 2, 3, 4, 5, 7]);
+        assert_eq!(
+            once.asks,
+            [
+                ask(&[5, 3], &radius, Section::Circle),
+                ask(&[7, 2], &radius, Section::Circle),
+                asks[3].clone(),
+                asks[4].clone(),
+                asks[5].clone(),
+                asks[7].clone(),
+            ]
+        );
+        assert!(one_pick_each(&once.asks).is_none());
+    }
 
     /// Row PF11295: a rail met 1 either side of its own vertex is drawn to it only where it stays
     /// within the reach of the edge all the way. One that goes to three times the reach a quarter
