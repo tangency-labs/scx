@@ -80,8 +80,8 @@ pub struct ReadOptions {
 pub enum ClosedModels {
     /// The solid each shell encloses, less the shells in it that face inward: its hollows
     /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin) names one in it that does not
-    /// tell). In a model with open shells too each is a solid of its own
-    /// ([`ImportWarning::ClosedShellsApart`]). The default.
+    /// tell). In a model with open shells too, or whose shells share edges, each is a solid of
+    /// its own ([`ImportWarning::ClosedShellsApart`]). The default.
     #[default]
     Solids,
     /// The surface: each shell bounds a region that holds no material. A model with open
@@ -441,7 +441,7 @@ pub(crate) fn read_with(
         };
         match context.and_then(|context| Ok((context, planned?))) {
             Ok((context, p)) => {
-                let pieces = skeleton::pieces(p);
+                let pieces = skeleton::pieces(ex, p);
                 if pieces.len() > 1 {
                     let closed =
                         |(_, s): &&(SolidOrSheet, Vec<ShellPlan>)| s.iter().all(|s| s.closed);

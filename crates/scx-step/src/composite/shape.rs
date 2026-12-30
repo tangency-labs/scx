@@ -399,7 +399,7 @@ impl<'a> Geometry<'a> {
             skeleton::body(self.ex, id, kind, self.opts.closed_models)?
         };
         let name = text(e.params(), 0);
-        let pieces = skeleton::pieces(plan);
+        let pieces = skeleton::pieces(self.ex, plan);
         let proved_to = self.opts.proved_to;
         let mut out = Vec::with_capacity(pieces.len());
         for (kind, shells) in pieces {

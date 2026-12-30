@@ -279,16 +279,27 @@ pub enum ImportWarning {
         /// How many; at least one.
         bodies: usize,
     },
-    /// A `SHELL_BASED_SURFACE_MODEL` lists open shells beside several it calls closed, so each
-    /// shell is read as a body of its own. Whether one of the closed ones lies in another was not
-    /// looked at, nor whether one is another's hollow, whichever way their faces point: the bodies
-    /// may hold the same space twice. Once for each such model. The shapes of composite layers that
+    /// A `SHELL_BASED_SURFACE_MODEL` lists open shells beside several it calls closed, or closed
+    /// ones that touch along edges they share, so each shell is read as a body of its own. Whether
+    /// one of the closed ones lies in another was not looked at, nor whether one is another's
+    /// hollow, whichever way their faces point: the bodies may hold the same space twice. Once
+    /// for each such model. The shapes of composite layers that
     /// [`composite::read`](crate::composite::read) gives have no such warning of their own.
     ClosedShellsApart {
         /// The model (entity id).
         model: u64,
         /// How many closed shells it lists; at least two.
         shells: usize,
+    },
+    /// A shell of a model that [`ClosedShellsApart`](Self::ClosedShellsApart) names could not be
+    /// made a body and is left out; the model's other shells are not. Why is in
+    /// [`Import::unbuilt`](crate::Import::unbuilt) (or that of the layers or the construction),
+    /// under the model.
+    ShellLeftOut {
+        /// The model (entity id).
+        model: u64,
+        /// The shell (entity id).
+        shell: u64,
     },
     /// The parts have more construction geometry than
     /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
@@ -565,7 +576,11 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::ClosedShellsApart { model, shells } => write!(
                 f,
-                "surface model #{model} has open shells too, so its {shells} closed shells are bodies of their own: whether one lies in another was not looked at"
+                "surface model #{model} has open shells too, or closed ones that share edges, so its {shells} closed shells are bodies of their own: whether one lies in another was not looked at"
+            ),
+            Self::ShellLeftOut { model, shell } => write!(
+                f,
+                "shell #{shell} of surface model #{model} could not be read as a body and is left out; the model's other shells do not depend on it"
             ),
             Self::ConstructionLeftOut { limit } => write!(
                 f,

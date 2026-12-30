@@ -10,6 +10,7 @@ use scx_p21::exchange::InIdOrder;
 use scx_p21::product::BodyKind;
 use scx_p21::{Exchange, Instance, P21Error, Param};
 
+use crate::build::few_enough_uses;
 use crate::complete::is_new;
 use crate::{ClosedModels, SolidOrSheet};
 
@@ -580,15 +581,26 @@ fn body_at(
 /// Poppy Humanoid's thighs, row PF3095) each closed shell is a body of its own and the open
 /// shells another: one body of all of them where there is one, else each open shell a body of
 /// its own (the pin's `items`, solidcore-step's topology). A model of open shells only, or of
-/// closed shells only, stays one body. The closed shells come first, in the file's order, then
-/// the open ones. Every piece stays a surface model of [`ShellRole::Model`] shells: which of
+/// closed shells only, stays one body, but for closed shells that touch along edges they share
+/// ([`touching`], #3237): each of them is a body of its own too. The closed shells come first, in
+/// the file's order, then the open ones. Every piece stays a surface model of [`ShellRole::Model`] shells: which of
 /// them bound material is decided from their edges' uses where each is built (row PF3605: a
 /// `CLOSED_SHELL` whose edges do not close is a sheet, as the pin reads it).
-pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
+pub(crate) fn pieces(
+    ex: &Exchange,
+    plan: (SolidOrSheet, Vec<ShellPlan>),
+) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
     let (kind, shells) = plan;
     let model = kind == SolidOrSheet::Sheet && shells.iter().all(|s| s.role == ShellRole::Model);
-    if !model || shells.iter().all(|s| s.closed) || !shells.iter().any(|s| s.closed) {
+    if !model || !shells.iter().any(|s| s.closed) {
         return vec![(kind, shells)];
+    }
+    if shells.iter().all(|s| s.closed) {
+        return if touching(ex, &shells) {
+            shells.into_iter().map(|s| (kind, vec![s])).collect()
+        } else {
+            vec![(kind, shells)]
+        };
     }
     let (closed, open): (Vec<ShellPlan>, Vec<ShellPlan>) =
         shells.into_iter().partition(|s| s.closed);
@@ -599,6 +611,110 @@ pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet,
         open.into_iter().map(|s| (kind, vec![s])).collect()
     };
     closed.chain(sheets).collect()
+}
+
+/// Whether the closed shells `shells` of a surface model are solids that touch: there are two or
+/// more, each uses every one of its `EDGE_CURVE`s twice, so it closes without the others, and the
+/// edges that two of them share tie all of them together.
+///
+/// One body can't hold them as read: which two of an edge's four uses or more bound one solid is
+/// not told by the edge, only by the shells. A shell that shares no edge may be the hollow of one
+/// that does, which only a body of both can tell, so with one of those the model stays one body.
+///
+/// A shell with something in it that does not read need not close, as long as one that reads does:
+/// an edge of it that does read ties it to the others, and it is refused on its own, not with them.
+/// A model with a loop that is no `EDGE_LOOP` stays one body. So does one that lists the same faces
+/// as two shells, which would be one solid twice, and one with so many uses that no body is made
+/// of it ([`few_enough_uses`]), which is asked before the loops are walked.
+fn touching(ex: &Exchange, shells: &[ShellPlan]) -> bool {
+    if shells.len() < 2 || !few_enough_uses(ex, shells.iter().flat_map(|s| &s.faces)) {
+        return false;
+    }
+    let mut met: BTreeSet<BTreeSet<u64>> = BTreeSet::new();
+    if !(shells.iter()).all(|s| met.insert(s.faces.iter().map(|f| f.entity).collect())) {
+        return false;
+    }
+    // each edge's first shell, and of each shell one it is tied to, itself where it is the first
+    // of its group
+    let mut first: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut tied: Vec<usize> = (0..shells.len()).collect();
+    let mut groups = shells.len();
+    let mut closes = false;
+    for (k, shell) in shells.iter().enumerate() {
+        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut whole = true;
+        for face in &shell.faces {
+            let Some(read) = edges_of(ex, face.entity, &mut uses) else {
+                return false;
+            };
+            whole &= read;
+        }
+        if whole && (uses.is_empty() || uses.values().any(|&n| n != 2)) {
+            return false;
+        }
+        closes |= whole;
+        for e in uses.into_keys() {
+            let other = *first.entry(e).or_insert(k);
+            let (a, b) = (group(&mut tied, other), group(&mut tied, k));
+            if a != b
+                && let Some(of_b) = tied.get_mut(b)
+            {
+                *of_b = a;
+                groups -= 1;
+            }
+        }
+    }
+    closes && groups == 1
+}
+
+/// The first shell of the group of shell `k` in `tied`, the way there halved for the next.
+fn group(tied: &mut [usize], mut k: usize) -> usize {
+    while let Some(&up) = tied.get(k)
+        && up != k
+    {
+        let above = tied.get(up).copied().unwrap_or(up);
+        if let Some(of_k) = tied.get_mut(k) {
+            *of_k = above;
+        }
+        k = above;
+    }
+    k
+}
+
+/// Counts in `uses` each use of an `EDGE_CURVE` in the loops of the face `#id`, and gives whether
+/// all of them read; `None` where a loop is a `VERTEX_LOOP` or a `POLY_LOOP`.
+fn edges_of(ex: &Exchange, id: u64, uses: &mut BTreeMap<u64, usize>) -> Option<bool> {
+    fn listed(p: &[Param]) -> Option<&[Param]> {
+        p.get(1)?.as_list()
+    }
+    let at = |p: Option<&Param>| ex.get(p?.as_ref_id()?);
+    let Some(bounds) = ex.get(id).and_then(face_params).and_then(listed) else {
+        return Some(false);
+    };
+    let mut whole = true;
+    for bound in bounds {
+        let bound = at(Some(bound));
+        let p = bound.and_then(|b| b.record("FACE_OUTER_BOUND").or_else(|| b.record("FACE_BOUND")));
+        let used = match at(p.and_then(|p| p.get(1))).and_then(Loop::of) {
+            Some(Loop::Edge(p)) => listed(p),
+            Some(Loop::Vertex(_) | Loop::Poly(_)) => return None,
+            None => None,
+        };
+        let Some(used) = used else {
+            whole = false;
+            continue;
+        };
+        for used in used {
+            let used = at(Some(used));
+            let p = used.and_then(|u| u.record("ORIENTED_EDGE").or_else(|| u.record("SEAM_EDGE")));
+            let edge = p.and_then(|p| p.get(3)).and_then(Param::as_ref_id);
+            match edge.filter(|&e| ex.get(e).is_some_and(|e| e.has("EDGE_CURVE"))) {
+                Some(e) => *uses.entry(e).or_default() += 1,
+                None => whole = false,
+            }
+        }
+    }
+    Some(whole)
 }
 
 /// What an item of the file's unlisted topology is read as ([`unlisted`]).
