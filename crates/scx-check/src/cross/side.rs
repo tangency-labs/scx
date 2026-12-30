@@ -136,6 +136,7 @@ pub(super) fn plane_support(
     face: Face<'_>,
     other: &Surface,
     acc: f64,
+    zone: f64,
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<()> {
@@ -156,6 +157,7 @@ pub(super) fn plane_support(
     }
     let project = |p: scx_num::vector2d::Point2<Ivl>| c + p.x * du + p.y * dv;
     let mut gap = acc;
+
     let mut height = None;
     // Bound the optional proof. Fall back to the line search
     // when the height of a conic is too costly to enclose.
@@ -174,7 +176,16 @@ pub(super) fn plane_support(
             Curve2::Circle(_) | Curve2::Ellipse(_) => true,
             _ => return None,
         };
-        gap = u.bound().map_or(gap, |r| gap.max(r.acc.length().mm()));
+        // PF2744: a missing record can hide a lift up to the zone.
+        gap = gap.max(crate::gaps::trim_bound_charged(
+            u,
+            [u.bound()],
+            zone,
+            budget,
+        )?);
+        if budget.used() > budget.limit() {
+            return None;
+        }
         let cap = ((Ivl::from(allowed) - Ivl::from(gap)) * Ivl::from(rate)).lo;
         if !cap.is_finite() || cap < 0. {
             return None;
@@ -1054,8 +1065,8 @@ fn homogeneous(past: f64, z: Vec3, n: &NurbsSurface<3>) -> Option<f64> {
 
 /// Whether `face`'s boundary edges lie within `room` (mm) of the images of its boundary in
 /// uv over `strip`: over each use whose pcurve's enclosure meets the strip, the face's
-/// accuracy `acc` (or the use's recorded bound, if larger) where that is within `room`;
-/// else, past the `zone`, the pcurve's image measured against the edge
+/// accuracy `acc` together with the use's allowance where within `room`;
+/// else, the pcurve's image measured against the edge
 /// ([`super::band::image_gap`], row `PF1483`'s measured edges, capped at `room` so that it
 /// stops once it cannot fit). A collapsed edge's use meeting the strip takes its accuracy
 /// as recorded. False where an enclosure is not finite.
@@ -1073,7 +1084,8 @@ pub(super) fn boundary_within(
         periods: [d.u.period(), d.v.period()],
     };
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        let acc = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
+        let stated = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
+        let acc = stated.max(crate::gaps::allowance(u, zone));
         let (pcurve, on) = match u.geom() {
             UseGeom::Point(at) => {
                 if strip.meets(Ivl::from(at.x), Ivl::from(at.y)) && acc > room {
@@ -1100,6 +1112,18 @@ pub(super) fn boundary_within(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return false;
         };
+        // A record alone does not establish a sub-zone gap (PF2744).
+        // Keep the cheaper decision on a whole-zone allowance. Only
+        // search the uses meeting this strip when a smaller bound matters.
+        if acc <= zone && stated <= room {
+            if crate::gaps::trim_bound_charged(u, [u.bound()], zone, budget)
+                .is_some_and(|lift| lift <= room)
+                && budget.used() <= budget.limit()
+            {
+                continue;
+            }
+            return false;
+        }
         if acc <= zone || *interval != *on {
             return false;
         }
@@ -1817,7 +1841,15 @@ mod tests {
                 let other = Surface::Plane(Plane::new(
                     Frame::new(Point3::new(x, 0., 0.), Vec3::X, Vec3::Y).unwrap(),
                 ));
-                plane_support(cap, &other, gap, 1e-5, &mut budget).is_some()
+                plane_support(
+                    cap,
+                    &other,
+                    gap,
+                    body.resolution().zone().mm(),
+                    1e-5,
+                    &mut budget,
+                )
+                .is_some()
             };
             for sign in [-1., 1.] {
                 assert!(at(sign, 0., Budget::unlimited()));
@@ -1827,7 +1859,15 @@ mod tests {
             }
             assert!(!at(0., 0., Budget::unlimited()));
             assert!(
-                plane_support(cap, cap.surface(), 0., 1e-5, &mut Budget::unlimited()).is_none()
+                plane_support(
+                    cap,
+                    cap.surface(),
+                    0.,
+                    body.resolution().zone().mm(),
+                    1e-5,
+                    &mut Budget::unlimited()
+                )
+                .is_none()
             );
         }
     }
@@ -2746,5 +2786,149 @@ mod tests {
             allowed,
             |_, _, _| true
         ));
+    }
+}
+
+#[cfg(test)]
+mod split_crease {
+    use super::{boundary_within, plane_support};
+    use crate::{Finding, faces_cross_pairs};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
+        ShellRecord, UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::{
+        budget::{Budget, Stop},
+        extent1d::Extent1d,
+        frame::{Frame, Sense},
+        vector2d::Point2,
+        vector3d::{Point3, Vec3},
+    };
+    use scx_surface::{Plane, Surface};
+    // The two planes meet on a straight line. They share its first and
+    // last quarter. At midspan the first plane reaches x=0 on the trim,
+    // but x=-gap on the unrecorded space edge. The second plane runs
+    // through the first at x=delta there.
+    fn folded(delta: f64, gap: f64) -> Brep {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let range = Extent1d::new(0., 1.).unwrap();
+        let points = [
+            [delta, 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [delta, 1., 0.],
+            [delta, 0.75, 0.],
+            [-gap, 0.70, 0.],
+            [-gap, 0.30, 0.],
+            [delta, 0.25, 0.],
+            [delta, 0.25, 1.],
+            [delta, 0.75, 1.],
+            [delta, 1., -1.],
+            [delta, 0., -1.],
+        ]
+        .map(Point3::from_array);
+        let vertices = points.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let mut edges = std::collections::BTreeMap::new();
+        let frame = Frame::new(Point3::new(delta, 0., 0.), -Vec3::X, Vec3::Y).unwrap();
+        for (f, indices, frame) in [
+            (0, [0, 1, 2, 3, 4, 5, 6, 7], Frame::WORLD),
+            (1, [0, 7, 8, 9, 4, 3, 10, 11], frame),
+        ] {
+            let uv = |i: usize| {
+                let p = points[i];
+                if f == 0 {
+                    Point2::new(p.x.max(0.), p.y)
+                } else {
+                    Point2::new(p.y, -p.z)
+                }
+            };
+            let uses = indices
+                .into_iter()
+                .zip(indices.into_iter().cycle().skip(1))
+                .map(|(i, j)| {
+                    let (a, b, sense) = if i < j {
+                        (i, j, Sense::Forward)
+                    } else {
+                        (j, i, Sense::Reversed)
+                    };
+                    let id = *edges.entry((a, b)).or_insert_with(|| {
+                        d.add_edge(EdgeGeom::new(
+                            EdgeShape::Curve {
+                                curve: Curve::Line(Line::through(points[a], points[b]).unwrap()),
+                                interval: range,
+                            },
+                            [vertices[a], vertices[b]],
+                        ))
+                        .unwrap()
+                    });
+                    EdgeUse::new(
+                        id,
+                        sense,
+                        UseGeom::Pcurve {
+                            curve: Curve2::Line(Line2::through(uv(a), uv(b)).unwrap()),
+                            interval: range,
+                        },
+                    )
+                })
+                .collect();
+            d.add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(frame)),
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        }
+        d.finish(&doc).map_err(|e| e.cause).unwrap().0
+    }
+
+    #[test]
+    fn the_unshared_middle_of_a_split_crease_counts_the_actual_lift() {
+        for (ratio, lift, clean) in [(0.5, 0., true), (2., 0., false), (0.5, 0.8, false)] {
+            let body = folded(ratio * 1e-5, lift * 1e-5);
+            let mut faces = body.faces();
+            let a = faces.next().unwrap();
+            let b = faces.next().unwrap();
+            assert_eq!(
+                a.uses()
+                    .filter(|u| b.uses().any(|v| u.edge().id() == v.edge().id()))
+                    .count(),
+                2
+            );
+            assert!(a.uses().all(|u| u.bound().is_none()));
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            assert_eq!(
+                plane_support(
+                    a,
+                    b.surface(),
+                    0.,
+                    body.resolution().zone().mm(),
+                    1e-5,
+                    &mut budget
+                )
+                .is_some(),
+                clean
+            );
+            // The near-side check also reads the boundary directly.
+            let mid = Extent2d::from_bounds(-1e-5, 0.4, 1e-5, 0.6).unwrap();
+            assert_eq!(
+                boundary_within(a, mid, 0., 1e-5, 5e-6, &mut budget),
+                lift == 0.
+            );
+            let (findings, open) =
+                faces_cross_pairs(&body, &[(a.id(), b.id())], &mut budget, &stop).unwrap();
+            assert!(open.is_empty());
+            if clean {
+                assert!(findings.is_empty());
+            } else {
+                assert!(
+                    matches!(findings.as_slice(), [Finding::FacesCross { depth, allowed, .. }] if depth.lower() > allowed.mm())
+                );
+            }
+        }
     }
 }
