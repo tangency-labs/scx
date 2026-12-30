@@ -27,6 +27,8 @@
 //! inside it as for a proved bound ([`crate::curved`]). The surface between those points is
 //! not looked at: the error owed is [`Owed::SampledDisplayMesh`].
 
+pub(crate) mod poles;
+
 use core::convert::Infallible;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -528,6 +530,7 @@ impl Spacing {
 pub(crate) struct Reads<'a> {
     pub(crate) spacing: Spacing,
     surface: &'a Surface,
+    poles: &'a [poles::Pole],
     axis: ParamAxis,
     ys: [f64; ACROSS as usize],
     /// The points read, by the parameter's bits and the iso-line.
@@ -609,11 +612,26 @@ impl<'a> Reads<'a> {
         });
         Self {
             surface,
+            poles: &[],
             axis,
             ys,
             spacing: Spacing::default(),
             points: HashMap::default(),
         }
+    }
+
+    pub(crate) fn with_poles(mut self, poles: &'a [poles::Pole]) -> Self {
+        self.poles = poles;
+        self
+    }
+
+    fn endpoint(&mut self, x: f64, k: usize) -> Option<(Vec3, f64)> {
+        if !self.poles.is_empty()
+            && let Some(n) = poles::limit(self.poles, self.uv(x, k), self.axis)
+        {
+            return Some(n);
+        }
+        self.normal(x, k).map(|n| (n, 0.))
     }
 
     fn uv(&self, x: f64, k: usize) -> Point2 {
@@ -697,15 +715,16 @@ impl<'a> Reads<'a> {
             if sag <= lines.floor {
                 continue;
             }
-            // At a pole the normal is read just inside the interval (the pin's).
+            // Prefer a proved limit on a pole. If no normal is defined,
+            // read just inside the interval.
             let na = self
-                .normal(a, k)
-                .or_else(|| self.normal(a + NUDGE * (b - a), k));
+                .endpoint(a, k)
+                .or_else(|| self.endpoint(a + NUDGE * (b - a), k));
             let nb = self
-                .normal(b, k)
-                .or_else(|| self.normal(b - NUDGE * (b - a), k));
-            if let (Some(na), Some(nb)) = (na, nb)
-                && na.angle_between(nb).unwrap_or(0.0) > angle
+                .endpoint(b, k)
+                .or_else(|| self.endpoint(b - NUDGE * (b - a), k));
+            if let (Some((na, ea)), Some((nb, eb))) = (na, nb)
+                && na.angle_between(nb).unwrap_or(0.0) + ea + eb > angle
             {
                 turned = true;
             }
