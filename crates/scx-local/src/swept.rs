@@ -2628,16 +2628,14 @@ pub fn past_rim(
                     continue;
                 };
                 let level = |n: &Vec3| same_way(*n, way);
-                let slopes = match flat(made, rim) {
-                    Some(_) => outward(made, rim)?
-                        .is_some_and(|n| curved && !level(&n) && n.dot(way) > SMOOTH),
-                    None => {
-                        let beside = |f: FaceId| f == floor || fills.contains(&f);
-                        match falls(made, (rim, tip), beside, way, meter)? {
-                            Falls::Round(n) => curved || level(&n),
-                            Falls::Cove { upright } => curved || upright,
-                            Falls::Not => false,
-                        }
+                let slopes = if flat(made, rim).is_some() {
+                    outward(made, rim)?.is_some_and(|n| curved && !level(&n) && n.dot(way) > SMOOTH)
+                } else {
+                    let beside = |f: FaceId| f == floor || fills.contains(&f);
+                    match falls(made, (rim, tip), beside, way, meter)? {
+                        Falls::Round(n) => curved || level(&n),
+                        Falls::Cove { upright } => curved || upright,
+                        Falls::Not => false,
                     }
                 };
                 if slopes && !goes_up_again(made, rim, (fills, floor), (at, way), meter)? {
