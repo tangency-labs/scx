@@ -2253,6 +2253,30 @@ fn hulled(own: Bound, piece: Option<&BezierPiece>) -> Bound {
     out
 }
 
+/// Can the two halves be proved to miss the gain threshold before
+/// enclosing them? Both include `mid`, interior to a single knot span.
+/// Each upper bound on speed and bend must therefore cover the values
+/// at that point. A limit on turn can only raise either count. Use
+/// the two actual widths and the operation order of [`Bound::raw`].
+fn halves_too_costly(curve: &NurbsCurve<3>, own: &Bound, need: &Need, mid: f64, raw: f64) -> bool {
+    if !raw.is_finite() {
+        return false;
+    }
+    let length = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+    let floor = |speed: f64, bend: f64| {
+        let chord = sqrt(bend / (8.0 * need.chord));
+        let span = |h: f64| (h * (speed + need.slope) / length).max(h * chord);
+        span(mid - own.lo) + span(own.hi - mid)
+    };
+    // A lower speed bound on the parent applies to both halves.
+    if floor(own.least_speed, 0.) >= GAIN * raw {
+        return true;
+    }
+    let (_, d) = curve.jet_over::<Ivl, 2>(Ivl::from(mid), Approach::Above);
+    let [speed, bend] = d.map(|[x, y, z]| scx_num::vector3d::Vec3::new(x, y, z).norm().lo);
+    speed.is_finite() && bend.is_finite() && floor(speed, bend) >= GAIN * raw
+}
+
 /// `own` as leaves: bisected while its halves need clearly fewer segments, down to
 /// [`MAX_DEPTH`], and not once it is [`LEAF`] segments or less wide. A polynomial piece comes
 /// with its Bernstein coefficients, its bounds met with them ([`hulled`]), and so do its
@@ -2270,6 +2294,12 @@ fn grow(
     let mid = 0.5 * (own.lo + own.hi);
     // no half can do better where the merged curve's tilt bars every piece (PF2649)
     if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) || own.tilt_bars(need) {
+        return Ok(vec![own]);
+    }
+    if halves_too_costly(curve, &own, need, mid, raw) {
+        // Preserve the charge and first exhausted unit of the two probes.
+        budget.charge(1)?;
+        budget.charge(1)?;
         return Ok(vec![own]);
     }
     let (lp, rp) = piece
@@ -3437,6 +3467,44 @@ mod tests {
                 assert!(s.params().contains(&k), "knot {k} missing at {c}");
             }
         }
+    }
+
+    #[test]
+    fn skipping_a_split_agrees_with_enclosing_both_halves() {
+        let mut decisions = [0; 2];
+        for weights in [None, Some(vec![1., 0.96, 1.04, 1.])] {
+            let curve = NurbsCurve::new(
+                KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap(),
+                vec![[0., 0., 0.], [1., 0., 0.], [2., 1., 0.], [3., 3., 0.]],
+                weights,
+            )
+            .unwrap();
+            let still = Still::of(&curve);
+            let mut budget = Budget::unlimited();
+            let mut bound = |a, b| {
+                hulled(
+                    enclose(&curve, still, f64::INFINITY, a, b, &mut budget).unwrap(),
+                    curve.bezier_piece(a, b).as_ref(),
+                )
+            };
+            for (a, b) in [(0., 1.), (0.13, 0.17), (0.72, 0.74), (0.91, 1.)] {
+                let mid = 0.5 * (a + b);
+                let parent = bound(a, b);
+                let halves = [bound(a, mid), bound(mid, b)];
+                for length in [None, Some(0.01)] {
+                    let mut request = need(1e-3, 1);
+                    request.edge_length = length;
+                    let raw = parent.raw(&request);
+                    if halves_too_costly(&curve, &parent, &request, mid, raw) {
+                        decisions[0] += 1;
+                        assert!(halves.iter().map(|h| h.raw(&request)).sum::<f64>() >= GAIN * raw);
+                    } else {
+                        decisions[1] += 1;
+                    }
+                }
+            }
+        }
+        assert!(decisions.into_iter().all(|n| n > 0));
     }
 
     /// A spline whose control points lie on one line is that line: no chord, however fine,
