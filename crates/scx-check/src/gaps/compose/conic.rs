@@ -282,30 +282,69 @@ mod tests {
                     let p = edge.point(t);
                     [p.to_array(), (p + frame.z().as_vec()).to_array()]
                 };
-                let net = Net::new(2, 2, [pair(0.), pair(end)].concat()).unwrap();
-                let weights = Net::new(2, 2, vec![1., 2., 1., 3.]).unwrap();
-                let wall = Surface::Nurbs(Arc::new(
-                    NurbsSurface::new(knots(1.), knots(1.), net, Some(weights)).unwrap(),
-                ));
-                let pcurve = |weights| {
-                    Curve2::Nurbs(Arc::new(
-                        NurbsCurve::new(knots(end), vec![[0., 0.], [1., 0.]], weights).unwrap(),
-                    ))
-                };
-                let run = |p: &Curve2, span, limit| {
-                    upper(&wall, p, &edge, span, limit, &mut Budget::unlimited())
-                };
-                let p = pcurve(None);
-                let sag = 4. * (1. - scx_num::fmath::cos(end / 2.)) * scx_num::fmath::cos(end / 2.);
-                let got = run(&p, (0., end), 1.02 * sag).unwrap();
-                assert!(got >= sag - 1e-9);
-                assert!(run(&p, (0., end), 0.99 * sag).is_none());
-                assert!(run(&p, (0., end * 0.1), 0.5 * sag).is_some());
-                assert!(run(&p, (0., end * 1.1), 1.).is_none());
-                assert!(run(&pcurve(Some(vec![2., 1.])), (0., end), 1.).is_none());
+                for scale in [0.25, 1., 4.] {
+                    let net = Net::new(2, 2, [pair(0.), pair(end)].concat()).unwrap();
+                    let weights =
+                        Net::new(2, 2, vec![scale, 2. * scale, scale, 3. * scale]).unwrap();
+                    let wall = Surface::Nurbs(Arc::new(
+                        NurbsSurface::new(knots(1.), knots(1.), net, Some(weights)).unwrap(),
+                    ));
+                    let pcurve = |weights| {
+                        Curve2::Nurbs(Arc::new(
+                            NurbsCurve::new(knots(end), vec![[0., 0.], [1., 0.]], weights).unwrap(),
+                        ))
+                    };
+                    let run = |p: &Curve2, span, limit| {
+                        upper(&wall, p, &edge, span, limit, &mut Budget::unlimited())
+                    };
+                    let p = pcurve(None);
+                    let sag =
+                        4. * (1. - scx_num::fmath::cos(end / 2.)) * scx_num::fmath::cos(end / 2.);
+                    let got = run(&p, (0., end), 1.02 * sag).unwrap();
+                    assert!(got >= sag - 1e-9);
+                    assert!(run(&p, (0., end), 0.99 * sag).is_none());
+                    assert!(run(&p, (0., end * 0.1), 0.5 * sag).is_some());
+                    assert!(run(&p, (0., end * 1.1), 1.).is_none());
+                    assert!(run(&pcurve(Some(vec![2., 1.])), (0., end), 1.).is_none());
+                }
             }
         }
     }
+    #[test]
+    fn a_trace_at_the_periodic_cut_needs_an_exact_closure() {
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let u = KnotVector::new(1, vec![0., 0., 1., 2., 3., 4., 4.]).unwrap();
+        let end = 0.01;
+        let k = KnotVector::new(1, vec![0., 0., end, end]).unwrap();
+        for gap in [0., 1e-10] {
+            let poles = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., gap]]
+                .into_iter()
+                .flat_map(|[x, y]| [[x, y, 0.], [x, y, 1.]])
+                .collect();
+            let net = Net::new(5, 2, poles).unwrap();
+            let n = NurbsSurface::new(u.clone(), v.clone(), net, None)
+                .unwrap()
+                .with_period(U)
+                .unwrap();
+            assert_eq!(n.steps_at_cut(U), gap != 0.);
+            let wall = Surface::Nurbs(Arc::new(n));
+            for (origin, x, from, to) in [
+                (Point3::new(0., 1., 0.), -Vec3::Y, 0., end),
+                (Point3::new(1., end, 0.), -Vec3::X, 4. - end, 4.),
+            ] {
+                let frame = Frame::new(origin, Vec3::Z, x).unwrap();
+                let edge = Curve::Circle(
+                    scx_curve::Circle::new(frame, Length::from_mm(1.), Sense::Forward).unwrap(),
+                );
+                let pc = Curve2::Nurbs(Arc::new(
+                    NurbsCurve::new(k.clone(), vec![[from, 0.], [to, 0.]], None).unwrap(),
+                ));
+                let got = upper(&wall, &pc, &edge, (0., end), 1e-4, &mut Budget::unlimited());
+                assert_eq!(got.is_some(), gap == 0.);
+            }
+        }
+    }
+
     #[test]
     fn overflowing_polynomial_degree_keeps_every_product() {
         let mut a = [ii(0.); N];

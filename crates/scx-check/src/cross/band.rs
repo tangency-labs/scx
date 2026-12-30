@@ -2819,8 +2819,30 @@ fn image_gap_under(
     cap: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
-    if let Some(b) = crate::gaps::compose::conic::upper(surface, pcurve, curve, span, cap, budget) {
-        return Some(b);
+    // Keep the first pass of the measurement in reserve. With several
+    // spans a late cell can spoil a long series of successful ones, so
+    // keep the full ordinary band count for that case. Limit this
+    // optional proof to one share of the initial partition, capped
+    // at the ordinary band count. Charge failed trials as well.
+    if let Curve2::Nurbs(p) = pcurve
+        && matches!(surface, Surface::Nurbs(_))
+        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+    {
+        let left = budget.remaining();
+        let reserve = if p.points().len() > p.degree() + 1 {
+            MAX_PIECES
+        } else {
+            FIRST_PIECES
+        };
+        let spare = left.saturating_sub(reserve as u64);
+        let grant = spare.min(left / FIRST_PIECES as u64).min(MAX_PIECES as u64);
+        if grant > 0
+            && let Some(bound) = Finer::of(grant).prove(budget, |share| {
+                crate::gaps::compose::conic::upper(surface, pcurve, curve, span, cap, share)
+            })
+        {
+            return Some(bound);
+        }
     }
     let up = 1.0 + 16.0 * f64::EPSILON;
     gap_by(
@@ -4285,6 +4307,111 @@ mod tests {
         assert!(gap(4e-7, &mut Budget::unlimited()).is_none());
         assert!(gap(1e-5, &mut Budget::new(0)).is_none());
     }
+    /// Three quadratic pieces trace (t,t²/2) on the identity net. Both
+    /// knot lines at h and h²/2 are met at a trim knot. Moving the first
+    /// line into the last piece defeats just its common-cell proof.
+    #[test]
+    fn a_late_knot_crossing_preserves_the_tight_grant() {
+        use scx_num::{
+            frame::{Frame, Sense},
+            units::Length,
+            vector3d::Point3,
+        };
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use std::sync::Arc;
+        let h = 1. / 16.;
+        let end = 2. * h;
+        let cap = 5e-4;
+        let knots = |k| KnotVector::new(1, vec![0., 0., k, 1., 1.]).unwrap();
+        let v = h * h / 2.;
+        let wall = |u| {
+            let poles = [0., u, 1.]
+                .into_iter()
+                .flat_map(|x| [0., v, 1.].map(|y| [x, y, 0.]))
+                .collect();
+            let net = Net::new(3, 3, poles).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(knots(u), knots(v), net, None).unwrap(),
+            ))
+        };
+        let frame = Frame::new(Point3::new(0., 1., 0.), Vec3::Z, -Vec3::Y).unwrap();
+        let edge = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(1.), Sense::Forward).unwrap(),
+        );
+        let m = h / 2.;
+        let k = KnotVector::new(2, vec![0., 0., 0., m, m, h, h, end, end, end]).unwrap();
+        let control = |a: f64, b: f64| [a.midpoint(b), a * b / 2.];
+        let uv = Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(
+                k,
+                vec![
+                    control(0., 0.),
+                    control(0., m),
+                    control(m, m),
+                    control(m, h),
+                    control(h, h),
+                    control(h, end),
+                    control(end, end),
+                ],
+                None,
+            )
+            .unwrap(),
+        ));
+        let common = |s: &Surface, to, limit, work: &mut Budget| {
+            crate::gaps::compose::conic::upper(s, &uv, &edge, (0., to), limit, work)
+        };
+        let mut work = Budget::unlimited();
+        let bound = common(&wall(h), end, cap, &mut work).unwrap();
+        assert!(bound >= end - fmath::sin(end));
+        assert!(common(&wall(h), end, 3e-4, &mut work).is_none());
+        let crossed = wall(1.5 * h);
+        assert!(common(&crossed, h, cap, &mut work).is_some());
+        let mut trial = Budget::unlimited();
+        assert!(common(&crossed, end, cap, &mut trial).is_none());
+        assert!(trial.used() >= 3);
+        // One cap needs the initial pieces alone. The other needs
+        // extra bisections. Find the old minimum from its actual walk.
+        for cap in [cap, 3.27e-4] {
+            let measure = |b: &mut Budget| {
+                let up = 1. + 16. * f64::EPSILON;
+                gap_by(
+                    &crossed,
+                    &uv,
+                    &edge,
+                    (0., end),
+                    cap,
+                    || b.charge(1).ok(),
+                    |at_m, term| (at_m + term) * up < cap,
+                )
+            };
+            let mut old = Budget::unlimited();
+            let expected = measure(&mut old).unwrap();
+            let least = old.used();
+            assert!(measure(&mut Budget::new(least - 1)).is_none());
+            let mut exact = Budget::new(least);
+            let got = image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut exact);
+
+            assert_eq!(got, Some(expected));
+            assert_eq!(exact.used(), least);
+            // A one-unit trial stops on its second charge. An unrestricted
+            // trial gets all the way to the last span. Both pay for work
+            // done, while the refused charge stays in the trial.
+            let mut more = Budget::new(MAX_PIECES as u64 + 1);
+            assert_eq!(
+                image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut more),
+                Some(expected)
+            );
+            assert_eq!(more.used(), least + 1);
+            let mut full = Budget::unlimited();
+            assert_eq!(
+                image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut full),
+                Some(expected)
+            );
+            assert_eq!(full.used(), least + trial.used());
+        }
+    }
+
     fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
         let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
         let bx =
