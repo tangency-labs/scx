@@ -136,6 +136,18 @@ fn a_wall_moved_out_past_several_folds_meets_the_roof_there() {
     }
 }
 
+#[test]
+fn a_wall_goes_past_several_folds_a_hundred_metres_out() {
+    for (fall, by) in [(0.3, -1.26), (-0.3, 1.26)] {
+        for pocket in [false, true] {
+            let it = (pocket, -12.0, fall, RISING, by);
+            let got = moved_from(&body(it, Way::PlanFirst), it, 100_000.0, 0.0).unwrap();
+            let want = by_hand(it);
+            assert!((got - want).abs() < 1e-4, "{it:?}: {got} for {want}");
+        }
+    }
+}
+
 /// A bar over `plan` under a roof that starts at 10 and folds across the way `angle` from x.
 fn under(plan: &[[f64; 2]], roof: &[(f64, f64)], angle: f64) -> Brep {
     let mut side = vec![[-40., 0.], [40., 0.], [40., height(roof, 40.)]];
