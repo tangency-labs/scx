@@ -326,7 +326,8 @@ fn piece(
             .metered(budget, |cx| corner::wrap(from, to, w, cx))
             .map_err(failed)?;
         // the cut's work, which it reports and does not note in the scratch
-        budget.record(work);
+        let spent = |_| CornerError::Exhausted { limit };
+        budget.charge(work).map_err(spent)?;
         (body, w.angle, w.lean)
     };
     Ok(CornerPiece {
