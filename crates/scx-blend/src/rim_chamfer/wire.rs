@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Construct and bound an equal-distance ruled strip in the normal sections of a closed rim.
 use scx_brep::{Brep, EdgeId, EdgeShape, UseGeom};
+mod round;
 use scx_num::interval::Ivl;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{
@@ -397,6 +398,7 @@ impl Plan {
         let mut range = None;
         let mut records = Vec::with_capacity(ids.len());
         let mut wall = None;
+        let mut solid = true;
         for &id in ids {
             let edge = base.edge(id).ok_or("absent edge")?;
             if !matches!(edge.shape(), EdgeShape::Curve { .. })
@@ -413,6 +415,8 @@ impl Plan {
                 return Err("unsupported edge".into());
             }
             let w = side.face();
+            solid &= w.shell(scx_brep::FaceSide::Front).region().is_solid()
+                != w.shell(scx_brep::FaceSide::Back).region().is_solid();
             let support = (
                 w.surface(),
                 w.shell(scx_brep::FaceSide::Back).region().is_solid(),
@@ -502,6 +506,16 @@ impl Plan {
         }
         let axes = frame.ok_or("empty chain")?;
 
+        let back = cap.shell(scx_brep::FaceSide::Back).region().is_solid();
+        solid &= back != cap.shell(scx_brep::FaceSide::Front).region().is_solid();
+        let signs = solid.then_some([
+            if back { -1. } else { 1. },
+            if wall.is_some_and(|(_, back)| back) {
+                -1.
+            } else {
+                1.
+            },
+        ]);
         let Surface::Plane(p) = cap.surface() else {
             return Err("unexpected support".into());
         };
@@ -659,6 +673,7 @@ impl Plan {
         });
         let bridges = bridges(&net, &span);
         Ok(Self {
+            signs,
             drift,
             other_limits,
             oval,
@@ -1480,6 +1495,7 @@ mod oval {
 }
 
 pub struct Plan {
+    signs: Option<[f64; 2]>,
     oval: Option<oval::Certificate>,
     pub ordered: Vec<EdgeId>,
     pub starts: Vec<f64>,

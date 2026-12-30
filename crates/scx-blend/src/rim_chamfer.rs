@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! Equal-distance chamfers of planar end loops on spline walls.
+//! Constant-radius fillets and equal-distance chamfers of planar end loops on spline walls.
 //!
-//! The replacement surface is a periodic, ruled NURBS. It has no analytic
+//! The replacement surface is a periodic NURBS. It has no analytic
 //! blend record. Return a checked body and its actual edit history instead
 //! of claiming one of the rolling sections described by `MadeBlend`.
 
@@ -24,7 +24,7 @@ mod sew;
 mod tests;
 mod wire;
 
-/// Why a complete end loop could not be chamfered.
+/// Why a complete end loop could not be chamfered or rounded.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RimChamferError {
@@ -67,10 +67,10 @@ impl std::fmt::Display for RimChamferError {
             }
             Self::Unchanged => f.write_str("unchanged widths"),
             Self::Unsupported(why) => f.write_str(why),
-            Self::Unproved(_) => f.write_str("unproved rim chamfer"),
+            Self::Unproved(_) => f.write_str("unproved rim blend"),
             Self::Check(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
-            Self::Cancelled => f.write_str("rim chamfer stopped"),
+            Self::Cancelled => f.write_str("rim blend stopped"),
         }
     }
 }
@@ -99,6 +99,49 @@ struct Rim {
 }
 
 type Error = RimChamferError;
+
+/// Fillets and chamfers share the same preparation and proof errors.
+pub type RimFilletError = RimChamferError;
+
+/// A constant-radius circular round on complete planar end loops of
+/// spline walls. The two support surfaces and their trim axes stay
+/// fixed. Every accepted update is a new body with its own history.
+pub struct RimFillet(RimChamfer);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Chamfer,
+    Round,
+}
+
+impl RimFillet {
+    /// Prepare one or two entire, disjoint rims, with the same input
+    /// requirements as [`RimChamfer::new`]. Only convex rims on solids
+    /// with a regular inward rolling branch on the first wall span
+    /// and a single turn about the cap axis are supported.
+    pub fn new(stock: &Brep, rims: &[Vec<EdgeId>], cx: &mut Cx<'_>) -> Result<Self, Error> {
+        RimChamfer::new(stock, rims, cx).map(Self)
+    }
+
+    /// The stock before the first success, then the last accepted body.
+    pub fn current(&self) -> &Brep {
+        self.0.current()
+    }
+
+    /// Round each loop to its own radius in selection order.
+    /// The returned changes are relative to [`Self::current`] before
+    /// this call. Failure leaves the previous body and IDs intact.
+    /// Requires proof mode, including a full check of the sealed body.
+    pub fn apply(
+        &mut self,
+        radii: &[Length],
+        executor: &dyn Executor,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, Error> {
+        self.0.run(radii, Shape::Round, executor, cx)
+    }
+}
+
 fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Error> {
     stop.check().map_err(|_| Error::Cancelled)?;
     budget
@@ -199,6 +242,16 @@ impl RimChamfer {
         executor: &dyn Executor,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, Error> {
+        self.run(widths, Shape::Chamfer, executor, cx)
+    }
+
+    fn run(
+        &mut self,
+        widths: &[Length],
+        shape: Shape,
+        executor: &dyn Executor,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, Error> {
         if self.stock.resolution() != cx.doc.resolution() {
             return Err(Error::OtherDocument);
         }
@@ -230,9 +283,47 @@ impl RimChamfer {
                 .collect();
             let mut draft = self.current().edit();
             for (_, i, plan, size, old) in work {
-                let packets = plan.prepare_packets(size).map_err(Error::Unsupported)?;
-                pay(packets.len(), budget, cx.stop)?;
-                let rails = plan.apply(size, &packets, executor, cx.stop);
+                let rails = if shape == Shape::Round {
+                    let ask = crate::BlendAsk {
+                        edges: plan.ordered.clone(),
+                        size: crate::Size::Radius(Length::from_mm(size)),
+                        section: scx_surface::blend::Section::Circle,
+                    };
+                    match crate::too_small::rounds_too_small(&self.stock, &[ask], budget, cx.stop) {
+                        Ok(None) => {}
+                        Err(crate::InsertError::Exhausted(x)) => return Err(Error::Exhausted(x)),
+                        Err(crate::InsertError::Stopped) => return Err(Error::Cancelled),
+                        _ => return Err(Error::InvalidSelection),
+                    }
+                    let limit = self.stock.resolution().net_goal().mm().min(1e-6);
+                    let packets = plan.round_packets().map_err(Error::Unsupported)?;
+                    pay(packets.len(), budget, cx.stop)?;
+                    match plan.round(size, &packets, limit, executor, cx.stop, true) {
+                        Ok(Some(rails)) => Ok(rails),
+                        Err(msg) => Err(msg),
+                        Ok(None) => {
+                            // A contact proof may need narrower spans. Refit once,
+                            // charging the whole second pass before dispatch.
+                            pay(packets.len().saturating_mul(2), budget, cx.stop)?;
+                            let fine: Vec<_> = packets
+                                .into_iter()
+                                .flat_map(|(i, a, b)| {
+                                    let m = a.midpoint(b);
+                                    [(i, a, m), (i, m, b)]
+                                })
+                                .collect();
+                            if !fine.iter().all(|(_, a, b)| a < b) {
+                                return Err(Error::Unsupported("unresolved round span".into()));
+                            }
+                            plan.round(size, &fine, limit, executor, cx.stop, false)
+                                .and_then(|v| v.ok_or_else(|| "unproved round".into()))
+                        }
+                    }
+                } else {
+                    let packets = plan.prepare_packets(size).map_err(Error::Unsupported)?;
+                    pay(packets.len(), budget, cx.stop)?;
+                    plan.apply(size, &packets, executor, cx.stop)
+                };
                 pay(0, budget, cx.stop)?;
                 let r: Rails = rails.map_err(Error::Unsupported)?.into();
                 pay(r.bounds.segments, budget, cx.stop)?;

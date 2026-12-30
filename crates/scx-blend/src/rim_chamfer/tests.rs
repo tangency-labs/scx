@@ -359,3 +359,142 @@ fn sub_resolution_setbacks_keep_the_last_edit() {
     ));
     assert_eq!(scx_record::encode(prepared.current()).unwrap(), before);
 }
+
+#[test]
+fn circular_rims_have_the_full_quarter_torus_and_stable_history() {
+    use super::{RimFillet, RimFilletError};
+    let doc = Document::default();
+    let b = specimen(false, doc);
+    let mut selected = rings(&b);
+    selected[0].reverse();
+    let mut plain = PlainCx::new();
+    let mut fillet = RimFillet::new(&b, &selected, &mut plain.cx(&doc)).unwrap();
+    let mm = Length::from_mm;
+    let ask = [0.25, 1.25].map(mm);
+    let before = plain.charged();
+    let d = fillet.apply(&ask, &Serial, &mut plain.cx(&doc)).unwrap();
+    assert_eq!(plain.charged() - before, d.report.work);
+    assert_eq!(d.changes.faces.created.len(), 2);
+    assert_eq!(d.changes.edges.removed.len(), 4);
+    assert_eq!(d.changes.edges.created.len(), 10);
+    for f in b.faces() {
+        assert_eq!(d.body.face(f.id()).unwrap().surface(), f.surface());
+    }
+    for (id, origin) in &d.changes.faces.created {
+        let bottom = origin.contains(Origin::Edge(selected[0][0]));
+        let i = usize::from(!bottom);
+        assert!(
+            selected[i]
+                .iter()
+                .all(|e| origin.contains(Origin::Edge(*e)))
+        );
+        let r = ask[i].mm();
+        let Surface::Nurbs(net) = d.body.face(*id).unwrap().surface() else {
+            panic!("expected periodic rolling strip");
+        };
+        assert_eq!(net.period(U), Some(1.));
+        assert_eq!(net.degree(V), 2);
+        // The circular test wall has radius four. The locus of the
+        // centres is a concentric circle of radius 4-r at depth r.
+        let limit = b.resolution().net_goal().mm();
+        for j in 0..=73 {
+            for k in 0..=12 {
+                let [x, y, z] = net
+                    .point(
+                        [f64::from(j) / 73., f64::from(k) / 12.],
+                        [scx_nurbs::Approach::Above; 2],
+                    )
+                    .unwrap();
+                let radial = (x * x + y * y).sqrt() - (4. - r);
+                let axial = r - if bottom { z } else { 24. - z };
+                assert!(radial >= -limit && axial >= -limit);
+                assert!(((radial * radial + axial * axial).sqrt() - r).abs() <= limit);
+                if k == 0 {
+                    assert!(axial.abs() <= limit);
+                }
+                if k == 12 {
+                    assert!(radial.abs() <= limit);
+                }
+            }
+        }
+    }
+    let saved = scx_record::encode(fillet.current()).unwrap();
+    assert!(matches!(
+        fillet.apply(&ask, &Serial, &mut plain.cx(&doc)),
+        Err(RimFilletError::Unchanged)
+    ));
+    // A round extending through the axis cannot preserve this topology.
+    assert!(
+        fillet
+            .apply(&[4.1, 1.].map(mm), &Serial, &mut plain.cx(&doc))
+            .is_err()
+    );
+    assert_eq!(saved, scx_record::encode(fillet.current()).unwrap());
+    let next = fillet
+        .apply(&[1., 0.4].map(mm), &Serial, &mut plain.cx(&doc))
+        .unwrap();
+    assert!(next.changes.faces.created.is_empty() && next.changes.faces.removed.is_empty());
+    for e in d.body.edges() {
+        assert_eq!(next.changes.edges.kept(e.id()), vec![e.id()]);
+    }
+    for v in d.body.vertices() {
+        assert_eq!(next.changes.vertices.kept(v.id()), vec![v.id()]);
+    }
+}
+
+#[test]
+fn curved_wall_rounds_require_both_proofs_and_are_schedule_independent() {
+    use super::{RimFillet, RimFilletError};
+    use scx_algo::executor::{Executor, Scoped};
+    struct Partial;
+    impl Executor for Partial {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            for i in 0..n.saturating_sub(1) {
+                f(i);
+            }
+        }
+    }
+    let doc = Document::default();
+    let b = specimen(true, doc);
+    let select = rings(&b);
+    let mut plain = PlainCx::new();
+    for rim in &select {
+        let mut parallel =
+            RimFillet::new(&b, std::slice::from_ref(rim), &mut plain.cx(&doc)).unwrap();
+        let mut serial =
+            RimFillet::new(&b, std::slice::from_ref(rim), &mut plain.cx(&doc)).unwrap();
+        let width = [Length::from_mm(0.75)];
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            parallel.apply(&width, &Serial, &mut plain.cx_stopping(&doc, &stop)),
+            Err(RimFilletError::Cancelled)
+        ));
+        assert!(matches!(
+            parallel.apply(&width, &Serial, &mut PlainCx::with_budget(1).cx(&doc)),
+            Err(RimFilletError::Exhausted(_))
+        ));
+        assert!(
+            parallel
+                .apply(&width, &Partial, &mut plain.cx(&doc))
+                .is_err()
+        );
+        assert_eq!(
+            scx_record::encode(&b).unwrap(),
+            scx_record::encode(parallel.current()).unwrap()
+        );
+        let pool = Scoped::new(core::num::NonZeroUsize::new(3).unwrap());
+        let fast = parallel.apply(&width, &pool, &mut plain.cx(&doc)).unwrap();
+        let mut finite = PlainCx::with_budget(100_000_000);
+        let reference = serial.apply(&width, &Serial, &mut finite.cx(&doc)).unwrap();
+        assert_eq!(
+            scx_record::encode(&fast.body).unwrap(),
+            scx_record::encode(&reference.body).unwrap()
+        );
+        assert!(
+            scx_check::check(&fast.body, &mut plain.cx(&doc), scx_check::Scope::Full)
+                .unwrap()
+                .is_proved()
+        );
+    }
+}

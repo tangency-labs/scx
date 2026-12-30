@@ -361,7 +361,7 @@ pub use planar_fill::PlanarFillRefusal;
 pub use pole_fault::{DraftFault, PoleFault, PoleLink};
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use region_writer::RegionError;
-pub use rim_chamfer::{RimChamfer, RimChamferError};
+pub use rim_chamfer::{RimChamfer, RimChamferError, RimFillet, RimFilletError};
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
