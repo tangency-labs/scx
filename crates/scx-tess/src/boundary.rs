@@ -17,10 +17,12 @@
 //!   to its side. Sampled apart, the strip between the two can come out inside out. Each node of
 //!   either within the zone of the other goes into the other's polyline, so every face on that edge
 //!   has it, both runs have the same nodes, and the shared run is two sides that bound nothing
-//!   between them. A run that ends where the edges part has a node there, the last place within the
-//!   zone. Only a node proved within the zone of the edge is put in, its distance is added to the
-//!   polyline's chord, and only where the two runs are then one segment, once each way round
-//!   the face: straight edges that only touch stay refused, others are a touch (below).
+//!   between them. Two edges in their right order the whole way, no node of either past the other's
+//!   chord, bound a strip however thin, and get none. A run that ends where the edges part has a
+//!   node there, the last place within the zone. Only a node proved within the zone of the edge is
+//!   put in, its distance is added to the polyline's chord, and only where the two runs are then
+//!   one segment, once each way round the face: straight edges that only touch stay refused, others
+//!   are a touch (below).
 //! - **A touch.** On a planar face, two curves that meet where their chords cross (not proved
 //!   apart) share the boundary node nearest the crossing chord, within the spec's chord of it
 //!   (the pin's `snap_touches`): the boundary passes it twice. A node whose pinch would turn
@@ -185,6 +187,16 @@ impl Side<'_> {
             Sense::Forward => (p, q),
             Sense::Reversed => (q, p),
         }
+    }
+
+    /// Whether `c` is not on the face's side of it: a face lies on the left of its boundary.
+    fn past(&self, c: Point2) -> bool {
+        let [p, q] = self.uv;
+        let (p, q) = match self.sense {
+            Sense::Forward => (p, q),
+            Sense::Reversed => (q, p),
+        };
+        orient2d(p, q, c) != Ordering::Greater
     }
 
     fn straight(&self) -> bool {
@@ -533,7 +545,9 @@ fn pair_of(a: usize, b: usize) -> [usize; 2] {
 
 /// The [`Runs`] of a face's boundary `s` (module doc): each node of one edge within the zone of
 /// another goes into it where a side beside the node is then run back by the other; with all of
-/// them in, a node where the two part. `None` where two straight edges only touch.
+/// them in, a node where the two part. Of two edges not both straight, only where a node of one is
+/// past the other or they share a side already: in their right order they bound a strip.
+/// `None` where two straight edges only touch.
 fn runs(
     s: &[Side<'_>],
     wire: &Mesh,
@@ -544,6 +558,10 @@ fn runs(
     let sag = |g: &Side<'_>| wire.edges.get(g.line).map_or(0.0, |l| l.chord.mm());
     let most = s.iter().map(sag).fold(0.0, f64::max);
     let mut inside: Vec<Put<'_, '_>> = Vec::new();
+    let ways = sides(s, &[], wire, zone);
+    let mut met: BTreeSet<[usize; 2]> = (ways.iter())
+        .filter_map(|&w| Some(pair_of(w.1, back(&ways, w)?)))
+        .collect();
     for [i, j] in close(s, zone.mm() + most) {
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
             continue;
@@ -555,13 +573,19 @@ fn runs(
             // Its vertices, and its samples: an edge sampled to its other face's size (a
             // display mesh's, the pin's `edge_h`) has nodes along the run the edge running
             // back along it has not.
-            for &v in &of.ends {
+            for (&v, uv) in of.ends.iter().zip(of.uv) {
                 if let Some(cut) = node_on(on, v, wire, zone, sag(on), budget, stop)? {
+                    if on.past(uv) {
+                        met.insert(pair_of(on.line, of.line));
+                    }
                     inside.push(Put { on, of, cut });
                 }
             }
         }
     }
+    inside.retain(|p| {
+        p.on.straight() && p.of.straight() || met.contains(&pair_of(p.on.line, p.of.line))
+    });
     inside.sort_by(|a, b| a.cut.order(&b.cut).then(a.of.line.cmp(&b.of.line)));
     // Without one that only touches, another beside it may be one too.
     loop {
