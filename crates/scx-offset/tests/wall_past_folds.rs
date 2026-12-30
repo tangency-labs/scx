@@ -10,6 +10,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::BooleanOp;
+use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
@@ -164,6 +165,32 @@ fn a_wall_moved_by_no_finite_distance_past_folds_is_refused() {
         let named = matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported);
         assert!(named, "{by}: {kind:?}");
     }
+}
+
+/// The work of all stages is reported, and one unit less runs out. The check at the end shares what is left between pairs
+/// of faces, so the least budget may be a few units more.
+#[test]
+fn a_move_past_several_folds_costs_what_it_reports() {
+    let it = (false, -12.0, 0.3, RISING, -PAST[0]);
+    let given = body(it, Way::PlanFirst);
+    let wall = wall_of(&given, it, 0.0);
+    let on = |limit: u64| {
+        let doc = Document::default();
+        let mut plain = PlainCx::with_budget(limit);
+        direct::move_faces(
+            &given,
+            &[wall],
+            Motion::Offset(mm(it.4)),
+            &mut plain.cx(&doc),
+        )
+        .map(|m| m.report.work)
+        .map_err(|e| e.kind())
+    };
+    let work = on(u64::MAX).unwrap();
+    for limit in [0, work / 4, work / 2, work - 1] {
+        assert_eq!(on(limit), Err(ErrorKind::Exhausted), "{limit} of {work}");
+    }
+    assert!((work..work + 256).any(|limit| on(limit) == Ok(work)));
 }
 
 /// The outer wall of a U goes in past its web, and past two folds that run almost along it over both legs. The legs
