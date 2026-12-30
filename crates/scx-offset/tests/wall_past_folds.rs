@@ -17,6 +17,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Budget;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -241,9 +242,9 @@ fn a_wall_moved_past_folds_and_through_the_bar_leaves_no_solid() {
 fn a_top_raised_past_the_tops_beside_it_leaves_those_standing() {
     // The column from `from` to `to` along x under z = a + b x + c y.
     let column = |[from, to]: [f64; 2], [a, b, c]: [f64; 3]| {
-        let slope = f64::hypot(b, c);
+        let slope = fmath::hypot(b, c);
         let plan = [[from, 0.], [to, 0.], [to, 12.], [from, 12.]];
-        under(&plan, &[((10. - a) / slope, slope)], f64::atan2(c, b))
+        under(&plan, &[((10. - a) / slope, slope)], fmath::atan2(c, b))
     };
     let middle = column([0., 10.], [11.5, 0.1, 0.]);
     let left = column([-9., 0.], [16.5, -0.3, 0.2]);
