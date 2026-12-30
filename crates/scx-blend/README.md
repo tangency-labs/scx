@@ -33,8 +33,6 @@ Fillets and chamfers on the edges of a body, and rounds between walls that stand
 - [`RimChamfer`](src/rim_chamfer.rs) prepares a complete planar end loop on a
   spline wall, or both ends. Each call to `apply` sets the distance on both
   supports for each loop and reports changes from the last successful body.
-  A regular equal-distance chord request can also build one periodic face
-  per loop. Its `MadeFace` entries identify all contributing edges.
 - `blend_between` fills the gap between two walls named by `BetweenAsk`.
 - `blend_open`: leaves the setback corners as holes and returns them.
 - `plan` and `classify`: what a blend would do at each corner, without building it.

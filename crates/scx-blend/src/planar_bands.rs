@@ -419,7 +419,6 @@ fn endpoint_cap(
 /// at least that far, so no contact is kept, and the curve solve is not run (the pin solves
 /// every pair; its straight bands alone have the O(1) prune, `overlap_candidate`).
 fn apart(a: &Band<'_>, b: &Band<'_>, tol: f64) -> bool {
-    use scx_num::interval::Ivl;
     let enclosure = |band: &Band<'_>| {
         let [lo, hi] = band.interval;
         let p = band.curve.enclose_over(lo, hi);
@@ -431,80 +430,7 @@ fn apart(a: &Band<'_>, b: &Band<'_>, tol: f64) -> bool {
     let widths = a.width + b.width;
     let size = ea.union(eb).max_dimension() + widths;
     let reach = widths + gamma(FEET_ROUNDING) * size + tol;
-    if !reach.is_finite() {
-        return false;
-    }
-    if ea.min_distance(&eb) > reach {
-        return true;
-    }
-    // Keep the existing solve for lines and analytic curves.
-    if !matches!((a.curve, b.curve), (Curve::Nurbs(_), Curve::Nurbs(_))) {
-        return false;
-    }
-    let d = Ivl::from(a.width) + Ivl::from(b.width);
-    let scale = Ivl::from(ea.union(eb).max_dimension()) + d;
-    let padded = d + Ivl::from(gamma(FEET_ROUNDING)) * scale + Ivl::from(tol);
-    halves_apart((a.curve, a.interval), (b.curve, b.interval), padded.hi)
-}
-
-// Long arcs can have overlapping axis-aligned boxes even when they remain
-// well apart. One bisection per trim gives four Cartesian products. Every
-// product must prove a strict separation, including both copies of a shared
-// endpoint. Keep a single reach for the pair, including its rounding margin.
-fn halves_apart(
-    (a, [u, v]): (&Curve, [f64; 2]),
-    (b, [s, t]): (&Curve, [f64; 2]),
-    reach: f64,
-) -> bool {
-    use scx_num::interval::Ivl;
-    let m = u.midpoint(v);
-    let n = s.midpoint(t);
-    if !(u < m && m < v && s < n && n < t && reach.is_finite() && reach > 0.) {
-        return false;
-    }
-    let limit = Ivl::from(reach).square().hi;
-    let rhs = [b.enclose_over(s, n), b.enclose_over(n, t)];
-    [a.enclose_over(u, m), a.enclose_over(m, v)]
-        .iter()
-        .all(|p| {
-            rhs.iter().all(|q| {
-                let d2 = (p.x - q.x).square() + (p.y - q.y).square() + (p.z - q.z).square();
-                d2.lo.is_finite() && d2.lo > limit
-            })
-        })
-}
-
-#[test]
-#[allow(clippy::unwrap_used)]
-fn curved_boxes_need_all_four_half_pairs_to_be_clear() {
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    let strip = |x: f64, y: f64, slope: f64| {
-        let c = NurbsCurve::new(
-            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
-            vec![
-                [x, y, 0.],
-                [1. + x, y + slope + 0.1, 0.],
-                [2. + x, y + 2. * slope, 0.],
-            ],
-            Some(vec![1., 0.75, 1.]),
-        )
-        .unwrap();
-        Curve::Nurbs(std::sync::Arc::new(c))
-    };
-    let a = strip(0., 0., 1.);
-    let clear = |b: &Curve| halves_apart((&a, [0., 1.]), (b, [0., 1.]), 0.4);
-    // Overlapping whole boxes, disjoint bands. Moving in, crossing,
-    // touching at a single endpoint, and touching at a split point.
-    assert!(clear(&strip(-1.5, 1.5, 1.)));
-    assert!(!clear(&strip(0., 0.1, 1.)));
-    assert!(!clear(&strip(0., 2.4, -1.)));
-    assert!(!clear(&strip(0., 4., -1.)));
-    assert!(!clear(&strip(0., 2., -1.)));
-    assert!(!halves_apart(
-        (&a, [0., 1.]),
-        (&strip(0., 1.5, 1.), [0., 1.]),
-        1.5
-    ));
+    reach.is_finite() && ea.min_distance(&eb) > reach
 }
 
 /// Whether a witness foot of band `b` is kept (the pin's `kept_witness`): at an end of the

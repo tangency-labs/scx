@@ -534,8 +534,6 @@ fn supports(face: Face<'_>, m: &MadeFace) -> BTreeSet<FaceId> {
         MadeBlend::Rolled(b) => b.supports(),
         MadeBlend::OnEdge(e) => core::slice::from_ref(e.support()),
         MadeBlend::Filled { .. } => &[],
-        // Both boundaries of a closed annular strip are contact rails.
-        MadeBlend::RimChamfer { .. } => return across(face),
     };
     face.loops()
         .flat_map(scx_brep::Loop::uses)

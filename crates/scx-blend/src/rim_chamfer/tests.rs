@@ -274,33 +274,32 @@ fn cubic_wall_and_interrupted_edits() {
     assert_eq!(d.body.edges().len(), b.edges().len() + 5);
     assert_eq!(d.body.vertices().len(), b.vertices().len() + 4);
 }
+
 #[test]
-fn whole_asks_use_the_regular_chord_entry_and_identify_every_spine() {
-    use crate::{BlendAsk, BlendOptions, Chamfer, MadeBlend, Size, blend_with};
-    use scx_surface::blend::{Section, Size as SurfaceSize};
+fn both_foot_distances_and_unselected_end_are_preserved() {
     let doc = Document::default();
     let b = specimen(false, doc);
     let select = rings(&b);
     let mut plain = PlainCx::new();
-    for (width, mut edges) in [(0.8, select[0].clone()), (0.6, select.concat())] {
-        edges.reverse();
-        let distance = Length::from_mm(width);
-        let ask = BlendAsk {
-            edges: edges.clone(),
-            size: Size::Chamfer(Chamfer::Equal(distance)),
-            section: Section::Chord,
-        };
+    for (width, count) in [(0.8, 1), (0.6, 2)] {
+        let rims = &select[..count];
+        let mut prepared = RimChamfer::new(&b, rims, &mut plain.cx(&doc)).unwrap();
         let before = plain.charged();
-        let result = blend_with(&b, &[ask], &BlendOptions::default(), &mut plain.cx(&doc)).unwrap();
-        assert_eq!(plain.charged() - before, result.done.report.work);
-        assert_eq!(result.made.len(), edges.len());
-        assert_eq!(result.done.changes.faces.created.len(), edges.len() / 2);
-        let after = &result.done.body;
+        let result = prepared
+            .apply(
+                &vec![Length::from_mm(width); count],
+                &Serial,
+                &mut plain.cx(&doc),
+            )
+            .unwrap();
+        assert_eq!(plain.charged() - before, result.report.work);
+        assert_eq!(result.changes.faces.created.len(), count);
+        let after = &result.body;
         for f in b.faces() {
             assert_eq!(after.face(f.id()).unwrap().surface(), f.surface());
         }
         let zone = b.resolution().zone().mm();
-        for (face, history) in &result.done.changes.faces.created {
+        for (face, history) in &result.changes.faces.created {
             let from_bottom = history.contains(Origin::Edge(select[0][0]));
             let Surface::Nurbs(net) = after.face(*face).unwrap().surface() else {
                 panic!("expected periodic ruled strip");
@@ -318,7 +317,7 @@ fn whole_asks_use_the_regular_chord_entry_and_identify_every_spine() {
                 }
             }
         }
-        for &id in select.iter().flatten().filter(|id| !edges.contains(id)) {
+        for &id in select[count..].iter().flatten() {
             let untouched = b.edge(id).unwrap();
             assert_eq!(untouched.geometry(), after.edge(id).unwrap().geometry());
             for v in untouched.ends() {
@@ -328,59 +327,19 @@ fn whole_asks_use_the_regular_chord_entry_and_identify_every_spine() {
                 );
             }
         }
-        for id in edges {
-            let item = result.made.iter().find(|f| f.edge() == id).unwrap();
-            assert!(matches!(item.blend(), MadeBlend::RimChamfer { .. }));
-            assert_eq!(item.blend().section(), Section::Chord);
-            assert_eq!(item.blend().size(), SurfaceSize::Chords([distance; 2]));
+
+        for rim in rims {
             assert!(
-                result
-                    .done
-                    .changes
-                    .faces
-                    .created
-                    .iter()
-                    .any(|(face, orig)| *face == item.face() && orig.contains(Origin::Edge(id)))
+                result.changes.faces.created.iter().any(|(_, origins)| {
+                    rim.iter().all(|&id| origins.contains(Origin::Edge(id)))
+                })
             );
         }
     }
 }
 
 #[test]
-fn no_commit_on_overflow_or_cancelled_selection() {
-    use crate::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
-    use scx_surface::blend::Section;
-    let doc = Document::default();
-    let b = specimen(false, doc);
-    let select = rings(&b);
-    let mut plain = PlainCx::new();
-    let ask = [BlendAsk {
-        edges: select[0].clone(),
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.7))),
-        section: Section::Chord,
-    }];
-    let mut cx = plain.cx(&doc);
-    cx.scratch.note_charged(u64::MAX - 1);
-    assert!(matches!(
-        blend_with(&b, &ask, &BlendOptions::default(), &mut cx),
-        Err(InsertError::Exhausted(_))
-    ));
-    assert_eq!(cx.scratch.charged(), u64::MAX);
-    let stop = Stop::new();
-    stop.set();
-    let mut fresh = PlainCx::new();
-    let mut cx = fresh.cx_stopping(&doc, &stop);
-    assert!(blend_with(&b, &ask, &BlendOptions::default(), &mut cx).is_err());
-    assert_eq!(rings(&b), select);
-}
-
-#[test]
-fn sub_resolution_setbacks_keep_the_chord_diagnostic_and_the_last_edit() {
-    use crate::{
-        BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, SizeError, TraceError,
-        blend_with,
-    };
-    use scx_surface::blend::Section;
+fn sub_resolution_setbacks_keep_the_last_edit() {
     let doc = Document::default();
     let b = specimen(false, doc);
     let select = rings(&b);
@@ -388,19 +347,6 @@ fn sub_resolution_setbacks_keep_the_chord_diagnostic_and_the_last_edit() {
     let zone = b.resolution().zone();
     let small = Length::from_mm(7.99 * zone.mm());
     assert!(super::resolved(Length::from_mm(8. * zone.mm()), zone.mm()));
-    let ask = BlendAsk {
-        edges: select[0].clone(),
-        size: Size::Chamfer(Chamfer::Equal(small)),
-        section: Section::Chord,
-    };
-    let err = blend_with(&b, &[ask], &BlendOptions::default(), &mut plain.cx(&doc)).unwrap_err();
-    assert!(
-        matches!(err, InsertError::Plan(PlanError::Trace {
-        cause: TraceError::Size {cause: SizeError::BelowResolution{size, zone: z}, ..}, ..
-    }) if size == small && z == zone),
-        "{err:?}"
-    );
-
     let mut prepared = RimChamfer::new(&b, &select, &mut plain.cx(&doc)).unwrap();
     let valid = Length::from_mm(0.7);
     prepared

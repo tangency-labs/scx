@@ -36,8 +36,8 @@ checks repeat after subdivision. A complete body check remains mandatory after s
 The prepared path handles one or two entire, oriented loops. Each must have at least two
 edges and adjacent four-sided panels of a common spline wall. The end interval of the wall
 has to contain the section. A knot where the construction cannot establish continuation,
-a reversal of the planar offset or an unresolved bound stops this construction. The
-regular blend entry keeps its existing alternatives in those cases.
+a reversal of the planar offset or an unresolved bound stops this construction.
+This call is explicit. It does not spend the ordinary blend operation’s budget.
 
 ## Reproducing the checks
 
