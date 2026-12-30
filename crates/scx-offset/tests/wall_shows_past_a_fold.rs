@@ -186,7 +186,7 @@ fn moved(it: Move, at: f64) -> Option<f64> {
 
 /// The same of one body. Where `end` is not 0 the end wall goes along x by it in the same move.
 #[track_caller]
-pub(crate) fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
+fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
     told_from(body, it, at, end).map(|told| told.0)
 }
 
