@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_step::{ClosedModels, Import, ImportWarning, Note, ReadOptions, import};
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -499,7 +500,7 @@ fn a_model_past_the_limit_of_uses_stays_one_body() {
         let mut f = File::default();
         let at = |k: usize| {
             let a = 2.0 * PI * (k % 100) as f64 / 100.0;
-            [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+            [10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0]
         };
         let uses: Vec<_> = (0..100).map(|k| f.line(at(k), at(k + 1))).collect();
         let l = f.add(format!("EDGE_LOOP('',{})", list(&uses)));
