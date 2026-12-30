@@ -28,6 +28,7 @@ use scx_num::fmath;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::num::{Decimal, Rounding};
+use crate::text::single_spaced;
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
 use crate::unified::{self, Engagement, Size, Spelling, Tpi, parse_tpi};
 
@@ -668,11 +669,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::UnjDesignation,
         };
-        let wanted = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_uppercase();
+        let wanted = single_spaced(text).to_ascii_uppercase();
         // The symbol: the longest one the text ends with.
         let symbols = ["UNJEF", "UNJC", "UNJF", "UNJ"];
         let (head, symbol) = symbols
@@ -830,25 +827,12 @@ pub fn find(diameter: Inches, tpi: f64) -> Result<Thread> {
         })
 }
 
-/// Checks a diameter and threads per inch and gives the pitch.
-fn checked_thread(diameter_in: f64, tpi: f64) -> Result<f64> {
-    checked_in_range(Number::Diameter, diameter_in, 0.0, MAX_DIAMETER_IN)?;
-    checked_in_range(Number::ThreadsPerInch, tpi, 0.0, MAX_TPI)?;
-    let p = 1.0 / tpi;
-    // The unified construction the tolerances come from needs a positive unified minor diameter, which is the
-    // stricter of the two.
-    if diameter_in - unified::K_MINOR_EXTERNAL * p <= 0.0 {
-        return Err(ThreadError::NotAThread {
-            why: Broken::PitchTooCoarse,
-        });
-    }
-    Ok(p)
-}
-
 /// The basic dimensions of a UNJ thread of any diameter (inches) and threads per inch.
 pub fn basic(diameter: Inches, tpi: f64) -> Result<Basic> {
     let diameter_in = diameter.inches();
-    let p = checked_thread(diameter_in, tpi)?;
+    // The unified construction the tolerances come from needs a positive unified minor diameter, which is
+    // the stricter of the two.
+    let p = unified::checked_thread(diameter_in, tpi)?;
     Ok(Basic {
         major: diameter,
         pitch: Inches::new(p),
@@ -1102,7 +1086,7 @@ pub fn limits(
     options: Options,
 ) -> Result<ClassLimits> {
     let diameter_in = diameter.inches();
-    checked_thread(diameter_in, tpi)?;
+    unified::checked_thread(diameter_in, tpi)?;
     let (d, n) = (diameter_in, tpi);
     let (constructed, tol) = construct(d, n, tolerances_of, class)?;
     let printed = if options.as_printed {

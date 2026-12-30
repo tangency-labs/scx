@@ -883,13 +883,12 @@ fn walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused() {
                 let what = format!("sag {sag} {square:?} {:?}", how.swell);
                 let e = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap_err();
                 let said = e.to_string();
-                let LoftRefusal::WallsCross {
-                    at: [u, _], apart, ..
-                } = refusal::<()>(Err(e))
-                else {
+                let LoftRefusal::WallsCross { place, apart, .. } = refusal::<()>(Err(e)) else {
                     panic!("{what}: {said}");
                 };
-                assert_eq!(u.fract(), 0.0, "{what}: a corner's rail");
+                // The square's corners are on the diagonals, and so is the rail of each.
+                let off = (place.x.abs() - place.y.abs()).abs();
+                assert!(off < 1e-9 && place.x.abs() > 1.0, "{what}: {place:?}");
                 let apart = apart.unwrap_or_else(|| panic!("{what}: suggests no angle"));
                 assert_eq!(apart.end, square, "{what}");
                 let named = apart.angle.to_degrees();

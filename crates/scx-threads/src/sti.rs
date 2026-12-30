@@ -29,12 +29,12 @@
 
 use core::fmt;
 
-use scx_num::fmath;
 use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::metric;
 use crate::num::{hundredths, r4};
+use crate::text::single_spaced;
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range, checked_positive};
 use crate::unified;
 
@@ -551,7 +551,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::StiDesignation,
         };
-        let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let joined = single_spaced(text);
         let upper = joined.to_ascii_uppercase();
         let body = upper.strip_suffix("STI").ok_or_else(missing)?.trim();
         if let Some(metric) = body.strip_prefix('M') {
@@ -851,15 +851,7 @@ fn minor_tolerance(dn: f64, p: f64, tpi: f64, class: Class) -> f64 {
         }
         return 0.25 * p - 0.4 * p * p;
     }
-    let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / dn - 0.002;
-    let low = if tpi >= 13.0 {
-        0.23 * p - 1.5 * p * p
-    } else {
-        0.120 * p
-    };
-    // Python's max(a, b) and min(a, b) keep the first argument unless the second is strictly beyond it.
-    let min = if 0.394 * p < small { 0.394 * p } else { small };
-    if low > min { low } else { min }
+    unified::minor_tolerance_3b(dn, tpi)
 }
 
 fn amount_off(tpi: f64) -> f64 {

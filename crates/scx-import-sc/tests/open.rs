@@ -24,7 +24,12 @@ use scx_import_sc::{OpenCause, OpenError, Opened, Trust, open};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -287,6 +292,128 @@ fn an_apex_the_record_passes_with_no_edge_is_a_collapsed_edge() {
     assert_eq!(o.body.edges().len(), 3);
     let (v, _) = measures(&o.body);
     near(v, std::f64::consts::PI / 3.0, 1e-9, "volume");
+}
+
+/// [`cone`] without its seam, its wall's one loop the circle: no loop passes the apex.
+fn bare_cone() -> record::Brep {
+    let mut b = cone();
+    if let Loop::Edges { edges } = &mut b.faces[0].loops[0] {
+        edges.truncate(1);
+    }
+    b.vertices.truncate(1);
+    b.edges.truncate(1);
+    list_uses(&mut b);
+    b
+}
+
+/// The record of the upper half of the unit ball about the origin on its disc: the cylinder record less its seam
+/// and its top, its wall's one loop the circle, so that no loop passes the ball's pole.
+fn half_ball() -> record::Brep {
+    let ball = scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward);
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let form = scx_surface::Surface::Sphere(ball.unwrap()).to_nurbs(&whole);
+    let form = form.unwrap();
+    let (points, weights) = (form.weighted_points().unwrap(), form.weights().unwrap());
+    let rows = points.rows().zip(weights.rows()).map(|(p, w)| {
+        let one = |(p, &w): (&[f64; 3], &f64)| [p[0], p[1], p[2], w];
+        p.iter().zip(w).map(one).collect()
+    });
+    let mut b = cylinder(1.0, 1.0);
+    let wall = &mut b.faces[0];
+    wall.surface = record::Surface::Sphere {
+        frame: frame([0.0; 3]),
+        radius: 1.0,
+    };
+    let d = form.domain();
+    wall.domain = [[d.x_min(), d.x_max()], [d.y_min(), d.y_max()]];
+    wall.nurbs = Some(record::Surface::RationalSpline {
+        u_knots: form.knots(ParamAxis::U).to_vec(),
+        v_knots: form.knots(ParamAxis::V).to_vec(),
+        homogeneous: rows.collect(),
+    });
+    if let Loop::Edges { edges } = &mut wall.loops[0] {
+        edges.truncate(1);
+    }
+    b.vertices.truncate(1);
+    b.edges.truncate(1);
+    b.faces.truncate(2);
+    if let record::Shell::Faces { faces, .. } = &mut b.shells[0] {
+        faces.truncate(2);
+    }
+    list_uses(&mut b);
+    b
+}
+
+/// `b` with a loop of one new vertex at `point` on its face 0.
+fn with_vertex_loop(mut b: record::Brep, point: [f64; 3], tolerance: f64) -> record::Brep {
+    let vertex = b.vertices.len() as u32;
+    b.vertices.push(record::Vertex { point, tolerance });
+    b.faces[0].loops.push(Loop::Vertex { vertex });
+    b
+}
+
+/// The cone's loop and the vertex loop are both the apex: the edge the build adds there stands for the two.
+#[test]
+fn a_vertex_loop_at_the_apex_its_edges_pass_is_not_added_again() {
+    let mut r = cone();
+    r.faces[0].loops.push(Loop::Vertex { vertex: 1 });
+    let o = opened(&r, Trust::Exact).unwrap();
+    assert_eq!(o.body.edges().len(), 3);
+    let wall = o.body.face(o.index.faces[0]).unwrap();
+    assert_eq!(wall.loops().count(), 1);
+    let (v, _) = measures(&o.body);
+    near(v, std::f64::consts::PI / 3.0, 1e-9, "volume");
+}
+
+/// A vertex loop at a pole no edge loop passes is refused by name, as far from the pole as the vertex reaches: the
+/// zone, or its own accuracy. Off the pole it is a loop of its own.
+#[test]
+fn a_vertex_loop_at_a_pole_no_loop_passes_is_refused() {
+    // `s` down from the cone's apex and from the ball's pole
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let on_cone = |s: f64| [s * half, 0.0, 1.0 - s * half];
+    let on_ball = |s: f64| [fmath::sin(s), 0.0, fmath::cos(s)];
+    let shapes = |s: f64, tolerance: f64| {
+        [
+            with_vertex_loop(bare_cone(), on_cone(s), tolerance),
+            with_vertex_loop(half_ball(), on_ball(s), tolerance),
+        ]
+    };
+    let zone = Document::default().resolution().zone().mm();
+    // a vertex reaches half its tolerance: twice the zone
+    let wide = 4.0 * zone;
+    for (zones, tolerance, at_pole) in [
+        (0.0, TOL, true),
+        (0.9, TOL, true),
+        (1.1, TOL, false),
+        (0.0, wide, true),
+        (1.8, wide, true),
+        (2.2, wide, false),
+        (5e4, TOL, false),
+    ] {
+        for (k, r) in shapes(zones * zone, tolerance).iter().enumerate() {
+            let what = format!("shape {k}, {zones} zones off, {tolerance:e}");
+            let e = opened(r, Trust::Exact).unwrap_err();
+            assert_eq!(e.site, Some(Site::Face(0)), "{what}");
+            // a circle round either wall needs a seam, which is asked after the poles
+            match e.cause {
+                OpenCause::Build(BuildCause::PoleVertexLoop) if at_pole => {}
+                OpenCause::Build(BuildCause::Pcurve(_)) if !at_pole => {}
+                _ => panic!("{what}: {e}"),
+            }
+            if at_pole {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
+            }
+        }
+    }
+    // off the pole of a cone that has its seam
+    for s in [1.1 * zone, 0.5] {
+        let r = with_vertex_loop(cone(), on_cone(s), TOL);
+        let o = opened(&r, Trust::Exact).unwrap();
+        assert_eq!(o.body.edges().len(), 4, "{s:e} off");
+        let (v, _) = measures(&o.body);
+        near(v, std::f64::consts::PI / 3.0, 1e-9, "volume");
+    }
 }
 
 /// The unit square in plan as a sheet on a spline arched along x (`z = x - x^2`, uv = xy),

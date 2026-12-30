@@ -13,10 +13,9 @@
 //! samples: a loft where it finds nothing is built as before, and no claim.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
 
+use super::crossing::place_on;
 use super::error::{LoftError, LoftRefusal};
 
 /// Refuses `skin` where it is proved to pass through itself.
@@ -30,9 +29,7 @@ pub(super) fn passes(
         return Ok(());
     };
     let [at, _] = found.at;
-    let place = skin
-        .point(at, [Approach::Above; 2])
-        .map_or(Point3::ORIGIN, Point3::from_array);
+    let place = place_on(skin, at)?;
     Err(LoftError::Refused(LoftRefusal::PassesThrough {
         place,
         by: found.by,

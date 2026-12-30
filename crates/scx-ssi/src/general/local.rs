@@ -33,6 +33,25 @@
 //!   wherever it is placed: the test is frame-invariant at the source, and no bound is loosened.
 //!   On a coarser grid the pair lies further out, and along an axis that is not moved where it
 //!   is given; the certificates count what they read, whichever it is.
+//!
+//! `5s` is still too far out for a large pair near a tangency (issue #774). Two surfaces of size
+//! `s` that pass within the coincidence `tol` of tangent may cross at an angle as small as
+//! `sqrt(tol / s)`, and the certificate divides the rounding at `4s` by it. Where that comes to
+//! the bar a branch is proved to, the march splits its spans down to the last depth and may still
+//! not prove them: a torus 51 m across cut 230 m out took ten times as long as at the origin, or was
+//! refused. So where it comes to more than [`ROUNDING_SHARE`] of `tol`, two analytic surfaces take
+//! the grid of `s / 4` ([`step`]). A smaller pair keeps the grid of `4s`, where its rounding is
+//! nothing to the proof, and so does one with a NURBS side, all of whose control points would
+//! have to move exactly.
+//!
+//! The finer grid is not better for every pair: where two surfaces touch almost exactly, the answer
+//! depends on the frame's place at any size, and a small such pair could claim more on it than on the
+//! grid of `4s`.
+//!
+//! Nor does it end the trouble at every size. Past about 150 m the rounding at the pair's own size,
+//! over so small an angle, is near that bar by itself: a pair 2e-5 from tangent may be refused there
+//! in any frame, at the origin too, and which one is depends on the frame. Two pipes 200 m long built
+//! on the grid of `4s` in one order and are refused on this one; many more are the other way round.
 
 use std::sync::Arc;
 
@@ -50,6 +69,11 @@ use scx_surface::{Surface, UvMap};
 use super::net::up;
 use super::traced::{Away, Definitions, OnSurface, Traced};
 use crate::error::SsiError;
+
+/// The part of the coincidence that the rounding in a frame of the coarse grid may come to, divided
+/// by the least angle a pair may cross at: half the eighth a branch is proved to
+/// (`field::PROVED_SHARE`).
+const ROUNDING_SHARE: f64 = 1.0 / 16.0;
 
 /// The move from the world into the pair's local frame: `-c` in, `+c` out.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,34 +94,38 @@ pub(super) struct Asked {
 }
 
 impl Local {
-    /// The local frame of `a` over `ae` and `b` over `be`, into which both move exactly (`rooms`,
-    /// [`Room::of`] each; the first grid where none is given), or `None` where the pair needs no move (within `4s` of the origin),
-    /// has none, or its boxes cannot be enclosed.
+    /// The local frame of `a` over `ae` and `b` over `be` at the coincidence `tol`, into which both
+    /// move exactly (`rooms`, [`Room::of`] each; the first grid where none is given), or `None`
+    /// where the pair needs no move (within one [`step`] of the origin), has none, or its boxes
+    /// cannot be enclosed.
     pub(super) fn of(
         a: &Surface,
         ae: &Extent2d,
         b: &Surface,
         be: &Extent2d,
+        tol: f64,
         rooms: &[Room],
     ) -> Option<Self> {
-        Self::within(a.box_over(*ae)?.union(b.box_over(*be)?), rooms)
+        let boxes = a.box_over(*ae)?.union(b.box_over(*be)?);
+        let analytic = frame(a).is_some() && frame(b).is_some();
+        Self::within(boxes, analytic.then_some(tol), rooms)
     }
 
     /// The local frame of what lies in `boxes`, or `None` where it needs no move.
     pub(super) fn about(boxes: Extent3d) -> Option<Self> {
-        Self::within(boxes, &[])
+        Self::within(boxes, None, &[])
     }
 
     /// The local frame of what lies in `boxes`, its origin on each axis the nearest the middle on
-    /// the finest grid from which every surface of `rooms` moves exactly: the grid of `4s`, or
-    /// the first of its doublings, down to the world's own 0, which every surface has room for.
-    fn within(boxes: Extent3d, rooms: &[Room]) -> Option<Self> {
+    /// the finest grid from which every surface of `rooms` moves exactly: the grid of [`step`]
+    /// (`analytic`, the coincidence of a pair of analytic surfaces), or the first of its doublings,
+    /// down to the world's own 0, which every surface has room for.
+    fn within(boxes: Extent3d, analytic: Option<f64>, rooms: &[Room]) -> Option<Self> {
         let size = boxes.max_length();
         if !(size.is_finite() && size > 0.0) {
             return None;
         }
-        // The least power of two at least the size, and the grid four of them apart.
-        let step = 4.0 * pow2_at_least(size);
+        let step = step(size, analytic);
         let m = boxes.mid();
         let snap = |axis: usize, x: f64| {
             let mut step = step;
@@ -456,6 +484,18 @@ const fn frame(s: &Surface) -> Option<&Frame> {
     }
 }
 
+/// The first grid's step for a pair of the size `size`: four of the least power of two `s` at
+/// least the size, or a quarter of it for a pair of analytic surfaces at the coincidence
+/// `analytic` that is so large that the rounding at `4s`, over the least angle the pair may cross
+/// at, comes to more than [`ROUNDING_SHARE`] of the coincidence (module doc).
+fn step(size: f64, analytic: Option<f64>) -> f64 {
+    let s = pow2_at_least(size);
+    let coarse = 4.0 * s;
+    let fine =
+        analytic.is_some_and(|tol| f64::EPSILON * coarse * (s / tol).sqrt() > ROUNDING_SHARE * tol);
+    if fine { 0.25 * s } else { coarse }
+}
+
 /// The least power of two at least `x` (a positive normal number).
 fn pow2_at_least(x: f64) -> f64 {
     let below = f64::from_bits(x.to_bits() & 0xfff0_0000_0000_0000);
@@ -496,7 +536,7 @@ mod tests {
         .unwrap();
         let ask = |xs, w| {
             let s = net(xs, w);
-            let l = Local::within(boxes, &[Room::of(&s).unwrap()]);
+            let l = Local::within(boxes, None, &[Room::of(&s).unwrap()]);
             // what the room promises, the move itself reads
             assert!(
                 l.is_none_or(|l| l.asked(&s).is_some_and(|x| x.off == 0.0)),
@@ -508,6 +548,19 @@ mod tests {
         assert_eq!(ask([0.1, 1003.75], None), 0.0);
         assert_eq!(ask([1002.25, 1003.75], Some(0.7)), 1000.0);
         assert_eq!(ask([1002.25, 1043.0], Some(0.7)), 992.0);
+    }
+
+    /// Issue #774: the grid is a quarter of the size only for a pair of analytic surfaces so large
+    /// that its rounding on the coarse one could reach the proof, and finer coincidences reach it
+    /// at smaller sizes.
+    #[test]
+    fn only_a_large_analytic_pair_takes_the_fine_grid() {
+        assert_eq!(step(16_000.0, Some(1e-5)), 65_536.0);
+        assert_eq!(step(32_000.0, Some(1e-5)), 8_192.0);
+        assert_eq!(step(80_000.0, Some(1e-5)), 32_768.0);
+        assert_eq!(step(80_000.0, None), 524_288.0);
+        assert_eq!(step(80_000.0, Some(1e-3)), 524_288.0);
+        assert_eq!(step(4_000.0, Some(1e-6)), 1_024.0);
     }
 
     /// Row PF3006 (wedge-open-18): a branch's spans proved against the walls name the

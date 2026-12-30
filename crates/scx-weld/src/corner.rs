@@ -1201,4 +1201,103 @@ mod tests {
             Err(CornerWhy::LeansAway)
         ));
     }
+
+    /// Mitred, the two beads must be of one size on one plane floor, their walls square to it, their
+    /// joints straight, and the first's section must turn onto the second's within the fit. One defect
+    /// at a time, whichever end has it, and those with a limit just past it and just within.
+    #[test]
+    fn a_mitre_is_refused_for_the_one_thing_that_does_not_fit() {
+        type Defect = fn(&mut CornerEnd, f64);
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let ends = || {
+            [
+                end(x, -y, 1, 0.0, true, true),
+                end(y, -x, 2, 0.0, true, true),
+            ]
+        };
+        let mitred = |ends: &[CornerEnd; 2]| {
+            let made = plan(Point3::new(0.0, 0.0, 0.0), ends, 0.0, OutsideCorner::Mitre);
+            made.map(|p| {
+                assert!(p.wraps.is_empty() && p.smooth.is_empty());
+                p.cuts.len()
+            })
+        };
+        assert!(matches!(mitred(&ends()), Ok(2)));
+        // legs of 5 on the floor and 7 on the wall: floor is held against floor and wall against wall,
+        // whichever of its two supports an end names first
+        let taller = |e: &mut CornerEnd| {
+            e.legs[1] = 7.0;
+            e.end.feet[1].z = 7.0;
+            e.end.rows[1][2] = 7.0;
+        };
+        let wall_first = |e: &mut CornerEnd| {
+            e.parts.reverse();
+            e.legs.reverse();
+            e.end.feet.reverse();
+            e.end.root_normals.reverse();
+            e.end.faces.reverse();
+            e.end.planar.reverse();
+            e.end.flat.reverse();
+            e.end.rows.reverse();
+        };
+        let mut unequal = ends();
+        unequal.iter_mut().for_each(taller);
+        assert!(matches!(mitred(&unequal), Ok(2)));
+        for k in [0, 1] {
+            wall_first(&mut unequal[k]);
+            assert!(matches!(mitred(&unequal), Ok(2)), "{k}");
+        }
+        let mut turned = ends();
+        taller(&mut turned[0]);
+        turned[1].legs[0] = 7.0;
+        turned[1].end.feet[0] = Point3::new(-7.0, 0.0, 0.0);
+        turned[1].end.rows[0][0] = -7.0;
+        assert!(matches!(mitred(&turned), Err(CornerWhy::LegsDiffer)));
+        // the leg on the floor alone, and on the wall alone
+        let legs: [Defect; 2] = [|e, by| e.legs[0] += by, |e, by| e.legs[1] += by];
+        let off_square: Defect = |e, by| e.end.feet[1] += e.end.root_normals[1] * -by;
+        // a section whose toe on the wall or on the floor stands elsewhere, though the legs agree
+        let sections: [Defect; 2] = [
+            |e, by| e.end.rows[1][2] += by,
+            |e, by| e.end.rows[0][0] += by,
+        ];
+        // the two walls are off square together
+        let mut both = ends();
+        for e in &mut both {
+            off_square(e, 0.6 * FIT);
+        }
+        assert!(matches!(mitred(&both), Err(CornerWhy::WallNotSquare)));
+        for k in [0, 1] {
+            let with = |f: Defect, by: f64| {
+                let mut e = ends();
+                f(&mut e[k], by);
+                mitred(&e)
+            };
+            for f in legs {
+                assert!(matches!(with(f, 1.0), Err(CornerWhy::LegsDiffer)), "{k}");
+            }
+            assert!(matches!(
+                with(off_square, 1.1 * FIT),
+                Err(CornerWhy::WallNotSquare)
+            ));
+            assert!(matches!(with(off_square, 0.9 * FIT), Ok(2)), "{k}");
+            for f in sections {
+                assert!(
+                    matches!(with(f, 1.1 * FIT), Err(CornerWhy::TurnedGap)),
+                    "{k}"
+                );
+                assert!(matches!(with(f, 0.9 * FIT), Ok(2)), "{k}");
+            }
+            let bent: Defect = |e, _| e.straight = false;
+            assert!(
+                matches!(with(bent, 0.0), Err(CornerWhy::NotStraight)),
+                "{k}"
+            );
+            let round: Defect = |e, _| e.end.planar[0] = false;
+            assert!(
+                matches!(with(round, 0.0), Err(CornerWhy::FloorNotPlane)),
+                "{k}"
+            );
+        }
+    }
 }
