@@ -802,4 +802,342 @@ mod tests {
         assert!(matches!(kept[0], Sol::Range(..)));
         assert_eq!(kept[1].start().t, [0.999, 2.01]);
     }
+
+    #[test]
+    fn decide_combine_handles_points_seams_and_loops() {
+        use scx_num::cert::{DecisionSite, Proofs};
+
+        let whole = e(0.0, 1.0);
+        // `a` is a line along x; `b` is a quadratic loop returning to x=0.5 at t=0 and t=1
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let b_loop = bezier(&[[0.5, 0.0, 0.0], [0.5, 0.5, 0.0], [0.5, 0.0, 0.0]]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut search = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-4),
+                Ranged::new(&b_loop, whole, 1e-4),
+            ],
+            reach: 1e-4,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let frame = Frame {
+            whole: [whole, whole],
+        };
+        let ask = |s: &mut Search<'_, '_>, last: Sol, curr: Sol| {
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MeetingsSeeded,
+                    s,
+                    (last, curr),
+                    |_, _| Ok::<_, crate::CurveError>(false),
+                    |s, licence, (last, curr)| {
+                        Ok(licence.unproved(s.decide_combine(licence, &frame, &last, &curr)?))
+                    },
+                )
+                .unwrap()
+                .settle_with(|_| {})
+        };
+        // Same t[0], far apart in t[1] (> 0.1 * len): closed-curve end guard -> false
+        assert!(!ask(
+            &mut search,
+            Sol::bare(at([0.5, 0.0], 0.0)),
+            Sol::bare(at([0.5, 0.5], 0.0))
+        ));
+        // Same t[1], far apart in t[0] (> 0.1 * len): false
+        assert!(!ask(
+            &mut search,
+            Sol::bare(at([0.0, 0.5], 0.0)),
+            Sol::bare(at([0.5, 0.5], 0.0))
+        ));
+        // Two passes of `b_two_pass` through the same t[0] (within 0.1 of whole, but curves go away in between)
+        let b_two_pass = polyline(
+            vec![0.0, 0.0, 0.04, 0.08, 1.0, 1.0],
+            vec![
+                [0.5, 0.0, 0.0],
+                [0.5, 0.05, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.5, 1.0, 0.0],
+            ],
+        );
+        let mut search_tp = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-4),
+                Ranged::new(&b_two_pass, whole, 1e-4),
+            ],
+            reach: 1e-4,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        assert!(!ask(
+            &mut search_tp,
+            Sol::bare(at([0.5, 0.0], 0.0)),
+            Sol::bare(at([0.5, 0.08], 0.0)),
+        ));
+        // Symmetrically: curve `a` leaves and returns while t[1] matches
+        let mut search_tp_rev = Search {
+            c: [
+                Ranged::new(&b_two_pass, whole, 1e-4),
+                Ranged::new(&a, whole, 1e-4),
+            ],
+            reach: 1e-4,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        assert!(!ask(
+            &mut search_tp_rev,
+            Sol::bare(at([0.0, 0.5], 0.0)),
+            Sol::bare(at([0.08, 0.5], 0.0)),
+        ));
+        // Points within reach on curve 0 and not across a seam -> combined
+        let b_line = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let mut search_close = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-4),
+                Ranged::new(&b_line, whole, 1e-4),
+            ],
+            reach: 1e-4,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        assert!(ask(
+            &mut search_close,
+            Sol::bare(at([0.5, 0.5], 0.0)),
+            Sol::bare(at([0.5 + 5e-5, 0.5 + 5e-5], 0.0)),
+        ));
+        // Points farther apart than reach -> not combined
+        assert!(!ask(
+            &mut search_close,
+            Sol::bare(at([0.2, 0.2], 0.0)),
+            Sol::bare(at([0.25, 0.25], 0.0)),
+        ));
+        // Touching points at exact same t[0] and close t[1] -> combined
+        assert!(ask(
+            &mut search_close,
+            Sol::bare(at([0.5, 0.5], 0.0)),
+            Sol::bare(at([0.5, 0.5 + 1e-5], 0.0)),
+        ));
+    }
+
+    #[test]
+    fn decide_combine_handles_touching_overlapping_and_gapped_ranges() {
+        use scx_num::cert::{DecisionSite, Proofs};
+
+        let whole = e(0.0, 1.0);
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        // `b` runs along `a` on [0, 0.45] and [0.55, 1.0], with a bump of 0.01 at 0.5
+        let b_gapped = polyline(
+            vec![0.0, 0.0, 0.45, 0.5, 0.55, 1.0, 1.0],
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.45, 0.0, 0.0],
+                [0.5, 0.01, 0.0],
+                [0.55, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+        );
+        let b_coinc = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let frame = Frame {
+            whole: [whole, whole],
+        };
+        let ask = |b: &Curve, last: Sol, curr: Sol| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut s = Search {
+                c: [Ranged::new(&a, whole, 1e-4), Ranged::new(b, whole, 1e-4)],
+                reach: 1e-4,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MeetingsSeeded,
+                    &mut s,
+                    (last, curr),
+                    |_, _| Ok::<_, crate::CurveError>(false),
+                    |s, licence, (last, curr)| {
+                        Ok(licence.unproved(s.decide_combine(licence, &frame, &last, &curr)?))
+                    },
+                )
+                .unwrap()
+                .settle_with(|_| {})
+        };
+        // Touching ranges with comparable gaps -> combined
+        let r1 = Sol::Range(at([0.0, 0.0], 1e-6), at([0.2, 0.2], 1e-6));
+        let r2 = Sol::Range(at([0.2, 0.2], 1e-6), at([0.4, 0.4], 1e-6));
+        assert!(ask(&b_coinc, r1, r2));
+        // Touching ranges where ls.gap > lend.gap * 1e5 and lengths comparable -> NOT combined
+        let r_bad_start = Sol::Range(at([0.0, 0.0], 1e-4), at([0.2, 0.2], 1e-11));
+        assert!(!ask(&b_coinc, r_bad_start, r2));
+        // Touching ranges where cend.gap > cst.gap * 1e5 and lengths comparable -> NOT combined
+        let r_bad_end = Sol::Range(at([0.2, 0.2], 1e-11), at([0.4, 0.4], 1e-4));
+        assert!(!ask(&b_coinc, r1, r_bad_end));
+        // Same huge gap ratio, but one range > 1000x longer than the other -> combined
+        let r_tiny = Sol::Range(at([0.2, 0.2], 1e-11), at([0.2001, 0.2001], 1e-4));
+        assert!(ask(&b_coinc, r_bad_start, r_tiny));
+        // Overlapping ranges (forward and reversed second curve) -> combined
+        assert!(ask(
+            &b_coinc,
+            Sol::Range(at([0.0, 0.0], 0.0), at([0.3, 0.3], 0.0)),
+            Sol::Range(at([0.2, 0.2], 0.0), at([0.5, 0.5], 0.0)),
+        ));
+        assert!(ask(
+            &b_coinc,
+            Sol::Range(at([0.0, 0.8], 0.0), at([0.3, 0.5], 0.0)),
+            Sol::Range(at([0.2, 0.6], 0.0), at([0.5, 0.3], 0.0)),
+        ));
+        // Overlapping in t[0] but disjoint in t[1] -> NOT combined
+        assert!(!ask(
+            &b_coinc,
+            Sol::Range(at([0.0, 0.0], 0.0), at([0.3, 0.3], 0.0)),
+            Sol::Range(at([0.2, 0.7], 0.0), at([0.5, 0.9], 0.0)),
+        ));
+        // Short opening (< 1/1000 of both domains) -> combined without sampling
+        assert!(ask(
+            &b_gapped,
+            Sol::Range(at([0.0, 0.0], 0.0), at([0.2, 0.2], 0.0)),
+            Sol::Range(at([0.2005, 0.2005], 0.0), at([0.4, 0.4], 0.0)),
+        ));
+        // Wider opening: curves stay within reach -> combined via sampled_curve_curve_gap
+        assert!(ask(
+            &b_coinc,
+            Sol::Range(at([0.0, 0.0], 0.0), at([0.45, 0.45], 0.0)),
+            Sol::Range(at([0.55, 0.55], 0.0), at([1.0, 1.0], 0.0)),
+        ));
+        // Wider opening: curves bulge 0.01 apart (> reach) -> NOT combined
+        assert!(!ask(
+            &b_gapped,
+            Sol::Range(at([0.0, 0.0], 0.0), at([0.45, 0.45], 0.0)),
+            Sol::Range(at([0.55, 0.55], 0.0), at([1.0, 1.0], 0.0)),
+        ));
+    }
+
+    #[test]
+    fn classify_ranges_and_tangent_range_cover_overlaps_linear_small_and_near_tangencies() {
+        let whole = e(0.0, 1.0);
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let frame = Frame {
+            whole: [whole, whole],
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+
+        // 1. Exact ends over non-tiny length -> kept as Sol::Range
+        let b_coinc = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let mut s = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_coinc, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let exact = s.classify_ranges(
+            vec![Sol::Range(at([0.1, 0.1], 0.0), at([0.5, 0.5], 0.0))],
+            &frame,
+        );
+        assert!(matches!(exact[..], [Sol::Range(..)]), "{exact:?}");
+
+        // 2. Small range (< ps_tol = 2e-8) with exact zero ends -> collapses to curve end
+        let small_at_end = s.classify_ranges(
+            vec![Sol::Range(
+                at([1.0 - 1e-9, 1.0 - 1e-9], 0.0),
+                at([1.0, 1.0], 0.0),
+            )],
+            &frame,
+        );
+        assert!(
+            matches!(small_at_end[..], [Sol::Point(p, None)] if p.t[0] == 1.0),
+            "{small_at_end:?}"
+        );
+        // Small range with unequal gaps -> picks the smaller-gap end
+        let small_gap = s.classify_ranges(
+            vec![Sol::Range(
+                at([0.5, 0.5], 5e-6),
+                at([0.5 + 1e-9, 0.5 + 1e-9], 1e-6),
+            )],
+            &frame,
+        );
+        assert!(
+            matches!(small_gap[..], [Sol::Point(p, None)] if p.gap == 1e-6),
+            "{small_gap:?}"
+        );
+
+        // 3. Parallel offset lines (constant 3e-6 gap over 0.5) -> NOT tangent, stays Range
+        let b_par = bezier(&[[0.0, 3e-6, 0.0], [1.0, 3e-6, 0.0]]);
+        let mut s_par = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_par, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let par = s_par.classify_ranges(
+            vec![Sol::Range(at([0.1, 0.1], 3e-6), at([0.6, 0.6], 3e-6))],
+            &frame,
+        );
+        assert!(matches!(par[..], [Sol::Range(..)]), "{par:?}");
+
+        // 4. Linear shallow meeting (y = 5e-5 * t, gap grows linearly) -> NOT tangent, stays Range
+        let b_lin = bezier(&[[0.0, 0.0, 0.0], [1.0, 5e-5, 0.0]]);
+        let mut s_lin = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_lin, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let lin = s_lin.classify_ranges(
+            vec![Sol::Range(at([0.0, 0.0], 0.0), at([0.2, 0.2], 1e-5))],
+            &frame,
+        );
+        assert!(matches!(lin[..], [Sol::Range(..)]), "{lin:?}");
+
+        // 5. Near-tangency (minimum gap 1e-7 <= 5e-6 / 10 at t = 0.5) -> collapses to minimum
+        let c = 0.05;
+        let b_near = bezier(&[
+            [0.0, 1e-7 + c / 4.0, 0.0],
+            [0.5, 1e-7 - c / 4.0, 0.0],
+            [1.0, 1e-7 + c / 4.0, 0.0],
+        ]);
+        let mut s_near = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_near, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let st = at([0.49, 0.49], s_near.gap([0.49, 0.49]));
+        let en = at([0.51, 0.51], s_near.gap([0.51, 0.51]));
+        let (deg, pt) = s_near.tangent_range(st, en);
+        assert!(
+            deg,
+            "near-tangency with 10x tighter interior minimum must collapse"
+        );
+        let p = pt.unwrap();
+        assert!(
+            (p.t[0] - 0.5).abs() < 1e-6 && (p.gap - 1e-7).abs() < 1e-12,
+            "{p:?}"
+        );
+
+        // 6. Normal foot misses end of other curve -> degenerate = true
+        let b_short = bezier(&[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
+        let mut s_short = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_short, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let (deg, pt) =
+            s_short.tangent_range(at([0.0, 0.0], 0.0), at([0.5, 1.0], s_short.gap([0.5, 1.0])));
+        assert!(deg && pt.is_some());
+    }
 }

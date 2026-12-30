@@ -1145,6 +1145,53 @@ mod tests {
         }
     }
 
+    /// Under `Proofs::Sample`, a line tangent to a quadratic NURBS parabola at its interior
+    /// (`t = 0.5`) returns a single point meeting at `(0.5, 0.5)` matching `Proofs::Prove`,
+    /// never a spurious overlap range.
+    #[test]
+    fn a_tangent_parabola_and_line_give_one_point_under_sample() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let line = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ));
+        let c = 0.05;
+        let parabola = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![
+                    [0.0, c / 4.0, 0.0],
+                    [0.5, -c / 4.0, 0.0],
+                    [1.0, c / 4.0, 0.0],
+                ],
+                None,
+            )
+            .unwrap(),
+        ));
+        for (a, b) in [(&line, &parabola), (&parabola, &line)] {
+            let sample = a
+                .meetings_under(
+                    Proofs::Sample,
+                    unit,
+                    b,
+                    unit,
+                    REACH,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+            assert_eq!(sample.owed, Some(Owed::MeetingsSeeded), "{sample:?}");
+            assert!(
+                matches!(sample.meets[..], [Meeting::Point { t, gap }] if (t[0] - 0.5).abs() < 1e-5 && (t[1] - 0.5).abs() < 1e-5 && gap < 1e-10),
+                "{sample:?}"
+            );
+        }
+    }
+
     /// The ellipse of [`ellipse`] turned a quarter turn about its centre: 30.4 by 56.8.
     fn turned() -> Curve {
         let w = std::f64::consts::FRAC_1_SQRT_2;
