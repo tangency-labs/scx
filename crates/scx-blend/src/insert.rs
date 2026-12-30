@@ -8514,6 +8514,16 @@ fn blend_ends_read(
             {
                 return Ok(made);
             }
+            // part of a hole's rim on one flat face, blended wider than the hole reaches past that
+            // face's edge (scx issue 2977): the whole rim's blend on the face carried on
+            // perf: on a refusal of one ask only, a read of the picked edges' faces and ends; where the
+            // rim is planned, a prism, a cylinder, the closed rim's blend and four Booleans
+            let spent = cx.scratch.charged().saturating_sub(charged);
+            if let Some(made) =
+                crate::past_opening::rim_past_edge::blend_past_edge(body, asks, opts, spent, cx)?
+            {
+                return Ok(made);
+            }
             Ok(full_round_in_turns(body, asks, opts, earlier, cx)?.ok_or(refused)?)
         }
         done => done,

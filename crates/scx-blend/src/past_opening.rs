@@ -73,6 +73,7 @@ pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 pub(crate) mod past_side;
+pub(crate) mod rim_past_edge;
 mod shares;
 pub(crate) mod slot;
 
