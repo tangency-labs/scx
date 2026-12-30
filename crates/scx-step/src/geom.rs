@@ -2138,7 +2138,7 @@ mod tests {
         let ring = |k: usize| {
             let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
             let r = if k.is_multiple_of(2) { 5.0 } else { 6.0 };
-            [r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a)]
+            [r * fmath::cos(a), r * fmath::sin(a)]
         };
         let file = geom::BSplineSurface {
             u_degree: 3,
