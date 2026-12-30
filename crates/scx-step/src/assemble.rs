@@ -182,6 +182,7 @@ pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 mod tests;
 mod touching;
 mod walls;
+mod wide;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -472,6 +473,10 @@ pub struct Assembled {
     /// Each edge kept though its gap is past the body's size and the file's uncertainty, its
     /// faces being on one surface (row PF9173): the body's refusal if its check is not clean.
     pub kept_on_one: Vec<BuildError>,
+    /// Each edge of a solid kept though its gap is past a thousandth of the body's size and the
+    /// file's uncertainty (#3236, [`wide`], [`Note::WideGap`]): the body's refusal if its check is
+    /// not clean.
+    pub kept_wide: Vec<BuildError>,
     /// Each solid shell of the source written in pieces that touch along a line and built as
     /// a lump each (row PF2514): its key and a face of each piece. The build joins the
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
@@ -581,6 +586,8 @@ pub struct Assembler<'a> {
     kept_past: Option<BuildError>,
     /// The edges kept as their faces are on one surface ([`Assembled::kept_on_one`]).
     kept_on_one: Vec<BuildError>,
+    /// The edges of a solid kept with a wide gap ([`Assembled::kept_wide`]).
+    kept_wide: Vec<BuildError>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -692,6 +699,7 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             kept_past: None,
             kept_on_one: Vec::new(),
+            kept_wide: Vec::new(),
             split: Vec::new(),
             body: None,
         }
@@ -1396,6 +1404,7 @@ impl<'a> Assembler<'a> {
             proofs: self.proofs,
             kept_past: self.kept_past,
             kept_on_one: self.kept_on_one,
+            kept_wide: self.kept_wide,
             pieces: self
                 .split
                 .iter()
@@ -1702,7 +1711,8 @@ impl<'a> Assembler<'a> {
             // Only a raise: a gap within the file's stated uncertainty is the accuracy the file
             // asserts of every entity, not a hidden one (row PF2029). Such a gap is kept, and
             // refuses the body only if its edges then coincide (row PF2063). So is a raise between
-            // faces on one surface, which covers no band (row PF9173).
+            // faces on one surface, which covers no band (row PF9173), and one up to a fiftieth of
+            // a solid's size between faces that come together there (#3236, [`wide`]).
             if let (Some(gap), Some(size)) = (worst, size)
                 && gap * MAX_ACCURACY_RATIO > size
             {
@@ -1718,6 +1728,13 @@ impl<'a> Assembler<'a> {
                     && self.meet_on_one_surface(faces, (&curve, interval), gap)
                 {
                     self.kept_on_one.push(past);
+                } else if gap > allowance && self.keeps_wide(&per, gap, size) {
+                    self.kept_wide.push(past);
+                    self.notes.push(Note::WideGap {
+                        edge: entity,
+                        gap,
+                        size,
+                    });
                 } else if gap > allowance {
                     self.held.get_or_insert(past);
                 } else {

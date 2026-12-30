@@ -271,6 +271,9 @@ pub enum BuildError {
     /// least, are on one surface (PF9173: a patch of a ring and the rest round it): they meet on it
     /// wherever the edge lies. Such an edge is refused only where the gap is no less than its own box's
     /// longest side, or where the import's check of the body is then not clean ([`Blocked`]).
+    /// Nor is an edge of a solid whose gap is at most a fiftieth of the body's size, where its
+    /// faces come together and they and their edges are longer than the gap
+    /// ([`Note::WideGap`]); that check must then be clean too.
     GapPastBody {
         /// The `EDGE_CURVE`.
         entity: u64,
@@ -278,7 +281,8 @@ pub enum BuildError {
         gap: f64,
         /// The body's box diagonal, in millimetres.
         size: f64,
-        /// Where the edge's faces are on one surface (PF9173), what in the body's check refuses it.
+        /// Where the edge's faces are on one surface (PF9173) or the gap is at most a
+        /// fiftieth of the size, what in the body's check refuses it.
         blocked: Option<Blocked>,
     },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
@@ -1484,6 +1488,19 @@ pub enum Note {
         entity: u64,
         /// The accuracy over the resolution's zone.
         ratio: f64,
+    },
+    /// An edge of a solid lies off its faces by more than a thousandth of the body's size, and at
+    /// most a fiftieth: the solid is built, that gap the edge's accuracy
+    /// ([`Built::raised`]). Its volume is known only to about the gap times the area of the faces
+    /// off their edges. One each such edge, beside a [`Self::PastRatio`] where the gap is past that
+    /// ratio too.
+    WideGap {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The certified gap's upper bound, in millimetres.
+        gap: f64,
+        /// The body's box diagonal, in millimetres.
+        size: f64,
     },
     /// The import check found faults and the import-time heal ([`ReadOptions::heal`]) left
     /// fewer: the body is the healed one.

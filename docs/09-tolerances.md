@@ -291,6 +291,10 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    recorded, with a warning. A real healed import needs it: CTC-05 needs 2.05e-2 at a 1e-5
    resolution, a ratio of 2050. The ratio stays a validity limit for results of our own
    operations.
+   An edge of an imported solid is raised by at most a fiftieth of the body's size, and past a
+   thousandth only where the faces come together there, they and their edges are longer than the gap,
+   and the check of the body is clean; a warning names the gap (#3236). Farther off, or in a sheet
+   past a thousandth, the body is refused by name.
 4. **It is recorded** as a `Raise { entity, before, after, cert }` in the body's import report, and
    in the `Record` when the body is written back.
 

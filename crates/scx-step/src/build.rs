@@ -743,7 +743,8 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 }
 
 /// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
-/// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`]); `None` where it is
+/// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`],
+/// [`Assembled::kept_wide`]); `None` where it is
 /// clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
 /// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
 /// far off it lies: it is asked in one pass over the findings with at most one extra finding (the
@@ -853,8 +854,10 @@ fn finished(
     }
     // An edge kept past the body's size as its faces are on one surface (row PF9173) opens the
     // body only if the check is clean, nothing found and nothing left open: a refusal never becomes
-    // a body with a fault, nor one whose wide edges are not known to be clear of the rest.
-    let kept = core::mem::take(&mut parts.kept_on_one);
+    // a body with a fault, nor one whose wide edges are not known to be clear of the rest. So does one
+    // kept with a gap up to a fiftieth of the body's size (#3236).
+    let mut kept = core::mem::take(&mut parts.kept_on_one);
+    kept.append(&mut parts.kept_wide);
     let refused = {
         // The file's key of each entity, made once, for a refusal alone.
         let keys = LazyCell::new(|| {
