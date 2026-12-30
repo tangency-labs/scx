@@ -791,6 +791,7 @@ fn look(
     b: &Graph<'_>,
     allowed: f64,
     end: f64,
+    bounds: [&Bound<'_>; 2],
     sheet: impl FnOnce() -> bool,
 ) -> Look {
     if clear(w.all) {
@@ -825,12 +826,26 @@ fn look(
             // the arms of a twisted strip. Bound the depth of the dip
             // in both transverse directions over the whole run.
             let dip = all.lo.min(0.0);
-            let z = (a.z - b.z).mag();
-            let far = round_up(round_up(dip * dip) + round_up(z * z));
+            let shallow = |z: f64| {
+                let far = round_up(round_up(dip * dip) + round_up(z * z));
+                round_up(round_up(far.sqrt()) * (1.0 + FRAME)) <= allowed
+            };
+            // Two arms following the same curved surface can rise and
+            // fall together. Subtract their heights at the same x on
+            // the entire window before bounding the difference. Turning
+            // about t preserves x, both graphs and the domain of the dip.
+            let correlated = || {
+                let [ea, eb] = bounds;
+                let f = a.frame.across();
+                let ga = Graph::new(ea, a.lo, a.hi, [false; 2], f)?;
+                let gb = Graph::new(eb, b.lo, b.hi, [false; 2], f)?;
+                let across = Window::new(&ga, &gb)?;
+                (across.lo <= w.lo && w.hi <= across.hi).then(|| across.all.mag())
+            };
             // A second projected zero on a turning surface need not
             // represent a return through the first edge. Verify that
             // the projection is injective throughout the window.
-            if round_up(round_up(far.sqrt()) * (1.0 + FRAME)) <= allowed && sheet() {
+            if (shallow((a.z - b.z).mag()) || correlated().is_some_and(shallow)) && sheet() {
                 return Look::Clear;
             }
         }
@@ -1630,7 +1645,7 @@ impl<'a, 'b> Pair<'a, 'b> {
                 let Some(w) = Window::new(&ga, &gb) else {
                     continue;
                 };
-                match look(&w, &ga, &gb, self.allowed, self.end, || {
+                match look(&w, &ga, &gb, self.allowed, self.end, [a, b], || {
                     matches!(self.surface, Surface::Plane(_)) || self.one_patch(&ga, &gb, a, b)
                 }) {
                     Look::Clear => continue,
@@ -1887,7 +1902,7 @@ impl<'a, 'b> Pair<'a, 'b> {
             || matches!(self.surface, Surface::Plane(_)) || self.one_patch(&ga, &gb, on, other);
         let no_crossing = || {
             matches!(
-                look(&w, &ga, &gb, self.allowed, self.end, sheet),
+                look(&w, &ga, &gb, self.allowed, self.end, [on, other], sheet),
                 Look::Clear
             )
         };

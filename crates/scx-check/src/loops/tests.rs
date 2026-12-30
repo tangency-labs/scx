@@ -1425,3 +1425,68 @@ fn slope_proves_drift_only_on_the_inner_common_run() {
     assert_eq!(drift(a, b, Ivl::new(-1., 2.)), 0.);
     assert_eq!(drift(a, [Ivl::new(1.5, 3.); 2], Ivl::from(2.)), 0.);
 }
+/// Both arms have z = x² over [-0.01, 0.01]. One has y = 0, the
+/// other y = x² - 1e-5. A height range for each separately exceeds
+/// the allowance. The height difference at a common x vanishes.
+#[test]
+fn the_dip_follows_both_arms_on_a_curved_sheet() {
+    let frame = Frame {
+        o: Point3::ORIGIN,
+        t: Vec3::X,
+        n: Vec3::Y,
+        up: Vec3::Z,
+    };
+    let curve = |m: f64, offset: f64| {
+        let p = |x, z| [x, m * (z - 1e-5), z + offset];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![p(-0.01, 1e-4), p(0., -1e-4), p(0.01, 1e-4)],
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let mut draft = Draft::new();
+    let v = draft.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+    let e = draft.add_edge_pending([v, v]).unwrap();
+    let bound = |curve| Bound {
+        id: e,
+        curve,
+        spans: Rc::new(all(curve, 0., 1.)),
+        uv: Vec::new(),
+        lo: 0.,
+        hi: 1.,
+        ends: [v, v],
+        next: [Vec::new(), Vec::new()],
+        bx: Curve::enclose_over(curve, 0., 1.),
+        reach: 1e-5,
+        stated: 1e-5,
+        smooth: true,
+        stops: [false; 2],
+    };
+    let first = curve(0., 0.);
+    let second = curve(1., 0.);
+    let raised = curve(1., 3e-5);
+    for (other, sheet, clear) in [
+        (&second, true, true),
+        (&second, false, false),
+        (&raised, true, false),
+    ] {
+        let a = bound(&first);
+        let b = bound(other);
+        for (u, v) in [(&a, &b), (&b, &a)] {
+            let x = Graph::new(u, 0., 1., [false; 2], frame).unwrap();
+            let y = Graph::new(v, 0., 1., [false; 2], frame).unwrap();
+            let window = Window::new(&x, &y).unwrap();
+            assert!((x.z - y.z).mag() > 2e-5);
+            assert_eq!(
+                matches!(
+                    look(&window, &x, &y, 2e-5, 2e-5, [u, v], || sheet),
+                    Look::Clear
+                ),
+                clear
+            );
+        }
+    }
+}
