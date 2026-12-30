@@ -11,6 +11,16 @@ and strings and opens no files.
 - One spelling per value. A record that is spelled any other way is refused.
 - Format versions: a record from a newer version is refused as unsupported.
 
+## Records of older versions
+
+Every later scx release will read scx's own binary and text records written by published releases
+from format 37 (scx 0.1.0) onward, preserving their recorded meaning. If a documented safety limit
+prevents reading, or the meaning cannot be preserved, scx will refuse the record and name the
+reason. Dropping support for an old format is not such an exception.
+
+One limit already applies: 0.1.0 could write surfaces nested 33 deep, for example 32 rounds each on
+the one before. This version reads 32 and refuses more (`ReadCause::TooDeep`).
+
 ## Main entry points
 
 - `encode` and `decode`: a body to bytes and back.

@@ -822,46 +822,91 @@ fn draft_open(
     // perf: every draft of a prism whose top stays pays one reading of the front, each corner
     // against its neighbours and each reflex corner against every side; beside a lump that
     // is roofed it is read once more.
-    let mut looked = 0;
-    let mut roofed: Option<Done<Drafted>> = None;
-    let mut under: BTreeSet<FaceId> = BTreeSet::new();
-    for sides in by_lump(body, &with).values() {
-        let on = roofed.as_ref().map_or(body, |done| &done.body);
-        match roof_draft(on, sides, neutral, pull, cx)? {
-            Roof::Built(roof) => {
-                under.extend(sides.iter().map(|w| w.0));
-                roofed = Some(match roofed.take() {
-                    Some(done) => done.then(*roof),
-                    None => *roof,
-                });
-            }
-            Roof::No { work } => looked += work,
-        }
+    // All of it is on one balance, and so is what is drafted after it.
+    let mut budget = cx.budget();
+    let looked = roofs(body, &with, neutral, pull, &mut budget, cx);
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let (roofed, under) = looked.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    if roofed.is_none() && spent == 0 {
+        return draft_standing(body, (with, moves, leans, fits), angle, draft, cx);
     }
-    if let Some(done) = roofed {
-        let left = |f: FaceId| !under.contains(&f);
-        let rest: Vec<FaceId> = faces.iter().copied().filter(|&f| left(f)).collect();
-        if rest.is_empty() {
+    let left = |f: FaceId| !under.contains(&f);
+    let rest: Vec<FaceId> = faces.iter().copied().filter(|&f| left(f)).collect();
+    let roofed = match roofed {
+        Some(mut done) if rest.is_empty() => {
+            done.report.work = spent;
             return Ok(done);
         }
-        let made = (
-            with.into_iter().filter(|w| left(w.0)).collect(),
-            moves.into_iter().filter(|m| left(m.0)).collect(),
-            leans.into_iter().filter(|l| left(l.0)).collect(),
-            fits.into_iter().filter(|f| left(f.0)).collect(),
-        );
-        let next = draft_made(
-            &done.body,
-            &rest,
-            made,
-            (neutral, pull, angle, at),
-            draft,
-            cx,
-        )?;
-        let mut done = done.then(next);
-        done.report.work = done.report.work.saturating_add(looked);
-        return Ok(done);
+        roofed => roofed,
+    };
+    let next = cx.metered(&mut budget, |cx| match &roofed {
+        Some(done) => {
+            let made = (
+                with.into_iter().filter(|w| left(w.0)).collect(),
+                moves.into_iter().filter(|m| left(m.0)).collect(),
+                leans.into_iter().filter(|l| left(l.0)).collect(),
+                fits.into_iter().filter(|f| left(f.0)).collect(),
+            );
+            let how = (neutral, pull, angle, at);
+            draft_made(&done.body, &rest, made, how, draft, cx)
+        }
+        None => draft_standing(body, (with, moves, leans, fits), angle, draft, cx),
+    });
+    let next = next.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    // What it reports past what it charged is settled once.
+    let said = next.report.work;
+    let extra = said.saturating_sub(budget.used() - spent);
+    cx.scratch.note_charged(extra);
+    if let Err(e) = budget.charge(extra) {
+        cx.scratch.note_unreported(budget.used());
+        return Err(CurveError::Exhausted(e).into());
     }
+    let mut done = match roofed {
+        Some(roofed) => roofed.then(next),
+        None => next,
+    };
+    done.report.work = spent.saturating_add(said);
+    Ok(done)
+}
+
+/// The roofs over the lumps of `body` whose walls meet, one after the other on `budget`, and the drafted
+/// faces under them.
+///
+/// # Errors
+///
+/// Those of [`roof_draft`].
+fn roofs(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    neutral: &Plane,
+    pull: UnitVec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Option<Done<Drafted>>, BTreeSet<FaceId>), LocalError> {
+    let mut roofed: Option<Done<Drafted>> = None;
+    let mut under: BTreeSet<FaceId> = BTreeSet::new();
+    for sides in by_lump(body, with).values() {
+        let on = roofed.as_ref().map_or(body, |done| &done.body);
+        if let Roof::Built(roof) = roof_draft(on, sides, neutral, pull, budget, cx)? {
+            under.extend(sides.iter().map(|w| w.0));
+            roofed = Some(match roofed.take() {
+                Some(done) => done.then(*roof),
+                None => *roof,
+            });
+        }
+    }
+    Ok((roofed, under))
+}
+
+/// [`draft_open`] of walls that all leave their tops standing.
+fn draft_standing(
+    body: &Brep,
+    (with, moves, leans, fits): Made,
+    angle: DraftAngle,
+    draft: &Pull,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
@@ -929,7 +974,7 @@ fn draft_open(
     Ok(Done::new(
         replaced.body,
         replaced.changes,
-        Report::empty(looked + replaced.report.work + checked),
+        Report::empty(replaced.report.work + checked),
     ))
 }
 
@@ -1835,6 +1880,7 @@ fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Wo
         budget,
         stop,
         calls: 0,
+        off_trims: BTreeMap::new(),
         balls: BTreeMap::new(),
         largest: None,
         carry: None,
@@ -1857,6 +1903,8 @@ fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Wo
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        unplaced: None,
+        doubted: BTreeSet::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: crate::replace::cone_pair::ConePairs::default(),

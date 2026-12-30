@@ -200,6 +200,90 @@ pub fn replace_faces(
     said(done, body, &ids, request, cx)
 }
 
+/// The faces `first` of `faces` edited by `request`, and then the others on what that makes
+/// ([`scx_local::Unbevelled::first`]).
+fn after(
+    body: &Brep,
+    faces: &[FaceId],
+    first: &BTreeSet<FaceId>,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    if first.is_empty() {
+        return bare(body, faces, request, cx);
+    }
+    let mut budget = cx.budget();
+    let mut to = BTreeMap::new();
+    if let Request::Supports(with) = request {
+        for (f, with) in with {
+            tick(cx, &mut budget)?;
+            to.insert(*f, with);
+        }
+    }
+    // Each face as it is now, and as it was picked: its support is looked up once.
+    let step = |body: &Brep,
+                on: &[(FaceId, FaceId)],
+                budget: &mut scx_num::budget::Budget,
+                cx: &mut Cx<'_>| {
+        let ids: Vec<FaceId> = on.iter().map(|f| f.0).collect();
+        let mut with: Vec<(FaceId, Surface)> = Vec::new();
+        for (now, was) in on {
+            tick(cx, budget)?;
+            if let Some(&to) = to.get(was) {
+                with.push((*now, to.clone()));
+            }
+        }
+        let request = match request {
+            Request::Motion(by) => Request::Motion(by),
+            Request::Supports(_) => Request::Supports(&with),
+        };
+        stage(
+            cx,
+            budget,
+            |cx| bare(body, &ids, request, cx),
+            |d| Some(&d.report),
+        )
+    };
+    let (mut one, mut rest) = (Vec::new(), Vec::new());
+    for &f in faces {
+        tick(cx, &mut budget)?;
+        if first.contains(&f) {
+            one.push((f, f));
+        } else {
+            rest.push(f);
+        }
+    }
+    let done = step(body, &one, &mut budget, cx)?;
+    let rest =
+        scx_local::went(&done.changes, rest, &mut budget, cx).map_err(OffsetError::of_step)?;
+    if rest.is_empty() {
+        return Ok(done);
+    }
+    let next = step(&done.body, &rest, &mut budget, cx)?;
+    Ok(done.then(next))
+}
+
+/// The flat faces of `asks` each moved out by its distance as [`replace_faces`] has it, nothing said yet of
+/// what was used up or left standing, for an offset that follows the direct move's rule. `None` if one
+/// is not flat.
+pub(crate) fn flats_out(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let to = |&(f, d): &(FaceId, Length)| {
+        let face = body.face(f)?;
+        let (_, out) = crate::thin::outward_plane(face)?;
+        let by = Affine::translation(out * d.mm());
+        Some((f, face.surface().transformed(&by).ok()?.0))
+    };
+    let Some(with) = asks.iter().map(to).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let ids: Vec<_> = asks.iter().map(|a| a.0).collect();
+    edit(body, &ids, Request::Supports(&with), &mut Vec::new(), cx).map(Some)
+}
+
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
 /// said ([`scx_local::say_left_standing`]), those whose end they ran on past
 /// ([`scx_local::say_runs_on`]), and each point at which the body touches itself alone and `body`
@@ -610,10 +694,11 @@ fn stands(
     })
 }
 
-/// Whether `request` leaves the plane face `id` on its plane: every point of it within the
-/// resolution's zone of where the plane goes. How far the plane moves is linear over the face, its
-/// gradient the change of the normal, so it is most at the boundary, all of which is read: a disc
-/// tilted about a diameter stays at the ends of that diameter alone.
+/// Whether `request` leaves the plane face `id` on its plane. A move straight on is judged by the
+/// translation alone ([`Motion::steps_off`], the rule the move goes by). Else every point of the face
+/// is to be within the resolution's zone of where the plane goes. How far the plane moves is linear
+/// over the face, its gradient the change of the normal, so it is most at the boundary, all of which
+/// is read: a disc tilted about a diameter stays at the ends of that diameter alone.
 fn stays(
     body: &Brep,
     id: FaceId,
@@ -633,6 +718,11 @@ fn stays(
     let (Surface::Plane(from), Some(Surface::Plane(to))) = (face.surface(), target) else {
         return Ok(false);
     };
+    if let Request::Motion(by) = request
+        && let Some(steps) = by.steps_off(face.surface(), body.resolution())
+    {
+        return Ok(!steps);
+    }
     let Some(at) = face.uses().next().map(|u| u.start().point()) else {
         return Ok(false);
     };
@@ -1613,8 +1703,46 @@ fn bare(
         "the picks stand in the order of their replacements"
     );
     let mut budget = cx.budget();
+    // An end that passes the roof of a notch in a bevel beside it moves with the bevel's corner
+    // filled, and the bevel is cut again (row `PF11454`), as the face offset has it.
+    let planes: BTreeMap<_, _> = faces
+        .iter()
+        .filter_map(|&f| Some((f, crate::thin::outward_plane(body.face(f)?)?)))
+        .collect();
+    if let Some(asks) = leveled_by(body, faces, request, &planes, |_, _, _| true) {
+        let by: Vec<(FaceId, f64)> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+        // Whether a support is parallel all over is read on the body's box, for a notched bevel alone.
+        let sure = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
+            if matches!(request, Request::Supports(_)) {
+                scx_local::paid::body_box(body, &mut |n| scx_local::pay(n, budget, cx))?;
+            }
+            Ok(leveled(body, faces, request, &planes).is_some())
+        };
+        let without = cx.metered(&mut budget, |cx| {
+            scx_local::without_notched_bevels(body, &by, false, sure, cx)
+                .map_err(OffsetError::of_step)
+        })?;
+        if let scx_local::Notched::Filled(without) = without {
+            let moved = cx.metered(&mut budget, |cx| {
+                after(without.body(), faces, without.first(), request, cx)
+            })?;
+            return cx.metered(&mut budget, |cx| {
+                let mut done = without
+                    .bevelled(body, moved, cx)
+                    .map_err(OffsetError::of_step)?;
+                crate::join::gate_moved(&mut done.body, cx)?;
+                Ok(done)
+            });
+        }
+    }
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Between nets a face is seen to close on the planes they are.
+    if closes.is_none()
+        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+    {
+        return Ok(made);
+    }
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
@@ -1685,7 +1813,7 @@ fn construct(
     let before = remaining.used();
     end::corner::shared::stays(&shared, body, (faces, request), &made, cx, &mut remaining)?;
     if !hairs.is_empty()
-        && let Some(asks) = levels(body, faces, request)
+        && let Some(asks) = levels(body, faces, request, &mut remaining, cx)?
     {
         hairs_stand(&hairs, &asks, &made, &mut remaining, cx)?;
     }
@@ -1787,6 +1915,8 @@ fn without_corners(
     cx: &mut Cx<'_>,
     remaining: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
+    // perf: the moved nets' points, read once for every question below.
+    let asks = levels(body, faces, request, remaining, cx)?;
     if let Some(closed) = closes {
         // End panels between the bevels go with them, though only the bevels were picked.
         let mut gone = faces.to_vec();
@@ -1795,9 +1925,9 @@ fn without_corners(
         gone.extend(used.filter(|f| !picked.contains(f)));
         // With another part of the body in its tip, the tip is joined to the body as the face
         // offset joins it (`crate::tip`).
-        if let Some(asks) = levels(body, faces, request)
+        if let Some(asks) = &asks
             && let Some(mut made) =
-                cx.metered(remaining, |cx| crate::tip::joined(body, &asks, cx))?
+                cx.metered(remaining, |cx| crate::tip::joined(body, asks, cx))?
         {
             cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
             made.report = scx_brep::op::Report {
@@ -1856,15 +1986,31 @@ fn without_corners(
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
     // And so does a move that closes a flat face between others moved with it (row `PF10121`).
-    if let Some(asks) = levels(body, faces, request)
-        && (walked(body, &asks, hairs, remaining, cx)?
-            || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
+    if let Some(asks) = &asks
+        && (walked(body, asks, hairs, remaining, cx)?
+            || crate::planar::past_ends(body, asks, remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
             remaining,
-            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |cx| crate::join::offset_faces_looked(body, asks, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
+    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
+    // new surfaces meet in one, and the face offset carries them.
+    if let Some(asks) = &asks
+        && pull::in_pieces(body, asks, &mut scx_local::Meter::new(remaining, cx.stop))
+            .map_err(OffsetError::of_move)?
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_by(body, asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
         .kind();
@@ -1872,13 +2018,13 @@ fn without_corners(
     }
     // The end of a notch or a rib that closes on its way goes through its own space, as the face
     // offset has it (row `PF10599`).
-    if let Some(asks) = levels(body, faces, request)
+    if let Some(asks) = &asks
         && let Some(mut made) =
-            cx.metered(remaining, |cx| crate::tip::end::closed(body, &asks, cx))?
+            cx.metered(remaining, |cx| crate::tip::end::closed(body, asks, cx))?
     {
         cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
         let mut made: Done<Moved> = made.kind();
-        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        let parted = cx.metered(remaining, |cx| pull::parted(body, asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
@@ -1890,16 +2036,51 @@ fn without_corners(
         };
         return Ok(made);
     }
+    if faces.len() == 1
+        && matches!(
+            request,
+            Request::Motion(Motion::Translate(_) | Motion::Offset(_))
+        )
+        && let Some(asks) = &asks
+    {
+        let prior = remaining.used();
+        if shoulder::too_thin_to_sweep(body, asks, cx, remaining)? {
+            let prior = remaining.used();
+            let made: Done<Moved> = stage(
+                cx,
+                remaining,
+                |cx| crate::join::offset_faces_by(body, asks, crate::Join::Extend, cx),
+                |d| Some(&d.report),
+            )?
+            .kind();
+            return Ok(include(followed(made), prior));
+        }
+        if let Some(made) = cx.metered(remaining, |cx| {
+            shoulder::across_shelf(body, asks, false, cx)
+        })? {
+            if asks.iter().any(|(_, d)| d.mm() < 0.) {
+                let parted = cx.metered(remaining, |cx| pull::parted(body, asks, &made, cx))?;
+                if !parted.is_empty() {
+                    return Err(OffsetError::Local(
+                        LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+                    ));
+                }
+            }
+            return Ok(include(made, prior));
+        }
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
-    if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(remaining, |cx| match along::along(body, &asks, cx)? {
-            None => pull::past_flush(body, &asks, cx),
-            made => Ok(made),
+    if let Some(asks) = &asks
+        && let Some(made) = cx.metered(remaining, |cx| {
+            match along::along(body, asks, pull::Look::Caller, cx)? {
+                None => pull::past_flush(body, asks, cx),
+                made => Ok(made),
+            }
         })?
     {
-        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        let parted = cx.metered(remaining, |cx| pull::parted(body, asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
@@ -1908,29 +2089,35 @@ fn without_corners(
         return Ok(own(made));
     }
     // One that runs on past the end of a face beside it (Brett's D188) is the winding route's.
-    if let Some(asks) = levels(body, faces, request)
-        && cx.metered(remaining, |cx| pull::runs_past(body, &asks, cx))?
+    if let Some(asks) = &asks
+        && cx.metered(remaining, |cx| pull::runs_past(body, asks, cx))?
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
             remaining,
-            |cx| crate::join::wound(body, &asks, cx),
+            |cx| crate::join::wound(body, asks, cx),
             |d| Some(&d.report),
         )?
         .kind();
         return Ok(include(followed(made), prior));
     }
     // One whose walls lean runs them on into the stock, as the face
-    // offset does.
-    if let Some(asks) = levels(body, faces, request)
-        && pull::leans(body, &asks)
+    // offset does. A square end that reaches a sloping shelf also needs
+    // the offset join where it stops too near a tip for the sweep below:
+    // the part of its wall beside the shelf can stand. Past the shelf by
+    // no more than the resolution that part is a film, which the sweep
+    // leaves out.
+    if let Some(asks) = &asks
+        && (pull::leans(body, asks)
+            || shoulder::at_shelf(body, asks, cx, remaining)?
+                .is_some_and(|s| s.clear && (s.near_tip || asks.len() == 2)))
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
             remaining,
-            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |cx| crate::join::offset_faces_looked(body, asks, cx),
             |d| Some(&d.report),
         )?
         .kind();
@@ -2047,9 +2234,9 @@ fn without_corners(
     let edited = remaining.used();
     let pairs = scx_check::pairs_since(&made.body, body);
     let mut clear = BTreeSet::new();
-    if let Some(asks) = levels(body, faces, request) {
+    if let Some(asks) = &asks {
         match cx.metered(remaining, |cx| {
-            crate::breakthrough::read(body, &asks, &made, &pairs, cx)
+            crate::breakthrough::read(body, asks, &made, &pairs, cx)
         })? {
             Read::Clear(pairs) => clear = pairs,
             Read::Through(through) => {
@@ -2059,7 +2246,7 @@ fn without_corners(
                 let opened = stage(
                     cx,
                     remaining,
-                    |cx| crate::breakthrough::opened(body, &asks, &through, cx),
+                    |cx| crate::breakthrough::opened(body, asks, &through, cx),
                     |d| Some(&d.report),
                 )?;
                 return Ok(include(followed(opened.kind()), prior));
@@ -2086,7 +2273,10 @@ fn own(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
-fn tick(cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
+pub(crate) fn tick(
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<(), OffsetError> {
     if cx.stop.is_set() {
         return Err(OffsetError::Stopped);
     }
@@ -2233,24 +2423,79 @@ fn recut(
     ) {
         return Ok(None);
     }
-    crate::blends::Recut::plan(body, faces, turn, || levels(body, faces, request), cx)
+    crate::blends::Recut::plan(
+        body,
+        faces,
+        turn,
+        |budget, cx| levels(body, faces, request, budget, cx),
+        cx,
+    )
 }
 
 /// The request as offsets along the faces' outward normals, or `None` where it is not one: an
-/// offset itself, or planes translated or given parallel supports.
-fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceId, Length)>> {
-    let plane = |id| crate::thin::outward_plane(b.face(id)?);
+/// offset itself, or flat faces, on planes or on nets, translated or given parallel supports. What the
+/// nets cost to read is on `budget`, and noted; a plane costs nothing.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; the budget's exhaustion.
+fn levels(
+    b: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<(FaceId, Length)>>, OffsetError> {
+    let mut planes = BTreeMap::new();
+    if !matches!(request, Request::Motion(Motion::Offset(_))) {
+        let before = budget.used();
+        let mut meter = scx_local::Meter::new(budget, cx.stop);
+        let read = faces.iter().filter_map(|&f| b.face(f)).try_for_each(|f| {
+            let plane = match f.surface() {
+                Surface::Nurbs(_) => meter.flat(f)?.map(|(p, n, _)| (p, n)),
+                _ => crate::thin::outward_plane(f),
+            };
+            planes.extend(plane.map(|plane| (f.id(), plane)));
+            Ok(())
+        });
+        cx.scratch.note_charged(budget.used() - before);
+        read.map_err(OffsetError::of_move)?;
+    }
+    Ok(leveled(b, faces, request, &planes))
+}
+
+/// [`levels`] of faces that lie in `planes`.
+fn leveled(
+    b: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    planes: &BTreeMap<FaceId, (Point3, Vec3)>,
+) -> Option<Vec<(FaceId, Length)>> {
+    leveled_by(b, faces, request, planes, |own, to, by| {
+        parallel_target(b, own, to, by)
+    })
+}
+
+/// [`leveled`], a support taken as parallel to the face where `parallel` has it so: told the face's
+/// surface, the support, and the way from the one to the other read at one corner of the face.
+fn leveled_by(
+    b: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    planes: &BTreeMap<FaceId, (Point3, Vec3)>,
+    parallel: impl Fn(&Surface, &Surface, Vec3) -> bool,
+) -> Option<Vec<(FaceId, Length)>> {
     match request {
         Request::Motion(Motion::Offset(d)) => Some(faces.iter().map(|&f| (f, d)).collect()),
         Request::Motion(Motion::Translate(v)) => faces
             .iter()
-            .map(|&f| Some((f, Length::from_mm(plane(f)?.1.dot(v)))))
+            .map(|&f| Some((f, Length::from_mm(planes.get(&f)?.1.dot(v)))))
             .collect(),
         Request::Motion(_) => None,
         Request::Supports(with) => with
             .iter()
             .map(|(f, new)| {
-                let (_, n) = plane(*f)?;
+                let &(_, n) = planes.get(f)?;
                 let Surface::Plane(to) = new else {
                     return None;
                 };
@@ -2263,7 +2508,7 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
                 let m = vec3(m);
                 let d =
                     dot3(&difference3(to.frame().origin(), at), &m).quotient(&dot3(&m, &vec3(n)));
-                parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
+                parallel(face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),
     }
@@ -2374,6 +2619,28 @@ fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
     visits as u64
 }
 
+/// Include the two declined shelf probes in the independent
+/// accounting of the searches before a local chamfer edit.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn declined_shelves(body: &Brep, id: FaceId, request: Request<'_>, cx: &mut Cx<'_>) {
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let asks = levels(body, &[id], request, &mut budget, cx)
+        .unwrap()
+        .unwrap();
+    assert!(
+        shoulder::across_shelf(body, &asks, false, cx)
+            .unwrap()
+            .is_none()
+    );
+    let mut budget = scx_num::budget::Budget::unlimited();
+    assert!(
+        shoulder::at_shelf(body, &asks, cx, &mut budget)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
@@ -2401,6 +2668,15 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     );
     let recess = scan.charged();
     assert!(recess > strip);
+    // First of all is the look for a notch in a bevel beside it (PF11454): it goes out of the stock.
+    let notched = scx_local::without_notched_bevels(
+        &cut,
+        &[(id, 0.2571546823684345 / 2.)],
+        false,
+        |_, _| Ok(true),
+        &mut scan.cx(&doc),
+    );
+    assert!(matches!(notched.unwrap(), scx_local::Notched::No));
     // Before both, the search for a vanishing patch declines it.
     let mut unmetered = scx_num::budget::Budget::unlimited();
     assert!(
@@ -2427,7 +2703,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for a wider part of a post under it: a side of this face is not square to it.
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(end.is_none());
-    let asks = levels(&cut, &[id], request).unwrap();
+    let asks = levels(&cut, &[id], request, &mut unmetered, &mut scan.cx(&doc))
+        .unwrap()
+        .unwrap();
     // And the one for a parallel face it comes flush with.
     let flush = pull::past_flush(&cut, &asks, &mut scan.cx(&doc)).unwrap();
     assert!(flush.is_none());
@@ -2435,6 +2713,10 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    declined_shelves(&cut, id, request, &mut scan.cx(&doc));
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
     // And the search for what closes on the way.
     let mut walk = scx_num::budget::Budget::unlimited();
@@ -2455,15 +2737,18 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
     let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
-    // What the edit read of the gaps between its loops is charged, and is not in its own report.
+    // The edit pays for the larger of its own report and what it charged ([`stage`]): the gaps between
+    // its loops are charged alone, the sides of what it closes are in the report alone.
     let own = &local.report;
-    let read = alone.charged() - own.work;
+    let read = alone.charged().saturating_sub(own.work);
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
     let through = crate::breakthrough::read(
         &cut,
-        &levels(&cut, &[id], request).unwrap(),
+        &levels(&cut, &[id], request, &mut unmetered, &mut scan.cx(&doc))
+            .unwrap()
+            .unwrap(),
         &local,
         &pairs,
         &mut gate.cx(&doc),
@@ -2535,12 +2820,15 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
             .unwrap()
             .is_none()
     );
+    declined_shelves(&cut, id, request, &mut scan.cx(&doc));
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     // And for a face beside it whose end it runs on past.
-    let asks = levels(&cut, &[id], request).unwrap();
+    let asks = levels(&cut, &[id], request, &mut unmetered, &mut scan.cx(&doc))
+        .unwrap()
+        .unwrap();
     // And for a parallel face it comes flush with: its first wall leans, which ends that one.
     assert!(
         pull::past_flush(&cut, &asks, &mut scan.cx(&doc))
@@ -2548,8 +2836,20 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
             .is_none()
     );
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for a notch in the two walls beside it, which lean back from it (PF11454).
+    let notched = scx_local::without_notched_bevels(
+        &cut,
+        &[(id, -0.3)],
+        false,
+        |_, _| Ok(true),
+        &mut scan.cx(&doc),
+    );
+    assert!(matches!(notched.unwrap(), scx_local::Notched::No));
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();

@@ -40,6 +40,21 @@
 //! Where any step before the rims' meetings does not close, the pair goes on to the survey,
 //! as before.
 //!
+//! # Two straight rims
+//!
+//! A straight rim row has no plane of its own: every plane through its line has it in it. The
+//! narrow flat side of a loft beside its mirror image is such a pair, and the survey sweeps the
+//! shared line box by box to the resolution before it can say so. Where a rim of each patch lies on
+//! one line, the plane asked is the one through that line midway between the two patches as seen
+//! along it: with the second patch's points taken through the line, all points off the rims then
+//! lie on one side, within less than a quarter turn of the normal, if any plane through the line
+//! parts the patches. The plane is only offered: the proof above reads both nets against it.
+//!
+//! One line means one to the rounding of the coordinates, never to the coincidence. Rims that only
+//! run beside each other within the coincidence (two flat sheets that go on over a step, or that
+//! cross just past the rim) may share nothing, or less than the rims' stretch, and stay the
+//! survey's.
+//!
 //! # The rims' meetings, sampled where the search does not prove them
 //!
 //! The pin takes whatever `global_curve_intersect` answers. So here, parity first: where
@@ -72,10 +87,11 @@ use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve, bezier, mapped_parameter};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -85,6 +101,19 @@ use super::pieces::{Keep, extent_bits};
 use super::shared::{line_on, slope};
 use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Touch, Traced};
 use crate::error::SsiError;
+
+/// The control points that one unit of the budget pays for where [`boundary_plane`] asks a plane
+/// through a line.
+const POINTS: usize = 16;
+
+/// The roundings of a coordinate within which two straight rims are one line
+/// ([module docs](self#two-straight-rims)).
+const ROUNDINGS: usize = 64;
+
+/// The units for reading `a` control points of one patch and `b` of another.
+fn points_read(a: usize, b: usize) -> u64 {
+    u64::try_from(a.saturating_add(b).div_ceil(POINTS)).unwrap_or(u64::MAX)
+}
 
 /// A side of a patch's domain: where parameter `axis` is at its least (`high` false) or its
 /// greatest.
@@ -368,6 +397,36 @@ impl<'s> Patch<'s> {
         })
     }
 
+    /// The line through the first and the last point of the side's rim row over the clip; `None`
+    /// where the two are one.
+    fn chord(&self) -> Option<Chord> {
+        let at = |a: Option<&usize>| Some(Point3::from(self.point(*a?, self.rim)?));
+        let (from, to) = (at(self.along.first())?, at(self.along.last())?);
+        let dir = (to - from).normalized()?.into();
+        Some(Chord { from, to, dir })
+    }
+
+    /// Whether every point of the rim row is within `off` of `line`.
+    fn lies_on(&self, line: &Chord, off: f64) -> bool {
+        self.along.iter().all(|&a| {
+            self.point(a, self.rim)
+                .is_some_and(|p| line.distance(Point3::from(p)) <= off)
+        })
+    }
+
+    /// The directions, square to `line`, from it to each point off the rim row, `sign` times each.
+    fn away(&self, line: &Chord, sign: f64) -> impl Iterator<Item = Option<Vec3>> {
+        self.across
+            .iter()
+            .filter(move |&&c| c != self.rim)
+            .flat_map(move |&c| self.along.iter().map(move |&a| self.point(a, c)))
+            .map(move |p| {
+                let d = Point3::from(p?) - line.from;
+                let d = d - line.dir * d.dot(line.dir);
+                Some(Vec3::from(d.normalized()?) * sign)
+            })
+    }
+
     /// How the patch stands on `plane`: its rim row's distance from it and the least distance
     /// of the rest, with the side they lie on; `None` where the rest is not strictly on one
     /// side, or where `facing` is given and the rest lies on that side (a point off the rim
@@ -488,6 +547,63 @@ impl Plane {
     }
 }
 
+/// The line through a rim row's ends ([`Patch::chord`]), in rounded numbers: it only offers a
+/// plane.
+#[derive(Clone, Copy, Debug)]
+struct Chord {
+    from: Point3,
+    to: Point3,
+    /// The unit direction from `from` to `to`.
+    dir: Vec3,
+}
+
+impl Chord {
+    /// How far the rims of `x` and `y` may be read from this line, the first's, and be on it: the
+    /// rounding of the coordinates and of the nets' cuts, and never over `tol`.
+    fn rounding(&self, x: &Patch<'_>, y: &Patch<'_>, tol: f64) -> f64 {
+        let ends = [self.from, self.to];
+        let most = ends.iter().flat_map(|p| [p.x, p.y, p.z]);
+        let most = most.fold(0.0_f64, |m, c| m.max(c.abs()));
+        tol.min(gamma(ROUNDINGS) * most + x.cut.point + y.cut.point)
+    }
+
+    /// The distance of `p` from the line.
+    fn distance(&self, p: Point3) -> f64 {
+        let d = p - self.from;
+        (d - self.dir * d.dot(self.dir)).length()
+    }
+}
+
+/// The plane through the one line of two straight rims `line`, turned about it to lie midway
+/// between the patches `p` ([module docs](self#two-straight-rims)): `None` where the points
+/// off the rims, those of the second patch taken through the line, span half a turn or more.
+/// The first patch lies on the side of its normal.
+fn midway(p: [&Patch<'_>; 2], line: &Chord) -> Option<Plane> {
+    let all = || p[0].away(line, 1.0).chain(p[1].away(line, -1.0));
+    let mut sum = Vec3::new(0.0, 0.0, 0.0);
+    for d in all() {
+        sum += d?;
+    }
+    let mid = Vec3::from(sum.normalized()?);
+    let side = line.dir.cross(mid);
+    let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+    for d in all() {
+        let d = d?;
+        let turn = fmath::atan2(d.dot(side), d.dot(mid));
+        (lo, hi) = (lo.min(turn), hi.max(turn));
+    }
+    // Half a turn or more has no plane beside it; [`Patch::stand`] refuses one that is not clear.
+    if hi - lo >= core::f64::consts::PI {
+        return None;
+    }
+    let turn = 0.5 * (lo + hi);
+    let n = mid * fmath::cos(turn) + side * fmath::sin(turn);
+    Some(Plane {
+        n: [n.x, n.y, n.z],
+        p0: [line.from.x, line.from.y, line.from.z],
+    })
+}
+
 /// How a patch stands on a plane ([`Patch::stand`]).
 #[derive(Clone, Copy, Debug)]
 struct Stand {
@@ -559,6 +675,41 @@ pub(super) fn boundary_plane(
             let (x, y) = if of_b { (other, by) } else { (by, other) };
             let (ax, ay) = if of_b { (sb, sa) } else { (sa, sb) };
             if let Some(t) = answer([x, y], [ax, ay], s, tol, swap, budget, stop)? {
+                return Ok(Some(t));
+            }
+        }
+    }
+    // Straight rims have no plane of their own. Where two lie on one line, the plane through it
+    // midway between the patches is asked. The ends of the rims are looked at for every pair of
+    // sides, no more than sixteen; a row or a net is paid for before it is read.
+    // perf: both rows, then both nets three times over, for two sides whose ends are on one line.
+    for x in &pa {
+        let Some(line) = x.chord() else {
+            continue;
+        };
+        for y in &pb {
+            let off = line.rounding(x, y, tol);
+            let ends_on = |c: Chord| line.distance(c.from) <= off && line.distance(c.to) <= off;
+            if !y.chord().is_some_and(ends_on) {
+                continue;
+            }
+            stop.check()?;
+            budget.charge(points_read(x.along.len(), y.along.len()))?;
+            if !(x.lies_on(&line, off) && y.lies_on(&line, off)) {
+                continue;
+            }
+            let net = |p: &Patch<'_>| p.along.len().saturating_mul(p.across.len());
+            budget.charge(points_read(net(x), net(y)))?;
+            let Some(plane) = midway([x, y], &line) else {
+                continue;
+            };
+            let Some(sx) = x.stand(&plane, None) else {
+                continue;
+            };
+            let Some(sy) = y.stand(&plane, Some(sx.sign)) else {
+                continue;
+            };
+            if let Some(t) = answer([x, y], [sx, sy], s, tol, swap, budget, stop)? {
                 return Ok(Some(t));
             }
         }

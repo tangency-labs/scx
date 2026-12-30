@@ -15,7 +15,7 @@ use scx_surface::{Cone, Sphere, Surface};
 
 use crate::body::volume_sign;
 use crate::closure;
-use crate::face::FaceIntegral;
+use crate::face::{FaceIntegral, debt};
 use crate::integrand::{MONOMIALS, Set};
 use crate::kronrod::MAX_COMPONENTS;
 use crate::moved::{off_rigid, times, turned};
@@ -261,7 +261,7 @@ impl Axial {
             r.edges = world.edges;
             r.area_owed = world.area_owed;
         }
-        r.owed = r.owed.or(world.owed);
+        r.owed = debt(r.owed, world.owed);
     }
 
     /// `strips` is the area of the strips between `face`'s trims and its edges, each as wide as its

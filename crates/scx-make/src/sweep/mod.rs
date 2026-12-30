@@ -74,6 +74,7 @@ pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;
 mod placed;
+mod ring;
 mod sized;
 mod started;
 mod touch;
@@ -1834,6 +1835,7 @@ fn skin_route(
             along::carry(path, plane, &first, shape, res)?;
             let reach = along::Reach::of(shape, profile.outer(), &lift, (at, placed), zone);
             along::clear_of_axes(path, &reach, !parallel, zone)?;
+            along::clear_of_coils(path, &reach, cx)?;
             false
         }
         // a rail sizes the profile as it goes: only the arcs' turns are read up front
@@ -2300,8 +2302,11 @@ fn screwed(
 ///   holds its tangent; [`LawFault::SizedPast`] for a leaning profile sized so fast that its
 ///   sections pass one another, its walls not shown clear), a shape's [`Refusal::Law`] between the stations,
 ///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
-///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`], and the
-///   skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
+///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`],
+///   [`Refusal::CoilsMeet`] (by shape laws, along a helix of more than one turn, where the
+///   outer walls of neighbouring coils are found to cross: a sampled search, so what it misses
+///   builds; [`Unsupported::CrossingWork`] where the budget runs out first), and the skin's
+///   ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
 /// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
 ///   for shape laws along a smooth open path, [`Unsupported::HelixPiece`],
 ///   [`Refusal::Placement`] (a parallel profile only off the path's start), a

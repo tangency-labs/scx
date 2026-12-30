@@ -73,8 +73,9 @@ pub use rail::{
     RailError, RailJoint, RailKnot, RailSpan, RailSweep, SURFACE_EXTENSION, SpanEnd, StationSides,
     ValleyLune, move_lifted, rail_curve, rail_curve_closed, span_lifted,
 };
-pub(crate) use section::order_of;
+pub(crate) use section::form::Crossing;
 pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
+pub(crate) use section::{crossing_of, order_of};
 
 mod arc_length;
 mod breaks;
@@ -641,6 +642,77 @@ pub enum Fullness {
     Unimodal,
     /// The section's radius of curvature at its middle (parameter 1/2) is this length.
     MiddleRadius(Length),
+    /// The section starts further from the edge than the circular round it stands in for, by the
+    /// lead-in, and passes through the middle of that round ([`LeadIn`]).
+    LeadIn(LeadIn),
+}
+
+/// The length of a lead-in, `0.2..=3`: how much further from the edge a smooth section starts than
+/// the circular round whose middle it touches ([`Fullness::LeadIn`]). At 1, the usual one, it
+/// starts 1.91 times as far out, at 0.2 1.182 times and at 3 3.73 times ([`LeadIn::reach`]): a
+/// longer one turns more gently, a shorter one needs less room.
+///
+/// The blend's size stays the ball whose feet are the rails, as for every section. That ball is
+/// [`LeadIn::ball`] of the circle touched. Between two planes both hold exactly: where the section
+/// starts, and that its middle is the circle's; so they do at a rim whose sections are straight.
+/// Beside a support that bends across the round the weight is the one two planes at the feet's
+/// normals would have. The section is drawn to where those planes meet, which is not the edge: it
+/// misses the middle of the circular round, by more the larger the ball, and can pass outside the
+/// supports' own edge. `scx_blend` refuses a lead-in there.
+///
+/// A second-order section's curvature climbs from each support to one peak, in the middle, between
+/// planes that meet at up to a right angle or a little more. On a very open edge it has two faint
+/// peaks: at 150 degrees the middle's curvature is 0.97 of the peak's at length 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeadIn(f64);
+
+impl LeadIn {
+    /// The shortest and the longest.
+    pub const RANGE: [f64; 2] = [0.2, 3.0];
+
+    /// The usual one, of length 1.
+    pub const USUAL: Self = Self(1.0);
+
+    /// The lead-in of `length`.
+    ///
+    /// # Errors
+    ///
+    /// [`SectionError::LeadInOutOfRange`] for a length outside [`LeadIn::RANGE`].
+    pub fn new(length: f64) -> Result<Self, SectionError> {
+        let [least, most] = Self::RANGE;
+        if (least..=most).contains(&length) {
+            Ok(Self(length))
+        } else {
+            Err(SectionError::LeadInOutOfRange { length })
+        }
+    }
+
+    /// The length.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// How many times as far from the edge the section starts as the circular round it touches:
+    /// `1 + 0.91 length`.
+    #[must_use]
+    pub fn reach(self) -> f64 {
+        section::lead_in::reach(self.0)
+    }
+
+    /// The radius of the ball whose feet are the rails of the section touching a circle of radius
+    /// `touched`: the size of its blend.
+    #[must_use]
+    pub fn ball(self, touched: Length) -> Length {
+        touched * self.reach()
+    }
+
+    /// The radius of the circle touched by the section whose rails are the feet of a ball of
+    /// radius `ball` ([`LeadIn::ball`]'s inverse).
+    #[must_use]
+    pub fn touched(self, ball: Length) -> Length {
+        Length::from_mm(ball.mm() / self.reach())
+    }
 }
 
 /// A conic section's shape factor, `0 < rho < 1` (`1/2` a parabola, `√2 - 1` the circle
@@ -1508,6 +1580,11 @@ pub enum SectionError {
         /// The value given.
         rho: f64,
     },
+    /// A lead-in's length is outside [`LeadIn::RANGE`].
+    LeadInOutOfRange {
+        /// The length given.
+        length: f64,
+    },
     /// The radii to the feet coincide or are opposite: no wedge, no apex.
     NoWedge {
         /// The cosine of the angle between the radii.
@@ -1542,7 +1619,9 @@ impl SectionError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::RhoOutOfRange { .. } | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
+            Self::RhoOutOfRange { .. }
+            | Self::LeadInOutOfRange { .. }
+            | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
             Self::NoWedge { .. }
             | Self::WeightUndecided { .. }
             | Self::NoJet { .. }
@@ -1555,6 +1634,7 @@ impl SectionError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::RhoOutOfRange { .. } => "section_rho_out_of_range",
+            Self::LeadInOutOfRange { .. } => "section_lead_in_out_of_range",
             Self::NoWedge { .. } => "section_no_wedge",
             Self::WeightUndecided { .. } => "section_weight_undecided",
             Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
@@ -1568,6 +1648,10 @@ impl fmt::Display for SectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RhoOutOfRange { rho } => write!(f, "the conic's rho {rho} is not inside (0, 1)"),
+            Self::LeadInOutOfRange { length } => {
+                let [least, most] = LeadIn::RANGE;
+                write!(f, "the lead-in {length} is not between {least} and {most}")
+            }
             Self::NoWedge { cos } => {
                 write!(f, "the radii to the feet make no wedge (cosine {cos})")
             }

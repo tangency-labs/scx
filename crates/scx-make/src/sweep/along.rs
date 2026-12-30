@@ -59,6 +59,7 @@
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
@@ -88,6 +89,8 @@ use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
 use crate::sweep::within::{Within, part};
+
+mod coils;
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -2149,26 +2152,32 @@ pub(super) enum Reach<'a> {
     /// carried by the rotation-minimising rule) turns it about the path, so any point may
     /// come to face the axis.
     Every(f64),
-    /// An untwisted profile carried by the rotation-minimising frame (PF1788): along an arc
-    /// piece the frame turns with the tangent about the arc's axis, so the direction towards
-    /// the axis stands still in the profile and only the reach along it counts. The outer
-    /// loop `outer` drawn in the plane put in space by `lift`, its placements at the stations
-    /// `at` (every piece's ends among them, as [`short_pieces`] reads them); `every` is the
-    /// all-direction reach, for helix pieces (the frame turns against the principal normal
-    /// there).
-    Towards {
-        outer: &'a [Segment],
-        lift: &'a dyn Fn(Point2) -> Point3,
-        stations: (&'a [f64], &'a [Placement]),
-        every: f64,
-        zone: f64,
-    },
+    /// A profile carried by shape laws. An untwisted one carried by the rotation-minimising
+    /// frame (PF1788): along an arc piece the frame turns with the tangent about the arc's axis,
+    /// so the direction towards the axis stands still in the profile and only the reach along it
+    /// counts. Any other reaches as [`Reach::Every`].
+    Carried(Carriage<'a>),
+}
+
+/// A profile carried by shape laws, for the readings of its place along a path.
+#[derive(Clone, Copy)]
+pub(super) struct Carriage<'a> {
+    shape: Shape,
+    /// The outer loop, drawn in the plane put in space by `lift`.
+    outer: &'a [Segment],
+    lift: &'a dyn Fn(Point2) -> Point3,
+    /// Its placements at the stations (every piece's ends among them, as [`short_pieces`] reads
+    /// them).
+    stations: (&'a [f64], &'a [Placement]),
+    /// The reach in every direction at its largest, for helix pieces (the frame turns against
+    /// the principal normal there).
+    every: f64,
+    zone: f64,
 }
 
 impl Reach<'_> {
-    /// The reach the profile carried by `shape` makes along a path: [`Reach::Towards`] for
-    /// the untwisted perpendicular carry, else [`Reach::Every`] of `outer`'s farthest point
-    /// at the largest scale.
+    /// The reach the profile carried by `shape` makes along a path, `outer`'s farthest point at
+    /// the largest scale its reach in every direction.
     pub(super) fn of<'a>(
         shape: &Shape,
         outer: &'a [Segment],
@@ -2176,18 +2185,14 @@ impl Reach<'_> {
         stations: (&'a [f64], &'a [Placement]),
         zone: f64,
     ) -> Reach<'a> {
-        let every = farthest(outer) * shape.end_scale.max(1.0);
-        if shape.twist == 0.0 && shape.orientation == Orientation::Perpendicular {
-            Reach::Towards {
-                outer,
-                lift,
-                stations,
-                every,
-                zone,
-            }
-        } else {
-            Reach::Every(every)
-        }
+        Reach::Carried(Carriage {
+            shape: *shape,
+            outer,
+            lift,
+            stations,
+            every: farthest(outer) * shape.end_scale.max(1.0),
+            zone,
+        })
     }
 
     /// The most the profile reaches towards the axis of the arc piece over `[f0, f1]` of the
@@ -2207,16 +2212,20 @@ impl Reach<'_> {
         centre: Point3,
         axis: Vec3,
     ) -> Result<f64, MakeError> {
-        let Reach::Towards {
+        let Reach::Carried(Carriage {
+            shape,
             outer,
             lift,
             stations: (at, placed),
             zone,
             ..
-        } = *self
+        }) = *self
         else {
             return Ok(self.every());
         };
+        if shape.twist != 0.0 || shape.orientation != Orientation::Perpendicular {
+            return Ok(self.every());
+        }
         let o = lift(Point2::new(0.0, 0.0));
         let (x, y) = (
             lift(Point2::new(1.0, 0.0)) - o,
@@ -2241,7 +2250,7 @@ impl Reach<'_> {
 
     const fn every(&self) -> f64 {
         match *self {
-            Reach::Every(r) | Reach::Towards { every: r, .. } => r,
+            Reach::Every(r) | Reach::Carried(Carriage { every: r, .. }) => r,
         }
     }
 }
@@ -2312,6 +2321,28 @@ pub(super) fn clear_of_axes(
         }
     }
     Ok(())
+}
+
+/// Along every helix of more than one turn, the coils of a profile carried by shape laws keep
+/// clear of each other, as far as the search in module `coils` finds. It is paid from the step's
+/// budget.
+///
+/// # Errors
+///
+/// [`Refusal::CoilsMeet`]; [`Unsupported::CrossingWork`] where the budget runs out first;
+/// [`MakeError::Stopped`].
+pub(super) fn clear_of_coils(
+    path: &Path,
+    largest: &Reach<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(), MakeError> {
+    let Reach::Carried(carried) = largest else {
+        return Ok(());
+    };
+    let mut budget = cx.budget();
+    let read = coils::clear(path, carried, &mut coils::Spend::new(&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    read
 }
 
 /// Every piece moves each profile vertex (and the path's own point) provably farther than the

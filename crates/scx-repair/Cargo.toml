@@ -15,26 +15,26 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # the geometry a heal rebuilds; scx-num's intervals and units; scx-nurbs's curves, whose
 # control points a heal moves and cuts, and whose Approach is the side the rebuild
 # reads a NURBS normal from.
-scx-base = { path = "../scx-base", version = "=0.5.0" }
-scx-brep = { path = "../scx-brep", version = "=0.5.0" }
+scx-base = { path = "../scx-base", version = "=0.6.0" }
+scx-brep = { path = "../scx-brep", version = "=0.6.0" }
 # The vertices' enclosing ball, the size a fill's tolerance is taken from (PF2023).
-scx-algo = { path = "../scx-algo", version = "=0.5.0" }
+scx-algo = { path = "../scx-algo", version = "=0.6.0" }
 # The gaps an edge is held over and the clearance of its raised tube are the check's
 # (`hold_gaps`, the pin's `heal::bad_gaps`).
-scx-check = { path = "../scx-check", version = "=0.5.0" }
-scx-curve = { path = "../scx-curve", version = "=0.5.0" }
+scx-check = { path = "../scx-check", version = "=0.6.0" }
+scx-curve = { path = "../scx-curve", version = "=0.6.0" }
 # A hole off one plane is filled by scx-make's Coons or n-sided patch (MK11, RP6).
-scx-make = { path = "../scx-make", version = "=0.5.0" }
+scx-make = { path = "../scx-make", version = "=0.6.0" }
 # The faces' height jets a G2 isoparametric fill reads (PF1848).
-scx-forms = { path = "../scx-forms", version = "=0.5.0" }
-scx-num = { path = "../scx-num", version = "=0.5.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.5.0" }
+scx-forms = { path = "../scx-forms", version = "=0.6.0" }
+scx-num = { path = "../scx-num", version = "=0.6.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.6.0" }
 # The normals a patch's join to its neighbours is proved tangent by, enclosed (RP6); the
 # rebuild's tests put faces on NURBS forms and perturb them.
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.5.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.6.0" }
 # The sew within a gap is scx-stitch's, widened (RP5).
-scx-stitch = { path = "../scx-stitch", version = "=0.5.0" }
-scx-surface = { path = "../scx-surface", version = "=0.5.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.6.0" }
+scx-surface = { path = "../scx-surface", version = "=0.6.0" }
 
 [dev-dependencies]
 # PF5451: the tests put faces on NURBS with scx-bodyq's twin.

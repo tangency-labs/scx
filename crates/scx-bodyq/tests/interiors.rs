@@ -12,15 +12,18 @@
     clippy::indexing_slicing
 )]
 
-use scx_bodyq::{Interiors, contact};
+use scx_bodyq::{Interiors, contact, round_range_along};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Aim;
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude};
+use scx_surface::{Aim, Surface};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, bored_cone, cone, countersink, cylinder, extrude,
+};
 
 fn doc() -> Document {
     Document::default()
@@ -429,4 +432,132 @@ fn a_tenon_flush_in_a_window_of_a_plate_with_bolt_holes_only_touches_it() {
     assert_eq!(interiors(&plate, &tenon), Interiors::Disjoint);
     let pushed = boxed([-0.05, 0.0, 0.0], [18.0, 18.0, 12.0]);
     assert_eq!(interiors(&plate, &pushed), Interiors::Overlap);
+}
+
+/// A rod and a frustum standing on a cube, the seam on three sides, with the axes as written and at
+/// an angle to the coordinates, near and 1000 mm out: they only touch, however they lie. By their
+/// axis they reach from the cube's top up, where each coordinate taken by itself says that they
+/// reach into it (issue 1059). Set a hundredth into the top they are never called apart.
+#[test]
+fn a_rod_standing_on_a_cube_at_an_angle_only_touches_it() {
+    let tilted = (Vec3::new(0.3, -0.5, 0.8), Vec3::new(0.7, 0.6, 0.1));
+    for (origin, (z, x)) in [
+        ([0.0; 3], (Vec3::Z, Vec3::X)),
+        ([0.0; 3], tilted),
+        ([600.0, -640.0, 480.0], tilted),
+    ] {
+        let own = Frame::new(Point3::from_array(origin), z, x).unwrap();
+        let place = |p: [f64; 3], x: [f64; 2]| {
+            let dir = |d: [f64; 3]| {
+                let (x, y, z): (Vec3, Vec3, Vec3) =
+                    (own.x().into(), own.y().into(), own.z().into());
+                x * d[0] + y * d[1] + z * d[2]
+            };
+            Frame::new(
+                own.origin() + dir(p),
+                own.z().into(),
+                dir([x[0], x[1], 0.0]),
+            )
+            .unwrap()
+        };
+        let cube = block(&place([0.0; 3], [1.0, 0.0]), [mm(10.0); 3], &doc())
+            .unwrap()
+            .body;
+        for seam in [[1.0, 0.0], [0.0, 1.0], [-0.6, 0.8]] {
+            for (foot, touches) in [(10.0, true), (9.99, false)] {
+                let f = place([5.0, 5.0, foot], seam);
+                let rod = cylinder(&f, mm(2.0), mm(3.0), &doc()).unwrap().body;
+                let frustum = cone(&f, [mm(2.0), mm(1.0)], mm(3.0), &doc()).unwrap().body;
+                for body in [rod, frustum] {
+                    if !touches {
+                        not_disjoint(&cube, &body, "sunk");
+                        continue;
+                    }
+                    assert_eq!(interiors(&cube, &body), Interiors::Disjoint);
+                    assert_eq!(interiors(&body, &cube), Interiors::Disjoint);
+                    let up: Vec3 = own.z().into();
+                    let level = up.dot(own.origin().to_vec()) + foot;
+                    let mut round = 0;
+                    for face in body.faces() {
+                        let Some(r) = round_range_along(face, up) else {
+                            continue;
+                        };
+                        round += 1;
+                        assert!((r.lo - level).abs() < 1e-9, "{r:?} from {level}");
+                        assert!((r.hi - level - 3.0).abs() < 1e-9, "{r:?} from {level}");
+                    }
+                    assert_eq!(round, 1);
+                }
+            }
+        }
+    }
+}
+
+/// The range by the axis holds the face in every direction: points of a rod's and a frustum's wall
+/// all round and at all heights lie in it, and of a bore's and a countersink's, whose heights run
+/// down their frames' axes.
+#[test]
+fn the_range_of_a_round_face_by_its_axis_holds_the_face() {
+    let f = Frame::new(
+        Point3::new(3.0, -7.0, 11.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(0.7, 0.6, 0.1),
+    )
+    .unwrap();
+    let rod = cylinder(&f, mm(2.0), mm(3.0), &doc()).unwrap().body;
+    let frustum = cone(&f, [mm(2.0), mm(0.5)], mm(3.0), &doc()).unwrap().body;
+    let bored = bored_cone(&f, mm(4.0), mm(1.0), mm(3.0), &doc()).unwrap();
+    let sunk = countersink(&f, [mm(2.0), mm(1.0)], mm(3.0), mm(5.0), &doc());
+    let sunk = sunk.unwrap().body;
+    let mut turned = [0; 2];
+    // a mirrored one keeps its frame, and its heights run the other way
+    let mirrored = |b: &Brep| {
+        let mirror = Affine::reflection(f.origin(), Vec3::new(1.0, 1.0, 2.0)).unwrap();
+        let mut d = b.edit();
+        d.transform(&mirror, &doc()).unwrap();
+        d.finish(&doc()).unwrap().0
+    };
+    for (body, walls) in [
+        (mirrored(&rod), 1),
+        (mirrored(&frustum), 1),
+        (rod, 1),
+        (frustum, 1),
+        (bored, 2),
+        (sunk, 2),
+    ] {
+        for face in body.faces() {
+            match face.surface() {
+                Surface::Cylinder(c) if c.sense() == Sense::Reversed => turned[0] += 1,
+                Surface::Cone(c) if c.sense() == Sense::Reversed => turned[1] += 1,
+                _ => {}
+            }
+        }
+        for d in [
+            Vec3::X,
+            Vec3::new(0.0, -2.0, 0.0),
+            Vec3::new(0.4, 0.1, -0.7),
+            f.x().into(),
+            f.z().into(),
+        ] {
+            let mut read = 0;
+            for face in body.faces() {
+                let Some(r) = round_range_along(face, d) else {
+                    continue;
+                };
+                let uv = face.uv_box().unwrap();
+                for i in 0..=16 {
+                    for j in 0..=4 {
+                        let (s, t) = (f64::from(i) / 16.0, f64::from(j) / 4.0);
+                        let (lo, hi) = (uv.min(), uv.max());
+                        let at = Point2::new(lo.x + s * (hi.x - lo.x), lo.y + t * (hi.y - lo.y));
+                        let z = d.dot(face.surface().point(at).to_vec());
+                        assert!(r.lo <= z && z <= r.hi, "{z} in {r:?}");
+                        read += 1;
+                    }
+                }
+            }
+            assert_eq!(read, 85 * walls);
+        }
+    }
+    assert_eq!(turned, [2; 2]);
 }

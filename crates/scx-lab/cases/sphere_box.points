@@ -1395,6 +1395,50 @@ point slab_both_nurbs
   pin {"area":1801.1462985660328,"edges":52,"faces":23,"outcome":"valid","rank":4,"vertices":32,"volume":3166.2159392764306}
   expect match
 
+point slab_top_half
+  note The box of slab_both, its top rounded 3, half its side, junction and uprights 1.65: the four top rounds meet in one point. Issue 1483 gives 3132.047358456 for both kernels. scx builds it with a warning at that volume. Open: the pin's area is not recorded; compare both when the pin is asked again.
+  row PF6656
+  mode sample
+  param angle 0.0
+  param base slab
+  param blend round
+  param d 6.0
+  param edges both
+  param fillet 1.65
+  param fillet_top on
+  param later 0.0
+  param nurbs off
+  param poles vertical
+  param rise 8.0
+  param sink 1.0
+  param top_fillet 3.0
+  param w 6.0
+  pin {"area":null,"outcome":"valid","rank":4,"volume":3132.047358456}
+  expect known
+  scx {"area":1759.0604615671377,"edges":60,"faces":26,"outcome":"warned","rank":3,"vertices":37,"volume":3132.047358456223}
+
+point slab_top_half_nurbs
+  note NURBS twin of slab_top_half: the box of slab_both, its top rounded 3, half its side, junction and uprights 1.65: the four top rounds meet in one point. Issue 1483 gives 3132.047358456 for both kernels. scx builds it with a warning at that volume. Open: the pin's area is not recorded; compare both when the pin is asked again.
+  row PF6656
+  mode sample
+  param angle 0.0
+  param base slab
+  param blend round
+  param d 6.0
+  param edges both
+  param fillet 1.65
+  param fillet_top on
+  param later 0.0
+  param nurbs on
+  param poles vertical
+  param rise 8.0
+  param sink 1.0
+  param top_fillet 3.0
+  param w 6.0
+  pin {"area":null,"outcome":"valid","rank":4,"volume":3132.047358456}
+  expect known
+  scx {"area":1759.0604615494588,"edges":60,"faces":26,"outcome":"warned","rank":3,"vertices":37,"volume":3132.0473592019143}
+
 point slab_both_no_room
   note The box of slab_both with every round 2.99998: 4e-5 of each side is left between the uprights' rounds, under ten tolerances. On the stored planes the one pass is the ball's own torus and builds; on the NURBS images the corner needs the two passes, whose second has no room, so it is refused by name (blend_roll_refused).
   row PF6656

@@ -9246,7 +9246,7 @@ fn held_below(v: Ivl, p: Point3, at: Point3, r: f64, offset: f64) -> Ivl {
 }
 
 /// A point box as three intervals.
-fn boxed(p: Point3<Ivl>) -> [Ivl; 3] {
+pub(crate) fn boxed(p: Point3<Ivl>) -> [Ivl; 3] {
     [p.x, p.y, p.z]
 }
 
@@ -9261,7 +9261,7 @@ fn boxes_far(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
 }
 
 /// A lower bound on the distance from `p` to the box `bx`.
-fn box_lower(p: Point3, bx: &[Ivl; 3]) -> f64 {
+pub(crate) fn box_lower(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let gap = |c: f64, i: Ivl| (i.lo - c).max(c - i.hi).max(0.0);
     let [x, y, z] = bx;
     let [gx, gy, gz] = [gap(p.x, *x), gap(p.y, *y), gap(p.z, *z)];

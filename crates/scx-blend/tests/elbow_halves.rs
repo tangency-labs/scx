@@ -15,9 +15,10 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
@@ -106,7 +107,23 @@ const ASKED: [(&str, [bool; 2]); 3] = [
 /// solid), and its count of findings left undecided. Those where the round vanishes at the
 /// tangent points are row PF2295's.
 fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) -> (Brep, usize) {
+    halves_by(b, asked, size, section, Proofs::Prove, what)
+}
+
+/// [`halves`] proved or sampled as `proofs` says.
+fn halves_by(
+    b: &Brep,
+    asked: [bool; 2],
+    size: Size,
+    section: Section,
+    proofs: Proofs,
+    what: &str,
+) -> (Brep, usize) {
     let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = plain.cx(&doc);
+    let settings = cx.settings.with_proofs(proofs);
+    let cx = &mut Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
     let mut edges = Vec::new();
     let mut sides = Vec::new();
     if asked[1] {
@@ -121,8 +138,7 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
         size,
         section,
     };
-    let done =
-        blend(b, &[ask], &mut PlainCx::new().cx(&doc)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let done = blend(b, &[ask], cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
     faces.sort_unstable();
     faces.dedup();
@@ -275,15 +291,20 @@ const TAPER_SLACK: f64 = 2e-5 * TAPERED_HALF;
 /// chamfer adds ([`TAPERED_HALF`]), the outer half's what the held one cuts ([`CUT_HALF`]).
 fn chamfers_as_one_face(layout: usize) {
     let (name, tubes) = LAYOUTS[layout];
-    let b = cut_elbow(tubes);
+    chamfers(name, &cut_elbow(tubes), Proofs::Prove);
+}
+
+/// [`chamfers_as_one_face`] of the cut elbow `b`, proved or sampled as `proofs` says.
+fn chamfers(name: &str, b: &Brep, proofs: Proofs) {
     let elbow = truth_halves(R, BEND, 1.0, [false, false]);
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked} chamfer");
-        let (done, _) = halves(
-            &b,
+        let (done, _) = halves_by(
+            b,
             which,
             Size::Chamfer(Chamfer::Equal(Length::from_mm(0.5))),
             Section::Chord,
+            proofs,
             &what,
         );
         let adds = volume(&done) - elbow;
@@ -309,6 +330,101 @@ fn a_half_chamfers_as_one_face_with_the_seams_at_the_tangent_points() {
 #[test]
 fn a_half_chamfers_as_one_face_with_the_seams_apart() {
     chamfers_as_one_face(2);
+}
+
+/// Degrees from a tangent point to a tube's seam, round the tube: under 0.35 of them the tubes
+/// part by less than [`SMOOTH`] all the way from the tangent point to the seam (issue #1378).
+const BESIDE: [f64; 5] = [0.0, 0.1, 0.25, 0.5, 1.0];
+
+/// The elbow whose first tube, or each, has its seam `off` degrees past a tangent point, each
+/// its own.
+fn seams_beside(off: f64, both: bool) -> Brep {
+    let off = off.to_radians();
+    let other = if both { -FRAC_PI_2 + off } else { 0.5 };
+    elbow_of(Tube::Made, R, BEND, FRAC_PI_2 + off, other)
+}
+
+/// Each tangent point is found however close the seam that cuts the joint beside it, once, and
+/// not where the seam goes through it: `crease_turns` places a turn there and none on the pieces
+/// of the cut joint. The nearest seams are a tenth and a hundredth of a degree off, 0.0175 and
+/// 0.0017 along the joint.
+#[test]
+fn the_joint_turns_over_beside_a_seam_however_near() {
+    let turns = |b: &Brep| -> Vec<Point3> {
+        let of = |e| {
+            let (mut w, stop) = (Budget::unlimited(), Stop::new());
+            scx_bodyq::crease_turns(b, e, SMOOTH, &mut w, &stop).unwrap()
+        };
+        joint(b, BEND)
+            .into_iter()
+            .flat_map(|e| of(e).turns.into_iter().map(|(_, p)| p))
+            .collect()
+    };
+    for off in [&BESIDE[..], &[0.01, 0.02, 0.05]].concat() {
+        for (off, both) in [(off, false), (-off, false), (off, true), (-off, true)] {
+            let b = seams_beside(off, both);
+            let mut at = turns(&b);
+            at.sort_by(|p, q| p.y.total_cmp(&q.y));
+            let mut want = vec![Point3::new(0.0, -R, 0.0), Point3::new(0.0, R, 0.0)];
+            // a seam through a tangent point ends an edge there
+            if off == 0.0 {
+                want.truncate(usize::from(!both));
+            }
+            assert_eq!(at.len(), want.len(), "{off}, both {both}: {at:?}");
+            for (p, q) in at.iter().zip(&want) {
+                assert!(p.distance(*q) < 1e-9, "{off}, both {both}: {p:?}");
+            }
+            assert_eq!(turns(&cut_joint(b, BEND)), [], "{off}, both {both}: cut");
+        }
+    }
+}
+
+/// The halves chamfered with a seam `off` degrees beside a tangent point, before it and past it,
+/// on one tube and on both: the body of any other seams, proved and sampled.
+fn chamfers_beside(off: f64) {
+    for off in [off, -off] {
+        for (both, proofs) in [
+            (true, Proofs::Prove),
+            (true, Proofs::Sample),
+            (false, Proofs::Prove),
+        ] {
+            let b = cut_joint(seams_beside(off, both), BEND);
+            chamfers(
+                &format!("{off} beside, both {both}, {proofs:?}"),
+                &b,
+                proofs,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_a_tenth_of_a_degree_beside_its_end() {
+    chamfers_beside(BESIDE[1]);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_a_quarter_of_a_degree_beside_its_end() {
+    chamfers_beside(BESIDE[2]);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_half_a_degree_beside_its_end() {
+    chamfers_beside(BESIDE[3]);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_a_degree_beside_its_end() {
+    chamfers_beside(BESIDE[4]);
+}
+
+/// One tube's seam through a tangent point and the other's far off, proved and sampled.
+#[test]
+fn a_half_chamfers_as_one_face_with_a_seam_at_one_of_its_ends() {
+    let b = cut_joint(seams_beside(BESIDE[0], false), BEND);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        chamfers(&format!("at one end, {proofs:?}"), &b, proofs);
+    }
 }
 
 /// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`), on the

@@ -32,7 +32,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
 use scx_surface::{
-    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Ray, Side, Sphere, Surface,
+    Cone, Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Ray, Side, Sphere, Surface,
     extend_to_hold, geodesic_end, geodesic_from, geodesic_offset,
 };
 
@@ -821,4 +821,53 @@ fn a_net_is_continued_past_a_side_beside_the_edge_where_a_geodesic_leaves_by_it(
         .point(scx_num::vector2d::Point2::new(0.65, -0.25));
     assert!(p.distance(Point3::new(5.0, -2.0, 0.0)) < 1e-12);
     assert_eq!(hold(&[ray(8.0, 4.0, 1.0, 0.0, 1.0)]).to, bx);
+}
+
+/// Issue #1252, t9: the rims of a turned cylinder and a turned cone offset along the wall, in 40 places. The
+/// feet of a rim lie a rounding to either side of the box's own side, and were `NoFoot` where that is
+/// outside. Up the wall a rim goes to the circle the distance along a ruling from it; off the wall it
+/// leaves the surface, and a circle a real way past the rim still has no foot.
+#[test]
+fn a_faces_own_rim_is_offset_wherever_the_face_lies() {
+    let over = Extent1d::new(0.0, std::f64::consts::TAU).unwrap();
+    for i in 0..40 {
+        let k = f64::from(i);
+        let o = Point3::new(0.37 * k - 3.0, 1.7 - 0.21 * k, 0.113 * k * k);
+        let z = Vec3::new((0.3 * k).sin(), (0.7 * k).cos(), 0.9);
+        let z = z.normalized().unwrap().as_vec();
+        let at = |h: f64| Frame::new(o + z * h, z, Vec3::new(1.0, 0.2, 0.1)).unwrap();
+        let (r, high) = (5.0 + 0.13 * k, 7.0);
+        for lean in [0.0, (2.0 - r) / high] {
+            let s = if lean == 0.0 {
+                Surface::Cylinder(Cylinder::new(at(0.0), mm(r), Sense::Forward).unwrap())
+            } else {
+                Surface::Cone(Cone::new(at(0.0), mm(r), lean.atan(), Sense::Forward).unwrap())
+            };
+            let period = s.domain().u.period().unwrap();
+            let dom = Extent2d::from_bounds(0.0, 0.0, period, high).unwrap();
+            let circle = |h: f64| {
+                let c = Circle::new(at(h), mm(r + lean * h), Sense::Forward);
+                Curve::Circle(c.unwrap())
+            };
+            for (rim, up) in [(0.0, 1.0), (high, -1.0)] {
+                // 0.5 along a ruling.
+                let to = rim + up * 0.5 / lean.hypot(1.0);
+                let name = format!("{i}, lean {lean}, rim {rim}");
+                let both = [Side::Left, Side::Right]
+                    .map(|side| offset(&s, &dom, &circle(rim), over, 0.5, side, 1e-5));
+                let made: Vec<_> = both.iter().filter_map(|m| m.as_ref().ok()).collect();
+                let off: Vec<_> = both.iter().filter_map(|m| m.as_ref().err()).collect();
+                assert_eq!(off, [&GeodesicOffsetError::LeavesSurface], "{name}");
+                for p in along(made[0], over) {
+                    let h = (p - o).dot(z);
+                    let from_axis = ((p - o) - z * h).length();
+                    assert!((h - to).abs() <= 1e-5, "{name}: {h} not {to}");
+                    assert!((from_axis - r - lean * to).abs() <= 1e-5, "{name}");
+                }
+                let past = circle(rim - up * 1e-3);
+                let past = offset(&s, &dom, &past, over, 0.5, Side::Left, 1e-5);
+                assert_eq!(past.unwrap_err(), GeodesicOffsetError::NoFoot, "{name}");
+            }
+        }
+    }
 }

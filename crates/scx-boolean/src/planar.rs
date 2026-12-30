@@ -305,6 +305,19 @@ pub(crate) fn face_region_reading(
     face_region_edges(face, side, frame, res, reads).map(|(region, _)| region)
 }
 
+/// [`face_region_reading`] with a hole left out, filled in, where `keeps` does not hold of its
+/// segments as the region would have them. A caller asks it for a place those holes do not reach.
+pub(crate) fn face_region_keeping(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    frame: &Frame,
+    res: Resolution,
+    reads: Reads,
+    keeps: &dyn Fn(&[Segment]) -> bool,
+) -> Result<Region, BooleanError> {
+    face_loops_edges(face, side, frame, res, reads, keeps).map(|(region, _)| region)
+}
+
 /// A face read as a region: the region, and each use's edge with the segment it reads as.
 type FaceReading = (Region, Vec<(EdgeId, Segment)>);
 
@@ -315,6 +328,18 @@ fn face_region_edges(
     frame: &Frame,
     res: Resolution,
     reads: Reads,
+) -> Result<FaceReading, BooleanError> {
+    face_loops_edges(face, side, frame, res, reads, &|_| true)
+}
+
+/// [`face_region_edges`] of the outer loop and the holes `keeps` holds of.
+fn face_loops_edges(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    frame: &Frame,
+    res: Resolution,
+    reads: Reads,
+    keeps: &dyn Fn(&[Segment]) -> bool,
 ) -> Result<FaceReading, BooleanError> {
     let zone = res.zone().mm();
     let id = face.id();
@@ -453,8 +478,11 @@ fn face_region_edges(
                 _ => return Err(unsupported(edge.id())),
             }
         }
-        loops.push(segs.iter().map(|&(_, seg)| seg).collect());
-        edges.extend(segs);
+        let run: Vec<Segment> = segs.iter().map(|&(_, seg)| seg).collect();
+        if loops.is_empty() || keeps(&run) {
+            loops.push(run);
+            edges.extend(segs);
+        }
     }
     let mut it = loops.into_iter();
     let Some(outer) = it.next() else {

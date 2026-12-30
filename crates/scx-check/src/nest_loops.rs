@@ -28,12 +28,13 @@
 //!
 //! The work charged is one unit per containment asked, and one per [`LOOKS`] boxes looked at to
 //! find whom to ask: those of the index as it is built, and each the search passes, hit or miss.
-//! Each is paid before it is done, and the stop is asked with it.
+//! Each is paid before it is done, and the stop is asked with it. [`loops_unnested_paid`] pays for
+//! reading the loops too: their uses, their splines' poles and every enclosure of a part of them.
 
 use core::ops::ControlFlow;
 
 use scx_algo::box_tree::BoxTree;
-use scx_brep::{Brep, Face, FaceRecord, LoopRecord, UseGeom, UvSide};
+use scx_brep::{Brep, Face, FaceRecord, LoopRecord, PaidRegion, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
@@ -63,7 +64,7 @@ pub(crate) fn run(
                 .charge(work.units())
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })
         };
-        let failed = unnested_paid(face.record(), pay, |_| {})?;
+        let failed = unnested_paid(face.record(), whole, pay, |_| {})?;
         out.extend(failed.into_iter().map(|f| Finding::LoopNotNested {
             face: face.id(),
             inner: f.inner,
@@ -84,6 +85,28 @@ pub fn loops_unnested(face: Face<'_>) -> bool {
     failed.iter().any(|f| f.side != UvSide::Near)
 }
 
+/// [`loops_unnested`] on a budget: every step is paid for before it is done, the stop asked with it,
+/// the reading of the loops too, each before it is copied. A loop of which one step alone would take some
+/// milliseconds is not read ([`PaidRegion`]), and nothing is proved of it.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`] and [`CheckError::Cancelled`].
+pub fn loops_unnested_paid(
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let pay = |work: Work| {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        budget
+            .charge(work.units())
+            .map_err(|e| CheckError::Exhausted { limit: e.limit })
+    };
+    let failed = unnested_paid(face.record(), PaidAlone::of, pay, |_| {})?;
+    Ok(failed.iter().any(|f| f.side != UvSide::Near))
+}
+
 /// An inner loop that is not nested.
 #[derive(Debug, PartialEq, Eq)]
 struct Failed {
@@ -101,13 +124,15 @@ enum Work {
     Ask,
     /// This many times [`LOOKS`] boxes looked at.
     Look(u64),
+    /// This many units of reading a loop, or a point against it ([`PaidRegion::read`]).
+    Read(u64),
 }
 
 impl Work {
     const fn units(self) -> u64 {
         match self {
             Self::Ask => 1,
-            Self::Look(n) => n,
+            Self::Look(n) | Self::Read(n) => n,
         }
     }
 }
@@ -138,9 +163,9 @@ fn unnested<E>(
 ) -> Result<Vec<Failed>, E> {
     let asked = |work| match work {
         Work::Ask => charge(1),
-        Work::Look(_) => Ok(()),
+        Work::Look(_) | Work::Read(_) => Ok(()),
     };
-    unnested_paid(rec, asked, |_| {})
+    unnested_paid(rec, whole, asked, |_| {})
 }
 
 /// Read up to one leaf's worth of boxes in loop order before asking for all the other
@@ -148,19 +173,22 @@ fn unnested<E>(
 const PREFIX: usize = 4;
 
 /// As [`unnested`], `pay` asked for all the work, and `queried` told how many hits each search of
-/// the index collected.
-fn unnested_paid<E>(
+/// the index collected. Each loop is read by `read`.
+fn unnested_paid<E, L: Lone, P: FnMut(Work) -> Result<(), E>>(
     rec: &FaceRecord,
-    mut pay: impl FnMut(Work) -> Result<(), E>,
+    read: impl Fn(&FaceRecord, &LoopRecord, &mut P) -> Result<L, E>,
+    mut pay: P,
     mut queried: impl FnMut(usize),
 ) -> Result<Vec<Failed>, E> {
     let mut out = Vec::new();
     if rec.loops.len() < 2 {
         return Ok(out);
     }
-    let alone: Vec<Alone> = rec.loops.iter().map(|lp| Alone::of(rec, lp)).collect();
+    let alone: Vec<L> = (rec.loops.iter())
+        .map(|lp| read(rec, lp, &mut pay))
+        .collect::<Result<_, E>>()?;
     // the outer loop, when the face has one: the first, turning counter-clockwise
-    let outer = alone.first().filter(|a| a.ccw == Some(true));
+    let outer = alone.first().filter(|a| a.ccw() == Some(true));
     let first_inner = usize::from(outer.is_some());
     let mut looks = Looks(0);
     // Keep the full scan if even one loop lacks an enclosure.
@@ -168,7 +196,7 @@ fn unnested_paid<E>(
         let mut boxes = Some(Vec::with_capacity(alone.len() - first_inner));
         for a in alone.iter().skip(first_inner) {
             looks.pay(1, &mut pay)?;
-            boxes = boxes.zip(a.rec.winding_box_of_lifts()).map(|(mut all, b)| {
+            boxes = boxes.zip(a.hull()).map(|(mut all, b)| {
                 all.push(b);
                 all
             });
@@ -198,7 +226,7 @@ fn unnested_paid<E>(
         };
         if let Some(o) = outer {
             pay(Work::Ask)?;
-            if let Some(side @ (UvSide::Outside | UvSide::Near)) = o.holds(p) {
+            if let Some(side @ (UvSide::Outside | UvSide::Near)) = o.holds(p, &mut pay)? {
                 out.push(Failed {
                     inner,
                     within: None,
@@ -319,7 +347,7 @@ fn collect<E>(
 
 /// Ask in loop order, paying only for the containments up to and including the first hit.
 fn first_holding<E>(
-    alone: &[Alone],
+    alone: &[impl Lone],
     indices: impl Iterator<Item = usize>,
     inner: usize,
     p: Point2,
@@ -330,7 +358,7 @@ fn first_holding<E>(
             && let Some(other) = alone.get(j)
         {
             pay(Work::Ask)?;
-            if other.holds(p) == Some(UvSide::Inside) {
+            if other.holds(p, pay)? == Some(UvSide::Inside) {
                 return Ok(Some(j));
             }
         }
@@ -338,7 +366,44 @@ fn first_holding<E>(
     Ok(None)
 }
 
-/// One loop of a face as a face record of its own, and which way it turns.
+/// One loop of a face as a face of its own.
+trait Lone {
+    /// Which way it turns: `Some(true)` counter-clockwise, `None` where that does not show.
+    fn ccw(&self) -> Option<bool>;
+
+    /// The box of the loop as it is drawn, on a periodic surface too.
+    fn hull(&self) -> Option<Extent2d>;
+
+    /// Where `p` lies against the region of a face of this one loop.
+    fn side<E>(
+        &self,
+        p: Point2,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E>;
+
+    /// Where `p` lies against the loop's inside: [`UvSide::Inside`] within it, `None` where
+    /// the loop's turning or the point's side does not show.
+    fn holds<E>(
+        &self,
+        p: Point2,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let side = self.side(p, pay)?;
+        Ok(side.zip(self.ccw()).map(|(side, ccw)| match (ccw, side) {
+            (_, UvSide::Near) => UvSide::Near,
+            (true, s) => s,
+            (false, UvSide::Inside) => UvSide::Outside,
+            (false, UvSide::Outside) => UvSide::Inside,
+        }))
+    }
+}
+
+/// The face of the one loop `lp` of `face`.
+fn lone(face: &FaceRecord, lp: &LoopRecord) -> FaceRecord {
+    FaceRecord::new(face.surface.clone(), face.sides, vec![lp.clone()])
+}
+
+/// A loop read whole, nobody asked.
 struct Alone {
     rec: FaceRecord,
     ccw: Option<bool>,
@@ -346,21 +411,70 @@ struct Alone {
 
 impl Alone {
     fn of(face: &FaceRecord, lp: &LoopRecord) -> Self {
-        let rec = FaceRecord::new(face.surface.clone(), face.sides, vec![lp.clone()]);
+        let rec = lone(face, lp);
         let ccw = rec.is_bounded_region();
         Self { rec, ccw }
     }
+}
 
-    /// Where `p` lies against the loop's inside: [`UvSide::Inside`] within it, `None` where
-    /// the loop's turning or the point's side does not show.
-    fn holds(&self, p: Point2) -> Option<UvSide> {
-        let side = self.rec.contains_uv(p)?;
-        Some(match (self.ccw?, side) {
-            (_, UvSide::Near) => UvSide::Near,
-            (true, s) => s,
-            (false, UvSide::Inside) => UvSide::Outside,
-            (false, UvSide::Outside) => UvSide::Inside,
-        })
+impl Lone for Alone {
+    fn ccw(&self) -> Option<bool> {
+        self.ccw
+    }
+
+    fn hull(&self) -> Option<Extent2d> {
+        self.rec.winding_box_of_lifts()
+    }
+
+    fn side<E>(
+        &self,
+        p: Point2,
+        _: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        Ok(self.rec.contains_uv(p))
+    }
+}
+
+/// [`Alone::of`] as [`unnested_paid`] asks for it.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a loop read as it is paid for can fail"
+)]
+fn whole<E, P>(face: &FaceRecord, lp: &LoopRecord, _: &mut P) -> Result<Alone, E> {
+    Ok(Alone::of(face, lp))
+}
+
+/// A loop read as it is paid for.
+struct PaidAlone(PaidRegion);
+
+impl PaidAlone {
+    fn of<E>(
+        face: &FaceRecord,
+        lp: &LoopRecord,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        // the copy's uses; the poles are shared, and paid for as they are read
+        pay(Work::Read(1 + lp.uses.len() as u64))?;
+        PaidRegion::read(lone(face, lp), &mut |n| pay(Work::Read(n))).map(Self)
+    }
+}
+
+impl Lone for PaidAlone {
+    fn ccw(&self) -> Option<bool> {
+        self.0.is_bounded()
+    }
+
+    fn hull(&self) -> Option<Extent2d> {
+        // as a record's own: none where the loop's turning does not show
+        self.0.is_bounded().and_then(|_| self.0.drawn_box())
+    }
+
+    fn side<E>(
+        &self,
+        p: Point2,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        self.0.side(p, &mut |n| pay(Work::Read(n)))
     }
 }
 

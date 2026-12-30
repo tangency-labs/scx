@@ -34,12 +34,14 @@ mod matching;
 mod mixed;
 mod nurbs;
 mod pair;
+mod parted;
 mod passes;
 mod pierce;
 mod points;
 mod rails;
 mod reverse;
 mod rolled;
+mod rules;
 mod runs;
 mod scale;
 mod section;
@@ -63,12 +65,15 @@ pub use build::{
 };
 pub use centerline::{
     Centerline, CenterlinePiece, CenterlinePlane, centerline_crossings, loft_centerline,
-    loft_centerline_sheet, rail_through_middles, straightened,
+    loft_centerline_by, loft_centerline_sheet, loft_centerline_sheet_by, rail_through_middles,
+    straightened,
 };
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use dome::{dome_wall_net, loft_to_point_tangent};
 pub use error::{Apart, Crossed, DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
-pub use frames::{EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames};
+pub use frames::{
+    EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames, loft_sheet_end_frames_by,
+};
 pub use g1::loft_sheet_planar_g1;
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
 pub use handles::{
@@ -80,26 +85,34 @@ pub use leave::{
     LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveRule, Leaves, LimitedSwell, Swell,
 };
 pub use matching::{MatchedSection, matched_sections};
-pub use mixed::{OpenSection, SpaceSection, loft_open_space, open_space_curves};
+pub use mixed::{
+    OpenSection, SpaceSection, loft_open_space, loft_open_space_by, open_space_curves,
+    open_space_curves_by,
+};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,
 };
 pub use points::{loft_paired_points, loft_section_point, profile_fraction, profile_point};
-pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
-pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_columns};
+pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point, loft_rails_to_point_by};
+pub use rules::LoftRules;
+pub use runs::{
+    RunSection, SectionRun, joined_pieces, section_runs, section_runs_by, unify_columns,
+};
 pub use section::Section;
 pub use sheet::{
     LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped,
-    loft_capped_loops, loft_open, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
-    loft_sheet_with_ends, open_connectors,
+    loft_capped_loops, loft_capped_loops_by, loft_open, loft_open_by, loft_sheet, loft_sheet_by,
+    loft_sheet_round, loft_sheet_with_corners, loft_sheet_with_ends, loft_sheet_with_ends_by,
+    open_connectors, open_connectors_by,
 };
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
-    segment_nearest,
+    loft_rails_space_by, segment_nearest,
 };
 pub use space_points::{
-    loft_open_space_paired_points, space_profile_fraction, space_profile_point, space_section_point,
+    loft_open_space_paired_points, loft_open_space_paired_points_by, space_profile_fraction,
+    space_profile_point, space_section_point,
 };
 pub use spiral::{Spiral, loft_spirals};
 pub use stations::{MAX_STATIONS, StationEnds, StationFaces, sweep_stations};

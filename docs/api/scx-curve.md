@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: the analytic curves as plain data (research 63 §3).
 
-**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 661 (661 with a doc comment)
+**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 674 (674 with a doc comment)
 
 ### Entry-point functions
 
@@ -41,10 +41,11 @@
 | `scx_curve::circle_gap::circle_on_arc` | `fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the piece within `reach` of the circle `b` by `arc_gap`, and its angles on `b` inside `interval`, widened by what is left of `reach` at that gap (`Arc`). |
 | `scx_curve::circle_gap::conic_range` | `fn conic_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<ConicRange>` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | The range of the signed distance of `curve` over `t` from the plane through `o` with normal `n` (times `n`'s length), as `distance_range` reads it, enclosed. |
 | `scx_curve::circle_gap::conic_terms` | `fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)>` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | The signed distance of a circle or an ellipse from the plane through `o` with unit normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds. |
-| `scx_curve::circle_gap::distance_range` | `fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)>` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | The range of the signed distance of `curve` over `t` from the plane through `o` with normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an ellipse, `None` for other kinds and where a term overflows. |
+| `scx_curve::circle_gap::distance_range` | `fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)>` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | The range of the signed distance of `curve` over `t` from the plane through `o` with normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle, an ellipse and a parabola, `None` for other kinds and where a term overflows. |
 | `scx_curve::circle_gap::ellipse_on_arc` | `fn ellipse_on_arc(a: &Ellipse, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | Whether every point of the ellipse `a` over `t`, a short piece, is within `reach` of the circle `b` over `interval`. |
 | `scx_curve::circle_gap::one_circle` | `fn one_circle(a: &Circle, ta: Extent1d, b: &Circle, tb: Extent1d, reach: f64) -> bool` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | Whether `a` over `ta` and `b` over `tb` are one circle within `reach`: each piece within `reach` of the other's circle by `arc_gap`, so a short arc that only touches another circle is not taken for it. |
 | `scx_curve::circle_gap::one_hyperbola` | `fn one_hyperbola(a: &Hyperbola, ta: Extent1d, b: &Hyperbola, tb: Extent1d, reach: f64) -> bool` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | Whether `a` over `ta` and `b` over `tb` are one hyperbola within `reach`, as `one_circle` is for circles, either way round: with `t` running the same way on both or, the least of the two, opposite ways, the points at one `\|t\|` are apart by at most the origins' offset, `cosh t` times that of the two arms to the turning points and `sinh t` times that of the arms across, each bounded with its rounding in interval arithmetic and `t` the farthest of either range. |
+| `scx_curve::circle_gap::piece_on_arc` | `fn piece_on_arc(a: &Curve, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, CurveError>` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | Whether every point of `a` over `t`, a short piece of any curve with a hull, is within `reach` of the circle `b` over `interval`. |
 | `scx_curve::circle_gap::same_circle` | `fn same_circle(a: &Circle, b: &Circle, reach: f64) -> bool` | [circle_gap.rs](../../crates/scx-curve/src/circle_gap.rs) | `one_circle` over the whole of both circles. |
 | `scx_curve::close_gap` | `fn close_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>, fix: GapFix, d_min: f64, budget: &mut Budget, stop: &Stop) -> Result<GapClosed, CurveError>` | [close_gap.rs](../../crates/scx-curve/src/close_gap.rs) | `a` and `b` with the gap between their nearest ends closed per `fix` where it is below `d_min` (module docs; the pin's `trim_gap`). |
 | `scx_curve::collapse_pole_spans` | `fn collapse_pole_spans(kept: &mut Vec<usize>, mut pole: impl FnMut(usize, usize) -> bool, mut merge: impl FnMut(usize, usize) -> bool)` | [pole_spans.rs](../../crates/scx-curve/src/pole_spans.rs) | `kept` (indices into a run of points, in order; its first and last are the run's ends) with a point dropped wherever `pole(a, b)` reads the span between two kept neighbours as an inner pole (Test 15's, `crate::INNER_POLE_ZONE`) and `merge(drop, keep)` takes the merge of `drop` into the span beside it, `keep` being the span's other end. |
@@ -342,6 +343,8 @@
 | `Curve2::invert` | `fn invert(&self, p: Point2, domain: Option<&Extent1d>, budget: &mut Budget, stop: &Stop) -> Result<Inversion<f64, Point2>, CurveError>` | [invert.rs](../../crates/scx-curve/src/invert.rs) | The nearest point to `p`, inside `domain` or not; see `Curve::invert` and `Curve2::closest`. |
 | `Curve2::nurbs_over` | `fn nurbs_over(&self, over: Extent1d) -> Option<NurbsCurve<2>>` | [nurbs_form.rs](../../crates/scx-curve/src/nurbs_form.rs) | The pcurve's NURBS form over `lo < hi`, on the curve's own extent `over`: a line (and an angle line with no rate, a line in the uv) as one degree-1 span; a circle or an ellipse as quarter arcs on the arcs parameter of its angle (`Arcs::bezier`); a parabola as the quadratic through its ends whose middle point is where the end tangents meet, a hyperbola the same with middle weight `cosh h`, `h` half the extent (the pin's `make_nurb` forms, as `Curve::nurbs_form` makes them in 3-D); a NURBS curve restricted to `over`. |
 | `Curve2::tangent_dir` | `fn tangent_dir(&self, t: f64, side: Approach) -> Option<UnitVec2>` | [tangent.rs](../../crates/scx-curve/src/tangent.rs) | The unit direction of travel at `t`, approached from `side`; see `Curve::tangent_dir`. |
+| `Curve2::touches` | `fn touches(&self, over: Extent1d, partner: Partner, tol: TouchTolerance, budget: &mut Budget, stop: &Stop) -> Result<Touches>` | [touch.rs](../../crates/scx-curve/src/touch.rs) | Every place over `over` where this curve touches `partner`, or would if the two were moved together by the gap there, along the curve: the places where the signed gap turns or stops changing (module docs). |
+| `Curve2::nearest_touch` | `fn nearest_touch(&self, over: Extent1d, partner: Partner, pick: TouchPick, tol: TouchTolerance, budget: &mut Budget, stop: &Stop) -> Result<NearestTouch>` | [touch.rs](../../crates/scx-curve/src/touch.rs) | The place over `over` where this curve touches `partner`, or comes nearest to it, that `pick` asks for: the one nearest to a start guess, or the one with the smallest gap. |
 | `scx_curve::CurveGapSamples` | `enum CurveGapSamples` | [sampled_gap.rs](../../crates/scx-curve/src/sampled_gap.rs) | How many samples `sampled_curve_curve_gap` takes, as the pin's `num_samples` argument of `CurveMaxDistanceBetween`. |
 | `CurveGapSamples::coincidence` | `fn coincidence(a: &Curve, b: &Curve) -> Self` | [sampled_gap.rs](../../crates/scx-curve/src/sampled_gap.rs) | The samples the pin's coincidence checks take of two curves' gap (`global_coincidence_checker` and `simple_coincidence_checker`): the larger degree of the two plus 3, evenly spaced. |
 | `scx_curve::Deformed` | `struct Deformed` | [deform.rs](../../crates/scx-curve/src/deform.rs) | A deformed curve (`Curve::deformed_to_ends`). |
@@ -618,6 +621,12 @@
 | `scx_curve::proximity::Overlap` | `enum Overlap` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | Where two curves run together (`Curve::proved_overlap`). |
 | `scx_curve::proximity::Run` | `struct Run` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | The run of two curves (`Overlap`). |
 | `scx_curve::proximity::TangentCone` | `struct TangentCone` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | A cone that holds every tangent direction of a curve piece, and the piece's two ends (`Curve::tangent_cone`). |
+| `scx_curve::touch::NearestTouch` | `struct NearestTouch` | [touch.rs](../../crates/scx-curve/src/touch.rs) | The touch asked for (`Curve2::nearest_touch`). |
+| `scx_curve::touch::Partner` | `enum Partner` | [touch.rs](../../crates/scx-curve/src/touch.rs) | What a curve is to touch. |
+| `scx_curve::touch::Touch` | `struct Touch` | [touch.rs](../../crates/scx-curve/src/touch.rs) | A place where a curve touches its partner, or would if the two were moved together by the gap. |
+| `scx_curve::touch::TouchPick` | `enum TouchPick` | [touch.rs](../../crates/scx-curve/src/touch.rs) | Which of a curve's touches is asked for (`Curve2::nearest_touch`). |
+| `scx_curve::touch::TouchTolerance` | `struct TouchTolerance` | [touch.rs](../../crates/scx-curve/src/touch.rs) | How a curve's touches are read. |
+| `scx_curve::touch::Touches` | `struct Touches` | [touch.rs](../../crates/scx-curve/src/touch.rs) | All touches of a curve (`Curve2::touches`). |
 
 ### Errors
 
@@ -659,6 +668,9 @@
 | `scx_curve::plane_of::PlaneError` | `enum PlaneError` | [plane_of.rs](../../crates/scx-curve/src/plane_of.rs) | Why `plane_of` cannot answer. |
 | `PlaneError::kind` | `const fn kind(&self) -> ErrorKind` | [plane_of.rs](../../crates/scx-curve/src/plane_of.rs) | The error's kind: `ErrorKind::Refused` for the caller's data. |
 | `PlaneError::name` | `const fn name(&self) -> &'static str` | [plane_of.rs](../../crates/scx-curve/src/plane_of.rs) | The cause's stable name. |
+| `scx_curve::touch::NoTouch` | `enum NoTouch` | [touch.rs](../../crates/scx-curve/src/touch.rs) | Why there is no touch. |
+| `NoTouch::kind` | `const fn kind(&self) -> ErrorKind` | [touch.rs](../../crates/scx-curve/src/touch.rs) | The error's kind. |
+| `NoTouch::name` | `const fn name(&self) -> &'static str` | [touch.rs](../../crates/scx-curve/src/touch.rs) | The cause's stable name. |
 
 ### Constants, statics and macros
 
@@ -687,6 +699,7 @@
 | `scx_curve::proximity::CROSSING_WINDOWS` | `const CROSSING_WINDOWS: usize` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | How many windows, each four times the last, `Curve::crossing_reach` tries. |
 | `scx_curve::proximity::DEPTH` | `const DEPTH: usize` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | How many times a piece is halved at most. |
 | `scx_curve::proximity::MAX_PIECES` | `const MAX_PIECES: usize` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | The most pieces tried for one bound. |
+| `scx_curve::touch::MIN_TOLERANCE_ROUNDINGS` | `const MIN_TOLERANCE_ROUNDINGS: f64` | [touch.rs](../../crates/scx-curve/src/touch.rs) | The smallest `TouchTolerance::length`, in roundings (`f64::EPSILON`) of the largest coordinate of the curve and its partner: `1.5e-8` a million out. |
 
 ### Public modules
 
@@ -710,6 +723,7 @@
 | `scx_curve::planar_closest` | [planar_closest.rs](../../crates/scx-curve/src/planar_closest.rs) | The nearest point of a planar control spline to a point, with what a sketch solver needs for its gradient there (pin `curve::fit_projection::bspline_closest`, called by SolidCraft's sketch solver for a point held on a control spline). |
 | `scx_curve::plane_of` | [plane_of.rs](../../crates/scx-curve/src/plane_of.rs) | The plane that a set of curve pieces lies in, to a tolerance, proved from their hulls (research 88 PT43). It is ported from the pin's `curve/plane_of.rs`. |
 | `scx_curve::proximity` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | Whether one curve stays within a distance of another over an interval of each, proved: the two curves are enclosed as defined, rounding included, and never sampled (research 88 PT43). |
+| `scx_curve::touch` | [touch.rs](../../crates/scx-curve/src/touch.rs) | Where a planar curve touches a line or a circle (`Curve2::nearest_touch`, `Curve2::touches`), for a sketch's Tangent between a free-form curve and a line, an arc or a circle. |
 
 ### Re-exports
 

@@ -6,6 +6,7 @@
 //! the line: that pair reads the touch for both. One face's extent does not tell the two apart, so
 //! the closed form is told the faces of the same surface beside it ([`Beyond`]).
 
+use core::cell::OnceCell;
 use core::mem::discriminant;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,6 +62,16 @@ impl SeamMemo {
 /// touch, and a face of the same surface may be another's, facing the other way.
 fn mates(body: &Brep, face: Face<'_>) -> Vec<FaceId> {
     let mut out = Vec::new();
+    // perf: found once, by the first neighbour that asks: it reads the whole rim, which a wall
+    // of many holes would do again for each of them.
+    let own = OnceCell::new();
+    let own = || {
+        *own.get_or_init(|| {
+            #[cfg(test)]
+            tests::read_own();
+            face.bounding_box()
+        })
+    };
     for used in face.loops().flat_map(scx_brep::Loop::uses) {
         let fins = used.edge().fins();
         if fins.len() != 2 {
@@ -69,7 +80,7 @@ fn mates(body: &Brep, face: Face<'_>) -> Vec<FaceId> {
         for id in fins.map(|f| f.face).filter(|&id| id != face.id()) {
             let one = body
                 .face(id)
-                .is_some_and(|other| one_surface(body, face, other));
+                .is_some_and(|other| one_surface(body, (face, own), other));
             if one && !out.contains(&id) {
                 out.push(id);
             }
@@ -889,7 +900,7 @@ fn beside<'a>(
         }
         // One surface with the pair's own face too: over many seams, each to within the
         // resolution, a surface can turn away.
-        if !first.contains(&id) && !one_surface(body, face, mate) {
+        if !first.contains(&id) && !one_surface(body, (face, || face.bounding_box()), mate) {
             continue;
         }
         if let Some(uv) = mate.uv_box() {
@@ -900,16 +911,17 @@ fn beside<'a>(
     held
 }
 
-/// Whether two faces lie on one surface over both, to within the resolution.
-fn one_surface(body: &Brep, face: Face<'_>, other: Face<'_>) -> bool {
+/// Whether two faces lie on one surface over both, to within the resolution; `own` is `face`'s box.
+fn one_surface(
+    body: &Brep,
+    (face, own): (Face<'_>, impl Fn() -> Option<Extent3d>),
+    other: Face<'_>,
+) -> bool {
     // perf: the kinds first, before the boxes: a plate's edges mostly border walls.
     if discriminant(face.surface()) != discriminant(other.surface()) {
         return false;
     }
-    let over = face
-        .bounding_box()
-        .zip(other.bounding_box())
-        .map(|(a, b)| a.union(b));
+    let over = own().zip(other.bounding_box()).map(|(a, b)| a.union(b));
     over.is_some_and(|over| same_surface(face.surface(), other.surface(), &over, body.resolution()))
 }
 
@@ -934,6 +946,42 @@ mod tests {
 
     use super::*;
     use crate::{BooleanOp, boolean};
+
+    /// The threads on which a face's own box was read to find its mates, once for each reading.
+    static OWN: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(vec![]);
+
+    /// Notes one reading.
+    pub(super) fn read_own() {
+        OWN.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// A wall's box reads its whole rim, and is read once to find the wall's mates, however many
+    /// holes of its own kind of surface it has (#2478).
+    #[test]
+    fn a_walls_box_is_read_once_for_all_its_holes() {
+        let me = std::thread::current().id();
+        let readings = || OWN.lock().unwrap().iter().filter(|t| **t == me).count();
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mut post = cylinder(&up, mm(20.0), mm(40.0), &doc).unwrap().body;
+        for holes in 1..=6_u32 {
+            let turn = f64::from(holes);
+            let out = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let foot = Point3::new(0.0, 0.0, 20.0) + out * 15.0;
+            let tool = Frame::new(foot, out, Vec3::Z).unwrap();
+            let tool = cylinder(&tool, mm(1.0), mm(10.0), &doc).unwrap().body;
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            post = boolean(&post, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            let wall = post
+                .faces()
+                .find(|f| f.loops().len() > holes as usize)
+                .unwrap();
+            let before = readings();
+            assert!(mates(&post, wall).is_empty());
+            assert_eq!(readings() - before, 1, "{holes}");
+        }
+    }
 
     /// The runs in order, joined over gaps within the resolution, as they are read (`Clip::loses`).
     fn joined(mut runs: Vec<[f64; 2]>) -> Vec<[f64; 2]> {

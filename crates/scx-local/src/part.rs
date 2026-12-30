@@ -37,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Absent, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceSide, Fin,
-    LoopRecord, Origin, UseGeom, VertexId, VertexRecord,
+    Absent, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, LoopRecord,
+    Origin, UseGeom, VertexId, VertexRecord,
 };
 use scx_num::frame::Sense;
 use scx_nurbs::Approach;
@@ -124,30 +124,7 @@ fn pairs(
         return None;
     }
     let fins: Vec<Fin> = edge.fins().collect();
-    across(body, &fins, grows < 0.0)
-}
-
-/// The `fins` of one edge, in radial order, paired across their material sectors, or across
-/// their voids. `None` where the two do not take turns about the edge.
-pub(crate) fn across(body: &Brep, fins: &[Fin], material: bool) -> Option<Vec<[Fin; 2]>> {
-    let mut out = Vec::new();
-    for (i, &fin) in fins.iter().enumerate() {
-        let next = *fins.get((i + 1) % fins.len())?;
-        // The sector a fin turns into: a forward use's front, a reversed use's back.
-        let side = match fin.sense {
-            Sense::Forward => FaceSide::Front,
-            Sense::Reversed => FaceSide::Back,
-        };
-        if body.face(fin.face)?.shell(side).region().is_solid() == material {
-            out.push([fin, next]);
-        }
-    }
-    let whole: BTreeSet<_> = out
-        .iter()
-        .flatten()
-        .map(|f| (f.face, f.sense == Sense::Forward))
-        .collect();
-    (2 * out.len() == fins.len() && whole.len() == fins.len()).then_some(out)
+    body.fins_across(&fins, grows < 0.0)
 }
 
 /// `body` with the touches parted that a replacement of its faces by `new` takes apart;

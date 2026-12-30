@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The uses on a grown side that run on past their own images (row `PF6495`), each fitted again
 //! on the side as it is now, as the gap's face fits it where the gap is one
-//! ([`Insert::gap_patch`](super::Insert::gap_patch)).
+//! ([`Insert::gap_patch`](super::Insert::gap_patch)). The images of a rim run on over a round
+//! past the corner it ended at are fitted again by the same rule
+//! ([`Insert::images_on_rounds`](super::Insert::images_on_rounds), issue 2599).
 //!
 //! A small round's side rail runs on over the gap along its curve continued, its image traced
 //! only to the sharp edge ([`crate::turn::net_side_turn`]). Read on past that end, the image is
@@ -39,15 +41,19 @@ use super::{InsertError, on_net, use_bound};
 /// A use's new image and bound, and where it is: its loop and its place there.
 pub(super) type Again = ([usize; 2], UseGeom, Option<Arc<Recorded>>);
 
+/// How many uses are paid at once and walked before the stop is asked again.
+const WALK: usize = 64;
+
 /// An image with the bound proved for it.
 type Proved = (Curve2, Option<Arc<Recorded>>);
 
 /// The uses of `loops`, on `surface`, that run on past their images, each with the image it
 /// takes; `curve_of` gives an edge's curve and interval. The other uses are not named, a
 /// second use of the same edge among them. `refused` where a use has no fit within its aim, or
-/// none on its own chart.
-// perf: one certified gap search and one fit per side rail run on over a bevel gap, and one more
-// search where the fit is moved across a seam
+/// none on its own chart. Every use looked at is a unit of `budget`, and the stop is asked every
+/// [`WALK`] of them, whether or not any runs on: a long face is walked for its misses too.
+// perf: a unit a use of the face; one certified gap search and one fit per side rail run on over
+// a bevel gap, and one more search where the fit is moved across a seam
 pub(super) fn images_again(
     surface: &Surface,
     loops: &[LoopRecord],
@@ -60,6 +66,10 @@ pub(super) fn images_again(
     let mut out = Vec::new();
     for (i, lp) in loops.iter().enumerate() {
         for (k, u) in lp.uses.iter().enumerate() {
+            if k % WALK == 0 {
+                stop.check()?;
+                budget.charge((lp.uses.len() - k).min(WALK) as u64)?;
+            }
             let Some((image, had)) = runs_past(u) else {
                 continue;
             };
@@ -416,6 +426,92 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A face of `n` uses, none run on past its image: a unit each and nothing else. With the last
+    /// one run on, the units are paid before its fit is, a grant short of them ends the walk before
+    /// it, and so does a stop on the way.
+    #[test]
+    fn a_long_faces_uses_are_paid_whether_or_not_one_runs_on() {
+        let side = flat();
+        let (edge, over, short) = short_span(0.0, 1.0, false);
+        let whole = curve2(
+            vec![over.min(), over.min(), over.max(), over.max()],
+            1,
+            vec![[0.0, 0.0], [2.0, 0.0]],
+        );
+        let refused = InsertError::Loop {
+            face: scx_brep::FaceId::from_raw(0),
+        };
+        // edge 1 is another edge that runs on past its image, and is not asked for
+        let other = |stop: &Stop, stops: bool, id: EdgeId| {
+            if id == EdgeId::from_raw(0) {
+                return Some((edge.clone(), over));
+            }
+            if stops {
+                stop.set();
+            }
+            None
+        };
+        let walk = |uses: &[EdgeUse], stops: bool, budget: &mut Budget| {
+            let stop = Stop::new();
+            images_again(
+                &side,
+                &[LoopRecord::new(uses.to_vec())],
+                |id| other(&stop, stops, id),
+                Resolution::default(),
+                &refused,
+                budget,
+                &stop,
+            )
+        };
+        let fit = {
+            let mut budget = Budget::unlimited();
+            let one = [a_use(Sense::Forward, short.clone(), over)];
+            assert_eq!(walk(&one, false, &mut budget).unwrap().len(), 1);
+            budget.used() - 1
+        };
+        for n in [1_usize, 63, 64, 65, 5000] {
+            let mut uses = vec![a_use(Sense::Forward, whole.clone(), over); n];
+            let mut budget = Budget::new(n as u64);
+            assert!(walk(&uses, false, &mut budget).unwrap().is_empty(), "{n}");
+            assert_eq!(budget.used(), n as u64);
+            let mut budget = Budget::new(n as u64 - 1);
+            let got = walk(&uses, false, &mut budget);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{n}: {got:?}"
+            );
+
+            uses[n - 1] = a_use(Sense::Forward, short.clone(), over);
+            let mut budget = Budget::new(n as u64 + fit);
+            let got = walk(&uses, false, &mut budget).unwrap();
+            assert_eq!(got.iter().map(|x| x.0).collect::<Vec<_>>(), [[0, n - 1]]);
+            assert_eq!(budget.used(), n as u64 + fit, "{n}");
+            let mut budget = Budget::new(n as u64 - 1);
+            let got = walk(&uses, false, &mut budget);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{n}: {got:?}"
+            );
+            assert_eq!(budget.used(), n as u64, "{n}: no fit was begun");
+        }
+        // the first use sets the stop; the hit is past the uses walked before it is asked again
+        let mut uses = vec![a_use(Sense::Forward, whole, over); 5000];
+        uses[0] = EdgeUse::new(
+            EdgeId::from_raw(1),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: short.clone(),
+                interval: over,
+            },
+        );
+        uses[4999] = a_use(Sense::Forward, short, over);
+        let mut budget = Budget::unlimited();
+        let got = walk(&uses, true, &mut budget);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        assert_eq!(budget.used(), WALK as u64);
+        assert_eq!(walk(&uses, false, &mut budget).unwrap().len(), 1);
     }
 
     #[test]

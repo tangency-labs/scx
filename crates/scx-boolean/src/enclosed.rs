@@ -40,11 +40,16 @@ pub(crate) fn walk(
     piece: impl FnMut(&[Point3], f64) -> bool,
 ) -> Result<Option<bool>, BooleanError> {
     let walked = curve.walk_hull(a, b, budget, stop, piece);
-    walked.map_err(|e| match e {
+    walked.map_err(ended)
+}
+
+/// The error of a walk its budget or its stop ended, as the Boolean's own.
+pub(crate) fn ended(e: CurveError) -> BooleanError {
+    match e {
         CurveError::Exhausted(x) => BooleanError::of_budget(x),
-        // it gives no other than a stop
+        // a walk gives no other than a stop
         _ => BooleanError::Cancelled,
-    })
+    }
 }
 
 /// An upper bound on how far `curve` goes from `p` over `[a, b]` (`a <= b`; one point where they are equal).

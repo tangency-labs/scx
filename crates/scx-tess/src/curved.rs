@@ -1944,6 +1944,19 @@ pub(crate) struct Corners {
 }
 
 impl Corners {
+    /// Check the longest triangle side against the requested edge length in mm.
+    pub(crate) fn check_edge(&self, e: f64) -> Result<(), Miss> {
+        let [a, b, c] = self.at;
+        let longest = [(b - a), (c - b), (a - c)]
+            .iter()
+            .map(|v| v.length_squared())
+            .fold(0.0, f64::max);
+        if longest > e * e * (1.0 + SLACK) {
+            return Err(Miss::over(Check::Edge, sqrt(longest), e));
+        }
+        Ok(())
+    }
+
     /// The farthest a corner lies from the surface's point there: by it at most the triangle's
     /// points move off those, at the same weights, of the triangle through the surface's.
     fn gap(&self) -> f64 {
@@ -3525,13 +3538,7 @@ fn sampled_bound(
 ) -> Result<Held, Miss> {
     let [a, b, c] = t.at;
     if let Some(e) = rules.edge {
-        let longest = [(b - a), (c - b), (a - c)]
-            .iter()
-            .map(|v| v.length_squared())
-            .fold(0.0, f64::max);
-        if longest > e * e * (1.0 + SLACK) {
-            return Err(Miss::over(Check::Edge, sqrt(longest), e));
-        }
+        t.check_edge(e)?;
     }
     let n = (b - a).cross(c - a);
     let ns = surface
@@ -4381,8 +4388,13 @@ pub(crate) fn refine(
                     }
                 }
             }
-            if spline && in_place && !strip {
-                lay_ears(s, &mut tris, surface, stop, &lost)?;
+            // On a sphere a cut into a fan can leave three successive rim points
+            // making an ear in uv that faces inwards in space (#2730). Cutting
+            // the rim again makes more such ears. Lay them across their free
+            // sides before reading the chord, keeping the ring and fan intact.
+            let fanned_sphere = !s.fans.is_empty() && matches!(surface, Surface::Sphere(_));
+            if !strip && ((spline && in_place) || fanned_sphere) {
+                lay_ears(s, &mut tris, surface, budget, stop, &lost)?;
             }
             // A restarted walk can shift points or edit constrained sides.
             // Keep the first walk only while each round appends points.
@@ -6229,7 +6241,7 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
 }
 
 /// Lays a face's rows after its first triangulation failed ([`cylinder_rows`]).
-type LayRows<'a> = dyn Fn(&mut Points, &mut Budget) -> Result<(), TessError> + 'a;
+pub(crate) type LayRows<'a> = dyn Fn(&mut Points, &mut Budget) -> Result<(), TessError> + 'a;
 
 /// What laying a face's rows may spend, and the face a refusal names.
 struct Cost<'a> {
@@ -6954,6 +6966,15 @@ fn crosses_rows(rules: &Rules, s: &Points, scale: (f64, f64), y0: f64, y1: f64) 
     })
 }
 
+/// The longest a cone may be, in radii of its rim, for its rows to shrink toward its apex
+/// ([`cylinder_rows`]). On a longer one the circles are narrower than the seam's segments far up
+/// the cone, and rows as fine as the circles only have the seam cut again and again: it keeps
+/// evenly spaced ones.
+const NEEDLE: f64 = 45.0;
+
+/// The nearest a shrinking row lies to a cone's apex, as a share of the row spacing at its rim.
+const NEAREST: f64 = 0.125;
+
 /// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
 /// triangle between staggered rows spans at most that), one row spacing the same length.
 ///
@@ -6971,8 +6992,26 @@ fn cylinder_rows(
     s: &mut Points,
     cost: &mut Cost<'_>,
 ) -> Result<(), TessError> {
-    let Some((dphi, dv)) = isometric_step(rules, lo.y, hi.y) else {
+    let Some((mut dphi, mut dv)) = isometric_step(rules, lo.y, hi.y) else {
         return Ok(());
+    };
+    // On a cone ending at a pole, a coarse chord can put the first rows many
+    // edge lengths apart. Shaping then flips across the narrow end, joining
+    // the two copies of the seam (#2729). Start at the requested spacing at
+    // the broad rim, or closer where the chord or turn calls for it.
+    let cone = if let Kind::Ruled { r0, slope, slant } = rules.kind
+        && slope != 0.0
+        && s.shape.is_some()
+        && s.pole.contains(&true)
+        && slope.abs() * NEEDLE >= 1.0
+        && let Some(e) = rules.edge
+    {
+        let rho = widest(rules, (lo.y, hi.y));
+        dphi = dphi.min(e / rho);
+        dv = ROW * dphi * rho / slant;
+        Some((r0, slope, rho))
+    } else {
+        None
     };
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
     let span_u = phi1 - phi0;
@@ -6986,18 +7025,77 @@ fn cylinder_rows(
     }
     let step = (hi.y - lo.y) / n;
     let wide = dphi.min(WIDE * step * scale.1 / (du_per_rad * scale.0));
+    if let Some((r0, slope, rho)) = cone {
+        // Even the wider half alone needs at least half the rim's sites
+        // per row. Reject enormous walks before enumerating their rows.
+        let count = ((n - 2.0) * 0.5).floor();
+        let sites = (span_u / (2.0 * wide)).ceil();
+        check_walk(
+            count * sites,
+            (count as u64).saturating_mul(row_work(sites, s)),
+            cost,
+        )?;
+        // Keep the arc length of a step as the circles shrink. Once the
+        // angular step reaches its limit, shrink the row spacing in the same
+        // ratio, so triangles stay well proportioned right up to the fan.
+        // Leave the same clearance to the fan's ring as to a boundary in
+        // place(). Shaping cuts the seam near the apex, and the face is laid
+        // again: rows that followed the cuts all the way would be crossed by
+        // more of them, round after round.
+        let bottom = (r0 + slope * lo.y).abs() < (r0 + slope * hi.y).abs();
+        let apex = if bottom { lo.y } else { hi.y };
+        let ring = ruling_nodes(s, lo, hi)
+            .into_iter()
+            .map(|v| (v - apex).abs())
+            .fold(step, f64::min)
+            .max(NEAREST * step);
+        let width = wide * rho;
+        let mut distance = hi.y - lo.y - step;
+        let rows = core::iter::from_fn(move || {
+            if distance <= ring {
+                return None;
+            }
+            let y = if bottom {
+                lo.y + distance
+            } else {
+                hi.y - distance
+            };
+            let r = (r0 + slope * y).abs();
+            let turn = (width / r).min(SIDE * rules.ruled_step(r));
+            let dy = step.min(step * r * turn / width);
+            let next = distance - dy;
+            if distance <= ring + CLEAR * dy || !next.is_finite() || next >= distance {
+                return None;
+            }
+            distance = next;
+            Some((y, dy, turn))
+        });
+        // Count the actual rows without storing them. A uniform grid at
+        // the rim's spacing would overcharge the shrinking circles.
+        let mut points = 0.0;
+        let mut walk = 0_u64;
+        for (_, _, turn) in rows.clone() {
+            cost.stop.check()?;
+            let sites = (span_u / turn).ceil();
+            points += sites;
+            walk = walk.saturating_add(row_work(sites, s));
+            check_walk(points, walk, cost)?;
+        }
+        return place(
+            rules,
+            surface,
+            rows,
+            (phi0, phi1),
+            du_per_rad,
+            s,
+            cost,
+            true,
+        );
+    }
     let sites = (span_u / wide).ceil();
     let points = (n - 1.0) * sites;
-    if points.is_nan() || points >= f64::from(u32::MAX / 4) {
-        return Err(TessError::Refused(TessRefusal::FaceTooFine {
-            face: cost.face,
-            needed: points,
-        }));
-    }
     let walk = (n as u64 - 1).saturating_mul(row_work(sites, s));
-    if walk > cost.budget.remaining() {
-        cost.budget.charge(walk)?;
-    }
+    check_walk(points, walk, cost)?;
     let rows = (1..n as u32).map(|k| (lo.y + f64::from(k) * step, step, wide));
     place(
         rules,
@@ -7009,6 +7107,21 @@ fn cylinder_rows(
         cost,
         true,
     )
+}
+
+/// Check the index and work limits before placement. Only a failed
+/// budget check charges here: successful walks pay in [`row_sites`].
+fn check_walk(points: f64, walk: u64, cost: &mut Cost<'_>) -> Result<(), TessError> {
+    if !points.is_finite() || points >= f64::from(u32::MAX / 4) {
+        return Err(TessError::Refused(TessRefusal::FaceTooFine {
+            face: cost.face,
+            needed: points,
+        }));
+    }
+    if walk > cost.budget.remaining() {
+        cost.budget.charge(walk)?;
+    }
+    Ok(())
 }
 
 /// The work of a row of `sites` places: each is tried, and the row is cut with each boundary side.
@@ -7125,14 +7238,7 @@ fn place(
         let dphi = span_u / n;
         let cu = CLEAR * dphi * du_per_rad;
         let cv = CLEAR * dy.abs();
-        for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
-            if let Some(buf) = s.cross.get_mut(c) {
-                buf.clear();
-            }
-            crossings(s, yy, c);
-        }
-        near_row(s, y - cv, y + cv, &mut near);
-        contacts.row(y - cv, y + cv);
+        beside_row(s, (y, cv), &mut contacts, &mut near);
         let shift = if r % 2 == 0 { 0.5 } else { 0.0 };
         let mut j = 0.0;
         while j <= n {
@@ -7142,15 +7248,108 @@ fn place(
             if phi >= phi1 {
                 break;
             }
-            let x = rules.u.parameter(phi);
-            if s.cross.iter().all(|xs| inside(xs, x, cu))
-                && contacts.clear(x, cu)
-                && clear_of(&s.uv, &near, Point2::new(x, y), (cu, cv))
-            {
-                let uv = Point2::new(x, y);
+            let uv = Point2::new(rules.u.parameter(phi), y);
+            if row_clear(s, uv, (cu, cv), &contacts, &near) {
                 samples.push(s, uv);
             }
         }
+    }
+    Ok(())
+}
+
+/// Gathers what the points of the row at `y` keep clear of by `cv` along `v`: the boundary's
+/// crossings of its three lines, the sides near it and the contacts.
+fn beside_row(
+    s: &mut Points,
+    (y, cv): (f64, f64),
+    contacts: &mut Contacts,
+    near: &mut Vec<[u32; 2]>,
+) {
+    for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
+        if let Some(buf) = s.cross.get_mut(c) {
+            buf.clear();
+        }
+        crossings(s, yy, c);
+    }
+    near_row(s, y - cv, y + cv, near);
+    contacts.row(y - cv, y + cv);
+}
+
+/// Whether the point `uv` of the row [`beside_row`] gathered is in the face and clear of its
+/// boundary by `cu` and `cv`.
+fn row_clear(
+    s: &Points,
+    uv: Point2,
+    (cu, cv): (f64, f64),
+    contacts: &Contacts,
+    near: &[[u32; 2]],
+) -> bool {
+    s.cross.iter().all(|xs| inside(xs, uv.x, cu))
+        && contacts.clear(uv.x, cu)
+        && clear_of(&s.uv, near, uv, (cu, cv))
+}
+
+/// A flat face's rows, for triangles held to the side `e`: the pin's seeds of an equilateral
+/// lattice, [`SIDE`] of `e` apart, every other row half a step on. Its first triangulation has
+/// the boundary's points alone; from there each round's centroids would come to the same number
+/// of points in many rounds.
+///
+/// The whole walk is sized and refused before any row is made, as [`cylinder_rows`]'s, and each
+/// row is paid for before it is walked. A face narrower than two rows gets none.
+pub(crate) fn flat_rows(
+    e: f64,
+    surface: &Surface,
+    s: &mut Points,
+    face: FaceIndex,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let mut cost = Cost { face, budget, stop };
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for q in &s.uv {
+        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let dx = SIDE * e;
+    let dy = ROW * dx;
+    let sites = ((hi.x - lo.x) / dx).ceil();
+    let rows = ((hi.y - lo.y) / dy).ceil();
+    if rows.is_nan() || rows < 2.0 || sites < 1.0 {
+        return Ok(());
+    }
+    let work = row_work(sites, s);
+    check_walk(
+        (rows - 1.0) * sites,
+        (rows as u64 - 1).saturating_mul(work),
+        &mut cost,
+    )?;
+    let (cu, cv) = (CLEAR * dx, CLEAR * dy);
+    let mut samples = Samples::new(s, surface);
+    let mut contacts = Contacts::new(s);
+    let mut near = Vec::new();
+    let mut k = 1.0;
+    while k < rows {
+        stop.check()?;
+        cost.budget.charge(work)?;
+        let y = lo.y + k * dy;
+        beside_row(s, (y, cv), &mut contacts, &mut near);
+        // Every place of the row may be held against every side near it.
+        cost.budget
+            .charge((sites as u64).saturating_mul(near.len() as u64) / SIDES_A_UNIT as u64)?;
+        let shift = if k % 2.0 == 0.0 { 0.0 } else { 0.5 };
+        let mut j = 0.0;
+        while j <= sites {
+            stop.check()?;
+            let uv = Point2::new(lo.x + (j + shift) * dx, y);
+            j += 1.0;
+            if row_clear(s, uv, (cu, cv), &contacts, &near) {
+                samples.push(s, uv);
+            }
+        }
+        k += 1.0;
     }
     Ok(())
 }
@@ -7368,6 +7567,34 @@ fn stands(surface: &Surface, c: &Corners) -> bool {
         .is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
 }
 
+/// The triangles [`lay_ears`] looks over for a unit, and between two looks at the stop.
+const EAR_BLOCK: usize = 64;
+
+/// The units of one ear tried: up to two triangles read across each of its three sides.
+const EAR_TRY: u64 = 6;
+
+/// Hands `items` to `each` a block of [`EAR_BLOCK`] at a time, with the index of the block's first:
+/// before each block `stop` is asked and a unit paid for every `a_unit` of its items.
+fn in_blocks<T>(
+    items: &[T],
+    a_unit: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    lost: &dyn Fn() -> TessError,
+    mut each: impl FnMut(u32, &[T], &mut Budget) -> Result<(), TessError>,
+) -> Result<(), TessError> {
+    // Every index in a block fits one.
+    u32::try_from(items.len()).map_err(|_| lost())?;
+    let mut first = 0;
+    for block in items.chunks(EAR_BLOCK) {
+        stop.check()?;
+        budget.charge(block.len().div_ceil(a_unit) as u64)?;
+        each(first, block, budget)?;
+        first += block.len() as u32;
+    }
+    Ok(())
+}
+
 /// Lays down the triangles of `tris` that stand on `surface` on boundary points alone: each is
 /// joined the other way with the one across its inner side where neither then stands.
 ///
@@ -7379,39 +7606,61 @@ fn stands(surface: &Surface, c: &Corners) -> bool {
 ///
 /// Returns how many ears were tried. One that cannot be laid is tried again only once a flip has
 /// changed a triangle beside it: `n` ears are tried once each, and at most four again after each
-/// flip, so under `5 n` times. Each try asks `stop`, under a display cap too. `lost` is the
-/// error for an index out of range.
+/// flip, so under `5 n` times. Everything is paid from `budget` before it is done, and asks `stop`
+/// as often: a block of [`EAR_BLOCK`] triangles looked over, a unit, and one for each of its
+/// triangles on boundary points alone, whose normal is read; with an ear found, a unit for each
+/// triangle and segment put in order; and [`EAR_TRY`] for each try. `lost` is the error for an
+/// index out of range.
 fn lay_ears(
     s: &Points,
     tris: &mut [[u32; 3]],
     surface: &Surface,
+    budget: &mut Budget,
     stop: &Stop,
     lost: &dyn Fn() -> TessError,
 ) -> Result<usize, TessError> {
-    let ear = |t: [u32; 3]| {
-        t.iter()
-            .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
-            && corners(s, t).is_some_and(|c| stands(surface, &c))
-    };
     // The ears to try: by index, then as the flips free them.
     let mut queue = VecDeque::new();
-    for (i, &t) in tris.iter().enumerate() {
-        if ear(t) {
-            queue.push_back(u32::try_from(i).map_err(|_| lost())?);
-        }
-    }
+    let mut on_edges = Vec::with_capacity(EAR_BLOCK);
+    in_blocks(
+        tris,
+        EAR_BLOCK,
+        budget,
+        stop,
+        lost,
+        |first, block, budget| {
+            on_edges.clear();
+            on_edges.extend((first..).zip(block.iter().copied()).filter(|(_, t)| {
+                t.iter()
+                    .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
+            }));
+            budget.charge(on_edges.len() as u64)?;
+            let ears = on_edges
+                .iter()
+                .filter(|(_, t)| corners(s, *t).is_some_and(|c| stands(surface, &c)));
+            queue.extend(ears.map(|&(i, _)| i));
+            Ok(())
+        },
+    )?;
     if queue.is_empty() {
         return Ok(0);
     }
     let mut standing: BTreeSet<u32> = queue.iter().copied().collect();
     let mut sides = Sides::default();
-    for (i, t) in tris.iter().enumerate() {
-        let i = u32::try_from(i).map_err(|_| lost())?;
-        for [a, b] in turns(*t) {
-            sides.entry(side_of(a, b)).or_default().push(i);
+    in_blocks(tris, 1, budget, stop, lost, |first, block, _| {
+        for (i, t) in (first..).zip(block) {
+            for [a, b] in turns(*t) {
+                sides.entry(side_of(a, b)).or_default().push(i);
+            }
         }
-    }
-    let mut kept: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+        Ok(())
+    })?;
+    let mut kept = Vec::with_capacity(s.segments.len());
+    in_blocks(&s.segments, 1, budget, stop, lost, |_, block, _| {
+        kept.extend(block.iter().map(|&[a, b]| side_of(a, b)));
+        Ok(())
+    })?;
+    stop.check()?;
     kept.sort_unstable();
     let free = |e| kept.binary_search(&e).is_err();
     let laid = |c: &Corners| !stands(surface, c);
@@ -7422,6 +7671,7 @@ fn lay_ears(
             continue;
         }
         stop.check()?;
+        budget.charge(EAR_TRY)?;
         tried += 1;
         let t = *tris.get(i as usize).ok_or_else(lost)?;
         let [a, b, c] = corners(s, t).ok_or_else(lost)?.at;
@@ -8499,6 +8749,115 @@ mod tests {
         assert_eq!(laid, 0);
     }
 
+    /// #2729: the shrinking rows at the apex are sized before any sites are placed.
+    #[test]
+    fn a_cones_varying_rows_fit_their_exact_budget_or_lay_nothing() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let cone = scx_testkit::bodies::made::cone(&frame, [mm(10.), mm(0.)], mm(60.), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., 60.));
+        let run = |edge, budget: &mut Budget, stop: &Stop| {
+            let spec = TessSpec::new(mm(1.), doc.resolution())
+                .unwrap()
+                .with_edge_length(mm(edge))
+                .unwrap()
+                .with_min_angle(crate::MESH_MIN_ANGLE)
+                .unwrap();
+            let rules = Rules::of(surface, &spec).unwrap().with_most(edge);
+            let mut s = Points {
+                uv: vec![lo, Point2::new(1., 0.), hi, Point2::new(0., 60.)],
+                pole: vec![false, false, true, true],
+                shape: spec.min_angle(),
+                segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+                ..Points::default()
+            };
+            let by = scale(&rules, lo, hi).unwrap();
+            let mut cost = Cost {
+                face: FaceIndex::new(7),
+                budget,
+                stop,
+            };
+            let done = cylinder_rows(&rules, surface, lo, hi, by, &mut s, &mut cost);
+            (done, s.uv.len() - 4)
+        };
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let (done, laid) = run(1.5, &mut all, &go);
+        done.unwrap();
+        assert!(laid > 0 && all.used() >= laid as u64);
+        assert_eq!(run(1.5, &mut Budget::new(all.used()), &go), (Ok(()), laid));
+        assert!(matches!(
+            run(1.5, &mut Budget::new(all.used() - 1), &go),
+            (Err(TessError::Exhausted { .. }), 0)
+        ));
+        assert!(matches!(
+            run(1e-4, &mut Budget::unlimited(), &go),
+            (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
+        ));
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(
+            run(1.5, &mut Budget::unlimited(), &halt),
+            (Err(TessError::Cancelled), 0)
+        );
+    }
+
+    /// A flat face's rows are paid for before they are walked, and a side far shorter than the
+    /// face is wide is refused before the first.
+    #[test]
+    fn a_flat_faces_rows_are_paid_for_before_they_are_walked() {
+        let surface = scx_testkit::bodies::made::block(
+            &Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            [Length::from_mm(1.0); 3],
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body
+        .faces()
+        .next()
+        .unwrap()
+        .surface()
+        .clone();
+        let run = |e: f64, budget: &mut Budget, stop: &Stop| {
+            let at = |x, y| Point2::new(x, y);
+            let mut s = Points {
+                uv: vec![at(0., 0.), at(30., 0.), at(30., 20.), at(0., 20.)],
+                segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+                ..Points::default()
+            };
+            let done = flat_rows(e, &surface, &mut s, FaceIndex::new(7), budget, stop);
+            (done, s.uv.len() - 4)
+        };
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let (done, laid) = run(1.5, &mut all, &go);
+        done.unwrap();
+        assert!(laid > 300 && all.used() >= laid as u64, "{laid}");
+        assert_eq!(run(1.5, &mut Budget::new(all.used()), &go), (Ok(()), laid));
+        assert!(matches!(
+            run(1.5, &mut Budget::new(all.used() - 1), &go),
+            (Err(TessError::Exhausted { .. }), _)
+        ));
+        assert!(matches!(
+            run(1e-4, &mut Budget::unlimited(), &go),
+            (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
+        ));
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(
+            run(1.5, &mut Budget::unlimited(), &halt),
+            (Err(TessError::Cancelled), 0)
+        );
+    }
+
     /// PR #966's review: a size field cuts a row's step after the walk was sized. On a cone 8,000
     /// to 3,200 over 32,000 with a window in it, the least side asked at one spot gives one row
     /// billions of places: it is counted, and refused by name, before it is walked, and the field
@@ -8842,24 +9201,91 @@ mod tests {
     #[test]
     fn stacked_ears_are_laid_in_linear_work() {
         let lost = || TessError::Exhausted { limit: 0 };
+        let lay = |s: &Points, tris: &mut [[u32; 3]], surface: &Surface, stop: &Stop| {
+            lay_ears(s, tris, surface, &mut Budget::unlimited(), stop, &lost)
+        };
         for n in [16, 32, 64, 128, 256] {
             let (s, surface, mut tris) = stack(n);
             let mut idle = tris.clone();
-            let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            let tried = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
             // All but the last wait for the one after them.
             assert_eq!(tried, 2 * (n as usize - 1) - 1, "{n}");
             assert!(tris.iter().all(|t| t.contains(&(n + 1))), "{n}: {tris:?}");
-            let again = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            let again = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
             assert_eq!(again, 0, "{n}");
             let stop = Stop::new();
             stop.set();
-            let e = lay_ears(&s, &mut idle, &surface, &stop, &lost).unwrap_err();
+            let e = lay(&s, &mut idle, &surface, &stop).unwrap_err();
             assert_eq!(e, TessError::from(Stopped), "{n}");
         }
         // One ear beside one triangle: one try.
         let (s, surface, mut tris) = stack(2);
-        let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+        let tried = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
         assert_eq!(tried, 1);
+    }
+
+    /// #2730: looking a face over for ears is paid for and stopped, whether there is none or one.
+    #[test]
+    fn a_large_face_is_looked_over_for_ears_within_the_budget() {
+        let lost = || TessError::Exhausted { limit: 0 };
+        let n = 200 * EAR_BLOCK;
+        // One ear and the triangle it is laid with, or neither, after many triangles on inner
+        // points alone.
+        for ears in [0_u64, 1] {
+            let (mut s, surface, two) = stack(2);
+            let far = s.uv.len() as u32;
+            for uv in [[0.2, 90.0], [0.4, 90.0], [0.3, 91.0]].map(|[u, v]| Point2::new(u, v)) {
+                s.push(uv, surface.point(uv), None, false);
+            }
+            let mut tris = vec![[far, far + 1, far + 2]; n];
+            if ears == 1 {
+                tris.extend(two);
+            }
+            let run = |limit: u64, stop: &Stop| {
+                let (mut tris, mut budget) = (tris.clone(), Budget::new(limit));
+                let r = lay_ears(&s, &mut tris, &surface, &mut budget, stop, &lost);
+                (r, budget.used())
+            };
+            let go = Stop::new();
+            let (r, all) = run(u64::MAX, &go);
+            assert_eq!(r, Ok(ears as usize));
+            // Without an ear a unit a block; with one, its two triangles' normals too, a unit for
+            // each triangle and segment, and the try.
+            let blocks = tris.len().div_ceil(EAR_BLOCK) as u64;
+            let ear = 2 + (tris.len() + s.segments.len()) as u64 + EAR_TRY;
+            assert_eq!(all, blocks + ears * ear);
+            assert_eq!(run(all, &go).0, Ok(ears as usize));
+            // Short in the look, and with an ear in the index and the segments too.
+            for short in [10, blocks + 5 * ears, all - EAR_TRY * ears - 1] {
+                let short = short.min(all - 1);
+                let (r, used) = run(short, &go);
+                assert_eq!(r, Err(TessError::Exhausted { limit: short }));
+                assert!(used <= short + EAR_BLOCK as u64, "{used} of {short}");
+            }
+            let halt = Stop::new();
+            halt.set();
+            assert_eq!(run(u64::MAX, &halt), (Err(TessError::from(Stopped)), 0));
+        }
+        // Set in the third block: the look, the index and the segments all go through here.
+        for (a_unit, paid) in [(EAR_BLOCK, 3), (1, 3 * EAR_BLOCK as u64)] {
+            let (halt, mut budget, mut seen) = (Stop::new(), Budget::unlimited(), 0);
+            let r = in_blocks(
+                &vec![(); n],
+                a_unit,
+                &mut budget,
+                &halt,
+                &lost,
+                |first, _, _| {
+                    seen += 1;
+                    if first as usize == 2 * EAR_BLOCK {
+                        halt.set();
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(r, Err(TessError::from(Stopped)));
+            assert_eq!((seen, budget.used()), (3, paid));
+        }
     }
 
     /// Triangles over a line of a warped frame, turned over in `uv`: the frame has the long side

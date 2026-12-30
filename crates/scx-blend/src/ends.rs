@@ -35,7 +35,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
 use crate::flat::Halt;
-use crate::insert::InsertError;
+use crate::insert::{InsertError, asks_unread};
 use crate::opening::pay;
 use crate::plan::{Bend, BlendAsk, Character, Earlier, Reach};
 use crate::{BlendOptions, EdgeOverflow, PlanError, RollWhy, Size};
@@ -185,7 +185,9 @@ pub enum NoChoice {
     EndsOnFace,
     /// The end is on the open border of a sheet.
     SheetEdge,
-    /// A wall ends the edge, and the opening does not widen behind it to another: the blend ends on that wall.
+    /// A wall ends the edge, the opening does not widen behind it to another, and a run-on straight on into the stock
+    /// behind, at this size, comes out through no outer side: at the side of a window or a pocket. The blend ends
+    /// on that wall. At a step to a wider part, whose own side is an outer one, [`EndStyle::RunOn`] is offered.
     EndsOnWall,
     /// The opening widens behind the wall there, and a blend of this size's kind, or beside turns that have rules of
     /// their own, can't be built on over it. Asked to run on, for the end or for the whole blend, it is refused.
@@ -398,13 +400,27 @@ pub fn blend_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
     let mut budget = cx.budget();
-    // a chamfer by a radius ends as the chamfer of the distances it is built as
-    let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {
-        let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
-        ends_of(body, asks, opts, Openings::Read, &mut budget, cx)
+    let read = crate::touching::read(asks, &mut budget, cx.stop).map_err(asks_unread);
+    let out = read.and_then(|read| match read {
+        Some(read) => ends_at(body, &read.asks, opts, &mut budget, cx).map_err(|e| read.refused(e)),
+        None => ends_at(body, asks, opts, &mut budget, cx),
     });
     cx.scratch.note_charged(budget.used());
     out
+}
+
+/// [`blend_ends`] of asks by no circle.
+fn ends_at(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<BlendEnd>, InsertError> {
+    // a chamfer by a radius ends as the chamfer of the distances it is built as
+    let read = crate::by_radius::read(body, asks, budget, cx)?;
+    let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
+    ends_of(body, asks, opts, Openings::Read, budget, cx)
 }
 
 /// An end as the body's own edges tell it, before its rule is read.
@@ -493,7 +509,8 @@ fn places<'a>(
 }
 
 /// What an end beside `walls` has to choose from (row `PF11166`, Brett D193): where the opening widens behind the
-/// wall there a run-on goes over it, and into a wall it never goes.
+/// wall there a run-on goes over it. At every other wall it goes straight on, as D166 has it, and there is no choice
+/// where that is always refused: a step to a wider part keeps it, a window's side has none (row `PF12622`).
 fn over_opening(
     walls: &crate::insert::AtOpening,
     followed: bool,
@@ -516,10 +533,11 @@ fn over_opening(
             _ => OldRule::Unknown,
         };
     } else if walls.wall && *default != EndsNow::Square && *choice == EndChoice::Offered {
-        *choice = EndChoice::None(match walls.unread {
-            None => NoChoice::EndsOnWall,
-            Some(_) => NoChoice::BehindUnread,
-        });
+        match walls.unread {
+            Some(_) => *choice = EndChoice::None(NoChoice::BehindUnread),
+            None if walls.shut => *choice = EndChoice::None(NoChoice::EndsOnWall),
+            None => {}
+        }
     }
 }
 

@@ -39,6 +39,7 @@ use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
 use super::cornered::{Every, left_of};
+use super::ring::Ring;
 use super::walls::crossing::{Asks, Swept, charge, clear};
 use super::walls::{self, SweepFaces};
 use super::within::{Within, part};
@@ -61,7 +62,7 @@ pub(super) fn plain(
 }
 
 /// The plain sweep along `path`, one with a corner or closed, its runs cut at their corners
-/// (`cut`) or its walls in one piece. Two pieces found to meet are one volume of the union of
+/// (`cut`, with what the path is to the section, where that was read) or its walls in one piece. Two pieces found to meet are one volume of the union of
 /// the runs between their corners (issue 638); most paths have none. An error is no such finding
 /// and ends the sweep. `asks` is one allowance for all that is asked of the pieces that come back
 /// to each other, over every run and both ways of building.
@@ -69,19 +70,21 @@ pub(super) fn legs(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
-    (path, cut): (&Path, bool),
+    (path, (cut, ring)): (&Path, (bool, Option<Ring>)),
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let swept = if cut {
-        super::cornered::plain(profile, joins, plane, path, asks, cx)?
+        super::cornered::plain(profile, joins, plane, (path, ring), asks, cx)?
     } else {
         let made = walls::build(profile, joins, plane, path, *cx.doc)?;
         clear(made, profile, plane, path, asks, cx)?
     };
     match swept {
         Swept::Made(made) => Ok(made),
-        Swept::Meet(met) => super::cornered::parted(profile, joins, plane, path, met, asks, cx),
+        Swept::Meet(met) => {
+            super::cornered::parted(profile, joins, plane, (path, ring), met, asks, cx)
+        }
     }
 }
 
@@ -130,12 +133,18 @@ fn halves(
         super::cornered::cut_flat(&made.body, flat, &mut made.faces.warnings);
         return Ok(made);
     }
-    let cut = super::cornered::takes_region(profile, plane, path, res)?;
-    if cut || closed || path.corners().next().is_some() {
-        let mut budget = cx.budget();
-        let mut asks = Asks::new(&mut budget);
-        let made = legs(profile, joins, plane, (path, cut), &mut asks, cx);
-        cx.scratch.note_charged(budget.used().min(budget.limit()));
+    let mut budget = cx.budget();
+    let mut asks = Asks::new(&mut budget);
+    let mut pay = |n: usize| charge(&mut asks, n as u64, cx.stop);
+    let made = match super::cornered::takes_region(profile, plane, path, res, &mut pay) {
+        Ok(cut) if cut.0 || closed || path.corners().next().is_some() => {
+            Some(legs(profile, joins, plane, (path, cut), &mut asks, cx))
+        }
+        Ok(_) => None,
+        Err(e) => Some(Err(e)),
+    };
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    if let Some(made) = made {
         return made;
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();

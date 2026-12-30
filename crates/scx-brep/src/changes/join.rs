@@ -3,7 +3,7 @@
 //! [`Changes::join_all`], any number through a merge, [`Changes::of_operand`], a
 //! history's source (research 90 N6), and [`Changes::reunite`], two edits of one body.
 
-use super::then::{First, fate};
+use super::then::{First, fate, free, unpaid};
 use super::{Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, Tracked};
 use crate::brep::Brep;
 use crate::id::Entity;
@@ -148,11 +148,16 @@ impl Changes {
         onto_lineage(&mut boolean.edges);
         onto_lineage(&mut boolean.vertices);
         let (one, two) = (First::of(&self), First::of(other));
-        let resolve = |o: Origin| match o {
-            Origin::Operand(OTHER, e) => two.own(e),
-            o => one.resolve(o, &|k| k),
-        };
-        self.composed(boolean, body, &resolve, &|k| k)
+        unpaid(self.composed(
+            boolean,
+            body,
+            &|o, pay| match o {
+                Origin::Operand(OTHER, e) => Ok(two.own(e)),
+                o => one.resolve(o, &|k| k, pay),
+            },
+            &|k| k,
+            &mut free,
+        ))
     }
 }
 

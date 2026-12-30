@@ -438,7 +438,7 @@ fn plane_of(
 
 /// The unit normal of `face`, on `plane`, out of the material. `None` for material on both sides or
 /// on none.
-fn out_of(face: &Face<'_>, plane: &Plane) -> Option<Vec3> {
+pub(crate) fn out_of(face: &Face<'_>, plane: &Plane) -> Option<Vec3> {
     let z = Vec3::from(plane.frame().z());
     let solid = |side| face.shell(side).region().is_solid();
     match (solid(FaceSide::Front), solid(FaceSide::Back)) {

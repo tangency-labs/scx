@@ -459,10 +459,11 @@ fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
     }
 }
 
-/// With promotion off no net is read as a plane to make a body: the move past the underside is
-/// refused by name, one onto it too, and one that passes nothing is made on the nets as they are.
+/// With promotion off the body made keeps its nets: the move past the underside, and one onto it, is read
+/// on the planes they are and each face goes back on its net (issue #1252). A plane stays a plane, and a
+/// move that passes nothing is made on the nets as they are.
 #[test]
-fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
+fn a_net_floor_past_the_underside_keeps_its_nets_with_promotion_off() {
     let flat = pocketed();
     let faces: Vec<FaceId> = flat.faces().map(scx_brep::Face::id).collect();
     let net = nurbs_twin_of(&flat, &faces).unwrap().body;
@@ -482,14 +483,10 @@ fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
         .into_iter()
         .flat_map(|b| [5.0, 5.49, 5.5, 5.51].map(|by| (b, by)))
     {
-        let e = ask(b, by).unwrap_err();
-        let named = matches!(
-            &e,
-            LocalError::Refused(scx_local::LocalRefusal::Move(
-                scx_local::MoveRefusal::PassesAsNet { faces }
-            )) if faces[..] == [floor]
-        );
-        assert!(named, "{by}: {e:?}");
+        let through = ask(b, by).unwrap().body;
+        holds(&through, 57_200.0, 10);
+        let nets = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        assert!(through.faces().all(nets), "{by}");
         // A stored plane is no promotion.
         holds(&ask(&flat, by).unwrap().body, 57_200.0, 10);
     }

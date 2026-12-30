@@ -35,12 +35,15 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, block, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_prismatic::{CutCause, Depth, FeatureError, Hole, Shape, UpTo, extrude_to_next, hole};
+use scx_prismatic::{
+    CutCause, Depth, FeatureError, Hole, MixedStart, Shape, UpTo, extrude_to_next, hole,
+};
 
 fn doc() -> Document {
     Document::default()
@@ -1199,6 +1202,7 @@ fn extrude_to_a_slanted_face_in_another_moved_component() {
             profile: &pad,
             plane: down(0.0, 0.0, 0.0),
             reach: 100.0,
+            mixed: MixedStart::Refuse,
         };
         let next = run(|cx| extrude_to_next(&up, &[&target], cx)).unwrap_or_else(|e| panic!("{e}"));
         let leg = next.kept.body.body();
@@ -1698,4 +1702,311 @@ fn a_bore_walls_strip_past_a_groove_is_drilled_and_its_far_wall_kept_in_either_o
             );
         }
     }
+}
+
+/// The part of the tests below, issue #1378: 40 x 30 under the slope `z = 30 - x / 2` for x < 20 and
+/// the flat `z = 20` for x > 20, whose crease is the line x = 20, z = 20. A dia 6 hole, 8 deep,
+/// goes straight down from (20, 15, 20) on it. With `u = x - 20`, `v = y - 15` the material stands
+/// `max(-u, 0) / 2` above the datum plane, so the hole alone removes `72 pi + 9`: over a half disc
+/// of radius `r` the slope holds `r^3 / 3`.
+const CREASED: [(f64, f64); 5] = [
+    (0.0, 0.0),
+    (40.0, 0.0),
+    (40.0, 20.0),
+    (20.0, 20.0),
+    (0.0, 30.0),
+];
+
+/// The cut of outline `pts`, given in `(u, v)` about the axis, from `z = low` up.
+fn cut(pts: &[(f64, f64)], low: f64) -> Brep {
+    let p = |(u, v): (f64, f64)| Point2::new(u, v);
+    let next = pts.iter().cycle().skip(1);
+    let sides = pts
+        .iter()
+        .zip(next)
+        .map(|(&a, &b)| Segment::line(p(a), p(b)));
+    outline(sides.collect(), low)
+}
+
+fn outline(sides: Vec<Segment>, low: f64) -> Brep {
+    let region = Region::new(sides, Vec::new(), doc().resolution());
+    let at = frame([20.0, 15.0, low], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(40.0));
+    run(|cx| extrude(&region.unwrap(), &at, span, cx))
+        .unwrap()
+        .body
+}
+
+fn bore() -> Hole {
+    Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    }
+}
+
+/// `h` in `body` alone removes `alone`, and with `pilot` cut before or after it, where the hole's
+/// own part of the pilot holds `shared`, removes that less: one body in either order.
+fn in_either_order(what: &str, (body, h): (&Brep, &Hole), pilot: &Brep, [alone, shared]: [f64; 2]) {
+    let once = drilled(body, h);
+    near(vol(body) - vol(&once), alone, &format!("{what}: alone"));
+    let cut = combine(body, pilot, BooleanOp::Subtract);
+    let after = drilled(&cut, h);
+    sound(&format!("{what}: pilot first"), &after);
+    near(
+        vol(&cut) - vol(&after),
+        alone - shared,
+        &format!("{what}: pilot first"),
+    );
+    let before = combine(&once, pilot, BooleanOp::Subtract);
+    near(vol(&before), vol(&after), &format!("{what}: hole first"));
+    assert_eq!(before.faces().len(), after.faces().len(), "{what}");
+}
+
+/// Square pilots of side `a`: along the crease, turned by an angle, and through or blind. In the
+/// hole a square holds `8 a^2` below the datum plane and `int max(-u, 0) / 2` above it: `a^3 / 16`
+/// along the crease, and `a^3 / (12 sqrt 2)` standing on a corner.
+#[test]
+fn a_hole_centred_on_a_square_pilot_across_a_crease_drills_the_slopes_rise() {
+    let body = prism_xz(&CREASED);
+    let hole_alone = 72.0 * PI + 9.0;
+    for a in [0.5, 2.0, 4.0] {
+        let h = 0.5 * a;
+        let square = [(-h, -h), (h, -h), (h, h), (-h, h)];
+        let d = h * 2.0_f64.sqrt();
+        let corner = [(-d, 0.0), (0.0, -d), (d, 0.0), (0.0, d)];
+        for low in [-5.0, 11.0] {
+            for (name, pts, above) in [
+                ("along", square, a * a * a / 16.0),
+                ("on a corner", corner, d * d * d / 6.0),
+            ] {
+                let what = format!("{a} {name} from {low}");
+                in_either_order(
+                    &what,
+                    (&body, &bore()),
+                    &cut(&pts, low),
+                    [hole_alone, 8.0 * a * a + above],
+                );
+                let after = drilled(
+                    &combine(&body, &cut(&pts, low), BooleanOp::Subtract),
+                    &bore(),
+                );
+                assert!(!solid_at(&after, [17.2, 15.0, 20.9]), "{what}: the rise");
+                assert!(
+                    solid_at(&after, [16.5, 15.0, 20.5]),
+                    "{what}: beside the hole"
+                );
+                assert!(
+                    solid_at(&after, [23.5, 15.0, 19.5]),
+                    "{what}: beside the hole"
+                );
+            }
+        }
+    }
+}
+
+/// The hole's walls over a crease whose square pilot is there first: a counterbore, a countersink,
+/// and a square whose corners stand out of the hole. In a disc of radius `r` the slope holds
+/// `r^3 / 3` above the datum plane.
+#[test]
+fn a_counterbore_a_countersink_and_a_wide_square_over_a_crease_take_the_slopes_rise() {
+    let body = prism_xz(&CREASED);
+    let square = |a: f64| {
+        let h = 0.5 * a;
+        cut(&[(-h, -h), (h, -h), (h, h), (-h, h)], -5.0)
+    };
+    let depth = Depth::Blind(8.0);
+    let at = down(20.0, 15.0, 20.0);
+    let bored = Shape::Counterbore {
+        diameter: 6.0,
+        bore_diameter: 10.0,
+        bore_depth: 3.0,
+    };
+    let sunk = Shape::Countersink {
+        diameter: 6.0,
+        sink_diameter: 10.0,
+        angle: 0.5 * PI,
+    };
+    let rise = 125.0 / 3.0;
+    let shared = 8.0 * 4.0 + 8.0 / 16.0;
+    for (what, shape, alone) in [
+        ("counterbore", bored, PI * (25.0 * 3.0 + 9.0 * 5.0) + rise),
+        ("countersink", sunk, PI * (98.0 / 3.0 + 9.0 * 6.0) + rise),
+    ] {
+        let h = Hole { at, shape, depth };
+        in_either_order(what, (&body, &h), &square(2.0), [alone, shared]);
+    }
+    // the disc's part of a square 5 wide: 2.5 each way in v for |u| < c, the disc's chord past it
+    let c = (9.0_f64 - 6.25).sqrt();
+    let f = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * scx_num::fmath::asin(u / 3.0));
+    let g = |u: f64| -(9.0 - u * u) * (9.0 - u * u).sqrt() / 3.0;
+    let below = 8.0 * (10.0 * c + 4.0 * (f(2.5) - f(c)));
+    let above = 0.5 * (2.5 * c * c + 2.0 * (g(2.5) - g(c)));
+    let alone = 72.0 * PI + 9.0;
+    in_either_order(
+        "wide",
+        (&body, &bore()),
+        &square(5.0),
+        [alone, below + above],
+    );
+}
+
+/// What goes through the crease first may have any outline, its middle off the axis too: a
+/// triangle, a slot with round ends along the crease or across it, and a D. The part stands at the
+/// origin, and turned and 9,100 out.
+#[test]
+fn a_hole_over_a_crease_opened_by_any_outline_is_one_hole_in_either_order() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let line = |a: (f64, f64), b: (f64, f64)| Segment::line(p(a.0, a.1), p(b.0, b.1));
+    // from `a` to `b` about `m`, counter-clockwise
+    let arc = |a: (f64, f64), m: (f64, f64), b: (f64, f64)| {
+        Segment::arc(p(m.0, m.1), p(a.0, a.1), p(b.0, b.1), Sense::Forward)
+    };
+    let half = 0.5 * PI;
+    // each with what it holds of the hole: 8 deep, and half of `max(-u, 0)` over it
+    let cases = [
+        (
+            "triangle",
+            vec![
+                line((-1.0, -1.0), (2.0, -1.0)),
+                line((2.0, -1.0), (-1.0, 2.0)),
+                line((-1.0, 2.0), (-1.0, -1.0)),
+            ],
+            // 4.5 of area; over u in -1..0 the width is 2 - u
+            8.0 * 4.5 + 0.5 * (1.0 + 1.0 / 3.0),
+        ),
+        (
+            "slot along the crease",
+            vec![
+                line((1.0, -1.0), (1.0, 1.0)),
+                arc((1.0, 1.0), (0.0, 1.0), (-1.0, 1.0)),
+                line((-1.0, 1.0), (-1.0, -1.0)),
+                arc((-1.0, -1.0), (0.0, -1.0), (1.0, -1.0)),
+            ],
+            8.0 * (4.0 + PI) + 0.5 * (1.0 + 2.0 / 3.0),
+        ),
+        (
+            "slot across the crease",
+            vec![
+                line((-1.0, -1.0), (1.0, -1.0)),
+                arc((1.0, -1.0), (1.0, 0.0), (1.0, 1.0)),
+                line((1.0, 1.0), (-1.0, 1.0)),
+                arc((-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0)),
+            ],
+            8.0 * (4.0 + PI) + 0.5 * (1.0 + half + 2.0 / 3.0),
+        ),
+        (
+            "D",
+            vec![
+                line((-1.0, 2.0), (-1.0, -2.0)),
+                line((-1.0, -2.0), (0.0, -2.0)),
+                arc((0.0, -2.0), (0.0, 0.0), (0.0, 2.0)),
+                line((0.0, 2.0), (-1.0, 2.0)),
+            ],
+            8.0 * (4.0 + 2.0 * PI) + 0.5 * 2.0,
+        ),
+    ];
+    let body = prism_xz(&CREASED);
+    for (name, sides, shared) in cases {
+        let pilot = outline(sides, -5.0);
+        let alone = 72.0 * PI + 9.0;
+        in_either_order(name, (&body, &bore()), &pilot, [alone, shared]);
+        // turned and far out
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        let to = Affine::translation(Vec3::new(5000.0, -3000.0, 7000.0)) * turn;
+        let moved = |b: &Brep| {
+            let mut d = b.edit();
+            d.transform(&to, &doc()).unwrap();
+            d.finish(&doc()).unwrap().0
+        };
+        let (at, z, x) = (bore().at.origin(), bore().at.z(), bore().at.x());
+        let at = Frame::new(to.apply(at), to.apply_vec(*z), to.apply_vec(*x)).unwrap();
+        let h = Hole { at, ..bore() };
+        let cut = combine(&moved(&body), &moved(&pilot), BooleanOp::Subtract);
+        let after = drilled(&cut, &h);
+        sound(&format!("{name}, moved"), &after);
+        near6(
+            vol(&cut) - vol(&after),
+            alone - shared,
+            &format!("{name}, moved"),
+        );
+    }
+}
+
+/// A valley, and the bottom of a square pit, where the material rises on all sides of the axis:
+/// `|u| / 2`, and `max(|u|, |v|) / 2`. A square pilot goes through the crease, or through the
+/// corner where the pit's four meet. In a disc of radius `r` they hold `2 r^3 / 3` and
+/// `4 r^3 sin(45 deg) / 3` above the datum plane, in a square of side `a` `a^3 / 8` and `a^3 / 6`.
+#[test]
+fn a_hole_in_a_valley_and_in_a_pit_takes_all_the_rise_about_a_square_pilot() {
+    let valley = [
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 30.0),
+        (20.0, 20.0),
+        (0.0, 30.0),
+    ];
+    let along_y = prism_xz(&valley);
+    // the same about the axis of the hole, a quarter turn on
+    let quarter = Affine::rotation(Point3::new(20.0, 15.0, 0.0), Vec3::Z, 0.5 * PI).unwrap();
+    let mut d = along_y.edit();
+    d.transform(&quarter, &doc()).unwrap();
+    let pit = combine(&along_y, &d.finish(&doc()).unwrap().0, BooleanOp::Union);
+    let pilot = cut(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)], -5.0);
+    for (what, body, rises) in [
+        ("valley", &along_y, [18.0, 1.0]),
+        ("pit", &pit, [36.0 * 0.5_f64.sqrt(), 8.0 / 6.0]),
+    ] {
+        let removed = [72.0 * PI + rises[0], 32.0 + rises[1]];
+        in_either_order(what, (body, &bore()), &pilot, removed);
+    }
+}
+
+/// A tube's wall drilled from outside through a square pilot, the tube's seam at the axis, beside
+/// it inside the pilot, and far from it: the same volume, and the same in either order.
+#[test]
+fn a_square_pilot_through_a_tubes_seam_leaves_the_hole_the_same() {
+    let pilot = cuboid([5.0, -1.0, 19.0], [20.0, 2.0, 2.0]);
+    let mut all = Vec::new();
+    for turn in [0.0, 0.05, 1.0, PI] {
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let body = tube([cos, sin, 0.0]);
+        // from a datum 0.5 under the wall, whose rise is the hole's
+        for x in [15.0, 14.5] {
+            let h = Hole {
+                at: frame([x, 0.0, 20.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                shape: Shape::Simple { diameter: 6.0 },
+                depth: Depth::Blind(3.0),
+            };
+            let what = format!("seam at {turn}, from {x}");
+            let before = combine(&drilled(&body, &h), &pilot, BooleanOp::Subtract);
+            let after = drilled(&combine(&body, &pilot, BooleanOp::Subtract), &h);
+            sound(&what, &after);
+            near6(vol(&after), vol(&before), &what);
+            all.push((x, vol(&after), what));
+        }
+    }
+    for (x, v, what) in &all {
+        let first = all.iter().find(|a| a.0 == *x).unwrap();
+        near6(*v, first.1, what);
+    }
+}
+
+/// A slot that runs out of the part's side closes round nothing: the datum in its air sits on no
+/// face, and what rises beside it is kept, as beside any hole (PF3220).
+#[test]
+fn a_slot_that_runs_out_of_the_side_across_a_crease_is_no_pilot() {
+    let body = prism_xz(&CREASED);
+    let slot = cut(
+        &[(-1.0, -40.0), (1.0, -40.0), (1.0, 1.0), (-1.0, 1.0)],
+        -5.0,
+    );
+    let cut = combine(&body, &slot, BooleanOp::Subtract);
+    let b = drilled(&cut, &bore());
+    sound("open slot", &b);
+    assert!(
+        solid_at(&b, [17.5, 15.0, 20.5]),
+        "the slope beside the slot"
+    );
+    assert!(!solid_at(&b, [17.5, 15.0, 19.0]), "the hole is cut");
 }

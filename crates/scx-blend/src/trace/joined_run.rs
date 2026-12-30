@@ -565,7 +565,7 @@ fn march_joined(
     }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
-        held: tracer.held_walls(&run.held),
+        held: tracer.held_feet(&run.held),
         blend,
         spans,
         joints,

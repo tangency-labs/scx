@@ -8,7 +8,7 @@
 describe("post_slot_mouth", "A post with a slot from its axis outwards; the slot's whole mouth rounded or chamfered, with the post's seam turned to every place along it");
 
 let seam  = param("seam", 45.0, #{ min: 0.0, max: 360.0, unit: "deg" });
-let r     = param("r", 1.0, #{ min: 0.25, max: 3.0, unit: "mm" });
+let r     = param("r", 1.0, #{ min: 0.25, max: 8.0, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
 
 let post = cylinder(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [cos_deg(seam), sin_deg(seam), 0.0]), 10.0, 20.0);

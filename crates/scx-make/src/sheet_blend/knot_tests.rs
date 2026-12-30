@@ -1281,10 +1281,7 @@ fn cone_paid(
     limit: u64,
 ) -> (Result<Option<f64>, SheetBlendError>, u64) {
     let (mut budget, stop) = (Budget::new(limit), Stop::new());
-    let mut work = Work {
-        budget: &mut budget,
-        stop: &stop,
-    };
+    let mut work = Work::new(&mut budget, &stop);
     let got = half_angle(s, geom, ends, &mut work);
     (got, budget.used())
 }

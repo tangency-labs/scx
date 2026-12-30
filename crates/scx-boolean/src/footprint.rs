@@ -76,7 +76,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::geom::Operands;
 use crate::guard::feet_rounding;
@@ -312,6 +312,19 @@ struct Grown {
     owed: Option<Owed>,
 }
 
+/// The most the wall of the first rod parts from the second's over the heights `[lo, hi]` of its own axis
+/// ([`parting`]'s proof), with its rounding.
+pub(crate) fn rods_part([c, w]: [&Cylinder; 2], [lo, hi]: [f64; 2]) -> f64 {
+    let [on, of] = [c, w].map(|x| (x.frame().origin(), x.frame().z().as_vec()));
+    let off = |v: f64| scx_ssi::analytic::axis_off(of, on, Ivl::from(v)).hi;
+    let e = off(lo).max(off(hi));
+    let (z, y) = (on.1, of.1);
+    let (r, s) = (c.radius().mm(), w.radius().mm());
+    let sin = z.cross(y).length() + gamma(8);
+    let cos = (1.0 - sin * sin).max(0.0).sqrt();
+    (r - s).abs() + e + (s + e) * (1.0 / cos - 1.0)
+}
+
 /// The most two surfaces of one round kind part anywhere beside the box `all`, from the first; `None`
 /// for any other pair.
 ///
@@ -331,15 +344,7 @@ fn parting(a: &Surface, b: &Surface, all: &Extent3d) -> Option<f64> {
     };
     let far = match (a, b) {
         (Surface::Cylinder(c), Surface::Cylinder(w)) => {
-            let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
-            let from = c.frame().origin() - w.frame().origin();
-            let off = |v: f64| (from + z * v).cross(y).length();
-            let [lo, hi] = stretch(c.frame(), all);
-            let e = off(lo).max(off(hi)) + gamma(16) * (size(from) + lo.abs().max(hi.abs()));
-            let (r, s) = (c.radius().mm(), w.radius().mm());
-            let sin = z.cross(y).length() + gamma(8);
-            let cos = (1.0 - sin * sin).max(0.0).sqrt();
-            (r - s).abs() + e + (s + e) * (1.0 / cos - 1.0)
+            rods_part([c, w], stretch(c.frame(), all)) + gamma(16) * size_of(all)
         }
         (Surface::Sphere(c), Surface::Sphere(w)) => {
             let from = c.frame().origin() - w.frame().origin();
@@ -788,7 +793,7 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
 }
 
 /// How long the part of `rod` in the box `over` is along its axis.
-fn run(rod: &scx_surface::Cylinder, over: &Extent3d) -> f64 {
+fn run(rod: &Cylinder, over: &Extent3d) -> f64 {
     let [lo, hi] = stretch(rod.frame(), over);
     (hi - lo) * (1.0 + gamma(4))
 }
@@ -811,7 +816,7 @@ fn size_of(b: &Extent3d) -> f64 {
 
 /// How far the axis of `rod` stands off the plane through `at` square to `n`, signed, beside the box
 /// `over`: linear along the axis, so between its ends of the [`stretch`]. Its rounding is in it.
-fn off_axis(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> Ivl {
+fn off_axis(rod: &Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> Ivl {
     let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
     let i = |x: f64| Ivl::new(x, x);
     let base =
@@ -831,12 +836,7 @@ fn off_axis(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -
 /// a height `h` of the end is at most `(pi / 2) (h (rho + rho_0) r / d)^(1/2)` long to each side. Away
 /// from the ends an arc rises faster, and on each side the distance only grows, so what lies in the
 /// band there is one arc no longer than that: twice it holds both sides.
-fn rods(
-    on: &scx_surface::Cylinder,
-    wall: &scx_surface::Cylinder,
-    band: f64,
-    over: &Extent3d,
-) -> Option<f64> {
+fn rods(on: &Cylinder, wall: &Cylinder, band: f64, over: &Extent3d) -> Option<f64> {
     let size = over.size().length();
     let (z, w) = (on.frame().z().as_vec(), wall.frame().z().as_vec());
     let turn = z.cross(w).length();

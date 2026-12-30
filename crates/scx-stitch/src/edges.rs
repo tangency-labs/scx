@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The edge stage (74 §4.3 steps 2 and 3): each sheet edge cut at the other sheets' vertices
-//! that lie within coincidence of its inside, then each pair of edges of two sheets with the
+//! that lie within coincidence of its inside, or within the gap asked for
+//! ([`stitch_within`](crate::stitch_within)), then each pair of edges of two sheets with the
 //! same ends joined where the certified symmetric Hausdorff distance of their curves is
 //! within coincidence. The [`Bracket`]s from `scx_surface`'s gaps (SU6) and an exact test
 //! for straight sides at the limit prove a pair within or beyond, or leave it [`Left::Undecided`].
@@ -47,6 +48,10 @@ use crate::points::Item;
 use crate::report::{Joined, Left, Split};
 use crate::stitch::{Build, Index, Seam};
 
+mod wide;
+
+use wide::{Meter, Wide, WideCut, choose};
+
 /// Work charged per box candidate.
 const UNIT: u64 = 1;
 
@@ -63,6 +68,8 @@ struct SheetEdge<'a> {
     at: EdgeId,
     curve: &'a Curve,
     interval: Extent1d,
+    /// What its record allows, at least the zone; `reach` is that, or the gap asked for.
+    record: f64,
     reach: f64,
     /// The draft's vertices, start then end.
     ends: [VertexId; 2],
@@ -99,6 +106,14 @@ struct Cut {
     gap: f64,
     /// How far the cut's curve and pcurve ends lie from the vertex.
     far: f64,
+}
+
+/// The cuts of each edge, and what is open.
+struct Cuts {
+    made: Vec<Vec<Cut>>,
+    left: Vec<Left>,
+    /// The pairs of edges that may be one, by their places, for which a cut was kept back.
+    open: BTreeMap<[usize; 2], Left>,
 }
 
 /// A [`Seam`] tested before anything is merged ([`met_seams`]).
@@ -185,6 +200,7 @@ pub(crate) fn met_seams(
                 at: id,
                 curve,
                 interval: *interval,
+                record: edge_reach(&e, None, zone),
                 reach: edge_reach(&e, gap, zone),
                 ends: e.ends(),
                 fins: e.fins().len(),
@@ -949,11 +965,19 @@ impl<'a> Build<'a> {
         let edges = self.curve_edges(zone, budget)?;
         // A sheet's own pass cuts nothing: its cuts are at other sheets' vertices. Along given
         // seams nothing is cut either: they are whole edges.
-        let (cuts, mut left) = if self.own || self.seams.is_some() {
-            (edges.iter().map(|_| Vec::new()).collect(), Vec::new())
+        let Cuts {
+            made: cuts,
+            mut left,
+            open,
+        } = if self.own || self.seams.is_some() {
+            Cuts {
+                made: edges.iter().map(|_| Vec::new()).collect(),
+                left: Vec::new(),
+                open: BTreeMap::new(),
+            }
         } else {
             let nodes = self.nodes(zone)?;
-            self.cuts(&edges, &nodes, budget, stop)?
+            self.cuts(&edges, &nodes, zone, budget, stop)?
         };
         let (pieces, split) = self.cut(&edges, &cuts, zone, warnings, raised)?;
         for p in &pieces {
@@ -963,6 +987,30 @@ impl<'a> Build<'a> {
             self.edge_name.insert(p.at, (e.operand(), e.id));
         }
         let (joined, more) = self.join(&edges, &pieces, doc, budget, stop, warnings, raised)?;
+        // A pair that kept a cut back and that the join left open too is told by the join, and one
+        // with both edges closed after all kept back nothing.
+        let told: BTreeSet<(EdgeId, Entity)> = more
+            .iter()
+            .filter_map(|l| match l {
+                Left::Undecided { edge, with, .. } => Some((*edge, *with)),
+                _ => None,
+            })
+            .collect();
+        let shut: BTreeSet<EdgeId> = joined.iter().map(|j| j.edge).collect();
+        let closed = |k: &usize| match (edges.get(*k), cuts.get(*k)) {
+            (Some(e), Some(cs)) => {
+                cs.is_empty() && (shut.contains(&e.at) || self.draft.edge(e.at).is_none())
+            }
+            _ => false,
+        };
+        for (pair, l) in open {
+            stop.check()?;
+            let again =
+                matches!(&l, Left::Undecided { edge, with, .. } if told.contains(&(*edge, *with)));
+            if !again && !pair.iter().all(closed) {
+                left.push(l);
+            }
+        }
         left.extend(more);
         left.sort_by(|a, b| {
             a.edge().cmp(&b.edge()).then_with(|| match (a, b) {
@@ -1031,6 +1079,7 @@ impl<'a> Build<'a> {
                     at: self.edge_of(i, e.id())?,
                     curve,
                     interval: *interval,
+                    record: edge_reach(&e, None, zone),
                     reach: edge_reach(&e, self.gap, zone),
                     ends: [a?, b?],
                     fins: e.fins().len(),
@@ -1078,16 +1127,22 @@ impl<'a> Build<'a> {
     }
 
     /// The cuts of each edge: a vertex of a sheet the edge's is not, within coincidence of
-    /// the edge's inside, found through one box tree of the edges and proved by
-    /// [`point_curve_gap`]. A vertex the gap leaves open is [`Left::Undecided`].
+    /// the edge's inside, or of an open edge's within the gap asked for ([`wide`]), found through one
+    /// box tree of the edges and proved by [`point_curve_gap`]. A vertex the gap leaves open is [`Left::Undecided`].
     fn cuts(
         &self,
         edges: &[SheetEdge<'_>],
         nodes: &BTreeMap<VertexId, Node>,
+        zone: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Vec<Vec<Cut>>, Vec<Left>), StitchError> {
-        let boxes: Vec<Extent3d> = edges.iter().map(|e| e.bx).collect();
+    ) -> Result<Cuts, StitchError> {
+        // An edge's own box is grown by its record alone.
+        let grown = |e: &SheetEdge<'_>| {
+            let all = (e.reach > e.record).then(|| e.bx.expanded(e.reach));
+            all.flatten().unwrap_or(e.bx)
+        };
+        let boxes: Vec<Extent3d> = edges.iter().map(grown).collect();
         let tree = BoxTree::new(&boxes);
         let mut near: Vec<Vec<VertexId>> = edges.iter().map(|_| Vec::new()).collect();
         let mut tested = 0usize;
@@ -1122,7 +1177,11 @@ impl<'a> Build<'a> {
         let each = share(budget, tested.saturating_mul(2));
         let mut cuts: Vec<Vec<Cut>> = edges.iter().map(|_| Vec::new()).collect();
         let mut left = Vec::new();
-        for ((e, vs), out) in edges.iter().zip(&near).zip(&mut cuts) {
+        // The cuts across the gap asked for alone, past every record; and which vertex is cut at on
+        // which sheet within the records.
+        let mut wide: Vec<WideCut> = Vec::new();
+        let mut held: BTreeSet<(VertexId, usize)> = BTreeSet::new();
+        for (k, ((e, vs), out)) in edges.iter().zip(&near).zip(&mut cuts).enumerate() {
             if vs.is_empty() {
                 continue;
             }
@@ -1157,27 +1216,85 @@ impl<'a> Build<'a> {
                         if e.fins == 0 {
                             return Err(e.pending(EdgePending::Wire));
                         }
+                        let past = gap > node.reach.max(e.record);
                         let at = foot(e.curve, node.point, &e.interval, &mut mine, budget, stop)?;
                         let foot = match at {
                             Ok(Inversion::Inside(f)) => f,
+                            Ok(_) if past => continue,
                             Ok(_) => return Err(e.pending(EdgePending::NearEnd)),
                             Err(_) => return Err(e.pending(EdgePending::NurbsFoot)),
                         };
                         let (lo, hi) = (e.interval.min(), e.interval.max());
+                        if past && self.near_an_end(e, foot.at, allowance)? {
+                            continue;
+                        }
                         if !(foot.at > lo && foot.at < hi) {
                             return Err(e.pending(EdgePending::NearEnd));
                         }
-                        out.push(Cut {
+                        let cut = Cut {
                             at: foot.at,
                             vertex: *v,
                             gap,
                             far: self.far(e, foot.at, node.point)?,
-                        });
+                        };
+                        if past {
+                            let foot = e.curve.point(cut.at);
+                            wide.push(WideCut {
+                                edge: k,
+                                away: foot.distance(node.point),
+                                foot,
+                                cut,
+                            });
+                        } else {
+                            held.insert((*v, e.sheet));
+                            out.push(cut);
+                        }
                     }
                 }
             }
         }
-        Ok((cuts, left))
+        // Which of them can end a joined piece is asked before the choice and after it: a cut not
+        // chosen may have been another's only match.
+        let mut open = BTreeMap::new();
+        if !wide.is_empty() {
+            let m = &mut Meter::new(budget, stop);
+            let mut mates = Wide::new(edges, wide.len(), m)?;
+            let mut wide = mates.matched(&cuts, wide, m)?;
+            let choice = choose(edges, &cuts, &wide, &held, zone, m)?;
+            left.extend(mates.ambiguous(&cuts, &wide, &choice.tied, m)?);
+            let mut made = choice.made.into_iter().peekable();
+            let mut place = 0..;
+            wide.retain(|_| {
+                made.next_if_eq(&place.next().unwrap_or(usize::MAX))
+                    .is_some()
+            });
+            for w in mates.matched(&cuts, wide, m)? {
+                let own = cuts.get_mut(w.edge);
+                own.ok_or(StitchError::Defect(StitchDefect::Draft))?
+                    .push(w.cut);
+            }
+            open = mates.into_open();
+        }
+        Ok(Cuts {
+            made: cuts,
+            left,
+            open,
+        })
+    }
+
+    /// Whether the point of `e` at `t` is within `by` of a vertex the edge ends at. No cut across a
+    /// gap is made there, as the pin makes none (`check_interior_edge`): the piece left over would
+    /// be shorter than the gap.
+    fn near_an_end(&self, e: &SheetEdge<'_>, t: f64, by: f64) -> Result<bool, StitchError> {
+        let p = e.curve.point(t);
+        for v in e.ends {
+            let v = self.draft.vertex(v);
+            let v = v.ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            if v.point().distance(p) <= by {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// How far from `p` a cut at `t` puts the edge's curve end and each use's surface point.

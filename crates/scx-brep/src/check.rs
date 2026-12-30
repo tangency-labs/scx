@@ -19,7 +19,7 @@ pub(crate) use geometry::{
 pub use geometry::{edge_too_short, least_pole_reach};
 mod orient;
 pub(crate) use orient::shells_enclose;
-mod radial;
+pub(crate) mod radial;
 
 pub(crate) use geometry::{dog_legs, jumps, one_use, past_a_period};
 
@@ -322,7 +322,7 @@ pub(crate) fn references(t: &Tables) -> Result<(), StructureCause> {
 /// The side of a face a fin's use faces next, turning about the edge by the right-hand
 /// rule: a forward use has its face on the left of the edge seen from the front, so the
 /// front comes next; a reversed use, the back.
-const fn after(sense: Sense) -> FaceSide {
+pub(crate) const fn after(sense: Sense) -> FaceSide {
     match sense {
         Sense::Forward => FaceSide::Front,
         Sense::Reversed => FaceSide::Back,

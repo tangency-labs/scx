@@ -1730,7 +1730,8 @@ fn selected(
                 continue;
             }
             // The lump on this side of the crossing is no thicker than the resolution (else
-            // it is no film of the pair).
+            // it is no film of the pair). Two round walls are one place over all they share, and
+            // what goes between them is said however far their faces were read as one.
             let toward = dent.normal.map(|n| if i == 0 { n } else { -n });
             let other = match side {
                 Side::A => dent.faces[1],
@@ -1739,7 +1740,8 @@ fn selected(
             let by_piece = on
                 .iter()
                 .all(|&p| nets.of_piece(side, p, other).is_some_and(|b| b < zone));
-            if !by_piece && crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+            if !dent.rods && !by_piece && crate::guard::pair_depth(ops, dent.faces, toward) >= zone
+            {
                 continue;
             }
             let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
@@ -3940,7 +3942,7 @@ const PAST_FACES: f64 = 1e-6;
 /// The bilinear net of one span over the domain of `grown` and a hair past it ([`PAST_FACES`]),
 /// where `grown` continues the net `own` and that is of this form itself; `None` for any other, and
 /// where nothing grew.
-fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
+pub(crate) fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
     let (Surface::Nurbs(own), Surface::Nurbs(net)) = (own, grown) else {
         return None;
     };
