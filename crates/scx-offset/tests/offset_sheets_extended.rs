@@ -27,7 +27,12 @@ fn mm(x: f64) -> Length {
 }
 
 fn moved(body: &Brep, faces: &[FaceId], d: f64) -> Result<OffsetSheets, OffsetSheetsError> {
-    let asks: Vec<_> = faces.iter().map(|&f| (f, mm(d))).collect();
+    let asks: Vec<_> = faces.iter().map(|&f| (f, d)).collect();
+    moved_by(body, &asks)
+}
+
+fn moved_by(body: &Brep, asks: &[(FaceId, f64)]) -> Result<OffsetSheets, OffsetSheetsError> {
+    let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     let (doc, settings) = (Document::default(), Settings::new());
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -204,17 +209,16 @@ fn a_holes_wall_and_mouth_meet_at_the_rim() {
         let mut faces = part.faces.walls[1].clone();
         faces.dedup();
         faces.push(part.faces.end);
-        for d in [2.0, -2.0] {
+        for d in [2.0, -2.0, -5.0] {
             let made = moved(&part.body, &faces, d).unwrap();
             let r = 10.0 - d;
             let want = PI * (2.0 * r * (25.0 + d) + 16.0 * 16.0 - r * r);
-            let got = area_of(&made.done.body);
-            assert!(
-                (got / want - 1.0).abs() < 1e-9,
-                "{o:?} by {d}: {got} for {want}"
-            );
-            assert_eq!(made.done.body.faces().len(), faces.len(), "{o:?} by {d}");
+            // six half circles, and one line along the wall for each piece of it
+            let n = faces.len();
+            check(&format!("{o:?} by {d}"), &made, want, [n, n + 5, 6]);
         }
+        // moved by the ring's whole width, nothing of it is left
+        corner(moved(&part.body, &faces, -6.0).unwrap_err());
     }
 }
 
@@ -443,4 +447,73 @@ fn a_half_discs_line_and_arc_meet_at_their_new_corners() {
         let want = top + (2.0 * half + r * turn) * (20.0 + d);
         check(&format!("by {d}"), &made, want, [3, 6, 4]);
     }
+}
+
+/// Each face by its own distance: legs 50 and 80 long at a right angle, moved by `a` and `b`, are
+/// `50 + b` and `80 + a` long.
+#[test]
+fn faces_moved_by_different_distances_meet() {
+    let (body, faces) = walls(&[[0.0, 50.0], [0.0, 0.0], [80.0, 0.0]]);
+    for (a, b) in [
+        (5.0, 0.0),
+        (0.0, -5.0),
+        (5.0, -3.0),
+        (-3.0, 5.0),
+        (2.0, 7.0),
+    ] {
+        let made = moved_by(&body, &[(faces[0], a), (faces[1], b)]).unwrap();
+        check(
+            &format!("{a} and {b}"),
+            &made,
+            40.0 * (130.0 + a + b),
+            [2, 7, 6],
+        );
+    }
+}
+
+/// Two walls that lean together over a floor, moved in by 4, cross at the height
+/// `(10 cos a - 4) / sin a`, `a` their lean, 45 up and 8 across. They share no edge, and are refused by
+/// name; moved apart, each face still comes out. By 1 they don't reach each other.
+#[test]
+fn walls_that_pass_through_each_other_are_refused_by_name() {
+    let points = [[2.0, 45.0], [10.0, 0.0], [-10.0, 0.0], [-2.0, 45.0]];
+    let (body, faces) = walls(&points);
+    let e = moved(&body, &faces, 4.0).unwrap_err();
+    let OffsetSheetsError::FacesCross {
+        faces: mut named,
+        at: Some(at),
+    } = e
+    else {
+        panic!("{e}")
+    };
+    named.sort();
+    let mut walls = [faces[0], faces[2]];
+    walls.sort();
+    assert_eq!(named, walls);
+    let long = fmath::hypot(45.0, 8.0);
+    let height = (10.0 * 45.0 / long - 4.0) / (8.0 / long);
+    assert!(
+        at.x.abs() < 1e-6 && (at.y - height).abs() < 1e-6,
+        "{at:?} for {height}"
+    );
+    let asks: Vec<_> = faces.iter().map(|&f| (f, mm(4.0))).collect();
+    let doc = Document::default();
+    let apart = offset_sheets(&body, &asks, 1e-2, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(apart.done.body.faces().len(), 3);
+
+    let made = moved(&body, &faces, 1.0).unwrap();
+    check("by 1", &made, joined_area(&points, 1.0), [3, 10, 8]);
+}
+
+/// A channel 10 wide with sides 30 high, moved in: its floor is `10 - 2 d` wide, a sliver at 4.99,
+/// and nothing at 5.
+#[test]
+fn a_floor_that_shrinks_to_nothing_between_its_walls_is_refused() {
+    let points = [[0.0, 30.0], [0.0, 0.0], [10.0, 0.0], [10.0, 30.0]];
+    let (body, faces) = walls(&points);
+    let made = moved(&body, &faces, -4.99).unwrap();
+    let want = 40.0 * (70.0 - 4.0 * 4.99);
+    check("by -4.99", &made, want, [3, 10, 8]);
+    let (_, named, _) = corner(moved(&body, &faces, -5.0).unwrap_err());
+    assert!(named.contains(&faces[1]), "{named:?}");
 }
