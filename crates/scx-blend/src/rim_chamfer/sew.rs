@@ -17,7 +17,7 @@ pub struct Layout {
     source: Arc<Rim>,
     pairs: Vec<([VertexId; 2], [EdgeId; 2])>,
     seam: EdgeId,
-    sheet: FaceId,
+    pub(super) sheet: FaceId,
 }
 fn corner(
     d: &mut scx_brep::Draft,
