@@ -302,8 +302,11 @@ impl Search<'_, '_> {
                     continue;
                 }
                 let [a2, b2] = sb.start().t;
-                if (a2 - a1).abs() > da || (b2 - b1).abs() > db {
+                if (a2 - a1).abs() > da {
                     break;
+                }
+                if (b2 - b1).abs() > db {
+                    continue;
                 }
                 let (va, vb) = (value(&sa), value(&sb));
                 if va < vb * 100.0 && va > vb / 100.0 {
@@ -321,6 +324,9 @@ impl Search<'_, '_> {
                 };
                 if let Some(Sol::Point(x, _)) = mark.and_then(|k| sols.get_mut(k)) {
                     x.gap = BIG_DOUBLE;
+                }
+                if mark == Some(i) {
+                    break;
                 }
             }
         }
@@ -401,12 +407,11 @@ impl Search<'_, '_> {
         let [a, b] = [self.c[0].curve, self.c[1].curve];
         let ivl = natural(a).unwrap_or(self.c[0].over);
         let o_ivl = natural(b).unwrap_or(self.c[1].over);
-        let (best, worst) = if start.gap < end.gap {
+        let (mut best, worst) = if start.gap < end.gap {
             (start, end)
         } else {
             (end, start)
         };
-        let delta = [worst.t[0] - best.t[0], worst.t[1] - best.t[1]];
         let (Some(dom1), Some(dom2)) = (
             Extent1d::new(start.t[0].min(end.t[0]), start.t[0].max(end.t[0])),
             Extent1d::new(start.t[1].min(end.t[1]), start.t[1].max(end.t[1])),
@@ -414,6 +419,8 @@ impl Search<'_, '_> {
             return (false, None);
         };
         // only where the gap has a minimum inside, well below the better end's
+        // (unless the better end is already within zero)
+        let best_zero = EFF_ZERO * (1.0 + a.point(best.t[0]).max_dimension());
         let mid = [dom1.mid(), dom2.mid()];
         let least = self.polished(
             Pair {
@@ -422,7 +429,16 @@ impl Search<'_, '_> {
             },
             [dom1, dom2],
         );
-        if least.gap > best.gap / 10.0 {
+        if best.gap >= best_zero {
+            if least.gap > best.gap / 10.0 {
+                return (false, None);
+            }
+            best = least;
+        } else if least.gap < best.gap {
+            best = least;
+        }
+        let delta = [worst.t[0] - best.t[0], worst.t[1] - best.t[1]];
+        if delta[0].abs() <= EFF_ZERO && delta[1].abs() <= EFF_ZERO {
             return (false, None);
         }
         let p0 = a.point(best.t[0]);
@@ -564,7 +580,7 @@ fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
             if cull.get(i).copied().unwrap_or(false) {
                 break;
             }
-            if p.t[0] > span1.max() || p.t[1] > span2.max() {
+            if p.t[0] >= span1.max() + close {
                 break;
             }
         }
@@ -595,9 +611,15 @@ fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::extent1d::Extent1d;
+    use std::sync::Arc;
 
-    use super::{Pair, Sol, cull_ranges_near_points};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{Frame, Pair, Sol, cull_ranges_near_points};
+    use crate::Curve;
+    use crate::meetings::{Ranged, Search};
 
     fn e(a: f64, b: f64) -> Extent1d {
         Extent1d::new(a, b).unwrap()
@@ -605,6 +627,21 @@ mod tests {
 
     fn at(t: [f64; 2], gap: f64) -> Pair {
         Pair { t, gap }
+    }
+
+    fn bezier(points: &[[f64; 3]]) -> Curve {
+        let n = points.len();
+        let mut knots = vec![0.0; n];
+        knots.extend(vec![1.0; n]);
+        let kv = KnotVector::new(n - 1, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(kv, points.to_vec(), None).unwrap(),
+        ))
+    }
+
+    fn polyline(knots: Vec<f64>, points: Vec<[f64; 3]>) -> Curve {
+        let kv = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
     }
 
     #[test]
@@ -621,5 +658,148 @@ mod tests {
         let starts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
         assert_eq!(starts, [2.0, 2.002], "{kept:?}");
         assert!(kept.iter().all(|s| !s.is_range()));
+    }
+
+    #[test]
+    fn tangent_range_collapses_interior_and_endpoint_tangencies_to_the_tangent_point() {
+        let whole = e(0.0, 1.0);
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        // Interior tangency at t = 0.5: y(t) = 0.05 * (t - 0.5)^2.
+        let c = 0.05;
+        let b_mid = bezier(&[
+            [0.0, c / 4.0, 0.0],
+            [0.5, -c / 4.0, 0.0],
+            [1.0, c / 4.0, 0.0],
+        ]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut search = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_mid, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let start = at([0.49, 0.49], search.gap([0.49, 0.49]));
+        let end = at([0.51, 0.51], search.gap([0.51, 0.51]));
+        let (deg, pt) = search.tangent_range(start, end);
+        assert!(deg, "interior tangency must be classified degenerate");
+        let p = pt.expect("interior tangency must return the minimum point");
+        assert!(
+            (p.t[0] - 0.5).abs() < 1e-6 && (p.t[1] - 0.5).abs() < 1e-6,
+            "{p:?}"
+        );
+        assert!(p.gap < 1e-12, "{p:?}");
+
+        let classified = search.classify_ranges(
+            vec![Sol::Range(start, end)],
+            &Frame {
+                whole: [whole, whole],
+            },
+        );
+        assert!(
+            matches!(classified[..], [Sol::Point(q, None)] if (q.t[0] - 0.5).abs() < 1e-6 && q.gap < 1e-12),
+            "{classified:?}"
+        );
+
+        // Exact-endpoint tangency at t = 0.0: y(t) = 0.05 * t^2.
+        let b_end = bezier(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.05, 0.0]]);
+        let mut search = Search {
+            c: [
+                Ranged::new(&a, whole, 1e-5),
+                Ranged::new(&b_end, whole, 1e-5),
+            ],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let start = at([0.0, 0.0], 0.0);
+        let end = at([0.01, 0.01], search.gap([0.01, 0.01]));
+        let (deg, pt) = search.tangent_range(start, end);
+        assert!(
+            deg,
+            "endpoint tangency at t=0 must be classified degenerate"
+        );
+        let p = pt.expect("endpoint tangency must return the tangent point");
+        assert!(p.t[0].abs() < 1e-6 && p.gap < 1e-12, "{p:?}");
+    }
+
+    #[test]
+    fn cull_spurious_points_stops_using_a_culled_point_and_does_not_break_on_second_param() {
+        let dom = e(0.0, 100.0);
+        let a = polyline(
+            vec![0.0, 0.0, 100.0, 100.0],
+            vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+        );
+        // Bug 2A: sols[1] (t=0.2, gap=0) culls sols[0] (t=0.0, gap=1e-4).
+        // Between 0.2 and 0.4 there is a ridge of height 3e-4 at 0.3, so sols[2] (t=0.4, gap=1.5e-4)
+        // is a distinct local minimum that sols[1] must keep — and culled sols[0] must not poison it.
+        let b = polyline(
+            vec![0.0, 0.0, 0.2, 0.3, 0.4, 100.0, 100.0],
+            vec![
+                [0.0, 1e-4, 0.0],
+                [0.2, 0.0, 0.0],
+                [0.3, 3e-4, 0.0],
+                [0.4, 1.5e-4, 0.0],
+                [100.0, 10.0, 0.0],
+            ],
+        );
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let search = Search {
+            c: [Ranged::new(&a, dom, 1e-3), Ranged::new(&b, dom, 1e-3)],
+            reach: 1e-3,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let kept = search.cull_spurious_points(vec![
+            Sol::bare(at([0.0, 0.0], 1e-4)),
+            Sol::bare(at([0.2, 0.2], 0.0)),
+            Sol::bare(at([0.4, 0.4], 1.5e-4)),
+        ]);
+        let ts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
+        assert_eq!(
+            ts,
+            [0.2, 0.4],
+            "culled sols[0] must not poison sols[2]: {kept:?}"
+        );
+
+        // Bug 2B: non-monotonic t[1] between sols[0] and its spurious neighbor sols[2].
+        let b2 = polyline(
+            vec![0.0, 0.0, 10.0, 10.1, 80.0, 100.0, 100.0],
+            vec![
+                [0.0, 1.0, 0.0],
+                [0.500, 0.0, 0.0],
+                [0.510, 1e-4, 0.0],
+                [0.505, 0.0, 0.0],
+                [100.0, 1.0, 0.0],
+            ],
+        );
+        let search2 = Search {
+            c: [Ranged::new(&a, dom, 1e-3), Ranged::new(&b2, dom, 1e-3)],
+            reach: 1e-3,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let kept2 = search2.cull_spurious_points(vec![
+            Sol::bare(at([0.500, 10.0], 0.0)),
+            Sol::bare(at([0.505, 80.0], 0.0)),
+            Sol::bare(at([0.510, 10.1], 1e-4)),
+        ]);
+        let ts2: Vec<[f64; 2]> = kept2.iter().map(|s| s.start().t).collect();
+        assert_eq!(ts2, [[0.500, 10.0], [0.505, 80.0]], "{kept2:?}");
+    }
+
+    #[test]
+    fn cull_ranges_near_points_does_not_break_early_on_second_parameter() {
+        let range = Sol::Range(at([1.0, 1.0], 1e-4), at([3.0, 2.0], 1e-4));
+        // Point before span1.min() with t[1] > span2.max() whose leaves overlap the range
+        let before_high_t1 = Sol::Point(at([0.999, 2.01], 0.0), Some([e(0.9, 1.1), e(1.9, 2.1)]));
+        // Point strictly inside the range that must still be culled
+        let inside = Sol::Point(at([2.0, 1.5], 1e-6), Some([e(1.5, 2.5), e(1.2, 1.8)]));
+        let kept = cull_ranges_near_points(vec![range, before_high_t1, inside], e(0.0, 4.0));
+        assert_eq!(kept.len(), 2, "point inside range must be culled: {kept:?}");
+        assert!(matches!(kept[0], Sol::Range(..)));
+        assert_eq!(kept[1].start().t, [0.999, 2.01]);
     }
 }

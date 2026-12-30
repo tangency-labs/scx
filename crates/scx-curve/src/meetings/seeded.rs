@@ -608,8 +608,8 @@ impl Search<'_, '_> {
                 + big(p1.to_vec())
                     .max(big(t1))
                     .max(big(p2.to_vec()).max(big(t2)))
-                    .max(m.t[0])
-                    .max(m.t[1]));
+                    .max(m.t[0].abs())
+                    .max(m.t[1].abs()));
         if m.gap < scaled {
             return true;
         }
@@ -1251,5 +1251,62 @@ mod tests {
         for q in [p(1.5, 0.0), p(1.75, 0.5), p(2.0, 0.6), p(2.0, 1.0)] {
             assert!(b.contains_point(q, 1e-12), "{q:?}");
         }
+    }
+
+    #[test]
+    fn kept_by_filter_scales_tolerance_symmetrically_for_negative_parameters() {
+        let make = |k0: f64, k1: f64| {
+            let a = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![k0, k0, k1, k1]).unwrap(),
+                    vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            ));
+            let b = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![k0, k0, k1, k1]).unwrap(),
+                    vec![[1.0 + 5e-8, 0.0, 0.0], [2.0 + 5e-8, 0.0, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            ));
+            (a, b)
+        };
+        let check = |k0: f64, k1: f64| {
+            let (a, b) = make(k0, k1);
+            let dom = e(k0, k1);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let search = Search {
+                c: [Ranged::new(&a, dom, 1e-5), Ranged::new(&b, dom, 1e-5)],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let s1 = super::Span {
+                ivl: dom,
+                start: a.point(k0),
+                end: a.point(k1),
+                joins: [Join::Smooth, Join::Smooth],
+            };
+            let s2 = super::Span {
+                ivl: dom,
+                start: b.point(k0),
+                end: b.point(k1),
+                joins: [Join::Smooth, Join::Smooth],
+            };
+            // gap = 5e-8 along +x (not orthogonal to tangents, smooth ends): kept iff m.gap < scaled
+            search.kept_by_filter(
+                Pair {
+                    t: [k1, k0],
+                    gap: 5e-8,
+                },
+                &s1,
+                &s2,
+            )
+        };
+        assert!(check(1e5, 1e5 + 1.0));
+        assert!(check(-1e5 - 1.0, -1e5));
     }
 }
