@@ -12,21 +12,23 @@
 //! along it by different lengths. Each is then cut where the other ends, the part both have is
 //! joined, and what one has past it stays an edge of that face alone (solidcraft#37149).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Located, Locus};
-use scx_check::{Finding, Undecided};
+use scx_check::Finding;
 use scx_curve::Inversion;
 use scx_local::{LocalError, mate_sheet_edges};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use super::{DefectCause, OffsetSheetsError, SheetFace, absent};
 use crate::faces::FaceOffset;
+use crate::join::left_open;
 
 /// What becomes of a sharp edge between two faces offset together
 /// ([`offset_sheets_with`](super::offset_sheets_with)).
@@ -323,13 +325,14 @@ pub(super) fn all_joined(
 }
 
 /// Refuses the stitched `body` where two of its faces pass through each other, or where that can't
-/// be told: joined, the sheet is taken as one that doesn't run through itself.
+/// be told: joined, the sheet is taken as one that doesn't run through itself. What the look took
+/// without a proof is given back, for the caller to note on the result.
 // perf: each pair of faces whose boxes meet, asked once
 pub(super) fn none_cross(
     faces: &[SheetFace],
     body: &Brep,
     cx: &mut Cx<'_>,
-) -> Result<(), OffsetSheetsError> {
+) -> Result<BTreeSet<Owed>, OffsetSheetsError> {
     let found = scx_check::faces_cross(body, cx).map_err(OffsetSheetsError::Check)?;
     // The face of the source that a face of the result is the offset of, or closes the rim of.
     let of = |f: FaceId| {
@@ -345,15 +348,13 @@ pub(super) fn none_cross(
             });
         }
     }
-    for u in &found.undecided {
-        if let Undecided::FacesCross { a, b, .. } = u {
-            return Err(OffsetSheetsError::FacesCross {
-                faces: [of(*a)?, of(*b)?],
-                at: None,
-            });
-        }
+    if let Some((a, b)) = found.undecided.iter().find_map(left_open) {
+        return Err(OffsetSheetsError::FacesCross {
+            faces: [of(a)?, of(b)?],
+            at: None,
+        });
     }
-    Ok(())
+    Ok(found.unchecked.iter().map(|&(_, owed)| owed).collect())
 }
 
 /// Whether the two images of one edge lie within `sew` of each other at their ends and middle.

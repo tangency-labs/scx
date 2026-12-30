@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Outcome};
+use scx_brep::op::{Cx, Done, Outcome, note_owed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, Given, LoopRecord, Operand, Origin, PcurveWriteError, RegionId,
@@ -466,7 +466,8 @@ pub fn offset_sheets(
 ///
 /// As [`offset_sheets`], and [`OffsetSheetsError::Corner`] for a sharp edge the two offsets can't
 /// be brought to meet at, [`OffsetSheetsError::FacesCross`] for two offsets that pass through each
-/// other, [`OffsetSheetsError::Check`] where the look for those did not finish.
+/// other or that can't be told apart, [`OffsetSheetsError::Check`] where the look for those did not
+/// finish. A pair the check takes without a proof is noted as owed on the result.
 pub fn offset_sheets_with(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -547,11 +548,17 @@ pub fn offset_sheets_with(
         let caps = caps.iter().map(made_of).collect::<Result<_, _>>()?;
         faces.push(SheetFace { offset, face, caps });
     }
-    if corners == SheetCorners::Extended {
-        corner::all_joined(&met, &faces, &stitched.done.body, sew.mm())?;
-        corner::none_cross(&faces, &stitched.done.body, cx)?;
-    }
     let mut done = stitched.done;
+    if corners == SheetCorners::Extended {
+        corner::all_joined(&met, &faces, &done.body, sew.mm())?;
+        let mark = cx.scratch.owed_mark();
+        for owed in corner::none_cross(&faces, &done.body, cx)? {
+            cx.scratch.owe(owed, None);
+        }
+        if let Some(said) = note_owed(&mut done.body, cx.scratch, mark) {
+            done.report.warnings.extend(said);
+        }
+    }
     done.rest_on_poles_of(body, asks.iter().map(|a| a.0));
     Ok(OffsetSheets {
         done,

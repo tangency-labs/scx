@@ -478,4 +478,7 @@ fn edges_that_share_corners_move_together() {
     let none = with_cx(|cx| mate_sheet_edges(&b, &[], cx)).err();
     let none_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NoEdges));
     assert_eq!(none, Some(none_named));
+    let twice = with_cx(|cx| mate_sheet_edges(&b, &[onto[0], onto[0]], cx)).err();
+    let twice_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::Repeated(right)));
+    assert_eq!(twice, Some(twice_named));
 }

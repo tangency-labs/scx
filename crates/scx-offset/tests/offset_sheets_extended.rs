@@ -218,7 +218,9 @@ fn a_holes_wall_and_mouth_meet_at_the_rim() {
             check(&format!("{o:?} by {d}"), &made, want, [n, n + 5, 6]);
         }
         // moved by the ring's whole width, nothing of it is left
-        corner(moved(&part.body, &faces, -6.0).unwrap_err());
+        for d in [-6.0, -7.0] {
+            corner(moved(&part.body, &faces, d).unwrap_err());
+        }
     }
 }
 
@@ -514,6 +516,44 @@ fn a_floor_that_shrinks_to_nothing_between_its_walls_is_refused() {
     let made = moved(&body, &faces, -4.99).unwrap();
     let want = 40.0 * (70.0 - 4.0 * 4.99);
     check("by -4.99", &made, want, [3, 10, 8]);
-    let (_, named, _) = corner(moved(&body, &faces, -5.0).unwrap_err());
-    assert!(named.contains(&faces[1]), "{named:?}");
+    for d in [-5.0, -6.0] {
+        let (_, named, _) = corner(moved(&body, &faces, d).unwrap_err());
+        assert!(named.contains(&faces[1]), "by {d}: {named:?}");
+    }
+    // a block 10 long all round, moved in past its middle, doesn't come out inside out
+    let doc = Document::default();
+    let c = scx_make::block(&Frame::WORLD, [mm(10.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+    let all: Vec<FaceId> = c.body.faces().map(scx_brep::Face::id).collect();
+    for d in [-5.0, -6.0] {
+        corner(moved(&c.body, &all, d).unwrap_err());
+    }
+}
+
+/// The wall over a line and the arc it runs into without a corner, each moved by its own distance:
+/// the line at `10 - a` from the arc's centre, the arc at `10 - b`. They meet where the arc still
+/// reaches the line, and are refused by their edge where it doesn't.
+#[test]
+fn a_smooth_edge_moved_by_two_distances_meets_or_is_refused() {
+    let at = Point2::new;
+    let (body, faces) = walls_over(vec![
+        Segment::line(at(-20.0, 0.0), at(0.0, 0.0)),
+        Segment::arc(
+            at(0.0, -10.0),
+            at(0.0, 0.0),
+            at(10.0, -10.0),
+            Sense::Reversed,
+        ),
+    ]);
+    let by = |a: f64, b: f64| moved_by(&body, &[(faces[0], a), (faces[1], b)]);
+    for (a, b) in [(1.0, 0.0), (0.0, -1.0), (2.0, -1.0)] {
+        let r: f64 = 10.0 - b;
+        let s = (r * r - (10.0 - a) * (10.0 - a)).sqrt();
+        let want = 40.0 * (20.0 + s + r * (PI / 2.0 - fmath::asin(s / r)));
+        check(&format!("{a} and {b}"), &by(a, b).unwrap(), want, [2, 7, 6]);
+    }
+    for (a, b) in [(0.0, 1.0), (-1.0, 0.0), (1.0, 3.0)] {
+        let (_, named, why) = corner(by(a, b).unwrap_err());
+        assert_eq!(named, [faces[0], faces[1]], "{a} and {b}");
+        assert!(matches!(why, NotJoined::Mate(_)), "{a} and {b}: {why:?}");
+    }
 }

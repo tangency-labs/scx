@@ -626,7 +626,8 @@ pub fn mate_sheet_edge(
 ///
 /// # Errors
 ///
-/// As [`mate_sheet_edge`]; [`ExtendRefusal::NoEdges`] for no edge, and
+/// As [`mate_sheet_edge`]; [`ExtendRefusal::NoEdges`] for no edge,
+/// [`ExtendRefusal::Repeated`] for one given twice, and
 /// [`ExtendUnsupported::NotSide`] for more than one edge of a face on a NURBS surface or of a sheet
 /// of one procedural face.
 pub fn mate_sheet_edges(
@@ -639,7 +640,8 @@ pub fn mate_sheet_edges(
         return Err(LocalRefusal::OtherDocument.into());
     }
     let mut on_net = one_procedural(sheet);
-    for &(edge, _) in onto {
+    let mut mating: BTreeMap<EdgeId, Surface> = BTreeMap::new();
+    for &(edge, surface) in onto {
         let e = sheet.edge(edge).ok_or(ExtendRefusal::NoEdge(edge))?;
         let (Some(fin), 1) = (e.fins().next(), e.fins().len()) else {
             return Err(ExtendRefusal::NotBoundary(edge).into());
@@ -648,9 +650,11 @@ pub fn mate_sheet_edges(
             .face(fin.face)
             .ok_or_else(|| absent(fin.face.into()))?;
         on_net = on_net || matches!(f.surface(), Surface::Nurbs(_));
+        if mating.insert(edge, surface.clone()).is_some() {
+            return Err(ExtendRefusal::Repeated(edge).into());
+        }
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let mating: BTreeMap<EdgeId, Surface> = onto.iter().map(|&(e, s)| (e, s.clone())).collect();
     let picked: BTreeSet<EdgeId> = mating.keys().copied().collect();
     if picked.is_empty() {
         return Err(ExtendRefusal::NoEdges.into());

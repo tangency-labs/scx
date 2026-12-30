@@ -2588,7 +2588,7 @@ pub(crate) fn pairs_cross(
 
 /// The pair of faces `u` leaves open: whether they cross, a crease of theirs whose bends tie
 /// (the pair is then not asked), or an intersection of theirs the intersector refused.
-const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
+pub(crate) const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
     match *u {
         Undecided::FacesCross { a, b, .. }
         | Undecided::SsiRefused { a, b, .. }
