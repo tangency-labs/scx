@@ -5,7 +5,7 @@
 
 **Purpose:** The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4).
 
-**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 143 (143 with a doc comment)
+**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 145 (145 with a doc comment)
 
 ### Entry-point functions
 
@@ -59,6 +59,8 @@
 | `scx_boolean::uncontacted` | `fn uncontacted<C>(done: &Done<C>) -> Result<(), BooleanError>` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | `manifold` of a Boolean's result, which also refuses one whose operands left an edge contact that the build opened (`scx_brep::op::Removal::Opened` named at an edge, row `PF8542`): for a caller to whom the contact itself is the answer, as a shell's walls that meet along a line. |
 | `scx_boolean::with_analytics` | `fn with_analytics(body: &Brep, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `body` with each NURBS face that is a plane, cone, cylinder or sphere written as that surface (`add`), every id kept: a body read as the pin's operations read their input, whose faces reach them through the same `CopyAndAddAnalytics` reading (the pin's thicken of a sheet whose bend is a rational net of a circular arc offsets that bend as its cylinder, row `PF5878`). |
 | `scx_boolean::with_analytics_repaired` | `fn with_analytics_repaired(body: &Brep, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<ReadRepaired>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `with_analytics`, a ball's face that reaches a pole its net is a point at by rounding alone put on its sphere too, where the net with those poles made points is proved to take the sphere's side (`repaired`, row `PF8809`), and told with what the repair moved: the caller says so of its result (`Repair::warning`). |
+| `scx_boolean::with_flat_nets` | `fn with_flat_nets(body: &Brep, faces: &BTreeSet<FaceId>, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `body` with each of `faces`, on nets of any degree and any number of points, written as the plane its net is proved to be over its whole domain within the approximation tolerance, every id kept; `None` where none is. |
+| `scx_boolean::with_nets` | `fn with_nets(body: &Brep, nets: Vec<(FaceId, Surface)>, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept: the way back from `with_analytics` and `with_flat_nets`. |
 
 ### Types
 
@@ -263,6 +265,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_boolean::uncontacted` | `uncontacted` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::with_analytics` | `with_analytics` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::with_analytics_repaired` | `with_analytics_repaired` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::with_flat_nets` | `with_flat_nets` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::with_nets` | `with_nets` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 
 <!-- api:end -->
 

@@ -107,6 +107,16 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
+## Writing a no-splice area
+
+`write::write_composite` writes the no-splice areas of a laminate, which need AP242 edition 4.
+Give the ply's shape a `PlyShape::key` of your own and name it in `NoSpliceArea::target`: the area
+stays with that ply however the plies are ordered, and is never given to another that looks the
+same. The outline and the frame are both in the part's coordinates, in millimetres; that is this
+writer's convention, as the recommended practice names neither. The frame does not move the outline.
+An area without its ply, outline or frame is left out and listed with its cause, or refuses the file
+where the options ask for that. `composite::read` returns the areas of a file with their plies.
+
 ## Writing a scan
 
 Give `write::Scan::new` the name, part index and local points in millimetres. Set

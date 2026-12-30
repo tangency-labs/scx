@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A region from loops as a sketch draws them ([`Region::drawn`], PF2595): the pin's profile
-//! takes two loop shapes that [`Region::new`] refuses, and here each is put in the form a
+//! takes loop shapes that [`Region::new`] refuses, and here each is put in the form a
 //! region holds, with a map from the region's segments back to the ones given.
 //!
 //! - **A whole circle in a loop with other segments**, the loop running into the circle at
@@ -23,6 +23,15 @@
 //!   twice): a small loop at the cut is within the reach of the halves' joint, which their
 //!   contact does not look into (issue #738).
 //!
+//! - **Loops that touch part way along their segments** (PF10442: a hole against the side of a
+//!   slot, two holes side by side, a hole's corner on the outline, an outline that comes back to
+//!   its own side). Each gets a vertex at the touch ([`crate::drawn_touches`]), and the region a
+//!   pinch there, as where the loops were drawn with that vertex. Only a touch to rounding is one:
+//!   loops nearer each other than the resolution that do not meet are refused as before
+//!   ([`PlanarError::Touching`]), as closing the gap would move a side. The pin's profile takes
+//!   such loops as they are and puts no edge at the touch in the solid, which its own full check
+//!   then refuses.
+//!
 //! A whole circle of the outer loop that lies outside it (a disc touching the outline from
 //! outside, an outward lobe) is taken out the same way, and proved by the same checks to
 //! touch the rest only at its seam, wedges clear, outside the outer loop with the outer loop
@@ -31,7 +40,8 @@
 //! faces sharing that vertex in scx's B-rep (a face's loop never passes a vertex twice).
 //!
 //! What is still refused, each by its typed cause: a loop of whole circles only, a circle
-//! next to another circle, and a circle that bounds neither a hole of the region touching its
+//! next to another circle, loops whose touches cut the region in two (a hole from one side of a plate
+//! to the other) or join two parts of the material, and a circle that bounds neither a hole of the region touching its
 //! loop nor a lobe (an island inside a hole, a circle from a hole's loop outside the outer
 //! loop, a circle round the whole outline): [`PlanarError::CircleWithOthers`]. Errors from the region's checks name the segments as
 //! given.
@@ -171,6 +181,15 @@ impl Region {
     /// is [`Region::new`]'s region, every segment its own. A whole circle of the outer loop
     /// that lies outside it is a lobe ([`Drawn::lobes`]), a region of its own joined to the
     /// rest at its seam ([`Drawn::joints`]).
+    /// Loops that touch part way along their segments, or one that touches itself there, get a
+    /// vertex at the touch, a pinch: the pieces of a segment on either side of it are both of the
+    /// one given ([`Drawn::given`]).
+    ///
+    /// A vertex already in the drawing is kept. The side through it may move by the accepted gap. For a
+    /// computed point the area change at that point is limited on straight sides. Curves use a distance
+    /// test and their new controls are rounded. These tests give no total area error against the input.
+    /// A touch may be refused if a suitable point or valid split cannot be found, also after a loop is
+    /// rotated or reversed.
     ///
     /// # Errors
     ///
@@ -185,40 +204,57 @@ impl Region {
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
-        Self::drawn_reading(outer, holes, Reading { tol: r, near: r }, res)
+        let read = Reading { tol: r, near: r };
+        let given = numbered(outer, holes)?;
+        let Some(met) = crate::drawn_touches::met(&given, r) else {
+            return Self::drawn_loops(given, read, res, |at| at);
+        };
+        let name = |at: SegmentRef| {
+            let of = match at.in_loop {
+                LoopId::Outer => met.from.first(),
+                LoopId::Hole(k) => met.from.get(k + 1),
+            };
+            let segment = of.and_then(|l| l.get(at.segment)).copied();
+            SegmentRef {
+                segment: segment.unwrap_or(at.segment),
+                ..at
+            }
+        };
+        Self::drawn_loops(met.loops, read, res, name).map_err(|e| e.renamed(name))
     }
 
     /// [`Region::drawn`] with the loops read at `read` ([`Reading`]): each loop closed within
     /// `read.near` and split where it passes a point twice by `read`'s rule; the region's
-    /// checks are at `res`.
+    /// checks are at `res`. A touch part way along a segment is not looked for: `read` says which
+    /// points of such loops are one, past the resolution too, and two corners it reads as one can
+    /// each lie nearer than the resolution to the side at the other.
     pub(crate) fn drawn_reading(
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
         read: Reading,
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
+        Self::drawn_loops(numbered(outer, holes)?, read, res, |at| at)
+    }
+
+    /// The region of [`Region::drawn`] and [`Region::drawn_reading`], of loops whose numbers are
+    /// checked ([`numbered`]). `name` gives the segment given that one of `given` is or is a piece
+    /// of; what the region records is by it, and an error names the segments of `given`.
+    fn drawn_loops(
+        given: Vec<Pending>,
+        read: Reading,
+        res: Resolution,
+        name: impl Fn(SegmentRef) -> SegmentRef,
+    ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
-        let given: Vec<(LoopId, Vec<Segment>)> = core::iter::once((LoopId::Outer, outer))
-            .chain(
-                holes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, h)| (LoopId::Hole(i), h)),
-            )
-            .collect();
         let mut loops: Vec<Built> = Vec::with_capacity(given.len());
         // the circles taken out, each with the loop it came from and its place there
         let mut out: Vec<(Segment, SegmentRef)> = Vec::new();
         // the holes split off a loop passing a point twice, and the points it was split at
         let mut extra: Vec<Built> = Vec::new();
         let mut seams: Vec<Point2> = Vec::new();
-        for (id, segments) in given {
-            let mut l = Pending {
-                id,
-                segments,
-                open: false,
-            };
-            check_numbers(&l, false)?;
+        for mut l in given {
+            let id = l.id;
             let circle = |s: &Segment| matches!(s, Segment::Circle { .. });
             let n = l.segments.len();
             let circles = l.segments.iter().filter(|s| circle(s)).count();
@@ -327,6 +363,10 @@ impl Region {
             given_holes,
         };
         let (region, lobes, joints) = built.map_err(|e| map.error(e))?;
+        let from: Vec<Vec<SegmentRef>> = from
+            .iter()
+            .map(|l| l.iter().map(|&at| name(at)).collect())
+            .collect();
         // the region's loops: the outer loop and the holes that are not lobes
         let is_lobe = |k: usize| lobes.iter().any(|&(i, _)| i == k);
         let main_from: Vec<Vec<SegmentRef>> = from
@@ -393,6 +433,21 @@ impl Region {
             joints,
         })
     }
+}
+
+/// The loops given, each with its name, their numbers checked.
+fn numbered(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Result<Vec<Pending>, PlanarError> {
+    core::iter::once((LoopId::Outer, outer))
+        .chain((0..).map(LoopId::Hole).zip(holes))
+        .map(|(id, segments)| {
+            let l = Pending {
+                id,
+                segments,
+                open: false,
+            };
+            check_numbers(&l, false).map(|()| l)
+        })
+        .collect()
 }
 
 /// [`close`], giving the index every segment had.

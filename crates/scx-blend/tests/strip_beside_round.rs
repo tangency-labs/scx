@@ -379,14 +379,21 @@ fn an_upright_on_a_curved_contact_line_ends_as_picked() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A blind bore from below that opens on the round's end, in the lens between the contact line and
-/// its chord: the end is not proved clear of it, and the round is refused. One that opens beside
-/// the end leaves the round as it is.
+/// A blind bore from below, of radius `0.001`, that comes up `0.05` past the flat, in the lens
+/// between the contact line and its chord or beside the round.
+///
+/// **Truth.** The first bore's axis is 2.0523 from the round's and 22.9974 from the arc's, so all
+/// of it past the flat stands in the corner the round takes: the round takes that corner less the
+/// bore's `0.05`, and the bore opens on the flat. In a post `0.003` square about the bore, from 1
+/// under the flat to past the bore's top, what is left is the post less the bore, up to the flat.
 #[test]
-fn an_upright_whose_end_a_bore_opens_on_refuses() {
+fn an_upright_whose_end_a_bore_opens_on_leaves_the_bore_open_on_the_flat() {
+    const BORE: f64 = 0.001;
+    const UP: f64 = 0.05;
+    const HALF: f64 = 0.0015;
     let bored = |x: f64, y: f64| {
-        let circle = Segment::circle(Point2::new(x, y), 0.001, Sense::Forward);
-        let tool = swept(vec![circle], -10.0, 0.05);
+        let circle = Segment::circle(Point2::new(x, y), BORE, Sense::Forward);
+        let tool = swept(vec![circle], -10.0, UP);
         let b = two_part(Proofs::Prove);
         with_cx(Proofs::Prove, |cx| {
             boolean(&b, &tool, BooleanOp::Subtract, cx)
@@ -394,12 +401,34 @@ fn an_upright_whose_end_a_bore_opens_on_refuses() {
         .unwrap()
         .body
     };
+    let post = |x: f64, y: f64| {
+        let p = [(-HALF, -HALF), (HALF, -HALF), (HALF, HALF), (-HALF, HALF)];
+        let p = p.map(|(u, v)| Point2::new(x + u, y + v));
+        let segs = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        swept(segs.collect(), -1.0, 2.0 * UP)
+    };
     let e = |b: &Brep| edge_at(b, [38.0, 304.0_f64.sqrt(), 5.0]);
-    let across = bored(37.620_731_01, 17.751_406_44);
+    let (x, y) = (37.620_731_01, 17.751_406_44);
+    let across = bored(x, y);
     let beside = bored(34.0, 17.0);
+    let section = PI * BORE * BORE;
     for proofs in MODES {
-        let got = round(proofs, &across, &[e(&across)], R);
-        assert!(got.is_err(), "{proofs:?}: built over the bore");
+        let what = format!("{proofs:?}, across");
+        let out =
+            round(proofs, &across, &[e(&across)], R).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_solid(&out, &what);
+        let took = vol(&across) - vol(&out);
+        let want = 10.0 * corner_area(R) - section * UP;
+        assert!((took - want).abs() < 1e-6, "{what}: {took} against {want}");
+        let left = with_cx(proofs, |cx| {
+            boolean(&out, &post(x, y), BooleanOp::Intersect, cx)
+        });
+        let (left, want) = (vol(&left.unwrap().body), 4.0 * HALF * HALF - section);
+        assert!(
+            (left - want).abs() < 1e-6 * want,
+            "{what}: {left:e} about the bore against {want:e}"
+        );
+
         let out = round(proofs, &beside, &[e(&beside)], R).unwrap();
         assert_solid(&out, &format!("{proofs:?}, beside"));
         let took = vol(&beside) - vol(&out);

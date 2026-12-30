@@ -491,7 +491,8 @@ fn arch(x: f64) -> PatchSide {
 /// A family of one curve (the pin's `network_params` with one crossing, #24164): two
 /// sections and one arch across them, at the sections' starts or partway along both. The
 /// surface runs through both sections and the arch, each proved within the zone, its top on
-/// it. Given the other way round (the arch the only u-curve), the same surface swapped.
+/// it. Given the other way round (the arch the only u-curve), the same surface: with one curve
+/// in a direction, the other direction counts as `u` (PF12267, #2640).
 #[test]
 fn one_curve_across_two_sections_builds_through_all_three() {
     let sections = || {
@@ -517,7 +518,7 @@ fn one_curve_across_two_sections_builds_through_all_three() {
         all_within(&g);
         assert_eq!((g.us.len(), g.vs.len()), (1, 2));
         for (u, v) in grid() {
-            assert!(at(&t, v, u).distance(at(&s, u, v)) <= zone());
+            assert!(at(&t, u, v).distance(at(&s, u, v)) <= zone());
         }
     }
 }

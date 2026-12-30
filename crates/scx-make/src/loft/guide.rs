@@ -102,9 +102,11 @@ use super::build::{
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::Flat;
+use super::parted::parted;
 use super::passes::passes;
 use super::rolled::Corner;
 use super::section::Section;
+use super::slab::chord_lengths;
 use crate::Made;
 use crate::error::MakeError;
 
@@ -178,6 +180,13 @@ pub trait Guides {
     /// then puts a station there. Never by default: a station is where a rail asks for one.
     fn wide(&self, _span: usize, _f: f64) -> bool {
         false
+    }
+
+    /// The resolution, where the stations between sections `span` and `span + 1` can come out of any
+    /// width, so that the skin's corners are to be proved apart by it between the wires too
+    /// (`loft::parted`); the loop puts a station where they are not. None by default.
+    fn thinned(&self, _span: usize) -> Option<f64> {
+        None
     }
 
     /// Refuses a loft that the guide does not make between the wires at `places`, in order, each the
@@ -1781,6 +1790,7 @@ pub(super) fn guided(
         }
         plan.skin(wires, v, corners)
     };
+    let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, true, plan.rules, stop);
     let done = rounds(
         start,
         plan.walls() as f64,
@@ -1790,6 +1800,7 @@ pub(super) fn guided(
         Around::Closed {
             creases: plan.ends.iter().all(LoftEnd::is_free),
         },
+        plan.rules.weighted_spacing.then_some(&spacing),
         budget,
         stop,
     )?;
@@ -1870,8 +1881,12 @@ pub(super) type SkinOf<'a> = dyn Fn(
     ) -> Result<Skinned<3>, LoftError>
     + 'a;
 
+/// The parameters of the wires given, in order; `rounds` has paid for their control points.
+pub(super) type Spacing<'a> = dyn Fn(&CompatibleCurves<3>) -> Result<Vec<f64>, LoftError> + 'a;
+
 /// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
-/// made by `skin`, on sections that run `around`.
+/// made by `skin`, on sections that run `around`. After the first round the wires are where they are
+/// along the rails ([`Ways`]), or, with a `spacing`, where it puts all of a round's.
 #[allow(clippy::too_many_arguments)] // the wires, what they are held to and the run's
 pub(super) fn rounds(
     start: Vec<Start>,
@@ -1880,6 +1895,7 @@ pub(super) fn rounds(
     tolerance: Accuracy,
     skin: &SkinOf<'_>,
     around: Around,
+    spacing: Option<&Spacing<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rounds, LoftError> {
@@ -1920,9 +1936,13 @@ pub(super) fn rounds(
         Vec::new()
     };
     let mut ways: Option<Ways> = None;
+    // The wires of the round to come in one form, where their spacing has needed it already.
+    let mut ready = None;
     loop {
-        let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
-        let compatible = CompatibleCurves::from_curves(&curves)?;
+        let compatible = match ready.take() {
+            Some(compatible) => compatible,
+            None => together(&wires)?,
+        };
         let v: Vec<f64> = wires.iter().map(|w| w.v).collect();
         let corners: Vec<usize> = (1..wires.len().saturating_sub(1))
             .filter(|&i| {
@@ -1962,7 +1982,21 @@ pub(super) fn rounds(
         }
         failing.sort_unstable();
         failing.dedup();
+        let mut lost = None;
+        if failing.is_empty() {
+            let corners = n as usize + usize::from(around == Around::Open);
+            let asked = |span: usize| guides.thinned(span);
+            let wires = (v.as_slice(), places.as_slice());
+            failing = parted(&skinned.surface, corners, wires, &asked, budget, stop)?;
+            lost = failing.first().and_then(|&i| Some(places.get(i)?.0));
+        }
         beside_corners(&mut failing, rails, &wires, &corners, tol, budget, stop)?;
+        if let Some(span) = lost
+            && wires.len() >= MAX_WIRES
+        {
+            let wires = wires.len();
+            return Err(LoftError::Refused(LoftRefusal::WidthLost { span, wires }));
+        }
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
             return Err(past_cap(&spans, wide, tol, wires.len()));
         }
@@ -1986,7 +2020,7 @@ pub(super) fn rounds(
         }
         failing.truncate(MAX_WIRES - wires.len());
         let first = wires.iter().all(|w| w.place.1 == 0.0 || w.place.1 == 1.0);
-        if first {
+        if first && spacing.is_none() {
             ways = Ways::new(rails, &wires)?;
         }
         let mut added = Vec::with_capacity(failing.len());
@@ -2027,15 +2061,59 @@ pub(super) fn rounds(
         wires.extend(added);
         let place = |w: &Held| w.place;
         wires.sort_by(|x, y| (place(x).0.cmp(&place(y).0)).then(place(x).1.total_cmp(&place(y).1)));
+        if let Some(spacing) = spacing {
+            // The stations are of the skin's form, which the sections had already.
+            let columns = compatible.knot_vector().point_count();
+            pay(wires.len().saturating_mul(columns), budget, stop)?;
+            let next = together(&wires)?;
+            for (w, v) in wires.iter_mut().zip(spacing(&next)?) {
+                w.v = v;
+            }
+            if let Some(k) = standing(&wires) {
+                return Err(stations_together(&spans, tol, places.len(), k));
+            }
+            ready = Some(next);
+        }
         // A station no way past the wire before it along the rails (they run back between two
         // sections, or stand still).
-        if let Some(k) = wires
-            .windows(2)
-            .position(|w| !matches!(w, [a, b] if a.v < b.v))
-        {
-            return Err(LoftError::Refused(LoftRefusal::Guide { wire: k + 1 }));
+        if let Some(wire) = standing(&wires) {
+            return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
         }
     }
+}
+
+/// `wires` in one form, in order.
+fn together(wires: &[Held]) -> Result<CompatibleCurves<3>, LoftError> {
+    let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
+    Ok(CompatibleCurves::from_curves(&curves)?)
+}
+
+/// The first of `wires` whose parameter is no way past the one before it.
+fn standing(wires: &[Held]) -> Option<usize> {
+    let still = |w: &[Held]| !matches!(w, [a, b] if a.v < b.v);
+    wires.windows(2).position(still).map(|k| k + 1)
+}
+
+/// [`LoftRefusal::StationsTogether`] at `wire`, after a skin through `wires` wires whose `spans` are
+/// proved as they say.
+fn stations_together(spans: &[RailSpan], tol: f64, wires: usize, wire: usize) -> LoftError {
+    let bound = |s: &RailSpan| match s.bound {
+        SpanBound::Bounded(x) => x.mm(),
+        SpanBound::Unbounded => f64::INFINITY,
+    };
+    let (mut rail, mut reached) = (0, 0.0);
+    for s in spans {
+        if bound(s) > reached {
+            (rail, reached) = (s.rail, bound(s));
+        }
+    }
+    LoftError::Refused(LoftRefusal::StationsTogether {
+        wire,
+        wires,
+        rail,
+        asked: tol,
+        reached: reached.is_finite().then_some(reached),
+    })
 }
 
 /// The refusal of a loop at [`MAX_WIRES`] `wires` with a span of `spans` still not proved
@@ -3283,5 +3361,156 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// The [loop](rounds) with a spacing of its own.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod spacings {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_num::units::Length;
+    use scx_nurbs_surface::fit::Edge;
+    use scx_nurbs_surface::skin::{Skin, skin};
+
+    use super::*;
+
+    /// One rail, a parabola 4 off its chord, along the start of two lines 10 apart; a station is the
+    /// skin's row moved to it. `halt` is set as soon as a station is asked for.
+    struct Bowed<'a> {
+        rail: [NurbsCurve<3>; 1],
+        halt: Option<&'a Stop>,
+    }
+
+    fn curve(points: &[[f64; 3]]) -> NurbsCurve<3> {
+        let p = points.len() - 1;
+        let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    fn start_of(curve: &NurbsCurve<3>) -> [f64; 3] {
+        *curve.points().first().unwrap()
+    }
+
+    impl Guides for Bowed<'_> {
+        fn rails(&self) -> &[NurbsCurve<3>] {
+            &self.rail
+        }
+
+        fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+            let [_, _, z] = start_of(wire.curve);
+            let t = z / 10.0;
+            Ok(vec![RailNode { t, u: 0.0 }])
+        }
+
+        fn station(
+            &self,
+            _: usize,
+            f: f64,
+            row: &NurbsCurve<3>,
+        ) -> Result<NurbsCurve<3>, LoftError> {
+            if let Some(halt) = self.halt {
+                halt.set();
+            }
+            let [rail] = &self.rail;
+            let to = rail.point(f, Approach::Above)?;
+            let from = start_of(row);
+            let moved = row.points().iter();
+            let moved = moved.map(|p| core::array::from_fn(|i| p[i] + to[i] - from[i]));
+            let knots = row.knot_vector().clone();
+            Ok(NurbsCurve::new(knots, moved.collect(), None)?)
+        }
+    }
+
+    /// The loop's answer with the stations at `at` of the way, or without a spacing, and how often the
+    /// spacing was asked.
+    fn run(at: Option<f64>, budget: &mut Budget, halt: bool) -> (Result<Rounds, LoftError>, usize) {
+        let stop = Stop::new();
+        let rail = [curve(&[[0.0; 3], [8.0, 0.0, 5.0], [0.0, 0.0, 10.0]])];
+        let halt = halt.then_some(&stop);
+        let guides = Bowed { rail, halt };
+        let start = [(0.0, (0, 0.0)), (1.0, (0, 1.0))].map(|(v, place)| {
+            let z = 10.0 * v;
+            let curve = curve(&[[0.0, 0.0, z], [10.0, 0.0, z]]);
+            Start { curve, place, v }
+        });
+        let through = |wires: &CompatibleCurves<3>,
+                       v: &[f64],
+                       _: &[usize],
+                       _: &[(usize, f64)],
+                       _: &mut Budget,
+                       _: &Stop| {
+            let ends = Skin::Open {
+                start: Edge::Point,
+                end: Edge::Point,
+            };
+            Ok(skin(wires, v, (v.len() - 1).min(3), &ends)?)
+        };
+        let asked = AtomicUsize::new(0);
+        let spaced = |wires: &CompatibleCurves<3>| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(wires.count(), 3);
+            Ok(vec![0.0, at.unwrap(), 1.0])
+        };
+        let tolerance = Accuracy::new(Length::from_mm(1e-4)).unwrap();
+        let spacing: Option<&Spacing<'_>> = if at.is_some() { Some(&spaced) } else { None };
+        let (around, start) = (Around::Open, Vec::from(start));
+        let got = rounds(
+            start, 1.0, &guides, tolerance, &through, around, spacing, budget, &stop,
+        );
+        (got, asked.into_inner())
+    }
+
+    /// Halfway along, the one station gives the parabola. On its neighbour's parameter there is no skin
+    /// through it: the bound is the one two wires had, and so is their count.
+    #[test]
+    fn stations_put_together_are_refused_by_the_last_skin_measured() {
+        let budget = &mut Budget::unlimited();
+        let (done, asked) = run(Some(0.5), budget, false);
+        assert_eq!((done.unwrap().wires, asked), (3, 1));
+        for (at, first) in [(0.0, 1), (1.0, 2)] {
+            let (stuck, asked) = run(Some(at), budget, false);
+            assert_eq!(asked, 1);
+            let Err(LoftError::Refused(LoftRefusal::StationsTogether {
+                wire,
+                wires,
+                rail,
+                asked,
+                reached: Some(reached),
+            })) = stuck.map(|_| ())
+            else {
+                panic!("stations at {at} are together")
+            };
+            assert_eq!((wire, wires, rail, asked), (first, 2, 0, 1e-4));
+            // The parabola is 4 off the two wires' flat skin, and the bound proved no more than half
+            // as much again.
+            assert!((4.0..6.0).contains(&reached), "{reached}");
+        }
+    }
+
+    /// The three wires of two points are paid for before their spacing is asked: with a unit less, or
+    /// stopped while a station is made, it is not.
+    #[test]
+    fn a_spacing_is_paid_for_before_it_is_asked() {
+        let used = |at| {
+            let mut budget = Budget::new(1 << 40);
+            assert!(run(at, &mut budget, false).0.is_ok());
+            budget.used()
+        };
+        assert_eq!(used(Some(0.5)), used(None) + 6);
+        let mut budget = Budget::new(1 << 40);
+        // The first round and the payment alone.
+        assert!(run(Some(0.0), &mut budget, false).0.is_err());
+        let paid = budget.used();
+        let (enough, asked) = run(Some(0.0), &mut Budget::new(paid), false);
+        assert!(matches!(enough, Err(LoftError::Refused(_))));
+        assert_eq!(asked, 1);
+        let (short, asked) = run(Some(0.0), &mut Budget::new(paid - 1), false);
+        assert!(matches!(short, Err(LoftError::Exhausted(_))));
+        assert_eq!(asked, 0);
+        let (stopped, asked) = run(Some(0.5), &mut budget, true);
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))));
+        assert_eq!(asked, 0);
     }
 }

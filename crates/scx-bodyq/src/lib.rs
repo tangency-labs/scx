@@ -319,7 +319,7 @@ pub use pull_side::{
     Catch, Lie, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, Unresolved, UnresolvedFace,
     faces_on_pull_plane, normals_past, pull_side_facts,
 };
-pub use range_along::{box_along, face_range_along};
+pub use range_along::{box_along, face_range_along, round_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{

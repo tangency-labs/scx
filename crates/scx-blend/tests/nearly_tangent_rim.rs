@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The top rim of a plate whose outline runs from lines into arcs at joints that are only nearly
-//! tangent (row `PF12264`): an outline drawn with its points rounded to a few
+//! tangent (rows `PF12264` and `PF12270`): an outline drawn with its points rounded to a few
 //! decimals, as any drawing or DXF holds it. Each joint turns by some 1e-6 to 1e-2 rad, too much to
 //! be one smooth edge, so two rounds meet there in a mitre where it is asked. Its closed form was
 //! read as the difference of two squares that agree but for the turn's square, and its fit's
-//! certificate did not end.
+//! certificate did not end. Two chamfers shared the first one's section there, which is no curve of
+//! the second one's face.
 //!
 //! The volume is in closed form: at the depth `z` a round of radius `r` stands
 //! `d = r - sqrt(r^2 - (r - z)^2)` in from the outline, and an outline moved in by `d` has the
@@ -255,6 +256,23 @@ fn ell(digits: i32) -> Vec<Side> {
     .collect()
 }
 
+/// An oval of four arcs: two of radius 30, and two of some 3.3 between them.
+fn oval(digits: i32) -> Vec<Side> {
+    let (big, half, h) = (30.0, 0.4, 3.0);
+    let (x, small) = (big * fmath::sin(half), h / fmath::cos(half));
+    let (low, far) = (
+        big * (1.0 - fmath::cos(half)),
+        x + small * (1.0 - fmath::sin(half)),
+    );
+    let at = |x: f64, y: f64| drawn([x, y], digits);
+    vec![
+        Side::Arc(at(-x, -h), at(0.0, -h - low)),
+        Side::Arc(at(x, -h), at(far, 0.0)),
+        Side::Arc(at(x, h), at(0.0, h + low)),
+        Side::Arc(at(-x, h), at(-far, 0.0)),
+    ]
+}
+
 /// The outlines drawn to 2, 3 and 4 decimals, and with all digits.
 fn outlines() -> Vec<(String, Vec<Side>)> {
     [2, 3, 4, 12]
@@ -274,5 +292,55 @@ fn outlines() -> Vec<(String, Vec<Side>)> {
 fn a_rim_drawn_to_a_few_decimals_is_rounded() {
     for (case, sides) in outlines() {
         blends(&case, &sides, 0.7, Section::Circle);
+    }
+}
+
+/// Row `PF12270`: the chamfered rim, refused at a slight corner ("a rib at the vertex ends at no
+/// rail's end").
+#[test]
+fn a_rim_drawn_to_a_few_decimals_is_chamfered() {
+    for (case, sides) in outlines() {
+        blends(&case, &sides, 0.7, Section::Chord);
+    }
+    // two cones at each joint, one whose radius is within five times the chamfer
+    for n in [2, 3, 4, 12] {
+        blends(&format!("oval {n}"), &oval(n), 0.7, Section::Chord);
+    }
+}
+
+/// Row `PF12270`: an oval of two arcs of radius 30 and two between them, `h` its half height, every
+/// joint turned by `k`: a corner over 0, a dent below it.
+fn turned_oval(h: f64, k: f64) -> Vec<Side> {
+    let half = 0.4;
+    let x = 30.0 * fmath::sin(half);
+    let at = [[-x, -h], [x, -h], [x, h], [-x, h]];
+    let sweeps = [2.0 * (half - k), PI - 2.0 * half];
+    (0..4)
+        .map(|i| {
+            let (p, q) = (at[i], at[(i + 1) % 4]);
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let bow = 0.5 * fmath::tan(0.25 * sweeps[i % 2]);
+            let mid = [
+                0.5 * (p[0] + q[0]) + bow * dy,
+                0.5 * (p[1] + q[1]) - bow * dx,
+            ];
+            Side::Arc(p, mid)
+        })
+        .collect()
+}
+
+/// Two cones at each joint, beside a small arc and between wide ones, at a corner and at a dent, where
+/// their sections are one within the tolerance and where they have parted.
+#[test]
+fn arcs_that_nearly_run_on_are_chamfered_at_a_corner_and_at_a_dent() {
+    for h in [3.0, 18.0] {
+        for k in [3e-6, 5e-5, -3e-6, -5e-5] {
+            blends(
+                &format!("oval {h}, {k}"),
+                &turned_oval(h, k),
+                0.7,
+                Section::Chord,
+            );
+        }
     }
 }

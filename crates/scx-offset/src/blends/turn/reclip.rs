@@ -388,7 +388,10 @@ impl Recut {
         body: &Brep,
         faces: &[FaceId],
         turn: Option<&Turn>,
-        levels: impl FnOnce() -> Option<Vec<(FaceId, Length)>>,
+        levels: impl FnOnce(
+            &mut Budget,
+            &mut Cx<'_>,
+        ) -> Result<Option<Vec<(FaceId, Length)>>, OffsetError>,
         cx: &mut Cx<'_>,
     ) -> Result<Option<Self>, OffsetError> {
         if turn.is_some_and(|t| t.corner.is_some()) {
@@ -411,7 +414,7 @@ impl Recut {
             return Ok(None);
         }
         pay(&mut budget, cx, faces.len())?;
-        let Some(by) = levels() else {
+        let Some(by) = levels(&mut budget, cx)? else {
             return Ok(None);
         };
         let by = by.into_iter().map(|(f, d)| (f, d.mm())).collect();

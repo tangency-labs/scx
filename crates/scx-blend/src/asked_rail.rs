@@ -431,9 +431,10 @@ fn distance(
             second,
             along,
         }) => return Some(if *along == face { first } else { second }.mm().into()),
-        Size::Chamfer(Chamfer::Offsets { .. } | Chamfer::DistanceAngle { .. }) | Size::Law(_) => {
-            return None;
-        }
+        // a circle touched is read as its ball before any rail is built (`crate::touching`)
+        Size::Chamfer(Chamfer::Offsets { .. } | Chamfer::DistanceAngle { .. })
+        | Size::Law(_)
+        | Size::Touches(_) => return None,
     };
     let [a, b] = sides;
     if !(a.is_finite() && b.is_finite()) {

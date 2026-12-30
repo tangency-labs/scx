@@ -316,7 +316,7 @@ fn clear_of(
 }
 
 /// Whether `a` is proved farther than `d` from `b`.
-fn beyond(a: Point3, b: Point3, d: f64) -> bool {
+pub(crate) fn beyond(a: Point3, b: Point3, d: f64) -> bool {
     let sq = |x: f64, y: f64| (Ivl::from(x) - Ivl::from(y)).square();
     (sq(a.x, b.x) + sq(a.y, b.y) + sq(a.z, b.z)).sqrt().lo > d
 }

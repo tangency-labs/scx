@@ -197,7 +197,7 @@ pub(crate) fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
 
 /// An upper bound on how far the hull of `points`, each within `rounding` of its true place
 /// along each coordinate, reaches from the segment from `p` to `q`.
-fn farthest(points: &[Point3], rounding: f64, p: Point3, q: Point3) -> f64 {
+pub(crate) fn farthest(points: &[Point3], rounding: f64, p: Point3, q: Point3) -> f64 {
     let far = points
         .iter()
         .map(|&x| segment_distance(x, p, q))

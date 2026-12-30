@@ -66,6 +66,7 @@ mod error;
 mod faceface;
 mod filled;
 mod film;
+mod fitted_touch;
 mod foot_along;
 mod footprint;
 mod geom;
@@ -109,6 +110,7 @@ mod rejoin;
 mod removed;
 mod returning;
 mod rim_crossings;
+mod rim_section;
 mod rim_touch;
 mod sampled;
 mod seam_strip;
@@ -132,7 +134,7 @@ mod witness;
 
 pub use analytics::{
     ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
-    with_analytics_repaired,
+    with_analytics_repaired, with_flat_nets, with_nets,
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,

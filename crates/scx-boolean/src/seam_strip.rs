@@ -49,6 +49,9 @@
 //! other's wall (two parallel cylinders, no section), the other's seam beside it is read the
 //! same way ([`seam_lines`], `PF3885`).
 //!
+//! A net's seam beside a line at which the net meets a plane at a small angle is read by the strip's
+//! distance too ([`net_strip`], `PF12231`), where nothing else ends at the seam's two points.
+//!
 //! Deviations from the pin: the pin declares the two ends as contacts before its proto
 //! vertices are made; scx's points are merged in stage 3, before the sections exist, so the
 //! join is made on the stage-4 answer. The pin reads its normal cones in closed form per kind
@@ -66,10 +69,11 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -80,6 +84,7 @@ use scx_ssi::analytic::Contact;
 use scx_ssi::general;
 use scx_surface::{Surface, SurfaceError};
 
+use crate::classify::{BENT_CELLS, bent_gap};
 use crate::contact::On;
 use crate::error::{BooleanError, NurbsSite};
 use crate::faceface::{FaceFace, Lying, Section, Touch, curve_failed, whole_turns_under};
@@ -226,6 +231,11 @@ pub(crate) fn seam_strips(
                     dropped.push(si);
                     stood.insert((l.side, l.edge, l.face));
                     break 'side;
+                }
+                if s.contact == Contact::Tangent
+                    && net_strip(ops, points, ff, [r0, r1], li, face, other, budget, stop)?
+                {
+                    inside.insert(li);
                 }
             }
         }
@@ -1321,6 +1331,195 @@ fn touch_strip(
     Some(out)
 }
 
+/// Whether the seam piece `seam` of a net's `face`, lying on the plane face `other` of the other side, is
+/// joined to both ends `r` of a section of the two faces within the coincidence, so that the section is the
+/// contact there and the seam none of its own (PF12231).
+///
+/// A spline wall can run along a plane within the coincidence for millimetres and then go through it.
+/// Its seam lies on the plane along that strip wherever the net is cut. Read as a contact it parts the
+/// plane's face along a line in the middle of a gap, and the union touches itself along it.
+///
+/// Proved over one box of the net's own parameters, spanned by the seam piece and the section's two ends:
+/// all of it lies within the coincidence of the plane, facing it one way ([`bent_gap`]), so a path across
+/// it joins each end to the seam. That is said of the whole net and the whole plane. It says nothing of the
+/// section between its ends, which may leave the box, nor of the faces' trims, nor that the two meet
+/// nowhere else. Read only where nothing else ends at the seam's two points: no stretch of a rim ties
+/// the seam to the line, and nothing is left ending where it goes.
+///
+/// perf: for a net's seam lying on a plane that a section of the pair meets at a small angle: every list
+/// walked is paid for by the item ([`looked`]), and the most cells the bound reads before it is asked.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn net_strip(
+    ops: Operands<'_>,
+    points: &[Point],
+    ff: &FaceFace,
+    r: [usize; 2],
+    seam: usize,
+    face: Face<'_>,
+    other: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(l), Surface::Nurbs(_)) = (ff.lying.get(seam), face.surface()) else {
+        return Ok(false);
+    };
+    let Some(flat) = ops.of(l.side.other()).face(other) else {
+        return Ok(false);
+    };
+    let Surface::Plane(plane) = flat.surface() else {
+        return Ok(false);
+    };
+    let [q0, q1] = l.ends;
+    if q0 == q1 || l.along.is_some() {
+        return Ok(false);
+    }
+    let met = |i: usize| i == q0 || i == q1;
+    let shared = looked(&ff.sections, budget, stop, |s| {
+        s.ends.is_some_and(|e| e.into_iter().any(met))
+    })? || looked(ff.lying.iter().enumerate(), budget, stop, |(i, x)| {
+        i != seam && x.ends.into_iter().any(met)
+    })? || looked(&ff.touches, budget, stop, |t| t.point.is_some_and(met))?
+        || looked(&ff.dips, budget, stop, |d| met(d.point))?
+        || looked(&ff.shared_corners, budget, stop, |c| met(c.1))?;
+    if shared {
+        return Ok(false);
+    }
+    let of = |i: usize| points.get(i);
+    let (Some(a), Some(b), Some(c), Some(d)) = (of(r[0]), of(r[1]), of(q0), of(q1)) else {
+        return Ok(false);
+    };
+    // each end of the section goes with one of the seam's (module docs, 5)
+    let mut goes = |x: &Point, y: &Point| covered_paid(ops, x, y, budget, stop);
+    let joined = goes(a, c)? && goes(b, d)? || goes(a, d)? && goes(b, c)?;
+    if !joined {
+        return Ok(false);
+    }
+    let Some(line) = seam_line(face, l.edge, l.t, budget, stop)? else {
+        return Ok(false);
+    };
+    let (at, domain) = (line.mid(), face.surface().domain());
+    let mut hull = vec![line.min(), line.max()];
+    for p in [a, b] {
+        let mut foot = None;
+        looked(
+            p.on.get(idx(l.side)).into_iter().flatten(),
+            budget,
+            stop,
+            |o| {
+                if let On::Face { face: f, uv } = *o
+                    && f == face.id()
+                {
+                    foot = Some(uv);
+                }
+                foot.is_some()
+            },
+        )?;
+        let Some(uv) = foot else {
+            return Ok(false);
+        };
+        let (Some(x), Some(y)) = (
+            nearest_copy(domain.u, uv.x, at.x),
+            nearest_copy(domain.v, uv.y, at.y),
+        ) else {
+            return Ok(false);
+        };
+        hull.push(Point2::new(x, y));
+    }
+    let Some(over) = Extent2d::hull(hull) else {
+        return Ok(false);
+    };
+    stop.check()?;
+    budget.charge(BENT_CELLS as u64)?;
+    let within = ops.coincidence(face.accuracy(), flat.accuracy());
+    let near = bent_gap(face.surface(), over, plane, within).is_some();
+    // the cells are one block
+    stop.check()?;
+    Ok(near)
+}
+
+/// How many items of a walk are looked at between two looks at the stop.
+const BLOCK: usize = 64;
+
+/// The price of looking at the item `i` of a walk: a unit of work, and a look at the stop once a block.
+fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    if i.is_multiple_of(BLOCK) {
+        stop.check()?;
+    }
+    budget.charge(1)?;
+    Ok(())
+}
+
+/// Whether `found` holds for one of `items`, looked at in order up to the first: a unit of work each, paid
+/// before the look, and the stop looked at in blocks.
+fn looked<T>(
+    items: impl IntoIterator<Item = T>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut found: impl FnMut(T) -> bool,
+) -> Result<bool, BooleanError> {
+    for (i, x) in items.into_iter().enumerate() {
+        pay(i, budget, stop)?;
+        if found(x) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The box of `edge` over `t` on `face`'s chart, from the lowest of its uses there ([`lowest`]); `None`
+/// where it has none or an image is no line.
+///
+/// A seam is used twice, at places whole periods apart that need not be the domain's ends, and either use
+/// may be listed first: every use is read, and what is told does not hang on their order.
+fn seam_line(
+    face: Face<'_>,
+    edge: EdgeId,
+    t: Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, BooleanError> {
+    let mut boxes = Vec::new();
+    let uses = face.loops().flat_map(scx_brep::Loop::uses);
+    looked(uses, budget, stop, |u| {
+        if u.record().edge == edge {
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                boxes.push(None);
+                return false;
+            };
+            // a line, whose box is its ends'
+            let ends = || Extent2d::hull([t.min(), t.max()].map(|t| curve.point(t)));
+            boxes.push(curve.as_line().and_then(|_| ends()));
+        }
+        false
+    })?;
+    Ok(lowest(&boxes))
+}
+
+/// The box with the least `u`, then the least `v`, of its lower corner, then of its upper one: the same one
+/// in whatever order they are listed. `None` for no box, or where one could not be read.
+fn lowest(boxes: &[Option<Extent2d>]) -> Option<Extent2d> {
+    let key = |b: &Extent2d| [b.min().x, b.min().y, b.max().x, b.max().y];
+    let read: Option<Vec<Extent2d>> = boxes.iter().copied().collect();
+    read?.into_iter().min_by(|a, b| {
+        let by = key(a).into_iter().zip(key(b));
+        by.map(|(x, y)| x.total_cmp(&y))
+            .fold(core::cmp::Ordering::Equal, core::cmp::Ordering::then)
+    })
+}
+
+/// The copy of `x` nearest `to` in a direction that repeats, `x` itself in any other. `None` half a period
+/// off, to rounding: both copies are as near there.
+fn nearest_copy(d: ParamDomain, x: f64, to: f64) -> Option<f64> {
+    /// How near half a turn is a tie, in turns.
+    const TIE: f64 = 1e-9;
+    let ParamDomain::Periodic { period, .. } = d else {
+        return Some(x);
+    };
+    let turns = (x - to) / period;
+    let whole = turns.round();
+    ((turns - whole).abs() < 0.5 - TIE).then_some(x - period * whole)
+}
+
 /// Whether the rim of the stretch `run` lies on the same face past the stretch's end `end` too: the stretch is then a
 /// part of a longer cut, no piece of the touch's own (a post's flange cutting a rod sunk into the post, the post's seam a hair
 /// beside the line they touch along: the cut follows the rim from one of its crossings to the other, through the line's end
@@ -1550,34 +1749,55 @@ fn on_plane_ruling(c: &scx_surface::Cylinder, q: &scx_surface::Plane, p: Point3)
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
 /// one of them, on each side (module docs, 5).
 fn covered(ops: Operands<'_>, from: &Point, into: &Point) -> bool {
-    Side::BOTH.into_iter().all(|side| {
+    covered_paid(ops, from, into, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
+}
+
+/// [`covered`] under a caller's work limit: a unit for each pair of entities asked, and for each use of a
+/// face walked to tell whether it holds an edge or a vertex.
+fn covered_paid(
+    ops: Operands<'_>,
+    from: &Point,
+    into: &Point,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for side in Side::BOTH {
         let (Some(mine), Some(theirs)) = (from.on.get(idx(side)), into.on.get(idx(side))) else {
-            return false;
+            return Ok(false);
         };
         let body = ops.of(side);
-        mine.iter().all(|m| {
-            theirs.iter().any(|t| match (*m, *t) {
-                (On::Vertex(v), On::Vertex(w)) => v == w,
-                (On::Edge { edge: e, .. }, On::Edge { edge: g, .. }) => e == g,
-                (On::Edge { edge: e, .. }, On::Vertex(w)) => {
-                    body.edge(e).is_some_and(|ed| ed.ends().contains(&w))
+        let ends = |e: EdgeId, v| body.edge(e).is_some_and(|ed| ed.ends().contains(&v));
+        for m in mine {
+            let mut held = false;
+            for (i, t) in theirs.iter().enumerate() {
+                pay(i, budget, stop)?;
+                held = match (*m, *t) {
+                    (On::Vertex(v), On::Vertex(w)) => v == w,
+                    (On::Edge { edge: e, .. }, On::Edge { edge: g, .. }) => e == g,
+                    (On::Edge { edge: e, .. }, On::Vertex(w)) => ends(e, w),
+                    (On::Face { face: f, .. }, On::Face { face: g, .. }) => f == g,
+                    (On::Face { face: f, .. }, On::Edge { edge: g, .. }) => {
+                        let uses = body.face(f).into_iter().flat_map(Face::loops);
+                        let uses = uses.flat_map(scx_brep::Loop::uses);
+                        looked(uses, budget, stop, |u| u.record().edge == g)?
+                    }
+                    (On::Face { face: f, .. }, On::Vertex(w)) => {
+                        let uses = body.face(f).into_iter().flat_map(Face::loops);
+                        let uses = uses.flat_map(scx_brep::Loop::uses);
+                        looked(uses, budget, stop, |u| ends(u.record().edge, w))?
+                    }
+                    _ => false,
+                };
+                if held {
+                    break;
                 }
-                (On::Face { face: f, .. }, On::Face { face: g, .. }) => f == g,
-                (On::Face { face: f, .. }, On::Edge { edge: g, .. }) => body
-                    .face(f)
-                    .is_some_and(|fc| fc.loops().any(|l| l.uses().any(|u| u.record().edge == g))),
-                (On::Face { face: f, .. }, On::Vertex(w)) => body.face(f).is_some_and(|fc| {
-                    fc.loops().any(|l| {
-                        l.uses().any(|u| {
-                            body.edge(u.record().edge)
-                                .is_some_and(|ed| ed.ends().contains(&w))
-                        })
-                    })
-                }),
-                _ => false,
-            })
-        })
-    })
+            }
+            if !held {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// How many radii, each four times the last, [`width`] tries (the pin's `REACH_WINDOWS`).
@@ -1964,15 +2184,237 @@ fn apply(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use scx_brep::{Brep, Document};
     use scx_curve::Line2;
     use scx_num::frame::Frame;
+    use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::Plane;
+    use scx_testkit::bodies::made::{Hole, plate};
+    use scx_testkit::bodies::net_tube;
     use scx_testkit::data::slowed_net;
 
     use super::*;
+
+    /// A plate with 200 round holes.
+    fn holed() -> Brep {
+        let holes: Vec<Hole> = (0..200)
+            .map(|i| Hole {
+                centre: [f64::from(i % 20) + 0.5, f64::from(i / 20) + 0.5],
+                radius: 0.25,
+            })
+            .collect();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let doc = Document::default();
+        plate(&at, [20.0, 10.0], Length::from_mm(1.0), &holes, &doc)
+            .unwrap()
+            .body
+    }
+
+    /// What `ask` costs is each item it looked at: that grant answers, one unit less runs out, and a stop
+    /// that is set cancels it.
+    fn costs<T: PartialEq + core::fmt::Debug>(
+        ask: impl Fn(&mut Budget, &Stop) -> Result<T, BooleanError>,
+        want: &T,
+    ) -> u64 {
+        let mut budget = Budget::unlimited();
+        assert_eq!(&ask(&mut budget, &Stop::new()).unwrap(), want);
+        let cost = budget.used();
+        assert_eq!(&ask(&mut Budget::new(cost), &Stop::new()).unwrap(), want);
+        let short = ask(&mut Budget::new(cost - 1), &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{short:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let late = ask(&mut Budget::unlimited(), &stop);
+        assert!(matches!(late, Err(BooleanError::Cancelled)), "{late:?}");
+        cost
+    }
+
+    /// PF12231: on a face with many holes the walks that look for a seam's use, and for the edge that a
+    /// point's face holds, are paid for by the use: the last one, a miss, and a grant a unit short.
+    #[test]
+    fn a_seam_s_walks_over_a_face_with_many_holes_are_paid_for() {
+        let body = holed();
+        let face = (body.faces()).max_by_key(|f| f.loops().count()).unwrap();
+        let uses: Vec<EdgeId> = (face.loops().flat_map(scx_brep::Loop::uses))
+            .map(|u| u.record().edge)
+            .collect();
+        let n = uses.len() as u64;
+        assert!(n >= 200, "{n}");
+        let last = *uses.last().unwrap();
+        let off = (body.edges().map(scx_brep::Edge::id))
+            .find(|e| !uses.contains(e))
+            .unwrap();
+        let t = Extent1d::new(0.0, 1.0).unwrap();
+        // a circle's image is no line, so both are `None`: every use is looked at, hit or not
+        for edge in [last, off] {
+            let ask = |b: &mut Budget, s: &Stop| seam_line(face, edge, t, b, s);
+            assert_eq!(costs(ask, &None), n);
+        }
+        let point = |on: On| Point {
+            at: Point3::ORIGIN,
+            anchor: None,
+            gap: 0.0,
+            on: [vec![on], Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+            inside: Vec::new(),
+        };
+        let ops = Operands { a: &body, b: &body };
+        let from = point(On::Face {
+            face: face.id(),
+            uv: Point2::new(0.0, 0.0),
+        });
+        for (edge, want) in [(last, true), (off, false)] {
+            let into = point(On::Edge { edge, t: 0.0 });
+            let ask = |b: &mut Budget, s: &Stop| covered_paid(ops, &from, &into, b, s);
+            // the pair, and the uses
+            assert_eq!(costs(ask, &want), n + 1);
+        }
+    }
+
+    /// The stop is looked at again after each block of a walk.
+    #[test]
+    fn a_stop_set_on_the_way_ends_a_walk_at_the_next_block() {
+        let (stop, mut seen) = (Stop::new(), 0);
+        let mut budget = Budget::unlimited();
+        let out = looked(0..10 * BLOCK, &mut budget, &stop, |_| {
+            seen += 1;
+            stop.set();
+            false
+        });
+        assert!(matches!(out, Err(BooleanError::Cancelled)), "{out:?}");
+        assert_eq!(seen, BLOCK);
+    }
+
+    /// The nearest copy is the same one from either use of the seam, a period apart, and none is taken
+    /// half a period off.
+    #[test]
+    fn a_foot_half_a_period_off_the_seam_has_no_nearest_copy() {
+        let d = ParamDomain::periodic(1.0, 0.0).unwrap();
+        for (x, off) in [(0.01, 0.01), (0.99, -0.01), (0.49, 0.49), (0.51, -0.49)] {
+            for to in [0.0, 1.0] {
+                let got = nearest_copy(d, x, to).unwrap();
+                assert!((got - to - off).abs() < 1e-12, "{x} {to}: {got}");
+            }
+        }
+        for x in [0.5, 0.5_f64.next_up(), 0.5_f64.next_down()] {
+            assert_eq!([0.0, 1.0].map(|to| nearest_copy(d, x, to)), [None, None]);
+        }
+    }
+
+    /// A seam's two uses give one box and one answer in whichever order they are listed, at the domain's ends
+    /// and away from them, and beside the tie.
+    #[test]
+    fn a_seam_s_uses_are_answered_alike_in_either_order() {
+        let d = ParamDomain::periodic(1.0, 0.0).unwrap();
+        let at = |x: f64| Extent2d::hull([Point2::new(x, 0.0), Point2::new(x, 2.0)]);
+        for (seam, x, want) in [
+            (0.1, 0.599_999_999_5, None),
+            (0.1, 0.599_999_998, Some(0.599_999_998)),
+            (0.1, 0.600_000_002, Some(-0.399_999_998)),
+            (-9e-10, 0.499_999_998_9, None),
+            (-9e-10, 0.499_999_998, Some(0.499_999_998)),
+            (0.0, 0.499_999_999_5, None),
+            (0.0, 0.499_999_998, Some(0.499_999_998)),
+        ] {
+            let uses = [at(seam), at(seam + 1.0)];
+            for listed in [uses, [uses[1], uses[0]]] {
+                let line = lowest(&listed);
+                assert_eq!(line, uses[0], "{seam}");
+                let got = nearest_copy(d, x, line.unwrap().mid().x);
+                assert_eq!(got.is_some(), want.is_some(), "{seam} {x}: {got:?}");
+                if let (Some(got), Some(want)) = (got, want) {
+                    assert!((got - want).abs() < 1e-14, "{seam} {x}: {got}");
+                }
+            }
+        }
+        // on the edge of the tie itself a rounding decides, for both orders at once
+        for (seam, x) in [(0.1, 0.599_999_999), (0.999_999_999, 0.5)] {
+            let [a, b] = [[seam, seam + 1.0], [seam + 1.0, seam]].map(|listed| {
+                let line = lowest(&listed.map(at)).unwrap();
+                nearest_copy(d, x, line.mid().x)
+            });
+            assert_eq!(a, b, "{seam} {x}");
+        }
+        assert_eq!(lowest(&[at(0.0), None]), None);
+        assert_eq!(lowest(&[]), None);
+    }
+
+    /// A closed wall's seam is told at the lower of its two uses, whichever its loop has first, and each use
+    /// of the face is paid for.
+    #[test]
+    fn a_closed_wall_s_seam_is_read_at_its_lower_use() {
+        let u = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(2, u).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let cap = |z: f64, n: Vec3| Frame::new(Point3::new(0.0, 0.0, z), n, Vec3::X).unwrap();
+        let doc = Document::default();
+        let tube = net_tube(&net, [cap(0.0, -Vec3::Z), cap(1.0, Vec3::Z)], &doc).unwrap();
+        let body = tube.finish(&doc).unwrap().0;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let [seam] = seams_of(wall)[..] else {
+            panic!("one seam")
+        };
+        let t = Extent1d::new(0.25, 0.75).unwrap();
+        let want = Extent2d::hull([Point2::new(0.0, 0.25), Point2::new(0.0, 0.75)]);
+        let ask = |b: &mut Budget, s: &Stop| seam_line(wall, seam, t, b, s);
+        let n = wall.loops().flat_map(scx_brep::Loop::uses).count() as u64;
+        assert_eq!(costs(ask, &want), n);
+    }
+
+    /// The stop is looked at in blocks along a long list of plain comparisons too, each one paid for.
+    #[test]
+    fn a_long_list_at_a_point_is_paid_for_and_stopped_in_blocks() {
+        let point = |on: Vec<On>| Point {
+            at: Point3::ORIGIN,
+            anchor: None,
+            gap: 0.0,
+            on: [on, Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+            inside: Vec::new(),
+        };
+        let body = holed();
+        let ops = Operands { a: &body, b: &body };
+        let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let (last, rest) = ids.split_last().unwrap();
+        assert!(rest.len() > 2 * BLOCK);
+        let on = |e: &EdgeId| On::Edge { edge: *e, t: 0.0 };
+        let from = point(vec![on(last)]);
+        for (list, want) in [(&ids[..], true), (rest, false)] {
+            let into = point(list.iter().map(on).collect());
+            let ask = |b: &mut Budget, s: &Stop| covered_paid(ops, &from, &into, b, s);
+            assert_eq!(costs(ask, &want), list.len() as u64);
+        }
+        let stop = Stop::new();
+        stop.set();
+        for i in 0..=2 * BLOCK {
+            let mut budget = Budget::unlimited();
+            let out = pay(i, &mut budget, &stop);
+            assert_eq!(out.is_err(), i.is_multiple_of(BLOCK), "{i}");
+        }
+    }
 
     /// The angle two surfaces cross at within a ball is no more than theirs at a ridge in it that
     /// lies past the parameters the partials at the middle ask for (row `PF7997`).

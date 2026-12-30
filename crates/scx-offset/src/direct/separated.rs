@@ -69,7 +69,7 @@ pub(super) fn pair(
     let (Some((p, n)), Some((q, m))) = (plane(*a), plane(*b)) else {
         return Ok(None);
     };
-    let Some(steps) = super::levels(body, faces, request) else {
+    let Some(steps) = super::levels(body, faces, request, &mut cx.budget(), cx)? else {
         return Ok(None);
     };
     let [(_, left), (_, right)] = steps.as_slice() else {

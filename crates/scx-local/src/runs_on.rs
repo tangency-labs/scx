@@ -55,6 +55,9 @@
 //! **With a wall used up**, the finished body is asked which old edges the end has gone round ([`gone_round`],
 //! rows PF11338 and PF11339). Round the edge of a wall it runs on past one face, and that is said too. Round the
 //! next edge of that face, past another, it is refused, and the three faces are named.
+//! - An end past a notch in the bevel beside it (row PF11454) is asked neither: its move is a plain cut through
+//!   the body and the bevel cut again, so that nothing of it can stand out past the notch. The move on the body with
+//!   the bevel filled is asked instead, for all the end goes past besides ([`no_second_stop`]).
 mod gone_round;
 mod over_holes;
 
@@ -85,12 +88,20 @@ const GRANT: u64 = 20_000;
 pub struct Meter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// The work after which it finds the stop set.
+    #[cfg(test)]
+    pub(crate) stop_after: Option<u64>,
 }
 
 impl<'a> Meter<'a> {
     /// A search on `budget`.
     pub const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
-        Self { budget, stop }
+        Self {
+            budget,
+            stop,
+            #[cfg(test)]
+            stop_after: None,
+        }
     }
 
     /// Pays for `items` more, before they are read.
@@ -104,6 +115,10 @@ impl<'a> Meter<'a> {
 
     /// [`Meter::spend`] of `units` counted already.
     pub(crate) fn pay(&mut self, units: u64) -> Result<(), LocalError> {
+        #[cfg(test)]
+        if self.stop_after.is_some_and(|k| self.budget.used() >= k) {
+            self.stop.set();
+        }
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         self.budget
             .charge(units)
@@ -118,7 +133,7 @@ impl<'a> Meter<'a> {
     /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
     pub fn flat(&mut self, f: Face<'_>) -> Result<Option<(Point3, Vec3, f64)>, LocalError> {
         self.spend(1)?;
-        f.outward_flat_by(|n| self.spend(usize::try_from(n).unwrap_or(usize::MAX)))
+        f.outward_flat_by(|n| self.pay(n))
     }
 
     /// Runs `walk`, which pays and polls for itself, on what is left.
@@ -177,20 +192,53 @@ pub fn say_runs_on<K>(
 ) -> Result<Done<K>, LocalError> {
     let mut budget = cx.budget();
     budget.record(made.report.work);
-    let before = budget.used();
-    let proofs = cx.settings.proofs;
+    let (before, noted) = (budget.used(), cx.scratch.charged());
+    let (proofs, stop) = (cx.settings.proofs, cx.stop);
+    let mut plain =
+        |meter: &mut Meter<'_>| crate::notched_bevel::plain_cuts(body, asks, meter.budget, cx);
     let read = refuse_spent(
         &made,
         body,
         asks,
-        proofs,
-        &mut Meter::new(&mut budget, cx.stop),
+        (proofs, &mut plain),
+        &mut Meter::new(&mut budget, stop),
+    );
+    let work = budget.used() - before;
+    // The look for the plain cuts has noted its own.
+    let noted = cx.scratch.charged() - noted;
+    cx.scratch.note_charged(work.saturating_sub(noted));
+    let round = read?;
+    made.report = made.report.plus_work(work);
+    let made = say_within(made, body, asks, GRANT, cx.stop)?;
+    Ok(with_warnings(made, round))
+}
+
+/// `made`, a step's move of flat faces of `body` that no caller asks on that body, refused past a second stop
+/// ([`refuse_spent`]) and with the faces said that an end with a wall used up ran on past. Its work is paid out
+/// of `budget`, and in the report.
+///
+/// # Errors
+///
+/// As [`say_runs_on`].
+pub(crate) fn no_second_stop<K>(
+    mut made: Done<K>,
+    body: &Brep,
+    asks: &[(FaceId, Goes)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let before = budget.used();
+    let read = refuse_spent(
+        &made,
+        body,
+        asks,
+        (cx.settings.proofs, &mut |_| Ok(BTreeSet::new())),
+        &mut Meter::new(budget, cx.stop),
     );
     let work = budget.used() - before;
     cx.scratch.note_charged(work);
     let round = read?;
     made.report = made.report.plus_work(work);
-    let made = say_within(made, body, asks, GRANT, cx.stop)?;
     Ok(with_warnings(made, round))
 }
 
@@ -205,19 +253,23 @@ fn with_warnings<K>(mut made: Done<K>, mut new: Vec<Warning>) -> Done<K> {
     made
 }
 
+/// Reads the ends that are plain cuts through the body.
+type PlainCuts<'a> = &'a mut dyn FnMut(&mut Meter<'_>) -> Result<BTreeSet<FaceId>, LocalError>;
+
 /// Refuses `made` where a flat face of `asks` stands in it past a second stop: past a face with
 /// nothing left of any wall it followed there, by a lip, and past another face that looks another way,
 /// over which it may stand whole. A lip over any face with some of its wall left, or a picked wall, keeps
 /// the end: it is said, and not refused. Out through the mouth of its notch alone the end stands over
 /// it as it is, and a floor raised over flats that look one way has climbed them.
 ///
-/// Refuses it too where the end has gone round a second edge ([`gone_round`]). Gives the warnings for each face
+/// Refuses it too where the end has gone round a second edge ([`gone_round`]). Neither is asked of an end that
+/// `plain` says is a plain cut through the body. Gives the warnings for each face
 /// that one with a wall used up runs on past.
 fn refuse_spent<K>(
     made: &Done<K>,
     body: &Brep,
     asks: &[(FaceId, Goes)],
-    proofs: Proofs,
+    (proofs, plain): (Proofs, PlainCuts<'_>),
     meter: &mut Meter<'_>,
 ) -> Result<Vec<Warning>, LocalError> {
     // The entries ask for each face once. With every face asked for there is no wall to run past.
@@ -226,6 +278,7 @@ fn refuse_spent<K>(
     }
     let zone = body.resolution().zone().mm();
     let (mut picks, mut went) = (None, None);
+    let mut cuts: Option<BTreeSet<FaceId>> = None;
     let mut said = Vec::new();
     for (id, goes) in asks {
         // perf: the face's own surface, no outline and no net: a face that stays, turns or is not flat costs no work.
@@ -246,6 +299,13 @@ fn refuse_spent<K>(
         // perf: the edges of the end and the outlines of the walls it draws back along. Only where one is used
         // up is the rest read.
         if !end.uses_up_a_wall(picks, meter)? {
+            continue;
+        }
+        let cuts = match &cuts {
+            Some(c) => c,
+            None => &*cuts.insert(plain(meter)?),
+        };
+        if cuts.contains(id) {
             continue;
         }
         let (mut spent, mut left) = (Vec::new(), false);

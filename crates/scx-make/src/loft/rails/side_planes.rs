@@ -21,17 +21,28 @@
 //! runs in is left to the stations' turn, as before. Planes whose normals are within [`ANGLE`]
 //! of each other are parallel: the same plane when they stay within the tolerance of each
 //! other over the whole loft (at every control point of its sections and rails), else two
-//! parallel planes, each checked by the move. The kept planes run in one or two directions
-//! (parallel planes count once); a loft whose planes run in three or more keeps none, as no
-//! one affine move that follows the rails keeps them in general. With three or more rails the
-//! stations are warped and keep none.
+//! parallel planes, each checked by the move. With two rails the kept planes run in up to
+//! [`DIRECTIONS`] directions (parallel planes count once), with one in up to two; a loft whose
+//! planes run in more keeps none. With three or more rails the stations are warped and keep none.
 //!
 //! **The move that keeps them ([`kept_map`]).** The turn of the plain station about the loft's
 //! direction (`turn_map`) tilts every plane through that direction unless the turn is none, so
-//! it cannot keep one. Instead the station is sized separately along two ways across a line
-//! `d` the kept planes run along (the loft's direction taken into the one plane, or the line
-//! two crossing planes meet in), each way lying in a kept plane or along its normal: with one
-//! direction of planes along the plane and along its normal, with two along each plane.
+//! it cannot keep one. Instead the station is sized separately along two ways across a line `d`
+//! the kept planes run along, each way lying in a kept plane or along its normal ([`Ways`]).
+//! Every other kept plane is checked as one tilted from them. The ways are tried in this order
+//! ([`ways`]), and a span takes the first that keep every plane at each of its stations:
+//! - with two rails, along the line two crossing planes meet in and nothing square to it. This
+//!   tilts neither plane, and is taken only where the rails ask for no more: between the sides of a
+//!   plate that thins a little along the loft, whose line lies in the sections (issue 1498), however
+//!   the loft leans along it;
+//! - along two crossing planes, `d` the line they meet in, where that line runs nearer along the
+//!   loft than across it;
+//! - along one plane and its normal, `d` such a line in it;
+//! - along one plane and its normal, `d` the loft's direction taken into the plane;
+//! - along two crossing planes that meet in a line running across the loft. A station is not sized
+//!   along `d`, only leaned: a plate's sections sized so would lean over where the rails widen them.
+//!
+//! The sizes are the rails':
 //! - One rail: the station is sized as the turn sizes it (the rail's distance from the
 //!   station's middle over the guided point's, across the loft's direction) and carried so its
 //!   guided point lands on the rail: with [`RailFit::Scale`] that size both ways, with
@@ -40,25 +51,31 @@
 //! - Two rails: the station is carried with the guided point whose rail lies nearest a kept
 //!   plane, and each way is sized by the rails' chord over the plain station's chord that way,
 //!   leaning along `d` as the turn leans; a way neither chord runs takes the other way's size
-//!   with [`RailFit::Scale`] and is kept with [`RailFit::Stretch`].
+//!   with [`RailFit::Scale`] and is kept with [`RailFit::Stretch`], as is the way across a kept
+//!   plane both chords run in.
 //!
 //! **When the station turns instead.** Which move a station gets is decided from the geometry
-//! before either is built. The guided points land by construction, so the kept move is made
+//! before either is built. The move takes the one guided point to its rail and the other within about
+//! twice the tolerance the planes are read to, what the skin is held to its rails being proved after
+//! ([`guide`](super::super::guide)), so the kept move is made
 //! exactly when the sizes the rails ask keep every kept plane, and the station is turned as
 //! before otherwise: the kept planes are a gain where they hold, never a refusal or a miss.
 //! The sizes cannot keep the planes when a size is not positive (a rail crosses a kept plane);
 //! when a way the plain chord runs less than [`SPAN`] of its length is asked to change; or
 //! when a kept plane's tilt or height is sized otherwise than the plane ([`keeps_plane`]).
 //!
-//! **Two planes crossing at a hair.** Sized along two crossing planes, the move parts a chord
-//! into the two ways by dividing by the sine `s` between the planes, which carries about
-//! `4 EPSILON` times the chord over `s^2` of rounding. So two directions of planes are moved as
-//! two only when that rounding over the longest length the move carries is within the loft's
-//! tolerance ([`crosses_well`]); planes crossing closer are moved as one direction and each is
-//! checked as a plane tilted from the first.
+//! **Two planes crossing at a hair.** Sized along two crossing planes, the move parts what it
+//! moves into the two ways by dividing by the sine `s` between the planes, which carries about
+//! `4 EPSILON` times its length over `s^2` of rounding, sized with it. So the two are sized along
+//! only when that rounding over the longest length the move carries or makes is within the loft's
+//! tolerance ([`crosses_well`]). The same division makes a rail's point a hair off its plane one
+//! that runs a good part along the other. Either way one plane is sized along then, and the other
+//! kept where it is sized as much.
 //!
-//! What the turn refuses (a rail through the station's middle, rails coming together) is
-//! refused first, by the turn.
+//! **What is refused.** A span is kept or turned, never both, so what the turn refuses (a rail through
+//! the station's middle, rails coming together) is refused only where the span is turned. A kept
+//! span's sizes are positive at its stations, however small; its corners are proved apart on the
+//! skin between the stations too ([`parted`](super::super::parted)).
 
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -76,6 +93,11 @@ pub(super) const ANGLE: f64 = 1e-6;
 /// The least fraction of the plain station's chord (two rails) a way has to take for the rails
 /// to size the station that way (the pin's `SPAN`).
 pub(super) const SPAN: f64 = 1e-3;
+
+/// The most directions the kept planes of a loft with two rails run in: a rail along a corner of
+/// the sections runs in the two sides that meet there. (One rail in three planes is the line they
+/// all meet in: such a loft keeps none.)
+const DIRECTIONS: usize = 4;
 
 /// The rounding of a move sized along two crossing planes, per unit length it carries, times
 /// the square of the sine between them (the pin's `ROUNDING`): the dot of two computed unit
@@ -150,15 +172,66 @@ fn plane_through(pts: &[Point3], tol: f64) -> Option<SidePlane> {
     plane.holds(pts, tol).then_some(plane)
 }
 
-/// The kept planes' one or two directions: the first plane and the first not parallel to it,
-/// when every plane is parallel to one of the two. `None` for no planes or three directions.
-fn directions(planes: &[SidePlane]) -> Option<(SidePlane, Option<SidePlane>)> {
-    let (p, rest) = planes.split_first()?;
-    let q = rest.iter().find(|q| !parallel(p.normal, q.normal)).copied();
-    let fits = rest
-        .iter()
-        .all(|r| parallel(p.normal, r.normal) || q.is_some_and(|q| parallel(q.normal, r.normal)));
-    fits.then_some((*p, q))
+/// The directions the planes run in: of each, its first plane.
+fn directions(planes: &[SidePlane]) -> Vec<SidePlane> {
+    let mut out: Vec<SidePlane> = Vec::new();
+    for p in planes {
+        if !out.iter().any(|q| parallel(p.normal, q.normal)) {
+            out.push(*p);
+        }
+    }
+    out
+}
+
+/// What a kept move sizes a station along ([module](self) docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Ways {
+    /// Along the line another plane meets the plane in alone, nothing sized or leaned square to it.
+    Line(SidePlane, Vec3),
+    /// Along each of two crossing planes, across the line they meet in.
+    Crossing(SidePlane, SidePlane),
+    /// Along one plane and its normal, across the line another plane meets it in, or where none is
+    /// given across the loft's direction taken into it.
+    Flat(SidePlane, Option<Vec3>),
+}
+
+/// How a span's stations keep the planes, one choice for all of them: the ways they are sized
+/// along ([`ways`]) and which of two rails they are carried with ([`carried`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Keep {
+    /// The ways.
+    pub(super) ways: Ways,
+    /// The rail.
+    pub(super) carry: usize,
+}
+
+/// The ways a span's stations may be sized along to keep `planes`, the first that keeps every
+/// plane at every station to be taken ([module](self) docs): `dirs` the loft's unit direction at
+/// the stations.
+pub(super) fn ways(planes: &[SidePlane], dirs: &[Vec3]) -> Vec<Ways> {
+    let of = directions(planes);
+    let (mut along, mut flat) = (Vec::new(), Vec::new());
+    let (mut level, mut across) = (Vec::new(), Vec::new());
+    for (i, &p) in of.iter().enumerate() {
+        for &q in of.iter().skip(i + 1) {
+            let Some(line) = unit(p.normal.cross(q.normal)) else {
+                continue;
+            };
+            level.push(Ways::Line(p, line));
+            let runs = |d: &Vec3| line.dot(*d).abs() >= line.cross(*d).length();
+            if dirs.iter().all(runs) {
+                along.push(Ways::Crossing(p, q));
+                flat.extend([p, q].map(|x| Ways::Flat(x, Some(line))));
+            } else {
+                across.push(Ways::Crossing(p, q));
+            }
+        }
+    }
+    level.extend(along);
+    level.extend(flat);
+    level.extend(of.into_iter().map(|p| Ways::Flat(p, None)));
+    level.extend(across);
+    level
 }
 
 /// The planes a railed loft's stations keep ([module](self) docs): `columns[k][s]` holds the
@@ -200,7 +273,8 @@ pub(super) fn side_planes(
             planes.push(plane);
         }
     }
-    if directions(&planes).is_some() {
+    let most = if rails.len() == 1 { 2 } else { DIRECTIONS };
+    if directions(&planes).len() <= most {
         planes
     } else {
         Vec::new()
@@ -221,13 +295,23 @@ struct Sizing {
     lean: Vec3,
 }
 
+impl Sizing {
+    /// How the move sizes the heights over a plane of normal `m` it keeps: `m . M m`, `k2` for a
+    /// plane along the first way, `k1` along the second, between the two for one tilted from both.
+    fn across(&self, m: Vec3) -> f64 {
+        m.dot(self.d) * (m.dot(self.d) + m.dot(self.lean))
+            + self.k1 * m.dot(self.e1) * m.dot(self.f1)
+            + self.k2 * m.dot(self.e2) * m.dot(self.f2)
+    }
+}
+
 /// The station move that keeps `planes` ([module](self) docs), or `None` where the sizes the
 /// rails ask cannot keep them at this station, decided from those sizes and the planes before
 /// the move is built: `pairs` each guided point with its rail's point, `middle` the station's
-/// middle, `dir` the loft's unit direction there, `size` the loft's size, and with two rails
-/// `carry` the one the station is carried with (fixed for a whole span by the caller,
-/// [`carried`]). Whether a span keeps its planes at all is the caller's, decided once for
-/// the span (PF5455); this answers for one station.
+/// middle, `dir` the loft's unit direction there, `size` the loft's size, and `keep` the ways the
+/// station is sized along and, with two rails, the one it is carried with (both fixed for a whole
+/// span by the caller, [`ways`], [`carried`]). Whether a span keeps its planes at all is the
+/// caller's, decided once for the span (PF5455); this answers for one station.
 pub(super) fn kept_map(
     pairs: &[(Point3, Point3)],
     planes: &[SidePlane],
@@ -235,27 +319,25 @@ pub(super) fn kept_map(
     dir: Vec3,
     fit: RailFit,
     size: f64,
-    carry: usize,
+    keep: Keep,
 ) -> Option<Affine> {
-    let (p, q) = directions(planes)?;
     // the longest a move carries: the station (within the loft's size) and the rails' chord
     let reach = match *pairs {
         [(g1, r1), (g2, r2)] => size.max(g1.distance(g2)).max(r1.distance(r2)),
         _ => size,
     };
-    // two directions of planes only where they cross well enough to land the guided points;
-    // planes crossing at a hair are one direction, each checked below
-    let q = q.filter(|q| crosses_well(p.normal, q.normal, reach, size));
     let long = |v: Vec3| if v.length() > ANGLE { unit(v) } else { None };
     // the line the planes run along, and the two ways across it the station is sized: along
-    // the plane and its normal (one direction), or along each plane (two)
-    let (d, e1, e2) = match q {
-        None => {
+    // the plane and its normal, or along each of two
+    let (d, e1, e2) = match keep.ways {
+        Ways::Line(p, line) => (unit(p.normal.cross(line))?, line, p.normal),
+        Ways::Flat(p, line) => {
             let n = p.normal;
-            let d = long(dir - n * dir.dot(n))?;
+            let along = line.unwrap_or(dir);
+            let d = long(along - n * along.dot(n))?;
             (d, n.cross(d), n)
         }
-        Some(q) => {
+        Ways::Crossing(p, q) => {
             let d = long(p.normal.cross(q.normal))?;
             (d, p.normal.cross(d), q.normal.cross(d))
         }
@@ -270,8 +352,22 @@ pub(super) fn kept_map(
     let tol = FLAT * size;
     // the turn's least length (`turn_map`'s)
     let tiny = 1e-6 * size.max(1e-9);
-    let (from, to, k1, k2, lean) = match *pairs {
-        [(g, r)] => {
+    // carried with the rail the caller chose for the span: from, to and the two chords from there
+    let chords = |(g1, r1): (Point3, Point3), (g2, r2): (Point3, Point3)| {
+        if keep.carry == 1 {
+            (g2, r2, g1 - g2, r1 - r2)
+        } else {
+            (g1, r1, g2 - g1, r2 - r1)
+        }
+    };
+    let (from, to, k1, k2, lean) = match (pairs, keep.ways) {
+        (&[one, two], Ways::Line(_, line)) => {
+            let (from, to, a, r) = chords(one, two);
+            let k = alone(a, r, line, tol).filter(|_| a.length() > tiny)?;
+            (from, to, k, 1.0, Vec3::ZERO)
+        }
+        (&[_], Ways::Line(..)) => return None, // one rail sizes a station both ways
+        (&[(g, r)], _) => {
             // the turn's size, about the station's middle across the loft's direction
             let flat = |v: Vec3| v - dir * v.dot(dir);
             let (ap, rp) = (flat(g - middle), flat(r - middle));
@@ -292,13 +388,8 @@ pub(super) fn kept_map(
             };
             (g, r, k1, k2, Vec3::ZERO)
         }
-        [(g1, r1), (g2, r2)] => {
-            // carried with the rail the caller chose for the span
-            let (from, to, a, r) = if carry == 1 {
-                (g2, r2, g1 - g2, r1 - r2)
-            } else {
-                (g1, r1, g2 - g1, r2 - r1)
-            };
+        (&[one, two], _) => {
+            let (from, to, a, r) = chords(one, two);
             let flat = a - d * a.dot(d);
             let len = flat.length();
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // false for NaN too
@@ -331,8 +422,15 @@ pub(super) fn kept_map(
     if !(k1 > 0.0 && k2 > 0.0 && k1.is_finite() && k2.is_finite()) {
         return None;
     }
+    // along two planes only where they cross well enough for the sizes to land what is moved
+    if let Ways::Crossing(p, q) = keep.ways
+        && !crosses_well(p.normal, q.normal, reach.max(size * k1.max(k2)), size)
+    {
+        return None;
+    }
     // Decided from the geometry, before a move is built ([`keeps_plane`]): the sizes keep every
-    // plane or the station turns. The guided points land by construction.
+    // plane or the station turns. The one guided point lands on its rail, the other as near as the ways
+    // read the chords (`2 tol` for each).
     let sizing = Sizing {
         d,
         e1,
@@ -343,13 +441,25 @@ pub(super) fn kept_map(
         k2,
         lean,
     };
+    // stretched, a station is not sized across a plane both chords run in, whatever ways it is
+    // sized along
+    if let ([(g1, r1), (g2, r2)], RailFit::Stretch) = (pairs, fit) {
+        let runs =
+            |m: Vec3| [*g2 - *g1, *r2 - *r1].map(|c| m.dot(c).abs() <= 2.0 * tol) == [true; 2];
+        let across = |pl: &SidePlane| (sizing.across(pl.normal) - 1.0).abs();
+        if planes
+            .iter()
+            .any(|pl| runs(pl.normal) && across(pl) > 4.0 * FLAT)
+        {
+            return None;
+        }
+    }
     // a point within `tol` of a plane (the guided point, its rail's point) moves within
     // (1 + k) tol of it: anything past that is a point that was not in the plane
     let slack = 2.0 * tol * (1.0 + k1.max(k2));
-    let first = p.normal;
     if !planes
         .iter()
-        .all(|pl| keeps_plane(pl, first, &sizing, (from, to), size, slack))
+        .all(|pl| keeps_plane(pl, &sizing, (from, to), size, slack))
     {
         return None;
     }
@@ -375,7 +485,7 @@ pub(super) fn off(planes: &[SidePlane], x: Point3) -> f64 {
 /// rail, its points at the span's stations) stay nearest a kept plane, the farthest of each
 /// taken (a rail in a kept plane is 0 throughout). On a tie, the rail whose first point is
 /// least by its coordinates in turn, so the choice does not depend on the order the rails are
-/// given in (both land by construction either way).
+/// given in (both land either way, within what the chords are read to).
 pub(super) fn carried(planes: &[SidePlane], targets: &[Vec<Point3>]) -> usize {
     let worst = |r: &[Point3]| r.iter().map(|&x| off(planes, x)).fold(0.0_f64, f64::max);
     let first = |r: &[Point3]| r.first().map_or([0.0; 3], |p| p.to_array());
@@ -399,35 +509,30 @@ pub(super) fn carried(planes: &[SidePlane], targets: &[Vec<Point3>]) -> usize {
     }
 }
 
-/// Whether the sizes `s` keep the plane `pl`, carried from `moved.0` to `moved.1` (`first` is
-/// the first kept plane's normal), decided before any move is built. The move sizes a plane's
-/// heights by the size of the way across its direction (`k2` across the first plane's
-/// direction, `k1` across the other), so it keeps the plane when, each within `slack` over
-/// `size`, its tilt (the part of its normal along the loft and across the other way) is sized
-/// as its height is, and its height above the carried point's image is its height above the
-/// carried point times its size.
+/// Whether the sizes `s` keep the plane `pl`, carried from `moved.0` to `moved.1`, decided before
+/// any move is built. The move `M` keeps a plane of normal `m` when its transpose takes `m` to a
+/// multiple `k m` of itself, and then sizes the plane's heights by `k` ([`Sizing::across`]). So it
+/// keeps the plane when, each within `slack` over `size`, its tilt (what is left of its normal
+/// sized otherwise than `k`) is none, and its height above the carried point's image is its height
+/// above the carried point times `k`.
 fn keeps_plane(
     pl: &SidePlane,
-    first: Vec3,
     s: &Sizing,
     (from, to): (Point3, Point3),
     size: f64,
     slack: f64,
 ) -> bool {
     let m = pl.normal;
-    let k = if parallel(m, first) { s.k2 } else { s.k1 };
+    let k = s.across(m);
     // the moved plane's height over a point `x` is `k` times the plane's height there plus
     // `tilt . (x - from)`: `tilt` is the part of the normal the move sizes otherwise than `k`
     let tilt = (s.d * (1.0 - k) + s.lean) * m.dot(s.d)
         + s.f1 * ((s.k1 - k) * m.dot(s.e1))
         + s.f2 * ((s.k2 - k) * m.dot(s.e2));
-    // two ways in the plane: `d` taken into it, and square to that
-    let along = s.d - m * s.d.dot(m);
-    #[allow(clippy::neg_cmp_op_on_partial_ord)] // false for NaN too
-    if !(along.length() > ANGLE) {
-        return false;
-    }
-    let Some(u) = unit(along) else {
+    // two ways in the plane: `d` taken into it, or where it is the plane's normal the first way,
+    // and square to that
+    let into = |w: Vec3| Some(w - m * w.dot(m)).filter(|w| w.length() > ANGLE);
+    let Some(u) = into(s.d).or_else(|| into(s.e1)).and_then(unit) else {
         return false;
     };
     let v = m.cross(u);
@@ -447,6 +552,20 @@ fn crosses_well(a: Vec3, b: Vec3, reach: f64, size: f64) -> bool {
     ROUNDING * reach <= s * s * FLAT * size
 }
 
+/// The size along the unit `line` alone that takes the plain station's chord `a` to the rails' `r`
+/// within twice `tol`: `None` where they ask for more, all of what is left counted together, or for a
+/// size along a line `a` hardly runs ([`SPAN`]).
+fn alone(a: Vec3, r: Vec3, line: Vec3, tol: f64) -> Option<f64> {
+    let asked = r - a;
+    if (asked - line * asked.dot(line)).length() > 2.0 * tol {
+        None
+    } else if a.dot(line).abs() >= SPAN * a.length() {
+        Some(r.dot(line) / a.dot(line))
+    } else {
+        (asked.length() <= 2.0 * tol).then_some(1.0)
+    }
+}
+
 /// The size of a way the plain chord does not span: the other way's with [`RailFit::Scale`],
 /// kept with [`RailFit::Stretch`].
 fn other(k: f64, fit: RailFit) -> f64 {
@@ -462,7 +581,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
 
     use super::super::{Affine, turn_map};
-    use super::{SidePlane, carried, kept_map, side_planes};
+    use super::{Keep, SidePlane, Ways, alone, carried, kept_map, side_planes, ways};
     use crate::sweep::RailFit;
 
     const SIZE: f64 = 10.0;
@@ -509,7 +628,9 @@ mod tests {
     ) -> Option<Affine> {
         let targets: Vec<Vec<Point3>> = pairs.iter().map(|&(_, r)| vec![r]).collect();
         let carry = carried(planes, &targets);
-        kept_map(pairs, planes, middle, dir, fit, SIZE, carry)
+        ways(planes, &[dir])
+            .into_iter()
+            .find_map(|ways| kept_map(pairs, planes, middle, dir, fit, SIZE, Keep { ways, carry }))
     }
 
     fn turn(pairs: &[(Point3, Point3)], middle: Point3, dir: Vec3, fit: RailFit) -> Affine {
@@ -719,7 +840,15 @@ mod tests {
             &[corner, slope_rail],
             SIZE,
         );
-        assert!(three.is_empty(), "{three:?}");
+        assert_eq!(three.len(), 3, "two rails, each in two of them: {three:?}");
+        // (one rail, the line all three meet in)
+        let (across, over) = ([p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0)], Vec3::Y * 10.0);
+        let through = vec![across.to_vec(), across.map(|x| x + over).to_vec()];
+        let leaning = [p(0.0, 0.0, 0.0), p(3.0, 0.0, 3.0)];
+        let leaning = vec![leaning.to_vec(), leaning.map(|x| x + over).to_vec()];
+        let line = vec![p(0.0, 0.0, 0.0), p(0.0, 10.0, 0.0)];
+        let one = side_planes(&[square_column(0.0), through, leaning], &[line], SIZE);
+        assert!(one.is_empty(), "{one:?}");
         let nearly = vec![
             vec![p(0.0, 0.0, 0.0), p(0.0, 0.0, 4.0)],
             vec![p(2e-6, 10.0, 0.0), p(2e-6, 10.0, 4.0)],
@@ -881,5 +1010,139 @@ mod tests {
         ] {
             assert!(near(m.apply(x), want), "{x:?} went to {:?}", m.apply(x));
         }
+    }
+
+    /// Issue 1498: two planes that lean from each other by a hair and meet in a line across the loft
+    /// (a thinning plate's sides, y = 0 and one 4 over it): the station widens between them, 2 to 3
+    /// along x, about the guided point it is carried with. Sized across the line they meet in, x
+    /// stayed as it was and the station leaned.
+    #[test]
+    fn planes_that_meet_across_the_loft_are_sized_along_one() {
+        let slope = 0.01;
+        let planes = [
+            plane(p(0.0, 0.0, 0.0), Vec3::Z),
+            plane(p(0.0, 0.0, 4.0), unit(Vec3::new(0.0, slope, 1.0))),
+        ];
+        let pairs = [
+            (p(0.0, 0.0, 0.0), p(0.0, 0.0, 0.0)),
+            (p(2.0, 0.0, 4.0), p(3.0, 0.0, 4.0)),
+        ];
+        assert_eq!(
+            ways(&planes, &[Vec3::Y]).last(),
+            Some(&Ways::Crossing(planes[0], planes[1])),
+            "the line across the loft comes last"
+        );
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            let m = kept(&pairs, &planes, p(1.0, 0.0, 2.0), Vec3::Y, fit).unwrap();
+            for (x, want) in [
+                (p(2.0, 0.0, 0.0), p(3.0, 0.0, 0.0)),
+                (p(0.0, 0.0, 4.0), p(0.0, 0.0, 4.0)),
+                (p(1.0, 5.0, 2.0), p(1.5, 5.0, 2.0)),
+            ] {
+                assert!(near(m.apply(x), want), "{x:?} went to {:?}", m.apply(x));
+            }
+        }
+    }
+
+    /// Two planes square to each other that meet along y, the loft leaning along y by a half: rails
+    /// that ask for a size along y alone, 2 to 3, get it, and x and z stay as they are.
+    /// Rails whose chord runs less than [`SPAN`] of its length along the line size nothing by it,
+    /// whichever plane is listed first.
+    #[test]
+    fn a_station_is_sized_along_the_line_two_planes_meet_in() {
+        let planes = [
+            plane(p(0.0, 0.0, 0.0), Vec3::X),
+            plane(p(0.0, 0.0, 0.0), Vec3::Z),
+        ];
+        let pairs = [
+            (p(0.0, 0.0, 0.0), p(0.0, 0.0, 0.0)),
+            (p(0.0, 2.0, 0.0), p(0.0, 3.0, 0.0)),
+        ];
+        let dir = unit(Vec3::new(1.0, 1.0, 1.0));
+        for planes in [planes, [planes[1], planes[0]]] {
+            for fit in [RailFit::Scale, RailFit::Stretch] {
+                let m = kept(&pairs, &planes, p(1.0, 1.0, 1.0), dir, fit).unwrap();
+                let got = m.apply(p(1.0, 4.0, 5.0));
+                assert!(near(got, p(1.0, 6.0, 5.0)), "{fit:?}: {got:?}");
+                let pairs = [
+                    (p(0.0, 0.0, 4.0), p(0.0, 0.0, 4.0)),
+                    (p(3.0, 0.002, 0.0), p(3.0, 0.5, 0.0)),
+                ];
+                let line = Ways::Line(planes[0], planes[0].normal.cross(planes[1].normal));
+                let keep = Keep {
+                    ways: line,
+                    carry: 0,
+                };
+                let mid = p(1.0, 0.0, 1.0);
+                assert!(kept_map(&pairs, &planes, mid, dir, fit, SIZE, keep).is_none());
+            }
+        }
+    }
+
+    /// Rails whose chord hardly runs along the line, asked for 1.9 tolerances along it and as much
+    /// across: each is within twice the tolerance, and the two together are not.
+    #[test]
+    fn what_is_left_over_beside_a_line_is_counted_whole() {
+        let (a, tol) = (Vec3::X * 3.0, 1e-9);
+        let asked = |along: f64, across: f64| {
+            alone(
+                a,
+                a + Vec3::Y * (along * tol) + Vec3::Z * (across * tol),
+                Vec3::Y,
+                tol,
+            )
+        };
+        assert_eq!(asked(1.9, 0.0), Some(1.0));
+        assert_eq!(asked(0.0, 1.9), Some(1.0));
+        assert_eq!(asked(1.9, 1.9), None);
+    }
+
+    /// Issue 1498: the sizes a move carries are part of its rounding. Two planes `1.5e-3` apart, the
+    /// guided chord a tenth long and sized a hundred times: along the two planes a point a size away
+    /// lands about 1e-7 off, and along one it lands to the last digits. (Sized as much both ways, the
+    /// station is only scaled, so where each point goes is known.)
+    #[test]
+    fn a_large_size_counts_in_the_rounding_of_two_crossing_planes() {
+        let o = p(0.0, 0.0, 0.0);
+        let n1 = unit(Vec3::new(1.0, 2.0, 3.0));
+        let n2 = unit(Vec3::new(1.0 + 1.5e-3 * 14f64.sqrt(), 2.0, 3.0));
+        let planes = [plane(o, n1), plane(o, n2)];
+        let d = unit(n1.cross(n2));
+        let g = o + n1.cross(d) * 0.1;
+        let to = o + (g - o) * 100.0;
+        let m = kept(&[(o, o), (g, to)], &planes, o, d, RailFit::Scale).unwrap();
+        for way in [
+            n1.cross(d),
+            n2.cross(d),
+            n1,
+            unit(Vec3::new(3.0, -1.0, 0.5)),
+        ] {
+            let x = way * SIZE;
+            let want = o + d * x.dot(d) + (x - d * x.dot(d)) * 100.0;
+            let miss = m.apply(o + x).distance(want);
+            assert!(miss <= 1e-9 * SIZE, "{way:?}: {miss}");
+        }
+    }
+
+    /// Issue 1498: a rail's point a hair off its plane (`5e-10` of the size) at two planes that cross
+    /// at half a degree. Scaled, both are kept; stretched along the first, the second would be kept
+    /// only by a station sized across the first as well, which its chord does not ask: it has no kept
+    /// move.
+    #[test]
+    fn a_chord_a_hair_off_its_plane_sizes_nothing_across_it() {
+        let o = p(0.0, 0.0, 0.0);
+        let (sin, cos) = scx_num::fmath::sin_cos(0.5f64.to_radians());
+        let planes = [plane(o, Vec3::Z), plane(o, Vec3::new(-sin, 0.0, cos))];
+        let hair = 5e-10 * SIZE;
+        let pairs = [(o, o), (p(2.0, 0.0, 0.0), p(3.0, 0.0, hair))];
+        let m = kept(&pairs, &planes, p(1.0, 0.0, 1.0), Vec3::Y, RailFit::Scale).unwrap();
+        for (x, want) in [
+            (p(2.0, 0.0, 0.0), p(3.0, 0.0, 0.0)),
+            (p(1.0, 4.0, 2.0), p(1.5, 4.0, 3.0)),
+        ] {
+            assert!(near(m.apply(x), want), "{x:?} went to {:?}", m.apply(x));
+        }
+        let stretched = kept(&pairs, &planes, p(1.0, 0.0, 1.0), Vec3::Y, RailFit::Stretch);
+        assert!(stretched.is_none());
     }
 }

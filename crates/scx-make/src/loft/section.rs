@@ -76,6 +76,7 @@ use super::folds;
 use super::free::Free;
 use super::pair::{Event, Mark, Marked, about_start, align_marked};
 use super::rails::{Crossing, crossings};
+use super::rules::LoftRules;
 use super::runs::runs_on;
 use crate::sweep::rail::Rail;
 
@@ -766,6 +767,8 @@ pub(super) struct Holds<'a> {
     pub(super) piecewise: bool,
     /// No caps: the walls alone ([`loft_uncapped`](super::loft_uncapped)).
     pub(super) uncapped: bool,
+    /// The rules it is made by.
+    pub(super) rules: LoftRules,
 }
 
 /// A loft's sections matched.

@@ -178,7 +178,14 @@ impl TessSpec {
         }
     }
 
-    /// The same, with no segment longer than `length`.
+    /// The same, with no segment of an edge longer than `length`.
+    ///
+    /// In a mesh shaped to a smallest angle ([`TessSpec::with_min_angle`]) no side of a triangle
+    /// is longer either, on flat faces as on curved ones, but for a face [`FaceModes`] takes out
+    /// of the shaping and a curved one the mesh names as left unshaped: there it is as in a mesh
+    /// not shaped. That one holds the sides on its curved faces too if it is proved; one checked
+    /// by samples may leave longer ones inside them. Its flat faces are triangulated from their
+    /// boundaries' points alone, with sides as long as those make them.
     ///
     /// # Errors
     ///

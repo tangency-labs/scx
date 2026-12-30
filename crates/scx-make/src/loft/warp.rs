@@ -32,6 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::rules::LoftRules;
 
 /// The spans each segment of a loft of three or more rails is given before its stations are
 /// warped (the pin's `WARP_SPANS`).
@@ -81,6 +82,7 @@ pub(super) fn warp_station(
     normal: Vec3,
     size: f64,
     (span, at): (usize, f64),
+    rules: LoftRules,
 ) -> Result<NurbsCurve<3>, LoftError> {
     let guided: Vec<Point3> = us
         .iter()
@@ -115,6 +117,7 @@ pub(super) fn warp_station(
     // `affine` keeps each point's part along the normal, so the fit leaves it out: fitted too,
     // it counts twice where the guided points lean across the normal (a section in space takes
     // the loft's direction for its normal), and the station leans off its section.
+    // `LoftRules::leaning_stations` fits it all the same.
     let (mut ss, mut st, mut tt) = (0.0, 0.0, 0.0);
     let (mut bs, mut bt) = (Vec3::ZERO, Vec3::ZERO);
     for (p, q) in guided.iter().zip(targets) {
@@ -123,7 +126,11 @@ pub(super) fn warp_station(
         ss += s * s;
         st += s * t;
         tt += t * t;
-        let across = *q - q_mid - normal * d.dot(normal);
+        let across = if rules.leaning_stations {
+            *q - q_mid
+        } else {
+            *q - q_mid - normal * d.dot(normal)
+        };
         bs += across * s;
         bt += across * t;
     }
@@ -515,7 +522,8 @@ mod tests {
         let normal = Vec3::new(0.0, 0.5, 0.75f64.sqrt());
         for step in [Vec3::ZERO, Vec3::new(1.0, -2.0, 3.0)] {
             let targets = us.map(|u| point_at(&station, u).unwrap() + step);
-            let moved = warp_station(&station, &us, &targets, normal, 20.0, (0, 0.5)).unwrap();
+            let (place, rules) = ((0, 0.5), LoftRules::new());
+            let moved = warp_station(&station, &us, &targets, normal, 20.0, place, rules).unwrap();
             for (got, from) in points_of(&moved).iter().zip(points_of(&station)) {
                 assert!(got.distance(from + step) < 1e-12, "{got:?} from {from:?}");
             }

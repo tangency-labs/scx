@@ -605,6 +605,16 @@ fn walls_moved_into_a_tapered_pocket_use_up_its_floor() {
 /// direct move: the sound solid of volume `want` each time, and the same words.
 fn pushed(b: &Brep, face: FaceId, d: f64, want: f64) -> (Brep, Vec<Warning>) {
     let made = moved(b, &[(face, d)], want);
+    let direct = moved_direct(b, face, d, want);
+    assert_eq!(direct.len(), made.1.len());
+    for (a, b) in direct.iter().zip(&made.1) {
+        assert_eq!((a.entity, a.kind), (b.entity, b.kind));
+    }
+    made
+}
+
+/// What the direct move of `face` by `d` warns, its body a sound solid of volume `want`.
+fn moved_direct(b: &Brep, face: FaceId, d: f64, want: f64) -> Vec<Warning> {
     let by = scx_local::Motion::Offset(mm(d));
     let direct = with_cx(|cx| scx_offset::direct::move_faces(b, &[face], by, cx)).unwrap();
     let got = volume(
@@ -617,11 +627,13 @@ fn pushed(b: &Brep, face: FaceId, d: f64, want: f64) -> (Brep, Vec<Warning>) {
     .unwrap()
     .value;
     assert!((got - want).abs() < 1e-8 * want, "{got} is not {want}");
-    assert_eq!(direct.report.warnings.len(), made.1.len());
-    for (a, b) in direct.report.warnings.iter().zip(&made.1) {
-        assert_eq!((a.entity, a.kind), (b.entity, b.kind));
-    }
-    made
+    let class = with_cx(|cx| {
+        scx_check::check(&direct.body, cx, Scope::Import)
+            .unwrap()
+            .class
+    });
+    assert_eq!(class, Class::Solid);
+    direct.report.warnings
 }
 
 /// `warnings` are the one that the end asked of `face` is not reached, the walls meeting at `at`,
@@ -847,8 +859,8 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it() {
 
 /// The arm 4 thick over the boss, on nets: once the boss's walls, which end where it does, so the tip
 /// runs on past them; once every face but those and the top, so that the arm the tip goes into is on
-/// them. The direct move does not take net walls as closing, with or without an arm: it refuses,
-/// naming the top.
+/// them. The direct move closes the top between net walls as the offset does, and says the same (issue
+/// #1252).
 #[test]
 fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it_on_nets() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
@@ -877,16 +889,14 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it_on_nets() {
         let apex = [0.0, 0.0, 10.0];
 
         let leaning = on_nets(&b, &walls);
-        used_up(&moved(&leaning, &[(top, 4.0)], want).1, top, apex, 4.0, 0.0);
-        let past = moved(&leaning, &[(top, 9.0)], want).1;
-        short_unseen(&past, top, apex, (4.0, 9.0), Ended::Arm);
-        let by = scx_local::Motion::Offset(mm(9.0));
-        let direct = with_cx(|cx| scx_offset::direct::move_faces(&leaning, &[top], by, cx));
-        let said = format!("{:?}", direct.err());
-        assert!(
-            said.contains(&format!("GapDoesNotClose {{ faces: [{top:?}")),
-            "{n}: {said}"
-        );
+        for go in [
+            |b: &Brep, top, d, want| moved(b, &[(top, d)], want).1,
+            moved_direct,
+        ] {
+            used_up(&go(&leaning, top, 4.0, want), top, apex, 4.0, 0.0);
+            let past = go(&leaning, top, 9.0, want);
+            short_unseen(&past, top, apex, (4.0, 9.0), Ended::Arm);
+        }
 
         let around = on_nets(&b, &others);
         used_up(&pushed(&around, top, 4.0, want).1, top, apex, 4.0, 0.0);

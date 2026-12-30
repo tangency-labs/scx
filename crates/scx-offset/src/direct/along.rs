@@ -44,7 +44,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionOp};
 use scx_surface::Surface;
 
-use super::pull::{carried, foot, landed, past_flush, read};
+use super::pull::{Look, carried, foot, landed, on_planes, past_flush};
 use super::shoulder::{
     Beside, Walls, advance, advance_over, heights, level, lump, neighbours, over_all, own_faces,
     passed, passes_end, pieces, profile,
@@ -125,7 +125,8 @@ struct Front<'b> {
 }
 
 /// The one face of `asks` moved past the ends of holes in it or bosses on it, on a body with rounds, or raised
-/// onto the top of a bored boss on any body; `None` where the ask is not such a one.
+/// onto the top of a bored boss on any body; `None` where the ask is not such a one, `look` then telling what
+/// was read for nets.
 ///
 /// # Errors
 ///
@@ -133,6 +134,7 @@ struct Front<'b> {
 pub(crate) fn along(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    look: Look,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let &[(id, d)] = asks else {
@@ -148,9 +150,19 @@ pub(crate) fn along(
     if flat && d < 0. {
         return Ok(None);
     }
+    on_planes(body, asks, look, cx, |b, cx| {
+        past_ends(b, (id, d), flat, cx)
+    })
+}
+
+/// [`along`] of the face `id` by `d`, on `b` with its nets read, `flat` on a body of planes.
+fn past_ends(
+    b: &Brep,
+    (id, d): (FaceId, f64),
+    flat: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
-    let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
-    let b = analytic.as_ref().unwrap_or(body);
     let mut beside = Beside::default();
     let Some(end) = b.face(id) else {
         return Ok(None);
@@ -264,12 +276,10 @@ fn staged(
     let mut go = |b: &Brep, f: FaceId, d: f64| {
         let asks = [(f, Length::from_mm(d))];
         if crate::planar::takes(b, &asks) {
-            let done = cx.metered(budget, |cx| {
-                crate::join::offset_faces_by(b, &asks, crate::Join::Extend, cx)
-            })?;
+            let done = cx.metered(budget, |cx| crate::join::offset_faces_looked(b, &asks, cx))?;
             return Ok(super::followed(done.kind()));
         }
-        if let Some(made) = cx.metered(budget, |cx| along(b, &asks, cx))? {
+        if let Some(made) = cx.metered(budget, |cx| along(b, &asks, Look::Caller, cx))? {
             return Ok(made);
         }
         if let Some(made) = cx.metered(budget, |cx| past_flush(b, &asks, cx))? {

@@ -69,9 +69,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::Param;
+use scx_nurbs::fit::{FitError, Param, parameters};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::fit::grid_parameters;
+use scx_nurbs_surface::fit::{SurfaceFitError, grid_parameters};
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -79,6 +79,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
+use super::rules::LoftRules;
 use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
 
@@ -105,27 +106,13 @@ pub(super) fn skinned(
     wires: &CompatibleCurves<3>,
     planes: Option<&[SectionPlane]>,
     closed: bool,
+    rules: LoftRules,
     zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
     chord_ends: Option<&mut ChordEnds<'_>>,
     stop: &Stop,
 ) -> Result<At, LoftError> {
-    let columns = wires.knot_vector().point_count();
-    let mut points = wires.points().to_vec();
-    if closed {
-        let twice = last_start(wires.knot_vector());
-        for row in points.chunks_exact_mut(columns) {
-            if let Some(&p) = row.get(twice)
-                && let Some(end) = row.last_mut()
-            {
-                *end = p;
-            }
-        }
-    }
-    let net = Net::new(wires.count(), columns, points)?;
-    let v = grid_parameters(&net, Param::ChordLength)
-        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-        .0;
+    let v = chord_lengths(wires, closed, rules, stop)?;
     let chords = skin(&v)?;
     // Whether the first section and the last are points.
     let tips = planes.map_or([false; 2], |p| {
@@ -195,6 +182,94 @@ pub(super) fn skinned(
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
     }
     Ok((v, chords, None))
+}
+
+/// The chord lengths of the [module](self) through `wires`: between their control points, or by
+/// [`LoftRules::weighted_spacing`] between their homogeneous ones, `(w x, w y, w z, w)`, `stop` then
+/// polled at every one of a wire's points: a loft along rails asks for these again in every round.
+pub(super) fn chord_lengths(
+    wires: &CompatibleCurves<3>,
+    closed: bool,
+    rules: LoftRules,
+    stop: &Stop,
+) -> Result<Vec<f64>, LoftError> {
+    let columns = wires.knot_vector().point_count();
+    if rules.weighted_spacing {
+        return match wires.weighted_points().zip(wires.weights()) {
+            Some((points, weights)) => {
+                let homogeneous = points.iter().zip(weights).map(|(p, &w)| {
+                    let [x, y, z] = *p;
+                    [x, y, z, w]
+                });
+                mean_spacing(&twice(wires, homogeneous.collect(), closed), columns, stop)
+            }
+            None => mean_spacing(
+                &twice(wires, wires.points().to_vec(), closed),
+                columns,
+                stop,
+            ),
+        };
+    }
+    let points = twice(wires, wires.points().to_vec(), closed);
+    let net = Net::new(wires.count(), columns, points)?;
+    Ok(grid_parameters(&net, Param::ChordLength)
+        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
+        .0)
+}
+
+/// `points`, one for each of `wires`' control points, a closed row's last one replaced by its last
+/// piece's start (the [module](self)'s point that counts twice).
+fn twice<const D: usize>(
+    wires: &CompatibleCurves<3>,
+    mut points: Vec<[f64; D]>,
+    closed: bool,
+) -> Vec<[f64; D]> {
+    if closed {
+        let twice = last_start(wires.knot_vector());
+        for row in points.chunks_exact_mut(wires.knot_vector().point_count()) {
+            if let Some(&p) = row.get(twice)
+                && let Some(end) = row.last_mut()
+            {
+                *end = p;
+            }
+        }
+    }
+    points
+}
+
+/// The mean of the chord lengths down the `columns` of the rows `points`, a column that stands still
+/// left out: what [`grid_parameters`] gives across the rows, a column at a time, with `stop` polled at
+/// each. That one fits along the rows too, which is not needed here, and fails with
+/// [`FitError::ZeroLength`] where every row stands still; this one does not read them.
+fn mean_spacing<const D: usize>(
+    points: &[[f64; D]],
+    columns: usize,
+    stop: &Stop,
+) -> Result<Vec<f64>, LoftError> {
+    let bad = |cause| {
+        let axis = ParamAxis::U;
+        LoftError::Defect(LoftDefect::Fit(SurfaceFitError::Fit { axis, cause }))
+    };
+    let (mut sum, mut used) = (Vec::new(), 0_usize);
+    for j in 0..columns {
+        stop.check().map_err(LoftError::Stopped)?;
+        let column: Vec<[f64; D]> = points.iter().skip(j).step_by(columns).copied().collect();
+        match parameters(&column, Param::ChordLength) {
+            Ok(t) => {
+                sum.resize(t.len(), 0.0);
+                for (s, x) in sum.iter_mut().zip(&t) {
+                    *s += x;
+                }
+                used += 1;
+            }
+            Err(FitError::ZeroLength) => {}
+            Err(cause) => return Err(bad(cause)),
+        }
+    }
+    if used == 0 {
+        return Err(bad(FitError::ZeroLength));
+    }
+    Ok(sum.iter().map(|s| s / used as f64).collect())
 }
 
 /// The skin at the given parameters whose first and last ends, as asked, leave toward their
@@ -650,6 +725,7 @@ mod tests {
             &wires,
             planes,
             false,
+            LoftRules::new(),
             ZONE,
             |_| {
                 count += 1;
@@ -681,6 +757,36 @@ mod tests {
         let (v, count) = taken(Some(planes), FAR, Some(STILL));
         assert_eq!(count == 2, v != chords());
         count == 2
+    }
+
+    /// Weighted, the spacing is `grid_parameters`' own bit for bit, on points with weights too, and is
+    /// not read once stopped.
+    #[test]
+    fn the_weighted_spacing_is_the_grids_and_polls() {
+        let row = |z: f64, w: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[z, 0.1, z], [3.7, 5.3 + z, z], [7.0, 0.3 * z, 1.1 * z]];
+            NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap()
+        };
+        let rows = [row(0.0, 0.7), row(3.3, 0.9), row(4.1, 0.6)];
+        let wires = CompatibleCurves::from_curves(&rows).unwrap();
+        let rules = LoftRules::new().with_weighted_spacing(true);
+        let points = rows.iter().flat_map(|r| {
+            let weights = r.weights().unwrap();
+            let point = |(p, &w): (&P, &f64)| [w * p[0], w * p[1], w * p[2], w];
+            r.points()
+                .iter()
+                .zip(weights)
+                .map(point)
+                .collect::<Vec<_>>()
+        });
+        let net = Net::new(3, 3, points.collect()).unwrap();
+        let grid = grid_parameters(&net, Param::ChordLength).unwrap().0;
+        let stop = Stop::new();
+        assert_eq!(chord_lengths(&wires, false, rules, &stop).unwrap(), grid);
+        stop.set();
+        let stopped = chord_lengths(&wires, false, rules, &stop);
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))));
     }
 
     #[test]

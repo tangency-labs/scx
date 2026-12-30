@@ -62,7 +62,7 @@ use scx_surface::{Plane, Surface};
 fn steady(size: &Size) -> bool {
     match size {
         Size::Law(law) => law.constant().is_some(),
-        Size::Radius(_) | Size::ChordWidth(_) | Size::Chamfer(_) => true,
+        Size::Radius(_) | Size::Touches(_) | Size::ChordWidth(_) | Size::Chamfer(_) => true,
     }
 }
 
@@ -272,7 +272,7 @@ fn read<'a>(os: &'a Origins, budget: &mut Budget, stop: &Stop) -> Result<&'a [Or
 
 /// Pays for one walk over all that `c` holds of faces, edges and vertices: a kind's entries before the
 /// first is looked at, then each entry's own origins, entities or pieces.
-fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     fn kind<I: Tracked>(
         k: &EntityChanges<I>,
         budget: &mut Budget,
@@ -295,71 +295,6 @@ fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt
     kind(&c.faces, budget, stop)?;
     kind(&c.edges, budget, stop)?;
     kind(&c.vertices, budget, stop)
-}
-
-/// What the origin `o` of the edit after `c` stands for in `c`'s own terms, counted
-/// ([`Changes::then`] writes each out): what an entity `c` made came from, one it kept and all that
-/// took in.
-fn stands_for(c: &Changes, o: Origin) -> usize {
-    fn of<I: Tracked>(k: &EntityChanges<I>, id: I) -> usize {
-        if let Some(os) = k.origins(id) {
-            return os.as_slice().len();
-        }
-        let at = k.merged.binary_search_by(|m| m.survivor.cmp(&id)).ok();
-        let held = at.and_then(|i| k.merged.get(i));
-        1 + held.map_or(0, |m| m.absorbed.len() + m.taken.len())
-    }
-    let named = match o {
-        Origin::Offset(e) => Some(e),
-        o => o.part_of(),
-    };
-    match named {
-        Some(Entity::Face(f)) => of(&c.faces, f),
-        Some(Entity::Edge(e)) => of(&c.edges, e),
-        Some(Entity::Vertex(v)) => of(&c.vertices, v),
-        _ => 1,
-    }
-}
-
-/// Pays for `next`, whose result is `body`, composed after the edits `before` ([`Changes::then`]): the whole
-/// of both histories walked, every origin of `next` written out in the first body's terms, and the outline of
-/// each new face read for every origin it may be a piece of.
-fn pay_composed(
-    before: &Changes,
-    next: &Changes,
-    body: &Brep,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), Halt> {
-    fn written<I: Tracked>(
-        before: &Changes,
-        k: &EntityChanges<I>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(), Halt> {
-        let made = k.created.iter().map(|(_, os)| os.as_slice());
-        for &o in made
-            .chain(k.merged.iter().map(|m| m.taken.as_slice()))
-            .flatten()
-        {
-            pay(stands_for(before, o) as u64, budget, stop)?;
-        }
-        Ok(())
-    }
-    pay_changes(before, budget, stop)?;
-    pay_changes(next, budget, stop)?;
-    written(before, &next.faces, budget, stop)?;
-    written(before, &next.edges, budget, stop)?;
-    written(before, &next.vertices, budget, stop)?;
-    let new = before.faces.created.iter().chain(&next.faces.created);
-    for (f, os) in new.filter_map(|(f, os)| Some((body.face(*f)?, os))) {
-        let from = os.iter().map(|&o| stands_for(before, o) as u64);
-        let from = from.fold(0, u64::saturating_add);
-        for _ in f.uses() {
-            pay(from, budget, stop)?;
-        }
-    }
-    Ok(())
 }
 
 /// `regions` taken away from `body` one after the other, the faces of the `k`th the composed
@@ -402,8 +337,8 @@ fn taken_away(
         changes = Some(match changes {
             None => done.changes,
             Some(c) => {
-                pay_composed(&c, &done.changes, &done.body, budget, cx.stop)?;
-                c.then(done.changes, &done.body, renumber)
+                let pay = |n: usize| pay(n as u64, budget, cx.stop);
+                c.then_by(done.changes, &done.body, renumber, pay)?
             }
         });
         at = done.body;
@@ -1689,8 +1624,8 @@ mod tests {
         assert_eq!(whole, 1 + 1 + 1 + 1000);
     }
 
-    /// Review 1384V: a history is paid for whole before it is composed with the next edit: what one face of
-    /// it came from, its edges and vertices, and what of it the next edit's origins stand for.
+    /// Review 1384V: a history is paid for whole before it is walked: what one face of it came from, its
+    /// edges and vertices.
     #[test]
     fn a_history_is_paid_for_whole() {
         const MANY: usize = 5000;
@@ -1717,19 +1652,6 @@ mod tests {
         }];
         before.vertices.removed = vec![corner; MANY];
         assert_eq!(whole(&before), (1 + MANY + 1 + 1 + MANY + MANY) as u64);
-
-        let mut next = Changes::default();
-        next.faces.created = vec![(faces[1], Origins::new(vec![Origin::Face(faces[0])]))];
-        next.edges.created = vec![(edges[2], Origins::new(vec![Origin::Edge(edges[0])]))];
-        let (own, late) = (whole(&before), whole(&next));
-        let uses = |f: FaceId| b.face(f).unwrap().uses().count();
-        // the new face's one origin and the new edge's stand for all of the first edit's; the outlines
-        // of both new faces are read for each
-        let written = MANY + (1 + 1 + MANY) + uses(faces[0]) * MANY + uses(faces[1]) * MANY;
-        let ((), all) = paid("two edits", |budget, stop| {
-            Ok(pay_composed(&before, &next, &b, budget, stop)?)
-        });
-        assert_eq!(all, own + late + written as u64);
     }
 
     /// The block of the case `angled_corner_block`, its corner cut back by two leaning planes and the

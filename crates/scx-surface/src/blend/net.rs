@@ -164,7 +164,7 @@ const KNOT_ORDER: usize = K - 1;
 /// instructions, 2M a knot.
 fn sampled_order(blend: &Blend, layout: Layout) -> usize {
     match layout {
-        Layout::Smooth(_) => KNOT_ORDER,
+        Layout::Smooth { .. } => KNOT_ORDER,
         _ if blend.touches() => 3,
         _ => 2,
     }
@@ -602,7 +602,11 @@ enum Layout {
         k: f64,
         apart: bool,
     },
-    Smooth(usize),
+    /// A Gⁿ section: its order and its degree in `t` ([`Crossing::degree`](super::section::form::Crossing::degree)).
+    Smooth {
+        order: usize,
+        degree: usize,
+    },
 }
 
 impl Layout {
@@ -612,7 +616,7 @@ impl Layout {
             Self::Chord => 2,
             Self::Arc | Self::Conic { .. } => 3,
             Self::TwoArcs => 5,
-            Self::Smooth(n) => 3 * n + 2,
+            Self::Smooth { degree, .. } => degree + 1,
         }
     }
 
@@ -811,7 +815,7 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
                 hom(f2, one),
             ]
         }
-        Layout::Smooth(_) => return None,
+        Layout::Smooth { .. } => return None,
     })
 }
 
@@ -2186,7 +2190,7 @@ fn exact_controls(
     radii: Radii,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
-    if let Layout::Smooth(n) = layout {
+    if let Layout::Smooth { order: n, .. } = layout {
         return smooth::controls(blend, n, sol, o, memo);
     }
     let mut q = controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries)?;
@@ -3519,7 +3523,7 @@ fn certify_with(
     frame: Option<&mitre::Mitre>,
     radii: Radii,
 ) -> Cert {
-    if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
+    if matches!(layout, Layout::Smooth { .. }) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
     let (Some(ea), Some(eb)) = (&a.after.exact, &b.below().exact) else {
@@ -4694,7 +4698,13 @@ impl Blend {
                 k: rho.get() / (1.0 - rho.get()),
                 apart: matches!(self.size(), Size::Offsets([a, b]) if a != b),
             },
-            Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
+            Section::Smooth { order, fullness } => {
+                let order = super::section::order_of(order);
+                Layout::Smooth {
+                    order,
+                    degree: super::section::crossing_of(fullness).degree(order),
+                }
+            }
         }
     }
 
@@ -7392,7 +7402,7 @@ impl BlendNet {
     /// (sampled, unproven, a closing piece), and where a span's weight is not decided.
     #[must_use]
     pub fn thumbweight(&self) -> Option<Ivl> {
-        let Layout::Smooth(n) = self.layout else {
+        let Layout::Smooth { order: n, .. } = self.layout else {
             return None;
         };
         if self.how != How::Certified || !self.joints.is_empty() {

@@ -251,7 +251,7 @@ fn outward(face: Face<'_>, reads: impl Fn(Edge<'_>) -> bool) -> Option<(Point3, 
 
 /// Runs `f`, a part of the look, on `budget`, and notes in the scratch what it took: never more than
 /// there was, as a charge that did not fit was refused before what it stood for was read.
-fn paid<T>(
+pub(crate) fn paid<T>(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     f: impl FnOnce(&mut Budget) -> Result<T, OffsetError>,

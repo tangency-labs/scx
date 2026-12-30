@@ -1925,6 +1925,7 @@ fn place_items(
         centre,
         projected,
         proofs,
+        stand: Stand::Written,
     })
 }
 
@@ -5193,9 +5194,93 @@ pub struct ExactLoop {
     projected: Vec<bool>,
     /// The gap the writer proved of each use's pcurve (in the record's order), if any.
     proofs: Vec<Option<Length>>,
+    stand: Stand,
+}
+
+/// How an [`ExactLoop`] came to be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stand {
+    /// Its uses were written now.
+    Written,
+    /// It was taken as it was ([`ExactLoop::kept`]).
+    Kept,
+    /// So it was, and it lies beside the outer loop with this centre already ([`ExactLoop::beside`]).
+    /// Beside one with another centre it may have to move again.
+    Beside(Point2),
 }
 
 impl ExactLoop {
+    /// `record`, a loop of a face on `surface`, as it is: what a hole that nothing changed gives
+    /// [`placed`] in place of its uses written afresh. `None` where the loop winds round the surface,
+    /// each use's end beside the start of the next but one of them a whole period away, or has a
+    /// collapsed use at a point.
+    #[must_use]
+    pub fn kept(surface: &Surface, record: LoopRecord) -> Option<Self> {
+        let domain = surface.domain();
+        let periods = [domain.u.period(), domain.v.period()];
+        let ends = (record.uses.iter())
+            .map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => Some(use_ends(curve, *interval, u.sense)),
+                UseGeom::Point(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut sum = Vec2::ZERO;
+        for ([start, end], [next, _]) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+            if whole(*next - *end, periods) != [0.0, 0.0] {
+                return None;
+            }
+            sum += Vec2::new(start.x, start.y);
+        }
+        let n = ends.len();
+        (n > 0).then(|| Self {
+            centre: Point2::new(sum.x / n as f64, sum.y / n as f64),
+            projected: vec![false; n],
+            proofs: vec![None; n],
+            record,
+            stand: Stand::Kept,
+        })
+    }
+
+    /// This loop beside `first`, the outer loop of its piece on `surface`: one taken as it was
+    /// ([`ExactLoop::kept`]) is moved by whole periods as [`placed`] moves a loop, and what each of its
+    /// uses records grows by all the move does to the use's points. One that lies beside `first`
+    /// already stays there; one put beside another loop before is moved on from there. A loop written
+    /// now is left for [`placed`].
+    ///
+    /// # Errors
+    ///
+    /// The loop, as it was, where the move of a use has no certified bound: the surface's partials
+    /// have no enclosure there, or its step at the cut of a period has no bound. Such a loop has to
+    /// be written again.
+    pub fn beside(mut self, surface: &Surface, first: &Self) -> Result<Self, Self> {
+        if self.stand == Stand::Written || self.move_beside(surface, first).is_ok() {
+            Ok(self)
+        } else {
+            Err(self)
+        }
+    }
+
+    /// [`ExactLoop::beside`] of a loop taken as it was; the edge of the first use whose move is
+    /// declined, the loop then as it was.
+    fn move_beside(&mut self, surface: &Surface, first: &Self) -> Result<(), EdgeId> {
+        if self.stand == Stand::Beside(first.centre) {
+            return Ok(());
+        }
+        let domain = surface.domain();
+        let periods = [domain.u.period(), domain.v.period()];
+        let m = whole(first.centre - self.centre, periods);
+        if m != [0.0, 0.0] {
+            let mut uses = self.record.uses.clone();
+            for u in &mut uses {
+                move_use_by(surface, u, m, true).ok_or(u.edge)?;
+            }
+            self.record.uses = uses;
+            self.centre += turned_by(m, periods);
+        }
+        self.stand = Stand::Beside(first.centre);
+        Ok(())
+    }
+
     /// The loop as written alone: a face's only loop.
     #[must_use]
     pub const fn record(&self) -> &LoopRecord {
@@ -5211,16 +5296,19 @@ impl ExactLoop {
 
 /// The loop records of a face on `surface` whose loops, each written alone, are `loops`
 /// (the first the outer one): each loop after the first moved by whole periods so its
-/// centre is nearest the first's, as [`Draft::exact_loops`] places them.
+/// centre is nearest the first's, as [`Draft::exact_loops`] places them. A loop taken as it was
+/// ([`ExactLoop::kept`]) may be moved at every cut and is never written again, so it goes by
+/// [`ExactLoop::beside`], here where its caller has not asked that first.
 ///
 /// # Errors
 ///
+/// [`PcurveWriteError::NeedsFit`] for a loop taken as it was that cannot be moved so;
 /// [`PcurveWriteError::NeedsFit`] for a use whose pcurve cannot be moved by a period.
 pub fn placed(
     surface: &Surface,
     mut loops: Vec<ExactLoop>,
 ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
-    nearest_first(&mut loops, &surface.domain())?;
+    nearest_first(&mut loops, surface)?;
     Ok(loops.into_iter().map(ExactLoop::into_record).collect())
 }
 
@@ -5281,31 +5369,37 @@ fn polyline_area(lp: &LoopRecord) -> f64 {
 }
 
 /// Moves each loop after the first by whole periods so its centre is nearest the first's.
-fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), PcurveWriteError> {
+fn nearest_first(loops: &mut [ExactLoop], surface: &Surface) -> Result<(), PcurveWriteError> {
+    let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
-    let Some(c0) = loops.first().map(|l| l.centre) else {
+    let Some((first, rest)) = loops.split_first_mut() else {
         return Ok(());
     };
-    for ExactLoop {
-        record: LoopRecord { uses },
-        centre: c,
-        ..
-    } in loops.iter_mut().skip(1)
-    {
-        let m = whole(c0 - *c, periods);
+    for l in rest {
+        if l.stand != Stand::Written {
+            l.move_beside(surface, first)
+                .map_err(|edge| PcurveWriteError::NeedsFit { edge })?;
+            continue;
+        }
+        let m = whole(first.centre - l.centre, periods);
         if m == [0.0, 0.0] {
             continue;
         }
-        for u in uses.iter_mut() {
+        for u in &mut l.record.uses {
             u.geom =
                 moved(&u.geom, m, periods).ok_or(PcurveWriteError::NeedsFit { edge: u.edge })?;
         }
-        *c += Vec2::new(
-            m[0] * periods[0].unwrap_or(0.0),
-            m[1] * periods[1].unwrap_or(0.0),
-        );
+        l.centre += turned_by(m, periods);
     }
     Ok(())
+}
+
+/// `m` whole `periods` along u and v.
+fn turned_by(m: [f64; 2], periods: [Option<f64>; 2]) -> Vec2 {
+    Vec2::new(
+        m[0] * periods[0].unwrap_or(0.0),
+        m[1] * periods[1].unwrap_or(0.0),
+    )
 }
 
 /// `m` turns along u and v, none in a direction with no period.
@@ -5344,10 +5438,15 @@ pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Optio
 /// Moves `u`, a use on `surface`, by `m` whole periods along u and v ([`moved_by_periods`]), and
 /// grows the bound it records by how far the pcurve as stored stands from the old one a whole
 /// number of periods on ([`Shift`]), times the surface's partials enclosed over the strip between
-/// the two. What a proof says of the use still holds after it, or it is no longer said:
+/// the two, and by what the surface steps there at the cut of a period, which no partial counts: a
+/// point next to the cut rounds onto it. What a proof says of the use still holds after it, or it is
+/// no longer said:
 ///
 /// - A use that records none stays so where the shift is the period's to the rounding of the
-///   place the pcurve lies at, and records the certified gap otherwise.
+///   place the pcurve lies at and the surface does not step there, and records the certified gap
+///   otherwise.
+/// - One that records none is declined where neither bound is there: a net's step at the cut may
+///   have none.
 /// - Where the partials have no enclosure (an offset's, a blend's that is not its net), a shift
 ///   that is the period's to that rounding leaves a certified record [`Basis::Unproven`], its
 ///   bound as it was; any other is declined.
@@ -5355,15 +5454,25 @@ pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Optio
 /// `None`, with `u` as it was, for a move declined, and for a pcurve whose kind has no exact move
 /// by a period.
 pub fn move_use(surface: &Surface, u: &mut EdgeUse, m: [f64; 2]) -> Option<()> {
+    move_use_by(surface, u, m, false)
+}
+
+/// [`move_use`]; where `proved`, only by a move that has a certified bound: a use of a surface whose
+/// partials have no enclosure is declined, whatever it records and however little it moves.
+fn move_use_by(surface: &Surface, u: &mut EdgeUse, m: [f64; 2], proved: bool) -> Option<()> {
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let to = moved(&u.geom, m, periods)?;
     let shift = Shift::of(&u.geom, &to, m, periods)?;
     let bound = match (u.bound.as_deref(), shift.rounds()) {
-        (None, true) => None,
+        (None, true)
+            if shift.step(surface) == Some(0.0) && (!proved || shift.lifted(surface).is_some()) =>
+        {
+            None
+        }
         (had, rounds) => match (shift.lifted(surface), had) {
             (Some(by), _) => Some(widened(had, by)?),
-            (None, Some(had)) if rounds => Some(Arc::new(unproven(*had))),
+            (None, Some(had)) if rounds && !proved => Some(Arc::new(unproven(*had))),
             (None, _) => return None,
         },
     };
@@ -5550,18 +5659,58 @@ impl Shift {
     /// A certified bound (mm) on how far the point of `surface` at the new pcurve stands from the one
     /// at the old, at any one parameter, both as read: over the strip between the new image and
     /// the old one's exact move, or the same strip where the old one lies. `None` where the images
-    /// have no enclosure, or the partials none on either.
+    /// have no enclosure, or the partials or the step at a cut none on either.
     fn lifted(&self, surface: &Surface) -> Option<f64> {
+        let by = self.0.map(|a| a.by());
+        let cut = cut_net(surface);
+        let over = |strip| match &cut {
+            None => speeds(surface, strip, by),
+            Some(net) => {
+                let (along, step) = (speeds(net, strip, by)?, net.step_over(strip)?);
+                Some(Ivl::from(along).add_ulp(Ivl::from(step)).hi)
+            }
+        };
+        let [was, now] = self.strips()?;
+        over(now).or_else(|| over(was))
+    }
+
+    /// How far the surface may step at a cut between the two points at one parameter
+    /// ([`Surface::step_over`]): both are read in the strip about the new image, whole periods
+    /// apart. `None` where that has no bound.
+    fn step(&self, surface: &Surface) -> Option<f64> {
+        let Some(net) = cut_net(surface) else {
+            return Some(0.0);
+        };
+        let [_, now] = self.strips()?;
+        net.step_over(now)
+    }
+
+    /// The boxes of the old image and of the new, each out by how far the new one is from the old one's
+    /// exact move and by what both are read to.
+    fn strips(&self) -> Option<[Extent2d; 2]> {
         let [u, v] = self.0;
-        let by = [u.by(), v.by()];
-        let over = |x: Ivl, y: Ivl| {
-            let wide = |x: Ivl, by: f64| x.add_ulp(Ivl::new(-by, by));
-            let (x, y) = (wide(x, by[0]), wide(y, by[1]));
-            speeds(surface, Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?, by)
+        let wide = |x: Ivl, a: Along| x.add_ulp(Ivl::new(-a.by(), a.by()));
+        let of = |x: Ivl, y: Ivl| {
+            let (x, y) = (wide(x, u), wide(y, v));
+            Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)
         };
         let ([u0, u1], [v0, v1]) = u.images.zip(v.images)?;
-        over(u1, v1).or_else(|| over(u0, v0))
+        Some([of(u0, v0)?, of(u1, v1)?])
     }
+}
+
+/// The net `surface` is, a blend's its own, where that may step at the cut of a period: its two ends
+/// are not the same to the bit. `None` for any other. A revolution or an extrusion has a period only
+/// where a circle's or an ellipse's turn has; of an offset, a sweep or a drafted wall nothing is told,
+/// and no move on them is certified, as their partials have no enclosure.
+fn cut_net(surface: &Surface) -> Option<Surface> {
+    let net = match surface {
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(p) => p.exact_shared_net()?,
+        _ => return None,
+    };
+    let steps = net.steps_at_cut(ParamAxis::U) || net.steps_at_cut(ParamAxis::V);
+    steps.then(|| Surface::Nurbs(Arc::clone(net)))
 }
 
 /// A box of `c` over `over`: read whole, or in [`IMAGE_PIECES`] where that has no enclosure, as a
@@ -5634,10 +5783,7 @@ fn on_arcs(arcs: Arcs, (off, from): (f64, f64), apart: f64) -> (f64, f64) {
 
 /// `geom` moved by `m` whole `periods` along u and v.
 fn moved(geom: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<UseGeom> {
-    let d = Vec2::new(
-        m[0] * periods[0].unwrap_or(0.0),
-        m[1] * periods[1].unwrap_or(0.0),
-    );
+    let d = turned_by(m, periods);
     Some(match geom {
         UseGeom::Point(p) => UseGeom::Point(*p + d),
         UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {

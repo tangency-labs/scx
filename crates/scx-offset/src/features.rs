@@ -518,7 +518,7 @@ pub(crate) fn inset_by_features(
 /// (`None`); a stop, an exhausted budget and a defect, wrapped at any depth (a Boolean's or a
 /// local edit's inside the offset's), returned, a stop as [`OffsetError::Stopped`] (row
 /// `PF5346`).
-fn kept<T>(e: OffsetError) -> Result<Option<T>, OffsetError> {
+pub(crate) fn kept<T>(e: OffsetError) -> Result<Option<T>, OffsetError> {
     match e.kind() {
         ErrorKind::Refused | ErrorKind::Unsupported => Ok(None),
         ErrorKind::Cancelled => Err(OffsetError::Stopped),
@@ -1900,7 +1900,7 @@ impl<'a> Piece<'a> {
 /// ([`Origin::Face`], itself where it kept its id) and the body's ([`Origin::Operand`]). A wall of a
 /// pocket and a cap in one plane are one face there, which keeps the cap's id and has no origins:
 /// what it took in is in the merges alone.
-fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
+pub(crate) fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
     let faces = &made.faces;
     let origins = faces.origins(f);
     let kept = origins.is_none().then_some(Origin::Face(f));
@@ -2290,7 +2290,7 @@ fn on_one_surface(
 
 /// A lump that could not be taken out of the pockets' material: a defect, as the lump is the
 /// material's own.
-fn parted(e: PartError) -> OffsetError {
+pub(crate) fn parted(e: PartError) -> OffsetError {
     OffsetError::Defect(match e {
         PartError::Unfinished(u) => OffsetDefect::Finish(u.cause),
         PartError::TableFull(e) => OffsetDefect::Table(e),

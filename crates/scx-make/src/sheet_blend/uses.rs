@@ -15,11 +15,40 @@ use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 pub(super) struct Work<'w> {
     pub(super) budget: &'w mut Budget,
     pub(super) stop: &'w Stop,
+    /// For a test: the stop is set at the first charge once this much is used.
+    #[cfg(test)]
+    pub(super) stop_at: Option<u64>,
 }
 
-impl Work<'_> {
+/// The largest charge for reads of an edge by its arc length ([`ChainLine::even`]): one point of it
+/// is found in 60 halvings of five evaluations each, about 75 evaluations a unit.
+///
+/// [`ChainLine::even`]: super::chain::ChainLine::even
+pub(super) const READ: u64 = 4;
+
+/// `f` with work nobody pays for and nobody stops, for a caller that has no grant to give.
+pub(super) fn unpaid<R>(f: impl FnOnce(&mut Work<'_>) -> R) -> R {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    f(&mut Work::new(&mut budget, &stop))
+}
+
+impl<'w> Work<'w> {
+    /// Work paid from `budget`, polling `stop`.
+    pub(super) const fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            #[cfg(test)]
+            stop_at: None,
+        }
+    }
+
     /// Pays for `units` of work about to be done.
     pub(super) fn charge(&mut self, units: u64) -> Result<(), SheetBlendError> {
+        #[cfg(test)]
+        if self.stop_at.is_some_and(|n| self.budget.used() >= n) {
+            self.stop.set();
+        }
         self.stop.check().map_err(|_| SurfaceError::Stopped)?;
         self.budget.charge(units).map_err(SurfaceError::Exhausted)?;
         Ok(())
@@ -40,7 +69,7 @@ impl<'b, 'w> Uses<'b, 'w> {
         Self {
             body,
             faces: BTreeMap::new(),
-            work: Work { budget, stop },
+            work: Work::new(budget, stop),
         }
     }
 

@@ -472,6 +472,15 @@ pub(crate) fn fan_poles(
     holds: &dyn Fn(&Corners) -> bool,
 ) -> Option<bool> {
     let caps = caps_of(s);
+    // Every run's copies, and each run's pole: a rim through the pole beside a seam runs over it
+    // twice, two runs at one mesh vertex (#2730).
+    let mut copies: Vec<u32> = caps.iter().flat_map(|c| c.copies.iter().copied()).collect();
+    copies.sort_unstable();
+    let vertex = |s: &Points, c: &Cap| {
+        let first = *c.copies.first()? as usize;
+        s.mesh.get(first).copied().flatten()
+    };
+    let poles: Vec<Option<u32>> = caps.iter().map(|c| vertex(s, c)).collect();
     let mut made = true;
     for cap in caps {
         let (a, b) = (
@@ -495,21 +504,28 @@ pub(crate) fn fan_poles(
         let ringed = cap_ring(surface, a, b, pole, turned, chord, min);
         // What the cap covers: its copies, the points a crease laid on its pole's line
         // ([`crate::grid`]), and the inner points inside its polygon (the ring a straight line
-        // in `uv`, so the polygon of the ring as planned).
+        // in `uv`, so the polygon of the ring as planned). Another run's copies are that
+        // run's. A crease's point is this run's where the pole has no other; where it has, the
+        // one whose polygon holds it. The polygon alone doesn't tell: a point laid between two
+        // copies can lie a rounding outside it.
         let polygon: Vec<Point2> = [cap.before, cap.after]
             .iter()
             .chain(cap.copies.iter().rev())
             .map(|&i| s.uv.get(i as usize).copied())
             .collect::<Option<_>>()?;
-        let pole_mesh = s.mesh.get(*cap.copies.first()? as usize).copied().flatten();
+        let pole_mesh = vertex(s, &cap);
+        let alone = poles.iter().filter(|&&p| p == pole_mesh).count() == 1;
         let covered: Vec<bool> = (0..s.uv.len())
             .map(|k| {
                 let mesh = s.mesh.get(k).copied().flatten();
-                cap.copies.contains(&(k as u32))
-                    || (s.pole.get(k).copied().unwrap_or(false)
-                        && mesh.is_some()
-                        && mesh == pole_mesh)
-                    || (mesh.is_none() && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
+                let on_pole =
+                    s.pole.get(k).copied().unwrap_or(false) && mesh.is_some() && mesh == pole_mesh;
+                if copies.binary_search(&(k as u32)).is_ok() {
+                    return cap.copies.contains(&(k as u32));
+                }
+                (on_pole && alone)
+                    || ((mesh.is_none() || on_pole)
+                        && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
             })
             .collect();
         let under = |i: u32| covered.get(i as usize).copied().unwrap_or(false);
@@ -982,6 +998,17 @@ mod tests {
     /// the cap the fan covers again (the corner patches' export mesh overlapped at each pole).
     #[test]
     fn a_crease_into_a_cap_is_cut_at_the_ring() {
+        crease_into_a_cap(1.0);
+    }
+
+    /// The pole's middle copy a rounding inside its line: the crease's point there, on the line,
+    /// lies a rounding outside the cap's polygon and is the cap's all the same.
+    #[test]
+    fn a_crease_at_a_pole_a_rounding_off_the_run_is_the_caps() {
+        crease_into_a_cap(1.0 - 0.5 * f64::EPSILON);
+    }
+
+    fn crease_into_a_cap(middle: f64) {
         use scx_num::frame::{Frame, Sense};
         use scx_num::units::Length;
         let frame = Frame::new(
@@ -1003,8 +1030,8 @@ mod tests {
         add(&mut s, [0.0, 0.9], Some(0), false);
         add(&mut s, [1.0, 0.9], Some(1), false);
         add(&mut s, [1.0, 0.985], Some(2), false);
-        for u in [1.0, 0.5, 0.0] {
-            add(&mut s, [u, 1.0], Some(9), true);
+        for (u, v) in [(1.0, 1.0), (0.5, middle), (0.0, 1.0)] {
+            add(&mut s, [u, v], Some(9), true);
         }
         add(&mut s, [0.0, 0.985], Some(3), false);
         let n = s.uv.len();
@@ -1050,6 +1077,83 @@ mod tests {
         );
         // The ring point on the crease is a corner of the fan.
         assert!(s.fans.iter().any(|t| t.contains(&m)));
+    }
+
+    /// A face with two runs at one pole (#2730), `u` from 0.55 to 1 and then from 0 to 0.45, or
+    /// both to 0.5; `middle` is the second run's middle copy's `v`. A crease goes from the pole's
+    /// line at `u` through one point inside the caps' reach to one outside it, at `down`.
+    fn two_runs(shared: bool, middle: f64, u: f64, down: f64) -> (Points, Surface) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let sphere =
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let surface = Surface::Sphere(sphere);
+        let mut s = Points::default();
+        let (l, r) = if shared { (0.5, 0.5) } else { (0.45, 0.55) };
+        let add = |s: &mut Points, q: [f64; 2], mesh: Option<u32>, pole: bool| {
+            let p = Point2::new(q[0], q[1]);
+            s.push(p, surface.point(p), mesh, pole);
+        };
+        let ring = [
+            ([0.0, 0.9], false),
+            ([1.0, 0.9], false),
+            ([1.0, 0.985], false),
+            ([1.0, 1.0], true),
+            ([0.75, 1.0], true),
+            ([r, 1.0], true),
+            ([0.55, 0.985], false),
+            ([0.5, 0.95], false),
+            ([0.45, 0.985], false),
+            ([l, 1.0], true),
+            ([0.2, middle], true),
+            ([0.0, 1.0], true),
+            ([0.0, 0.985], false),
+        ];
+        for (k, (q, pole)) in (10u32..).zip(ring) {
+            add(&mut s, q, Some(if pole { 9 } else { k }), pole);
+        }
+        let n = ring.len() as u32;
+        s.set_rings(&[(0, n as usize)]);
+        s.segments = (0..n).map(|k| [k, (k + 1) % n]).collect();
+        add(&mut s, [u, 1.0], Some(9), true);
+        add(&mut s, [down, 0.99], None, false);
+        add(&mut s, [down, 0.95], None, false);
+        for g in [[n, n + 1], [n + 1, n + 2]] {
+            s.segments.extend([g, g]);
+            s.creases.push(g);
+        }
+        (s, surface)
+    }
+
+    /// A crease's point on the pole's line is the run's whose polygon holds it: both caps are
+    /// made and the crease ends at its ring. At a point both polygons hold, the same if the crease
+    /// goes down in the first run's, whose cap is made first.
+    #[test]
+    fn a_crease_at_a_pole_with_two_runs_ends_at_its_runs_ring() {
+        for (shared, u, down) in [(false, 0.1, 0.1), (false, 0.9, 0.9), (true, 0.5, 0.7)] {
+            let (mut s, surface) = two_runs(shared, 1.0, u, down);
+            let made = fan_poles(&mut s, &surface, 25f64.to_radians(), 1.0, &|_| true).unwrap();
+            assert!(made && s.splits.is_empty(), "{u}: {:?}", s.splits);
+            assert_eq!(s.creases.len(), 1, "{u}: {:?}", s.creases);
+            let q = s.uv[s.creases[0][0] as usize];
+            assert!((q.y - 0.985).abs() < 1e-12, "{u}: {q:?}");
+            let mut ends = s.segments.iter().flatten();
+            assert!(ends.all(|&i| !s.pole[i as usize]), "{u}: {:?}", s.segments);
+        }
+    }
+
+    /// The limit of that rule: where the crease goes down in the other run's polygon than the
+    /// one that took its point, or its point lies a rounding outside both, the run asks for its
+    /// sides to be halved, and nothing of the crease is lost.
+    #[test]
+    fn a_crease_at_a_pole_in_no_run_asks_for_cuts() {
+        let off = 1.0 - 0.5 * f64::EPSILON;
+        for (shared, middle, u, down) in [(true, 1.0, 0.5, 0.3), (false, off, 0.1, 0.1)] {
+            let (mut s, surface) = two_runs(shared, middle, u, down);
+            let made = fan_poles(&mut s, &surface, 25f64.to_radians(), 1.0, &|_| true).unwrap();
+            assert!(!made && !s.splits.is_empty(), "{u}");
+            assert!(!s.creases.is_empty(), "{u}");
+        }
     }
 
     /// A full turn at 25 degrees is 14 segments; a quarter turn at most a segment.

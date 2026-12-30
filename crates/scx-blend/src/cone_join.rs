@@ -88,13 +88,7 @@ fn spread(a: f64, za: Vec3, b: f64, zb: Vec3) -> f64 {
 /// second cone (module docs). `None` for cones of different forms, for one cone twice (no
 /// plane: the difference is constant), or where `b`'s radius may vanish inside the ball.
 #[must_use]
-pub(crate) fn common_plane(
-    a: &Cone,
-    b: &Cone,
-    c: Point3,
-    reach: f64,
-    res: Resolution,
-) -> Option<Frame> {
+fn common_plane(a: &Cone, b: &Cone, c: Point3, reach: f64, res: Resolution) -> Option<Frame> {
     let (fa, fb) = (about(a, c), about(b, c));
     let least = fb.radius.abs() - reach * (1.0 + b.slope().abs());
     if !(reach.is_finite() && reach > 0.0 && least > 0.0) {
@@ -124,6 +118,82 @@ pub(crate) fn common_plane(
     Frame::new(origin, n, n.cross(hint))
 }
 
+/// Two cones of one form that meet on a plane near a joint ([`meet`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Meet {
+    /// The plane ([`common_plane`]).
+    pub(crate) frame: Frame,
+    /// The cone the conic is made on, exactly.
+    on: Cone,
+    /// The cone held to the plane, within the approximation tolerance over the ball.
+    other: Cone,
+    /// The ball: its centre and radius.
+    ball: (Point3, f64),
+}
+
+/// The ball about the two rails' ends of both links at a joint: its centre their mean, its radius
+/// to the furthest. The same to the bit whichever link comes first (the sums take each rail's two
+/// ends together).
+#[must_use]
+pub(crate) fn ball([a, b]: [[Point3; 2]; 2]) -> (Point3, f64) {
+    let c = a[0].midpoint(b[0]).midpoint(a[1].midpoint(b[1]));
+    let far = |ends: [Point3; 2]| (ends[0] - c).length().max((ends[1] - c).length());
+    (c, far(a).max(far(b)))
+}
+
+/// Where the cones `a` and `b` meet on a plane over the ball `ball` ([`common_plane`]). The
+/// one held to the plane, by its least radius in the ball, is the wider at the ball's centre, and of
+/// two as wide the one of the lesser slope, then the one further along in its place and axis: a rule
+/// of the cones alone, so the answer is the same to the bit whichever comes first (row `PF12270`:
+/// the narrow one's radius may vanish in a ball the wide one's stands clear of).
+#[must_use]
+pub(crate) fn meet(
+    [a, b]: [&Cone; 2],
+    ball @ (c, reach): (Point3, f64),
+    res: Resolution,
+) -> Option<Meet> {
+    let key = |k: &Cone| {
+        let (o, z) = (k.frame().origin(), Vec3::from(k.frame().z()));
+        let wide = about(k, c).radius.abs();
+        [wide, -k.slope().abs(), o.x, o.y, o.z, z.x, z.y, z.z]
+    };
+    let further = key(a)
+        .iter()
+        .zip(&key(b))
+        .map(|(x, y)| x.total_cmp(y))
+        .find(|o| o.is_ne());
+    let (on, other) = if further == Some(Ordering::Greater) {
+        (*b, *a)
+    } else {
+        (*a, *b)
+    };
+    let frame = common_plane(&on, &other, c, reach, res)?;
+    Some(Meet {
+        frame,
+        on,
+        other,
+        ball,
+    })
+}
+
+impl Meet {
+    /// The common conic between `ends` ([`conic_between`]). It lies in the hull of its control
+    /// points (its weights are positive), so where they stand in the ball the plane was held over,
+    /// so does the conic. Where one stands further out the bound is asked again over the ball that
+    /// holds them, and there is no conic where it fails there.
+    #[must_use]
+    pub(crate) fn conic(&self, ends: [Point3; 2], fine: f64, res: Resolution) -> Option<Conic> {
+        let conic = conic_between(&self.on, &self.frame, ends, fine)?;
+        let (c, reach) = self.ball;
+        let far = conic
+            .points
+            .iter()
+            .fold(0.0_f64, |m, &p| m.max((p - c).length()));
+        let held = far <= reach || common_plane(&self.on, &self.other, c, far, res).is_some();
+        held.then_some(conic)
+    }
+}
+
 /// The arc of `cone`'s section by the plane `frame` from `ends[0]` to `ends[1]` (both on
 /// the section), as one rational quadratic Bezier piece over `[0, 1]`: its middle point
 /// where the section's tangents at the ends meet, its weight from the section's point on
@@ -144,12 +214,7 @@ pub(crate) fn common_plane(
 /// root is the rounding of a form all but flat along that line. `None` for ends that are one point or a
 /// tangent with no direction.
 #[must_use]
-pub(crate) fn conic_between(
-    cone: &Cone,
-    frame: &Frame,
-    [p0, p2]: [Point3; 2],
-    fine: f64,
-) -> Option<Conic> {
+fn conic_between(cone: &Cone, frame: &Frame, [p0, p2]: [Point3; 2], fine: f64) -> Option<Conic> {
     let n = Vec3::from(frame.z());
     let chord = p2 - p0;
     let l = chord.length();

@@ -1013,3 +1013,148 @@ fn a_curve_that_nears_an_edge_at_a_seam_and_turns_back_runs_on() {
 fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
     hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2])
 }
+
+/// Two walls that share a straight side and leave it at an angle meet along that side alone, and
+/// the answer costs a reading of their nets, not a search along the side box by box. No side of
+/// either has a plane of its own to part them. Each wall is a cubic across, twisted along the side,
+/// so that neither is flat; the second leaves at `open` degrees from the first, from a narrow fold
+/// to one smooth sheet and past it.
+#[test]
+fn walls_that_share_a_straight_side_meet_along_it_alone() {
+    let from = Vec3::new(1.0, 2.0, 3.0);
+    let to = Vec3::new(1.5, -1.0, 7.0);
+    let wall = |at: f64, scale: f64, far: f64, back: bool| {
+        let dir = Vec3::from((to - from).normalized().unwrap());
+        let e1 = Vec3::from(dir.cross(Vec3::X).normalized().unwrap());
+        let e2 = dir.cross(e1);
+        let row = |end: Vec3, twist: f64, long: f64| {
+            // Off the side at 0, 1/3, 2/3 and all of the way across, swaying by a few degrees.
+            [0.0_f64, 3.0, -2.0, 4.0]
+                .iter()
+                .enumerate()
+                .map(|(i, sway)| {
+                    let a = (at + twist + sway).to_radians();
+                    let r = long * f64::from(u8::try_from(i).unwrap()) / 3.0;
+                    let p =
+                        end + e1 * (r * scx_num::fmath::cos(a)) + e2 * (r * scx_num::fmath::sin(a));
+                    [far + scale * p.x, scale * p.y, scale * p.z]
+                })
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (row(from, 0.0, 20.0), row(to, 5.0, 30.0));
+        let net = if back { [b, a] } else { [a, b] }.concat();
+        let kv = |d: usize| {
+            scx_nurbs::KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap()
+        };
+        let net = scx_nurbs_surface::Net::new(2, 4, net).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(kv(1), kv(3), net, None).unwrap();
+        let e = n.domain();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (scale, far) in [(1.0, 0.0), (0.01, 0.0), (1000.0, 0.0), (1.0, 1e5)] {
+        for open in [30.0, 90.0, 150.0, 180.0, 210.0, 300.0] {
+            for back in [false, true] {
+                let what = format!("open {open}, times {scale}, at {far}, back {back}");
+                let (a, ae) = wall(20.0, scale, far, false);
+                let (b, be) = wall(20.0 + open, scale, far, back);
+                for [(s, se), (t, te)] in [[(&a, &ae), (&b, &be)], [(&b, &be), (&a, &ae)]] {
+                    let mut budget = Budget::new(1 << 16);
+                    let got = intersect(
+                        s,
+                        se,
+                        t,
+                        te,
+                        acc(1e-6),
+                        res,
+                        mm(1e-5),
+                        &mut budget,
+                        &Stop::new(),
+                    );
+                    let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(budget.used() < 256, "{what}: {} units", budget.used());
+                    // Every unit is needed: with one less the call ends for want of it.
+                    let short = Budget::new(budget.used() - 1);
+                    let cut = intersect(
+                        s,
+                        se,
+                        t,
+                        te,
+                        acc(1e-6),
+                        res,
+                        mm(1e-5),
+                        &mut { short },
+                        &Stop::new(),
+                    );
+                    assert!(matches!(cut, Err(SsiError::Budget(_))), "{what}: {cut:?}");
+                    assert!(
+                        got.touches.is_empty() && got.nodes.is_empty(),
+                        "{what}: {got:?}"
+                    );
+                    let [side] = got.branches.as_slice() else {
+                        panic!("{what}: {got:?}")
+                    };
+                    let over = side.curve.domain();
+                    let place = |p: Vec3| Point3::new(far + scale * p.x, scale * p.y, scale * p.z);
+                    let ends = [over.min(), over.max()].map(|t| {
+                        Point3::from(side.curve.point(t, scx_nurbs::Approach::Below).unwrap())
+                    });
+                    let near =
+                        |p: Point3, q: Vec3| (p - place(q)).length() <= 1e-9 * scale.max(1.0);
+                    assert!(
+                        (near(ends[0], from) && near(ends[1], to))
+                            || (near(ends[0], to) && near(ends[1], from)),
+                        "{what}: {ends:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A wall that leaves a straight side of a flat-lying one upwards and comes back down through it
+/// meets it twice: along the side, and across its middle. No plane through the side parts the two,
+/// so the side is never given for the whole answer.
+#[test]
+fn a_wall_that_comes_back_through_its_neighbour_is_not_parted_from_it() {
+    let sheet = |z: [f64; 4], twist: f64| {
+        let net = [0.0, 6.0].iter().flat_map(|&y| {
+            [0.0, 1.0, 2.0, 3.0]
+                .iter()
+                .zip(z)
+                .map(move |(&x, z)| [4.0 * x, y, z + twist * x * y])
+        });
+        let kv = |d: usize| {
+            scx_nurbs::KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap()
+        };
+        let net = scx_nurbs_surface::Net::new(2, 4, net.collect()).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(kv(1), kv(3), net, None).unwrap();
+        let e = n.domain();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    let (a, ae) = sheet([0.0, 0.1, -0.1, 0.0], 0.01);
+    let (b, be) = sheet([0.0, 3.0, 2.0, -5.0], 0.02);
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let mut budget = Budget::new(1 << 16);
+    let got = intersect(
+        &a,
+        &ae,
+        &b,
+        &be,
+        acc(1e-6),
+        res,
+        mm(1e-5),
+        &mut budget,
+        &Stop::new(),
+    );
+    if let Ok(t) = got {
+        let far = |b: &scx_ssi::general::Branch| {
+            let d = b.curve.domain();
+            b.curve
+                .point(0.5 * (d.min() + d.max()), scx_nurbs::Approach::Below)
+                .unwrap()[0]
+                > 1.0
+        };
+        assert!(t.branches.iter().any(far), "the crossing is lost: {t:?}");
+    }
+}

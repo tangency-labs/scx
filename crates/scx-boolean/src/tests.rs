@@ -60,6 +60,7 @@ mod touch;
 mod touch_beside_corner;
 mod twin_edges;
 mod vertex_ball;
+mod walls_part;
 mod whole;
 mod wire_operands;
 mod witness;

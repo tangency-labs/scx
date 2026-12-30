@@ -424,7 +424,7 @@ impl Foot1 {
             Size::Chamfer(Chamfer::DistanceAngle {
                 distance, along, ..
             }) if along == plane => Self::Back(distance.mm()),
-            Size::Chamfer(_) | Size::ChordWidth(_) | Size::Law(_) => Self::Read,
+            Size::Chamfer(_) | Size::ChordWidth(_) | Size::Touches(_) | Size::Law(_) => Self::Read,
         }
     }
 }
@@ -652,7 +652,13 @@ fn circles(
             on(true) && on(false)
         })
     };
-    if !picks.keys().all(|e| rim(*e)) || picks.len() < 2 {
+    // one closed edge alone may still be touched by another rim, which ends at its vertex, and
+    // one arc be all of its circle but for a gap
+    let alone = |e: EdgeId| {
+        body.edge(e)
+            .is_none_or(|e| e.start().edges().nth(1).is_none())
+    };
+    if !picks.keys().all(|e| rim(*e)) || (picks.len() < 2 && picks.keys().all(|e| alone(*e))) {
         return Ok(None);
     }
     // the nets beside the picks, the walls round their planes and the flats round their balls
@@ -796,8 +802,11 @@ fn circle(
         };
         open = Some(gap);
     }
-    // a whole circle is one arc and no gap
-    if !t.whole {
+    // a whole circle is one arc, and no gap but where another touches it at its one vertex
+    if t.whole {
+        let met = arcs.last().map(|last| touch(body, nets, plane, last, tol));
+        gaps.extend(met.filter(|g| matches!(g, Gap::Touch { .. })));
+    } else {
         gaps.push(match (open.take(), arcs.last()) {
             (Some(g), _) => g,
             (None, Some(last)) => touch(body, nets, plane, last, tol),
@@ -1170,23 +1179,17 @@ fn touch(body: &Brep, nets: &Nets, plane: FaceId, last: &Arc1, tol: f64) -> Gap 
 }
 
 /// The two plane faces whose rim circles on a ball touch at `v`, where all the edges at `v` are
-/// two arcs of each and the part is convex there: each circle lies on the part's side of the
-/// other's plane. The rounds of those circles meet in a sharp line (decision D97), so no ball
-/// is rolled between the planes at such a vertex ([`crate::touching_faces`]). `None` at any
+/// two arcs of each, or one closed edge with both its ends there, and the part is convex there:
+/// each circle lies on the part's side of the other's plane. The rounds of those circles meet in
+/// a sharp line (decision D97), so no ball is rolled between the planes at such a vertex
+/// ([`crate::touching_faces`]). The ball's own seam or pole may end there too. `None` at any
 /// other vertex.
 pub(crate) fn rims_touch(body: &Brep, nets: &Nets, v: VertexId, tol: f64) -> Option<[FaceId; 2]> {
     let v = body.vertex(v)?;
-    // per plane face: the unit normal out of the part, a circle's centre, the arcs met
+    // per plane face: the unit normal out of the part, a circle's centre, the ends met there
     let mut rims: Vec<(FaceId, Vec3, Point3, usize)> = Vec::new();
     for e in v.edges() {
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            ..
-        } = e.shape()
-        else {
-            return None;
-        };
-        let (mut flat, mut ball) = (None, false);
+        let (mut flat, mut balls) = (None, Vec::new());
         for f in e.fins() {
             let x = body.face(f.face)?;
             match nets.surface(body, f.face)? {
@@ -1195,16 +1198,32 @@ pub(crate) fn rims_touch(body: &Brep, nets: &Nets, v: VertexId, tol: f64) -> Opt
                     let solid = x.shell(scx_brep::FaceSide::Front).region().is_solid();
                     flat = Some((f.face, if solid { -n } else { n }));
                 }
-                Surface::Sphere(_) => ball = true,
+                Surface::Sphere(_) => balls.push(f.face),
                 _ => return None,
             }
         }
-        let ((face, out), true) = (flat?, ball) else {
+        // the ball's own seam or pole at the touch, or a line across the ball: nothing bends there
+        if flat.is_none()
+            && let Some(first) = balls.first()
+            && balls.iter().all(|b| one_ball(body, nets, *first, *b, tol))
+        {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = e.shape()
+        else {
             return None;
         };
+        let ((face, out), false) = (flat?, balls.is_empty()) else {
+            return None;
+        };
+        // a whole circle is one edge from the vertex to itself (issue 2585)
+        let ends = e.ends().into_iter().filter(|x| *x == v.id()).count();
         match rims.iter_mut().find(|r| r.0 == face) {
-            Some(r) => r.3 += 1,
-            None => rims.push((face, out, c.frame().origin(), 1)),
+            Some(r) => r.3 += ends,
+            None => rims.push((face, out, c.frame().origin(), ends)),
         }
     }
     let [(f, nf, cf, 2), (g, ng, cg, 2)] = rims[..] else {

@@ -1214,8 +1214,12 @@ pub(crate) fn bbox(seg: &Segment) -> [f64; 4] {
 /// The angle the general segment sweeps seen from `p`, which is off it: its curve cut into
 /// pieces whose boxes (with their chord ends) miss `p`, each piece sweeping its chord's
 /// angle, and the bridges from its given ends to its curve. `None` when `p` is not proved
-/// off a piece.
-pub(crate) fn swept(seg: &Segment, p: Point2) -> Option<f64> {
+/// off a piece. `pay` is asked before each piece, and its error ends the walk.
+pub(crate) fn swept<E>(
+    seg: &Segment,
+    p: Point2,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<f64>, E> {
     let par = Param::of(seg);
     let angle = |a: Point2, b: Point2| {
         let (ax, ay) = (a.x - p.x, a.y - p.y);
@@ -1228,6 +1232,7 @@ pub(crate) fn swept(seg: &Segment, p: Point2) -> Option<f64> {
     // Depth-first, left to right, so consecutive chords share their float ends.
     let mut stack = vec![(0.0_f64, 1.0_f64, first, last, 0u32)];
     while let Some((s0, s1, q0, q1, depth)) = stack.pop() {
+        pay()?;
         let b = par.enclose(s0, s1);
         let lo_x = b.x.0.lo.min(q0.x).min(q1.x);
         let hi_x = b.x.0.hi.max(q0.x).max(q1.x);
@@ -1239,13 +1244,13 @@ pub(crate) fn swept(seg: &Segment, p: Point2) -> Option<f64> {
         }
         let m = s0 + 0.5 * (s1 - s0);
         if depth >= 60 || m <= s0 || m >= s1 {
-            return None;
+            return Ok(None);
         }
         let qm = par.at(m);
         stack.push((m, s1, qm, q1, depth + 1));
         stack.push((s0, m, q0, qm, depth + 1));
     }
-    Some(sum)
+    Ok(Some(sum))
 }
 
 /// The signed area a general segment adds to the shoelace about `o`, with the magnitude its

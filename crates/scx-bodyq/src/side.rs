@@ -30,6 +30,8 @@
 //!   is not, the surfaces agree to second order across the curve and no side is read. Where
 //!   the point is one of two crossings the tangency stands for and a face ends before the
 //!   surfaces part by coincidence past the other, that side is not clear, and the other one is.
+//!   The same where a net's knot lies on the way there: the model holds only on the piece whose
+//!   bend it read at the point.
 //!
 //! Samples are taken at the span's middle, then its quarters, then its eighths (at most 7,
 //! as BO2's); the first that decides answers. None deciding is
@@ -51,7 +53,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
@@ -85,9 +87,9 @@ pub struct Sides {
     pub left: RegionId,
     /// The other body's region the face lies in on its right.
     pub right: RegionId,
-    /// Whether each side, left then right, is clear. One is not where a face ends before the two
-    /// surfaces part there (the module's note on a tangency): the region is then the one past
-    /// where they part, which the face may not reach.
+    /// Whether each side, left then right, is clear. One is not where a face ends, or the piece of a
+    /// net read, before the two surfaces part there (the module's note on a tangency): the region is
+    /// then the one past where they part, which the face may not reach.
     pub clear: [bool; 2],
 }
 
@@ -223,6 +225,36 @@ impl<'a> Sheet<'a> {
             within(d.u, w.x_interval(), at.at.x + du) && within(d.v, w.y_interval(), at.at.y + dv)
         })
     }
+
+    /// Whether the piece of a net that `at` was read on (the one above a knot at `at`) holds all of the
+    /// way along the tangent vector `t`, to first order: no knot on the way, whatever joins there. A
+    /// closed form is one piece, and so is a procedural surface here, whose kinks are not asked.
+    // perf: a search of the knots, only for a net beside one of two crossings that a tangency stands for.
+    fn one_piece(&self, at: &Local, t: Vec3) -> bool {
+        let Surface::Nurbs(net) = self.surface else {
+            return true;
+        };
+        let step = at.in_partials(t);
+        [(ParamAxis::U, at.at.x), (ParamAxis::V, at.at.y)]
+            .into_iter()
+            .zip(step)
+            .all(|((axis, x), d)| {
+                // going down from a knot leaves the piece above it at once
+                let lo = if d < 0.0 { x + d } else { x };
+                let hi = if d < 0.0 { x.next_up() } else { x + d };
+                d == 0.0 || !breaks_between(net, axis, lo, hi)
+            })
+    }
+}
+
+/// Whether a knot line of `net` across `axis` lies strictly between `lo` and `hi`, or none can be told
+/// ([`Surface::piece_breaks`] lists them).
+// perf: a binary search of the knots, on whichever copy of a closed net the way lies.
+fn breaks_between(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> bool {
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return true;
+    }
+    net.knot_line_between(axis, lo, hi).unwrap_or(true)
 }
 
 /// A surface's normal and second fundamental form at a point.
@@ -450,7 +482,12 @@ pub(crate) fn sides_on(
                 let mut sure = [true; 2];
                 if a.abs() > curvature * c && b != 0.0 {
                     let past = -0.5 * a / b * (1.0 + (1.0 + 4.0 * b.abs() * c / (a * a)).sqrt());
-                    if !f.runs_on(&lf, w * past) || !g.runs_on(&lg, wg * past) {
+                    // PF12231: nor where another piece of a net begins on the way, of which the bend read
+                    // at `p` says nothing (a spline wall that comes back out of a plane just past the
+                    // knot at which it starts to bend).
+                    let holds =
+                        |s: &Sheet<'_>, at: &Local, t: Vec3| s.runs_on(at, t) && s.one_piece(at, t);
+                    if !holds(f, &lf, w * past) || !holds(g, &lg, wg * past) {
                         // `w` points to the left
                         sure = [past < 0.0, past > 0.0];
                     }

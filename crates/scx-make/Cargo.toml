@@ -12,21 +12,21 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 autotests = false
 
 [dependencies]
-scx-algo = { path = "../scx-algo", version = "=0.5.0" }
-scx-base = { path = "../scx-base", version = "=0.5.0" }
-scx-bodyq = { path = "../scx-bodyq", version = "=0.5.0" }
-scx-boolean = { path = "../scx-boolean", version = "=0.5.0" }
-scx-brep = { path = "../scx-brep", version = "=0.5.0" }
-scx-check = { path = "../scx-check", version = "=0.5.0" }
-scx-curve = { path = "../scx-curve", version = "=0.5.0" }
-scx-forms = { path = "../scx-forms", version = "=0.5.0" }
-scx-hlr = { path = "../scx-hlr", version = "=0.5.0" }
-scx-num = { path = "../scx-num", version = "=0.5.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.5.0" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.5.0" }
-scx-planar = { path = "../scx-planar", version = "=0.5.0" }
-scx-stitch = { path = "../scx-stitch", version = "=0.5.0" }
-scx-surface = { path = "../scx-surface", version = "=0.5.0" }
+scx-algo = { path = "../scx-algo", version = "=0.6.0" }
+scx-base = { path = "../scx-base", version = "=0.6.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.6.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.6.0" }
+scx-brep = { path = "../scx-brep", version = "=0.6.0" }
+scx-check = { path = "../scx-check", version = "=0.6.0" }
+scx-curve = { path = "../scx-curve", version = "=0.6.0" }
+scx-forms = { path = "../scx-forms", version = "=0.6.0" }
+scx-hlr = { path = "../scx-hlr", version = "=0.6.0" }
+scx-num = { path = "../scx-num", version = "=0.6.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.6.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.6.0" }
+scx-planar = { path = "../scx-planar", version = "=0.6.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.6.0" }
+scx-surface = { path = "../scx-surface", version = "=0.6.0" }
 
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }

@@ -5,8 +5,8 @@
 //! 3.1.3; ISO 10303-242 edition 4, whose entities are also in edition 3). [`read`] takes them
 //! from the parsed [`Exchange`](scx_p21::Exchange), [`validation`] compares the counts and sums
 //! the file states, and [`crate::write::write_composite`] writes the same data. Nothing is draped
-//! or calculated from them. Edition 4 no-splice areas are read only. See [`NoSpliceArea`]
-//! for the shape links that identify a ply and locate the area (section 4.3, figure 34).
+//! or calculated from them. For edition 4 no-splice areas see [`NoSpliceArea`] and
+//! [`crate::write::composite::NoSpliceArea`] (section 4.3, figure 34).
 //!
 //! A table is a `PLY_LAMINATE_TABLE`, `COMPOSITE_ASSEMBLY_TABLE`, `THICKNESS_LAMINATE_TABLE` or
 //! `PERCENTAGE_LAMINATE_TABLE`, a kind of product definition that the part is made from

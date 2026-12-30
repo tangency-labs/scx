@@ -27,9 +27,11 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use super::shut_in::shut_in;
 use super::{InsertError, feet_behind, over_the_opening, step_read, step_within, widening};
 use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
+use crate::outline::line_edge_paid;
 use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, RunOnWhy, Size};
 
 const fn mm(x: f64) -> Length {
@@ -666,5 +668,176 @@ fn a_run_on_that_takes_the_other_end_is_refused_with_its_work_told() {
             matches!(made, Err(InsertError::Exhausted(_))),
             "{limit} of {all}: {made:?}"
         );
+    }
+}
+
+/// `b` with its straight `edge` stored as a spline of degree one, `n` poles evenly along it.
+fn long(b: &Brep, edge: EdgeId, n: u32) -> Brep {
+    let EdgeShape::Curve { curve, interval } = b.edge(edge).unwrap().shape() else {
+        panic!("a straight edge");
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let at = |i: u32| from + (to - from) * f64::from(i) / f64::from(n - 1);
+    let mut knots = vec![from];
+    knots.extend((0..n).map(at));
+    knots.push(to);
+    let poles = (0..n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y, p.z]);
+    let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+    let net = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+    let mut draft = b.edit();
+    draft.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(std::sync::Arc::new(net)),
+        interval: *interval,
+    };
+    let made = draft.finish(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// What [`shut_in`] says of the step at the end (0, 10, 20) of the front's edge `x = 0, z = 20`, and what it took.
+fn told(
+    b: &Brep,
+    size: Size,
+    limit: u64,
+    stopped: bool,
+) -> (Result<bool, InsertError>, u64, [FaceId; 2]) {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    if stopped {
+        stop.set();
+    }
+    let mut scratch = Scratch::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let edge = edge_on(b, [0.0, 5.0, 20.0]);
+    let foot = edge_on(b, [0.0, 10.0, 19.0]);
+    let end = vertex_at(b, [0.0, 10.0, 20.0]);
+    let faces = |e| b.edge(e).unwrap().fins().map(|fin| fin.face);
+    let side = faces(edge).find(|f| faces(foot).any(|g| g == *f)).unwrap();
+    let top = faces(edge).find(|f| *f != side).unwrap();
+    let section = match size {
+        Size::Radius(_) => Section::Circle,
+        _ => Section::Chord,
+    };
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size,
+        section,
+    };
+    let mut flats = crate::flat::Flats::default();
+    let mut budget = Budget::new(limit);
+    let on = (side, foot);
+    let made = shut_in(b, &ask, (edge, end), on, &mut flats, &mut budget, &cx);
+    (made, budget.used(), [side, top])
+}
+
+/// A front 10 long, and behind it a part that stands out by 5 past the side `x = 0`, 20 high; and the same with
+/// a sill 8 high before the wall.
+fn step_and_sill() -> [Brep; 2] {
+    let ring = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 20.0],
+        [-5.0, 20.0],
+        [-5.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let step = prism(&ring, [0.0, 20.0]);
+    let sill = [[-5.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-5.0, 10.0]];
+    let sill = with(|cx| boolean(&step, &prism(&sill, [0.0, 8.0]), BooleanOp::Union, cx));
+    [step, sill.unwrap().body]
+}
+
+/// Row `PF12622`: whether the wall shuts the run-on in is read off the pick and the wall's straight sides. One of
+/// them stored as a spline of 32,769 poles gives the answer of the line, each pole paid for before it is read: on
+/// any less the budget runs out by name, never another answer, and a stop is a stop. A side that is not come to
+/// costs nothing.
+#[test]
+fn a_long_side_of_the_wall_is_paid_for_and_answers_as_its_line() {
+    const POLES: u32 = 32_769;
+    let [step, sill] = step_and_sill();
+    let (pick, foot) = ([0.0, 5.0, 20.0], [0.0, 10.0, 10.0]);
+    let (side, below) = ([-5.0, 10.0, 10.0], [-2.0, 10.0, 0.0]);
+    let (on_sill, of_sill) = ([-2.0, 10.0, 8.0], [-5.0, 5.0, 8.0]);
+    let mut wrong = Vec::new();
+    // a chamfer of 2 comes out on the wall's side, one of 16 at the part's foot, one of 8 over the sill
+    for (body, d, shut, at, read) in [
+        (&step, 2.0, false, pick, true),
+        (&step, 2.0, false, foot, true),
+        (&step, 2.0, false, side, true),
+        (&step, 16.0, true, pick, true),
+        // (the way round from the end answers first)
+        (&step, 16.0, true, foot, false),
+        (&step, 16.0, true, side, true),
+        (&step, 16.0, true, below, true),
+        (&sill, 8.0, true, pick, true),
+        (&sill, 8.0, true, on_sill, true),
+        (&sill, 8.0, true, of_sill, true),
+    ] {
+        let size = || Size::Chamfer(Chamfer::Equal(mm(d)));
+        let what = format!("{d}, the side at {at:?}");
+        let mut hold = |right: bool, said: String| {
+            if !right {
+                wrong.push(format!("{what}: {said}"));
+            }
+        };
+        let (line, short, _) = told(body, size(), u64::MAX, false);
+        hold(matches!(line, Ok(x) if x == shut), format!("line {line:?}"));
+        // drawn anew each time, so that nothing is known of the body
+        let drawn = || long(body, edge_on(body, at), POLES);
+        let (made, all, _) = told(&drawn(), size(), u64::MAX, false);
+        hold(matches!(made, Ok(x) if x == shut), format!("{made:?}"));
+        let paid = if read {
+            all >= short + u64::from(POLES)
+        } else {
+            all == short
+        };
+        hold(paid, format!("{short} and {all}"));
+        for limit in [0, 1, short - 1, all / 2, all - 1] {
+            let (made, used, _) = told(&drawn(), size(), limit, false);
+            let spent = matches!(made, Err(InsertError::Exhausted(_))) && used <= all;
+            hold(spent, format!("{limit} of {all}: {made:?}, {used}"));
+        }
+        let (made, used, _) = told(&drawn(), size(), u64::MAX, true);
+        let stopped = matches!(made, Err(InsertError::Stopped)) && used == 0;
+        hold(stopped, format!("stopped {made:?}, {used}"));
+        // stopped before the fourth pole: the first question is for the curve's ends
+        let (b, mut seen) = (drawn(), 0);
+        let line = line_edge_paid(&b, edge_on(&b, at), || {
+            seen += 1;
+            if seen == 5 {
+                Err(Halt::Stopped)
+            } else {
+                Ok(())
+            }
+        });
+        let stopped = matches!(line, Err(Halt::Stopped));
+        hold(stopped && seen == 5, format!("the fifth question, {seen}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF12622`: for a round the uses of the pick's two faces are looked through for a far edge it may rest on,
+/// each paid for before it is read: on any grant short of the whole the budget runs out by name.
+#[test]
+fn a_round_pays_for_the_look_for_a_far_edge() {
+    let [step, sill] = step_and_sill();
+    for (b, r) in [(&step, 2.0), (&sill, 2.0)] {
+        let size = || Size::Radius(mm(r));
+        let (made, all, faces) = told(b, size(), u64::MAX, false);
+        assert!(!made.unwrap(), "{r}");
+        let uses: usize = faces
+            .map(|f| b.face(f).unwrap().uses().count())
+            .iter()
+            .sum();
+        assert!(uses >= 10 && all >= uses as u64, "{uses}, {all}");
+        for limit in 0..all {
+            let (made, used, _) = told(b, size(), limit, false);
+            assert!(
+                matches!(made, Err(InsertError::Exhausted(_))),
+                "{limit} of {all}: {made:?}"
+            );
+            assert!(used <= all, "{used} of {all}");
+        }
+        let (made, used, _) = told(b, size(), u64::MAX, true);
+        assert!(matches!(made, Err(InsertError::Stopped)), "{made:?}");
+        assert_eq!(used, 0);
     }
 }

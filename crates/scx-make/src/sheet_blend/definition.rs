@@ -2,11 +2,13 @@
 //! The section blend's definition record: what [`section_blend`] was built from and the
 //! motions applied to its surface since, so the surface is rebuilt from it bit for bit.
 
+use std::sync::Arc;
+
 use scx_num::math::Affine;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::error::SheetBlendError;
-use crate::blend::{Blended, EndOrder, SectionFrame, section_blend};
+use crate::blend::{Blended, EndOrder, SectionFrame, section_blend, section_blend_closed};
 
 /// What a section blend was built from: its sections, end orders and crowns, and the
 /// motions applied to it since, first to last.
@@ -21,6 +23,8 @@ pub struct SectionBlendDefinition {
     sections: Vec<Vec<SectionFrame>>,
     orders: [EndOrder; 2],
     crown: [f64; 2],
+    /// Whether the sections are rings ([`section_blend_closed`]).
+    closed: bool,
     motions: Vec<Affine>,
 }
 
@@ -37,16 +41,56 @@ impl SectionBlendDefinition {
         orders: [EndOrder; 2],
         crown: [f64; 2],
     ) -> Result<(Self, Blended), SheetBlendError> {
-        let blended = section_blend(&sections, orders, crown)?;
-        Ok((
-            Self {
-                sections,
-                orders,
-                crown,
-                motions: Vec::new(),
-            },
-            blended,
-        ))
+        Self::of(sections, orders, crown, false)
+    }
+
+    /// [`Self::new`] round closed sections, each one's last station its first again (as
+    /// [`section_blend_closed`]). Its surface repeats round them, as the one a face is given does
+    /// ([`NurbsSurface::with_smooth_periods`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SheetBlendError::Blend`] with [`section_blend_closed`]'s error.
+    pub fn new_closed(
+        sections: Vec<Vec<SectionFrame>>,
+        orders: [EndOrder; 2],
+        crown: [f64; 2],
+    ) -> Result<(Self, Blended), SheetBlendError> {
+        Self::of(sections, orders, crown, true)
+    }
+
+    fn of(
+        sections: Vec<Vec<SectionFrame>>,
+        orders: [EndOrder; 2],
+        crown: [f64; 2],
+        closed: bool,
+    ) -> Result<(Self, Blended), SheetBlendError> {
+        let own = Self {
+            sections,
+            orders,
+            crown,
+            closed,
+            motions: Vec::new(),
+        };
+        let blended = own.blended()?;
+        Ok((own, blended))
+    }
+
+    /// The blend, round closed sections with its period: the one surface [`Self::new_closed`] and
+    /// [`Self::rebuild`] give.
+    fn blended(&self) -> Result<Blended, SheetBlendError> {
+        if !self.closed {
+            return Ok(section_blend(&self.sections, self.orders, self.crown)?);
+        }
+        let mut blended = section_blend_closed(&self.sections, self.orders, self.crown)?;
+        blended.surface = Arc::unwrap_or_clone(Arc::new(blended.surface).with_smooth_periods());
+        Ok(blended)
+    }
+
+    /// Whether the sections are rings the blend runs round.
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
     }
 
     /// The sections.
@@ -93,7 +137,7 @@ impl SectionBlendDefinition {
     /// [`Self::new`], whose sections were a blend), [`SheetBlendError::Motion`] when a motion
     /// does not map the surface.
     pub fn rebuild(&self) -> Result<NurbsSurface<3>, SheetBlendError> {
-        let mut surface = section_blend(&self.sections, self.orders, self.crown)?.surface;
+        let mut surface = self.blended()?.surface;
         for (index, a) in self.motions.iter().enumerate() {
             surface = surface
                 .transformed(a)
