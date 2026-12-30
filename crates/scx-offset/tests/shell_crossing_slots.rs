@@ -15,7 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, shell};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -161,7 +161,7 @@ fn shelled(size: [f64; 3], slots: &[Slot], on: Frame) -> Result<f64, OffsetError
         let (z, n) = (on.z().as_vec().dot(o - on.origin()), on.z().as_vec().dot(n));
         n > 0.5 && (z - size[2]).abs() < 1e-6
     };
-    let open: Vec<FaceId> = b.faces().filter(up).map(|f| f.id()).collect();
+    let open: Vec<FaceId> = b.faces().filter(up).map(scx_brep::Face::id).collect();
     let made = with_cx(|cx| shell(&b, &open, Length::from_mm(-1.0), Join::Extend, cx))?.body;
     let checked = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
     assert!(
@@ -217,11 +217,79 @@ fn a_strip_beside_a_slots_end_closes() {
     holds(SMALL, &[through(C), D], 3781.381);
 }
 
-/// Slots that lie apart, and one inside the other: nothing closes.
+/// Slots that lie apart: nothing closes.
 #[test]
 fn slots_that_do_not_cross_keep_their_walls() {
     let apart = slot([45.0, 25.0], [30.0, 4.0], 80.0, Some(6.0));
     holds(WIDE, &[A, apart], 9360.0);
+}
+
+/// The same blocks with no face open: the hollow ends 1 below the top as well.
+#[test]
+fn a_closed_shell_keeps_its_wall_there_too() {
+    for (size, slots) in [
+        (WIDE, vec![A, B]),
+        (SMALL, vec![C, D, E]),
+        (SMALL, vec![C, D]),
+    ] {
+        let b = cut_block(size, &slots, Frame::WORLD);
+        let made = with_cx(|cx| shell(&b, &[], Length::from_mm(-1.0), Join::Extend, cx));
+        let low = [size[0], size[1], size[2] - 1.0];
+        let want = solid(size, &slots, 0.0) - solid(low, &slots, 1.0);
+        let v = vol(&made.unwrap().body);
+        assert!((v - want).abs() < 1e-6, "{slots:?}: {v}, wanted {want}");
+    }
+}
+
+/// The slots as bars from the ground up, one lower than the other, with a wall of 1 put round them: the
+/// sum is the same, with stock for air.
+#[test]
+fn a_wall_round_two_bars_that_cross() {
+    let wide = [(-90.0, -90.0), (90.0, -90.0), (90.0, 90.0), (-90.0, 90.0)];
+    let wide = wide.map(|(x, y)| Point2::new(x, y));
+    let area = |bars: &[Slot], more: f64| left(&wide, &[], more) - left(&wide, bars, more);
+    for ([tall, low], [top, under]) in [
+        ([A, B], [20.0, 12.0]),
+        ([A, B], [20.0, 20.0]),
+        ([D, C], [20.0, 9.0]),
+    ] {
+        let bars = [tall, low];
+        let grown =
+            |by: f64| (under + 2.0 * by) * area(&bars, by) + (top - under) * area(&bars[..1], by);
+        let v = with_cx(|cx| {
+            let [a, b] = [(tall, top), (low, under)].map(|(s, high)| {
+                let u = Vec3::new(s.along().x, s.along().y, 0.0);
+                let mid = Point3::new(s.at[0], s.at[1], 0.0) - u * (0.5 * s.size[0]);
+                let at = Frame::new(mid - Vec3::Z.cross(u) * (0.5 * s.size[1]), Vec3::Z, u);
+                let size = [s.size[0], s.size[1], high].map(Length::from_mm);
+                scx_make::block(&at.unwrap(), size, cx).unwrap().body
+            });
+            let both = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+            vol(&shell(&both, &[], Length::from_mm(1.0), Join::Extend, cx)
+                .unwrap()
+                .body)
+        });
+        let want = grown(1.0) - grown(0.0);
+        assert!((v - want).abs() < 1e-6, "{bars:?}: {v}, wanted {want}");
+    }
+}
+
+/// A corner of the deeper slot stands in the other one, 0.1 from its end, and comes out of it over its
+/// floor. That is not built, and it is said.
+#[test]
+fn a_corner_that_comes_out_over_a_floor_is_refused_by_name() {
+    let slots = [
+        slot([16.65, 16.02], [19.67, 3.49], 64.4, Some(12.6)),
+        slot([20.25, 17.47], [24.43, 7.45], 37.9, Some(8.2)),
+    ];
+    let changes = |e: &OffsetError| {
+        matches!(
+            e,
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+        )
+    };
+    let made = shelled(WIDE, &slots, Frame::WORLD);
+    assert!(made.as_ref().is_err_and(changes), "{made:?}");
 }
 
 /// Whether a corner of one slot that stands in the other at some time comes out of it as both grow. No wall
