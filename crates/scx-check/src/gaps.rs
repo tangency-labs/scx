@@ -61,6 +61,8 @@
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
 
+pub(crate) mod compose;
+
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
