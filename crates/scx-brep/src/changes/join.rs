@@ -4,7 +4,9 @@
 //! history's source (research 90 N6), and [`Changes::reunite`], two edits of one body.
 
 use super::then::{First, fate, free, unpaid};
-use super::{Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, Tracked};
+use super::{
+    Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, Tracked, named_by,
+};
 use crate::brep::Brep;
 use crate::id::Entity;
 
@@ -169,10 +171,12 @@ fn read_tool<I: Tracked>(
     tools: u32,
     through: &impl Fn(Operand, Entity) -> Option<Vec<Origin>>,
 ) -> Vec<(I, Vec<Origin>)> {
-    let read = |list: &[Origin]| -> Vec<Origin> {
+    let read = |id: I, list: &[Origin]| -> Vec<Origin> {
         list.iter()
             .flat_map(|&o| match o {
-                Origin::Operand(t, e) => through(t, e).unwrap_or_else(|| vec![o]),
+                Origin::Operand(t, e) => {
+                    through(t, e).map_or_else(|| vec![o], |read| named_by(id.into(), o, read))
+                }
                 o => vec![o],
             })
             .collect()
@@ -182,14 +186,14 @@ fn read_tool<I: Tracked>(
         list.iter()
             .any(|o| matches!(o, Origin::Operand(t, _) if tool(*t)))
     };
-    for (_, origins) in &mut k.created {
+    for (id, origins) in &mut k.created {
         if tagged(origins.as_slice()) {
-            *origins = Origins::normal(read(origins.as_slice()));
+            *origins = Origins::normal(read(*id, origins.as_slice()));
         }
     }
     for m in &mut k.merged {
         if tagged(&m.taken) {
-            let mut taken: Vec<Origin> = read(&m.taken)
+            let mut taken: Vec<Origin> = read(m.survivor, &m.taken)
                 .into_iter()
                 .filter(|&o| o != Origin::Free)
                 .collect();

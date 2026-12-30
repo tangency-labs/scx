@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, PieceKey, Split, Touch,
-    Tracked, edge_key, face_key,
+    Tracked, edge_key, face_key, named_by,
 };
 use crate::brep::Brep;
 use crate::content::{Pay, in_blocks};
@@ -24,7 +24,7 @@ impl Changes {
     /// the survivor of this edit's merge for it and all it took in (the entities it
     /// absorbed and what the new ones it took in came from), as within one edit; so a
     /// piece cut from a survivor comes from what it absorbed too, as a step-by-step walk
-    /// finds. A
+    /// finds. A new face read through an edge or a vertex names no face. A
     /// coincidence onto an entity this edit made names no entity of the first body and is
     /// dropped. Splits follow from the composed origins, ordered as within one edit.
     #[must_use]
@@ -328,13 +328,13 @@ fn compose<I: Tracked, E>(
         pay(1)?;
         let to = extra.entry(m.survivor).or_default();
         for &o in &m.taken {
-            to.extend(resolve(o, pay)?);
+            to.extend(named_by(m.survivor.into(), o, resolve(o, pay)?));
         }
     }
     for (y, o) in c2.created {
         let mut from = Vec::new();
         for &o in &o {
-            from.extend(resolve(o, pay)?);
+            from.extend(named_by(y.into(), o, resolve(o, pay)?));
         }
         created.push((y, from));
     }

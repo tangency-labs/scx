@@ -158,6 +158,21 @@ impl Origin {
     }
 }
 
+/// What `origin`, declared of the new entity `new`, says of it in earlier terms, where `origin`
+/// stands for `read`. A face made along an edge or at a vertex is no piece of the faces that one
+/// lies on, so it names none of them.
+fn named_by(new: Entity, origin: Origin, mut read: Vec<Origin>) -> Vec<Origin> {
+    let face = |o: Origin| match o {
+        Origin::Face(_) => true,
+        Origin::Offset(e) | Origin::Operand(_, e) => matches!(e, Entity::Face(_)),
+        _ => false,
+    };
+    if matches!(new, Entity::Face(_)) && !face(origin) {
+        read.retain(|&o| !face(o));
+    }
+    read
+}
+
 /// A new entity's origins: sorted, without repeats, never empty. `[Free]` when nothing was
 /// declared; `Free` never stands beside another origin.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -1034,8 +1049,9 @@ impl Log {
         }
     }
 
-    /// Gives the new `entity` the resolved `origins`.
-    pub(crate) fn derive(&mut self, entity: Entity, origins: Vec<Origin>) {
+    /// Gives the new `entity` what `origin` says of it, resolved ([`named_by`]).
+    pub(crate) fn derive(&mut self, entity: Entity, origin: Origin) {
+        let origins = named_by(entity, origin, self.resolve(origin));
         self.origins.entry(entity).or_default().extend(origins);
     }
 

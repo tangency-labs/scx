@@ -818,8 +818,7 @@ impl Draft {
         {
             return Err(LineageError::UnknownOrigin { origin });
         }
-        let origins = self.log.resolve(origin);
-        self.log.derive(entity, origins);
+        self.log.derive(entity, origin);
         Ok(())
     }
 
