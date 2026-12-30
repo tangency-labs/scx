@@ -1,0 +1,528 @@
+// Written for solidcorex. Apache-2.0.
+//! A torus patch and a spline both leave a meridian. Bound the spline's
+//! reach towards the torus from its active controls. A monotone projection
+//! along a parallel then bounds the distance back to that meridian, at
+//! any common point. Account for gaps between the physical edges on it.
+use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
+use scx_curve::{Curve2, arcs::Arcs};
+use scx_num::{
+    budget::{Budget, Stop},
+    interval::Ivl as I,
+    vector3d::Vec3,
+};
+use scx_nurbs::Approach::{Above, Below};
+use scx_nurbs_surface::ParamAxis::{U, V};
+use scx_surface::Surface;
+
+type X = Vec3<I>;
+fn iv(x: f64) -> I {
+    I::from(x)
+}
+const TURN: Arcs = Arcs::turn(1.0);
+
+/// Bounds on p cos(t) + q sin(t) in SCX's rational chart. If projected
+/// onto d, bound speed / signed projected speed as well. A jump counts
+/// once in both length and projected displacement.
+#[derive(Default)]
+struct Rates {
+    speed: f64,
+    ratio: f64,
+    jump: f64,
+}
+fn rates([p, q]: [X; 2], lo: f64, hi: f64, axis: Option<X>) -> Option<Rates> {
+    if !(lo >= -2. && hi <= 2. && lo < hi && hi - lo < 0.5) {
+        return None;
+    }
+    let mut r = Rates::default();
+    for i in -8..=8 {
+        let t = f64::from(i) * 0.25;
+        if t >= lo && t <= hi {
+            let (ca, sa) = TURN.cos_sin(iv(t), TURN.piece(t, Above));
+            let (cb, sb) = TURN.cos_sin(iv(t), TURN.piece(t, Below));
+            r.jump = (iv(r.jump) + (p * (ca - cb) + q * (sa - sb)).norm()).hi;
+        }
+        if t + 0.25 <= lo || t >= hi {
+            continue;
+        }
+        for j in 0..16 {
+            let x = lo.max(t + f64::from(j) / 64.);
+            let y = hi.min(t + f64::from(j + 1) / 64.);
+            if x >= y {
+                continue;
+            }
+            let (c, s) = TURN.cos_sin_taylor::<2>(I::new(x, y), TURN.piece(t + 0.125, Above))[1];
+            let speed = (p * c + q * s).norm();
+            if !speed.is_finite() {
+                return None;
+            }
+            r.speed = r.speed.max(speed.hi);
+            if let Some(d) = axis {
+                let slope = p.dot(d) * c + q.dot(d) * s;
+                if !slope.is_finite() || slope.lo <= 0. {
+                    return None;
+                }
+                r.ratio = r.ratio.max((speed / slope).hi);
+            }
+        }
+    }
+    (r.speed > 0. && r.ratio.is_finite() && r.jump.is_finite()).then_some(r)
+}
+
+/// The hull on the face, including both the supplied and stored
+/// homogeneous controls. A continuous basis zero on the interior of
+/// the trim box vanishes at its ends too.
+fn front(face: Face<'_>, o: X, d: X, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let Surface::Nurbs(n) = face.surface() else {
+        return None;
+    };
+    let m = n.as_ref();
+    let b = face.uv_whole()?;
+    if !std::ptr::eq(m, m.formula())
+        || m.domain().intersect(b)? != b
+        || b.x_min() >= b.x_max()
+        || b.y_min() >= b.y_max()
+    {
+        return None;
+    }
+    let count = m.points().points().len();
+    if count > 4096 {
+        return None;
+    }
+    super::paid(budget, stop)(count as u64)?;
+    for a in [U, V] {
+        if m.period(a).is_some() || !m.knot_vector(a).is_clamped() {
+            return None;
+        }
+        m.knot_vector(a).check_continuous().ok()?;
+    }
+    let mut high = f64::NEG_INFINITY;
+    for i in 0..m.points().nrows() {
+        stop.check().ok()?;
+        if *m.knots(U).get(i)? >= b.x_max() || *m.knots(U).get(i + m.degree(U) + 1)? <= b.x_min() {
+            continue;
+        }
+        for j in 0..m.points().ncols() {
+            let v = |p| Vec3::from_array(p).map(iv);
+            let mut h = (v(*m.points().get(i, j)?) - o).dot(d);
+            if let Some(w) = m.weights() {
+                let a = iv(*w.get(i, j)?);
+                if a.lo <= 0. || !a.is_finite() {
+                    return None;
+                }
+                h = h.hull((v(*m.weighted_points()?.get(i, j)?) - o * a).dot(d) / a);
+            }
+            if !h.is_finite() {
+                return None;
+            }
+            high = high.max(h.hi);
+        }
+    }
+    high.is_finite().then_some(high.max(0.))
+}
+
+/// A continuous pcurve on a fixed meridian covers the interval between
+/// its endpoint latitudes. Free boundaries count, seams do not.
+fn rail(u: Use<'_>) -> Option<(f64, f64, f64)> {
+    let EdgeShape::Curve { interval: rail, .. } = u.edge().shape() else {
+        return None;
+    };
+    let UseGeom::Pcurve {
+        curve: Curve2::Nurbs(p),
+        interval,
+    } = u.geom()
+    else {
+        return None;
+    };
+    if rail != interval
+        || p.domain() != *interval
+        || p.weights().is_some()
+        || !p.knot_vector().is_clamped()
+        || u.edge().fins().len() > 2
+        || super::super::seam(u.edge(), u.face())
+    {
+        return None;
+    }
+    p.knot_vector().check_continuous().ok()?;
+    let [x, a] = *p.points().first()?;
+    let b = p.points().last()?[1];
+    p.points()
+        .iter()
+        .all(|q| q[0] == x)
+        .then_some((x, a.min(b), a.max(b)))
+}
+
+pub(in crate::cross) fn prove(
+    a: Face<'_>,
+    b: Face<'_>,
+    edge: EdgeId,
+    allowed: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    limited(budget, |share| {
+        bound(a, b, edge, allowed, zone, share, stop)
+    })
+}
+
+// A speculative miss must still leave work for the general search.
+// A refused charge can run past a share by a whole batch. That batch
+// is not run, and the share cannot spend more than was granted.
+const WORK: u64 = 1 << 14;
+fn limited(budget: &mut Budget, proof: impl FnOnce(&mut Budget) -> Option<()>) -> Option<()> {
+    if budget.remaining() < 2 * WORK {
+        return None;
+    }
+    let mut share = Budget::new(WORK);
+    let ok = proof(&mut share);
+    budget.record(share.used().min(WORK));
+    ok.filter(|()| share.used() <= WORK)
+}
+
+fn bound(
+    a: Face<'_>,
+    b: Face<'_>,
+    edge: EdgeId,
+    allowed: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    let (wall, patch, t) = match (a.surface(), b.surface()) {
+        (Surface::Torus(t), Surface::Nurbs(_)) => (a, b, t),
+        (Surface::Nurbs(_), Surface::Torus(t)) => (b, a, t),
+        _ => return None,
+    };
+    for face in [wall, patch] {
+        super::trims_read(face.uses().map(Use::geom), &mut super::paid(budget, stop))?;
+        if face.record().is_bounded_region() != Some(true) {
+            return None;
+        }
+    }
+    let uv = wall.uv_whole()?;
+    let (u, _, _) = rail(wall.uses().find(|f| f.edge().id() == edge)?)?;
+    let [x, y, z] = [t.frame().x(), t.frame().y(), t.frame().z()].map(|v| v.as_vec().map(iv));
+
+    if !(-2.0..=2.0).contains(&u) {
+        return None;
+    }
+    let (c, s) = TURN.cos_sin(iv(u), TURN.piece(u, Above));
+    let (l, h) = TURN.cos_sin(iv(u), TURN.piece(u, Below));
+    let d = x * c.hull(l) + y * s.hull(h);
+    // The direction is only a proposal. Charge its departure from the
+    // normal to the meridian and verify the slope on every arc.
+    let axis = z.cross(d).map(I::mid).normalized()?.as_vec().map(iv);
+    let forward = u <= uv.mid().x;
+    let sign = if forward { iv(1.) } else { iv(-1.) };
+    let normal = axis * sign;
+    let high = front(
+        patch,
+        t.frame().origin().to_vec().map(iv),
+        normal,
+        budget,
+        stop,
+    )?;
+    if high > allowed * normal.norm().hi {
+        return None;
+    }
+    let major = iv(t.major().mm());
+    let minor = iv(t.minor().mm());
+    // Each rational sine and cosine is a component of a unit
+    // vector rotated by a stored quadrant midpoint of norm < 2.
+    let tube = minor * iv(2.);
+    if (major - tube).lo <= 0. {
+        return None;
+    }
+    let reach = major + tube;
+    let error = reach * iv(d.dot(normal).mag()) + tube * iv(z.dot(normal).mag());
+    super::paid(budget, stop)(128)?;
+    let rates_u = rates(
+        [x, y],
+        u.min(uv.x_min()),
+        u.max(uv.x_max()),
+        Some(normal * sign),
+    )?;
+    // Fix v at the putative crossing and follow the parallel from the
+    // station. Its radius is positive, so speed and projected speed
+    // scale together. The projection starts no lower than -error and
+    // ends at most at high. Add back any losses at arc breaks before
+    // multiplying by the worst speed ratio, then pay the jumps in length.
+    let jump = reach * iv(rates_u.jump);
+    let travel = iv(rates_u.ratio) * (iv(high) + error + jump * normal.norm()) + jump;
+    // The box can also extend behind the station. Bound that entire
+    // part by its parameter length times the largest speed.
+    let leak = if forward {
+        iv(u) - iv(uv.x_min())
+    } else {
+        iv(uv.x_max()) - iv(u)
+    };
+    let du = travel.hull(iv(leak.hi.max(0.)) * iv(rates_u.speed) * reach + jump);
+    if !du.is_finite() || du.hi >= allowed {
+        return None;
+    }
+    // The projected point on the meridian need not lie on an edge.
+    // Charge enough travel to reach a covered latitude even beyond the
+    // first or last rail. This avoids treating a UV join as a boundary.
+    let mut rails = Vec::new();
+    for r in wall.uses() {
+        if let Some((station, lo, hi)) = rail(r)
+            && station == u
+        {
+            rails.push((lo, hi, r));
+        }
+    }
+    rails.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut next = rails.first()?.0;
+    let low = next.min(uv.y_min());
+    let mut gap = (iv(next) - iv(low)).hi;
+    for &(lo, hi, _) in &rails {
+        gap = gap.max((iv(lo) - iv(next)).hi);
+        next = next.max(hi);
+    }
+    gap = gap.max((iv(uv.y_max()) - iv(next)).hi);
+    let v = rates(
+        [d * minor, z * minor * iv(t.sense().sign())],
+        low,
+        next.max(uv.y_max()),
+        None,
+    )?;
+    let room = iv(allowed) - du - iv(gap) * iv(v.speed) - iv(v.jump);
+    if !room.is_finite() || room.lo <= 0. {
+        return None;
+    }
+    for (_, _, r) in rails {
+        super::paid(budget, stop)(1)?;
+        if !crate::gaps::trim_within(r, room.lo, zone, budget, stop).ok()? {
+            return None;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::FRAC_1_SQRT_2 as W;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+        VertexId, VertexRecord,
+    };
+    use scx_curve::Curve;
+    use scx_num::{
+        extent1d::Extent1d,
+        frame::{Frame, Sense},
+        units::Length,
+        vector3d::Point3,
+    };
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Torus;
+
+    fn knots(degree: usize) -> KnotVector {
+        KnotVector::new(
+            degree,
+            [0., 1.]
+                .into_iter()
+                .flat_map(|x| core::iter::repeat_n(x, degree + 1))
+                .collect(),
+        )
+        .unwrap()
+    }
+    // A 45-degree meridian at U=0. One side sweeps it over 45 degrees
+    // and the other translates it by (-.3, +/-2, 0). On the positive
+    // side a point of radius A returns to the torus at 0.6A/4.09.
+    fn sheets(sign: f64) -> (Brep, EdgeId) {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let vertex = |d: &mut Draft, p: [f64; 3]| {
+            d.add_vertex(VertexRecord::new(Point3::from_array(p)))
+                .unwrap()
+        };
+        let range = Extent1d::new(0., 1.).unwrap();
+        let edge = |d: &mut Draft, points: Vec<[f64; 3]>, weights, ends: [VertexId; 2]| {
+            let curve = Curve::Nurbs(
+                NurbsCurve::new(knots(points.len() - 1), points, weights)
+                    .unwrap()
+                    .into(),
+            );
+            d.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve,
+                    interval: range,
+                },
+                ends,
+            ))
+            .unwrap()
+        };
+        let row = [[5., 0., 0.], [5., 0., W / (1. + W)], [4. + W, 0., W]];
+        let weights = || vec![1., (1. + W) * 0.5, (1. + W) * 0.5];
+        let ends = [row[0], row[2]].map(|p| vertex(&mut d, p));
+        let shared = edge(&mut d, row.to_vec(), Some(weights()), ends);
+        for sweep in [true, false] {
+            let mut first = row;
+            let mut ends = ends;
+            let mut wt = weights();
+            if !sweep {
+                first.reverse();
+                ends.reverse();
+                wt.reverse();
+            }
+            let last = first.map(|[x, _, z]| {
+                if sweep {
+                    [W * x, W * x, z]
+                } else {
+                    [x - 0.3, 2. * sign, z]
+                }
+            });
+            let (surface, u, v) = if sweep {
+                let mm = Length::from_mm;
+                (
+                    Surface::Torus(
+                        Torus::new(Frame::WORLD, mm(4.), mm(1.), Sense::Forward).unwrap(),
+                    ),
+                    0.125,
+                    0.125,
+                )
+            } else {
+                let net = Net::new(2, 3, first.into_iter().chain(last).collect()).unwrap();
+                let grid = Net::new(2, 3, wt.repeat(2)).unwrap();
+                (
+                    Surface::Nurbs(
+                        NurbsSurface::new(knots(1), knots(2), net, Some(grid))
+                            .unwrap()
+                            .into(),
+                    ),
+                    1.,
+                    1.,
+                )
+            };
+            let [r, s] = [last[0], last[2]].map(|p| vertex(&mut d, p));
+            let side = |d: &mut Draft, i: usize, vertices| {
+                let p = first[i];
+                let q = last[i];
+                if sweep {
+                    let mid = [p[0], p[0] * W / (1. + W), p[2]];
+                    edge(
+                        d,
+                        vec![p, mid, q],
+                        Some(vec![1., (1. + W) * 0.5, (1. + W) * 0.5]),
+                        vertices,
+                    )
+                } else {
+                    edge(d, vec![p, q], None, vertices)
+                }
+            };
+            let bottom = side(&mut d, 0, [ends[0], r]);
+            let top = side(&mut d, 2, [ends[1], s]);
+            let end = edge(&mut d, last.to_vec(), Some(wt), [r, s]);
+            let mut uses = Vec::new();
+            for (id, reverse, start, finish) in [
+                (bottom, false, [0., 0.], [u, 0.]),
+                (end, false, [u, 0.], [u, v]),
+                (top, true, [0., v], [u, v]),
+                (shared, true, [0., 0.], [0., v]),
+            ] {
+                let flip = id == shared && !sweep;
+                let sense = if reverse == flip {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                let line = NurbsCurve::new(
+                    knots(1),
+                    if flip {
+                        vec![finish, start]
+                    } else {
+                        vec![start, finish]
+                    },
+                    None,
+                )
+                .unwrap();
+                uses.push(EdgeUse::new(
+                    id,
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(line.into()),
+                        interval: range,
+                    },
+                ));
+            }
+            d.add_face(FaceRecord::new(
+                surface,
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        }
+        (d.finish(&doc).map_err(|e| e.cause).unwrap().0, shared)
+    }
+
+    #[test]
+    fn a_refused_batch_does_not_spend_the_other_share() {
+        let mut budget = Budget::new(2 * WORK);
+        assert!(
+            limited(&mut budget, |share| {
+                share.charge(WORK - 1).ok()?;
+                share.charge(4096).ok()
+            })
+            .is_none()
+        );
+        assert_eq!(budget.remaining(), WORK);
+        assert!(limited(&mut budget, |_| Some(())).is_none());
+        assert_eq!(budget.remaining(), WORK);
+        budget.charge(WORK).unwrap();
+    }
+
+    #[test]
+    fn a_meridian_may_be_followed_by_a_real_crossing() {
+        for sign in [-1., 1.] {
+            let (body, edge) = sheets(sign);
+            let mut faces = body.faces();
+            let a = faces.next().unwrap();
+            let b = faces.next().unwrap();
+            let stop = Stop::new();
+            for (a, b) in [(a, b), (b, a)] {
+                let test =
+                    |budget: &mut Budget, stop: &Stop| prove(a, b, edge, 1e-5, 1e-5, budget, stop);
+                let mut used = Budget::unlimited();
+                assert_eq!(test(&mut used, &stop).is_some(), sign < 0.);
+                if sign < 0. {
+                    let mut short = Budget::new(used.used() - 1);
+                    assert!(test(&mut short, &stop).is_none());
+                }
+                assert!(test(&mut Budget::new(0), &stop).is_none());
+                let cancel = Stop::new();
+                cancel.set();
+                assert!(test(&mut Budget::unlimited(), &cancel).is_none());
+            }
+            let doc = Document::with_resolution(body.resolution());
+            let found = crate::faces_cross(
+                &body,
+                &mut Cx::new(
+                    &doc,
+                    &Settings::new(),
+                    &mut Scratch::default(),
+                    &stop,
+                    &NoTrace,
+                ),
+            )
+            .unwrap();
+            if sign > 0. {
+                assert!(
+                    found
+                        .list
+                        .iter()
+                        .any(|e| matches!(e, crate::Finding::FacesCross { .. })),
+                    "{found:?}"
+                );
+            } else {
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
+                    "{found:?}"
+                );
+            }
+        }
+    }
+}

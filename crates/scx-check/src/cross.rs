@@ -3307,6 +3307,22 @@ fn pair<'n, 'b: 'n>(
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
     }
+    if apart
+        && tied.is_none()
+        && let Some(&edge) = shared.first()
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Torus(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Torus(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::meridian::prove(a, b, edge, allowed, zone, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
     // "A procedural face's net"; row PF4833).
     let mut read_as_net = |f: Face<'b>, other: Face<'b>| {

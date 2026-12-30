@@ -2,6 +2,8 @@
 //! A planar shared trim can separate a cylindrical round from a
 //! spline corner, even at a pole where the spline collapses.
 
+pub(super) mod meridian;
+
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::{
