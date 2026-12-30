@@ -2560,9 +2560,12 @@ fn a_face_without_a_surface_may_have_an_inner_corner() {
     }
 }
 
+/// A face's polygons: the corners of each by number, and whether its bound keeps their way round.
+type Polygons = Vec<(Vec<usize>, bool)>;
+
 /// The box from the origin to (10, 20, 30) with the corner (10, 20, 30) raised by `off`, its six
 /// faces each one polygon.
-fn box_of_polygons(off: f64) -> (Vec<V>, Vec<Vec<(Vec<usize>, bool)>>) {
+fn box_of_polygons(off: f64) -> (Vec<V>, Vec<Polygons>) {
     let mut points: Vec<V> = (0..8).map(box_corner).collect();
     points[7][2] += off;
     let faces: [[usize; 4]; 6] = [
