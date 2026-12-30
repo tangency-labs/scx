@@ -176,7 +176,7 @@ fn area_of(b: &Brep) -> f64 {
 
 /// Every way the loop can be given: in each place, begun at each side, run either way, its
 /// curves run with the loop or every other one against it.
-fn every_way(sides: [Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
+fn every_way(sides: &[Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
     let mut out = Vec::new();
     for (n, place) in places().into_iter().enumerate() {
         for start in 0..4 {
@@ -202,7 +202,7 @@ fn every_way(sides: [Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
 /// plane with one edge a curve, however it is given. Its normal is the right-hand rule's about
 /// the loop as given, the one the four-sided patch of a loop has. Whether it lies on the plane
 /// (`Surface::Plane`) or on the four-sided patch is `plane`.
-fn is_its_region(sides: [Side; 4], want: f64, within: f64, plane: bool) {
+fn is_its_region(sides: &[Side; 4], want: f64, within: f64, plane: bool) {
     let curves = sides.iter().filter(|s| !matches!(s, Side::Apex(_))).count();
     for (what, place, sides, over) in every_way(sides) {
         let (b, f) = through(&sides, &place).unwrap_or_else(|e| panic!("{what}: {e:?}"));
@@ -243,7 +243,7 @@ fn is_its_region(sides: [Side; 4], want: f64, within: f64, plane: bool) {
 #[test]
 fn four_lines_with_an_inward_corner_are_the_face_inside_them() {
     let corners = [[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]];
-    is_its_region(lines(corners), 120.0, 1e-9, true);
+    is_its_region(&lines(corners), 120.0, 1e-9, true);
 }
 
 /// The same corners with a spline of two spans in place of the first line: it stays one edge. The
@@ -252,7 +252,7 @@ fn four_lines_with_an_inward_corner_are_the_face_inside_them() {
 fn a_spline_beside_an_inward_corner_stays_one_edge() {
     let mut sides = lines([[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]]);
     sides[0] = Side::Divided([[0.0, 0.0], [6.0, -5.0], [14.0, -5.0], [20.0, 0.0]]);
-    is_its_region(sides, 171.0, 1e-9, true);
+    is_its_region(&sides, 171.0, 1e-9, true);
 }
 
 /// The loop of scx#2715: a line, a cubic, an arc and a line, the corner between the cubic and
@@ -281,7 +281,7 @@ fn a_loop_of_lines_a_cubic_and_an_arc_with_an_inward_corner_is_the_face_inside_i
     ];
     let mut sides = drawn.map(back);
     sides.reverse();
-    is_its_region(sides, 474.902_559_450, 1e-6, true);
+    is_its_region(&sides, 474.902_559_450, 1e-6, true);
 }
 
 /// Four arcs of more than half a turn over the sides of the square of side 10, bulging out of
@@ -305,7 +305,7 @@ fn a_loop_whose_corners_all_point_in_is_the_face_inside_it() {
         Side::Arc(out, r, inward + open, sweep)
     });
     let want = 100.0 + 2.0 * r * r * (sweep - fmath::sin(sweep));
-    is_its_region(sides, want, 1e-8, true);
+    is_its_region(&sides, want, 1e-8, true);
 }
 
 /// Three sides and an apex: a cubic that leaves the corner (0, 0) away from the loop, so the
@@ -319,7 +319,7 @@ fn a_loop_of_three_sides_with_an_inward_corner_is_the_face_inside_it() {
         Side::Apex([0.0, 20.0]),
         Side::Line([0.0, 20.0], [0.0, 0.0]),
     ];
-    is_its_region(sides, 320.0, 1e-9, true);
+    is_its_region(&sides, 320.0, 1e-9, true);
 }
 
 /// Loops whose corners all point out keep the four-sided patch they had: four lines of area
@@ -329,11 +329,11 @@ fn a_loop_of_three_sides_with_an_inward_corner_is_the_face_inside_it() {
 fn loops_whose_corners_point_out_keep_their_patch() {
     let corners = [[0.0, 0.0], [20.0, 0.0], [14.0, 14.0], [0.0, 20.0]];
     let mut sides = lines(corners);
-    is_its_region(sides, 280.0, 1e-9, false);
+    is_its_region(&sides, 280.0, 1e-9, false);
     let t = PI / 3.0;
     let centre = [10.0, -20.0 * fmath::cos(0.5 * t)];
     sides[0] = Side::Arc(centre, 20.0, 0.5 * PI + 0.5 * t, -t);
-    is_its_region(sides, 280.0 - 200.0 * (t - fmath::sin(t)), 1e-6, false);
+    is_its_region(&sides, 280.0 - 200.0 * (t - fmath::sin(t)), 1e-6, false);
 }
 
 /// A corner that points in by less than the resolution is straight, and the loop keeps its
@@ -370,7 +370,7 @@ fn a_flat_loop_that_touches_itself_at_a_corner_is_refused() {
         ]
     };
     let ([a, b], [c, d]) = (lobe(1.0), lobe(-1.0));
-    for (what, place, sides, _) in every_way([a, b, c, d]) {
+    for (what, place, sides, _) in every_way(&[a, b, c, d]) {
         let e = through(&sides, &place).expect_err(&what);
         assert_eq!(e, BridgeError::Regions(2), "{what}");
     }
@@ -384,7 +384,7 @@ fn a_flat_loop_that_crosses_itself_is_refused() {
         [[0.0, 0.0], [10.0, 0.0], [0.0, 8.0], [10.0, 8.0]],
         [[0.0, 0.0], [10.0, 0.0], [2.0, 8.0], [6.0, 8.0]],
     ] {
-        for (what, place, sides, _) in every_way(lines(corners)) {
+        for (what, place, sides, _) in every_way(&lines(corners)) {
             let e = through(&sides, &place).expect_err(&what);
             assert!(
                 matches!(
