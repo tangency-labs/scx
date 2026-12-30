@@ -467,3 +467,71 @@ fn a_point_below_a_turned_block_is_outside_though_its_ray_passes_an_edge() {
         }
     }
 }
+
+/// A large cap can prune edge groups, but must keep every rim meeting the new point
+/// or the new ray, on a warmed body and again after a move with the same edge ids.
+#[test]
+fn the_perforated_cap_keeps_its_rim_and_its_budget() {
+    use scx_num::cert::Proofs;
+    use scx_testkit::bodies::made::{Hole, plate};
+
+    let holes: Vec<_> = (0..36)
+        .map(|i| Hole {
+            centre: [5.0 + f64::from(i % 6) * 10.0, 5.0 + f64::from(i / 6) * 10.0],
+            radius: 2.0,
+        })
+        .collect();
+    let made = plate(
+        &Frame::WORLD,
+        [60.0; 2],
+        Length::from_mm(6.0),
+        &holes,
+        &Document::default(),
+    )
+    .unwrap();
+    let mut body = made.body;
+    let shift = Vec3::new(1000.0, -2000.0, 300.0);
+    for moved in [false, true] {
+        let v = if moved {
+            body = turned(&body, &Affine::translation(shift));
+            shift
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        let solid = body.regions().find(|r| r.is_solid()).unwrap().id();
+        for hole in &holes {
+            let [x, y] = hole.centre;
+            let witness = |p, max, stop: &Stop| {
+                let mut b = Budget::new(max);
+                let r = scx_bodyq::classify_witness_under(&body, p, Proofs::Prove, &mut b, stop);
+                (r, b.used())
+            };
+            let stop = Stop::new();
+            for z in [3.0, 6.0] {
+                for dx in [-2.0 * C, 0.0, 2.0 * C] {
+                    let p = Point3::new(x + 2.0 + dx, y, z) + v;
+                    let (got, used) = witness(p, u64::MAX, &stop);
+                    if dx < 0.0 {
+                        assert_eq!(got, Ok(PointClass::In(RegionId::OUTSIDE)));
+                    } else if dx > 0.0 && z < 6.0 {
+                        assert_eq!(got, Ok(PointClass::In(solid)));
+                    } else {
+                        assert!(matches!(got, Ok(PointClass::On(_))));
+                    }
+                    assert_eq!(witness(p, used, &stop), (got, used));
+                    if used > 0 {
+                        assert!(matches!(
+                            witness(p, used - 1, &stop).0,
+                            Err(BodyqError::Exhausted { .. })
+                        ));
+                    }
+                }
+            }
+            stop.set();
+            assert_eq!(
+                witness(Point3::new(x, y, 3.0) + v, u64::MAX, &stop),
+                (Err(BodyqError::Cancelled), 0)
+            );
+        }
+    }
+}

@@ -60,7 +60,12 @@ pub(crate) fn on_kinds(
         {
             continue;
         }
-        edges.extend(face.uses().map(|u| u.edge().id()));
+        if asked == Asked::Witness {
+            // Only this read does not need the end vertices on their own records.
+            face.rim_candidates(&mut edges, |b| b.contains_point(p, 0.0));
+        } else {
+            edges.extend(face.uses().map(|u| u.edge().id()));
+        }
         if asked == Asked::Rim || on_face.is_some() {
             continue;
         }
