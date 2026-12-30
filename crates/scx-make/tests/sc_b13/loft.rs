@@ -623,25 +623,20 @@ fn twisted_squares_sharing_a_corner_to_within_the_zone_are_the_ruled_solid() {
 /// PF3059: a 20 x 10 rectangle on XY and a 15 x 10 one on XY turned 45 degrees about X, both
 /// from the origin along x: they share the side from the origin to (15, 0, 0) only, and the
 /// ruled wall between their sides on the x axis has no area (it runs along the line from
-/// (15, 0, 0) on to (20, 0, 0) and back). That wall is no face of a solid: refused by name.
-/// The pin builds it with that wall as a face of no area, which its own check fails
-/// (`bug:loft-wall-of-no-area-on-a-shared-side`); the solid between them, 618.71843353823 by
-/// the divergence theorem over the ruled walls, needs the caps' sides split where the shorter
-/// one ends.
+/// (15, 0, 0) on to (20, 0, 0) and back). That wall is no face of a solid: it is left out, and the
+/// first cap's side is split where the second's ends (issue 1477, `loft_shared_side.rs`; before
+/// that the loft was refused by name). The pin builds it with that wall as a face of no area, which
+/// its own check fails (`bug:loft-wall-of-no-area-on-a-shared-side`). The solid between them is
+/// 618.71843353823: 10 * 10 * sin(45) / 2 of cross-section by the mean width 17.5, and the same by
+/// the divergence theorem over the ruled walls.
 #[test]
-fn a_loft_between_rectangles_sharing_part_of_a_side_is_refused_by_name() {
+fn a_loft_between_rectangles_sharing_part_of_a_side_leaves_out_the_wall_of_no_area() {
     let a = Section::new(super::xy(), super::rect([0.0, 0.0], [20.0, 10.0]));
     let b = Section::new(tilted(PI / 4.0), super::rect([0.0, 0.0], [15.0, 10.0]));
-    let e = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).err();
-    assert!(
-        matches!(
-            e,
-            Some(scx_make::MakeError::Loft(
-                scx_make::loft::LoftError::Refused(_)
-            ))
-        ),
-        "{e:?}"
-    );
+    let body = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).unwrap().body;
+    assert_eq!(body.faces().count(), 5);
+    let v = volume(&body);
+    assert!((v - 618.718_433_538_23).abs() < 1e-9, "{v}");
 }
 
 /// `sections` circles of radius `radius` centred on an arc of radius `path` about Z turning

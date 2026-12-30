@@ -123,7 +123,9 @@ pub enum LoftRefusal {
         segment: usize,
     },
     /// A segment of a section has no length: an arc of no turn or no radius, a circle of no
-    /// radius, an elliptical arc of no turn or a cubic of no length.
+    /// radius or an elliptical arc of no turn, any of a section that is points only, or a curve of
+    /// one point in a section matched curve by curve whose partner has a length. Every other
+    /// segment that is one point within the resolution is left out.
     Degenerate {
         /// Which section.
         section: usize,
@@ -519,8 +521,11 @@ pub enum LoftRefusal {
     /// width passing through 0, or in walls alone such a flat wall itself (PF7471); or the whole
     /// wall runs through its own centre and back (PF7644).
     WallsCross {
-        /// About where on the skin: along the sections, and across them.
-        at: [f64; 2],
+        /// About where, in space.
+        place: Point3,
+        /// About by how much, in mm: how far one wall gets past the other before they part again,
+        /// or how wide what is turned round is.
+        by: f64,
         /// What crosses.
         how: Crossed,
         /// An angle to try at one end, where a solid loft's ends ask for angles and one was found,
@@ -604,7 +609,8 @@ pub enum LoftRefusal {
         count: usize,
     },
     /// A curve of a lofted sheet's section does not end where the next one starts, within the
-    /// resolution.
+    /// resolution, or no longer does once the curves between them that are points are left out; the
+    /// last of a closed section's then is to end where the first starts.
     Gap {
         /// Which section.
         section: usize,
@@ -643,7 +649,8 @@ pub enum LoftRefusal {
     /// than that. A wall where neither is settled is built and owes
     /// [`Owed::FlatWallFold`](scx_num::cert::Owed::FlatWallFold) (PF6572). A loft's solid is refused so where a wall with no area
     /// touches a corner the sections share, or a wall collapses onto a curve the sections share
-    /// in some bands only (PF3059).
+    /// in some bands only (PF3059). And where a wall's sides all lie on one line, unless the wall
+    /// does too and its two sections share a stretch of it (issue 1477).
     Folded {
         /// The parameters of the skin at the wall's low corner.
         at: [f64; 2],
@@ -660,10 +667,17 @@ pub enum LoftRefusal {
     },
     /// The ruled walls between two sections in parallel planes, paired as matched, would fold
     /// through themselves (their normal turns over), from every start of a smooth section (the
-    /// pin's `LoftWallsFold`, #27055; sampled, `Owed::WallsFold`).
+    /// pin's `LoftWallsFold`, #27055). A fold inside a wall that is shown to be no deeper than the
+    /// resolution is not refused. The search is sampled: a loft that is built owes `Owed::WallsFold`,
+    /// for a fold may be missed.
     WallsFold {
         /// The first of the two sections.
         section: usize,
+        /// About where, in space: where they fold deepest.
+        place: Point3,
+        /// About how far they lie over themselves there, in mm: read at places. It may be less than the
+        /// resolution, where the fold is not shown to be.
+        by: f64,
     },
     /// A G1 sheet's crown ([`loft_sheet_planar_g1`](super::loft_sheet_planar_g1)) is not a
     /// number from -0.9 to 3 (the pin's range).
@@ -1347,29 +1361,33 @@ impl fmt::Display for LoftError {
                 place.z
             ),
             Self::Refused(LoftRefusal::WallsCross {
-                at: [u, v],
-                how: Crossed::Walls,
-                apart: Some(Apart { end, angle }),
-            }) => write!(
-                f,
-                "the loft walls cross between sections, near u = {u}, v = {v}: try {} degrees at the loft's {}",
-                two_figures(angle.to_degrees()),
-                end.name()
-            ),
-            Self::Refused(LoftRefusal::WallsCross { at: [u, v], how, .. }) => match how {
-                Crossed::Walls => write!(
-                    f,
-                    "the loft walls cross between sections, near u = {u}, v = {v}: where an end asks an angle or a strength, a smaller one may keep them apart"
-                ),
-                Crossed::Width => write!(
-                    f,
-                    "a flat wall of the loft turns round between sections: its width goes through 0, near u = {u}, v = {v}"
-                ),
-                Crossed::Centre => write!(
-                    f,
-                    "the loft wall runs through its own centre and back between sections, near v = {v}"
-                ),
-            },
+                place,
+                by,
+                how,
+                apart,
+            }) => {
+                let (by, Point3 { x, y, z }) = (two_figures(*by), place);
+                match (how, apart) {
+                    (Crossed::Walls, Some(Apart { end, angle })) => write!(
+                        f,
+                        "the loft walls cross between sections, by about {by} mm near ({x}, {y}, {z}): try {} degrees at the loft's {}",
+                        two_figures(angle.to_degrees()),
+                        end.name()
+                    ),
+                    (Crossed::Walls, None) => write!(
+                        f,
+                        "the loft walls cross between sections, by about {by} mm near ({x}, {y}, {z}): where an end asks an angle or a strength, a smaller one may keep them apart"
+                    ),
+                    (Crossed::Width, _) => write!(
+                        f,
+                        "a flat wall of the loft turns round between sections: its width goes through 0 near ({x}, {y}, {z}), and is about {by} mm the other way round"
+                    ),
+                    (Crossed::Centre, _) => write!(
+                        f,
+                        "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm"
+                    ),
+                }
+            }
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,
                 "the loft is inside out: its first step runs against the rest of it"
@@ -1461,11 +1479,15 @@ impl fmt::Display for LoftError {
                     write!(f, "segments {a} and {b} of section {section} cross")
                 }
             }
-            Self::Refused(LoftRefusal::WallsFold { section }) => write!(
+            Self::Refused(LoftRefusal::WallsFold { section, place, by }) => write!(
                 f,
-                "the loft's walls would fold through themselves between sections {} and {}",
+                "the loft's walls would fold through themselves between sections {} and {}, by about {} mm near ({}, {}, {})",
                 section + 1,
-                section + 2
+                section + 2,
+                two_figures(*by),
+                place.x,
+                place.y,
+                place.z
             ),
             Self::Refused(LoftRefusal::Folded { at: [u, v] }) => write!(
                 f,
@@ -1672,6 +1694,8 @@ impl scx_brep::Located for LoftError {
         match self {
             Self::Refused(
                 LoftRefusal::PassesThrough { place, .. }
+                | LoftRefusal::WallsCross { place, .. }
+                | LoftRefusal::WallsFold { place, .. }
                 | LoftRefusal::RailMeetsMiddle { place, .. },
             ) => place.loci(),
             _ => Vec::new(),

@@ -190,7 +190,12 @@ pub(crate) fn part(
 ) -> Result<(Vec<Stretch>, f64), BuildError> {
     let mut of = Directrix {
         work: Work::on(ex, *budget),
-        source: Source::of_space(ex, context),
+        // A disc is held against the points of the file's own curves, so none is read that is made of
+        // others.
+        source: Source {
+            locals: None,
+            ..Source::of_space(ex, context)
+        },
         made: Pieces::new(),
         near: near(context),
         allowed,
@@ -304,7 +309,7 @@ impl Directrix<'_> {
             self.step(listed, cx)?;
             break;
         }
-        Ok(self.source.curve(id)?)
+        Ok(self.source.reader.curve(id)?)
     }
 
     /// The part of a curve with no ends, `round` one that closes.

@@ -5,7 +5,8 @@
 //! the next bodies) and `scx_surfacing::law_up_to_body` (a law extension up to a body).
 //!
 //! The walls are a sheet whose generators run `along` from its start edges. Each body in the
-//! way is imprinted on them ([`imprint`], sections only), and a piece of the walls is kept
+//! way is imprinted on them. Walls take sections alone. An extension also stops at a
+//! sheet's rim or join lying across it. A piece of the walls is kept
 //! when it is reached from the start edges without crossing an edge a body cut. Every edge a
 //! kept piece shares with a body must then be proved to have that piece behind it, against
 //! `along` ([`side()`]): a piece that lies past a cut over any part of it runs on beside the
@@ -54,7 +55,7 @@ use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use crate::imprint_op::{imprint_telling, imprint_with_slits};
+use crate::imprint_op::{Lines, imprint_telling, imprint_with_slits};
 use crate::{BooleanError, NoItems};
 
 /// Where the walls start and which way they run.
@@ -289,10 +290,114 @@ fn stopped_at(
     }
     let units = u64::try_from(bodies.len() + start.edges.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
+    match reach {
+        Reach::Walls => {
+            let from = (start.edges, along);
+            stopped_by(walls, from, reach, bodies, Lines::Sections, budget, cx)
+        }
+        Reach::Extension { .. } => {
+            let first: BTreeSet<EdgeId> = start.edges.iter().copied().collect();
+            let made = sections_if_refused(walls, |of, before, lines| {
+                if lines == Lines::Sections || before.is_some() {
+                    cx.trace.event(Event::Phase("stop.again"));
+                }
+                let Some(c) = before else {
+                    return stopped_by(of, (start.edges, along), reach, bodies, lines, budget, cx);
+                };
+                let mut starts = Vec::new();
+                for e in of.edges().map(Edge::id) {
+                    cx.stop.check().map_err(halted(Phase::Params))?;
+                    budget.charge(1).map_err(spent(Phase::Params))?;
+                    if piece_of(c, e, &first) {
+                        starts.push(e);
+                    }
+                }
+                stopped_by(of, (&starts, along), reach, bodies, lines, budget, cx)
+            });
+            made.map(|m| with_work(m, budget.used()))
+        }
+    }
+}
 
+/// `made`, its work what all the looks behind it spent together.
+fn with_work(mut made: Stop, spent: u64) -> Stop {
+    match &mut made {
+        Stop::Clear { work } => *work = spent,
+        Stop::Stopped(done) => done.report.work = spent,
+    }
+    made
+}
+
+/// Whether `e` is one of `of`, or a piece of one by `changes`.
+fn piece_of(changes: &Changes, e: EdgeId, of: &BTreeSet<EdgeId>) -> bool {
+    match changes.edges.origins(e) {
+        None => of.contains(&e),
+        Some(o) => {
+            let mut from = o.as_slice().iter();
+            from.any(|x| matches!(x, Origin::Edge(g) if of.contains(g)))
+        }
+    }
+}
+
+/// What `by` finds on `walls` with the edges of sheets counted. An edge that lies on the extension
+/// without parting it (the rim of a tube standing on it, or an edge on the original itself) stops
+/// nothing, but it refuses the cut: then the sections alone decide, also that nothing stops the
+/// extension. Where they refuse it too, the first refusal stands.
+///
+/// An imprint that fails doesn't say whether an edge would have parted the extension, as where an
+/// edge runs along a section of another sheet of the body. What the sections leave ends on that
+/// section, so the edges are looked at once more on it: `by` takes a sheet and, for one already
+/// cut, its changes. Only an edge that parts it, or a look that finds none, is an answer.
+///
+/// A look that runs out of budget or is stopped, also inside an imprint, ends the search.
+fn sections_if_refused(
+    walls: &Brep,
+    mut by: impl FnMut(&Brep, Option<&Changes>, Lines) -> Result<Stop, Error>,
+) -> Result<Stop, Error> {
+    let ends = |e: &Error| matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled);
+    let parts_not = |e: &Error| {
+        matches!(
+            e.cause,
+            StopCause::PartialShadow(_) | StopCause::CutsOriginal { .. }
+        )
+    };
+    let first = match by(walls, None, Lines::Extension) {
+        Err(e) if ends(&e) => return Err(e),
+        Err(e) if parts_not(&e) || matches!(e.cause, StopCause::Imprint { .. }) => e,
+        found => return found,
+    };
+    let cut = match by(walls, None, Lines::Sections) {
+        Ok(Stop::Stopped(cut)) if !parts_not(&first) => cut,
+        Ok(found) if parts_not(&first) => return Ok(found),
+        Err(second) if ends(&second) => return Err(second),
+        _ => return Err(first),
+    };
+    match by(&cut.body, Some(&cut.changes), Lines::Extension) {
+        Ok(Stop::Stopped(mut nearer)) => {
+            nearer.changes = cut.changes.then(nearer.changes, &nearer.body, |op| op);
+            Ok(Stop::Stopped(nearer))
+        }
+        Ok(Stop::Clear { .. }) => Ok(Stop::Stopped(cut)),
+        Err(third) if parts_not(&third) => Ok(Stop::Stopped(cut)),
+        Err(third) if ends(&third) => Err(third),
+        Err(_) => Err(first),
+    }
+}
+
+/// [`stopped_at`] by the `lines` the bodies write, from the edges `starts` along the unit-sized
+/// `along`.
+fn stopped_by(
+    walls: &Brep,
+    (starts, along): (&[EdgeId], Vec3<f64>),
+    reach: Reach<'_>,
+    bodies: &[&Brep],
+    lines: Lines,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Stop, Error> {
     if let Reach::Extension { original } = reach {
         for (k, body) in bodies.iter().enumerate() {
-            let (done, _) = imprint_telling(original, body, budget, cx)
+            let (done, _) = imprint_telling(original, body, lines, budget, cx)
                 .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
             if done
                 .changes
@@ -313,7 +418,7 @@ fn stopped_at(
     let mut ending: Vec<(usize, &Brep)> = Vec::new();
     for (k, &body) in bodies.iter().enumerate() {
         cx.stop.check().map_err(halted(Phase::Imprint))?;
-        let (done, dropped) = imprint_telling(&cur, body, budget, cx)
+        let (done, dropped) = imprint_telling(&cur, body, lines, budget, cx)
             .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
         if dropped {
             ending.push((k, body));
@@ -357,7 +462,7 @@ fn stopped_at(
             .origins(e)
             .is_none_or(|o| o.as_slice().iter().any(|x| matches!(x, Origin::Edge(_))))
     };
-    let starts: BTreeSet<EdgeId> = start.edges.iter().copied().collect();
+    let starts: BTreeSet<EdgeId> = starts.iter().copied().collect();
     let is_start = |e: EdgeId| {
         starts.contains(&e)
             || changes.edges.origins(e).is_some_and(|o| {
@@ -587,12 +692,37 @@ pub fn stop_extension(
     body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
-    cx.own_budget(|budget, cx| {
-        stop_extension_on(long, original, seeds, far, along, body, budget, cx)
-    })
+    // the notes of every look are the result's, as in `stop_at_bodies`
+    let mark = cx.scratch.owed_mark();
+    let mut out = cx.own_budget(|budget, cx| {
+        let made = sections_if_refused(long, |of, before, lines| {
+            if lines == Lines::Sections || before.is_some() {
+                cx.trace.event(Event::Phase("stop.again"));
+            }
+            cx.stop.check().map_err(halted(Phase::Params))?;
+            let Some(c) = before else {
+                return stop_extension_on(of, original, seeds, far, along, body, lines, budget, cx);
+            };
+            let read = u64::try_from(of.faces().len() + of.edges().len()).unwrap_or(u64::MAX);
+            budget.charge(read).map_err(spent(Phase::Params))?;
+            // Cut at the body, `long` ends at the section.
+            let seeds: Vec<FaceId> = seeded(of, c, seeds);
+            let far: Vec<EdgeId> = of
+                .edges()
+                .map(Edge::id)
+                .filter(|&e| !of_long(c, e))
+                .collect();
+            stop_extension_on(of, original, &seeds, &far, along, body, lines, budget, cx)
+        });
+        made.map(|m| with_work(m, budget.used()))
+    })?;
+    if let Stop::Stopped(done) = &mut out {
+        done.report.warnings = settle(&mut done.body, cx.scratch, mark);
+    }
+    Ok(out)
 }
 
-/// [`stop_extension`] on `budget`.
+/// [`stop_extension`] by the `lines` the body writes, on `budget`, before its notes are settled.
 #[allow(clippy::too_many_arguments)] // the public call's, and its budget
 fn stop_extension_on(
     long: &Brep,
@@ -601,6 +731,7 @@ fn stop_extension_on(
     far: &[EdgeId],
     along: Option<Vec3<f64>>,
     body: &Brep,
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
@@ -614,10 +745,9 @@ fn stop_extension_on(
     {
         return Err(fail(Phase::Params, StopCause::NotOfExtension));
     }
-    let mark = cx.scratch.owed_mark();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
-    let (first, _) = imprint_telling(original, body, budget, cx)
+    let (first, _) = imprint_telling(original, body, lines, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if first
         .changes
@@ -634,7 +764,7 @@ fn stop_extension_on(
         changes,
         kept,
         dropped,
-    }) = imprinted_kept(long, body, seeds, budget, cx)?
+    }) = imprinted_kept(long, body, seeds, lines, budget, cx)?
     else {
         return Ok(Stop::Clear {
             work: budget.used(),
@@ -682,7 +812,7 @@ fn stop_extension_on(
             )?;
         }
     }
-    let (mut out, last) =
+    let (out, last) =
         without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Phase::Select, StopCause::Build))?;
     if dropped {
         sampled |= none_inside(&out, Some(original), &[(0, body)], &against, budget, cx)?;
@@ -691,9 +821,8 @@ fn stop_extension_on(
         // Sampled: the side at the pin's seven fractions only (Owed doc).
         cx.scratch.owe(Owed::ExtensionSide, None);
     }
-    let warnings = settle(&mut out, cx.scratch, mark);
     let changes = changes.then(last, &out, |op| op);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
+    let report = Report::empty(budget.used());
     Ok(Stop::Stopped(Box::new(Done::new(out, changes, report))))
 }
 
@@ -1417,7 +1546,7 @@ struct Imprinted {
     dropped: bool,
 }
 
-/// `long` imprinted by `body` (sections only), and its pieces joined to the faces `seeds` (or
+/// `long` imprinted by `body` (sections and sheet edges), its pieces joined to `seeds` (or
 /// pieces of them) across `long`'s own edges, never across a section: the pin's imprint and
 /// `regions_at` of `stop_extension` and `faces_met_first`. `None` where the imprint changes
 /// nothing.
@@ -1425,27 +1554,17 @@ fn imprinted_kept(
     long: &Brep,
     body: &Brep,
     seeds: &[FaceId],
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let (done, dropped) = imprint_telling(long, body, budget, cx)
+    let (done, dropped) = imprint_telling(long, body, lines, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if done.changes.is_empty() {
         return Ok(None);
     }
     let (cur, changes) = (done.body, done.changes);
-    let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
-    let starts: Vec<FaceId> = cur
-        .faces()
-        .map(scx_brep::Face::id)
-        .filter(|&id| match changes.faces.origins(id) {
-            None => seeded.contains(&id),
-            Some(o) => o
-                .as_slice()
-                .iter()
-                .any(|x| matches!(x, Origin::Face(g) if seeded.contains(g))),
-        })
-        .collect();
+    let starts = seeded(&cur, &changes, seeds);
     let kept = joined_to(&cur, &changes, starts);
     Ok(Some(Imprinted {
         cur,
@@ -1453,6 +1572,21 @@ fn imprinted_kept(
         kept,
         dropped,
     }))
+}
+
+/// The faces of `cur` that are `seeds`, or pieces of them by `changes`.
+fn seeded(cur: &Brep, changes: &Changes, seeds: &[FaceId]) -> Vec<FaceId> {
+    let seeds: BTreeSet<FaceId> = seeds.iter().copied().collect();
+    cur.faces()
+        .map(scx_brep::Face::id)
+        .filter(|&id| match changes.faces.origins(id) {
+            None => seeds.contains(&id),
+            Some(o) => o
+                .as_slice()
+                .iter()
+                .any(|x| matches!(x, Origin::Face(g) if seeds.contains(g))),
+        })
+        .collect()
 }
 
 /// The faces of `cur` (`long` imprinted, `changes`) joined to the faces `starts` across

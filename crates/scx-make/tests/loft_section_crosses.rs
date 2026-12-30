@@ -235,10 +235,13 @@ fn a_refusal_counts_the_segments_left_out() {
     assert_crosses(got, 0, [2, 5], "a point between too");
 }
 
-/// An arc 2e-6 long closed over the ray it starts on is no crossing: the loft is refused for
-/// the edge that short, both ways round, as with the gap the other way.
+/// An arc 2e-6 long closed over the ray it starts on is no crossing, and shorter than the
+/// resolution it is no side either (issue 1477): it is left out, both ways round, as with the gap
+/// the other way, and the block over the other sides is built. (It was refused for the edge that
+/// short.) The section's area is the shoelace sum over the other sides, 4 to within the 7e-6 its
+/// first corner is off.
 #[test]
-fn a_short_arc_closed_past_its_start_is_refused_as_short() {
+fn a_short_arc_closed_past_its_start_is_left_out() {
     for next in [-2e-6, 2e-6] {
         let c = [
             p(1.000_006, next),
@@ -252,9 +255,19 @@ fn a_short_arc_closed_past_its_start_is_refused_as_short() {
         let sides = c.windows(2).map(|w| Segment::line(w[0], w[1]));
         let drawn: Vec<Segment> = [arc].into_iter().chain(sides).collect();
         let back: Vec<Segment> = drawn.iter().rev().map(Segment::reversed).collect();
+        let twice: f64 = (0..5)
+            .map(|i| (c[i], c[(i + 1) % 5]))
+            .map(|(a, b)| a.x * b.y - a.y * b.x)
+            .sum();
         for drawn in [drawn, back] {
-            let e = made(&[at(0.0, drawn.clone()), at(20.0, drawn)], &Loft::new()).unwrap_err();
-            assert!(format!("{e:?}").contains("EdgeTooShort"), "{next}: {e:?}");
+            let body = made(&[at(0.0, drawn.clone()), at(20.0, drawn)], &Loft::new()).unwrap();
+            assert_eq!(body.faces().count(), 7, "{next}");
+            let accuracy = RelAccuracy::new(1e-9).unwrap();
+            let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+            let got = volume(&body, accuracy, &mut scratch, &mut budget, &Stop::new());
+            let v = got.unwrap().value;
+            let want = 20.0 * 0.5 * twice.abs();
+            assert!((v - want).abs() < 2e-4, "{next}: {v} {want}");
         }
     }
 }

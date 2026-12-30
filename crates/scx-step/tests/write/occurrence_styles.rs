@@ -822,11 +822,49 @@ const SHEETS: &str = include_str!("../data/local_spline_style.step");
 fn a_bad_control_point_cannot_colour_or_hide_a_face_on_another_sheet() {
     use scx_step::{BuildError, LocalSplineFault};
 
-    for bad_point in [false, true] {
+    // The same patch as a complex instance.
+    let complex = SHEETS
+        .replace(
+            "=LOCALLY_REFINED_SPLINE_SURFACE('',(",
+            "=(BOUNDED_SURFACE() GEOMETRIC_REPRESENTATION_ITEM() LOCALLY_REFINED_SPLINE_SURFACE((",
+        )
+        .replace(
+            ".F.,.F.,.F.,((0.,1.),(0.,1.)));",
+            ".F.,.F.,.F.,((0.,1.),(0.,1.))) REPRESENTATION_ITEM('') SURFACE());",
+        );
+    assert!(complex.contains("SURFACE());"));
+    // An edge of the face on a locally refined curve, simple and complex.
+    const LINE: &str = "#104=LINE('',#100,#103);";
+    assert!(SHEETS.contains(LINE));
+    let own = "(#901,#902),(0.,1.),(#100,#120),(1.,1.),.F.,.LR_B_SPLINE.,.F.,(0.,1.)";
+    let curved = SHEETS.replace(
+        LINE,
+        &format!("#104=LOCALLY_REFINED_SPLINE_CURVE('',{own});"),
+    );
+    let complex_curve = SHEETS.replace(
+        LINE,
+        &format!(
+            "#104=(BOUNDED_CURVE() CURVE() GEOMETRIC_REPRESENTATION_ITEM()
+LOCALLY_REFINED_SPLINE_CURVE({own}) REPRESENTATION_ITEM(''));"
+        ),
+    );
+    let surface = ("(#910,#911,#912,#913)", "(#1012,#911,#912,#913)");
+    let curve = ("(#100,#120)", "(#1012,#120)");
+    for (sheets, (good, bad), bad_point) in [
+        (SHEETS, surface, false),
+        (SHEETS, surface, true),
+        (complex.as_str(), surface, false),
+        (complex.as_str(), surface, true),
+        (curved.as_str(), curve, false),
+        (curved.as_str(), curve, true),
+        (complex_curve.as_str(), curve, false),
+        (complex_curve.as_str(), curve, true),
+    ] {
         for context in [10, 1010] {
-            let mut text = SHEETS.replace("(#9006),#10)", &format!("(#9006),#{context})"));
+            let mut text = sheets.replace("(#9006),#10)", &format!("(#9006),#{context})"));
             if bad_point {
-                text = text.replace("(#910,#911,#912,#913)", "(#1012,#911,#912,#913)");
+                assert!(text.contains(good));
+                text = text.replace(good, bad);
             }
             let ex = parse(&text).unwrap().exchange;
             let look = presentation(&ex);
@@ -857,6 +895,11 @@ fn a_bad_control_point_cannot_colour_or_hide_a_face_on_another_sheet() {
                     BuildError::LocalSpline {
                         face: 12,
                         surface: 920,
+                        cause: LocalSplineFault::Support,
+                        ..
+                    } | BuildError::LocalCurve {
+                        user: 106,
+                        curve: 104,
                         cause: LocalSplineFault::Support,
                         ..
                     }

@@ -453,6 +453,8 @@ struct Split<'a, 'b> {
     primitives: &'b BTreeMap<(usize, usize), super::Solid>,
     /// Sweeps follow the same part as primitives. Each shares its original exchange.
     sweeps: &'b BTreeMap<(usize, usize), super::Sweep>,
+    /// Trees too.
+    trees: &'b BTreeMap<(usize, usize), super::Tree>,
     /// Only the structure file has paths. Borrow them until writing that file.
     occurrence_styles: &'b [super::OccurrenceStyle],
     /// The meshes of all files.
@@ -562,6 +564,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 face_names: opts.face_names.clone(),
                 primitives: BTreeMap::new(),
                 sweeps: BTreeMap::new(),
+                trees: BTreeMap::new(),
                 occurrence_styles: Vec::new(),
                 meshes: Vec::new(),
                 scans: Vec::new(),
@@ -572,6 +575,7 @@ impl<'a, 'b> Split<'a, 'b> {
             },
             primitives: &opts.primitives,
             sweeps: &opts.sweeps,
+            trees: &opts.trees,
             occurrence_styles: &opts.occurrence_styles,
             meshes: &opts.meshes,
             scans: &opts.scans,
@@ -643,6 +647,10 @@ impl<'a, 'b> Split<'a, 'b> {
         own.sweeps = gather(asked, stopped, |(&(_, body), sweep)| {
             Some(((0, body), sweep.clone()))
         })?;
+        let asked = self.trees.range((pi, 0)..=(pi, usize::MAX));
+        own.trees = gather(asked, stopped, |(&(_, body), tree)| {
+            Some(((0, body), tree.clone()))
+        })?;
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
@@ -700,6 +708,9 @@ impl<'a, 'b> Split<'a, 'b> {
         })?;
         own.sweeps = gather(self.sweeps, stopped, |(&at, sweep)| {
             (!self.external.contains_key(&at.0)).then(|| (at, sweep.clone()))
+        })?;
+        own.trees = gather(self.trees, stopped, |(&at, tree)| {
+            (!self.external.contains_key(&at.0)).then(|| (at, tree.clone()))
         })?;
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.

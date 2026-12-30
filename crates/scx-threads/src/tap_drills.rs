@@ -56,6 +56,7 @@ use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::num::{fraction_name, half_up_repr, hundredths, mm_as_written, py_round_int};
+use crate::text::single_spaced;
 use crate::types::{Diameter, Inches, Side, checked_in_range};
 use crate::{metric, pipe, unified};
 
@@ -960,7 +961,7 @@ impl Series {
     /// The table by its name (case and spacing are ignored).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Series> {
-        let wanted = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = single_spaced(name);
         Series::ALL
             .into_iter()
             .find(|s| s.name().eq_ignore_ascii_case(&wanted))
@@ -1118,7 +1119,7 @@ impl Class {
     /// The class by its name (case and spacing are ignored; `1B/2B` and `2B` also name table A3.1).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Class> {
-        let wanted = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = single_spaced(name);
         if ["1B/2B", "1B, 2B", "2B", "1B", "A3.1"]
             .iter()
             .any(|n| n.eq_ignore_ascii_case(&wanted))

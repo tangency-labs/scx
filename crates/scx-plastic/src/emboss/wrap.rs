@@ -448,6 +448,52 @@ fn paying<'p>(
     }
 }
 
+/// The whole turns, `turn` long, that the stretch `own` of arc length is moved back by to lie nearest
+/// `wall`, one no longer than a turn: on no other can it lie inside, or reach in where it does not on this
+/// one. None for a stretch with no end.
+fn turns_back(own: (f64, f64), wall: (f64, f64), turn: f64) -> f64 {
+    let k = (0.5 * ((own.0 + own.1) - (wall.0 + wall.1)) / turn).round();
+    if k.is_finite() { k } else { 0.0 }
+}
+
+/// The turns of a wall on which profiles are looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turns {
+    /// The one they are drawn on.
+    Drawn,
+    /// That of a profile near as it is drawn ([`reaches_round`]).
+    Near,
+    /// Every one.
+    Every,
+}
+
+/// Whether some profile's outer loop, laid by `laid`, reaches on any turn into the angles `wall` round a wall
+/// of radius `r`. With `near`, only one that comes near as it is drawn does, as an inferred wall is looked
+/// for: within half a turn of the line of contact, or as far as the wall's angles go from there.
+// perf: a unit a segment
+fn reaches_round(
+    laid: &Laid,
+    regions: &[Region],
+    wall: (f64, f64),
+    r: f64,
+    near: bool,
+    pay: &mut Pay<'_>,
+) -> Result<bool, BodyqError> {
+    let (turn, (lo, hi)) = (TAU * r, (wall.0 * r, wall.1 * r));
+    for region in regions {
+        pay(region.outer().segments().len() as u64)?;
+        let (a, b) = laid.region_extent(region, 0);
+        if near && (a >= hi.max(PI * r) || b <= lo.min(-PI * r)) {
+            continue;
+        }
+        let back = turns_back((a, b), (lo, hi), turn) * turn;
+        if a - back < hi && b - back > lo {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether some profile's outer loop, laid by `laid`, reaches into `(lo, hi)` along the arc length
 /// (`which = 0`) or height.
 // perf: a unit a segment
@@ -475,6 +521,9 @@ struct Search<'a> {
     e: &'a CylinderEmboss<'a>,
     tol: f64,
     near: &'a scx_bodyq::Near,
+    /// Whether a wall is inferred: only one that a profile comes near as it is drawn is one
+    /// ([`reaches_round`]).
+    near_only: bool,
 }
 
 /// What is known of a wall's outline.
@@ -497,8 +546,6 @@ struct Candidate {
     outline: Outline,
     /// How the first profiles lie to its outline, as far as they were asked for.
     lies: Vec<Lies>,
-    /// Whether the profiles reach it.
-    reached: Option<bool>,
     /// Where the pick is to it.
     held: Option<Held>,
 }
@@ -511,7 +558,6 @@ impl Candidate {
             rectangular,
             outline: Outline::Unasked,
             lies: Vec::new(),
-            reached: None,
             held: None,
         }
     }
@@ -551,20 +597,22 @@ impl Candidate {
     }
 
     /// Whether some profile reaches the wall, as far as is known: one whose outline is not read is not
-    /// known to be missed.
-    fn reached(&mut self, s: &Search<'_>, pay: &mut Pay<'_>) -> Result<bool, BodyqError> {
-        if let Some(known) = self.reached {
-            return Ok(known);
-        }
-        let reached = self.reach(s, pay)?;
-        self.reached = Some(reached);
-        Ok(reached)
-    }
-
-    fn reach(&mut self, s: &Search<'_>, pay: &mut Pay<'_>) -> Result<bool, BodyqError> {
+    /// known to be missed. The wall's angles are held to the profiles on the turns `on`.
+    fn reached(
+        &mut self,
+        s: &Search<'_>,
+        on: Turns,
+        pay: &mut Pay<'_>,
+    ) -> Result<bool, BodyqError> {
         let w = self.wall;
-        let around = (w.angles.0 * w.r, w.angles.1 * w.r);
-        if !reaches(&self.laid, s.e.regions, 0, around, pay)? {
+        let there = if on == Turns::Drawn {
+            let around = (w.angles.0 * w.r, w.angles.1 * w.r);
+            reaches(&self.laid, s.e.regions, 0, around, pay)?
+        } else {
+            let near = on == Turns::Near;
+            reaches_round(&self.laid, s.e.regions, w.angles, w.r, near, pay)?
+        };
+        if !there {
             return Ok(false);
         }
         if let Some(up) = self.heights(s, pay)?
@@ -622,6 +670,15 @@ impl Candidate {
     }
 }
 
+/// Whether the walls lie round one axis by `tol`: a profile then lies as far round each of them.
+fn coaxial(walls: &[Candidate], tol: f64) -> bool {
+    walls.windows(2).all(|pair| {
+        let [a, b] = pair else { return true };
+        let ([a, b], tol) = ([a.wall, b.wall], tol * 10.0);
+        a.axis.cross(b.o - a.o).length() <= tol && a.axis.cross(b.axis).length() * a.r <= tol
+    })
+}
+
 /// Every wall the sketch touches.
 ///
 /// # Errors
@@ -637,7 +694,9 @@ fn candidates(s: &Search<'_>, pay: &mut Pay<'_>) -> Result<Vec<Candidate>, Bodyq
     Ok(out)
 }
 
-/// Of `candidates`, the wall the profiles reach, named by the pick where several do.
+/// Of `candidates`, the wall the profiles reach, named by the pick where several do. Of several, those reached
+/// where the profiles are drawn come first. Else walls round one axis are looked at on every turn, and others
+/// within half a turn alone, as a profile is not taken farther round to another part.
 ///
 /// A pick strictly inside the outline of a wall that is read settles for that one over a wall at the same radius
 /// whose outline is not read. That is a preference, not a proof that the pick is on no other: it is held to a
@@ -651,7 +710,6 @@ fn candidates(s: &Search<'_>, pay: &mut Pay<'_>) -> Result<Vec<Candidate>, Bodyq
 fn chosen_wall(
     s: &Search<'_>,
     mut candidates: Vec<Candidate>,
-    qualify: bool,
     pay: &mut Pay<'_>,
 ) -> Result<Found, EmbossError> {
     let halted = |why| fail(Stage::Params, EmbossCause::Fit(why));
@@ -659,13 +717,27 @@ fn chosen_wall(
     // Several walls of one radius can touch the plane (a turned part's walls either side of a
     // groove): those the profiles cannot reach are not candidates.
     if candidates.len() > 1 {
-        let mut left = Vec::new();
-        for mut c in candidates {
-            if c.reached(s, pay).map_err(halted)? {
-                left.push(c);
+        let further = if !s.near_only && coaxial(&candidates, s.tol) {
+            Turns::Every
+        } else {
+            Turns::Near
+        };
+        for on in [Turns::Drawn, further] {
+            let mut reached = Vec::new();
+            for c in &mut candidates {
+                reached.push(c.reached(s, on, pay).map_err(halted)?);
+            }
+            if on != Turns::Drawn || reached.contains(&true) {
+                let mut reached = reached.into_iter();
+                candidates.retain(|_| reached.next() == Some(true));
+                break;
             }
         }
-        candidates = left;
+    } else if s.near_only
+        && let Some(c) = candidates.first_mut()
+        && !c.reached(s, Turns::Near, pay).map_err(halted)?
+    {
+        return Ok(Found::NoMatch);
     }
     if candidates.len() > 1
         && let Some(at) = s.e.at
@@ -686,9 +758,6 @@ fn chosen_wall(
         return Err(fail(Stage::Params, EmbossCause::AmbiguousWall));
     }
     let mut c = last;
-    if qualify && !c.reached(s, pay).map_err(halted)? {
-        return Ok(Found::NoMatch);
-    }
     let w = c.wall;
     pay(s.body.faces().len().min(WHOLE_FACES) as u64).map_err(halted)?;
     let whole = complete_wall(s.body, &w, s.tol);
@@ -832,24 +901,50 @@ fn place(
     let mut span = (f64::INFINITY, f64::NEG_INFINITY);
     let mut off = Vec::new();
     let mut within = Vec::new();
-    // The turn of a partial wall the profiles are on: one bend takes them all.
-    let mut turn = None;
+    // The turn of the wall the first profile is on, and whether another is on a different one. One bend takes
+    // them all, of what lies within one turn.
+    let (mut turn, mut turns) = (None, false);
+    let goes_round = read.is_none() && w.angles.1 - w.angles.0 >= TAU - tol / w.r;
     for (i, reg) in e.regions.iter().enumerate() {
         let profile = i + 1;
         let no = |cause| Err(fail(Stage::Params, cause));
+        // A wall that is a rectangle in angle and height is looked at on the one turn the profile can be on.
+        let mut back = 0.0;
+        if read.is_none() {
+            let own = [0, 1].map(|which| laid.region_extent(reg, which));
+            back = turns_back(own[0], (xlo, xhi), TAU * w.r);
+            if back != 0.0 && !outline::readable(own, &laid, tol) {
+                return no(EmbossCause::Unsettled { profile, at: None });
+            }
+        }
+        let moved = back * TAU * w.r;
         for s in segments(reg) {
             let (s0, s1) = laid.extent(s, 0);
             let (z0, z1) = laid.extent(s, 1);
             // The whole curve, not only its ends, stays clear of the seam and the ends.
-            if read.is_none() && (s0 <= xlo || s1 >= xhi || z0 <= lo + tol || z1 >= hi - tol) {
+            if read.is_none()
+                && (s0 - moved <= xlo || s1 - moved >= xhi || z0 <= lo + tol || z1 >= hi - tol)
+            {
                 return no(EmbossCause::CrossesEdge { profile });
             }
             span = (span.0.min(s0), span.1.max(s1));
         }
         // Or of every edge of a partial wall's boundary (a cut's as well).
-        match read.and_then(|r| Some((r, r.lies.get(i)?))) {
+        let lies = read.and_then(|r| Some((r, r.lies.get(i)?)));
+        let on = match lies {
+            None => Some(back),
+            Some((_, Lies::On { turn, .. })) => Some(*turn),
+            Some(_) => None,
+        };
+        turns |= on.is_some_and(|k| *turn.get_or_insert(k) != k);
+        // Either side of the seam of a wall that goes all the way round they lie side by side, whichever turn
+        // each is on.
+        if turns && !(goes_round && span.1 - span.0 < TAU * w.r - tol) {
+            return no(EmbossCause::OtherTurn { profile });
+        }
+        match lies {
             None => within.push(Within::default()),
-            Some((read, Lies::On { turn: k, round })) if *turn.get_or_insert(*k) == *k => {
+            Some((read, Lies::On { round, .. })) => {
                 within.push(
                     within::read(
                         body,
@@ -864,7 +959,6 @@ fn place(
                     .map_err(|cause| fail(Stage::Params, cause))?,
                 );
             }
-            Some((_, Lies::On { .. })) => return no(EmbossCause::OtherTurn { profile }),
             Some((_, Lies::Crosses)) => return no(EmbossCause::CrossesEdge { profile }),
             Some((_, Lies::Unknown)) => return no(EmbossCause::Unsettled { profile, at: None }),
             Some((_, Lies::Off)) => {
@@ -990,6 +1084,12 @@ fn bent_prism(
 /// The profiles wrapped round the cylindrical wall the sketch plane touches, raised or sunk
 /// by `depth` with an exact radial depth, joined to or cut from `body` in one Boolean.
 ///
+/// Where the plane touches one cylinder only, a profile's distance from the line of contact is a length
+/// round the wall, however far beside the cylinder it is drawn: 100 mm at a radius of 10 mm is 10 radians,
+/// which is the same place as 10 radians less one whole turn. Between several walls, and where the wall is
+/// found by the sketch alone ([`infer_cylinder_emboss`]), only a wall the profiles come near as they are
+/// drawn counts, within half a turn of its line of contact.
+///
 /// A window of a partial wall that a profile is drawn round stays open (Brett, D105), and each face at its
 /// sides is named by a [`WarningKind::ProfileClipped`]. Raised, the opening goes on through the added height
 /// square to the wall. Sunk, the window's own sides go on down to the floor.
@@ -1007,9 +1107,9 @@ fn bent_prism(
 /// round it, nor a plane's cut across it); a depth through
 /// the axis or the sleeve's other wall ([`EmbossCause::DepthPastRadius`]); a pick off the
 /// wall ([`EmbossCause::Pick`]); a profile past the wall's seam or ends
-/// ([`EmbossCause::CrossesEdge`]); on a partial wall, a profile clear of it
-/// ([`EmbossCause::NotFitting`]), on another turn of it than the first
-/// ([`EmbossCause::OtherTurn`]) or not known to be either ([`EmbossCause::Unsettled`]), raised
+/// ([`EmbossCause::CrossesEdge`]), on another turn of the wall than the first
+/// ([`EmbossCause::OtherTurn`]) or not known to be on it ([`EmbossCause::Unsettled`]); on a
+/// partial wall, a profile clear of it ([`EmbossCause::NotFitting`]), raised
 /// material that runs into the body or sunk material that breaks out of it
 /// ([`EmbossCause::Meets`]); the bend's, the extrude's and the Boolean's refusals.
 /// [`EmbossCause::Fit`] where the work ran out or was stopped while the walls were read, and
@@ -1030,10 +1130,11 @@ pub fn emboss_cylinder(
             e,
             tol,
             near: &near,
+            near_only: false,
         };
         let walls =
             candidates(&s, &mut pay).map_err(|why| fail(Stage::Params, EmbossCause::Fit(why)))?;
-        let found = chosen_wall(&s, walls, false, &mut pay)?;
+        let found = chosen_wall(&s, walls, &mut pay)?;
         drop(pay);
         let Found::Wall(w, bounds, whole, read) = found else {
             return Err(fail(Stage::Params, EmbossCause::NoWall));
@@ -1182,10 +1283,72 @@ fn meets(
         .any(|f| from.get(&f.id()).copied() != Some(true)))
 }
 
+/// Whether the sketch plane touches an outside wall from inside, its normal into the material, the wrong way
+/// round for a wrap of profiles that reach the wall: on which turns, the one they are drawn on before others.
+fn faces_wall(
+    body: &Brep,
+    e: &CylinderEmboss<'_>,
+    near: &scx_bodyq::Near,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Turns>, EmbossError> {
+    let halted = |why| fail(Stage::Params, EmbossCause::Fit(why));
+    let mut found = None;
+    let n = Vec3::from(e.plane.z());
+    for f in body.faces() {
+        pay(1).map_err(halted)?;
+        let Some((o, axis, r, true)) = cylinder_of(body, f.id()) else {
+            continue;
+        };
+        let Ok(scx_bodyq::Wrap::Frame(wf)) = scx_bodyq::wall_frame(
+            n,
+            e.plane.origin() - o,
+            axis,
+            Length::from_mm(r),
+            false,
+            near,
+        ) else {
+            continue;
+        };
+        if wf.radial.dot(n) >= 0.0 {
+            continue;
+        }
+        let radial = wf.radial;
+        let round = axis.cross(radial);
+        // the wall's angles seen from there
+        let seen = wall_angles(body, f.id(), o, axis, radial, round, pay).map_err(halted)?;
+        if let Some((from, to)) = seen {
+            let laid = Laid::new(&e.plane, o, round, axis);
+            let around = (from * r, to * r);
+            let on = if reaches(&laid, e.regions, 0, around, pay).map_err(halted)? {
+                Turns::Drawn
+            } else if found.is_none()
+                && reaches_round(&laid, e.regions, (from, to), r, true, pay).map_err(halted)?
+            {
+                Turns::Near
+            } else {
+                continue;
+            };
+            let up = axial_bounds(body, f.id(), o, axis, pay).map_err(halted)?;
+            if up
+                .map_or(Ok(true), |up| reaches(&laid, e.regions, 1, up, pay))
+                .map_err(halted)?
+            {
+                found = Some(on);
+                if on == Turns::Drawn {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Whether the sketch qualifies a cylindrical wall for [`emboss_cylinder`], without building
 /// it: `Some((face, at))` with a point `at` of the first profile's outline as it is laid on the
 /// wall face, which names the wall when saved as the pick; `None`
-/// when no wall the sketch touches is reached by the profiles within half a turn of where it does.
+/// when no wall the sketch touches is reached by the profiles within half a turn of where it does, or farther
+/// on where the wall goes on from there without its seam. Where it touches several walls and none is reached,
+/// the answer is [`EmbossCause::NoWall`].
 ///
 /// # Errors
 ///
@@ -1205,62 +1368,32 @@ pub fn infer_cylinder_emboss(
     let mut pay = paying(&mut budget, cx.stop);
     let (tol, near) = tolerance(body, cx, &mut pay)?;
     let halted = |why| fail(Stage::Params, EmbossCause::Fit(why));
-    // The plane touching an outside wall from inside (its normal into the material) is the
-    // wrong way round for a wrap the profiles reach.
-    let n = Vec3::from(e.plane.z());
-    for f in body.faces() {
-        pay(1).map_err(halted)?;
-        let Some((o, axis, r, true)) = cylinder_of(body, f.id()) else {
-            continue;
-        };
-        let Ok(scx_bodyq::Wrap::Frame(wf)) = scx_bodyq::wall_frame(
-            n,
-            e.plane.origin() - o,
-            axis,
-            Length::from_mm(r),
-            false,
-            &near,
-        ) else {
-            continue;
-        };
-        if wf.radial.dot(n) >= 0.0 {
-            continue;
-        }
-        let (radial, pay) = (wf.radial, &mut pay);
-        let round = axis.cross(radial);
-        // the wall's angles seen from there
-        let seen = wall_angles(body, f.id(), o, axis, radial, round, pay).map_err(halted)?;
-        if let Some((from, to)) = seen {
-            let laid = Laid::new(&e.plane, o, round, axis);
-            let around = (from * r, to * r);
-            if !reaches(&laid, e.regions, 0, around, pay).map_err(halted)? {
-                continue;
-            }
-            let up = axial_bounds(body, f.id(), o, axis, pay).map_err(halted)?;
-            if up
-                .map_or(Ok(true), |up| reaches(&laid, e.regions, 1, up, pay))
-                .map_err(halted)?
-            {
-                return Err(fail(Stage::Params, EmbossCause::Facing));
-            }
-        }
+    let facing = faces_wall(body, e, &near, &mut pay)?;
+    if facing == Some(Turns::Drawn) {
+        return Err(fail(Stage::Params, EmbossCause::Facing));
     }
     let s = Search {
         body,
         e,
         tol,
         near: &near,
+        near_only: true,
     };
     let walls = candidates(&s, &mut pay).map_err(halted)?;
-    if walls.is_empty() {
-        return Ok(None);
-    }
-    let found = chosen_wall(&s, walls, true, &mut pay)?;
-    drop(pay);
-    let (w, bounds, whole, read) = match found {
-        Found::Wall(w, b, s, o) => (w, b, s, o),
-        Found::NoMatch => return Ok(None),
+    let found = if walls.is_empty() {
+        Found::NoMatch
+    } else {
+        chosen_wall(&s, walls, &mut pay)?
     };
+    let Found::Wall(w, bounds, whole, read) = found else {
+        // Nothing to wrap on: the profiles may reach a wall the wrong way round on another turn.
+        return if facing.is_some() {
+            Err(fail(Stage::Params, EmbossCause::Facing))
+        } else {
+            Ok(None)
+        };
+    };
+    drop(pay);
     let w = *w;
     let p = place(
         body,
@@ -1386,6 +1519,7 @@ mod tests {
             e,
             tol,
             near: &near,
+            near_only: qualify,
         };
         let (mut budget, stop) = (Budget::new(limit), Stop::new());
         let (mut asked, mut most) = (0, 0);
@@ -1401,7 +1535,7 @@ mod tests {
         };
         let found = candidates(&s, &mut pay)
             .map_err(|why| fail(Stage::Params, EmbossCause::Fit(why)))
-            .and_then(|walls| chosen_wall(&s, walls, qualify, &mut pay));
+            .and_then(|walls| chosen_wall(&s, walls, &mut pay));
         drop(paid);
         let found = found.map_err(|e| match e {
             crate::FeatureError::Op { cause, .. } => cause,
