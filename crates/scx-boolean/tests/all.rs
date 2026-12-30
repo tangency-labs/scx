@@ -75,6 +75,7 @@ mod far_trim_sign;
 mod far_window_mass;
 mod figure_eight_far;
 mod fitted_pcurves;
+mod flush_corner;
 mod flush_joins;
 mod given;
 mod graze_side;
