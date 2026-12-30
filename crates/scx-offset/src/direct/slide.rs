@@ -574,7 +574,7 @@ pub(super) fn slide_with(
     if let Some(cell) = saved
         && cell.get().is_none()
     {
-        let _ = cell.set(Box::new(plan));
+        let _already_filled = cell.set(Box::new(plan));
     }
     Ok(out)
 }

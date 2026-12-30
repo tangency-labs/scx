@@ -1145,7 +1145,7 @@ fn search<T>(
     if let Some(cell) = empty
         && matches!(result, Some(None))
     {
-        let _ = cell.set(budget.used() - before);
+        let _already_filled = cell.set(budget.used() - before);
     }
     Ok(result.flatten())
 }
