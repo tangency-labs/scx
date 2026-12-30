@@ -532,8 +532,15 @@ impl<'a> Edgewise<'a> {
             return Some(());
         }
         match self.curve {
+            // Knot density alone says nothing about either normal. On
+            // analytic and procedural charts the ordinary turning runs
+            // can certify many spans at once, even on a long screw sweep.
             Curve::Nurbs(c)
-                if self.lo >= c.domain().min()
+                if self
+                    .legs
+                    .iter()
+                    .any(|leg| matches!(leg.surface, Surface::Nurbs(_)))
+                    && self.lo >= c.domain().min()
                     && self.hi <= c.domain().max()
                     && c.points().len() > c.degree() + 1 =>
             {
@@ -3169,6 +3176,41 @@ mod tests {
                 assert_eq!(budget.used(), 7 + told);
             }
         }
+    }
+
+    /// Refining only an edge gives neither incident chart more detail.
+    /// The planes have constant normals. The ordinary enclosure proves
+    /// the entire interval within a small grant, regardless of the number
+    /// of knots in the line's exact spline representation.
+    #[test]
+    fn a_refined_edge_between_planes_keeps_its_small_grant() {
+        use super::{Verdict, Why};
+
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 2).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        let (lo, hi) = (w.lo, w.hi);
+        let at = |i| lo + (hi - lo) * f64::from(i) / 128.;
+        let mut knots = vec![lo];
+        knots.extend((0..=128).map(at));
+        knots.push(hi);
+        let poles = (0..=128).map(|i| w.curve.point(at(i)).to_array()).collect();
+        let spline = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), poles, None).unwrap(),
+        ));
+        w.curve = &spline;
+        w.kinks = kinks(&spline, lo, hi);
+        w.bends = bends(&spline, lo, hi);
+        let mut work = Budget::new(8);
+        assert_eq!(w.certify(&[0], &mut work, &Stop::new()), Verdict::Kept);
+        assert!((1..=8).contains(&work.used()));
+        assert!(matches!(
+            w.certify(&[0], &mut Budget::new(0), &Stop::new()),
+            Verdict::Open {
+                why: Why::Exhausted,
+                ..
+            }
+        ));
     }
 
     /// An edge of a block, one use straight along a net of 4,096 spans in the other face's own
