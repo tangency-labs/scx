@@ -181,6 +181,27 @@ fn a_wall_moved_past_folds_too_close_to_part_is_right_or_refused() {
     }
 }
 
+/// A distance that is no number passes no fold, and one without end all of them: there is no last stage. Both are
+/// refused by name, as with a roof that does not fold.
+#[test]
+fn a_wall_moved_by_no_finite_distance_past_folds_is_refused() {
+    for by in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let it = (false, -12.0, 0.3, RISING, by);
+        let given = body(it, Way::PlanFirst);
+        let wall = wall_of(&given, it);
+        let offset = run(Proofs::Prove, |cx| {
+            offset_faces(&given, &[(wall, mm(by))], Join::Extend, cx)
+        });
+        let moved = run(Proofs::Prove, |cx| {
+            direct::move_faces(&given, &[wall], Motion::Offset(mm(by)), cx)
+        });
+        for error in [offset.unwrap_err(), moved.unwrap_err()] {
+            let error = format!("{error:?}");
+            assert!(error.contains("NotFinite"), "{by}: {error}");
+        }
+    }
+}
+
 /// A sloping top raised past both ends of the wall beside it leaves the top over that wall standing: it is no fold. All
 /// walls are upright, so 4 up adds 4 times the plan of 10 x 12.
 #[test]
