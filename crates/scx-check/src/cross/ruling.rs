@@ -699,6 +699,7 @@ pub(super) fn near_trim(
 
 mod controls;
 mod outside;
+pub(super) mod ribbon;
 mod sectorplane;
 /// Squared length of the rational trigonometric pair, enclosing
 /// all four rounded rotations of the cylinder's unit quarter.
