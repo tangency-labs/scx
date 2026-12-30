@@ -326,6 +326,7 @@ pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, NoItems,
     OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_step, blend_with,
+    blend_with_rims,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

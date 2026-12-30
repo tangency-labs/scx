@@ -323,3 +323,129 @@ fn resolved(width: Length, zone: f64) -> bool {
     width.mm().is_finite()
         && crate::too_small::setback_below_resolution([width.mm(); 2], zone).is_none()
 }
+
+// Closed smooth loops have no end placements or corner records. Keep
+// the chain in the order of its first selected edge. Every edge refers
+// to the same face on that loop, as reflected by the draft's lineage.
+pub(crate) fn closed(
+    body: &Brep,
+    asks: &[crate::BlendAsk],
+    opts: &crate::BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::Blended>, crate::InsertError> {
+    use crate::InsertError;
+    let Some((selected, distance)) = selection(body, asks, opts, cx) else {
+        return Ok(None);
+    };
+    let mut trial = scx_brep::op::Scratch::new();
+    let candidate = construct(
+        body,
+        &selected,
+        distance,
+        &mut Cx::new(cx.doc, cx.settings, &mut trial, cx.stop, cx.trace),
+    );
+    cx.scratch.note_charged(trial.charged());
+    match candidate {
+        Ok(strip) => Ok(Some(strip)),
+        Err(e) if e.kind() == ErrorKind::Exhausted => Err(InsertError::Exhausted(Exhausted {
+            limit: cx.settings.budget,
+        })),
+        Err(e) if e.kind() == ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+fn selection(
+    body: &Brep,
+    asks: &[crate::BlendAsk],
+    opts: &crate::BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<(Vec<Vec<EdgeId>>, Length)> {
+    use crate::{Chamfer, Size};
+    use scx_surface::{Surface, blend::Section};
+    let [ask] = asks else {
+        return None;
+    };
+    let (Size::Chamfer(Chamfer::Equal(distance)), Section::Chord) = (&ask.size, ask.section) else {
+        return None;
+    };
+    if ask.edges.len() < 2
+        || !resolved(*distance, body.resolution().zone().mm())
+        || opts != &crate::BlendOptions::default()
+        || !cx.proves()
+        || cx.stop.is_set()
+    {
+        return None;
+    }
+    let mut caps = Vec::new();
+    let mut selected: Vec<Vec<EdgeId>> = Vec::new();
+    for &id in &ask.edges {
+        let e = body.edge(id)?;
+        if e.fins().len() != 2
+            || !e
+                .uses()
+                .any(|u| matches!(u.face().surface(), Surface::Nurbs(_)))
+        {
+            return None;
+        }
+        let cap = e
+            .uses()
+            .find(|u| matches!(u.face().surface(), Surface::Plane(_)))?
+            .face()
+            .id();
+        if let Some(i) = caps.iter().position(|&c| c == cap) {
+            selected.get_mut(i)?.push(id);
+        } else {
+            if caps.len() >= 2 {
+                return None;
+            }
+            caps.push(cap);
+            selected.push(vec![id]);
+        }
+    }
+    Some((selected, *distance))
+}
+
+fn construct(
+    body: &Brep,
+    selected: &[Vec<EdgeId>],
+    distance: Length,
+    cx: &mut Cx<'_>,
+) -> Result<crate::Blended, Error> {
+    use crate::{Blended, Chain, MadeBlend, MadeFace};
+    let mut left = cx.budget();
+    let mut prepared = cx.metered(&mut left, |cx| RimChamfer::new(body, selected, cx))?;
+    let mut orders = Vec::new();
+    for (p, ids) in prepared.plans.iter().zip(selected) {
+        let mut order = p.ordered.clone();
+        let start = order
+            .iter()
+            .position(|e| Some(e) == ids.first())
+            .ok_or(Error::InvalidSelection)?;
+        order.rotate_left(start);
+        if !Chain::new(body, &order)
+            .map_err(|_| Error::InvalidSelection)?
+            .is_closed()
+        {
+            return Err(Error::InvalidSelection);
+        }
+        orders.push(order);
+    }
+    let sizes = vec![distance; orders.len()];
+    let done = cx.metered(&mut left, |cx| {
+        prepared.apply(&sizes, &scx_algo::executor::Serial, cx)
+    })?;
+    let (_, rims) = prepared.current.ok_or(Error::InvalidSelection)?;
+    let mut made = Vec::new();
+    for (chain, (rim, order)) in rims.iter().zip(orders).enumerate() {
+        let face = rim.layout.sheet;
+        made.extend(order.into_iter().map(|edge| MadeFace {
+            face,
+            edge,
+            chain,
+            ask: 0,
+            blend: MadeBlend::RimChamfer { distance },
+        }));
+    }
+    Ok(Blended::new(done, made, Vec::new()))
+}

@@ -247,6 +247,12 @@ pub struct MadeFace {
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a made face, and nearly every one is `Rolled`: a box would save nothing
 pub enum MadeBlend {
+    /// A closed ruled end strip with both feet held in each normal section.
+    /// One made face record per spine, all naming the same periodic face.
+    RimChamfer {
+        /// The length held on both supports.
+        distance: Length,
+    },
     /// The ball between two supports: the blend definition.
     Rolled(Blend),
     /// The ball on one support and an edge (the edge roll, [`crate::on_edge`]).
@@ -269,7 +275,7 @@ impl MadeBlend {
     pub const fn rolled(&self) -> Option<&Blend> {
         match self {
             Self::Rolled(b) => Some(b),
-            Self::OnEdge(_) | Self::Filled { .. } => None,
+            Self::OnEdge(_) | Self::Filled { .. } | Self::RimChamfer { .. } => None,
         }
     }
 
@@ -281,6 +287,7 @@ impl MadeBlend {
             Self::Rolled(b) => b.exact(),
             Self::OnEdge(e) => e.round.clone(),
             Self::Filled { round, .. } => Some(round.clone()),
+            Self::RimChamfer { .. } => None,
         }
     }
 
@@ -291,6 +298,7 @@ impl MadeBlend {
             Self::Rolled(b) => b.section(),
             Self::OnEdge(e) => e.section,
             Self::Filled { .. } => scx_surface::blend::Section::Circle,
+            Self::RimChamfer { .. } => scx_surface::blend::Section::Chord,
         }
     }
 
@@ -301,6 +309,7 @@ impl MadeBlend {
             Self::Rolled(b) => b.size().clone(),
             Self::OnEdge(e) => e.size.clone(),
             Self::Filled { size, .. } => size.clone(),
+            Self::RimChamfer { distance } => scx_surface::blend::Size::Chords([*distance; 2]),
         }
     }
 }
@@ -3424,11 +3433,41 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_choice(body, asks, opts, false, cx)
+}
+
+/// Like [`blend_with`], opting into one periodic ruled face per complete
+/// smooth spline rim for equal-distance chamfers in proof mode. See
+/// [`crate::RimChamfer`] for the geometric requirements. Other selections
+/// use the ordinary construction. A failed trial counts against the
+/// operation's budget. Use [`blend_with`] to retain its exact budget
+/// thresholds and per-edge topology.
+///
+/// # Errors
+///
+/// As for [`blend_with`]. Exhaustion and cancellation during a trial
+/// never select an alternative topology.
+pub fn blend_with_rims(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    blend_choice(body, asks, opts, true, cx)
+}
+
+fn blend_choice(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    rims: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let (read, spent) = by_distance(body, asks, cx)?;
     let Some(read) = read else {
-        return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
+        return after_spending(spent, cx, |cx| blend_said(body, asks, opts, rims, cx));
     };
-    after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
+    after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, rims, cx))
         .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
 }
@@ -3457,12 +3496,13 @@ fn blend_said(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    rims: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
     let before = cx.scratch.charged();
-    let mut made = step_within(body, asks, opts, cx)?;
+    let mut made = step_chosen(body, asks, opts, rims, cx)?;
     // a foot passed and not kept (row PF7858) is said, whatever route built the blend; the
     // read is the operation's own, so a budget that ends in it does not drop what it would say
     let mut budget = cx.budget();
@@ -3586,11 +3626,59 @@ pub(crate) fn step_within(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    step_chosen(body, asks, opts, false, cx)
+}
+
+fn step_chosen(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    rims: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     request_checked(body, asks, opts)?;
     if opts.end_at.is_empty() && !opts.ends.stops() {
         // no style asked: the rule before D166, at its own cost, its ends recorded for the caller
         let before = cx.scratch.charged();
-        let done = blend_unplaced(body, asks, opts, cx)?;
+        // A certified strip is an alternative construction only. It still
+        // goes through the request, overlap, placement, end and outcome
+        // checks of the operation. Leave the established diagnostic path
+        // intact whenever the strip cannot be proved.
+        let candidate = if rims {
+            crate::rim_chamfer::closed(body, asks, opts, cx)?
+        } else {
+            None
+        };
+        if before != u64::MAX && cx.scratch.charged() == u64::MAX {
+            return Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget,
+            }));
+        }
+        let done = if let Some(mut strip) = candidate
+            && matches!(
+                reading(before, cx, |budget, cx| bands_before(
+                    body,
+                    asks,
+                    opts,
+                    budget,
+                    Fits::Shared,
+                    cx
+                ))?,
+                Before::Clear
+            ) {
+            strip.done.report.work = cx.scratch.charged().saturating_sub(before);
+            strip
+        } else {
+            let read = cx.scratch.charged().saturating_sub(before);
+            if read == 0 {
+                blend_unplaced(body, asks, opts, cx)?
+            } else {
+                cx.stop.check()?;
+                let mut left = cx.budget();
+                left.record(read);
+                on_the_rest(left, read, cx, |cx| blend_unplaced(body, asks, opts, cx))?
+            }
+        };
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
         within_budget(before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
