@@ -180,7 +180,10 @@ fn a_loft_whose_walls_fold_for_every_start_is_refused() {
         assert!(
             matches!(
                 e,
-                MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { section: 0 }))
+                MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold {
+                    section: 0,
+                    ..
+                }))
             ),
             "{e:?}"
         );

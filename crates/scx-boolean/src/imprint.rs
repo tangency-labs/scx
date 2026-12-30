@@ -4181,9 +4181,11 @@ impl Build<'_> {
     /// their own end points stand apart by more than the zone across each one's direction at
     /// both vertices (across, not only along), each on one side of the other at both (about
     /// each vertex's normal), and
-    /// their curves are proved to share no point ([`Curve::proved_disjoint`]). Each then keeps
-    /// to that side of the other all along the lens, so the side their end points stand on at
-    /// either vertex is the side they lie on beyond it: one order at both ends. A merge that
+    /// their curves are proved farther apart than the edges' reach ([`Curve::proved_apart`]). Each
+    /// then keeps to that side of the other all along the lens, so the side their end points stand
+    /// on at either vertex is the side they lie on beyond it: one order at both ends. Curves that
+    /// only share no point keep no side: an edge lies off its face by up to its reach, and there
+    /// one passes over the other without meeting it. A merge that
     /// joined two curves apart by more than the zone at both ends leaves such a pair
     /// (`TvcMountC`'s face 60: a section `3e-5` to `4.3e-5` beside a NURBS edge between the
     /// edge's two vertices, its direction a hair across the edge's at one end and not at the
@@ -4286,13 +4288,16 @@ impl Build<'_> {
                         continue;
                     };
                     // A proof that fails otherwise proves nothing: no lens.
-                    let disjoint = match cp.proved_disjoint(*tp, cq, *tq, stop) {
+                    let held = |e| self.draft.edge(e).and_then(|e| recorded(e.accuracy()));
+                    let reach = self.ops.coincidence(held(p.edge), held(q.edge));
+                    let reach = Length::from_mm(reach);
+                    let apart = match cp.proved_apart(*tp, cq, *tq, reach, stop) {
                         Ok(d) => d,
                         Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
                         Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
                         Err(_) => false,
                     };
-                    if disjoint {
+                    if apart {
                         let (x, y) = (p.edge, q.edge);
                         out.insert(if x < y { [x, y] } else { [y, x] });
                     }

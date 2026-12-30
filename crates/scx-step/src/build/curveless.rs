@@ -169,8 +169,10 @@ impl Reading<'_> {
         let around = hull.finish();
         let mut surfaces = Vec::with_capacity(2);
         for (face, surface) in [(*fa, *sa), (*fb, *sb)] {
-            let (trimmed, loss) = geom::refined::on_face(ex, &mut self.reader, face, surface, rec)?;
-            let rounding = geom::refined::rounding(loss);
+            let (trimmed, given) = self
+                .locals
+                .on_face(ex, &mut self.reader, face, surface, rec)?;
+            let rounding = given.moved;
             let rec = &mut geom::refined::remaining(rec, rounding);
             let (read, _) = geom::untrimmed(&trimmed);
             let reach_box = geom::reaches(read).then_some(around).flatten();

@@ -8,11 +8,8 @@
 //! `scx_check` at import scope; the part is never changed.
 //!
 //! Not ported here (in `coord` test gaps): the section faces' foot blend records after the
-//! joins (scx's records of a bead's faces are a separate row), and the pin's
-//! `a_profile_gap_past_the_tolerance_is_refused_where_the_walls_offsets_pass`: leaning walls
-//! are built (a sheared prism, [`leaning_walls`], as `extrude` sweeps along the frame's
-//! normal only) and refused `WallNotSquare` by their offsets; no lean found passes the
-//! offsets and fails the turned profile's gap, which `corner.rs`'s unit test reaches.
+//! joins (scx's records of a bead's faces are a separate row). Leaning walls are a sheared
+//! prism ([`leaning_walls`]), as `extrude` sweeps along the frame's normal only.
 
 #![allow(
     clippy::unwrap_used,
@@ -1065,6 +1062,66 @@ fn beads_round_an_outside_corner_mitre_when_asked() {
                 assert!(got > 0.0, "{theta} h {h}");
             }
         }
+    }
+}
+
+/// Two beads of different legs round an outside corner can't be mitred, whichever is the larger one; the
+/// same two wrap.
+#[test]
+fn beads_of_different_legs_round_an_outside_corner_are_not_mitred() {
+    for theta in [60.0_f64, 90.0, 120.0] {
+        let part = outside(theta);
+        let edges = joints(&part, theta, false);
+        for legs in [[L, 1.5 * L], [1.5 * L, L]] {
+            let js: Vec<_> = edges.iter().copied().zip(legs).collect();
+            let welds = |met| try_welds_as(&part, &js, 0.0, &BeadRun::whole(), met);
+            let why = refused_at_origin(welds(OutsideCorner::Mitre));
+            assert_eq!(why, CornerWhy::LegsDiffer, "{theta} {legs:?}");
+            assert_eq!(
+                welds(OutsideCorner::Wrap).unwrap().len(),
+                1,
+                "{theta} {legs:?}"
+            );
+        }
+    }
+}
+
+/// Mitred, two walls may lean by less than the fit together. A crowned bead's section widens the gap
+/// between the two past the fit where a flat one's stays within it.
+#[test]
+fn a_crowned_mitre_at_a_wall_that_just_leans_misses_the_other_section() {
+    let part = outside_leaning((0.00197, 0.0));
+    let e = joints(&part, 90.0, false);
+    let js = [(e[0], L), (e[1], L)];
+    let mitred = |h| try_welds_as(&part, &js, h, &BeadRun::whole(), OutsideCorner::Mitre);
+    assert_eq!(mitred(0.0).unwrap().len(), 1);
+    assert_eq!(refused_at_origin(mitred(1.0)), CornerWhy::TurnedGap);
+}
+
+/// A block's corner on top of a rod: the floor is the rod, no plane to turn about, wrapped or mitred.
+#[test]
+fn an_outside_corner_on_a_round_floor_is_refused() {
+    let radius = 40.0;
+    let d = doc();
+    let at = Frame::new(Point3::new(-25.0, 0.0, -radius), Vec3::X, Vec3::Z).unwrap();
+    let rod = scx_make::cylinder(&at, mm(radius), mm(50.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let foot = Frame::new(Point3::new(0.0, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let ring = [(0.0, 0.0), (15.0, 0.0), (15.0, 12.0), (0.0, 12.0)];
+    let block = prism(
+        (0..4).map(|i| line(ring[i], ring[(i + 1) % 4])).collect(),
+        &foot,
+        22.0,
+    );
+    let part = union(&rod, &block);
+    let along = |y: f64| [0.0, y, (radius * radius - y * y).sqrt() - radius];
+    let edges = [pick(&part, [7.0, 0.0, 0.0]), pick(&part, along(6.0))];
+    assert_ne!(edges[0], edges[1], "the two joints at the corner");
+    for met in [OutsideCorner::Wrap, OutsideCorner::Mitre] {
+        let js = edges.map(|e| (e, 2.0));
+        let why = refused_at_origin(try_welds_as(&part, &js, 0.0, &BeadRun::whole(), met));
+        assert_eq!(why, CornerWhy::FloorNotPlane, "{met:?}");
     }
 }
 

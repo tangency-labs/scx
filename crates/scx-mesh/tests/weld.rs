@@ -292,6 +292,57 @@ fn a_cluster_wider_than_twice_the_distance_is_refused_by_its_vertex() {
     assert_eq!(vertex.index(), 0);
 }
 
+/// Every order of `0..n`.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let put = |o: Vec<usize>| {
+        (0..n).map(move |at| {
+            let mut o = o.clone();
+            o.insert(at, n - 1);
+            o
+        })
+    };
+    orders(n - 1).into_iter().flat_map(put).collect()
+}
+
+/// A tetrahedron whose three triangles at the apex have it at 0, 0.0009 and 0.0018 along x (issue 704).
+/// Within 0.001 the first and the last are joined by the one between them alone, so a weld that looked
+/// at one corner after the other would part them in some orders of the triangles. In each of the 24, and with
+/// the three places dealt out in each way, it is one vertex, at the place of the corner that comes first, and
+/// the mesh is closed. Welded exactly the three stay apart and the mesh is open.
+#[test]
+fn a_chain_of_three_corners_is_one_vertex_in_every_order_of_the_triangles() {
+    let d = 1.0e-3;
+    for places in orders(3) {
+        let mut s = soup(&TETRA, &TETRA_TRIS);
+        let apexes = s.iter_mut().flatten().filter(|q| **q == TETRA[3]);
+        let mut seen = 0;
+        for (q, k) in apexes.zip(&places) {
+            q.x += 0.0009 * *k as f64;
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+        let order = orders(4);
+        assert_eq!(order.len(), 24);
+        for order in order {
+            let what = format!("{places:?}, {order:?}");
+            let turned: Vec<_> = order.iter().map(|&t| s[t]).collect();
+            let m = within(&turned, d).unwrap();
+            assert_eq!(m.positions().len(), 4, "{what}");
+            assert_eq!(m.check_closed(), Ok(()), "{what}");
+            let high = |q: &&Point3| q.z > 0.5;
+            let first = turned.iter().flatten().find(high).unwrap();
+            let apex: Vec<_> = m.positions().iter().filter(high).collect();
+            assert_eq!(apex, [first], "{what}");
+            let apart = exact(&turned).unwrap();
+            assert_eq!(apart.positions().len(), 6, "{what}");
+            assert!(apart.check_closed().is_err(), "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_collapsed_triangle_is_refused_by_it() {
     let d = 1.0e-3;

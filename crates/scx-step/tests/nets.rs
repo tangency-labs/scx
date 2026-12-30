@@ -717,8 +717,9 @@ fn nets_of_random_references_are_whole() {
 }
 
 /// NIST's `nist_ctc_01` (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`, never
-/// committed): its one saved view with the whole drawing is one net and the curve set beside the
-/// solid another. Without `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
+/// committed): its one saved view with the whole drawing is one net. The curve set beside the solid,
+/// which holds one point, is read as free curves and so is in no net. Without `SCX_CORPUS_CACHE` (or
+/// the file) the test says so and passes.
 #[test]
 fn nist_ctc_01_is_a_drawing_and_a_curve() {
     let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
@@ -733,7 +734,12 @@ fn nist_ctc_01_is_a_drawing_and_a_curve() {
     let ex = exchange(&String::from_utf8_lossy(&bytes));
     let nets = nets(&ex);
     let what: Vec<_> = nets.iter().map(|n| words(n).join(", ")).collect();
-    assert_eq!(what, ["drawn annotations, saved views", "curves"]);
+    assert_eq!(what, ["drawn annotations, saved views"]);
+    let sets = ids(&ex, "GEOMETRIC_CURVE_SET");
+    assert_eq!(sets, [634]);
+    let curves = read(&ex, &ReadOptions::default()).unwrap().products.curves;
+    assert_eq!(curves.iter().map(|c| c.entity).collect::<Vec<_>>(), sets);
+    assert!(nets.low_level().get(634).is_none());
     let kinds = |net: &Net, kind: &str| {
         let records = net
             .records()

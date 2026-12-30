@@ -145,6 +145,8 @@ fn row(name: &str) -> Option<Row> {
         "BEZIER_CURVE" | "QUASI_UNIFORM_CURVE" | "UNIFORM_CURVE" => (Curve, "B_SPLINE_CURVE", &[]),
         "RATIONAL_B_SPLINE_CURVE" => (Curve, "B_SPLINE_CURVE", &[NO]),
         "TRIMMED_CURVE" => (Curve, ITEM, &[&[Curve], &[Cartesian], &[Cartesian], NO, NO]),
+        refined::LOCAL_CURVE => (Curve, ITEM, &[NO, NO, &[Cartesian], NO, NO, NO, NO, NO]),
+        refined::RATIONAL_CURVE => (Curve, refined::LOCAL_CURVE, &[NO]),
         "COMPOSITE_CURVE" => (Curve, ITEM, &[&[Segment], NO]),
         "BOUNDARY_CURVE" | "COMPOSITE_CURVE_ON_SURFACE" | "OUTER_BOUNDARY_CURVE" => {
             (Curve, "COMPOSITE_CURVE", &[])

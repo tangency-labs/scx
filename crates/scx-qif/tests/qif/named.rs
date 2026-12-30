@@ -275,6 +275,329 @@ fn two_targets_of_one_name_are_both_named() {
     assert_eq!(targets(&m), ["1", "A1", "3", "4"]);
 }
 
+/// The datum and the id of each target read.
+fn on_datums(m: &Model) -> Vec<(&str, &str)> {
+    let all = &m.requirements.pmi.targets;
+    all.iter()
+        .map(|t| (t.datum.as_str(), t.id.as_str()))
+        .collect()
+}
+
+/// `text` with the targets `ids` listed by the datum `letters`, which lists none.
+fn listing(text: &str, letters: &str, ids: &[u32]) -> String {
+    let label = format!("<DatumLabel>{letters}</DatumLabel>");
+    let ids: String = ids.iter().map(|id| format!("<Id>{id}</Id>")).collect();
+    let list = format!("{label}<DatumTargetIds>{ids}</DatumTargetIds>");
+    put(text, &label, &label, &list)
+}
+
+/// `text` without the first `name` after `after`.
+fn without(text: &str, after: &str, name: &str) -> String {
+    let start = text.find(after).unwrap();
+    let from = start + text[start..].find(&format!("<{name}")).unwrap();
+    let end = format!("</{name}>");
+    let to = from + text[from..].find(&end).unwrap() + end.len();
+    format!("{}{}", &text[..from], &text[to..])
+}
+
+/// A target is of the datum that lists it, and of the one its label begins with if none does. Where two
+/// list it, or its label is that of another datum of the document, it is named and not read, also
+/// if that other datum is there twice or cannot be read itself, or only in part.
+#[test]
+fn a_target_that_could_be_of_two_datums_is_named() {
+    let text = plate();
+    let ids = target_ids(&text);
+    let all = read(&text);
+    let datum_a = "<DatumLabel>A</DatumLabel>";
+    let label = |text: &str, to: &str| put(text, "<DatumTargetLabel", ">A1<", &format!(">{to}<"));
+    let letters = |text: &str, from: &str, to: &str| {
+        let label = format!("<DatumLabel>{from}<");
+        put(text, &label, &label, &format!("<DatumLabel>{to}<"))
+    };
+    let rest = [("A", "2"), ("A", "3"), ("A", "4")];
+    let not = |text: &str, element: &'static str, what: &str| {
+        let m = read(text);
+        assert_eq!(on_datums(&m), rest, "{what}: {:?}", m.skipped);
+        let why = Unread::Undecided(element);
+        let named = m.skipped.iter().filter(|s| s.element == "DatumTarget");
+        let named: Vec<_> = named.map(|s| (s.id, &s.why)).collect();
+        assert_eq!(named, [(Some(ids[0]), &why)], "{what}");
+    };
+    let unlisted = without(&text, datum_a, "DatumTargetIds");
+
+    let two = listing(&text, "B", &ids[..1]);
+    not(&two, "DatumTargetIds", "listed by A and B");
+    not(
+        &listing(&two, "C", &ids[..1]),
+        "DatumTargetIds",
+        "by all three",
+    );
+    not(
+        &label(&two, "B1"),
+        "DatumTargetIds",
+        "by both, named after B",
+    );
+
+    let other = "DatumTargetLabel";
+    not(&label(&text, "B1"), other, "listed by A, named after B");
+    not(
+        &listing(&unlisted, "B", &ids[..1]),
+        other,
+        "listed by B, named after A",
+    );
+    not(
+        &label(&letters(&text, "C", "AA"), "AA1"),
+        other,
+        "listed by A, named after AA",
+    );
+    let doubled = letters(&text, "C", "B");
+    not(
+        &label(&doubled, "B1"),
+        other,
+        "listed by A, named after B, which is there twice",
+    );
+    let unread = without(&text, "<DatumLabel>B<", "FeatureNominalIds");
+    assert_eq!(read(&unread).requirements.pmi.datums.len(), 2);
+    not(
+        &label(&unread, "B1"),
+        other,
+        "listed by A, named after B, which cannot be read",
+    );
+
+    let two = listing(&unread, "B", &ids[..1]);
+    not(
+        &two,
+        "DatumTargetIds",
+        "listed by A and by B, which cannot be read",
+    );
+    let by_b_unread = without(&unlisted, "<DatumLabel>B<", "FeatureNominalIds");
+    let by_b_unread = listing(&by_b_unread, "B", &ids[..1]);
+    not(
+        &by_b_unread,
+        other,
+        "listed by B, which cannot be read, named after A",
+    );
+
+    // Its label is another datum's letters and no more.
+    not(&label(&text, "B"), other, "listed by A, named B");
+    let aa = letters(&text, "C", "AA");
+    not(&label(&aa, "AA"), other, "listed by A, named AA");
+
+    // Nor is what a list says lost with an entry that cannot be read.
+    let broken = |text: &str| {
+        let end = format!("<Id>{}</Id></DatumTargetIds>", ids[0]);
+        put(
+            text,
+            "<DatumLabel>B<",
+            &end,
+            &end.replace("</Id></", "</Id><Id xId=\"1\">5</Id></"),
+        )
+    };
+    let by_both = broken(&listing(&text, "B", &ids[..1]));
+    not(
+        &by_both,
+        "DatumTargetIds",
+        "listed by A and by B, whose list cannot be read",
+    );
+    let by_b = broken(&listing(&unlisted, "B", &ids[..1]));
+    not(
+        &by_b,
+        other,
+        "listed by B, whose list cannot be read, named after A",
+    );
+    // Two labels in one datum, or none.
+    let label_c = "<DatumLabel>C</DatumLabel>";
+    let twice = put(
+        &text,
+        label_c,
+        label_c,
+        &format!("<DatumLabel>D</DatumLabel>{label_c}"),
+    );
+    not(
+        &label(&twice, "C1"),
+        other,
+        "listed by A, named after the second label of a datum",
+    );
+    let bare = put(&listing(&unlisted, "C", &ids[..1]), label_c, label_c, "");
+    not(
+        &bare,
+        other,
+        "listed by a datum without a label, named after A",
+    );
+    // Letters that end in a digit.
+    let b1 = letters(&text, "C", "B1");
+    let b1 = letters(&b1, "B", "D");
+    not(&label(&b1, "B12"), other, "listed by A, named after B1");
+    let a1 = letters(&unlisted, "C", "A1");
+    not(
+        &label(&a1, "A12"),
+        other,
+        "listed by none, named after A or A1",
+    );
+
+    // Listed by none, or twice by its own.
+    assert_eq!(read(&unlisted).requirements, all.requirements);
+    let again = put(&text, datum_a, "<Id>", &format!("<Id>{}</Id><Id>", ids[0]));
+    assert_eq!(read(&again).requirements, all.requirements);
+    // Each on the datum that lists it, by its own name there.
+    let is = |text: &str, first: (&str, &str)| {
+        let m = read(text);
+        assert_eq!(on_datums(&m), [&[first], &rest[..]].concat());
+        assert_eq!(m.skipped, []);
+    };
+    let by_b = listing(&unlisted, "B", &ids[..1]);
+    is(&label(&by_b, "B1"), ("B", "1"));
+    is(&label(&by_b, "7"), ("B", "7"));
+    let long = listing(&letters(&unlisted, "C", "AA"), "AA", &ids[..1]);
+    is(&label(&long, "AA1"), ("AA", "1"));
+    let digit = listing(&letters(&unlisted, "C", "A1"), "A1", &ids[..1]);
+    is(&label(&digit, "A12"), ("A1", "2"));
+    is(&label(&letters(&text, "C", "A1"), "A12"), ("A", "12"));
+    is(&label(&letters(&unlisted, "C", "E1"), "E12"), ("E1", "2"));
+    is(&label(&letters(&text, "C", "1"), "12"), ("A", "12"));
+    is(&letters(&unlisted, "C", "A1"), ("A", "1"));
+    // A number alone is the name of no datum, also where a datum's label is empty.
+    let m = read(&label(&letters(&text, "C", ""), "7"));
+    assert_eq!(on_datums(&m), [&[("A", "7")], &rest[..]].concat());
+    // The datum that lists them all is there twice, or, where none lists them, it is one label of another.
+    for text in [
+        letters(&text, "C", "A"),
+        put(
+            &unlisted,
+            label_c,
+            label_c,
+            &format!("<DatumLabel>D</DatumLabel>{datum_a}"),
+        ),
+    ] {
+        let m = read(&text);
+        assert_eq!(on_datums(&m), []);
+        let named = m.skipped.iter().filter(|s| s.element == "DatumTarget");
+        let named: Vec<_> = named.map(|s| (s.id, s.why.clone())).collect();
+        let why = Unread::Undecided(other);
+        assert_eq!(
+            named,
+            ids.iter()
+                .map(|id| (Some(*id), why.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+    // The only datum that lists it cannot be read: it is of no other.
+    let m = read(&label(&by_b_unread, "B1"));
+    assert_eq!(on_datums(&m), rest);
+    assert!(names(&m, "DatumTarget", &Unread::NoItems));
+}
+
+/// Each target of a datum holds the datum's letters, which counts: many targets of one with long letters
+/// end.
+#[test]
+fn many_targets_of_a_datum_with_long_letters_end() {
+    let text = plate();
+    let long = "A".repeat(1 << 20);
+    let end = "</DatumTarget>";
+    let from = text.find("<DatumTarget ").unwrap();
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    let id = target_ids(&text)[0];
+    let one = put(&text[from..to], "<DatumTargetLabel", ">A1<", ">7<");
+    let ids: Vec<u32> = (100_000..100_200).collect();
+    // each with a number of its own
+    let many: String = ids
+        .iter()
+        .map(|n| {
+            one.replacen(&format!("\"{id}\""), &format!("\"{n}\""), 1)
+                .replace(">7<", &format!(">{n}<"))
+        })
+        .collect();
+    assert_eq!(many.matches("<DatumTarget ").count(), ids.len());
+    let label = "<DatumLabel>C</DatumLabel>";
+    let list: String = ids.iter().map(|id| format!("<Id>{id}</Id>")).collect();
+    let datum = format!("<DatumLabel>{long}</DatumLabel><DatumTargetIds>{list}</DatumTargetIds>");
+    let text = format!("{}{many}{}", &text[..to], &text[to..]);
+    let m = read(&put(&text, label, label, &datum));
+    let most = scx_qif::read::MAX_WORK / long.len();
+    assert!(m.requirements.pmi.targets.len() <= most);
+    assert!(
+        names(&m, "DatumTarget", &Unread::Limit),
+        "{:?}",
+        m.skipped.len()
+    );
+}
+
+/// Finding the datum of each target does not go through all the datums: five thousand of each are read.
+#[test]
+fn many_targets_beside_many_datums_are_read() {
+    let text = plate();
+    let one = |name: &str, after: usize| {
+        let from = after + text[after..].find(&format!("<{name} ")).unwrap();
+        let end = format!("</{name}>");
+        (from, from + text[from..].find(&end).unwrap() + end.len())
+    };
+    let c = text.find("<DatumLabel>C<").unwrap();
+    let from = text[..c].rfind("<DatumDefinition ").unwrap();
+    let ((from, datum_end), (first, target_end)) =
+        (one("DatumDefinition", from), one("DatumTarget", 0));
+    let id = |s: &str| s.split('"').nth(1).unwrap().to_owned();
+    let (datum, target) = (&text[from..datum_end], &text[first..target_end]);
+    let copies = |of: &str, start: usize, new: &dyn Fn(String, usize) -> String| -> String {
+        (0..5000)
+            .map(|n| {
+                new(
+                    of.replacen(&format!("\"{}\"", id(of)), &format!("\"{}\"", start + n), 1),
+                    n,
+                )
+            })
+            .collect()
+    };
+    let datums = copies(datum, 100_000, &|t, n| {
+        t.replace(">C<", &format!(">Q{n}Q<"))
+    });
+    let targets = copies(target, 200_000, &|t, n| {
+        t.replace(">A1<", &format!(">Q{n}Q1<"))
+    });
+    let mut parts = [(datum_end, datums), (target_end, targets)];
+    parts.sort_by_key(|p| p.0);
+    let [(a, x), (b, y)] = parts;
+    let m = read(&format!(
+        "{}{x}{}{y}{}",
+        &text[..a],
+        &text[a..b],
+        &text[b..]
+    ));
+    assert_eq!(m.requirements.pmi.targets.len(), 5004);
+    assert!(!m.skipped.iter().any(|s| s.why == Unread::Limit));
+}
+
+/// A target and its zone say which feature it lies on: either alone is enough, and two that are not the
+/// same are named.
+#[test]
+fn a_target_and_its_zone_lie_on_one_feature() {
+    let text = plate();
+    let ids = target_ids(&text);
+    let all = read(&text);
+    let start = text.find("<DatumLabel>B<").unwrap();
+    let from = start + text[start..].find("<FeatureNominalIds").unwrap();
+    let from = from + text[from..].find("<Id>").unwrap() + "<Id>".len();
+    let of_b = &text[from..from + text[from..].find("</Id>").unwrap()];
+    let zone = "<FeatureZoneCurveLine ";
+    for (after, name) in [
+        ("<DatumTarget ", "FeatureNominalId"),
+        (zone, "SurfaceFeatureNominalId"),
+    ] {
+        let one = without(&text, after, name);
+        let m = read(&one);
+        assert_eq!(m.requirements, all.requirements, "{name}");
+        assert_eq!(m.skipped, []);
+        let own = format!("<{name}>{of_b}</{name}>");
+        let start = text.find(after).unwrap();
+        let at = start + text[start..].find(&format!("<{name}>")).unwrap();
+        let other = format!("{}{own}{}", &text[..at], &one[at..]);
+        let m = read(&other);
+        assert_eq!(targets(&m), ["2", "3", "4"], "{name}");
+        let named: Vec<_> = m.skipped.iter().map(|s| (s.id, &s.why)).collect();
+        let why = Unread::Undecided("FeatureNominalId");
+        assert_eq!(named, [(Some(ids[0]), &why)], "{name}");
+    }
+}
+
 /// A target's line across the plane it lies on is named, not turned into it.
 #[test]
 fn a_line_out_of_its_plane_is_named() {

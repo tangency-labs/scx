@@ -24,6 +24,15 @@
 //! wall that is not flat, closes on itself, has a side that is one point, or whose sides cross
 //! stays its piece of the skin, as the pin leaves such a wall its B-spline: the solid's
 //! walls are decided, never refused, here.
+//!
+//! A solid's wall between two sides on one line has no area and is no face (issue 1477, two
+//! rectangles hinged on a side). Where the sides cover one stretch of the line in the same
+//! direction, that stretch is one edge, which the caps share. The rest of each side is where the
+//! wall beside it runs along the line from one section's corner to the other's: that wall's own edge,
+//! which the cap shares with it ([`OnLine`]). Sides on one line that share no stretch of it, or
+//! that more than two sections have, are refused as [`LoftRefusal::Folded`]. So is a wall that
+//! leaves the line between them, as where a section between has a curve there: it comes back to
+//! the line the caps meet in.
 
 use std::sync::Arc;
 
@@ -36,6 +45,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -91,7 +101,7 @@ pub(super) enum Flat {
     /// grid, collapses onto it ([`Cells::gone`]); a wall with no area that only touches a
     /// point the sections share is [`LoftRefusal::Folded`] (the sections run along each other
     /// there, and the wall is no face of a solid), as is a wall collapsed in some bands of its
-    /// column only.
+    /// column only. A wall whose sides all run along one line has no face either ([`OnLine`]).
     Solid(f64),
     /// A skin solid's walls with no caps ([`loft_uncapped`](super::loft_uncapped)): as
     /// [`Flat::Solid`], but a wall collapsed onto a curve the sections share leaves no edge
@@ -125,11 +135,13 @@ pub(super) struct Cells {
     /// Column after column, each from the first band to the last.
     pub(super) faces: Vec<FaceId>,
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
-    /// the first), column after column. A collapsed column's edge is in both.
-    pub(super) rows: [Vec<EdgeId>; 2],
+    /// the first), column after column, each with the sense the row runs it in. A collapsed
+    /// column's edge is in both.
+    pub(super) rows: [Vec<(EdgeId, Sense)>; 2],
     /// The first row's vertex and the last's, where they are points.
     pub(super) tips: [Option<VertexId>; 2],
-    /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
+    /// The columns collapsed onto the curve or the line ([`OnLine`]) their sections share
+    /// ([`Flat::Solid`], PF3059),
     /// each with the edge of its rows, which the caps share: they have no faces, and are left
     /// out of `faces`. None under [`Flat::Uncapped`], where nothing is left of them.
     pub(super) gone: Vec<(usize, EdgeId)>,
@@ -156,7 +168,7 @@ pub(super) fn cap_face(
     asm: &mut Assembly<'_>,
     cap: Cap,
     last: bool,
-    rings: &[&[EdgeId]],
+    rings: &[&[(EdgeId, Sense)]],
 ) -> Result<FaceId, MakeError> {
     let frame =
         Frame::new(cap.origin, cap.out, cap.x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
@@ -164,9 +176,11 @@ pub(super) fn cap_face(
         .iter()
         .map(|edges| {
             if last {
-                edges.iter().map(|&e| (e, Sense::Forward)).collect()
+                edges.to_vec()
             } else {
-                edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
+                (edges.iter().rev())
+                    .map(|&(e, sense)| (e, sense.reversed()))
+                    .collect()
             }
         })
         .collect();
@@ -210,6 +224,28 @@ struct Wall {
     /// (its weights are positive, and it is in their hull). It has no face; its rows are one
     /// edge, which the caps on either side share.
     collapsed: bool,
+    /// A solid's wall whose sides all run along one line. It has no face.
+    lined: Option<OnLine>,
+}
+
+/// How the two rows of a wall lie on the one line all its sides run along.
+enum Rows {
+    /// Both the same way and over a stretch of it together.
+    Together(OnLine),
+    /// They cover no stretch together, or run against each other.
+    Apart,
+    /// The wall leaves the line between them.
+    Bowed,
+}
+
+/// How the two rows of a wall lie on the one line all its sides run along, both the same way and
+/// over a stretch of it together.
+#[derive(Debug, Clone, Copy)]
+struct OnLine {
+    /// The first row starts before the last, or with it.
+    before: bool,
+    /// The first row ends after the last.
+    past: bool,
 }
 
 impl Grid<'_> {
@@ -324,7 +360,7 @@ impl Grid<'_> {
         let is_line = |beside: [Option<(usize, usize, usize)>; 2]| {
             beside.into_iter().flatten().all(|(j, i, side)| {
                 walls.get(j * bands + i).is_some_and(|w| {
-                    (w.plane.is_some() || w.collapsed)
+                    (w.plane.is_some() || w.collapsed || w.lined.is_some())
                         && w.straight.get(side).copied().unwrap_or(false)
                 })
             })
@@ -338,6 +374,24 @@ impl Grid<'_> {
         for (j, &u) in self.us.iter().enumerate().take(lines) {
             if let Some(&next) = self.us.get(j + 1) {
                 let on = span(u, next)?;
+                // Two rows on one line are one edge where both run (the caps' other edges there are
+                // the walls' beside it).
+                if let Some(lined) = walls.get(j * bands).and_then(|w| w.lined) {
+                    omitted.push(j);
+                    let shared = if matches!(self.flat, Flat::Uncapped(_)) {
+                        None
+                    } else {
+                        let from = corner(j, usize::from(lined.before))?;
+                        let to = corner(j + 1, usize::from(lined.past))?;
+                        let (curve, over) = straight_between(asm, [from, to])?;
+                        let e = asm.edge(curve, over, [from, to])?;
+                        gone.push((j, e));
+                        Some(e)
+                    };
+                    for made in &mut along {
+                        made.push(shared);
+                    }
+                }
                 // A collapsed column's rows are its first row's edge.
                 let collapsed = walls.get(j * bands).is_some_and(|w| w.collapsed);
                 let bare = collapsed && matches!(self.flat, Flat::Uncapped(_));
@@ -345,7 +399,9 @@ impl Grid<'_> {
                     omitted.push(j);
                 }
                 let mut first: Option<EdgeId> = None;
-                for (i, (row, made)) in rows.iter().zip(&mut along).enumerate() {
+                let lined = walls.get(j * bands).is_some_and(|w| w.lined.is_some());
+                let written = if lined { 0 } else { levels };
+                for (i, (row, made)) in rows.iter().zip(&mut along).enumerate().take(written) {
                     let Some(row) = row.as_ref().filter(|_| !bare) else {
                         made.push(None);
                         continue;
@@ -422,7 +478,7 @@ impl Grid<'_> {
                     return Err(bad());
                 };
                 let wall = wall(j, i)?;
-                if wall.collapsed {
+                if wall.collapsed || wall.lined.is_some() {
                     continue;
                 }
                 let row = |i: usize| {
@@ -511,18 +567,41 @@ impl Grid<'_> {
                 )?);
             }
         }
-        let mut row = |i: usize| -> Vec<EdgeId> {
-            along
-                .get_mut(i)
-                .map(core::mem::take)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .collect()
+        let row = |i: usize| -> Vec<(EdgeId, Sense)> {
+            let mut out = Vec::with_capacity(n);
+            for (j, &e) in along.get(i).into_iter().flatten().enumerate() {
+                let rail = |j: usize| across.get(j % lines).and_then(|made| *made.first()?);
+                let mut push = |e: Option<EdgeId>, sense| out.extend(e.map(|e| (e, sense)));
+                let Some(lined) = walls.get(j * bands).and_then(|w| w.lined) else {
+                    push(e, Sense::Forward);
+                    continue;
+                };
+                // the walls' edges beside run from the first row to the last
+                let first = i == 0;
+                if lined.before == first {
+                    let along = if first {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    push(rail(j), along);
+                }
+                push(e, Sense::Forward);
+                if lined.past == first {
+                    let along = if first {
+                        Sense::Reversed
+                    } else {
+                        Sense::Forward
+                    };
+                    push(rail(j + 1), along);
+                }
+            }
+            out
         };
+        let rows = [row(0), row(bands)];
         Ok(Cells {
             faces,
-            rows: [row(0), row(bands)],
+            rows,
             tips: row_points,
             gone,
             omitted,
@@ -558,6 +637,7 @@ impl Grid<'_> {
                     plane: None,
                     straight: [false; 4],
                     collapsed: false,
+                    lined: None,
                 };
                 // Whether a wall collapsed on a shared curve is left out, and whether a folded
                 // one keeps the skin.
@@ -573,6 +653,17 @@ impl Grid<'_> {
                     if solid && wall.is_collapsed(zone) {
                         wall.collapsed = true;
                         wall.straight = sides.each_ref().map(|s| straight(s, zone));
+                        out.push(wall);
+                        continue;
+                    }
+                    if solid && let Some(rows) = wall.on_line(&sides, zone) {
+                        // One band round the loop, for the edges beside it to be the caps'.
+                        let one = self.vs.len() == 2 && self.round && !self.across;
+                        let (true, Rows::Together(lined)) = (one, rows) else {
+                            return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
+                        };
+                        wall.lined = Some(lined);
+                        wall.straight = [true; 4];
                         out.push(wall);
                         continue;
                     }
@@ -742,6 +833,43 @@ impl Wall {
         })
     }
 
+    /// How the rows of the wall lie on the line of the first, where each of its `sides`
+    /// ([`Wall::sides`]) runs along it within `zone`; `None` where one does not. They are together
+    /// where they share more than `zone` of it.
+    fn on_line(&self, sides: &[Vec<Point3>; 4], zone: f64) -> Option<Rows> {
+        let [first, _, last, _] = sides;
+        // the last row's side runs round the wall, against the row
+        let ([a0, .., a1], [b1, .., b0]) = (first.as_slice(), last.as_slice()) else {
+            return None;
+        };
+        let way: Vec3 = (*a1 - *a0).normalized()?.into();
+        let at = |p: Point3| (p - *a0).dot(way);
+        // Only a wall shown to be thinner than the resolution is left out; one as wide has a face.
+        let near = |p: &Point3| off_line(*p, *a0, *a1) < zone;
+        if !sides
+            .iter()
+            .all(|s| straight(s, zone) && s.iter().all(near))
+        {
+            return None;
+        }
+        // The sides' points are not all: a section between the first and the last may leave the line.
+        // The wall is in the hull of its net, its weights being above 0, so no point of it is farther
+        // off than the farthest of these. (One within `zone` whose net is not is refused too.)
+        let net = self.skin.points().rows().flatten();
+        if !net.copied().map(Point3::from_array).all(|p| near(&p)) {
+            return Some(Rows::Bowed);
+        }
+        let [a1, b0, b1] = [at(*a1), at(*b0), at(*b1)];
+        Some(if a1.min(b1) - b0.max(0.0) > zone {
+            Rows::Together(OnLine {
+                before: b0 >= 0.0,
+                past: a1 > b1,
+            })
+        } else {
+            Rows::Apart
+        })
+    }
+
     /// The control points of the four sides round the wall: `v0`, `u1`, `v1`, `u0`, each the
     /// way the loop runs.
     fn sides(&self) -> [Vec<Point3>; 4] {
@@ -892,6 +1020,36 @@ pub(super) fn mean(points: &[Point3]) -> Point3 {
     Point3::ORIGIN + sum / points.len().max(1) as f64
 }
 
+/// At most how far `b` is from `a`, rounding included.
+fn at_most_apart(a: Point3, b: Point3) -> f64 {
+    let d = [[b.x, a.x], [b.y, a.y], [b.z, a.z]].map(|[b, a]| Ivl::from(b).sub_ulp(Ivl::from(a)));
+    norm3_upper(d.map(Ivl::mag))
+}
+
+/// At most how far `p` is from the line through `a` and `b`, rounding included: the length of
+/// `(p - a) x (b - a)` over that of `b - a`, enclosed. Infinite where the two are one point.
+fn off_line(p: Point3, a: Point3, b: Point3) -> f64 {
+    let less = |p: Point3| {
+        [[p.x, a.x], [p.y, a.y], [p.z, a.z]].map(|[p, a]| Ivl::from(p).sub_ulp(Ivl::from(a)))
+    };
+    let ([x, y, z], [i, j, k]) = (less(p), less(b));
+    let minor = |a: Ivl, b: Ivl, c: Ivl, d: Ivl| a.mul_ulp(b).sub_ulp(c.mul_ulp(d));
+    let across = [minor(y, k, z, j), minor(z, i, x, k), minor(x, j, y, i)];
+    let [i, j, k] = [i, j, k].map(Ivl::square);
+    let long = i.add_ulp(j).add_ulp(k).sqrt_ulp();
+    let off = Ivl::from(norm3_upper(across.map(Ivl::mag))).div_ulp(long);
+    // `div_ulp` gives the whole line where the length may be 0.
+    off.hi
+}
+
+/// Whether the points are shown to lie nearer the first than `zone`. What measures exactly the
+/// resolution is no point: only this lets a curve be left out.
+pub(super) fn thin_point(points: &[Point3], zone: f64) -> bool {
+    points
+        .first()
+        .is_some_and(|&a| points.iter().all(|&p| at_most_apart(a, p) < zone))
+}
+
 /// Whether the points are one within `zone` of the first.
 pub(super) fn one_point(points: &[Point3], zone: f64) -> bool {
     points
@@ -940,4 +1098,47 @@ fn point(c: &NurbsCurve<3>, u: f64, side: Approach) -> Result<Point3, MakeError>
     c.point(u, side)
         .map(Point3::from_array)
         .map_err(|e| MakeError::from(LoftError::from(e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{off_line, thin_point};
+    use scx_num::vector3d::Point3;
+
+    const ZONE: f64 = 1e-5;
+
+    /// Two lines along x = y, 1.0001e-5 apart, the first from 1.4e8 away to the origin: read from its
+    /// far end the distance rounds to 9.9995e-6.
+    #[test]
+    fn a_distance_from_a_line_is_never_said_too_small() {
+        let far = Point3::new(-1e8, -1e8, 0.0);
+        let d = 1.0001e-5 * core::f64::consts::SQRT_2;
+        for p in [Point3::new(-10.0, d - 10.0, 0.0), Point3::new(0.0, d, 0.0)] {
+            for [a, b] in [[far, Point3::ORIGIN], [Point3::ORIGIN, far]] {
+                let off = off_line(p, a, b);
+                assert!(off >= ZONE, "{p:?} from {a:?}: {off}");
+            }
+        }
+        // Near enough for the digits, it is as good as the distance.
+        for (d, thin) in [(0.99999e-5, true), (1e-5, false), (1.00001e-5, false)] {
+            let off = off_line(
+                Point3::new(7.0, 0.0, d),
+                Point3::ORIGIN,
+                Point3::new(100.0, 0.0, 0.0),
+            );
+            assert_eq!(off < ZONE, thin, "{d}: {off}");
+            assert!((off - d).abs() < 1e-15, "{d}: {off}");
+        }
+        let p = Point3::new(1.0, 2.0, 3.0);
+        assert!(off_line(p, p, p) >= ZONE);
+    }
+
+    #[test]
+    fn what_measures_the_resolution_is_no_point() {
+        let at = |h: f64| [Point3::new(10.0, 0.0, 5.0), Point3::new(10.0, h, 5.0)];
+        assert!(thin_point(&at(0.99999e-5), ZONE));
+        assert!(!thin_point(&at(1e-5), ZONE));
+        assert!(!thin_point(&at(1.00001e-5), ZONE));
+        assert!(!thin_point(&at(f64::NAN), ZONE));
+    }
 }

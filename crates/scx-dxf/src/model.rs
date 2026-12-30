@@ -210,10 +210,11 @@ impl Entity {
     /// An arc that stays open, but whose ends its place has rounded to one point (or past each
     /// other), is [`TurnEnds::Lost`] and is not changed: its segment has no length, or almost
     /// none, and the import names it. `None`, and nothing changed, for any other entity, and for a
-    /// scale that is not finite and above 0.
+    /// scale that is not finite and above 0. A non-finite [`OpenTurn::left_out`] also returns
+    /// `None` without changing the entity: the gap is unknown, not necessarily open.
     pub fn close_circle(&mut self, scale: f64) -> Option<TurnEnds> {
         let turn = self.open_turn?;
-        if !(scale.is_finite() && scale > 0.0) {
+        if !(scale.is_finite() && scale > 0.0 && turn.left_out.is_finite()) {
             return None;
         }
         let line = self.line;

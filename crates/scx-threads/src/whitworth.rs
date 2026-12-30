@@ -58,6 +58,7 @@ use scx_num::units::Length;
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{py_round, two_figures};
 use crate::ratio::{Ratio, Tie};
+use crate::text::{single_spaced, up_to_three_digits};
 use crate::types::{Inches, KeptAsPrinted, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -475,11 +476,7 @@ impl Fit {
     /// `loose`, `class 1`, `1` (case and spacing are ignored).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Fit> {
-        let n = name
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase();
+        let n = single_spaced(name).to_ascii_lowercase();
         let n = n.as_str();
         let bare = n.strip_prefix("class ").unwrap_or(n);
         Fit::ALL.into_iter().find(|f| {
@@ -727,11 +724,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::WhitworthDesignation,
         };
-        let wanted = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_uppercase();
+        let wanted = single_spaced(text).to_ascii_uppercase();
         if let Some(n) = ba_number(&wanted) {
             return u8::try_from(n)
                 .ok()
@@ -1525,15 +1518,12 @@ fn parse_eighths(text: &str) -> Option<u16> {
 }
 
 /// The number of `2BA`, `2 BA`, `BA 2`, `BA2` (upper case, single spaces).
-fn ba_number(text: &str) -> Option<u32> {
+fn ba_number(text: &str) -> Option<u16> {
     let digits = text
         .strip_suffix("BA")
         .or_else(|| text.strip_prefix("BA"))?
         .trim();
-    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+    up_to_three_digits(digits)
 }
 
 #[cfg(test)]

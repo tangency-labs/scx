@@ -242,28 +242,34 @@ comparison was inconclusive. Numerical nearest points never set a bound.
 The initial unit includes a check against the outer box. A general
 body compares its face boxes to r in one walk. Skip a subtree as soon
 as its gap exceeds r. A box wholly within the ball proves `Within` and
-ends the walk. Otherwise, if the centre is inside the outer box, ask
-the classifier once. A centre in material gives `Within`. An outside
-centre and a strict gap to every face box give `Farther`. A missing
-proof leaves `Undecided`. A primitive uses its own point bounds.
+ends the walk. When a sphere or cylinder box overlaps the ball, the
+distance to the full supporting surface can still rule out contact.
+This also requires clearance from the boxes of every edge and both
+of its endpoints. If the centre is inside the outer box, ask the
+classifier once. A centre in material gives `Within`. An outside
+centre and a strict gap to every face give `Farther`. A missing proof
+leaves `Undecided`. A primitive uses its own point bounds.
 
-Charge one unit per visited box or node, one to request classification
-when needed, and the classifier's own work. A missing box or an
-unverified sphere trim leaves the comparison undecided. The caller
+Charge one unit per visited face box or node, one per edge use tested
+on a round face, one to request classification when needed, and the
+classifier's own work. A missing box or an unverified sphere trim
+leaves the comparison undecided. The caller
 accounts for import and placement error separately.
 
 Run `cargo test --locked -p scx-hybrid --lib threshold -- --nocapture`
-to check a primitive, corner ties, early termination and drilled plates.
-On the 64 mm plate the query settled 368 of 512 comparisons against
-the known geometry. In a separate series at four radii the tree agreed
-with direct bounds on all 2,048 points.
+to check a primitive, corner ties, early termination, a spherical
+pocket and drilled plates. The comparison settles 369 of 512 probes
+against the known geometry of the 64 mm plate. Across four plates
+and four radii it preserves all the decisions from the point bounds
+and settles seven more probes on bore axes. The wall lies one
+millimetre from the axis even when its box contains the entire ball.
 
 | Plate side (mm) | Point bounds work | Comparison work |
 | ---: | ---: | ---: |
-| 32 | 12,006 | 2,802 |
-| 64 | 30,640 | 5,257 |
-| 128 | 50,373 | 7,896 |
-| 256 | 82,307 | 10,648 |
+| 32 | 12,006 | 2,814 |
+| 64 | 30,640 | 5,278 |
+| 128 | 50,373 | 7,912 |
+| 256 | 82,307 | 10,681 |
 
 The result can cost more than a direct bounds comparison, especially
 where the bounds use a short linear scan. Work counts are not timings.

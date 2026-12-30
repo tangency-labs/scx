@@ -55,8 +55,6 @@ pub struct Hull {
     seen: BTreeSet<u64>,
     nets: Vec<Arc<Surface>>,
     ends: Vec<Point3>,
-    /// Whether a surface is not in `nets` because it is read only with its face ([`Hull::unread`]).
-    unread: bool,
     /// How many points these are, counted as they are added.
     count: usize,
     /// The farthest points along each of [`AXES`], read the first time a plane is asked about.
@@ -114,16 +112,9 @@ impl Hull {
         Ok(true)
     }
 
-    /// A surface that is read only with its face, a locally refined patch ([`super::refined`]). Its
-    /// points are not held, so the hull may be too narrow: a spline then stays a net where a plane
-    /// would do, and no more than that.
-    pub(crate) fn unread(&mut self) {
-        self.unread = true;
-    }
-
-    /// Whether the body has a spline, held or not.
+    /// Whether the body has a spline.
     pub(crate) fn has_nets(&self) -> bool {
-        !self.nets.is_empty() || self.unread
+        !self.nets.is_empty()
     }
 
     /// Adds an end of one of the body's edges.
