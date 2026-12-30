@@ -9,7 +9,7 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -23,7 +23,7 @@ use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_planar::{Region, Segment};
 
 /// Where the roof folds, and its slope from there on.
-type Folds = &'static [(f64, f64)];
+pub(crate) type Folds = &'static [(f64, f64)];
 const BEFORE: Folds = &[(-1.5, 0.2)];
 const BOTH: Folds = &[(-1.5, 0.2), (0.0, 0.4)];
 /// Folds a thousandth and a ten-thousandth of a millimetre before the corner.
@@ -43,7 +43,7 @@ const AT_CORNER: Folds = &[(-1.0, 0.2), (0.0, 0.4)];
 const AT_TWO: Folds = &[(2.0, 0.2)];
 
 /// Pocket or bar, where it starts, the next wall's fall, the roof, how far the wall y = 8 goes along y.
-type Move = (bool, f64, f64, Folds, f64);
+pub(crate) type Move = (bool, f64, f64, Folds, f64);
 
 fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -52,7 +52,7 @@ fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-fn height(folds: Folds, x: f64) -> f64 {
+pub(crate) fn height(folds: &[(f64, f64)], x: f64) -> f64 {
     let ends = folds.iter().skip(1).map(|f| f.0).chain([f64::INFINITY]);
     let runs = folds.iter().zip(ends);
     10.0 + runs
@@ -61,7 +61,7 @@ fn height(folds: Folds, x: f64) -> f64 {
 }
 
 /// The outline swept along `way`, its first axis x.
-fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
+pub(crate) fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
     let pt = |i: usize| Point2::new(outline[i][0], outline[i][1]);
     let sides = (0..outline.len()).map(|i| Segment::line(pt(i), pt((i + 1) % outline.len())));
     let [from, to] = span.map(Length::from_mm);
@@ -72,20 +72,20 @@ fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
     })
 }
 
-fn both(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+pub(crate) fn both(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     run(Proofs::Prove, |cx| boolean(a, b, op, cx)).unwrap().body
 }
 
 /// How a bar is made: it changes the order of its faces and where their loops start.
 #[derive(Debug, Clone, Copy)]
-enum Way {
+pub(crate) enum Way {
     PlanFirst,
     SideFirst,
     /// The side view as one extrusion, the walls cut to the outline by another.
     Wedge,
 }
 
-fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
+pub(crate) fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
     let plan = [
         [from, 0.],
         [10., 0.],
@@ -138,7 +138,7 @@ fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
 }
 
 /// The volume after the move, by Simpson's rule: exact on each run, where height and width are linear.
-fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
+pub(crate) fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
     let mut at = vec![from, 0.0, 10.0, -by / fall];
     at.extend(roof.iter().map(|f| f.0));
     at.retain(|x| (from..=10.0).contains(x));
@@ -178,13 +178,9 @@ fn moved(it: Move, at: f64) -> Option<f64> {
     made[0]
 }
 
+/// The wall of `given` that `it` moves.
 #[track_caller]
-fn moved_from(body: &Brep, it: Move, at: f64) -> Option<f64> {
-    let doc = Document::default();
-    let mut draft = body.clone().edit();
-    let there = Affine::translation(Vec3::new(at, at, at));
-    draft.transform(&there, &doc).unwrap();
-    let given = draft.finish(&doc).unwrap().0;
+pub(crate) fn wall_of(given: &Brep, it: Move, at: f64) -> FaceId {
     let out = if it.0 { -Vec3::Y } else { Vec3::Y };
     let mut walls = given.faces().filter(|f| {
         f.outward_flat()
@@ -192,6 +188,17 @@ fn moved_from(body: &Brep, it: Move, at: f64) -> Option<f64> {
     });
     let wall = walls.next().unwrap().id();
     assert!(walls.next().is_none());
+    wall
+}
+
+#[track_caller]
+pub(crate) fn moved_from(body: &Brep, it: Move, at: f64) -> Option<f64> {
+    let doc = Document::default();
+    let mut draft = body.clone().edit();
+    let there = Affine::translation(Vec3::new(at, at, at));
+    draft.transform(&there, &doc).unwrap();
+    let given = draft.finish(&doc).unwrap().0;
+    let wall = wall_of(&given, it, at);
     let by = Length::from_mm(if it.0 { -it.4 } else { it.4 });
     let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
         let made = run(proofs, |cx| {
