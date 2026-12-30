@@ -109,4 +109,47 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn trace_crosses_a_wall_knot_inside_a_single_span() {
+        let u = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let k = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let t = Extent1d::new(0., 1.).unwrap();
+        // Both charts are reached, but neither curve has an interior
+        // knot. Moving only the far row tests the second chart alone.
+        let uv = NurbsCurve::new(k.clone(), vec![[0., 0.], [0.3, 1.], [1., 0.]], None).unwrap();
+        for (dz, rise, expected) in [(0., 0., true), (1e-4, 0., false), (0., 1e-4, false)] {
+            let grid = Net::new(
+                3,
+                2,
+                vec![
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                    [0.5, 0., 0.],
+                    [0.5, 1., 0.],
+                    [1., 0., rise],
+                    [1., 1., rise],
+                ],
+            )
+            .unwrap();
+            let wall = NurbsSurface::new(u.clone(), v.clone(), grid, None).unwrap();
+            let edge = NurbsCurve::new(
+                k.clone(),
+                vec![[0., 0., 0.], [0.3, 1., dz], [1., 0., 0.]],
+                Some(vec![2.; 3]),
+            )
+            .unwrap();
+            let bound = upper(
+                &wall,
+                &edge,
+                &uv,
+                t,
+                1e-8,
+                &mut Budget::new(4096),
+                &Stop::new(),
+            );
+            assert_eq!(bound.is_some(), expected);
+        }
+    }
 }
