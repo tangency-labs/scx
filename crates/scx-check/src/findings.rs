@@ -137,6 +137,10 @@
 //! - [`Finding::InsideOut`]: a certified ray shows the shell turned the wrong way for its region;
 //! - [`Finding::ShellMisplaced`]: a shell is proved on the wrong side of another of its region.
 
+mod session;
+pub use session::FullSession;
+use session::Pass;
+
 use std::collections::BTreeSet;
 
 use crate::knee::Knee;
@@ -2107,7 +2111,7 @@ pub fn check_proved(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, proved, None, cx, scope)
+    checked(body, proved, None, cx, scope, None)
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (an operation's input, the body
@@ -2169,6 +2173,7 @@ pub fn check_since(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2211,6 +2216,7 @@ pub fn check_edit(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2264,7 +2270,7 @@ pub fn check_feature(
                 pairs: Some(cross),
                 every_fold: true,
             };
-            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
+            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature, None)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
@@ -2387,6 +2393,8 @@ fn checked(
     edit: Option<Edit<'_>>,
     cx: &mut Cx<'_>,
     scope: Scope,
+    // Only the default unlimited full proof can run passes in parallel.
+    executor: Option<&dyn scx_algo::executor::Executor>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
@@ -2430,16 +2438,36 @@ fn checked(
         } else {
             gaps::OpenGaps::Undecided
         };
-        let found = gaps::run(
-            body,
-            scope,
-            proved,
-            only.as_deref(),
-            deferred,
-            open,
-            budget,
-            cx.stop,
-        )?;
+        let stop = cx.stop;
+        let proofs = cx.settings.proofs;
+        let pass = |what, work: &mut Budget| match what {
+            Pass::Gaps => gaps::run(
+                body,
+                scope,
+                proved,
+                only.as_deref(),
+                deferred,
+                open,
+                work,
+                stop,
+            ),
+            Pass::Cross => cross::run(body, Touching::ShellsApart, work, stop),
+            Pass::Order => radial::run(body, scope, proofs, work, stop),
+            Pass::Loops => loops::run(body, work, stop),
+            Pass::Clear => clearance::run(body, work, stop),
+            Pass::Twins => clearance::edges(body, work, stop),
+            Pass::Chains => clearance::chains(body, work, stop),
+            Pass::Tubes => tube::run(body, scope, work, stop),
+        };
+        let mut completed = match executor {
+            Some(exec) => Some(session::prepare(body, exec, stop, budget, &pass)?),
+            None => None,
+        };
+        let mut read = |what, work: &mut Budget| match &mut completed {
+            Some(done) => done.remove(&what).ok_or(CheckError::Cancelled),
+            None => pass(what, work),
+        };
+        let found = read(Pass::Gaps, budget)?;
         let mut unchecked: Vec<(Entity, Owed)> = found
             .unchecked
             .iter()
@@ -2453,11 +2481,11 @@ fn checked(
         unchecked.extend(scx_brep::op::decided(body));
         // a face whose surface is defined on an estimate, whatever is proved about it (row PF7215)
         unchecked.extend(on_estimates(body));
-        let clear = clearance::run(body, budget, cx.stop)?;
-        let twins = clearance::edges(body, budget, cx.stop)?;
-        let chained = clearance::chains(body, budget, cx.stop)?;
-        let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        let clear = read(Pass::Clear, budget)?;
+        let twins = read(Pass::Twins, budget)?;
+        let chained = read(Pass::Chains, budget)?;
+        let tubes = read(Pass::Tubes, budget)?;
+        let order = read(Pass::Order, budget)?;
         unchecked.extend(
             order
                 .unchecked
@@ -2497,7 +2525,7 @@ fn checked(
             // names, `check` and `check_edit` every pair.
             let owes = scope == Scope::Feature && !cx.proves();
             let (pairs, unasked) = match edit {
-                _ if scope.face_pairs() => (Some(cross::pairs(body)), Vec::new()),
+                _ if scope.face_pairs() => (None, Vec::new()),
                 Some(Edit {
                     pairs: Some(cross), ..
                 }) => {
@@ -2527,9 +2555,16 @@ fn checked(
                 unchecked.sort();
                 unchecked.dedup();
             }
-            if let Some(pairs) = pairs {
-                let crossed =
-                    cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
+            let crossed = if scope.face_pairs() {
+                Some(read(Pass::Cross, budget)?)
+            } else {
+                pairs
+                    .map(|pairs| {
+                        cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)
+                    })
+                    .transpose()?
+            };
+            if let Some(crossed) = crossed {
                 list.extend(crossed.list);
                 // a doubt the intersector's answer states is owed in every mode (PF7402)
                 unchecked.extend(crossed.owed);
@@ -2556,7 +2591,7 @@ fn checked(
             unchecked.extend(folds.unchecked);
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
-            let looped = loops::run(body, budget, cx.stop)?;
+            let looped = read(Pass::Loops, budget)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);

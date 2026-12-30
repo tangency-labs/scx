@@ -618,3 +618,27 @@ fn a_thickened_loft_sheet_leaves_only_its_unlinked_crease() {
         f.undecided
     );
 }
+
+/// A genuine crossing must survive both the parallel schedule and reuse
+/// after a cavity that stays within its clearance.
+#[test]
+fn the_full_session_keeps_the_same_crossings_and_charges() {
+    use scx_algo::executor::{Scoped, Serial};
+    use scx_check::FullSession;
+    let mut session = FullSession::default();
+    let exec = Scoped::new(4.try_into().unwrap());
+    for depth in [10., 0.1, 10.] {
+        let b = twin(&poking(depth * ACC).0, 1);
+        let doc = Document::with_resolution(b.resolution());
+        let before = session.charged();
+        let got = session.inspect(&b, &doc, &Stop::new(), &exec).unwrap();
+        let want = found(&b, Scope::Full);
+        assert_eq!(crosses(&want).is_empty(), depth < 1.);
+        assert_eq!(got, want);
+        assert_eq!(session.charged() - before, want.spent.work);
+        assert_eq!(
+            session.inspect(&b, &doc, &Stop::new(), &Serial).unwrap(),
+            want
+        );
+    }
+}
