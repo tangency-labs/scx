@@ -1110,6 +1110,14 @@ pub(super) fn boundary_within(
         }
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            // A collapsed use has no space curve. Prove its entire
+            // image stays within the strip allowance of the pole.
+            if crate::gaps::joint_lift(u, zone, budget, &scx_num::budget::Stop::new())
+                .is_some_and(|gap| gap <= room)
+                && budget.used() <= budget.limit()
+            {
+                continue;
+            }
             return false;
         };
         // A record alone does not establish a sub-zone gap (PF2744).
