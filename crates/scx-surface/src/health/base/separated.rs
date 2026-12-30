@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Strict separation of the two opposite boundary curves of a NURBS surface.
 //! No sampling. Positive-weight B-spline spans stay inside the convex hull of
 //! their active controls. The direction is heuristic; the inequality is not.
