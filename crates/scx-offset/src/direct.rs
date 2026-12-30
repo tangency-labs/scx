@@ -1290,6 +1290,8 @@ fn validate(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<(), OffsetErro
 #[derive(Debug)]
 pub struct Prepared<'a> {
     body: &'a Brep,
+    searches: end::corner::Searches,
+    band: slide::PreparedBand,
     /// The blends that stopped square beside the pick, off the body: the rest is read on what is
     /// left (row PF9234).
     aside: Option<crate::blends::Aside>,
@@ -1418,6 +1420,8 @@ pub fn prepare_with_chamfers<'a>(
     }
     Ok(Prepared {
         body: whole,
+        searches: end::corner::Searches::default(),
+        band: slide::PreparedBand::new(),
         aside,
         corner,
         faces,
@@ -1472,7 +1476,11 @@ impl Prepared<'_> {
         noted: &mut Vec<Relied>,
         cx: &mut Cx<'_>,
     ) -> Result<Done<Moved>, OffsetError> {
-        let step = |b: &Brep, cx: &mut Cx<'_>| bare(b, &self.faces, Request::Motion(by), cx);
+        let step = |b: &Brep, cx: &mut Cx<'_>| {
+            // A recut or a blend taken off can expose different neighbours.
+            let searches = std::ptr::eq(b, self.body).then_some(&self.searches);
+            bare_with(b, &self.faces, Request::Motion(by), searches, cx)
+        };
         let mut budget = cx.budget();
         if let Some(&patch) = self.corner.first() {
             let turn = self.turn.as_ref().map_err(Clone::clone)?;
@@ -1501,7 +1509,15 @@ impl Prepared<'_> {
             }
         }
         if let Some(done) = cx.metered(&mut budget, |cx| {
-            slide::slide(body, &self.faces, Request::Motion(by), &self.chamfers, cx)
+            let saved = std::ptr::eq(body, self.body).then_some(&self.band);
+            slide::slide_with(
+                body,
+                &self.faces,
+                Request::Motion(by),
+                &self.chamfers,
+                saved,
+                cx,
+            )
         })? {
             return Ok(done);
         }
@@ -1604,6 +1620,16 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    bare_with(body, faces, request, None, cx)
+}
+
+fn bare_with(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    searches: Option<&end::corner::Searches>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     // The searches below read a replacement by its place in the pick.
     debug_assert!(
         match request {
@@ -1654,7 +1680,7 @@ fn bare(
     }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
-        construct(body, faces, request, closes.as_deref(), cx)
+        construct_with(body, faces, request, closes.as_deref(), searches, cx)
     })?;
     made.report = made.report.plus_work(scan);
     Ok(made)
@@ -1667,19 +1693,29 @@ fn construct(
     closes: Option<&[Closure]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    construct_with(body, faces, request, closes, None, cx)
+}
+
+fn construct_with(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    closes: Option<&[Closure]>,
+    searches: Option<&end::corner::Searches>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     // Two flats of a bar that part, before a flat used up between two others
-    // is healed over. perf: every edit of plane faces reads the corners they
-    // have with other planes.
+    // is healed over.
     let mut remaining = cx.budget();
     let made = cx.metered(&mut remaining, |cx| {
-        end::corner::leaves(body, faces, request, cx)
+        end::corner::leaves(body, faces, request, searches, cx)
     })?;
     if let Some(made) = made {
         return Ok(own(made));
     }
     // Where a side of the bar is a net that is no plane, the edge it shares with the next one is
-    // read as it comes out. perf: every edit of a body with round walls reads its own edges.
-    let shared = end::corner::shared::of(body, faces, cx, &mut remaining)?;
+    // read as it comes out.
+    let shared = end::corner::shared::of(body, faces, searches, cx, &mut remaining)?;
     let mut hairs = Vec::new();
     let mut made = without_corners(body, faces, request, closes, &mut hairs, cx, &mut remaining)?;
     let before = remaining.used();
@@ -2417,12 +2453,13 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     assert!(vanishing > recess);
     // So does the search for flats that part, ahead of every route.
     assert!(
-        end::corner::leaves(&cut, &[id], request, &mut scan.cx(&doc))
+        end::corner::leaves(&cut, &[id], request, None, &mut scan.cx(&doc))
             .unwrap()
             .is_none()
     );
     // And the one for edges of a bar that may leave its wall: this body has none.
-    let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
+    let shared =
+        end::corner::shared::of(&cut, &[id], None, &mut scan.cx(&doc), &mut unmetered).unwrap();
     assert!(shared.is_empty());
     // And the one for a wider part of a post under it: a side of this face is not square to it.
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
