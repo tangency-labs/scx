@@ -233,3 +233,40 @@ fn a_wall_moved_past_folds_and_through_the_bar_leaves_no_solid() {
     };
     assert_eq!(name(RISING), name(&[]));
 }
+
+/// Three columns in a row, each under a sloping top of its own. The middle one is raised past the one on its right and
+/// along the one on its left: those are treads, not folds, and stay. All walls are upright, so 6.1 up adds 6.1
+/// times the plan of 10 x 12.
+#[test]
+fn a_top_raised_past_the_tops_beside_it_leaves_those_standing() {
+    // The column from `from` to `to` along x under z = a + b x + c y.
+    let column = |[from, to]: [f64; 2], [a, b, c]: [f64; 3]| {
+        let slope = f64::hypot(b, c);
+        let plan = [[from, 0.], [to, 0.], [to, 12.], [from, 12.]];
+        under(&plan, &[((10. - a) / slope, slope)], f64::atan2(c, b))
+    };
+    let middle = column([0., 10.], [11.5, 0.1, 0.]);
+    let left = column([-9., 0.], [16.5, -0.3, 0.2]);
+    let right = column([10., 21.], [15.5, -0.1, -0.1]);
+    let row = both(&middle, &left, BooleanOp::Union);
+    let row = both(&row, &right, BooleanOp::Union);
+    let up = Vec3::new(-0.1, 0., 1.).normalized().unwrap().as_vec();
+    let mut tops = row.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(_, n)| (n - up).length() < 1e-9)
+    });
+    let top = tops.next().unwrap().id();
+    assert!(tops.next().is_none());
+    let size = |b: &Brep| {
+        let to = RelAccuracy::new(1e-12).unwrap();
+        run(Proofs::Prove, |cx| {
+            volume(b, to, cx.scratch, &mut Budget::unlimited(), cx.stop)
+                .unwrap()
+                .value
+        })
+    };
+    let by = Motion::Offset(mm(6.1 * up.z));
+    let made = run(Proofs::Prove, |cx| direct::move_faces(&row, &[top], by, cx));
+    let more = size(&made.unwrap().body) - size(&row);
+    assert!((more - 732.).abs() < 1e-6, "{more}");
+}
