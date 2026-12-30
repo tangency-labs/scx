@@ -23,6 +23,7 @@ fn hull(a: X, b: X) -> X {
 fn room(f: Face<'_>, allowed: f64, budget: &mut Budget, stop: &Stop) -> Option<I> {
     // Face accuracy omits uses covered by their own edge records. The
     // distance to the lifted trim must include those gaps as well.
+    let zone = f.resolution()?.zone().mm();
     let mut gap = 0.0_f64;
     for u in f.uses() {
         budget.charge(1).ok()?;
@@ -30,9 +31,11 @@ fn room(f: Face<'_>, allowed: f64, budget: &mut Budget, stop: &Stop) -> Option<I
         if !matches!(u.edge().shape(), EdgeShape::Curve { .. }) {
             return None;
         }
-        if let Some(record) = u.bound() {
-            gap = gap.max(record.acc.length().mm());
-        }
+        // PF2744: a missing record can hide a lift as large as the
+        // resolution. Measure the lift or reserve its full allowance.
+        let lift = crate::gaps::trim_bound_until(u, [u.bound()], zone, budget, stop)?;
+        stop.check().ok()?;
+        gap = gap.max(lift);
     }
     let margin = iv(allowed) - iv(gap);
     (margin.lo > 0. && margin.is_finite()).then_some(margin)
@@ -214,8 +217,8 @@ impl Sides {
         None
     }
 }
-// Reserve the main intersection path's work for small grants. A
-// speculative miss pays for the scan but cannot consume a second grant.
+// Keep the same proof order for every grant. Cap only this scan,
+// and let the caller report exhaustion of the pair budget.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -224,13 +227,10 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK {
-        return None;
-    }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = trial(a, b, allowed, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|()| share.used() <= WORK)
+    ok.filter(|()| share.used() <= share.limit())
 }
 // In a nonperiodic plane, every point of the trimmed face is behind
 // any supporting line of the whole boundary, including endpoint joins.
@@ -259,6 +259,13 @@ fn trial(a: Face<'_>, b: Face<'_>, allowed: f64, budget: &mut Budget, stop: &Sto
         if face.record().is_bounded_region() != Some(true) {
             return None;
         }
+    }
+    // A collapsed boundary is an apex, not an ordinary rim. Leave
+    // the incident walls to the existing singular contact check.
+    if f.uses()
+        .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+    {
+        return None;
     }
     let dom = n.domain();
     let b = f.uv_whole()?;
@@ -634,12 +641,16 @@ mod faces {
             for (a, b) in [(face, other), (other, face)] {
                 let stop = Stop::new();
                 let run = |budget: &mut Budget| prove(a, b, 1e-5, budget, &stop);
-                let mut small = Budget::new(2 * WORK - 1);
-                assert!(run(&mut small).is_none());
-                assert_eq!(small.used(), 0);
                 let mut large = Budget::new(2 * WORK);
-                assert_eq!(run(&mut large).is_some(), sag < 4.);
+                let proved = run(&mut large).is_some();
+                assert_eq!(proved, sag < 4.);
                 assert!(large.used() > 0 && large.used() <= WORK);
+                let mut small = Budget::new(large.used() - 1);
+                assert!(run(&mut small).is_none());
+                assert!(small.used() > small.limit());
+                let mut exact = Budget::new(large.used());
+                assert_eq!(run(&mut exact).is_some(), proved);
+                assert_eq!(exact.used(), large.used());
                 stop.set();
                 assert!(run(&mut Budget::unlimited()).is_none());
             }
@@ -734,6 +745,190 @@ mod trim_tests {
                             assert!(check(&outside, 0.25));
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rim {
+    use super::prove;
+    use crate::{Finding, faces_cross_pairs};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
+        ShellRecord, UseGeom, VertexId, VertexRecord,
+    };
+    use scx_curve::{Curve, Curve2, Line};
+    use scx_num::{
+        budget::{Budget, Stop},
+        extent1d::Extent1d,
+        frame::{Frame, Sense},
+        vector3d::Point3,
+    };
+    use scx_num::{tol::coincidence_reach_3d, units::Accuracy};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Plane, Surface};
+    fn knots() -> KnotVector {
+        KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap()
+    }
+    // A connected open sheet extruding a folded profile along Y. The
+    // third patch crosses the first at (delta,y,0), halfway along its
+    // quadratic section. The middle patch keeps their rims disjoint.
+    // The first 3D edge may lie at -gap while the UV rim stays at x=0.
+    fn folded(delta: f64, gap: f64) -> Brep {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let range = Extent1d::new(0., 1.).unwrap();
+        let edge = |d: &mut Draft, p, q, ends: [VertexId; 2]| {
+            d.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Line(
+                        Line::through(Point3::from_array(p), Point3::from_array(q)).unwrap(),
+                    ),
+                    interval: range,
+                },
+                ends,
+            ))
+            .unwrap()
+        };
+        let shift = 2e-6;
+        let quad = || KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let profile = [
+            [-gap, 0.],
+            [1., 0.],
+            [delta - shift, 1.],
+            [delta - shift, -1.],
+        ]
+        .map(|[x, z]| {
+            let row = [[x, 0., z], [x, 1., z]];
+            let vs = row.map(|p| {
+                d.add_vertex(VertexRecord::new(Point3::from_array(p)))
+                    .unwrap()
+            });
+            let side = edge(&mut d, row[0], row[1], vs);
+            (row, vs, side)
+        });
+        for (i, pair) in profile.windows(2).enumerate() {
+            let &[(a, v, left), (b, w, right)] = pair else {
+                unreachable!()
+            };
+            let m = [[delta + shift, 0., 0.], [delta + shift, 1., 0.]];
+            let [bottom, top] = [0, 1].map(|j| {
+                if i == 2 {
+                    let curve = Curve::Nurbs(
+                        NurbsCurve::new(quad(), vec![a[j], m[j], b[j]], None)
+                            .unwrap()
+                            .into(),
+                    );
+                    d.add_edge(EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve,
+                            interval: range,
+                        },
+                        [v[j], w[j]],
+                    ))
+                    .unwrap()
+                } else {
+                    edge(&mut d, a[j], b[j], [v[j], w[j]])
+                }
+            });
+            let uses = [
+                (bottom, Sense::Forward, [0., 0.], [1., 0.]),
+                (right, Sense::Forward, [1., 0.], [1., 1.]),
+                (top, Sense::Reversed, [0., 1.], [1., 1.]),
+                (left, Sense::Reversed, [0., 0.], [0., 1.]),
+            ]
+            .into_iter()
+            .map(|(id, sense, start, end)| {
+                EdgeUse::new(
+                    id,
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(
+                            NurbsCurve::new(knots(), vec![start, end], None)
+                                .unwrap()
+                                .into(),
+                        ),
+                        interval: range,
+                    },
+                )
+            })
+            .collect();
+            let s = if i == 0 {
+                Surface::Plane(Plane::new(Frame::WORLD))
+            } else if i == 2 {
+                Surface::Nurbs(
+                    NurbsSurface::new(
+                        quad(),
+                        knots(),
+                        Net::new(3, 2, [a, m, b].concat()).unwrap(),
+                        None,
+                    )
+                    .unwrap()
+                    .into(),
+                )
+            } else {
+                Surface::Nurbs(
+                    NurbsSurface::new(
+                        knots(),
+                        knots(),
+                        Net::new(2, 2, [a, b].concat()).unwrap(),
+                        None,
+                    )
+                    .unwrap()
+                    .into(),
+                )
+            };
+            d.add_face(FaceRecord::new(
+                s,
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        }
+        d.finish(&doc).map_err(|e| e.cause).unwrap().0
+    }
+
+    #[test]
+    fn unshared_rim_counts_the_distance_to_the_edge() {
+        let stop = Stop::new();
+        let allowance = coincidence_reach_3d(
+            Document::default().resolution(),
+            Accuracy::ZERO,
+            Accuracy::ZERO,
+            1.,
+        )
+        .mm();
+        for (ratio, lift, clean) in [(0.5, 0., true), (2., 0., false), (0.5, 0.8, false)] {
+            let body = folded(ratio * allowance, lift * allowance);
+            let mut faces = body.faces();
+            let a = faces.next().unwrap();
+            let b = faces.nth(1).unwrap();
+            assert!(
+                a.uses().all(
+                    |u| u.bound().is_none() && b.uses().all(|v| u.edge().id() != v.edge().id())
+                )
+            );
+            for (p, q) in [(a, b), (b, a)] {
+                let mut ample = Budget::unlimited();
+                assert_eq!(prove(p, q, allowance, &mut ample, &stop).is_some(), clean);
+            }
+            // The grant must not change which contacts count as crossings.
+            for grant in [2 * super::WORK - 1, 5_000_000] {
+                let mut budget = Budget::new(grant);
+                let (findings, open) =
+                    faces_cross_pairs(&body, &[(a.id(), b.id())], &mut budget, &stop).unwrap();
+                assert!(open.is_empty());
+                assert!(budget.used() < grant);
+                if clean {
+                    assert!(findings.is_empty());
+                } else {
+                    assert!(
+                        matches!(findings.as_slice(),[Finding::FacesCross { depth, allowed, .. }] if depth.lower() > allowed.mm())
+                    );
                 }
             }
         }
