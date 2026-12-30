@@ -2880,7 +2880,8 @@ fn searched_accuracy(
             };
             most = most.zip(gap).map(|(m, g)| m.max(g));
         }
-        // A search the budget cut short leaves it run out, and is not kept.
+        // A search the budget cut short mostly leaves it run out, and is then not kept; with a
+        // unit or two left the use's allowance stands for its gap, which is no less.
         spend(budget, stop)?;
     }
     let most = most.and_then(|m| Accuracy::new(Length::from_mm(m)));
@@ -3638,8 +3639,12 @@ fn pair<'n, 'b: 'n>(
         // A face whose accuracy on its net reaches the allowance is refused below. Where that
         // accuracy is a gap its build left to samples, stated at twice what they saw, the gap is
         // searched first: the refusal is then for how far its trims stand, not for the doubling.
+        // Only where no record is past the zone: one that is (a gap is left to samples up to its
+        // edge's own reach) has widened `allowed` itself, and a gap found smaller is not to be
+        // judged by the width its own record gave.
         let mut accs = accs;
-        if !shared.is_empty() || !corners_of().is_empty() {
+        let unwidened = accs.iter().all(|acc| acc.length().mm() <= zone);
+        if unwidened && (!shared.is_empty() || !corners_of().is_empty()) {
             for ((acc, pad), (face, rim)) in accs.iter_mut().zip(pads).zip(rimmed) {
                 let own = rim.accuracy == Some(*acc) && near.is_none_or(|n| n < *acc);
                 if pad > 0.0 && own && net_accuracy(acc.length().mm(), pad) >= allowed {

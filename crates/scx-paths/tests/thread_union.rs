@@ -9,16 +9,19 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve2, Line2};
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{Helix, sweep_helix};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use std::sync::Arc;
 
 /// The thread of `turns` turns and the shaft, united, and the import check's findings.
 fn thread(turns: f64) -> (Brep, scx_check::Findings) {
@@ -146,8 +149,34 @@ fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
 #[test]
 fn a_coil_joined_through_a_wall_under_sample_is_decided() {
     use scx_mass::{MassSpec, RelAccuracy, mass};
+    let u = coil_through_a_wall();
+    let f = full(&u);
+    assert_eq!(f.class, Class::Solid);
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+
+    let (wire, at, wall, turns, height) = COIL;
+    let chord = wall - at;
+    let half = (wire * wire - chord * chord).sqrt();
+    let area = wire * wire * scx_num::fmath::acos(chord / wire) - chord * half;
+    let moment = at * area + 2.0 / 3.0 * half * half * half;
+    let tau = std::f64::consts::TAU;
+    let truth = 0.5 * tau * wall * wall * height + turns * tau * moment;
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let volume = mass(&u, &spec, &mut Scratch::new(), &mut budget, &Stop::new())
+        .unwrap()
+        .volume;
+    assert!((volume - truth).abs() < 1e-7 * truth, "{volume} vs {truth}");
+}
+
+/// The wire's radius, its centre's distance from the axis, the cylinder's radius, the turns and
+/// the cylinder's height of [`coil_through_a_wall`].
+const COIL: (f64, f64, f64, f64, f64) = (2.5, 75.5, 76.0, 2.0, 40.0);
+
+/// The body of [`a_coil_joined_through_a_wall_under_sample_is_decided`].
+fn coil_through_a_wall() -> Brep {
     let doc = Document::default();
-    let (wire, at, wall, turns, height) = (2.5_f64, 75.5_f64, 76.0_f64, 2.0_f64, 40.0_f64);
+    let (wire, at, wall, turns, height) = COIL;
     let mm = Length::from_mm;
     let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let circle = Segment::circle(Point2::new(at, 0.0), wire, Sense::Forward);
@@ -173,25 +202,79 @@ fn a_coil_joined_through_a_wall_under_sample_is_decided() {
     let settings = Settings::new().with_proofs(Proofs::Sample);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let u = boolean(&rod, &coil, BooleanOp::Union, &mut cx)
+    boolean(&rod, &coil, BooleanOp::Union, &mut cx)
         .unwrap()
-        .body;
-    let plain = Settings::new();
-    let mut cx = Cx::new(&doc, &plain, &mut scratch, &stop, &NoTrace);
-    let f = scx_check::check(&u, &mut cx, Scope::Full).unwrap();
-    assert_eq!(f.class, Class::Solid);
-    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+        .body
+}
 
-    let chord = wall - at;
-    let half = (wire * wire - chord * chord).sqrt();
-    let area = wire * wire * scx_num::fmath::acos(chord / wire) - chord * half;
-    let moment = at * area + 2.0 / 3.0 * half * half * half;
-    let tau = std::f64::consts::TAU;
-    let truth = 0.5 * tau * wall * wall * height + turns * tau * moment;
-    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let volume = mass(&u, &spec, &mut scratch, &mut budget, &stop)
+/// The full check of `b`, every proof asked.
+fn full(b: &Brep) -> scx_check::Findings {
+    let doc = Document::default();
+    scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap()
+}
+
+/// `b` with each gap its coil's wall left to samples recorded as `acc`, and the pcurves that run
+/// along the coil moved `off` mm across it on the wall.
+fn with_sampled_gaps(b: &Brep, acc: f64, off: f64) -> Brep {
+    let sampled = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let mut d = b.edit();
+    let walls: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .collect();
+    let mut changed = 0;
+    for f in walls {
+        let rec = d.face_mut(f.id()).unwrap();
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.bound.as_ref().is_none_or(|r| r.basis != sampled) {
+                continue;
+            }
+            u.bound = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+                basis: sampled,
+            }));
+            changed += 1;
+            // Along the coil the pcurve is a line at one place of the wire's section.
+            if let UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                ..
+            } = &mut u.geom
+                && l.direction().y == 0.0
+            {
+                let (at, h) = (l.origin(), 1e-6);
+                let mm =
+                    (f.surface().point(at + Vec2::new(0.0, h)) - f.surface().point(at)).length();
+                *l = Line2::new(at + Vec2::new(0.0, off * h / mm), l.direction()).unwrap();
+            }
+        }
+    }
+    assert!(changed > 0, "no gap left to samples");
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
         .unwrap()
-        .volume;
-    assert!((volume - truth).abs() < 1e-7 * truth, "{volume} vs {truth}");
+        .0
+}
+
+/// The coil's body with its sampled gaps recorded past the zone: such a record widens what the
+/// check allows the pair, so the gap found smaller must not be judged by it. Refused as before.
+#[test]
+fn a_sampled_gap_recorded_past_the_zone_is_not_searched_away() {
+    let f = full(&with_sampled_gaps(&coil_through_a_wall(), 1.2e-5, 0.0));
+    assert!(!f.undecided.is_empty(), "{f:?}");
+}
+
+/// The coil's wall has 3.6e-6 of room for its trims beside what its net takes. With the same
+/// record on both bodies, the one whose trims stand 3.2e-6 off is decided, and the one whose trims
+/// were moved 4e-6 further is refused: the search finds the gap that is there.
+#[test]
+fn a_sampled_gap_that_fills_the_room_by_itself_is_still_refused() {
+    let coil = coil_through_a_wall();
+    let near = full(&with_sampled_gaps(&coil, 9.9e-6, 0.0));
+    assert!(near.is_clean(), "{:?} {:?}", near.list, near.undecided);
+    for off in [4e-6, -4e-6] {
+        let f = full(&with_sampled_gaps(&coil, 9.9e-6, off));
+        assert!(!f.undecided.is_empty(), "{off}: {f:?}");
+    }
 }
