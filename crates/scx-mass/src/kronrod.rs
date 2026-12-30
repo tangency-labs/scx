@@ -245,6 +245,12 @@ impl<'a> Meter<'a> {
         std::mem::take(&mut self.missed)
     }
 
+    /// States that a trim may pass a line of its surface where no search showed it, and that the
+    /// error holds that by an estimate alone, as [`Meter::take_missed`] tells.
+    pub(crate) const fn miss(&mut self) {
+        self.missed = true;
+    }
+
     /// The stop flag, for a search with a budget of its own.
     pub(crate) const fn stop(&self) -> &'a Stop {
         self.stop

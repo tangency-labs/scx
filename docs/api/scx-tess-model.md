@@ -96,7 +96,7 @@
 | `TessSpec::new` | `fn new(chord: Length, resolution: Resolution) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | A spec holding `chord`, for bodies of resolution `resolution`. |
 | `TessSpec::with_angle` | `fn with_angle(self, radians: f64) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, holding the turning bound `radians` too. |
 | `TessSpec::with_angle_floor` | `fn with_angle_floor(self, sag: Length) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, the turning bound widened where it sags less than `sag` (`turn_at`). |
-| `TessSpec::with_edge_length` | `fn with_edge_length(self, length: Length) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, with no segment longer than `length`. |
+| `TessSpec::with_edge_length` | `fn with_edge_length(self, length: Length) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, with no segment of an edge longer than `length`. |
 | `TessSpec::with_min_angle` | `fn with_min_angle(self, radians: f64) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, shaped to the smallest angle `radians` (`MESH_MIN_ANGLE` the pin's default). |
 | `TessSpec::with_size_field` | `fn with_size_field(self, field: SizeField) -> Self` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, with the size field `field` (see the type's docs). |
 | `TessSpec::with_faces` | `fn with_faces(self, faces: impl Into<FaceModes>) -> Self` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | The same, with its faces on a plane and its curved faces meshed as `faces` says. |

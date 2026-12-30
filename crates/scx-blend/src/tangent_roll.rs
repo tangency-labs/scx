@@ -22,6 +22,10 @@
 //! `nurb_offset_unfolded`): a side whose face beyond is not proved so is not rolled (a convex
 //! ball larger than the cylinder it would roll inside).
 //!
+//! Nor does it where the ball is larger than the part is thick there ([`outgrows`]): the
+//! face the other side stays on is flat, the round beyond turns back level with it, and no ball
+//! larger than half the depth between them touches both. That size is told with the refusal.
+//!
 //! As the pin does, the section is solved at the edge's ends and [`SAMPLES`] - 1 points
 //! between, and a side rolls over the whole length only where the contact is off its face at
 //! every one ([`off_all_along`], the pin's `sides_wholly_off`; sampled, [`ROLL_BASIS`]).
@@ -123,10 +127,13 @@ pub(crate) fn at_ends(rolled: &[RolledOver], edge: EdgeId, supports: [FaceId; 2]
 /// a smooth far edge but whose face beyond is not proved to carry it (its offset by the ball
 /// folds, or is not proved unfolded): no ball of the asked size rolls on there (the pin
 /// refuses the size as without the roll-over).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Decided {
     pub(crate) rolled: Vec<RolledOver>,
     pub(crate) folded: Vec<RolledOver>,
+    /// The sides whose ball is larger than any that touches the face beyond and the face the other
+    /// side stays on, each with the largest that does, in mm ([`outgrows`]).
+    pub(crate) outgrown: Vec<(RolledOver, f64)>,
     /// The sides of `rolled` decided from the pin's sections ([`ROLL_BASIS`], sampled); the
     /// rest were proved off their face all along in closed form ([`prismatic_off`],
     /// [`revolved_off`]).
@@ -333,6 +340,7 @@ pub(crate) fn decide(
         // beyond carries the ball at every section (the pin's `carried`); one that folds is
         // kept to name the refusal where none rolls
         let mut folded: Option<RolledOver> = None;
+        let mut outgrown: Option<(RolledOver, f64)> = None;
         let mut rolled: Option<RolledOver> = None;
         // whether the contact is off `F` all along (`Some`, sampled or proved), once asked
         let mut wholly: Option<Option<bool>> = None;
@@ -365,6 +373,8 @@ pub(crate) fn decide(
             } else {
                 offset
             };
+            // (the first read of the box reads the face's whole region)
+            crate::graze::region(beyond, budget, stop).map_err(read_err)?;
             let Some(uv_box) = beyond.uv_box() else {
                 continue;
             };
@@ -380,6 +390,14 @@ pub(crate) fn decide(
                 if !held {
                     continue;
                 }
+            }
+            // (a chamfer's sides have no ball in common)
+            if !chamfer
+                && let Some(most) =
+                    outgrows(body, e, &contact, k, beyond, d, tolerance, budget, stop)?
+            {
+                outgrown = outgrown.or(Some((side, most)));
+                continue;
             }
             // asked once, for the first candidate whose offset does not fold
             let off = if let Some(off) = wholly {
@@ -406,16 +424,17 @@ pub(crate) fn decide(
                 break;
             }
         }
-        match (rolled, folded) {
-            (Some(side), _) => {
+        match (rolled, outgrown, folded) {
+            (Some(side), ..) => {
                 out.rolled.push(side);
                 here.push(side);
                 if sampled {
                     out.sampled.push(side);
                 }
             }
-            (None, Some(side)) => out.folded.push(side),
-            (None, None) => {}
+            (None, Some(told), _) => out.outgrown.push(told),
+            (None, None, Some(side)) => out.folded.push(side),
+            (None, None, None) => {}
         }
     }
     // both sides rolled: they must carry the ball together too, else neither rolls (the
@@ -1061,6 +1080,197 @@ fn end_caps(
     Ok(caps)
 }
 
+/// The radius no ball is larger than that touches both the flat face the other side of `contact`
+/// stays on and face `beyond`, a round the ball rolls inside (`d` its signed offset there), in mm,
+/// where the asked ball (`d`'s length) is larger by more than `tolerance`.
+///
+/// In the section the round is a circle of radius `R` whose centre is `D` under the flat. A ball of
+/// `r` that touches the flat has its centre `r` under it, and one that touches the circle from
+/// inside has it `R - r` from the circle's centre: together `|D - r| <= R - r`, so with `D <= R`,
+/// `r <= (D + R) / 2`. That is half the depth of the round's far point, `D + R` under the flat,
+/// where its surface is level with the flat again.
+///
+/// It is an upper bound for this pair of surfaces and this side of the round: cutting them to their
+/// faces only takes balls away. That a ball of that size touches both faces, or builds, is not shown.
+///
+/// `None`, and no size is told, where the asked ball is within it, or these two faces are not shown
+/// to limit the ball so:
+/// - the pair is not a plane and a cylinder along it or a ring torus about its normal;
+/// - the ball rolls outside the round, or `D > R`;
+/// - the far point is not on `beyond`: the ball may roll on past that face's end;
+/// - the other side's contact is off its own face;
+/// - whether either of the two is on its face is not read ([`Lies::Unread`]), which is neither.
+///
+/// perf: the closed form first; the faces are read, and paid for, only for a ball larger than it.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `carried`'s reads and the side asked
+fn outgrows(
+    body: &Brep,
+    e: EdgeId,
+    contact: &crate::trace::Contact,
+    k: usize,
+    beyond: scx_brep::Face<'_>,
+    d: f64,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PlanError> {
+    let other = 1 - k;
+    let (Some(kept), Some(&at), Some(&foot)) = (
+        contact.faces.get(other).and_then(|f| body.face(*f)),
+        contact.station.uv().get(other),
+        contact.station.feet().get(other),
+    ) else {
+        return Ok(None);
+    };
+    let centre = contact.station.centre();
+    let Surface::Plane(plane) = kept.surface() else {
+        return Ok(None);
+    };
+    let z = *plane.frame().z();
+    // from the flat to the ball
+    let down = if (centre - foot).dot(z) > 0.0 { z } else { -z };
+    let (middle, radius) = match beyond.surface() {
+        Surface::Cylinder(c) if c.frame().z().dot(z).abs() <= ROUNDING => {
+            let (o, along) = (c.frame().origin(), *c.frame().z());
+            (o + along * (centre - o).dot(along), c.radius().mm())
+        }
+        Surface::Torus(t) if t.frame().z().cross(z).length() <= ROUNDING => {
+            let (o, axis) = (t.frame().origin(), *t.frame().z());
+            let out = centre - o;
+            let Some(out) = (out - axis * out.dot(axis)).normalized() else {
+                return Ok(None);
+            };
+            (o + *out * t.major().mm(), t.minor().mm())
+        }
+        _ => return Ok(None),
+    };
+    let depth = (middle - foot).dot(down);
+    let most = 0.5 * (depth + radius);
+    if depth > radius || most <= 0.0 || d.abs() <= most + tolerance.mm() {
+        return Ok(None);
+    }
+    let far = middle + down * radius;
+    budget.charge(1)?;
+    let uv = match beyond.surface().invert(far, None, None, budget, stop) {
+        Ok(i) => i.into_foot().at,
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    // inside the round, the ball is on the side of the far point its centre is
+    let inside =
+        (beyond.surface().normal(uv, ABOVE)).is_some_and(|n| down.dot(n.as_vec()) * d < 0.0);
+    if !inside {
+        return Ok(None);
+    }
+    let tol = tolerance.mm();
+    let reach = contact.station.bound() + tol;
+    let on = lies_on(body, e, kept, at, foot, reach, budget, stop)? == Lies::On
+        && lies_on(body, e, beyond, uv, far, tol, budget, stop)? == Lies::On;
+    Ok(on.then_some(most))
+}
+
+/// Where a point of a face's surface lies ([`lies_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lies {
+    /// Inside the face, or within the reach of one of its edges.
+    On,
+    /// Outside its region, and every edge was read farther than the reach.
+    Off,
+    /// Neither is shown.
+    Unread,
+}
+
+/// [`on_face`] for a caller that states something of the face from the answer, so that what is not
+/// read is told as such, and that pays for all it reads: the region, the look at the point in it
+/// ([`crate::trace::side_told_within`]) and each edge.
+///
+/// # Errors
+///
+/// The budget's and the stop's; an edge of `face`'s loops missing from the body.
+#[allow(clippy::too_many_arguments)] // `on_face`'s
+fn lies_on(
+    body: &Brep,
+    e: EdgeId,
+    face: scx_brep::Face<'_>,
+    uv: Point2,
+    foot: Point3,
+    grow: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lies, PlanError> {
+    if !(uv.x.is_finite() && uv.y.is_finite()) {
+        return Ok(Lies::Unread);
+    }
+    let side =
+        crate::trace::side_told_within(face, uv, budget, stop).map_err(|cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            TraceError::Stopped => PlanError::Stopped,
+            cause => PlanError::Read { edge: e, cause },
+        })?;
+    if side == Some(UvSide::Inside) {
+        return Ok(Lies::On);
+    }
+    Ok(match meets_an_edge(body, face, foot, grow, budget, stop)? {
+        // no edge is near, but the region did not tell the point outside
+        Lies::Off if side != Some(UvSide::Outside) => Lies::Unread,
+        told => told,
+    })
+}
+
+/// Whether one of `face`'s edges passes within `grow` of `foot`: [`Lies::On`] at the first that
+/// does, [`Lies::Off`] where all were read and none does, [`Lies::Unread`] where none does and the
+/// distance of one could not be read. A collapsed edge is read at its point.
+///
+/// # Errors
+///
+/// The budget's and the stop's, each edge a unit and its search's own; an edge of `face`'s loops
+/// missing from the body.
+fn meets_an_edge(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    foot: Point3,
+    grow: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lies, PlanError> {
+    let mut told = Lies::Off;
+    for x in face.uses().map(|u| u.edge().id()) {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(stop, budget.used());
+        visit(budget, stop)?;
+        let (curve, [a, z]) = match curve_of(body, x) {
+            Ok(c) => c,
+            // a collapsed edge is its point
+            Err(TraceError::Collapsed { .. }) => {
+                let Some(edge) = body.edge(x) else {
+                    continue;
+                };
+                if (edge.start().point() - foot).length() <= grow {
+                    return Ok(Lies::On);
+                }
+                continue;
+            }
+            Err(cause) => return Err(PlanError::Read { edge: x, cause }),
+        };
+        let near = match Extent1d::new(a, z) {
+            Some(over) => crate::foot::near_edge(curve, over, foot, grow, budget, stop)?,
+            None => None,
+        };
+        match near {
+            Some(true) => return Ok(Lies::On),
+            Some(false) => {}
+            // another edge holding the point still decides it on
+            None => told = Lies::Unread,
+        }
+    }
+    Ok(told)
+}
+
 /// One step of a search: the stop asked, and a unit charged.
 fn visit(budget: &mut Budget, stop: &Stop) -> Result<(), PlanError> {
     stop.check()?;
@@ -1374,44 +1584,15 @@ fn on_face(
             });
         }
     }
-    let mut unread = false;
-    for x in face.uses().map(|u| u.edge().id()) {
-        let (curve, [a, z]) = match curve_of(body, x) {
-            Ok(c) => c,
-            // a collapsed edge is its point
-            Err(TraceError::Collapsed { .. }) => {
-                let Some(edge) = body.edge(x) else {
-                    continue;
-                };
-                if (edge.start().point() - foot).length() <= grow {
-                    return Ok(Retried::clean(true));
-                }
-                continue;
-            }
-            Err(cause) => return Err(PlanError::Read { edge: x, cause }),
-        };
-        budget.charge(1)?;
-        let domain = Extent1d::new(a, z);
-        match curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(inv) => {
-                let d = match domain {
-                    Some(d) => curve.foot_within(&d, foot, inv).distance,
-                    None => inv.foot().distance,
-                };
-                if d <= grow {
-                    return Ok(Retried::clean(true));
-                }
-            }
-            Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(PlanError::Stopped),
-            // the edge's distance not read: the pin's `classify` errs, and its `probe` reads
-            // the trial as not carried; another edge holding the point still decides it on
-            Err(_) => unread = true,
-        }
-    }
-    Ok(Retried {
-        value: false,
-        retried: unread.then_some(Owed::PinRetry),
+    Ok(match meets_an_edge(body, face, foot, grow, budget, stop)? {
+        Lies::On => Retried::clean(true),
+        Lies::Off => Retried::clean(false),
+        // the edge's distance not read: the pin's `classify` errs, and its `probe` reads the trial
+        // as not carried
+        Lies::Unread => Retried {
+            value: false,
+            retried: Some(Owed::PinRetry),
+        },
     })
 }
 
@@ -2281,6 +2462,152 @@ mod tests {
             on_face(&body, e, top, nan, p, 1e-6, &mut budget, &stop).unwrap(),
             Retried::clean(false)
         );
+    }
+
+    /// The prism 100 by 10, `holes` square holes 1 wide in a row through it, nothing kept of what was
+    /// read of its faces.
+    fn perforated(holes: u32) -> Brep {
+        let (doc, q) = (Document::default(), Point2::new);
+        let ring = |ps: [[f64; 2]; 4]| {
+            (0..4)
+                .map(|i| {
+                    let (a, b) = (ps[i], ps[(i + 1) % 4]);
+                    Segment::line(q(a[0], a[1]), q(b[0], b[1]))
+                })
+                .collect::<Vec<_>>()
+        };
+        let hole = |i: u32| {
+            let x = 2.0 * f64::from(i) + 1.0;
+            ring([[x, 4.0], [x, 5.0], [x + 1.0, 5.0], [x + 1.0, 4.0]])
+        };
+        let outer = ring([[0.0, 0.0], [100.0, 0.0], [100.0, 10.0], [0.0, 10.0]]);
+        let region = Region::new(outer, (0..holes).map(hole).collect(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(L));
+        let mut body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        body.shed_cells();
+        body
+    }
+
+    fn top_of(body: &Brep) -> scx_brep::Face<'_> {
+        body.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if (p.frame().origin().z - L).abs() < 1e-9)
+            })
+            .unwrap()
+    }
+
+    /// A place in the last of many holes is off the top, which only the walk over every edge tells: the
+    /// region, the look and each edge are paid for, the same whether or not the region was read
+    /// before. A grant one short ends in a spent budget, and a stop on the way ends it there.
+    #[test]
+    fn a_place_in_the_last_of_many_holes_is_told_off_paid_for_and_stopped() {
+        let mut spent = Vec::new();
+        for holes in [12, 48] {
+            let body = perforated(holes);
+            let place = Point3::new(2.0 * f64::from(holes) - 0.5, 4.5, L);
+            let ask = |body: &Brep, budget: &mut Budget, stop: &Stop| {
+                let top = top_of(body);
+                let e = top.uses().next().unwrap().edge().id();
+                let uv = top
+                    .surface()
+                    .invert(place, None, None, &mut Budget::unlimited(), stop)
+                    .unwrap()
+                    .into_foot()
+                    .at;
+                lies_on(body, e, top, uv, place, 1e-6, budget, stop)
+            };
+            assert!(!top_of(&body).uv_box_is_read());
+            let mut cold = Budget::unlimited();
+            assert_eq!(ask(&body, &mut cold, &Stop::new()).unwrap(), Lies::Off);
+            assert!(top_of(&body).uv_box_is_read());
+            let mut warm = Budget::unlimited();
+            assert_eq!(ask(&body, &mut warm, &Stop::new()).unwrap(), Lies::Off);
+            assert_eq!(cold.used(), warm.used());
+            let edges = 4 * (u64::from(holes) + 1);
+            assert!(cold.used() >= 2 * edges, "{}", cold.used());
+            for shed in [true, false] {
+                let mut body = perforated(holes);
+                if !shed {
+                    let _ = top_of(&body).uv_box();
+                }
+                for grant in [0, 1, cold.used() - edges, cold.used() - 1] {
+                    if shed {
+                        body.shed_cells();
+                    }
+                    let got = ask(&body, &mut Budget::new(grant), &Stop::new());
+                    assert!(matches!(got, Err(PlanError::Exhausted(_))), "{grant}");
+                }
+                let got = ask(&body, &mut Budget::new(cold.used()), &Stop::new());
+                assert_eq!(got.unwrap(), Lies::Off);
+                // in the region, at the first edge and at the last
+                for at in [0, cold.used() - edges, cold.used() - 1] {
+                    if shed {
+                        body.shed_cells();
+                    }
+                    let mut budget = Budget::unlimited();
+                    let got = crate::trace::stops_after(at, |stop| ask(&body, &mut budget, stop));
+                    assert!(matches!(got, Err(PlanError::Stopped)), "{at}: {got:?}");
+                    assert!(budget.used() < cold.used(), "{at}: {}", budget.used());
+                }
+            }
+            spent.push(cold.used());
+        }
+        assert!(spent[1] > 3 * spent[0], "{spent:?}");
+    }
+
+    /// What is not read is told apart from off and from on: a place that is no number, a distance to
+    /// the edges that is none, and a place the region can't tell from its boundary with no edge near.
+    #[test]
+    fn a_place_not_read_is_neither_on_nor_off_its_face() {
+        let body = prism(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+        let top = top_of(&body);
+        let e = top.uses().next().unwrap().edge().id();
+        let uv_of = |p: Point3| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let found = top.surface().invert(p, None, None, &mut budget, &stop);
+            found.unwrap().into_foot().at
+        };
+        let lies = |uv: Point2, foot: Point3| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            lies_on(&body, e, top, uv, foot, 1e-6, &mut budget, &stop).unwrap()
+        };
+        let at = |x: f64| Point3::new(x, 2.0, L);
+        let nowhere = Point3::new(f64::NAN, 2.0, L);
+        assert_eq!(lies(uv_of(at(2.0)), at(2.0)), Lies::On);
+        assert_eq!(lies(uv_of(at(4.0)), at(4.0)), Lies::On);
+        assert_eq!(lies(uv_of(at(5.0)), at(5.0)), Lies::Off);
+        assert_eq!(lies(Point2::new(f64::NAN, 0.0), at(2.0)), Lies::Unread);
+        assert_eq!(lies(uv_of(at(5.0)), nowhere), Lies::Unread);
+        assert_eq!(lies(uv_of(at(4.0)), at(9.0)), Lies::Unread);
+    }
+
+    /// The largest ball is asked for, and paid for, only where the one asked is larger: the block 3 wide
+    /// with its far rim rounded 2 rolls a ball of 1.49 and tells 1.5 for one of 1.51. One unit short
+    /// tells nothing.
+    #[test]
+    fn a_ball_larger_than_the_part_is_told_its_bound_on_a_budget() {
+        let body = prism(&[[0.0, -10.0], [3.0, -10.0], [3.0, 0.0], [0.0, 0.0]]);
+        let body = round(&body, edge_at(&body, 3.0, 0.0), 2.0);
+        let e = edge_at(&body, 0.0, 0.0);
+        let fits = decided(&body, e, 1.49);
+        assert_eq!((fits.rolled.len(), fits.outgrown.len()), (1, 0));
+        let ask = |budget: &mut Budget| {
+            let size = Size::Radius(Length::from_mm(1.51));
+            let tol = body.resolution().approx();
+            decide(&body, e, &size, Section::Circle, tol, budget, &Stop::new())
+        };
+        let mut all = Budget::unlimited();
+        let told = ask(&mut all).unwrap();
+        assert!(told.rolled.is_empty() && told.folded.is_empty());
+        let [(_, most)] = told.outgrown.as_slice() else {
+            panic!("{told:?}");
+        };
+        assert!((most - 1.5).abs() < 1e-9, "{most}");
+        let short = ask(&mut Budget::new(all.used() - 1));
+        assert!(matches!(short, Err(PlanError::Exhausted(_))));
     }
 
     /// A rim that was not read does not tell a contact outside, nor does one without a place.

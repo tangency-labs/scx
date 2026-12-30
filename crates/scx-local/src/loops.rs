@@ -810,7 +810,7 @@ fn lens(a: &Leg, b: &Leg, zone: f64) -> Option<(f64, [Point2; 2])> {
             let u = d * (1.0 / dd);
             // `a` along `u` from `c1` to the chord: `r1 - a` and `r1 + a` as products.
             let below = outer * (r2 - r1 + dd) / (2.0 * dd);
-            let above = (dd + r1 - r2) * (dd + r1 + r2) / (2.0 * dd);
+            let above = (r1 - r2 + dd) * (dd + r1 + r2) / (2.0 * dd);
             let h = (below * above).sqrt();
             let m = c1 + u * (r1 - below);
             let n = Vec2::new(-u.y, u.x) * h;

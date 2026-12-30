@@ -29,8 +29,8 @@ use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Capping, CornerPole, Corners, Held, Lines, Miss, Points, Rules, SLACK, Split, TriCorners,
-    curved_face, folds, gather, is_strip, refine, side_folds, side_key,
+    Capping, CornerPole, Corners, Held, LayRows, Lines, Miss, Points, Rules, SLACK, Split,
+    TriCorners, curved_face, flat_rows, folds, gather, is_strip, refine, side_folds, side_key,
 };
 use crate::edge::{place_of, station_slack};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
@@ -40,7 +40,7 @@ use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::parts::Parts;
 use crate::sampled::Quality;
-use crate::spec::{Ask, PlanarFaces, SpecAsk as _, TessSpec};
+use crate::spec::{PlanarFaces, SpecAsk as _, TessSpec};
 use crate::stats::{
     AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedFace, Unshaped,
 };
@@ -1610,8 +1610,7 @@ fn mesh_face(
                     plane,
                     scratch,
                     points,
-                    &spec.ask(),
-                    spec.resolution().zone().mm(),
+                    spec,
                     budget,
                     stop,
                 )?;
@@ -2836,7 +2835,8 @@ fn plane_boundary(
 }
 
 /// The planar `face` triangulated with inner points, shaped to `points.shape`
-/// ([`crate::shape`]): its boundary as [`plane_face`]'s, a plane's triangles holding any chord.
+/// ([`crate::shape`]), their sides to the edge length asked: its boundary as [`plane_face`]'s, a
+/// plane's triangles holding any chord.
 #[allow(clippy::too_many_arguments)]
 fn shaped_plane_face(
     mesh: &mut Mesh,
@@ -2845,8 +2845,7 @@ fn shaped_plane_face(
     plane: &Plane,
     s: &mut FaceScratch,
     points: &mut Points,
-    ask: &Ask,
-    zone: f64,
+    spec: &TessSpec,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TessError> {
@@ -2890,30 +2889,48 @@ fn shaped_plane_face(
         &s.segments,
         loops.iter().map(Vec::as_slice),
     );
+    let ask = spec.ask();
+    let zone = spec.resolution().zone().mm();
+    // The boundary's sides hold the edge length already ([`crate::edge`]), the triangles between
+    // them do not.
+    let edge = spec
+        .edge_length()
+        .filter(|_| points.shape.is_some())
+        .map(Length::mm);
+    let rows = |s: &mut Points, budget: &mut Budget| match edge {
+        Some(e) => flat_rows(e, face.surface(), s, face_index(face.id()), budget, stop),
+        None => Ok(()),
+    };
     let plain = |_: &Corners| Ok(Held::FLAT);
     let sized = |t: &Corners| {
+        if let Some(e) = edge {
+            t.check_edge(e)?;
+        }
         if let Some(over) = ask.long_corners(t.at, SLACK) {
             Err(Miss::field(over))
         } else {
             Ok(Held::FLAT)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if edge.is_some() || ask.is_set() {
+        &sized
+    } else {
+        &plain
+    };
     refine(
         mesh,
         face,
         points,
         &Chart::Scaled(1.0, 1.0),
         chord,
-        // A plane holds any chord; a side longer than the size field asks at its middle
-        // gets a point.
+        // A plane holds any chord. Give a side over its size limit a point.
         bound,
         &|_, _, _| false,
         None,
         false,
         zone,
         None,
-        None,
+        edge.is_some().then_some(&rows as &LayRows<'_>),
         None,
         false,
         budget,

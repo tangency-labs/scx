@@ -57,6 +57,10 @@
 //! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
 //!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577); and a cone on
 //!   the screw's axis, the same way (row PF2616);
+//! - a surface of revolution with any section (a procedural one or a net proved one) and a
+//!   cylinder, cone, sphere, torus or such a surface on its axis, or, for a procedural one, a
+//!   plane square to it: the circles through the places where the two meridians meet
+//!   (`parallels.rs`, row PF12005);
 //! - two procedural revolutions on one axis with planar generators that meet only on the
 //!   axis, their faces turned through apart angles or one wall inside the other: only the
 //!   shared poles, tangent (`axis_touch.rs`, rows PF2641, PF3544);
@@ -187,6 +191,7 @@ mod nodal;
 mod oblique;
 mod overlap;
 mod paired;
+mod parallels;
 mod polygon;
 mod quadric;
 mod ring_rod;
@@ -207,6 +212,7 @@ mod turned;
 mod twin;
 
 pub use ball_post::seam_crossings;
+pub use coaxial::{axis_across, axis_off};
 pub use nodal::tangent_tee;
 use screw::On;
 use section::Order;

@@ -48,18 +48,26 @@ use super::shoulder::{
     pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
+use crate::bend_holes::paid;
 use crate::error::OffsetFacesError;
+use crate::join::Offset;
 use crate::thin::outward_plane;
-use scx_brep::op::Report;
+use scx_brep::op::{Event, Report};
 use scx_brep::{EdgeShape, Face, Use};
 use scx_curve::{Curve, Line};
-use scx_local::Meter;
 use scx_local::blend::Recognised;
+use scx_local::{LocalError, Meter, NetsRead};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_num::{budget::Budget, frame::Frame, math::Affine};
+use scx_num::{
+    budget::{Budget, Stop},
+    frame::Frame,
+    math::Affine,
+};
+use scx_surface::same_surface;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -688,21 +696,10 @@ pub(crate) fn read(
     if !cx.promotes() {
         return Ok(None);
     }
-    let net = |f: &FaceId| {
-        body.face(*f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
-    };
-    let around = |f: FaceId| body.face(f).map_or_default(neighbours);
-    let near = asks.iter().any(|&(f, _)| {
-        net(&f)
-            || around(f)
-                .into_iter()
-                .any(|w| net(&w) || around(w).iter().any(net))
-    });
-    if !near {
+    let (mut budget, stop) = (cx.budget(), cx.stop);
+    if !paid(cx, &mut budget, |b| nets_near(body, asks, b, stop))? {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let before = budget.used();
     let made = scx_boolean::with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used() - before);
@@ -711,6 +708,125 @@ pub(crate) fn read(
         ErrorKind::Exhausted => OffsetError::Exhausted,
         _ => OffsetError::Boolean(e),
     })
+}
+
+/// Whether an end of `asks`, or a face within two of it, is a net. Each outline is walked once, however many
+/// ends stand beside it.
+///
+/// # Errors
+///
+/// A stop; the budget's exhaustion.
+// perf: a unit an ask, and one for each use of those outlines and each face across it.
+fn nets_near(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let meter = &mut Meter::new(budget, stop);
+    let net = |f| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    let mut front = Vec::new();
+    for &(f, _) in asks {
+        meter.spend(1).map_err(OffsetError::of_read)?;
+        if net(f) {
+            return Ok(true);
+        }
+        front.push(f);
+    }
+    let mut walked = BTreeSet::new();
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for f in front {
+            if !walked.insert(f) {
+                continue;
+            }
+            for u in body.face(f).into_iter().flat_map(Face::uses) {
+                meter.spend(1).map_err(OffsetError::of_read)?;
+                for x in u.edge().fins() {
+                    meter.spend(1).map_err(OffsetError::of_read)?;
+                    if net(x.face) {
+                        return Ok(true);
+                    }
+                    if !walked.contains(&x.face) {
+                        next.push(x.face);
+                    }
+                }
+            }
+        }
+        front = next;
+    }
+    Ok(false)
+}
+
+/// [`read`] with every net read that is proved to be another surface, whether or not it may stay so
+/// ([`NetsRead`]): for what a face passes, and for an edit that puts the nets back ([`on_planes`]).
+fn read_all(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<NetsRead>, OffsetError> {
+    let (mut budget, stop) = (cx.budget(), cx.stop);
+    if !paid(cx, &mut budget, |b| nets_near(body, asks, b, stop))? {
+        return Ok(None);
+    }
+    let before = budget.used();
+    let nets = NetsRead::of(body, &mut budget, cx);
+    cx.scratch.note_charged(budget.used() - before);
+    nets.map_err(OffsetError::of_move)
+}
+
+/// Who tells what the look for nets took where [`on_planes`] makes nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// The caller, on whose balance it is.
+    Caller,
+    /// The scratch, as unreported: the caller keeps no balance.
+    Noted,
+}
+
+/// `make` of `body`, or of it with its nets read ([`read_all`]) and those that are to stay nets put back
+/// on what it made. `None` where `make` gives none, and where one of the nets does not go back. All of it is on
+/// one balance: a body says what the reading took, and where none is made `look` says who tells it.
+///
+/// # Errors
+///
+/// Those of `make` and of the reading.
+pub(super) fn on_planes(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    look: Look,
+    cx: &mut Cx<'_>,
+    make: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<Moved>>, OffsetError>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let mut budget = cx.budget();
+    let nets = cx.metered(&mut budget, |cx| read_all(body, asks, cx))?;
+    let read = budget.used();
+    let on = nets.as_ref().map_or(body, |n| &n.body);
+    let Some(mut made) = cx.metered(&mut budget, |cx| make(on, cx))? else {
+        if look == Look::Noted {
+            cx.scratch.note_unreported(read);
+        }
+        return Ok(None);
+    };
+    made.report = made.report.plus_work(read);
+    let Some(nets) = nets else {
+        return Ok(Some(made));
+    };
+    let before = budget.used();
+    let back = nets.back(made, &mut budget, cx);
+    let back_took = budget.used() - before;
+    cx.scratch.note_charged(back_took);
+    let Some(mut made) = back.map_err(OffsetError::of_move)? else {
+        if look == Look::Noted {
+            cx.scratch.note_unreported(budget.used());
+        }
+        return Ok(None);
+    };
+    made.report = made.report.plus_work(back_took);
+    Ok(Some(made))
 }
 
 /// [`past_flush`] for the face offset, where an end may have a chamfer that
@@ -747,6 +863,7 @@ pub(crate) fn offset_past_flush(
     let on = healed.as_ref().map_or(body, |h| &h.body);
     let made = cx.metered(&mut budget, |cx| past_flush(on, asks, cx));
     if !matches!(made, Ok(Some(_))) {
+        // Beside what a step that failed noted of its own, which is on no balance.
         cx.scratch.note_unreported(budget.used());
     }
     Ok(made?.map(|made| match healed {
@@ -771,6 +888,9 @@ fn asked_once(
     }
     Some(Ok(()))
 }
+
+/// The step of the picks that are left, after the slanted risers have moved ([`slanted_risers`]).
+const REST: &str = "pull: the rest";
 
 /// A riser square to the low end but slanted across the wall (#1394). Sweeping its
 /// footprint along its normal would leave a sliver at the wall. Move the riser by
@@ -855,6 +975,7 @@ fn slanted_risers(
     let left = super::end::scan(cx, budget, |tick| still_to_go(b, &first, &lows, tick))?;
     // Unread only where the scan ended early, which is an error of its own.
     let left = left.unwrap_or(Err(BTreeSet::new())).map_err(lost)?;
+    cx.trace.event(Event::Phase(REST));
     let after = cx
         .metered(budget, |cx| flush(&first.body, &left, false, cx))?
         .ok_or_else(|| lost(picks))?;
@@ -1013,10 +1134,21 @@ fn flush(
     if asks.is_empty() || !asks.iter().all(|&(_, d)| inward(d)) {
         return Ok(None);
     }
+    on_planes(body, asks, Look::Caller, cx, |b, cx| {
+        ends_past_flush(b, asks, risers, cx)
+    })
+}
+
+/// [`flush`] of ends that all go into the stock, on `b` with its nets read.
+fn ends_past_flush(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    risers: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let zone = b.resolution().zone().mm();
     let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let mut budget = cx.budget();
-    let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
-    let b = analytic.as_ref().unwrap_or(body);
     // Asked of every pick before any is followed, so that the order they come in says nothing.
     let mut beside = Beside::default();
     let levels = super::end::scan(cx, &mut budget, |tick| {
@@ -1242,6 +1374,177 @@ fn moves_with(
     Some(Company::Of { together, stepped })
 }
 
+/// `body` with `faces` moved by `request` to where the nets beside them close them, and past it: the move is
+/// made on the planes they are and the nets go back ([`read_all`]). `None` where none is a net, where the
+/// faces do not all close, and where a net does not go back.
+///
+/// # Errors
+///
+/// Those of the reading and of the move.
+// perf: the reading, only where a moved face or one within two of it is a net, and one search of what closes.
+pub(super) fn closed(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let mut budget = cx.budget();
+    let Some(asks) = super::levels(body, faces, request, &mut budget, cx)? else {
+        return Ok(None);
+    };
+    let Some(nets) = cx.metered(&mut budget, |cx| read_all(body, &asks, cx))? else {
+        return Ok(None);
+    };
+    let Some(closes) = super::vanish::all(&nets.body, faces, request, cx, &mut budget)? else {
+        return Ok(None);
+    };
+    let made = cx.metered(&mut budget, |cx| {
+        super::construct(&nets.body, faces, request, Some(&closes), cx)
+    })?;
+    let before = budget.used();
+    let back = nets.back(made, &mut budget, cx);
+    cx.scratch.note_charged(budget.used() - before);
+    back.map_err(OffsetError::of_move)
+}
+
+/// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.
+///
+/// # Errors
+///
+/// A stop; the budget's exhaustion.
+// perf: a unit for each face, and one for each point of the nets compared, only where every face is asked.
+pub(super) fn in_pieces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let count = body.faces().len();
+    let Some(first) = body.faces().next().map(Face::surface) else {
+        return Ok(false);
+    };
+    let round = matches!(
+        first,
+        Surface::Torus(_) | Surface::Sphere(_) | Surface::Nurbs(_)
+    );
+    if !round || count < 2 || asks.len() < count {
+        return Ok(false);
+    }
+    meter.spend(asks.len())?;
+    let picked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
+    if picked.len() != count {
+        return Ok(false);
+    }
+    for f in body.faces() {
+        let points = match f.surface() {
+            Surface::Nurbs(net) => net.points().points().len(),
+            _ => 0,
+        };
+        meter.spend(1 + points)?;
+        let one = f
+            .bounding_box()
+            .is_some_and(|b| same_surface(first, f.surface(), &b, body.resolution()));
+        if !one {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `body` with the flat of a round bar moved out to exactly where the round wall beside it ends:
+/// the flat is gone and the wall is whole, as the direct move has it. `None` where `asks` is any other move;
+/// past that end the wall does not meet it, which `crate::closes` names. All it reads and makes is on
+/// `budget`; a refusal has yet to note it.
+///
+/// # Errors
+///
+/// Those of the reading and of the move.
+// perf: the walls beside a flat that moves alone; the direct move's reading of it only at that end.
+pub(crate) fn to_tangency(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let &[(id, d)] = asks else {
+        return Ok(None);
+    };
+    let zone = body.resolution().zone().mm();
+    let beside = |b: &Brep, takes: &dyn Fn(Face<'_>) -> bool| {
+        let walls = b.face(id).map_or_default(neighbours);
+        walls.iter().any(|w| b.face(*w).is_some_and(takes))
+    };
+    if !d.mm().is_finite() || d.mm() <= zone {
+        return Ok(None);
+    }
+    // A wall that may be round: a cylinder, or a net that isn't flat.
+    let stop = cx.stop;
+    let round = paid(cx, budget, |b| {
+        may_be_round(body, id, &mut Meter::new(b, stop)).map_err(OffsetError::of_move)
+    })?;
+    if !round {
+        return Ok(None);
+    }
+    let make = |b: &Brep, cx: &mut Cx<'_>| {
+        let Some((p, out)) = b.face(id).and_then(outward_plane) else {
+            return Ok(None);
+        };
+        let ends = |f: Face<'_>| {
+            let Surface::Cylinder(c) = f.surface() else {
+                return false;
+            };
+            let (axis, r) = (c.frame(), c.radius().mm());
+            let off = (p - axis.origin()).dot(out);
+            // Exactly the resolution of the flat left is a flat, and exactly so far past the end is past it.
+            let left = r - off - d.mm();
+            axis.z().as_vec().dot(out).abs() <= EFF_ZERO
+                && off.abs() < r - zone
+                && left.abs() < zone
+        };
+        if !beside(b, &ends) {
+            return Ok(None);
+        }
+        let by = Request::Motion(Motion::Offset(d));
+        Ok(super::end::recess(b, id, by, None, cx)?.map(super::own))
+    };
+    // Where it fails, what a failed step in it noted stays noted beside this balance.
+    let step = |cx: &mut Cx<'_>| {
+        let since = cx.scratch.unreported();
+        let Some(mut made) = on_planes(body, asks, Look::Caller, cx, make)? else {
+            return Ok(None);
+        };
+        made.report = made.report.plus_work(cx.scratch.take_unreported(since));
+        Ok(Some(made))
+    };
+    let made = super::stage(cx, budget, step, |d| d.as_ref().map(|d| &d.report))?;
+    made.map(|d| crate::join::settled(d.kind(), budget))
+        .transpose()
+}
+
+/// Whether a face beside `id` is a cylinder, or a net that is not read as flat.
+///
+/// # Errors
+///
+/// A stop; the budget's exhaustion.
+fn may_be_round(body: &Brep, id: FaceId, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    let Some(face) = body.face(id) else {
+        return Ok(false);
+    };
+    for _ in face.uses() {
+        meter.spend(1)?;
+    }
+    for w in neighbours(face) {
+        let round = match body.face(w) {
+            Some(f) if matches!(f.surface(), Surface::Cylinder(_)) => true,
+            Some(f) if matches!(f.surface(), Surface::Nurbs(_)) => meter.flat(f)?.is_none(),
+            _ => false,
+        };
+        if round {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more
 /// than one piece and came past no face that faces as the end does: a
 /// slot's floor through the underside, a lid through the roof of a channel
@@ -1275,11 +1578,12 @@ pub(crate) fn parted<C>(
     if apart.is_empty() {
         return Ok(Vec::new());
     }
-    let analytic = read(body, asks, cx)?;
-    let b = analytic.as_ref().unwrap_or(body);
     let mut budget = cx.budget();
+    let nets = cx.metered(&mut budget, |cx| read_all(body, asks, cx))?;
+    let b = nets.as_ref().map_or(body, |n| &n.body);
+    let read = budget.used();
     let loose = hung(b, asks, made, &mut Meter::new(&mut budget, cx.stop));
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.used() - read);
     let loose = loose?;
     let past = past_none(b, &apart, &mut budget, cx)?;
     Ok(apart
@@ -1300,9 +1604,10 @@ pub(crate) fn parting(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let analytic = read(body, asks, cx)?;
     let mut budget = cx.budget();
-    past_none(analytic.as_ref().unwrap_or(body), asks, &mut budget, cx)
+    let nets = cx.metered(&mut budget, |cx| read_all(body, asks, cx))?;
+    let b = nets.as_ref().map_or(body, |n| &n.body);
+    past_none(b, asks, &mut budget, cx)
 }
 
 /// Those of `asks`, on `b`, that come past no face that faces as the end does.
@@ -1396,9 +1701,9 @@ pub(crate) fn none_hung_loose(
     if made.body.lumps().count() <= body.lumps().count() {
         return Ok(0);
     }
-    let analytic = read(body, asks, cx)?;
-    let b = analytic.as_ref().unwrap_or(body);
     let mut budget = cx.budget();
+    let nets = cx.metered(&mut budget, |cx| read_all(body, asks, cx))?;
+    let b = nets.as_ref().map_or(body, |n| &n.body);
     let loose = hung(b, asks, made, &mut Meter::new(&mut budget, cx.stop));
     if let Ok(loose) = &loose
         && loose.is_empty()
@@ -1533,7 +1838,7 @@ fn runs_past_on(
     asks: &[(FaceId, Length)],
     zone: f64,
     meter: &mut Meter<'_>,
-) -> Result<bool, scx_local::LocalError> {
+) -> Result<bool, LocalError> {
     let mut goes = Vec::new();
     for &(f, d) in asks {
         meter.spend(1)?;

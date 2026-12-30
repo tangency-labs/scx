@@ -26,7 +26,7 @@ use crate::sc::b3::{
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 #[track_caller]
-fn holds(body: &Brep, want: f64, what: &str) {
+pub(crate) fn holds(body: &Brep, want: f64, what: &str) {
     full_clean(body, what);
     let v = vol(body);
     // what the approximation of a net may move, 1e-5 over some hundred mm2
@@ -34,7 +34,7 @@ fn holds(body: &Brep, want: f64, what: &str) {
 }
 
 /// Simpson's rule over `from..to`.
-fn simpson(f: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
+pub(crate) fn simpson(f: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
     let n = 8000_u32;
     let h = (to - from) / f64::from(n);
     (0..=n)

@@ -47,6 +47,7 @@
 //! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
 
 use scx_algo::bernstein::binomial;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::eft::{fma, two_prod};
@@ -220,18 +221,22 @@ impl<const D: usize> Row<D> {
 /// rounding. What is lost under the normal range is an amount of its own, `6e-5` at a weight of
 /// `2^-1060`: a gap within it may be one. Where it is the larger part, the line is a point only by
 /// `same`, which says that its points are made of the same numbers.
-fn decide(diameter: f64, [err, own]: [f64; 2], reach: f64, same: impl Fn() -> bool) -> bool {
-    (diameter <= own && (err <= 2.0 * own || same())) || (reach > 0.0 && diameter + err <= reach)
+fn decide(
+    diameter: f64,
+    [err, own]: [f64; 2],
+    reach: f64,
+    same: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    Ok((diameter <= own && (err <= 2.0 * own || same()?))
+        || (reach > 0.0 && diameter + err <= reach))
 }
 
 /// The first of the `p + 1` control points a B-spline of degree `p` on `knots` with `n` of them is
 /// made of at `t` (in the domain).
 fn first_read(p: usize, knots: &[f64], n: usize, t: f64) -> usize {
-    let mut k = p;
-    while k + 1 < n && knots.get(k + 1).is_some_and(|x| *x <= t) {
-        k += 1;
-    }
-    k - p
+    // the span `t` is in starts at the last of the knots `p..n` that is not after it
+    let starts = knots.get(p + 1..n).unwrap_or_default();
+    starts.partition_point(|x| *x <= t)
 }
 
 /// The control points' index span `[first, end]` of the iso-line of degree `p` on `knots`
@@ -246,24 +251,10 @@ fn indices(p: usize, knots: &[f64], n: usize, range: Option<[f64; 2]>) -> Option
     if a.is_nan() || b.is_nan() || a > b {
         return None;
     }
-    let last = n.checked_sub(1)?;
-    // The last span k in [p, n − 1] whose start is at or before t (`strict`: before t).
-    let span = |t: f64, strict: bool| -> Option<usize> {
-        let mut k = p;
-        while k < last {
-            let next = *knots.get(k + 1)?;
-            if next < t || (!strict && next <= t) {
-                k += 1;
-            } else {
-                break;
-            }
-        }
-        Some(k)
-    };
-    let start = span(a, false)?;
-    let first = start.checked_sub(p)?;
-    let end = span(b, true)?.max(start);
-    Some((first, end))
+    // The last span in [p, n − 1] whose start is at or before `a`, and the last whose start is before `b`.
+    let first = first_read(p, knots, n, a);
+    let before = knots.get(p + 1..n)?.partition_point(|x| *x < b);
+    Some((first, p + before.max(first)))
 }
 
 /// The point at `t` (in the domain) of the homogeneous B-spline of degree `p` on `knots`
@@ -279,25 +270,28 @@ fn de_boor<const D: usize>(
     at: impl Fn(usize) -> Option<Hom<D>>,
     t: f64,
 ) -> Option<Hom<D>> {
-    let (mut q, [ex, ew]) = de_boor_apart(p, knots, n, at, t)?;
+    if n <= p {
+        return None;
+    }
+    let first = first_read(p, knots, n, t);
+    let (mut q, [ex, ew]) = de_boor_apart(p, knots, first, at, t)?;
     q.ex += ex;
     q.ew += ew;
     Some(q)
 }
 
 /// [`de_boor`] with what is lost under the normal range, on each coordinate and on the weight, apart
-/// from the point's own rounding.
+/// from the point's own rounding. `first` is [`first_read`] at `t`: found once for a row of lines.
 fn de_boor_apart<const D: usize>(
     p: usize,
     knots: &[f64],
-    n: usize,
+    first: usize,
     at: impl Fn(usize) -> Option<Hom<D>>,
     t: f64,
 ) -> Option<(Hom<D>, [f64; 2])> {
-    if p > MAX_DEGREE || n <= p {
+    if p > MAX_DEGREE {
         return None;
     }
-    let first = first_read(p, knots, n, t);
     let mut d = [Hom::<D>::ZERO; MAX_DEGREE + 1];
     let (mut ex, mut ew, mut sx, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for (j, slot) in d.iter_mut().take(p + 1).enumerate() {
@@ -403,6 +397,19 @@ impl<const D: usize> NurbsSurface<D> {
         reach: f64,
         range: Option<[f64; 2]>,
     ) -> Result<bool> {
+        self.line_collapsed(axis, uv, reach, range, &mut |_| Ok(()))
+    }
+
+    /// [`Self::collapsed`], paid for: `pay` is called before the points of [`ROW_BLOCK`] lines across
+    /// `axis` or fewer are read, with how many control points that is, and its error ends the reading.
+    fn line_collapsed(
+        &self,
+        axis: ParamAxis,
+        uv: [f64; 2],
+        reach: f64,
+        range: Option<[f64; 2]>,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
+    ) -> Result<bool> {
         self.check_collapse(uv, reach, &[axis])?;
         if let Some(r) = range
             && !r.iter().all(|x| x.is_finite())
@@ -446,12 +453,18 @@ impl<const D: usize> NurbsSurface<D> {
             }
         };
         let rational = self.weights().is_some();
+        // every line is read at `t0`, from the same points across
+        let from = first_read(po, ko, no, t0);
         let mut row = Row::<D>::new();
         for j in first..=end {
-            let (mut q, [ex, mut ew]) =
-                de_boor_apart(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
+            if (j - first) % ROW_BLOCK == 0 {
+                pay((end + 1 - j).min(ROW_BLOCK) * (po + 1))?;
+            }
+            let (mut q, [ex, mut ew]) = de_boor_apart(po, ko, from, |i| net(j, i), t0).ok_or(
+                NurbsSurfaceError::Defect {
                     why: "a valid surface's line does not fit its knots",
-                })?;
+                },
+            )?;
             if !rational {
                 // A polynomial surface's weight is exactly one, not the rounded sum of its
                 // basis.
@@ -473,14 +486,20 @@ impl<const D: usize> NurbsSurface<D> {
             return Err(refused(CollapseCause::NotCertified { axis, uv }));
         }
         // Every line's points that are read at `t0`, equal to the bit to the first line's.
-        let from = first_read(po, ko, no, t0);
         let same = || {
-            (from..=from + po).all(|i| {
-                let one = net(first, i).map(|h| (h.x, h.w));
-                (first..=end).all(|j| net(j, i).map(|h| (h.x, h.w)) == one)
-            })
+            for start in (first..=end).step_by(ROW_BLOCK) {
+                let block = start..(end + 1).min(start + ROW_BLOCK);
+                pay(block.len() * (po + 1))?;
+                for i in from..=from + po {
+                    let one = net(first, i).map(|h| (h.x, h.w));
+                    if !block.clone().all(|j| net(j, i).map(|h| (h.x, h.w)) == one) {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
         };
-        Ok(decide(diag, errs, reach, same))
+        decide(diag, errs, reach, same)
     }
 
     /// Which directions are collapsed at `uv` ([`Self::collapsed`] along u and along v, each
@@ -514,10 +533,31 @@ impl<const D: usize> NurbsSurface<D> {
             if let Some(&kept) = cell.get() {
                 return Ok(kept);
             }
-            let found = self.side_collapsed(side, reach)?;
+            let found = self.side_collapsed(side, reach, &mut |_| Ok(()))?;
             return Ok(*cell.get_or_init(|| found));
         }
-        self.side_collapsed(side, reach)
+        self.side_collapsed(side, reach, &mut |_| Ok(()))
+    }
+
+    /// [`Self::boundary_collapsed`] for a search with a budget: a unit for every control point read,
+    /// paid for a block of the side at a time with `stop` asked, and nothing kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::boundary_collapsed`]; [`NurbsSurfaceError::Exhausted`] when `budget` runs out and
+    /// [`NurbsSurfaceError::Stopped`] when `stop` is set: the side is then not told.
+    pub fn boundary_collapsed_within(
+        &self,
+        side: Boundary,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        self.side_collapsed(side, reach, &mut |reads| {
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            let paid = budget.charge(reads as u64);
+            paid.map_err(NurbsSurfaceError::Exhausted)
+        })
     }
 
     /// Whether the iso-line along `axis` at the parameter `at` across it is proved to be one point,
@@ -749,14 +789,19 @@ impl<const D: usize> NurbsSurface<D> {
     }
 
     /// [`Self::boundary_collapsed`], worked out.
-    fn side_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
+    fn side_collapsed(
+        &self,
+        side: Boundary,
+        reach: f64,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
+    ) -> Result<bool> {
         let (lo, hi) = (self.domain().min(), self.domain().max());
         let at = match side {
             Boundary::UMin | Boundary::VMin => [lo.x, lo.y],
             Boundary::UMax => [hi.x, lo.y],
             Boundary::VMax => [lo.x, hi.y],
         };
-        self.collapsed(side.along(), at, reach, None)
+        self.line_collapsed(side.along(), at, reach, None, pay)
     }
 }
 
@@ -775,7 +820,8 @@ pub struct RowsRounding<const D: usize> {
     pub points: Vec<[f64; D]>,
 }
 
-/// The most controls of a row [`NurbsSurface::end_row_stands`] reads for one payment.
+/// The most controls of a row [`NurbsSurface::end_row_stands`] reads for one payment, and the most lines
+/// `line_collapsed` does.
 pub(crate) const ROW_BLOCK: usize = 64;
 
 /// The numbers a stored product by a weight may be of, whose quotient by it is `x`: within two of

@@ -463,8 +463,18 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTr
 type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
 /// A traced cycle: its loop as written alone, whether it runs counter-clockwise in uv
-/// (proved), and it alone as a face (for its point test).
+/// (proved), and it alone as a face (for its point test). A hole that nothing reached
+/// ([`kept_holes`]) is its record as the operand has it.
 type Ring = (ExactLoop, bool, FaceRecord);
+
+/// A face's boundary in the draft, as [`Build::trace`] takes it.
+struct Boundary {
+    /// The uses to trace, in the loops' order, each with its loop's index in the face.
+    uses: Vec<(EdgeId, Sense)>,
+    of: Vec<usize>,
+    /// The loops kept as they are, by index, ascending.
+    kept: Vec<(usize, ExactLoop)>,
+}
 
 /// One piece of an operand edge in the draft.
 #[derive(Debug, Clone, Copy)]
@@ -3494,12 +3504,33 @@ impl Build<'_> {
                 .flat_map(|g| g.ends)
                 .collect();
             given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
+            let ends = |e: EdgeId, s: Sense| {
+                let g = self.geometry(e)?;
+                Some([g.start(s), g.end(s)])
+            };
+            let mut kept = kept_holes(
+                view.surface(),
+                &loops,
+                ends,
+                &cut_at,
+                &pinches,
+                budget,
+                stop,
+            )?;
             // A loop starts at a pinch where it has one: started elsewhere, at a vertex the loop
             // passes twice itself (two bores' rims touching inside, the wider one's seam on the
             // touch line), the walk is back at its start with pinches still open, and
             // [`pinched_cycles`] leaves them unsplit.
-            let mut boundary: Vec<(EdgeId, Sense)> = Vec::new();
-            for l in &loops {
+            let mut boundary = Boundary {
+                uses: Vec::new(),
+                of: Vec::new(),
+                kept: Vec::new(),
+            };
+            for (i, l) in loops.iter().enumerate() {
+                if let Some(l) = kept.remove(&i) {
+                    boundary.kept.push((i, l));
+                    continue;
+                }
                 let mut uses: Vec<(EdgeId, Sense)> = l
                     .iter()
                     .filter(|(p, _, _)| p.t.is_some())
@@ -3511,11 +3542,12 @@ impl Build<'_> {
                 }) {
                     uses.rotate_left(k);
                 }
-                boundary.extend(uses);
+                boundary.of.resize(boundary.uses.len() + uses.len(), i);
+                boundary.uses.extend(uses);
             }
             self.trace(
                 view.surface(),
-                &boundary,
+                boundary,
                 &cuts,
                 &pinches,
                 &poles,
@@ -3718,12 +3750,13 @@ impl Build<'_> {
 
     /// The pieces of a face on `surface` whose boundary runs through `boundary`'s uses
     /// (the first the face's first) and whose cuts are `cuts`, each with whether it holds
-    /// the first boundary use.
+    /// the first boundary use. The loops `boundary` keeps are holes as they are, in the order the
+    /// face has them among the traced ones.
     #[expect(clippy::too_many_arguments, reason = "the face's read-only context")]
     fn trace(
         &mut self,
         surface: &Surface,
-        boundary: &[(EdgeId, Sense)],
+        boundary: Boundary,
         cuts: &[EdgeId],
         pinches: &BTreeSet<VertexId>,
         poles: &Poles,
@@ -3734,6 +3767,8 @@ impl Build<'_> {
         stop: &Stop,
     ) -> Result<Vec<(Vec<LoopRecord>, bool)>, BooleanError> {
         let trace_err = || BooleanError::Defect(BooleanDefect::Trace { operand, face: f });
+        let Boundary { uses, of, kept } = boundary;
+        let boundary = uses.as_slice();
         // Cuts that dangle (an end no other half-edge reaches) bound nothing: dropped, or on
         // `a`'s faces kept as slits where asked ([`Dangling::Slits`]): the walk turns back at
         // a dangling end (its twin, the only half-edge leaving there: [`next`]), so the
@@ -3814,23 +3849,18 @@ impl Build<'_> {
             }
             seqs.push(uses);
         }
-        // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
-        // cycles (BO24).
-        let proofs = self.fit_proofs(operand, f);
-        let (alone, fitted) =
-            self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
-                d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)
-            })?;
-        certified(&fitted, operand, f)?;
-        let uses = alone.iter().flat_map(|l| &l.record().uses);
-        self.record_left((operand, f), uses, &fitted, surface, budget, stop)?;
+        let alone = self.written_alone(surface, &seqs, given, (operand, f), budget, stop)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
         // of a piece, filled on first read.
         let sides = [ShellId::from_raw(0); 2]; // unread by the area and the uv test
-        let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());
-        for lr in alone {
+        // Each ring by the loop it starts on, a cut's own last. The traced ones run in the loops'
+        // order, those of one loop in the order they were split in, which stands.
+        let mut placed: Vec<(usize, Ring)> = Vec::with_capacity(alone.len() + kept.len());
+        for (lr, cycle) in alone.into_iter().zip(&cycles) {
+            let start = *cycle.first().ok_or_else(trace_err)?;
+            let place = of.get(start).copied().unwrap_or(usize::MAX);
             let rec = FaceRecord::new(surface.clone(), sides, vec![lr.record().clone()]);
             // A slit (PF3945): a cycle that runs out along its edges and back, each edge used
             // both ways (a tangent contact kept inside a piece, `build::slit`, BO31b),
@@ -3843,8 +3873,14 @@ impl Build<'_> {
                     BooleanUnsupported::LoopSense { operand, face: f },
                 ))?
             };
-            rings.push((lr, outer, rec));
+            placed.push((place, (lr, outer, rec)));
         }
+        for (i, l) in kept {
+            let rec = FaceRecord::new(surface.clone(), sides, vec![l.record().clone()]);
+            placed.push((i, (l, false, rec)));
+        }
+        placed.sort_by_key(|(place, _)| *place);
+        let rings: Vec<Ring> = placed.into_iter().map(|(_, ring)| ring).collect();
         // Pieces: the counter-clockwise cycles; each clockwise one is a hole of the
         // innermost piece holding a point on its own exact curve (as the pin nests a loop by
         // a point on it), judged against the piece's exact pcurves: a sampled polygon, or a
@@ -3946,16 +3982,51 @@ impl Build<'_> {
                 pieces.push((vec![take(outer)?.into_record()], keeps));
                 continue;
             }
-            // Each cycle was written alone above; the piece's loops are those, placed.
-            let seq: Vec<ExactLoop> = core::iter::once(outer)
-                .chain(inner)
-                .map(&mut take)
-                .collect::<Result<_, _>>()?;
+            // Each cycle was written alone above; the piece's loops are those, placed. A hole kept as
+            // it is that cannot be moved beside its piece with a proof is written now, as it is
+            // where a cut reaches it.
+            let first = take(outer)?;
+            let mut holes = Vec::with_capacity(inner.len());
+            for i in inner {
+                let hole = match take(i)?.beside(surface, &first) {
+                    Ok(l) => l,
+                    Err(l) => {
+                        let run = l.record().uses.iter().map(|u| (u.edge, u.sense)).collect();
+                        let mut again =
+                            self.written_alone(surface, &[run], given, (operand, f), budget, stop)?;
+                        again.pop().ok_or_else(trace_err)?
+                    }
+                };
+                holes.push(hole);
+            }
+            let seq = core::iter::once(first).chain(holes).collect();
             let lr =
                 scx_brep::pcurve::placed(surface, seq).map_err(|e| loops_error(&e, operand, f))?;
             pieces.push((lr, keeps));
         }
         Ok(pieces)
+    }
+
+    /// The cycles `seqs` of `operand`'s face `f`, each written alone, a cut with no exact pcurve
+    /// fitted once for both of its cycles (BO24).
+    fn written_alone(
+        &mut self,
+        surface: &Surface,
+        seqs: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        (operand, f): (scx_brep::Operand, FaceId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ExactLoop>, BooleanError> {
+        let proofs = self.fit_proofs(operand, f);
+        let (alone, fitted) =
+            self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
+                d.fitted_loops_alone(surface, seqs, given, doc, proofs, budget, stop)
+            })?;
+        certified(&fitted, operand, f)?;
+        let uses = alone.iter().flat_map(|l| &l.record().uses);
+        self.record_left((operand, f), uses, &fitted, surface, budget, stop)?;
+        Ok(alone)
     }
 
     /// The cycles of `halves`, walked from each unused one by the turn at each vertex
@@ -4775,6 +4846,76 @@ impl Build<'_> {
             },
         })
     }
+}
+
+/// The holes of a face on `surface`, by the index of their loop in `loops`, that the cuts do not
+/// reach (#2478): a loop after the first, the outer one, whose edges are whole, each once and its own,
+/// not one of the other operand's, and at whose vertices no cut ends (`cut_at`), no other loop
+/// passes and no pinch stands. `ends` are a draft edge's vertices as a use runs it.
+///
+/// The walk could only go round it as it runs, so the operand's record of it stands, as it does on
+/// a face with no cut, and it is a hole still. Which piece it is a hole of is asked as of any other ([`Build::trace`]). That it runs as a hole does is not
+/// asked again: no body finishes with a later loop that does not (`LoopOrientation`).
+///
+/// One that winds round the surface (a wall's other rim, a hole round a pole) is no hole of its
+/// chart and is traced ([`ExactLoop::kept`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+// perf: two walks over the pieces the uses were cut into, one for a map of their vertices and one
+// that asks each loop and copies the kept ones: a unit and a look at the stop for each 64 pieces
+// visited. What it saves is each such loop's pcurves, its signed area and its walk.
+fn kept_holes(
+    surface: &Surface,
+    loops: &[Vec<(Piece, Sense, &EdgeUse)>],
+    ends: impl Fn(EdgeId, Sense) -> Option<[VertexId; 2]>,
+    cut_at: &BTreeSet<VertexId>,
+    pinches: &BTreeSet<VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, ExactLoop>, BooleanError> {
+    let mut kept = BTreeMap::new();
+    if loops.len() < 2 {
+        return Ok(kept);
+    }
+    let mut visited = 0_usize;
+    let mut visit = || -> Result<(), BooleanError> {
+        visited += 1;
+        if visited.is_multiple_of(64) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        Ok(())
+    };
+    let mut passes: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (p, s, _) in loops.iter().flatten() {
+        visit()?;
+        if let Some([from, _]) = ends(p.edge, *s) {
+            *passes.entry(from).or_default() += 1;
+        }
+    }
+    let alone =
+        |v: VertexId| passes.get(&v) == Some(&1) && !cut_at.contains(&v) && !pinches.contains(&v);
+    for (i, l) in loops.iter().enumerate().skip(1) {
+        let mut uses = Vec::new();
+        for ((p, s, u), (q, t, _)) in l.iter().zip(l.iter().cycle().skip(1)) {
+            visit()?;
+            let whole = !p.shared
+                && matches!((&u.geom, p.t), (UseGeom::Pcurve { interval, .. }, Some(t)) if *interval == t);
+            let on = matches!((ends(p.edge, *s), ends(q.edge, *t)), (Some([a, b]), Some([c, _])) if b == c && alone(a));
+            if !(whole && on) {
+                break;
+            }
+            uses.push(restricted(p, *s, u));
+        }
+        if uses.len() == l.len()
+            && let Some(l) = ExactLoop::kept(surface, LoopRecord::new(uses))
+        {
+            kept.insert(i, l);
+        }
+    }
+    Ok(kept)
 }
 
 /// A use of piece `p` in `sense` with the operand use `u`'s pcurve over the piece.
@@ -6616,6 +6757,94 @@ mod planes_shift_tests {
             forms_shift([&up, &across], &ellipse, half, [4e-6, 3e-6]),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_holes_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeSet;
+
+    use scx_brep::{EdgeId, EdgeUse, UseGeom, VertexId};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_surface::{Plane, Surface};
+
+    use super::{Piece, kept_holes};
+    use crate::BooleanError;
+
+    /// A hole of a thousand sides in a square: the walks that find it kept visit each side twice, the
+    /// square's once, and pay a unit and ask the stop at every 64 of them, not once before they start.
+    /// So a stop or the end of a budget is heard within a large face, one hole though it has.
+    #[test]
+    fn the_walk_over_a_large_hole_is_paid_for_in_blocks() {
+        const HOLE: u32 = 1000;
+        let wall = Surface::Plane(Plane::new(Frame::WORLD));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        // edges 0 to 3 round the square, then the hole's
+        let uses: Vec<EdgeUse> = (0..4 + HOLE)
+            .map(|k| {
+                let line = Line2::new(Point2::new(f64::from(k), 0.0), Vec2::new(1.0, 0.0));
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(line.unwrap()),
+                    interval: unit,
+                };
+                EdgeUse::new(EdgeId::from_raw(k), Sense::Forward, geom)
+            })
+            .collect();
+        let run = |of: &[u32]| -> Vec<_> {
+            (of.iter())
+                .map(|&k| {
+                    let edge = EdgeId::from_raw(k);
+                    let piece = Piece {
+                        edge,
+                        reversed: false,
+                        shared: false,
+                        t: Some(unit),
+                        ends: [VertexId::from_raw(k); 2],
+                    };
+                    (piece, Sense::Forward, &uses[k as usize])
+                })
+                .collect()
+        };
+        let [square, hole]: [Vec<u32>; 2] = [(0..4).collect(), (4..4 + HOLE).collect()];
+        let loops = [run(&square), run(&hole)];
+        let ends = |e: EdgeId, _: Sense| {
+            let k = (0..4 + HOLE).find(|&k| EdgeId::from_raw(k) == e)?;
+            let next = match k {
+                3 => 0,
+                k if k == 3 + HOLE => 4,
+                k => k + 1,
+            };
+            Some([k, next].map(VertexId::from_raw))
+        };
+        let none = BTreeSet::new();
+        let walk = |budget: &mut Budget, stop: &Stop| {
+            kept_holes(&wall, &loops, ends, &none, &none, budget, stop)
+        };
+        let mut budget = Budget::unlimited();
+        let kept = walk(&mut budget, &Stop::new()).unwrap();
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(budget.used(), u64::from(4 + 2 * HOLE) / 64);
+        for short in 0..budget.used() {
+            let got = walk(&mut Budget::new(short), &Stop::new());
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{short}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let mut paid = Budget::unlimited();
+        assert!(matches!(
+            walk(&mut paid, &stop),
+            Err(BooleanError::Cancelled)
+        ));
+        assert_eq!(paid.used(), 0, "heard at the first block");
     }
 }
 

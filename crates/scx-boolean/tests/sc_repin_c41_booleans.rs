@@ -25,7 +25,7 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// `body` is `n` clean solids of the volume `want` in all, to `within` mm3.
 #[track_caller]
-fn holds(body: &Brep, n: usize, want: f64, within: f64, what: &str) {
+pub(crate) fn holds(body: &Brep, n: usize, want: f64, within: f64, what: &str) {
     clean(body, n, what);
     let v = volume(body);
     assert!((v - want).abs() <= within, "{what}: {v}, want {want}");

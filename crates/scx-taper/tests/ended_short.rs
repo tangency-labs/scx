@@ -1,13 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! A tapered extrusion whose walls meet under the span's end says so (row `PF7500`, Brett's
 //! D128): once for the end asked for where no cap reaches it, and once for each arm or opening
-//! that ends while the rest goes on. Every height is half a width over the taper's tangent.
+//! that ends while the rest goes on. Where they meet just at the end, that is used up instead (issue #1241).
+//! Every height is half a width over the taper's tangent.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_brep::op::{Ended, Mm, Outcome, PlainCx, WarningKind};
+use scx_brep::op::{Ended, Mm, Outcome, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity};
+use scx_check::{Class, Scope, check};
 use scx_make::Made;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -126,28 +130,165 @@ fn a_part_that_closes_says_how_far_it_got() {
 #[test]
 fn a_part_that_reaches_its_end_says_nothing() {
     let h = 5.0 / tan20();
-    // its point exactly at the end, and a flat top
-    for end in [h, 10.0, h - 0.01] {
+    // a flat top; its point exactly at the end is said otherwise, below
+    for end in [10.0, h - 0.01] {
         assert_eq!(said(&taper(&SQUARE, &[], [0.0, end], 20.0)), []);
     }
     assert_eq!(said(&taper(&SQUARE, &[], [0.0, h + 0.01], 20.0)).len(), 1);
 }
 
+/// Holds what `made` says to one end used up at `at`, `asked` from the span's start, and a vertex there.
+fn used_up(made: &impl Outcome, at: [f64; 3], asked: f64) {
+    let [w] = made.warnings()[..] else {
+        panic!("{:?}", made.warnings())
+    };
+    let WarningKind::FaceUsedUp {
+        at: p,
+        after: Some(after),
+        clear: Some(clear),
+        others: 0,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    for (x, y) in p.iter().zip(at) {
+        assert!((x.mm() - y).abs() < 1e-9, "{p:?} != {at:?}");
+    }
+    assert!(
+        (after.mm() - asked).abs() < 1e-9 && clear.mm() < 1e-9,
+        "{w:?}"
+    );
+    let body: &Brep = made.body();
+    let Entity::Vertex(v) = w.entity else {
+        panic!("{w:?}")
+    };
+    assert!((body.vertex(v).unwrap().point().z - at[2]).abs() < 1e-9);
+}
+
+/// Walls that meet just at the span's end leave it no face, and that is said once, with the place, the height and
+/// the vertex there: in a point, along a ridge, down from 3, and over a foot, whose height counts too. An arm that
+/// closes there beside a part that keeps its end says nothing.
+#[test]
+fn walls_that_meet_at_the_end_use_it_up() {
+    let h = 5.0 / tan20();
+    let strip = [[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [0.0, 10.0]];
+    let region = Region::new(poly(&SQUARE), vec![], doc().resolution()).unwrap();
+    // the slope over the foot runs 10 at half its width over 10: its walls meet at the end
+    let footed = extrude_footed(
+        &region,
+        &frame(),
+        Span::new(Length::ZERO, Length::from_mm(20.0)),
+        Taper::new(fmath::atan(0.25), Corner::Extend),
+        Length::from_mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    );
+    used_up(&footed.unwrap(), [5.0, 5.0, 20.0], 20.0);
+    used_up(&taper(&SQUARE, &[], [0.0, h], 20.0), [5.0, 5.0, h], h);
+    used_up(&taper(&strip, &[], [0.0, h], 20.0), [15.0, 5.0, h], h);
+    let down = taper(&SQUARE, &[], [3.0, 3.0 - h], 20.0);
+    used_up(&down, [5.0, 5.0, 3.0 - h], h);
+    let made = taper(&WITH_ARM, &[], [0.0, 3.0 / tan20()], 20.0);
+    assert_eq!((made.faces.ends.len(), made.warnings().len()), (1, 0));
+}
+
+/// A frame 20 square round a hole 12 square, its walls 4 wide: outside and inside they meet all round at
+/// 2 / tan 20, over the square 16 across, and no end is left. Asked just there that is used up, once; asked further
+/// the frame ends short, once; under it the frame keeps its end. Its volume is the mean way round, 64, times the
+/// wall's section.
+#[test]
+fn a_frame_whose_walls_meet_all_round_at_the_end_says_so_once() {
+    let (outer, hole) = (
+        [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+        [[4.0, 4.0], [16.0, 4.0], [16.0, 16.0], [4.0, 16.0]],
+    );
+    let h = 2.0 / tan20();
+    for (end, ends) in [(h, 0), (h + 3.0, 0), (h - 0.01, 1)] {
+        let made = taper(&outer, &[&hole], [0.0, end], 20.0);
+        assert_eq!(made.faces.ends.len(), ends, "{end}");
+        let said = made.warnings();
+        assert_eq!(said.len(), 1 - ends, "{end}: {said:?}");
+        for w in said.iter() {
+            let (at, reached) = match w.kind {
+                WarningKind::FaceUsedUp { at, after, .. } if end == h => (at, after),
+                WarningKind::EndedShort { at, reached, .. } if end > h => (at, reached),
+                _ => panic!("{end}: {w:?}"),
+            };
+            assert!((reached.unwrap().mm() - h).abs() < 1e-9, "{w:?}");
+            let [x, y, z] = at.map(Mm::mm);
+            let off = (x - 10.0).abs().max((y - 10.0).abs());
+            assert!((off - 8.0).abs() < 1e-9 && (z - h).abs() < 1e-9, "{w:?}");
+            assert!(matches!(w.entity, Entity::Vertex(_)), "{w:?}");
+        }
+        let v = volume(
+            &made.body,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        // the wall is 4 wide at the foot and narrows to nothing at h
+        let up = end.min(h);
+        let want = 64.0 * (4.0 * up - 2.0 * up * up / h);
+        assert!((v.unwrap().value - want).abs() < 1e-8, "{end}");
+    }
+}
+
+/// Walls that end the resolution, 0.00001, under where they meet keep the cap they leave, twice that times the
+/// tangent wide: as much as the resolution stays (ruling D190). At 20 degrees that cap is 0.0000073 wide and
+/// goes, as a shorter one does at any angle.
+#[test]
+fn a_cap_the_resolution_under_the_meeting_stays() {
+    let strip = [[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [0.0, 10.0]];
+    for (floor, whole) in [(&SQUARE, 500.0 / 3.0), (&strip, 2000.0 / 3.0)] {
+        for (deg, gap, caps) in [
+            (45.0, 0.000_01, 1),
+            (30.0, 0.000_01, 1),
+            (20.0, 0.000_01, 0),
+            (45.0, 0.000_009, 0),
+            (30.0, 0.000_001, 0),
+        ] {
+            let t = fmath::tan(f64::to_radians(deg));
+            let made = taper(floor, &[], [0.0, 5.0 / t - gap], deg);
+            let what = format!("{floor:?} {deg} {gap}");
+            assert_eq!(made.faces.ends.len(), caps, "{what}");
+            let used = |w: &Warning| matches!(w.kind, WarningKind::FaceUsedUp { .. });
+            assert_eq!(made.warnings().len(), 1 - caps, "{what}");
+            assert!(made.warnings().iter().all(used), "{what}");
+            let doc = doc();
+            let check = check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(
+                check.is_clean() && check.class == Class::Solid,
+                "{what}: {check:?}"
+            );
+            let v = volume(
+                &made.body,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let v = v.unwrap().value;
+            assert!((v - whole / t).abs() < 1e-8, "{what}: {v}");
+        }
+    }
+}
+
+const WITH_ARM: [[f64; 2]; 8] = [
+    [0.0, 0.0],
+    [30.0, 0.0],
+    [30.0, 8.0],
+    [44.0, 8.0],
+    [44.0, 14.0],
+    [30.0, 14.0],
+    [30.0, 30.0],
+    [0.0, 30.0],
+];
+
 /// A 30 x 30 square with an arm 14 long and 6 wide, 20 high: the arm's sides meet at
 /// 3 / tan 20, over the line from its end moved in by 3 to the square's side moved in by 3.
 #[test]
 fn an_arm_that_ends_while_the_rest_goes_on() {
-    let pts = [
-        [0.0, 0.0],
-        [30.0, 0.0],
-        [30.0, 8.0],
-        [44.0, 8.0],
-        [44.0, 14.0],
-        [30.0, 14.0],
-        [30.0, 30.0],
-        [0.0, 30.0],
-    ];
-    let made = taper(&pts, &[], [0.0, 20.0], 20.0);
+    let made = taper(&WITH_ARM, &[], [0.0, 20.0], 20.0);
     let h = 3.0 / tan20();
     assert_eq!(made.faces.ends.len(), 1);
     one(&said(&made), [34.0, 11.0, h], h, 20.0, Ended::Arm);

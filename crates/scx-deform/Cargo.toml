@@ -15,14 +15,14 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # scx-curve reverses an image that runs against its edge; scx-nurbs names the fit's budget
 # and stop causes, and rebuilds a fitted pcurve moved by whole periods.
 # scx-algo proves the map's feet on a curved base (Krawczyk).
-scx-algo = { path = "../scx-algo", version = "=0.5.0" }
-scx-brep = { path = "../scx-brep", version = "=0.5.0" }
-scx-curve = { path = "../scx-curve", version = "=0.5.0" }
-scx-num = { path = "../scx-num", version = "=0.5.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.5.0" }
+scx-algo = { path = "../scx-algo", version = "=0.6.0" }
+scx-brep = { path = "../scx-brep", version = "=0.6.0" }
+scx-curve = { path = "../scx-curve", version = "=0.6.0" }
+scx-num = { path = "../scx-num", version = "=0.6.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.6.0" }
 # The morph refits faces as cubic interpolating nets.
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.5.0" }
-scx-surface = { path = "../scx-surface", version = "=0.5.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.6.0" }
+scx-surface = { path = "../scx-surface", version = "=0.6.0" }
 
 [dev-dependencies]
 # The truths: closed-form volume and area through scx-mass, the contract through scx-check.

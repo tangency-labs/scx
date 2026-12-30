@@ -403,16 +403,13 @@ fn a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round() {
     assert_eq!(counts(&m), counts(&b));
 }
 
-/// The pin's `a_picked_blend_that_cannot_be_put_back_moves_as_a_face`: the step z = 20 of
-/// [`l_prism_with_a_concave_fillet`] split by the plane x = 50 leaves the fillet's contact
-/// line on it in two pieces on two faces, so the fillet is no clean round to take off and put
-/// back. Picked alone and moved +2, it goes onto its offset surface, the cylinder of radius 8
-/// about the same axis, 2 short of the wall and of the step, and walls close the gaps: in the
-/// square y 30 to 40, z 20 to 30 the body lacks the quarter disc of radius 8 about the axis,
-/// where it lacked the one of 10. The walls along the step meet at the split as a run-on step
-/// mitre (`scx_local`'s steps, row `PF3527`).
+/// The step z = 20 of [`l_prism_with_a_concave_fillet`] split by the plane x = 50 leaves the
+/// fillet's contact line on it in two pieces on two faces. They are one support (issue 1402):
+/// picked alone and moved +2, the fillet goes back at 12 as on the step whole, and the split
+/// stays. The pin's `a_picked_blend_that_cannot_be_put_back_moves_as_a_face` moves it about its
+/// own axis, to 8, 2 short of the wall and of the step.
 #[test]
-fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
+fn a_picked_fillet_beside_a_split_step_changes_its_radius() {
     let b = l_prism_with_a_concave_fillet();
     let step = plane(&b, 2, 20.0);
     let cut = Surface::Plane(scx_surface::Plane::new(
@@ -426,15 +423,9 @@ fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
     close(vol(&b), l_prism_volume(100.0, 10.0), "split");
     assert_eq!(counts(&b), [10, 24, 16]);
     let (m, _) = moved(&b, &[the_fillet(&b, 10.0)], 2.0);
-    close(
-        vol(&m),
-        100.0 * (60.0 * 40.0 - 30.0 * 20.0 + 100.0 - 16.0 * PI),
-        "moved as a face",
-    );
-    // the split prism's 10 faces, a wall closing the gap to the wall y = 30 and one to each
-    // piece of the step, with an edge between the two at the split
-    assert_eq!(counts(&m), [13, 32, 21]);
-    round(&m, 8.0, Point3::new(0.0, 40.0, 30.0), Vec3::X);
+    close(vol(&m), l_prism_volume(100.0, 12.0), "moved");
+    assert_eq!(counts(&m), counts(&b));
+    round(&m, 12.0, Point3::new(0.0, 42.0, 32.0), Vec3::X);
 }
 
 /// A prism 30 long (z 0 to 30) on the section `p` (counter-clockwise, x-y), its edges sharp.

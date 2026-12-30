@@ -28,8 +28,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_prismatic::{
-    Caused, FeatureError, Next, NextFace, PrismEnds, Stage, StraightWall, UpToCause, WallCause,
-    WallDraft, WallFaces, WallPart, prism_to_next, straight_wall,
+    Caused, FeatureError, MixedStart, Next, NextFace, PrismEnds, Stage, StraightWall, UpToCause,
+    WallCause, WallDraft, WallFaces, WallPart, prism_to_next, straight_wall,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -158,7 +158,14 @@ fn twin(b: &Brep) -> Brep {
 fn next(proofs: Proofs, spec: &StraightWall, bodies: &[&Brep]) -> Out {
     let wall = made(spec);
     run(proofs, |cx| {
-        prism_to_next(&wall.body, &wall.faces.prism_ends(), spec.along, bodies, cx)
+        prism_to_next(
+            &wall.body,
+            &wall.faces.prism_ends(),
+            spec.along,
+            bodies,
+            MixedStart::Refuse,
+            cx,
+        )
     })
 }
 
@@ -357,7 +364,14 @@ fn a_leaning_rib_away_from_home_and_on_nurbs() {
                 let ends = wall.faces.prism_ends();
                 for proofs in MODES {
                     let on_nets = run(proofs, |cx| {
-                        prism_to_next(&twin(&wall.body), &ends, spec.along, &twins, cx)
+                        prism_to_next(
+                            &twin(&wall.body),
+                            &ends,
+                            spec.along,
+                            &twins,
+                            MixedStart::Refuse,
+                            cx,
+                        )
                     });
                     stops(on_nets, want, &hit, &format!("{at}, nurbs, {proofs:?}"));
                 }
@@ -823,7 +837,14 @@ fn the_ends_are_the_callers_word() {
     let ends = wall.faces.prism_ends();
     let ask = |ends: &PrismEnds| {
         run(Proofs::Prove, |cx| {
-            prism_to_next(&wall.body, ends, spec.along, &[&slab], cx)
+            prism_to_next(
+                &wall.body,
+                ends,
+                spec.along,
+                &[&slab],
+                MixedStart::Refuse,
+                cx,
+            )
         })
     };
     let n = ask(&ends).unwrap();
@@ -883,7 +904,7 @@ fn ends_that_contradict_each_other_are_refused() {
     for bodies in [[&far], [&stop]] {
         let ask = |ends: &PrismEnds| {
             run(Proofs::Prove, |cx| {
-                prism_to_next(&wall.body, ends, along, &bodies, cx)
+                prism_to_next(&wall.body, ends, along, &bodies, MixedStart::Refuse, cx)
             })
         };
         let cause = refused(ask(&both), "both");
@@ -891,7 +912,7 @@ fn ends_that_contradict_each_other_are_refused() {
         assert_eq!(cause.kind(), ErrorKind::Refused);
     }
     let out = run(Proofs::Prove, |cx| {
-        prism_to_next(&wall.body, &ends, along, &[&far], cx)
+        prism_to_next(&wall.body, &ends, along, &[&far], MixedStart::Refuse, cx)
     });
     assert_eq!(refused(out, "right"), UpToCause::NothingWithin);
 }
@@ -922,7 +943,14 @@ fn long_lists_of_ends_are_paid_for() {
             stop.set();
         }
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        prism_to_next(&wall.body, ends, spec.along, &[&slab], &mut cx)
+        prism_to_next(
+            &wall.body,
+            ends,
+            spec.along,
+            &[&slab],
+            MixedStart::Refuse,
+            &mut cx,
+        )
     };
     let (a, b) = (
         ask(&short, None, false).unwrap(),

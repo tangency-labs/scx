@@ -501,6 +501,113 @@ fn ellipse_on_arc_bounds_a_short_piece_by_its_ends_and_sagittas() {
     ));
 }
 
+/// #649: a spline that climbs off a rim of radius 5 at a slope of 0.1, along the rim's tangent. Over
+/// 5e-5 it is 5e-6 up, which is within 1e-5 and not within 4e-6; over 2e-4 it is 2e-5 up. A rim that
+/// ends before the piece does not hold it, and one of the size of the reach holds nothing.
+#[test]
+fn piece_on_arc_bounds_a_short_spline_by_its_hull() {
+    use scx_curve::circle_gap::piece_on_arc;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let rim = |r: f64| {
+        let axes = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(pt([0.0; 3]), axes.0, axes.1).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    // `(5, t, t / 10)`, the parameter the length along the tangent
+    let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[5.0, 0.0, 0.0], [5.0, 1.0, 0.1]];
+    let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+    let curve = Curve::Nurbs(std::sync::Arc::new(net));
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let on = |to: f64, r: f64, arc: Extent1d, reach: f64| {
+        let (mut budget, stop) = (Budget::new(1 << 10), Stop::new());
+        piece_on_arc(&curve, q(0.0, to), &rim(r), arc, reach, &mut budget, &stop).unwrap()
+    };
+    let whole = q(0.0, TAU);
+    assert!(on(5e-5, 5.0, whole, 1e-5));
+    assert!(!on(5e-5, 5.0, whole, 4e-6));
+    assert!(!on(2e-4, 5.0, whole, 1e-5));
+    assert!(on(5e-5, 5.0, q(-0.1, 0.1), 1e-5));
+    assert!(!on(5e-5, 5.0, q(1e-4, 1.0), 1e-5));
+    assert!(!on(5e-5, 5.0, q(-1.0, 0.0), 1e-5));
+    assert!(!on(5e-5, 1e-5, whole, 1e-5));
+}
+
+/// #649: a gap a twentieth of a micron long with many knots in it. The read is charged for each knot, a miss
+/// ends where the spline leaves the arc, and one the ends rule out is not walked. A short grant and a stop
+/// are errors, never "not on the edge".
+#[test]
+fn a_gap_of_many_spans_is_paid_and_can_be_stopped() {
+    use crate::error::BooleanError;
+    use crate::faceface::gap_on_arc;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let axes = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let frame = Frame::new(pt([0.0; 3]), axes.0, axes.1).unwrap();
+    let rim = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+    // `n` spans along the rim's tangent, up and down by 1e-6, and one point `bump` up at span `at`
+    let zigzag = |n: usize, at: usize, bump: f64| {
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(|i| i as f64));
+        knots.push(n as f64);
+        let point = |i: usize| {
+            let z = if i == at { bump } else { 1e-6 * (i % 2) as f64 };
+            [5.0, 5e-5 * i as f64 / n as f64, z]
+        };
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let net = scx_nurbs::NurbsCurve::new(knots, (0..=n).map(point).collect(), None).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(net))
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let arc = q(-0.1, 0.1);
+    let read = |curve: &Curve, n: usize, arc: Extent1d, grant: u64, stop: &Stop| {
+        let mut budget = Budget::new(grant);
+        let held = gap_on_arc(curve, q(0.0, n as f64), &rim, arc, 1e-5, &mut budget, stop);
+        (held, budget.used())
+    };
+    let (go, halted) = (Stop::new(), Stop::new());
+    halted.set();
+    let plenty = 1 << 20;
+    for n in [64, 8192] {
+        let spans = n as u64;
+        // a hit: one unit for each break and one for each span
+        let flat = zigzag(n, 0, 0.0);
+        let (held, paid) = read(&flat, n, arc, plenty, &go);
+        assert!(held.unwrap(), "{n}");
+        assert!((2 * spans..=2 * spans + 2).contains(&paid), "{n}: {paid}");
+        // that grant is enough, one unit less is not, and says so
+        assert!(read(&flat, n, arc, paid, &go).0.unwrap(), "{n}");
+        for short in [0, spans, paid - 1] {
+            let (held, _) = read(&flat, n, arc, short, &go);
+            assert!(
+                matches!(held, Err(BooleanError::Exhausted { .. })),
+                "{n}: {short}"
+            );
+        }
+        // a stop
+        let (held, used) = read(&flat, n, arc, plenty, &halted);
+        assert!(matches!(held, Err(BooleanError::Cancelled)), "{n}");
+        assert!(used <= spans + 2, "{n}: {used}");
+        // a miss at the far end pays for the way there, one in the middle for half of it
+        for (at, spans_read) in [(n - 1, spans - 1), (n / 2, spans / 2)] {
+            let (held, paid) = read(&zigzag(n, at, 2e-5), n, arc, plenty, &go);
+            assert!(!held.unwrap(), "{n}: {at}");
+            let most = spans + 2 + spans_read;
+            assert!((most - 2..=most).contains(&paid), "{n}: {at}: {paid}");
+        }
+        // the arc starts past the piece's first end: told without a walk
+        let (held, paid) = read(&flat, n, q(1e-4, 0.1), plenty, &go);
+        assert!(!held.unwrap() && paid == 0, "{n}: {paid}");
+    }
+}
+
 /// PF6779 (t2, 1222rI): an ellipse of semi-axes 1e12 and 1e6, its centre 1e12 to the side, that passes
 /// 5e-6 inside a rim of radius 10. Its cosine is 1 to rounding a hundred-millionth of a turn on, where it
 /// is truly 4.5e-5 inside: the place is lost, so it is not on the rim. The same ellipse a million times

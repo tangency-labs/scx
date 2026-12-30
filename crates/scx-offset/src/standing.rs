@@ -780,13 +780,17 @@ mod tests {
             )
         };
         for lift in [0.0, 0.5].map(Length::from_mm) {
-            assert!(taken(u64::MAX, lift).unwrap().is_some());
             let (mut spent, mut done) = (0, 0);
-            for limit in (0..20).map(|k| 1_u64 << k).map(|l| l + l / 3) {
+            // Every limit until it is enough, and on: a step that ends undecided does so for a few
+            // alone.
+            for limit in 0.. {
                 match taken(limit, lift) {
                     Ok(Some(_)) => done += 1,
                     Err(OffsetError::Exhausted) => spent += 1,
                     other => panic!("{lift:?} at {limit}: {:?}", other.map(|d| d.is_some())),
+                }
+                if done == 64 {
+                    break;
                 }
             }
             assert!(spent > 0 && done > 0, "{spent} {done}");

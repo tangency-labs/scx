@@ -788,7 +788,7 @@ impl<'a> Part<'a> {
     }
 
     /// The surface's normal at its point `p`, `None` where it has none (a cone's apex).
-    fn normal(&self, p: Point3) -> Option<Vec3> {
+    pub(super) fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {
             Normal::Fixed(n) => return Some(n),
             Normal::Hyperboloid => {

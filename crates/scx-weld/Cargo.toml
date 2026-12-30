@@ -11,17 +11,17 @@ repository = "https://github.com/tangency-labs/scx"
 include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
-scx-algo = { path = "../scx-algo", version = "=0.5.0" }
-scx-bodyq = { path = "../scx-bodyq", version = "=0.5.0" }
-scx-boolean = { path = "../scx-boolean", version = "=0.5.0" }
-scx-brep = { path = "../scx-brep", version = "=0.5.0" }
-scx-curve = { path = "../scx-curve", version = "=0.5.0" }
-scx-make = { path = "../scx-make", version = "=0.5.0" }
-scx-num = { path = "../scx-num", version = "=0.5.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.5.0" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.5.0" }
-scx-planar = { path = "../scx-planar", version = "=0.5.0" }
-scx-surface = { path = "../scx-surface", version = "=0.5.0" }
+scx-algo = { path = "../scx-algo", version = "=0.6.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.6.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.6.0" }
+scx-brep = { path = "../scx-brep", version = "=0.6.0" }
+scx-curve = { path = "../scx-curve", version = "=0.6.0" }
+scx-make = { path = "../scx-make", version = "=0.6.0" }
+scx-num = { path = "../scx-num", version = "=0.6.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.6.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.6.0" }
+scx-planar = { path = "../scx-planar", version = "=0.6.0" }
+scx-surface = { path = "../scx-surface", version = "=0.6.0" }
 
 [dev-dependencies]
 scx-check = { path = "../scx-check" }

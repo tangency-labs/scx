@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Winding numbers and signed areas of closed loops of lines and arcs.
 
+use core::convert::Infallible;
 use core::f64::consts::{PI, TAU};
 
 use scx_num::certified::Verdict;
@@ -11,6 +12,9 @@ use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, greater};
 use crate::segment::Segment;
+
+/// What one piece of a general curve costs [`winding_paid`], in a line's turns about the point.
+const PIECE_WORK: u64 = 4;
 
 /// The number of times the closed loop winds about `p` counter-clockwise, for a point more
 /// than the resolution from every segment; `None` when it is not decided.
@@ -24,9 +28,36 @@ use crate::segment::Segment;
 /// rounded to the nearest whole turn when within a quarter turn of it.
 #[must_use]
 pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
+    match winding_paid(segments, p, |_| Ok::<(), Infallible>(())) {
+        Ok(turns) => turns,
+    }
+}
+
+/// [`winding`] for a caller that meters its work: `pay` is asked before each segment, with 1 for
+/// a line, an arc or a circle and 4 for every piece a general curve is cut into, and its error
+/// ends the walk.
+///
+/// # Errors
+///
+/// The first one `pay` returns.
+pub fn winding_paid<E>(
+    segments: &[Segment],
+    p: Point2,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<i64>, E> {
     let mut sum = 0.0;
     let mut comp = 0.0;
     for seg in segments {
+        if seg.is_general() {
+            let Some(term) = crate::general::swept(seg, p, || pay(PIECE_WORK))? else {
+                return Ok(None);
+            };
+            let (s, e) = two_sum(sum, term);
+            sum = s;
+            comp += e;
+            continue;
+        }
+        pay(1)?;
         if let Segment::Circle {
             centre,
             radius,
@@ -43,15 +74,8 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
                     comp += e;
                 }
                 Verdict::No => {}
-                Verdict::Undecided => return None,
+                Verdict::Undecided => return Ok(None),
             }
-            continue;
-        }
-        if seg.is_general() {
-            let term = crate::general::swept(seg, p)?;
-            let (s, e) = two_sum(sum, term);
-            sum = s;
-            comp += e;
             continue;
         }
         let a = seg.start() - p;
@@ -80,7 +104,7 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
                 match greater(r2, IP::exact(p).sub(ic).norm2()) {
                     Verdict::Yes => term += sense.sign() * TAU,
                     Verdict::No => {}
-                    Verdict::Undecided => return None,
+                    Verdict::Undecided => return Ok(None),
                 }
             }
         }
@@ -90,7 +114,7 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
     }
     let turns = (sum + comp) / TAU;
     let k = turns.round();
-    ((turns - k).abs() < 0.25).then_some(k as i64)
+    Ok(((turns - k).abs() < 0.25).then_some(k as i64))
 }
 
 /// The signed area the loop encloses, positive counter-clockwise: the shoelace sum of the
@@ -189,5 +213,44 @@ pub fn orientation(segments: &[Segment]) -> Option<bool> {
         (Verdict::Yes, _) => Some(true),
         (_, Verdict::Yes) => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square whose top is a cubic: each side is paid for, the curve by its pieces, and a
+    /// refusal to pay ends the walk where it is given.
+    #[test]
+    fn the_walk_is_paid_side_by_side_and_piece_by_piece() {
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let shape = [
+            Segment::line(at(0.0, 0.0), at(4.0, 0.0)),
+            Segment::line(at(4.0, 0.0), at(4.0, 4.0)),
+            Segment::Cubic {
+                start: at(4.0, 4.0),
+                c1: at(3.0, 5.0),
+                c2: at(1.0, 5.0),
+                end: at(0.0, 4.0),
+            },
+            Segment::line(at(0.0, 4.0), at(0.0, 0.0)),
+        ];
+        let paid = |p: Point2, most: u64| {
+            let mut work = 0;
+            let got = winding_paid(&shape, p, |n| {
+                work += n;
+                if work > most { Err(work) } else { Ok(()) }
+            });
+            (got, work)
+        };
+        // off the curve's box one piece; in it, more
+        assert_eq!(paid(at(2.0, 2.0), u64::MAX), (Ok(Some(1)), 3 + PIECE_WORK));
+        assert_eq!(paid(at(5.0, 2.0), u64::MAX), (Ok(Some(0)), 3 + PIECE_WORK));
+        let (inside, work) = paid(at(2.0, 4.7), u64::MAX);
+        assert_eq!(inside, Ok(winding(&shape, at(2.0, 4.7))));
+        assert!(work >= 3 + 3 * PIECE_WORK, "{work}");
+        assert_eq!(paid(at(2.0, 2.0), 1), (Err(2), 2));
+        assert_eq!(paid(at(2.0, 4.7), work - 2), (Err(work - 1), work - 1));
     }
 }

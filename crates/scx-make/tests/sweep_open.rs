@@ -481,6 +481,81 @@ fn corners_next_to_arcs_where_the_runs_part_are_filled() {
     near(area_of(&body), 35.740_460_126_926, 1e-9);
 }
 
+/// A chain that reaches farther to a corner's inner side than half a run is long: the same sheet
+/// whichever end the chain is drawn from and whichever way the path is walked. Up `+z` to
+/// `(0, 0, 4)`, a right-angle corner and a bend of radius 10 heading `+x`, the mitre plane
+/// `x + z = 4`. Halfway up the line only the chain's points before `x = 2` have not passed it, and
+/// halfway round the shorter bend only those before `x = 1.9` have.
+///
+/// By the chain's point at `x = u`, for the steps the chain takes along `x` and along `y`: the
+/// line's walls reach the plane after `4 - u`. The bend's leave it at the turn `phi`, where `(10 +
+/// u) (cos phi - sin phi) = 10`, for `u > 0`, and on its lead, `-u` before it, elsewhere. Along a
+/// step across `y` the two cuts lie `sqrt 2 (u - (10 + u) sin phi)` apart, which the gap fills.
+#[test]
+fn a_chain_past_the_mitre_halfway_along_its_run_builds_from_either_end() {
+    let phi = |u: f64| fmath::acos(10.0 / ((10.0 + u) * SQRT_2)) - PI / 4.0;
+    let up = |u: f64| 4.0 - u;
+    let gap = |u: f64| {
+        if u > 0.0 {
+            SQRT_2 * (u - (10.0 + u) * fmath::sin(phi(u)))
+        } else {
+            0.0
+        }
+    };
+    let want = |points: &[[f64; 2]], turn: f64| -> f64 {
+        let bend = |u: f64| (10.0 + u) * turn - if u > 0.0 { (10.0 + u) * phi(u) } else { u };
+        let step = |w: &[[f64; 2]]| {
+            let ([a, c], [b, d]) = (w[0], w[1]);
+            let (a, b) = (a.min(b), a.max(b));
+            // a step across `y`, else one along `x`
+            if a == b {
+                return (d - c).abs() * (up(a) + bend(a) + gap(a));
+            }
+            // the bend's length changes its form at the path
+            let walls = |u: f64| up(u) + bend(u);
+            simpson(walls, a, b.min(a.max(0.0))) + simpson(walls, a.max(0.0), b)
+        };
+        points.windows(2).map(step).sum()
+    };
+    let one_step = vec![[-1.0, 0.0], [3.0, 0.0], [3.0, 1.0]];
+    near(want(&one_step, FRAC_PI_2), 96.505_551_442_69, 1e-12);
+    // drawn from its far end, neither its first segment nor its first corner is left halfway up
+    let two_steps = vec![[-1.0, 0.0], [2.5, 0.0], [2.5, 1.0], [3.0, 1.0], [3.0, 2.0]];
+    // one no point of which is left there
+    let beyond = vec![[2.5, 0.0], [3.0, 0.0], [3.0, 1.0]];
+    let centre = p3(0.0, 0.0, 14.0);
+    let joint = p3(0.0, 0.0, 4.0);
+    for turn in [FRAC_PI_2, 0.3] {
+        let (s, c) = fmath::sin_cos(turn);
+        let far = p3(10.0 * s, 0.0, 14.0 - 10.0 * c);
+        let bend = |axis: Vec3, start: Point3| Piece::Arc {
+            centre,
+            axis: axis.normalized().unwrap(),
+            start,
+            angle: turn,
+        };
+        let there = [line(Point3::ORIGIN, joint), bend(-Vec3::Y, joint)];
+        let home = [bend(Vec3::Y, far), line(joint, Point3::ORIGIN)];
+        let at_home = Frame::new(far, Vec3::new(-c, 0.0, -s), Vec3::new(s, 0.0, -c)).unwrap();
+        for points in [&one_step, &two_steps, &beyond] {
+            for back in [false, true] {
+                let mut drawn = points.clone();
+                if back {
+                    drawn.reverse();
+                }
+                let mirrored: Vec<[f64; 2]> = drawn.iter().map(|&[x, y]| [x, -y]).collect();
+                for (drawn, frame, pieces) in [(&drawn, xy(), &there), (&mirrored, at_home, &home)]
+                {
+                    println!("turn {turn}, {drawn:?}");
+                    let (body, faces) = swept(&chain(drawn), &frame, pieces);
+                    near(area_of(&body), want(points, turn), 1e-9);
+                    assert_eq!(faces.walls.len(), 2);
+                }
+            }
+        }
+    }
+}
+
 /// A frame at the origin tilted from the path's tangent by `0.1` about `x`, its normal along
 /// the path's way (`back`: against it). Its `y` axis is `(0, 1, -0.1) / m` (or its negative),
 /// `m = sqrt 1.01`.

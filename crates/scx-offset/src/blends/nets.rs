@@ -30,9 +30,10 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use super::cuts::Meet;
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, identified, rail_middle,
-    rail_normal, unsupported,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, cuts, identified, parted,
+    rail_middle, rail_normal, unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
@@ -44,6 +45,8 @@ struct Round {
     radius: f64,
     /// One of a chain of net rounds of its radius.
     chained: bool,
+    /// Beside a face in pieces ([`parted`]): each support is one of its pieces.
+    split: bool,
 }
 
 /// Over the 5 degrees within which `identify` proves a rail tangent all along, with room for the
@@ -75,6 +78,8 @@ type Read = BTreeMap<FaceId, Option<Round>>;
 ///
 /// - [`BlendWhy::Distance`]: a face the round rolls on is asked by another distance.
 /// - [`BlendWhy::Chain`]: a round that is no net ends on a pick, or is met by one.
+/// - [`BlendWhy::Supports`]: a round on more than two faces, not the pieces of two supports, where it
+///   and they do not all move alike; or one beside a face in pieces that would come off with others.
 /// - Those of [`scx_local::blend::identify`].
 pub(super) fn picked(
     body: &Brep,
@@ -98,7 +103,7 @@ pub(super) fn picked(
         if taken.contains(&f) {
             continue;
         }
-        let Some(first) = round(body, f, &mut read, cx)? else {
+        let Some(first) = round(body, f, asked, &mut read, cx)? else {
             continue;
         };
         let on_cap = kept.get_or_insert_with(|| {
@@ -133,8 +138,9 @@ pub(super) fn picked(
                 let Some(face) = body.face(n) else { continue };
                 if matches!(face.surface(), Surface::Nurbs(_)) {
                     // a round with this end no rail of its own
-                    if let Some(other) = round(body, n, &mut read, cx)?
+                    if let Some(other) = round(body, n, asked, &mut read, cx)?
                         && !other.supports.contains(&g)
+                        && !(other.split && goes_whole(other, n, asked))
                     {
                         taken.insert(n);
                         group.push((n, other));
@@ -152,11 +158,16 @@ pub(super) fn picked(
             }
         }
         let linked = group.len() > 1;
+        // a round that comes off with others would take the split with it
+        if let Some((g, _)) = group.iter().find(|(_, r)| linked && r.split) {
+            return Err(unsupported(*g, BlendWhy::Supports));
+        }
         // A round alone beside a moved face is followed by [`super::sampled`]. So is one that ends
         // on rounds of other sizes, where none of them rolls on a moved face: they stay, and it
         // goes back up to them.
         let rolls = |r: &Round| r.supports.iter().any(|s| asked.contains_key(s));
         if follows
+            && !first.split
             && group.iter().all(|(_, r)| !r.chained)
             && group.iter().filter(|(_, r)| rolls(r)).count() == 1
         {
@@ -193,7 +204,7 @@ fn carried(
     f: FaceId,
     r: Round,
     (asked, linked): (&BTreeMap<FaceId, Length>, bool),
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Carried, OffsetError> {
     let (route, picked) = match asked.get(&f) {
         Some(&d) if d.mm() != 0.0 => {
@@ -204,6 +215,9 @@ fn carried(
             // Its outward normals point away from its section's centre on a convex edge. Moved
             // with both its faces it goes out about its own axis; else it goes the way it is
             // dragged between them (the pin's `picked_rounds`).
+            if r.split {
+                parted::scan(body, f, &mut cx.budget(), cx)?;
+            }
             let away = away_from_centre(body, f, r.supports[0], cx)?;
             let less = if both_asked(r, d, asked) { -away } else { away };
             let left = Left::plain(r.radius, less * d.mm())
@@ -213,6 +227,11 @@ fn carried(
             (Route::Exact(new), true)
         }
         _ => (Route::Reblend, false),
+    };
+    let route = match route {
+        Route::Exact(to) if r.split => parted::route(f, r.supports, to, asked)?,
+        Route::Reblend if r.split => Route::Stays(Length::from_mm(r.radius)),
+        route => route,
     };
     Ok(Carried {
         face: f,
@@ -226,10 +245,24 @@ fn carried(
     })
 }
 
+/// Whether the round `f` and what it rolls on move alike, or not at all. Beside a face in pieces it
+/// then moves as a face, and a round that ends on it goes back up to it.
+fn goes_whole(r: Round, f: FaceId, asked: &BTreeMap<FaceId, Length>) -> bool {
+    let d = parted::by(asked, f);
+    r.supports.iter().all(|&s| parted::by(asked, s) == d)
+}
+
+/// Whether the round `f` and the faces `on` its sides are not all asked alike.
+fn comes_apart(on: &BTreeSet<FaceId>, f: FaceId, asked: &BTreeMap<FaceId, Length>) -> bool {
+    let d = parted::by(asked, f);
+    on.iter().any(|&s| parted::by(asked, s) != d)
+}
+
 /// The net `f` read as a round, and with it every net of its chain.
 fn round(
     body: &Brep,
     f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
     read: &mut Read,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Round>, OffsetError> {
@@ -254,25 +287,54 @@ fn round(
             return Ok(None);
         }
     };
+    // all that is read of the chain is on one balance
+    let mut balance = cx.budget();
     let kinds = chain.faces().iter().zip(chain.circles());
     for ((&g, &radius), on) in kinds.zip(chain.supports()) {
         if !net(g) || read.contains_key(&g) {
             continue;
         }
-        let mut on = on.iter().copied();
-        let found = match (radius, on.next(), on.next(), on.next()) {
-            (Some(radius), Some(a), Some(b), None) => {
+        let split = on.len() > 2;
+        let sides = if split && radius.is_some() {
+            cx.metered(&mut balance, |cx| parted::supports(body, on, asked, cx))?
+        } else {
+            let mut on = on.iter().copied();
+            on.next().zip(on.next()).map(|(a, b)| [a, b])
+        };
+        let found = match (radius, sides) {
+            (Some(radius), Some([a, b])) => {
                 // two faces smooth with each other have no edge to blend: the net and one of them
                 // are pieces of one wall
-                let one_wall =
-                    scx_local::blend::smooth_between(body, a, b, cx).map_err(OffsetError::Local)?;
+                let one_wall = cx
+                    .metered(&mut balance, |cx| {
+                        scx_local::blend::smooth_between(body, a, b, cx)
+                    })
+                    .map_err(OffsetError::Local)?;
                 let angle = !one_wall
-                    && at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?]);
+                    && if split {
+                        match cx.metered(&mut balance, |cx| cuts::meet(body, g, on, cx))? {
+                            Meet::AtAnAngle => true,
+                            Meet::Parallel => false,
+                            Meet::Unread => return Err(unsupported(g, BlendWhy::NoSection)),
+                        }
+                    } else {
+                        at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?])
+                    };
                 angle.then_some(Round {
                     supports: [a, b],
                     radius,
                     chained: chain.faces().len() > 1,
+                    split,
                 })
+            }
+            // a round it is, on more than two faces: never moved, or left behind, as a mere net
+            (Some(_), None)
+                if split
+                    && comes_apart(on, g, asked)
+                    && cx.metered(&mut balance, |cx| cuts::meet(body, g, on, cx))?
+                        != Meet::Parallel =>
+            {
+                return Err(unsupported(g, BlendWhy::Supports));
             }
             _ => None,
         };
@@ -372,7 +434,7 @@ fn normal_at_end(
 /// # Errors
 ///
 /// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the net has no bend across it there.
-fn away_from_centre(
+pub(super) fn away_from_centre(
     body: &Brep,
     f: FaceId,
     support: FaceId,
@@ -399,6 +461,7 @@ mod tests {
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, EdgeShape};
+    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -464,8 +527,72 @@ mod tests {
             assert_eq!(away.err(), Some(OffsetError::Stopped));
             let asked = BTreeMap::from([(round, Length::from_mm(1.0))]);
             let kind = picked(&b, &asked, cx).err().map(|e| e.kind());
-            assert_eq!(kind, Some(scx_num::error::ErrorKind::Cancelled));
+            assert_eq!(kind, Some(ErrorKind::Cancelled));
         });
+    }
+
+    /// The net is put on its cylinder, then moved, on one allowance. Where the second replacement runs
+    /// out, is stopped or is refused, that is the answer: what the first made is given to no one, and
+    /// the work of both is noted.
+    #[test]
+    fn a_failure_after_the_net_is_on_its_cylinder_is_the_answer() {
+        let (b, [round, front, top]) = round_on_a_net();
+        let mm = Length::from_mm;
+        let stays = |to: f64| {
+            [parted::Stays {
+                face: round,
+                on: [front, top],
+                from: mm(3.0),
+                to: mm(to),
+            }]
+        };
+        let asks = [(round, mm(1.0))];
+        let stop = Stop::new();
+        let first = with_cx(None, &stop, |cx| {
+            let mut budget = cx.budget();
+            let still = parted::as_cylinders(&b, &stays(2.0), &mut budget, cx);
+            let still = still.unwrap().unwrap().body;
+            let is = matches!(still.face(round).unwrap().surface(), Surface::Cylinder(_));
+            assert!(is && b.face(round).is_some());
+            stop.set();
+            let next = parted::put_on(&still, &stays(2.0), &asks, &mut cx.budget(), cx);
+            assert_eq!(next.err(), Some(OffsetError::Stopped));
+            budget.used()
+        });
+        let put = |limit: Option<u64>, to: f64| {
+            with_cx(limit, &Stop::new(), |cx| {
+                let made = parted::put(&b, &stays(to), &asks, cx);
+                let (report, why) = match made {
+                    Ok((done, _)) => (Some(done.report), None),
+                    Err(e) => (None, Some(e.kind())),
+                };
+                (report.map(|r| r.work), why, cx.scratch.unreported())
+            })
+        };
+        let (Some(all), None, _) = put(None, 2.0) else {
+            panic!("the move is made");
+        };
+        assert!(first > 0 && first < all, "{first} of {all}");
+        // The least grant of each, over its work: a replacement takes steps its report leaves out.
+        let first_alone = |limit: u64| {
+            with_cx(Some(limit), &Stop::new(), |cx| {
+                parted::as_cylinders(&b, &stays(2.0), &mut cx.budget(), cx).is_ok()
+            })
+        };
+        let between = (first..10 * all).find(|&l| first_alone(l)).unwrap();
+        let least = (all..10 * all).find(|&l| put(Some(l), 2.0).1.is_none());
+        let least = least.unwrap();
+        assert!(between < least, "{between} of {least}");
+        assert_eq!(put(Some(least), 2.0).0, Some(all));
+        for limit in between..least {
+            let (made, why, spent) = put(Some(limit), 2.0);
+            assert_eq!((made, why), (None, Some(ErrorKind::Exhausted)), "{limit}");
+            assert!(spent >= first, "{limit}: {spent} of {first}");
+        }
+        // no round of nothing: the second is refused, on the first's result
+        let (made, why, spent) = put(None, 0.0);
+        assert_eq!((made, why), (None, Some(ErrorKind::Unsupported)));
+        assert!(spent >= first, "{spent} of {first}");
     }
 
     /// Neither read spends an allowance; the round's own reading does, and says that it ran out:
@@ -494,7 +621,7 @@ mod tests {
                 match read {
                     Ok(out) => assert_eq!(out.len(), 1, "limit {limit}: {out:?}"),
                     Err(e) => {
-                        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
                         short += 1;
                     }
                 }

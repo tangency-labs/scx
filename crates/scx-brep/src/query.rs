@@ -238,16 +238,32 @@ impl FaceRecord {
         }
         let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
-        for u in self.loops.iter().flat_map(|l| &l.uses) {
-            let Some(e) = (match &u.geom {
-                UseGeom::Pcurve { curve, interval } => {
-                    curve.extent_over_within(interval.min(), interval.max(), tol, budget, stop)?
-                }
-                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
-            }) else {
-                return Ok(None);
-            };
-            out = Some(out.map_or(e, |o| o.union(e)));
+        for (lp, l) in self.loops.iter().enumerate() {
+            // A loop whose box lies within the extent found so far cannot widen it: a hole, once
+            // the outline is read.
+            // perf: a box test for each such hole, in place of a search along each of its pcurves
+            // (#2478).
+            if out
+                .zip(b.loop_box(lp))
+                .is_some_and(|(o, bx)| o.union(bx) == o)
+            {
+                continue;
+            }
+            for u in &l.uses {
+                let Some(e) = (match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => curve.extent_over_within(
+                        interval.min(),
+                        interval.max(),
+                        tol,
+                        budget,
+                        stop,
+                    )?,
+                    UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+                }) else {
+                    return Ok(None);
+                };
+                out = Some(out.map_or(e, |o| o.union(e)));
+            }
         }
         Ok(out.and_then(|o| o.intersect(loose)))
     }
@@ -544,6 +560,65 @@ fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Optio
     Some(([a, b], slope * t * (1.0 + 1e-12)))
 }
 
+/// The plane that the net `net` of `s` lies in over `cover`, as [`Face::outward_flat`] reads it, for a face
+/// that runs on past it by `past`; the normal is the net's own.
+fn flat_over<E>(
+    (s, net): (&Surface, &NurbsSurface<3>),
+    (cover, past): (Extent2d, f64),
+    res: Resolution,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
+    let (lo, hi) = (cover.min(), cover.max());
+    let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let Some(n) = s.normal(mid, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let (at, n) = (s.point(mid), n.as_vec());
+    // the points' heights are twice this apart at most
+    let near = 1e-3 * res.zone().mm() / (1.0 + 2.0 * past);
+    let on = |[x, y, z]: [f64; 3], w: f64| {
+        w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
+    };
+    let flat = match (net.weighted_points(), net.weights()) {
+        (Some(p), Some(w)) => {
+            let (p, w) = (p.points().chunks(READ_AT_ONCE), w.points());
+            let mut flat = true;
+            for (p, w) in p.zip(w.chunks(READ_AT_ONCE)) {
+                charge(p.len() as u64)?;
+                flat = p.iter().zip(w).all(|(&p, &w)| on(p, w));
+                if !flat {
+                    break;
+                }
+            }
+            flat
+        }
+        _ => all_by(net.points().points(), &mut charge, |&p| on(p, 1.0))?,
+    };
+    Ok(flat.then_some((at, n)))
+}
+
+/// The plane `surface` lies in, by a point of it and its unit normal: its own, or the one its net lies in
+/// over the whole of its domain, by the rule of [`Face::outward_flat`]. For a surface that is not on a face
+/// yet, as a draft's before it is put in; a face is read by that. `None` for one that is not flat so.
+///
+/// `charge` is told before each read how many control points of a net it takes; a plane costs nothing.
+///
+/// # Errors
+///
+/// The one `charge` gives, which ends the read: it says nothing of whether the surface is flat.
+// perf: a net's control points, read once until one stands off.
+pub fn flat_surface_by<E>(
+    surface: &Surface,
+    res: Resolution,
+    charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
+    match surface {
+        Surface::Plane(p) => Ok(Some((p.frame().origin(), p.frame().z().as_vec()))),
+        Surface::Nurbs(net) => flat_over((surface, net), (net.domain(), 0.0), res, charge),
+        _ => Ok(None),
+    }
+}
+
 impl Face<'_> {
     /// Parameters of the face's net, inside its domain, over which the net holds the whole face:
     /// what a caller has to read the control points of to speak of the face (they enclose it
@@ -699,41 +774,15 @@ impl Face<'_> {
         let (at, n, past) = match self.surface() {
             Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec(), 0.0),
             s @ Surface::Nurbs(net) => {
-                let Some((cover, past)) = self.net_cover_past_by(&mut meter)? else {
+                let Some((over, body)) = self.net_cover_past_by(&mut meter)?.zip(self.at.body)
+                else {
                     return Ok(None);
                 };
-                let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
-                let (lo, hi) = (cover.min(), cover.max());
-                let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-                let normal = s.normal(mid, [Approach::Above; 2]);
-                let Some((n, body)) = normal.zip(self.at.body) else {
+                let charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
+                let Some((at, n)) = flat_over((s, net), over, body.resolution, charge)? else {
                     return Ok(None);
                 };
-                let (at, n) = (s.point(mid), n.as_vec());
-                // the points' heights are twice this apart at most
-                let near = 1e-3 * body.resolution.zone().mm() / (1.0 + 2.0 * past);
-                let on = |[x, y, z]: [f64; 3], w: f64| {
-                    w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
-                };
-                let flat = match (net.weighted_points(), net.weights()) {
-                    (Some(p), Some(w)) => {
-                        let (p, w) = (p.points().chunks(READ_AT_ONCE), w.points());
-                        let mut flat = true;
-                        for (p, w) in p.zip(w.chunks(READ_AT_ONCE)) {
-                            charge(p.len() as u64)?;
-                            flat = p.iter().zip(w).all(|(&p, &w)| on(p, w));
-                            if !flat {
-                                break;
-                            }
-                        }
-                        flat
-                    }
-                    _ => all_by(net.points().points(), &mut charge, |&p| on(p, 1.0))?,
-                };
-                if !flat {
-                    return Ok(None);
-                }
-                (at, n, past)
+                (at, n, over.1)
             }
             _ => return Ok(None),
         };

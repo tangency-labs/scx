@@ -695,3 +695,103 @@ fn a_crossing_lost_from_both_solids_is_refused() {
     let ended = imprinted(&sheet, 6, Dangling::Refused).unwrap();
     assert_eq!(counts(&ended, Side::A), [1; 6]);
 }
+
+/// A plate `n` holes by `n`, 5 apart, and one more hole between four of them (#2478): the holes it
+/// does not reach keep their records as they are, pcurves and what those owe, and are not walked,
+/// so the imprint's work is the same beside 4 holes and beside 16. What finds them walks every use
+/// twice, one unit for each 64.
+#[test]
+fn the_work_of_a_hole_does_not_grow_with_the_holes_beside_it() {
+    let doc = Document::default();
+    let mut works = Vec::new();
+    for n in [2_u32, 4, 8] {
+        let wide = 5.0 * f64::from(n);
+        let mut plate = cuboid([0.0; 3], [wide, wide, 5.0], doc);
+        let (settings, stop) = (scx_brep::op::Settings::new(), Stop::new());
+        for k in 0..n * n {
+            let [x, y] = [k % n, k / n].map(|i| 2.5 + 5.0 * f64::from(i));
+            let mut own = Scratch::new();
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut own, &stop, &trace);
+            let hole = cyl([x, y, -1.0], Z, X, 1.0, 7.0, doc);
+            plate = crate::boolean(&plate, &hole, crate::BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let (m, work) = imp(&plate, &cyl([5.0, 5.0, -1.0], Z, X, 1.0, 7.0, doc)).unwrap();
+        works.push(work);
+        for f in plate.faces().filter(|f| f.loops().len() > 1) {
+            if !matches!(f.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let was = &f.record().loops;
+            assert_eq!(was.len() as u32, 1 + n * n);
+            let pieces = &m.pieces[&(Side::A, f.id())];
+            assert_eq!(pieces.len(), 2, "the face less the hole, and the disc");
+            // the holes, and the new one last
+            let now = &m.draft.face(f.id()).unwrap().record().loops;
+            assert_eq!(now.len(), was.len() + 1);
+            assert_eq!(now[1..was.len()], was[1..]);
+        }
+    }
+    assert_eq!(works[0], works[1], "{works:?}");
+    // 68 uses round the top and as many round the bottom, less the outline's 4 the second time:
+    // two units for the walks over each
+    assert_eq!(works[2], works[0] + 4, "{works:?}");
+}
+
+/// The same of curved walls: a hole beside `n` others round a cylinder, a cone, a ball or a ring
+/// costs the imprint the same beside 3 and beside 9, and so does the extent of the wall. The holes
+/// keep their records, which no whole turn moves here.
+#[test]
+fn the_work_of_a_hole_in_a_curved_wall_does_not_grow_with_the_holes_beside_it() {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let world = Frame::WORLD;
+    let (settings, stop) = (scx_brep::op::Settings::new(), Stop::new());
+    let walls = [
+        made::cylinder(&world, mm(20.0), mm(40.0), &doc)
+            .unwrap()
+            .body,
+        made::cone(&world, [mm(24.0), mm(12.0)], mm(40.0), &doc)
+            .unwrap()
+            .body,
+        made::sphere(&world, mm(20.0), &doc).unwrap().body,
+        made::torus(&world, mm(20.0), mm(8.0), &doc).unwrap().body,
+    ];
+    // a rod out through the wall, `degrees` round from its seam
+    let rod = |degrees: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        cyl([16.0 * c, 16.0 * s, 5.0], [c, s, 0.0], Z, 1.0, 30.0, doc)
+    };
+    for wall in walls {
+        let mut works = Vec::new();
+        for n in [3_u32, 9] {
+            let mut body = wall.clone();
+            for k in 0..n {
+                let mut own = Scratch::new();
+                let trace = scx_brep::op::NoTrace;
+                let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut own, &stop, &trace);
+                let hole = rod(100.0 + 20.0 * f64::from(k));
+                body = crate::boolean(&body, &hole, crate::BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body;
+            }
+            let (m, work) = imp(&body, &rod(50.0)).unwrap();
+            let f = (body.faces())
+                .find(|f| f.loops().len() as u32 == 1 + n)
+                .unwrap();
+            let was = &f.record().loops;
+            let now = &m.draft.face(f.id()).unwrap().record().loops;
+            assert_eq!(now.len(), was.len() + 1);
+            assert_eq!(now[1..was.len()], was[1..]);
+            let mut extent = Budget::unlimited();
+            f.uv_enclosure_within(&mut extent, &stop).unwrap().unwrap();
+            works.push((work, extent.used()));
+        }
+        assert_eq!(works[0], works[1], "{works:?}");
+    }
+}

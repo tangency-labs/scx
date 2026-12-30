@@ -254,6 +254,131 @@ fn a_floor_that_lost_the_wall_beside_a_bar_is_not_moved_on_along_the_bar() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// A bar that rises by `tilt` along y, going out through the side x = 14 of a block 14 x 10 x 14: the block, the same
+/// as a hollow in a stock, and how high the bar's underside is over that side at y = 0 and y = 10.
+fn beside_a_tilted_bar(slope: f64, tilt: f64) -> (Brep, Brep, [f64; 2]) {
+    let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+    let p = |u: f64, v: f64| [6.0 + u * c - v * s, 1.5 + u * s + v * c];
+    let bar = [p(0.0, 0.0), p(11.0, 0.0), p(11.0, 2.0), p(0.0, 2.0)];
+    let square = [[0.0, 0.0], [14.0, 0.0], [14.0, 14.0], [0.0, 14.0]];
+    let stock = [[-5.0, -5.0], [25.0, -5.0], [25.0, 25.0], [-5.0, 25.0]];
+    let bar = tilted(&bar, -4.0, 14.0, tilt);
+    let block = both(&prism(&square, 0.0, 10.0), &bar, BooleanOp::Union);
+    let hollow = both(&prism(&stock, -6.0, 16.0), &block, BooleanOp::Subtract);
+    let low = (1.5 + 8.0 * fmath::tan(slope)) * (1.0 + tilt * tilt).sqrt();
+    (block, hollow, [low, low + 10.0 * tilt])
+}
+
+/// The floor of the hollow stands on the bar's underside with a wall that tapers along y to nothing, or to less than
+/// the resolution: the first move stops where the underside leaves the side at its higher end, or 4e-6 past it. A
+/// step back goes past all of that wall. It is right or refused by name: the wall was taken for one that closes, and
+/// the floor ran back down along the underside, 0.3 x 0.3 x 10 / (2 tan 0.4) = 1.06 mm3 too much left standing.
+#[test]
+fn a_floor_does_not_go_back_along_a_bar_past_the_wall_left_on_it() {
+    let mut bad: Vec<String> = Vec::new();
+    for (tilt, past) in [(-1e-5, 0.0), (-1e-5, 4e-6), (4e-6, 0.0), (1e-4, 4e-6)] {
+        let (_, hollow, ends) = beside_a_tilted_bar(0.4, tilt);
+        let first = ends[0].max(ends[1]) + past;
+        let there = up(&hollow, 1.0, 0.0, first);
+        for by in [0.02, 0.3, -0.02, -0.3] {
+            let of = format!("{tilt} {past} {by}");
+            match tried(&there, 1.0, first, by) {
+                Ok(made) => {
+                    let off = size(&made) - size(&hollow) - 140.0 * (first + by);
+                    if off.abs() > 1e-6 {
+                        bad.push(format!("{of}: {off}"));
+                    }
+                }
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { .. })))
+                    if by < 0.0 => {}
+                Err(e) => bad.push(format!("{of}: {e:?}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The first move stops at the lower end of the underside, a tapering wall of the side still under it. The next one
+/// goes on past that wall in the hollow, on by hand's volume; it was refused, the wall taken for one that closes.
+#[test]
+fn a_floor_goes_on_past_a_wall_that_tapers_under_a_bar() {
+    for (slope, tilt) in [(0.05, 2e-6), (0.2, 1e-5), (0.4, 1e-4)] {
+        let (_, hollow, [low, _]) = beside_a_tilted_bar(slope, tilt);
+        let there = up(&hollow, 1.0, 0.0, low);
+        for by in [0.02, 0.3] {
+            let made = up(&there, 1.0, low, by);
+            let off = size(&made) - size(&hollow) - 140.0 * (low + by);
+            assert!(off.abs() < 1e-6, "{slope} {tilt} {by}: {off}");
+        }
+    }
+}
+
+/// A cube of 12 joined with a bar that goes out through its side at 0.4 and past both its ends by 3, all cut off flat
+/// 4e-6 under where the bar's underside leaves the side. The underside stands on the bar's section at both ends, up to
+/// that line. Moved up it is trimmed by the bar's slope, as the same body cut off higher is: the section goes, 6 x 2 /
+/// sin 0.4 a millimetre, and beside the cube the wedge 12 h^2 / (2 tan 0.4) past the side. The strip of the side over
+/// it is no wall it still ends on.
+#[test]
+fn an_underside_that_stands_on_a_bar_at_both_ends_is_trimmed_past_the_side_between() {
+    let (s, c) = (fmath::sin(0.4), fmath::cos(0.4));
+    let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+    let bar = [p(0.0, 0.0), p(9.0, 0.0), p(9.0, 2.0), p(0.0, 2.0)];
+    let at = 1.0 + 7.0 * s / c - 4e-6;
+    let cube = [
+        [0.0, at],
+        [12.0, at],
+        [12.0, 12.0 + 9.0 * s / c],
+        [0.0, 12.0],
+    ];
+    let under = [[-9.0, -9.0], [40.0, -9.0], [40.0, at], [-9.0, at]];
+    let bar = tilted(&bar, -3.0, 15.0, 2e-6);
+    let block = both(&prism(&cube, 0.0, 12.0), &bar, BooleanOp::Union);
+    let block = both(&block, &prism(&under, -9.0, 29.0), BooleanOp::Subtract);
+    for h in [0.02, 0.3] {
+        let made = up(&block, -1.0, at, h);
+        let gone = 144.0 * h + 12.0 * h / s + 12.0 * h * h * c / (2.0 * s);
+        let off = size(&made) - size(&block) + gone;
+        assert!(off.abs() < 1e-3, "{h}: {off}");
+    }
+}
+
+/// A step 12 x 12 on ground that climbs from its foot at 0.4 and rises by `tilt` along y, its top at 12 `tilt`: its
+/// upright side tapers from there to nothing. Lowered to where the ground's low end meets the side, the top of a
+/// step of 0.12 um is made; lowered past that by 0.02 or 1 any is refused by name. It ran on down along the ground.
+#[test]
+fn a_step_is_not_lowered_along_the_ground_past_a_side_that_tapers() {
+    for tilt in [1e-5_f64, 1e-3, 0.1] {
+        let high = 12.0 * tilt;
+        let l = (1.0 + tilt * tilt).sqrt();
+        let ground = [
+            [12.0, 0.0],
+            [21.0, 9.0 * fmath::tan(0.4)],
+            [21.0, 14.0],
+            [12.0, 14.0],
+        ];
+        let base = prism(
+            &[[0.0, -5.0], [20.0, -5.0], [20.0, 10.0], [0.0, 10.0]],
+            0.0,
+            12.0,
+        );
+        let over = tilted(&ground, -1.0, 13.0 * l, tilt);
+        let above = [[-1.0, high], [12.0, high], [12.0, 14.0], [-1.0, 14.0]];
+        let step = both(&base, &over, BooleanOp::Subtract);
+        let step = both(&step, &prism(&above, -1.0, 13.0), BooleanOp::Subtract);
+        if tilt < 1e-4 {
+            let off = size(&up(&step, 1.0, high, -high)) - size(&step) + 144.0 * high;
+            assert!(off.abs() < 1e-6, "{off}");
+        }
+        for more in [0.02, 1.0] {
+            let got = tried(&step, 1.0, high, -high - more);
+            assert!(
+                matches!(got, Err(LocalError::Refused(_))),
+                "{tilt} {more}: {got:?}"
+            );
+        }
+    }
+}
+
 /// A bar that leans by less than the resolution over its length, the first move 1e-5 past the place: its underside is
 /// the floor's own plane to all that can be told, and the floor goes on past it, in the block and in the hollow.
 #[test]

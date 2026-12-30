@@ -392,8 +392,8 @@ fn the_budget_is_charged_before_the_stop_is_polled() {
 
 #[test]
 fn closed_forms_answer_first_and_spend_nothing() {
-    // A plane through a sphere: a circle, in closed form, even with no budget and the flag
-    // set.
+    // A plane through a sphere: a circle, in closed form, even with no budget. A flag that is set is
+    // seen before it.
     let s = Sphere::new(
         frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         mm(3.0),
@@ -405,11 +405,13 @@ fn closed_forms_answer_first_and_spend_nothing() {
     let pe = Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap();
     let (sa, sb) = (Surface::Sphere(s), Surface::Plane(p));
     let stop = Stop::new();
-    stop.set();
     let mut none = Budget::new(0);
-    let answer =
-        crate::intersect(&sa, &se, &sb, &pe, acc(), res(), zone(), &mut none, &stop).unwrap();
+    let mut ask =
+        |stop: &Stop| crate::intersect(&sa, &se, &sb, &pe, acc(), res(), zone(), &mut none, stop);
+    let answer = ask(&stop).unwrap();
     assert!(matches!(answer, Answer::Closed(_)), "{answer:?}");
+    stop.set();
+    assert_eq!(ask(&stop), Err(SsiError::Stopped));
     assert_eq!(none.used(), 0);
     // A pair with no closed form goes on to the general method, which charges and marches.
     let [(a, ae), (b, be)] = as_nurbs(tpipe());

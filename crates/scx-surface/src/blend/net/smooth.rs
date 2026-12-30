@@ -17,7 +17,7 @@
 //! span's half angles and the pin's `sm_GnInvert` over intervals).
 //!
 //! NURBS and procedural supports have no formula over `R` and are [`Fail::NoSeries`]; so is
-//! a section whose fullness is not equal area (its weight is a different solve).
+//! a section of a middle radius (its weight is a different solve).
 
 // `!(x < 0.0)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -31,9 +31,9 @@ use scx_num::vector3d::Vec3;
 use super::ser::{D1, K, Ser};
 use super::{Hom, Solved, station};
 use crate::Surface;
-use crate::blend::section::SectionMemo;
 use crate::blend::section::form::form_in;
 use crate::blend::section::tay::Tay;
+use crate::blend::section::{SectionMemo, crossing_of};
 use crate::blend::{Blend, Fullness, Section};
 
 /// The coefficients of `e` kept: `e^0` to `e^4`, what the form of order 4 takes.
@@ -47,7 +47,7 @@ type VN<const N: usize> = Vec3<RN<N>>;
 
 /// Why a span has no series.
 pub(super) enum Fail {
-    /// A support has no formula over `R`, or the section is not the equal-area one.
+    /// A support has no formula over `R`, or the section's weight has no series.
     NoSeries,
     /// The enclosures were too wide: bisect.
     Over,
@@ -233,8 +233,8 @@ fn ends<const N: usize>(ctx: &Ctx<'_>, delta: &[R; 4]) -> Result<Jets, Fail> {
     Ok((jet(&p1), jet(&p2)))
 }
 
-/// Whether the blend's Gⁿ section has a series at all: equal area or unimodal, on supports
-/// the ring has formulas for.
+/// Whether the blend's Gⁿ section has a series at all: equal area, unimodal or a lead-in, on
+/// supports the ring has formulas for.
 pub(super) fn has_series(blend: &Blend) -> bool {
     let kinds = blend
         .supports()
@@ -244,7 +244,7 @@ pub(super) fn has_series(blend: &Blend) -> bool {
         && matches!(
             blend.section(),
             Section::Smooth {
-                fullness: Fullness::EqualArea | Fullness::Unimodal,
+                fullness: Fullness::EqualArea | Fullness::Unimodal | Fullness::LeadIn(_),
                 ..
             }
         )
@@ -382,7 +382,7 @@ pub(super) fn controls(
     };
     let (ws, cos) = weight_series(fullness, n, sol, memo).ok_or(Fail::Over)?;
     // coefficient `k` of the weight reads the cosine's to `k` only, so it holds as far as the cosine does
-    let form = form_in(n, Ser::of(ws).to_order(cos.order()));
+    let form = form_in(n, crossing_of(fullness), Ser::of(ws).to_order(cos.order()));
     let [fa, fb] = &form.g;
     let mut out = Vec::with_capacity(form.w.len());
     for (j, &wj) in form.w.iter().enumerate() {

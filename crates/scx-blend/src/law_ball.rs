@@ -107,7 +107,7 @@ pub(crate) fn leg(
                 smooth,
             });
         }
-        Size::ChordWidth(_) | Size::Chamfer(_) => return None,
+        Size::Touches(_) | Size::ChordWidth(_) | Size::Chamfer(_) => return None,
     };
     if smooth
         || law.measure() != Measure::Radius

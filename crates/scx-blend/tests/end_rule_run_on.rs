@@ -439,11 +439,15 @@ fn the_rule_before_beside_a_leaning_fold_is_kept_or_refused_by_name() {
 #[test]
 fn a_run_on_is_not_offered_where_the_opening_does_not_widen_behind_the_front() {
     let widening: SideLine = vec![[-1.0, 14.0], [4.0, 19.0]];
-    for (side, d) in [(square(), 2.0), (widening, 2.0)] {
+    for (side, ask) in [
+        (square(), (false, 2.0)),
+        (square(), (true, 2.0)),
+        (widening, (false, 2.0)),
+    ] {
         let b = wall(&side, &side);
         for foot in FEET {
             let opts = styled(EndStyle::RunOn, foot);
-            for end in ends(&b, (false, d), &opts) {
+            for end in ends(&b, ask, &opts) {
                 assert!(matches!(end.choice, EndChoice::None(_)), "{end:?}");
                 let pick = BlendOptions {
                     end_at: vec![EndAt {
@@ -453,7 +457,7 @@ fn a_run_on_is_not_offered_where_the_opening_does_not_widen_behind_the_front() {
                     }],
                     ..styled(EndStyle::Square, foot)
                 };
-                let refused = blended(&b, &[TOP], (false, d), &pick, Proofs::Sample);
+                let refused = blended(&b, &[TOP], ask, &pick, Proofs::Sample);
                 assert!(
                     matches!(
                         refused,
@@ -465,9 +469,9 @@ fn a_run_on_is_not_offered_where_the_opening_does_not_widen_behind_the_front() {
                     "{refused:?}"
                 );
             }
-            let made = blended(&b, &[TOP], (false, d), &opts, Proofs::Sample).unwrap();
+            let made = blended(&b, &[TOP], ask, &opts, Proofs::Sample).unwrap();
             let took = vol(&b) - vol(&made.done.body);
-            assert!((took - taken((false, d), [&side, &side])).abs() < 1e-6);
+            assert!((took - taken(ask, [&side, &side])).abs() < 1e-6);
             let idle =
                 |w: &scx_brep::op::Warning| matches!(w.kind, WarningKind::RunOnChangedNothing);
             assert!(made.done.report.warnings.iter().any(idle));

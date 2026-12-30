@@ -131,7 +131,7 @@ fn unread<T>(e: &SurfaceError) -> Result<Option<T>, OffsetError> {
 
 /// The sign that turns `face`'s surface normal out of the material, or `None` with material on
 /// both sides or on neither.
-fn outward(face: Face<'_>) -> Option<f64> {
+pub(crate) fn outward(face: Face<'_>) -> Option<f64> {
     let solid = |side| face.shell(side).region().is_solid();
     match (solid(FaceSide::Front), solid(FaceSide::Back)) {
         (false, true) => Some(1.0),

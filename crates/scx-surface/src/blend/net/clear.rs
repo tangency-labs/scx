@@ -125,7 +125,7 @@ impl Blend {
     ) -> Option<Vec<Vec<Ser>>> {
         let layout = self.halved_layout();
         let order = match layout {
-            Layout::Smooth(_) => super::KNOT_ORDER,
+            Layout::Smooth { .. } => super::KNOT_ORDER,
             _ => ORDER,
         };
         let sol = station_solved_on(self, *ts, Approach::Above, *x, OFF_LINES, ov, order)?;

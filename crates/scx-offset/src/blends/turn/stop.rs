@@ -996,7 +996,7 @@ fn second_blend(b: &Brep, round: &Carried, id: FaceId, square: &[FaceId]) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{Definition, paid_box, poles, ran_over};
+    use super::super::super::{Definition, paid, poles, ran_over};
     use super::*;
     use crate::direct::move_faces;
     use scx_blend::{BlendAsk, Chamfer, EdgeLaw};
@@ -1408,14 +1408,14 @@ mod tests {
             .collect();
         let till = outline[..2].concat().len() + 1;
         let (out, steps) = asked(
-            |pay| paid_box(lid, pay),
+            |pay| paid::bounding_box(lid, pay),
             |steps| (steps.len() == till).then_some(OffsetError::Exhausted),
         );
         assert!(matches!(out, Err(OffsetError::Exhausted)));
         assert_eq!(steps, outline.concat()[..till]);
         assert_eq!(steps.last(), outline[2].first());
         // and read whole, every loop is
-        let (whole, steps) = asked(|pay| paid_box(lid, pay), |_| None);
+        let (whole, steps) = asked(|pay| paid::bounding_box(lid, pay), |_| None);
         assert!(whole.unwrap().is_some());
         assert!(steps.starts_with(&outline.concat()));
     }

@@ -219,7 +219,7 @@ impl Disc {
         if let Some((at, arc)) = tight(&pieces, radius, zone, curves::near(context)) {
             return Err(fault(of(at), DirectrixFault::Tight(arc)));
         }
-        let gap = |pieces: &[Piece]| Some(start(pieces.first()?).distance(end(pieces.last()?)));
+        let gap = |pieces: &[Piece]| Some(pieces.first()?.start().distance(pieces.last()?.end()));
         let closes = gap(&pieces).is_some_and(|gap| gap <= near);
         if let Some((straight, by)) = aligned(&pieces, radius, near - moved)
             && (!closes || gap(&straight).is_some_and(|gap| gap <= zone))
@@ -282,7 +282,7 @@ impl Disc {
         let holes = hole.into_iter().collect();
         let region = Region::new(vec![circle(radius)], holes, cx.doc.resolution())?;
         let start = path.joints().next().and_then(|(piece, _, _)| {
-            let at = start(piece);
+            let at = piece.start();
             let along = piece.tangents()?.0;
             Frame::new(at, along.as_vec(), along.as_vec().any_perp().as_vec())
         });
@@ -531,34 +531,6 @@ fn sway(n: &NurbsCurve<3>, t: f64, speed: f64, rounded: Rounded) -> f64 {
     sine(off * weights * 2.0 * degree / (to - from) / speed)
 }
 
-/// Where `piece` starts.
-const fn start(piece: &Piece) -> Point3 {
-    match *piece {
-        Piece::Line { from, .. } => from,
-        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
-    }
-}
-
-/// Where `piece`, a line or an arc, ends.
-fn end(piece: &Piece) -> Point3 {
-    match *piece {
-        Piece::Line { to, .. } => to,
-        Piece::Arc {
-            centre,
-            axis,
-            start,
-            angle,
-        }
-        | Piece::Helix {
-            centre,
-            axis,
-            start,
-            angle,
-            ..
-        } => centre + Rotation::about(axis, angle).apply(start - centre),
-    }
-}
-
 /// The angle between two directions, in radians.
 fn angle(a: UnitVec3, b: UnitVec3) -> f64 {
     let (a, b) = (a.as_vec(), b.as_vec());
@@ -606,9 +578,9 @@ fn aligned(pieces: &[Piece], radius: f64, near: f64) -> Option<(Vec<Piece>, f64)
     let mut out: Vec<Piece> = Vec::with_capacity(pieces.len());
     let mut most = 0.0_f64;
     for piece in pieces {
-        let (at, along) = (start(piece), piece.tangents()?.0);
+        let (at, along) = (piece.start(), piece.tangents()?.0);
         let (to, way) = match out.last() {
-            Some(before) => (end(before), before.tangents()?.1),
+            Some(before) => (before.end(), before.tangents()?.1),
             None => (at, along),
         };
         // One that is there already is not rounded again.
