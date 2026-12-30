@@ -27,6 +27,7 @@ use scx_num::invert::Inversion;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::bead::{Material, in_corner, sheet_side};
 use crate::error::BeadError;
@@ -197,15 +198,24 @@ fn void_faces<'b>(edge: scx_brep::Edge<'b>) -> Result<Vec<scx_brep::Use<'b>>, Jo
     Ok(uses)
 }
 
-/// The directions into the two faces of `pair` from the edge at its middle when they bound
-/// an inside corner with no other face of the edge in it (the pin's `bead_pair`).
+/// An inside corner at an edge's middle.
+struct Corner {
+    /// The unit directions from the edge into each face, square to it.
+    into: [Vec3; 2],
+    /// The faces' unit outward normals.
+    out: [Vec3; 2],
+}
+
+/// The directions into the two faces of `pair` from the edge at its middle, and the faces'
+/// outward normals there, when they bound an inside corner with no other face of the edge in it
+/// (the pin's `bead_pair`).
 fn corner(
     edge: scx_brep::Edge<'_>,
     at: &Middle,
     pair: [scx_brep::Use<'_>; 2],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<[Vec3; 2], JointError> {
+) -> Result<Corner, JointError> {
     let id = edge.id();
     let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
     let mut normal = [Vec3::new(0.0, 0.0, 0.0); 2];
@@ -264,7 +274,76 @@ fn corner(
             });
         }
     }
-    Ok(into)
+    Ok(Corner { into, out })
+}
+
+/// The two faces of `e` a bead lies between: `pair` when given, else the edge's two on the
+/// void's side ([`pair_angle`] says the refusals).
+fn pair_of(
+    e: scx_brep::Edge<'_>,
+    pair: Option<[FaceId; 2]>,
+) -> Result<[scx_brep::Use<'_>; 2], JointError> {
+    let edge = e.id();
+    let uses = void_faces(e)?;
+    Ok(match (pair, uses.as_slice()) {
+        (Some([f, g]), _) if f == g => return Err(JointError::NotOnEdge { face: g }),
+        (Some(faces), _) => {
+            let mut got = Vec::with_capacity(2);
+            for f in faces {
+                got.push(
+                    uses.iter()
+                        .copied()
+                        .find(|u| u.face().id() == f)
+                        .ok_or(JointError::NotOnEdge { face: f })?,
+                );
+            }
+            <[scx_brep::Use<'_>; 2]>::try_from(got).map_err(|_| JointError::NoPair { edge })?
+        }
+        (None, &[u, v]) => [u, v],
+        (None, _) => return Err(JointError::NoPair { edge }),
+    })
+}
+
+/// An edge's curve and the two faces a bead on it lies between, each with its surface and its
+/// outward normal at the edge's middle.
+pub(crate) struct EdgeRead<'b> {
+    pub(crate) curve: &'b Curve,
+    pub(crate) interval: Extent1d,
+    pub(crate) sides: [(FaceId, Surface); 2],
+    pub(crate) outward: [Vec3; 2],
+}
+
+/// Reads `edge` of `body` for the angle along it, its corner checked at its middle as
+/// [`pair_angle`] checks it.
+pub(crate) fn edge_outward<'b>(
+    body: &'b Brep,
+    edge: EdgeId,
+    pair: Option<[FaceId; 2]>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<EdgeRead<'b>, JointError> {
+    let (e, at) = middle(body, edge)?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(JointError::NoCurve { edge });
+    };
+    let pair = pair_of(e, pair)?;
+    let Corner { out, .. } = corner(e, &at, pair, budget, cx)?;
+    Ok(EdgeRead {
+        curve,
+        interval: *interval,
+        sides: pair.map(|u| (u.face().id(), u.face().surface().clone())),
+        outward: out,
+    })
+}
+
+/// The errors of a read of two parts' faces at their joint: they do not meet along it, but for
+/// the budget's and the caller's stop.
+pub(crate) fn from_faces(e: &BeadError) -> JointError {
+    match *e {
+        BeadError::Exhausted(x) => JointError::Exhausted(x),
+        BeadError::Stopped => JointError::Stopped,
+        _ => JointError::NotJoint,
+    }
 }
 
 /// The angle (radians, in `(0, π)`) between the two faces a bead on `edge` of `body` lies
@@ -288,25 +367,8 @@ pub fn pair_angle(
 ) -> Result<f64, JointError> {
     let mut budget = cx.budget();
     let (e, at) = middle(body, edge)?;
-    let uses = void_faces(e)?;
-    let pair = match (pair, uses.as_slice()) {
-        (Some([f, g]), _) if f == g => return Err(JointError::NotOnEdge { face: g }),
-        (Some(faces), _) => {
-            let mut got = Vec::with_capacity(2);
-            for f in faces {
-                got.push(
-                    uses.iter()
-                        .copied()
-                        .find(|u| u.face().id() == f)
-                        .ok_or(JointError::NotOnEdge { face: f })?,
-                );
-            }
-            <[scx_brep::Use<'_>; 2]>::try_from(got).map_err(|_| JointError::NoPair { edge })?
-        }
-        (None, &[u, v]) => [u, v],
-        (None, _) => return Err(JointError::NoPair { edge }),
-    };
-    let [a, b] = corner(e, &at, pair, &mut budget, cx)?;
+    let pair = pair_of(e, pair)?;
+    let Corner { into: [a, b], .. } = corner(e, &at, pair, &mut budget, cx)?;
     // from the sine and the cosine, so no rounding past 1 needs a clamp
     Ok(fmath::atan2(a.cross(b).length(), a.dot(b)))
 }
@@ -671,11 +733,8 @@ pub fn between_angle(
 ) -> Result<f64, JointError> {
     let mut budget = cx.budget();
     check_parts(parts, faces, cx)?;
-    faces_angle(parts, faces, &joint.curve, joint.interval, &mut budget, cx).map_err(|e| match e {
-        BeadError::Exhausted(x) => JointError::Exhausted(x),
-        BeadError::Stopped => JointError::Stopped,
-        _ => JointError::NotJoint,
-    })
+    faces_angle(parts, faces, &joint.curve, joint.interval, &mut budget, cx)
+        .map_err(|e| from_faces(&e))
 }
 
 /// The angle between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` at the middle of

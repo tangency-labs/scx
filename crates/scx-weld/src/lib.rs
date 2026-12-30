@@ -51,6 +51,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod angle_range;
 mod bead;
 mod beads;
 mod carry;
@@ -67,6 +68,7 @@ mod stretch;
 mod symbol;
 mod tee;
 
+pub use angle_range::{AngleAt, AngleProof, AngleRange, angle_range, pair_angle_range};
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{
     BeadJoint, BeadsError, CornerBuild, HoleUnder, Leaning, Weld, beads, beads_with, holes_under,

@@ -5,12 +5,13 @@
 
 **Purpose:** solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3).
 
-**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 99 (99 with a doc comment)
+**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 104 (104 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_weld::angle_range` | `fn angle_range(parts: [&Brep; 2], faces: [FaceId; 2], joint: &FaceJoint, cx: &Cx<'_>) -> Result<AngleRange, JointError>` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | The least and the greatest angle between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along the whole of `joint`, each with its place: `between_angle` read everywhere instead of at the middle. |
 | `scx_weld::bead` | `fn bead(body: &Brep, joint: Joint, crown: Crown, run: &BeadRun, cx: &mut Cx<'_>) -> Result<Bead, BeadError>` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body of its own: the section (the edge's point, the toes at the legs along each face, and the crown between them) swept along the edge over `run`'s spans, each end square or shaped (`BeadRun`; `BeadRun::whole` for the whole edge, square). |
 | `scx_weld::beads` | `fn beads(parts: &[&Brep], joints: &[BeadJoint], crown: Crown, run: &BeadRun, cx: &mut Cx<'_>) -> Result<Vec<Weld>, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The welds along `joints` on `parts`: a joint that meets no other at a corner is a `Weld::Alone` of its bead, built as `bead`) builds an edge's and by toes along its curve between faces; joints linked through corners are one `Weld::Corners`, their beads cut and wrapped as the corners need and joined (the module docs). |
 | `scx_weld::beads_with` | `fn beads_with(parts: &[&Brep], joints: &[BeadJoint], crown: Crown, run: &BeadRun, outside: OutsideCorner, cx: &mut Cx<'_>) -> Result<Vec<Weld>, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | `beads` with two beads round an outside corner meeting as `outside` asks (the pin's `beads_among_with` and `bead_body_with`): wrapped, or mitred to a sharp point, each bead carried past the vertex along its own line and cut on the plane halfway between the two. |
@@ -24,6 +25,7 @@
 | `scx_weld::meet_angle` | `fn meet_angle(parts: [&Brep; 2], faces: [FaceId; 2], cx: &Cx<'_>) -> Result<Option<f64>, JointError>` | [joints.rs](../../crates/scx-weld/src/joints.rs) | The angle between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` at the middle of the first joint `joints_between` finds, or `None` where they meet along no edge of either (the pin's `meet_angle`). |
 | `scx_weld::meet_read` | `fn meet_read(parts: [&Brep; 2], faces: [FaceId; 2], cx: &Cx<'_>) -> Result<Option<MeetRead>, JointError>` | [joints.rs](../../crates/scx-weld/src/joints.rs) | The joints between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` (`joints_found_between`) read for a weld (the pin's `meet_read`, #27265 and #27563): the angle at the middle of the first joint, the joints cut short where a part ends (or at a gap), every joint's ends and length (#28970), the first's again on their own, and how many joints there are; `None` where the faces meet along no edge of either. |
 | `scx_weld::pair_angle` | `fn pair_angle(body: &Brep, edge: EdgeId, pair: Option<[FaceId; 2]>, cx: &Cx<'_>) -> Result<f64, JointError>` | [joints.rs](../../crates/scx-weld/src/joints.rs) | The angle (radians, in `(0, π)`) between the two faces a bead on `edge` of `body` lies between (`pair` when given, else the edge's two faces on the void's side), at the middle of the edge: the angle between the directions from the edge into each face, square to the edge (the pin's `pair_angle`). |
+| `scx_weld::pair_angle_range` | `fn pair_angle_range(body: &Brep, edge: EdgeId, pair: Option<[FaceId; 2]>, cx: &Cx<'_>) -> Result<AngleRange, JointError>` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | The least and the greatest angle between the two faces a bead on `edge` of `body` lies between, along the whole edge, each with its place: `pair_angle` read everywhere instead of at the middle. |
 | `scx_weld::stretches` | `fn stretches(each: &[JointRead], reach: f64) -> JointStretches` | [joints.rs](../../crates/scx-weld/src/joints.rs) | How many stretches the joints `each` make and their length in all (the pin's `bead::stretches`, #28970; `stretch_count`): joints whose ends meet within `reach` (mm) are one stretch (a ring of arcs, or an edge split by a vertex, is one); a joint in more than one stretch stops at a gap and restarts past it. |
 | `scx_weld::v_groove_height` | `fn v_groove_height(width: Length) -> Result<Length, SymbolError>` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The depth of a sixty-degree (equilateral) V groove of the given opening `width`. |
 
@@ -31,6 +33,9 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_weld::AngleAt` | `struct AngleAt` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | The angle between two faces at one place of their joint. |
+| `scx_weld::AngleProof` | `enum AngleProof` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | How far `AngleRange` can be trusted. |
+| `scx_weld::AngleRange` | `struct AngleRange` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | The least and the greatest angle along a joint. |
 | `scx_weld::Bead` | `struct Bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | A bead body, its faces and its section. |
 | `scx_weld::BeadDefect` | `enum BeadDefect` | [error.rs](../../crates/scx-weld/src/error.rs) | The constructor's own fault. |
 | `scx_weld::BeadEnd` | `enum BeadEnd` | [run.rs](../../crates/scx-weld/src/run.rs) | How a bead's span ends. |
@@ -132,6 +137,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
+| `scx_weld::AngleAt` | `AngleAt` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::AngleProof` | `AngleProof` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::AngleRange` | `AngleRange` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Bead` | `Bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::BeadDefect` | `BeadDefect` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::BeadEnd` | `BeadEnd` | [run.rs](../../crates/scx-weld/src/run.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
@@ -171,6 +179,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_weld::TEE_PROBE` | `TEE_PROBE` | [tee.rs](../../crates/scx-weld/src/tee.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Weld` | `Weld` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::WeldContour` | `WeldContour` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::angle_range` | `angle_range` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::bead` | `bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::beads` | `beads` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::beads_with` | `beads_with` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
@@ -184,6 +193,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_weld::meet_angle` | `meet_angle` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::meet_read` | `meet_read` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::pair_angle` | `pair_angle` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::pair_angle_range` | `pair_angle_range` | [angle_range.rs](../../crates/scx-weld/src/angle_range.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::stretches` | `stretches` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::v_groove_height` | `v_groove_height` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 
