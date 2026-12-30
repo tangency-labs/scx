@@ -93,6 +93,21 @@ fn join_at(body: &Brep, x: EdgeId, budget: &mut Budget, stop: &Stop) -> Result<J
     join_of(read(body, x, interval.mid(), budget, stop))
 }
 
+/// Whether the one face of `x` runs on smoothly into the other, as read at its middle.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(super) fn runs_on(
+    body: &Brep,
+    x: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    pay(budget, stop)?;
+    Ok(join_at(body, x, budget, stop)? == Join::Smooth)
+}
+
 /// One unit of work, and the stop asked.
 fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     stop.check()?;
@@ -163,14 +178,17 @@ fn edges_of(
 /// The rounded edge, and the ends of it whose edges are not asked ([`left_ends`]).
 #[derive(Clone, Copy)]
 struct Rounded<'a> {
-    rounded: EdgeId,
+    edge: EdgeId,
     left: &'a [VertexId],
+    /// What the trim has an answer for ([`super::over_round`], row `PF12262`).
+    beside: &'a [super::over_round::Beside],
 }
 
 impl Rounded<'_> {
     /// Whether the edge `x` is asked at all.
     fn asks(&self, body: &Brep, x: EdgeId) -> bool {
-        x != self.rounded
+        x != self.edge
+            && !self.beside.iter().any(|b| b.edge == x)
             && body.edge(x).is_some_and(|e| {
                 !self.left.contains(&e.start().id()) && !self.left.contains(&e.end().id())
             })
@@ -441,9 +459,13 @@ impl<'a> Asked<'a> {
             let left = left_ends(self.body, self.corners, rounded, budget, stop)?;
             self.left.insert(rounded, left);
         }
+        let round = self.of.get(&rounded).and_then(|of| of.first());
         Ok(Rounded {
-            rounded,
+            edge: rounded,
             left: self.left.get(&rounded).map_or(&[], Vec::as_slice),
+            beside: round
+                .and_then(|i| self.rounds.get(*i))
+                .map_or(&[], |r| r.beside.as_slice()),
         })
     }
 

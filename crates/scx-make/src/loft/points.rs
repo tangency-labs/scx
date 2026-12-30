@@ -194,7 +194,8 @@ pub(super) fn beside(guess: f64) -> [f64; 5] {
 /// The points the skin of the loft through `sections` pairs with `point` on section `section`:
 /// one on every section as given, in loft order (`point` itself on its own). Closed sections
 /// are matched as [`loft`](super::loft) (and [`loft_rails`](super::loft_rails) along `rails`)
-/// matches them with `how`'s connectors, open ones as [`loft_open`](super::loft_open) does.
+/// matches them with `how`'s connectors, open ones as [`loft_open_by`](super::loft_open_by)
+/// does by `how`'s rules.
 /// `None` where the point is farther than [`MIN_EDGE`] (relative to its size) from its
 /// section's curve as the skin takes it.
 ///
@@ -234,6 +235,7 @@ pub fn loft_paired_points(
             within: 0.0,
             piecewise: false,
             uncapped: false,
+            rules: how.rules,
         };
         let mut budget = cx.budget();
         let made = matched(sections, to, res, &mut budget, cx.stop);
@@ -245,7 +247,7 @@ pub fn loft_paired_points(
         let (wires, _) = nurbs::walled(&made.placed, made.joins.as_deref(), None, res)?;
         (0..wires.count()).filter_map(|k| wires.curve(k)).collect()
     } else {
-        open_curves(sections, &how.connectors, cx)?
+        open_curves(sections, &how.connectors, how.rules, cx)?
     };
     let p2 = segment.point_at(point.fraction);
     let frame = &own.frame;

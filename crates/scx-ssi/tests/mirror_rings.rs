@@ -252,7 +252,13 @@ fn a_contact_that_an_offset_opens_is_never_claimed_nearer_than_it_is() {
             }
         }
     }
+    // No mirror image, but the numbers do not tell it from two rings that share the tube circle there
+    // (`ring_joint`), whose curves beside the touch are claimed of the surfaces alone.
     for d in [8e-16, -8e-16] {
+        assert_eq!(form(d), [true; 2], "{d:e}");
+        assert!(claims(d).iter().all(Vec::is_empty), "{d:e}");
+    }
+    for d in [1e-12, -1e-12] {
         assert_eq!(form(d), [false; 2], "{d:e}");
     }
 }

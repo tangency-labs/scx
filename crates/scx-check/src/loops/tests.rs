@@ -1142,3 +1142,92 @@ fn a_dense_edge_is_read_no_further_than_it_is_paid_for() {
     let one = [0.5, 0.5001];
     assert_eq!(read(usize::MAX, one), (Ok(()), 0, 0, 0));
 }
+
+/// PF12533: how deep an arc crosses another circle of its plane is told at its ends and where the
+/// centres' line meets it. Against 4000 points of the arc.
+#[test]
+fn an_arc_and_a_circle_a_hair_apart_cross_no_deeper_than_they_do() {
+    let circle = |x: f64, r: f64, turn: f64, sense: Sense| {
+        let x_axis = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let f = Placed::new(Point3::new(x, 0.0, 0.0), Vec3::Z, x_axis).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(r), sense).unwrap())
+    };
+    let allowed = 2e-5;
+    let (mut told, mut left) = (0, 0);
+    for r in [12.0, 1500.0, 5000.0] {
+        for (d, dr) in [
+            (1e-5, 0.0),
+            (3e-5, 0.0),
+            (1e-4, 0.0),
+            (3e-5, 2.5e-5),
+            (3e-5, -2.5e-5),
+        ] {
+            for (turn, sense) in [
+                (0.0, Sense::Forward),
+                (2.2, Sense::Forward),
+                (0.7, Sense::Reversed),
+            ] {
+                let (a, b) = (
+                    circle(d, r, turn, sense),
+                    circle(0.0, r + dr, 0.0, Sense::Forward),
+                );
+                for i in 0..24 {
+                    let lo = 0.37 * f64::from(i);
+                    for sweep in [0.3, 1.9, 3.1, 4.4, TAU] {
+                        let past = (0..=4000).map(|k| {
+                            let p = a.point(lo + sweep * f64::from(k) / 4000.0);
+                            fmath::hypot(p.x, p.y) - r - dr
+                        });
+                        let (least, most) = past
+                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, m), x| {
+                                (l.min(x), m.max(x))
+                            });
+                        let depth = most.min(-least);
+                        let got = crosses_no_deeper((&a, [lo, lo + sweep]), &b, allowed);
+                        if got {
+                            assert!(
+                                depth <= allowed,
+                                "r {r} d {d} dr {dr} from {lo} over {sweep}"
+                            );
+                            told += 1;
+                        } else {
+                            assert!(
+                                depth > allowed - 1e-9,
+                                "r {r} d {d} dr {dr} from {lo} over {sweep}"
+                            );
+                            left += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(told > 1000 && left > 1000, "{told} {left}");
+}
+
+/// PF12533's review: an arc 1e12 turns out. Taking the turns off lost the place where it stands farthest
+/// out, 1e-4 past the circle it crosses.
+#[test]
+fn an_arc_far_out_along_its_parameter_is_left_to_the_search() {
+    let circle = |x: f64, y: f64, r: f64| {
+        let f = Placed::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let (sin, cos) = fmath::sin_cos(0.1);
+    let (a, b) = (
+        circle(5e4 * cos, 5e4 * sin, 1e5),
+        circle(0.0, 0.0, 149_999.999_9),
+    );
+    let near = 0.099_853_933_811_428_46;
+    for lo in [near, near + 3.0 * TAU, 6_283_185_307_456.146] {
+        assert!(!crosses_no_deeper((&a, [lo, lo + 0.1]), &b, 2e-5), "{lo}");
+    }
+    // Clear of the farthest place it stays inside the circle: told near by, not asked far out.
+    let told = [
+        near + 0.1,
+        near + 0.1 + 100.0 * TAU,
+        near + 0.1 + 1e12 * TAU,
+    ]
+    .map(|lo| crosses_no_deeper((&a, [lo, lo + 0.1]), &b, 2e-5));
+    assert_eq!(told, [true, true, false]);
+}

@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 634 (634 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 642 (642 with a doc comment)
 
 ### Entry-point functions
 
@@ -88,6 +88,7 @@
 | `scx_planar::loop_orientation` | `fn orientation(segments: &[Segment]) -> Option<bool>` | [winding.rs](../../crates/scx-planar/src/winding.rs) | Whether the closed loop `segments` turns counter-clockwise (`true`) or clockwise (`false`): its signed area, with the bound on its rounding, proved positive or negative; `None` where the bound does not decide it. |
 | `scx_planar::loop_signed_area` | `fn signed_area(segments: &[Segment]) -> (f64, f64)` | [winding.rs](../../crates/scx-planar/src/winding.rs) | The signed area the loop encloses, positive counter-clockwise: the shoelace sum of the chords about the loop's first vertex plus, per arc, the signed circular segment `r^2 (t - sin t) / 2` of its swept angle `t`, and for a whole circle `pi r^2` in its sense; with a bound on the rounding of the sum. |
 | `scx_planar::loop_winding` | `fn winding(segments: &[Segment], p: Point2) -> Option<i64>` | [winding.rs](../../crates/scx-planar/src/winding.rs) | The number of times the closed loop winds about `p` counter-clockwise, for a point more than the resolution from every segment; `None` when it is not decided. |
+| `scx_planar::loop_winding_paid` | `fn winding_paid<E>(segments: &[Segment], p: Point2, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<Option<i64>, E>` | [winding.rs](../../crates/scx-planar/src/winding.rs) | `winding` for a caller that meters its work: `pay` is asked before each segment, with 1 for a line, an arc or a circle and 4 for every piece a general curve is cut into, and its error ends the walk. |
 | `scx_planar::loops_hold` | `fn loops_hold<E>(loops: Vec<Vec<Segment>>, res: Resolution, error: impl Fn(Point2, Vec2) -> f64, mut go_on: impl FnMut(u64) -> Result<(), E>) -> Result<Result<(), PlanarError>, E>` | [region.rs](../../crates/scx-planar/src/region.rs) | The checks of `Region::new` on `loops`, the outer first, where two segments exactly the resolution apart are apart: a pair `Region::new` finds no farther than `res` holds where it is proved farther than `res` less the error of its own separation (`separation_error`), and so does a segment exactly that long or an arc of that radius, by the error of its size. |
 | `scx_planar::moved_crossing` | `fn moved_crossing(curve: &Segment, from_start: bool, past: f64, line: &Segment, offset: f64) -> Option<MovedCrossing>` | [general.rs](../../crates/scx-planar/src/general.rs) | A sharp corner of `curve` and `line` whose moved segments cross (`CornerCut::Trimmed`, row `PF8846`): the proof that they cross at every offset from 0 to `offset` (to the left of both) exactly once over `curve`'s parameters from the joint to `past`, given that no offset of `curve` there folds. |
 | `scx_planar::nurbs_segments` | `fn nurbs_segments(curve: &NurbsCurve<2>) -> Result<Vec<Segment>, NurbsSegmentsError>` | [nurbs_segments.rs](../../crates/scx-planar/src/nurbs_segments.rs) | The planar NURBS curve `curve` as its Bézier spans, in order from its start, each the segment kind that holds it exactly: |
@@ -97,6 +98,7 @@
 | `scx_planar::one_arc_chain` | `fn one_arc_chain(arcs: &[Seg2]) -> bool` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | Whether `arcs` are one chain of arcs on one circle: the same centre and radius, each starting where the one before ends (to `64 eps tau` of angle), all turning one way, at most a full turn in all. |
 | `scx_planar::one_wall_across` | `fn one_wall_across(a: &Segment, b: &Segment, zone: f64) -> bool` | [general.rs](../../crates/scx-planar/src/general.rs) | Whether one swept wall goes on across the joint from `a`'s end to `b`'s start, where a caller drew the two as one curve (`scx_make::extrude_joined`, `revolve_joined`). |
 | `scx_planar::one_wall_over_cut` | `fn one_wall_over_cut(a: &Segment, b: &Segment) -> bool` | [general.rs](../../crates/scx-planar/src/general.rs) | Whether one swept wall goes on across the joint from `a`'s end to `b`'s start where the two are pieces of one segment (`crate::SourceMap::goes_on`, PF6690): they meet at one point, each with a speed there, their tangents one way (`one_wall_across`'s G1 rule). |
+| `scx_planar::outline_region` | `fn outline_region(outer: &[Point2], holes: &[Vec<Point2>], res: Resolution) -> Result<(Region, Vec<InnerLine>), PlanarError>` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | The region of an outline and its holes, each given by its corners in order, and the lines to draw on it where the outline runs out along a line and straight back over it: a notch that was closed onto the line halfway across it. |
 | `scx_planar::path_shapes` | `fn path_shapes(path: PlanarPath<'_>, style: PathStyle, encoding: ScalarEncoding) -> Result<Vec<PathShape>>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Convert a path without changing it, dropping pieces or reordering them. |
 | `scx_planar::placement` | `fn placement(lp: &[Segment], other: &[Segment], tol: f64) -> Result<LoopPlacement, PlacementError>` | [placement.rs](../../crates/scx-planar/src/placement.rs) | Where the loop `lp` lies against `other` (both in one plane's coordinates), two loops within `tol` of each other counting as meeting. |
 | `scx_planar::plane_relation` | `fn plane_relation(source: &Frame, target: &Frame) -> PlaneRelation` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | The relation of the `source` and `target` sketch planes. |
@@ -263,6 +265,9 @@
 | `scx_planar::Joined` | `struct Joined` | [join.rs](../../crates/scx-planar/src/join.rs) | What `join` made. |
 | `scx_planar::Joint` | `enum Joint` | [offset.rs](../../crates/scx-planar/src/offset.rs) | How the joint between two moved pieces moves as the draft grows. |
 | `scx_planar::JointPlan` | `struct JointPlan` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The joint at a piece's end: how it moves and where it starts. |
+| `scx_planar::LineEnd` | `enum LineEnd` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | Where an end of a line drawn on a region is held. |
+| `scx_planar::LinedStep` | `enum LinedStep` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | A step of a walk round a region with lines drawn on it, the region on its left. |
+| `scx_planar::LinedWalks` | `struct LinedWalks` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | The boundary of a face of a region with lines drawn on it (`Region::walks_along`). |
 | `scx_planar::LobeJoint` | `struct LobeJoint` | [drawn.rs](../../crates/scx-planar/src/drawn.rs) | A point where a lobe of a `Drawn` meets another of its loops (`Drawn::joints`), with the segments of every component there counter-clockwise round it, as certified when the profile was built (as `Region::pinch_rays` for one region's own pinches). |
 | `scx_planar::LobeRay` | `struct LobeRay` | [drawn.rs](../../crates/scx-planar/src/drawn.rs) | One segment at a `LobeJoint`. |
 | `scx_planar::Loop` | `struct Loop` | [region.rs](../../crates/scx-planar/src/region.rs) | A closed loop: each segment ends exactly where the next (cyclically) starts. |
@@ -329,6 +334,7 @@
 | `Region::inradius` | `fn inradius(&self, tol: f64) -> Option<Inradius>` | [clearance.rs](../../crates/scx-planar/src/clearance.rs) | The radius of the largest circle inside it, holes taken out: how far its sides can move inwards before they meet (a taper going in closes it there). |
 | `Region::new_collapsing` | `fn new_collapsing(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [collapse.rs](../../crates/scx-planar/src/collapse.rs) | `Region::new` over loops whose segments no longer than the resolution are merged away first (`without_short` at `res.zone()`; module docs): the reader of a sheet. |
 | `Region::drawn` | `fn drawn(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Drawn, PlanarError>` | [drawn.rs](../../crates/scx-planar/src/drawn.rs) | The region bounded by loops as a sketch draws them (PF2595): `Region::new`'s region, where a whole circle in a loop with other segments is taken out as a loop touching the rest at its seam (`Region::pinches`), and a cubic or Bézier not proved to turn less than a half turn is halved until each part is. |
+| `Region::walks_along` | `fn walks_along(&self, lines: &[InnerLine], budget: &mut Budget, stop: &Stop) -> Result<LinedWalks, LinesFault>` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | The walks that bound a face of the region with `lines` drawn on it: each of `Region::walks`, the region on its left, going out along every line that starts at one of its joints and back, and a walk of its own round the lines that no loop reaches. |
 | `Region::from_loose` | `fn from_loose(region: &Region2, res: Resolution) -> Result<Self, PlanarError>` | [loose.rs](../../crates/scx-planar/src/loose.rs) | The region of the loose `region` at resolution `res`: each segment made checked by `Segment::from_loose` (the outer loop first, then the holes, each segment in order), then the region by `Region::new`. |
 | `Region::from_loose_drawn` | `fn from_loose_drawn(region: &Region2, read: Length, res: Resolution) -> Result<Self, PlanarError>` | [loose.rs](../../crates/scx-planar/src/loose.rs) | The loose `region` read as the pin's planar readers read a profile (its `prism::sheet::region_loops_with_data`, PF4605), at two scales as the pin's: the loops are read at the caller's tolerance `read`, the region checked at `res` (the pin reads a planar boolean's operands at the call's tolerance and builds and combines them in a kernel at its own zone, PF4662). |
 | `Region::new` | `fn new(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | The region bounded by `outer` with `holes`, at resolution `res`. |
@@ -550,6 +556,7 @@
 | `scx_planar::JoinError` | `enum JoinError` | [join.rs](../../crates/scx-planar/src/join.rs) | Why pieces cannot be joined. |
 | `JoinError::kind` | `const fn kind(&self) -> ErrorKind` | [join.rs](../../crates/scx-planar/src/join.rs) | What the caller does next: the pieces are the caller's, so `Refused`. |
 | `JoinError::name` | `const fn name(&self) -> &'static str` | [join.rs](../../crates/scx-planar/src/join.rs) | A stable name. |
+| `scx_planar::LinesFault` | `enum LinesFault` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | Why a face of a region cannot have the lines given drawn on it. |
 | `scx_planar::LoopOffsetError` | `enum LoopOffsetError` | [loop_offset.rs](../../crates/scx-planar/src/loop_offset.rs) | Why `offset_loop` gives no offset. |
 | `LoopOffsetError::kind` | `const fn kind(&self) -> ErrorKind` | [loop_offset.rs](../../crates/scx-planar/src/loop_offset.rs) | How the failure is classified. |
 | `scx_planar::NurbsSegmentsError` | `enum NurbsSegmentsError` | [nurbs_segments.rs](../../crates/scx-planar/src/nurbs_segments.rs) | Why a NURBS curve is not read as segments. |
@@ -632,6 +639,7 @@
 | `scx_planar::EDGE_WORK` | `const EDGE_WORK: u64` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | The certificate work an edge's exact projection may take before it is not read: the pin's `EDGE_WORK` (ops `spline_projection`), one unit per Bézier piece looked at. |
 | `scx_planar::MAX_APART_REGIONS` | `const MAX_APART_REGIONS: usize` | [clearance.rs](../../crates/scx-planar/src/clearance.rs) | Most regions `regions_apart` takes (the pin's limit); more are not proved apart. |
 | `scx_planar::MAX_DERIVATIVE_ORDER` | `const MAX_DERIVATIVE_ORDER: usize` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The highest derivative order `Segment::derivatives` gives (SolidCraft's `MAX_DERIVATIVE_ORDER`): what a G4 blend reads. |
+| `scx_planar::MAX_LINE_PAIRS` | `const MAX_LINE_PAIRS: usize` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | The most pairs `Region::walks_along` takes: for `L` lines on a region of `S` sides they are `L (S + L)`, each line with every side and with every line, itself and both orders counted. |
 | `scx_planar::MAX_PATH_ITEMS` | `const MAX_PATH_ITEMS: usize` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Maximum source pieces, result entities, or accumulated polyline vertices, each its own budget per path. They do not bound a drawing made of many calls. |
 | `scx_planar::MAX_PLACEMENT_PIECES` | `const MAX_PIECES: usize` | [placement.rs](../../crates/scx-planar/src/placement.rs) | Most pieces of the two loops together (the pin's `MAX_SEGMENTS`). |
 | `scx_planar::MAX_POLYLINE_PIECES` | `const MAX_POLYLINE_PIECES: usize` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | The most pieces `Segment::polyline` cuts a segment into (SolidCraft's 4096). |
@@ -739,6 +747,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::Joined` | `Joined` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::Joint` | `Joint` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::JointPlan` | `JointPlan` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LineEnd` | `LineEnd` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LinedStep` | `LinedStep` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LinedWalks` | `LinedWalks` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LinesFault` | `LinesFault` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::LobeJoint` | `LobeJoint` | [drawn.rs](../../crates/scx-planar/src/drawn.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::LobeRay` | `LobeRay` | [drawn.rs](../../crates/scx-planar/src/drawn.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::Loop` | `Loop` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
@@ -755,6 +767,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::MAX_BEZIER_DEGREE` | [`scx-profile`](scx-profile.md) `MAX_BEZIER_DEGREE` | [seg.rs](../../crates/scx-profile/src/seg.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::MAX_DERIVATIVE_ORDER` | `MAX_DERIVATIVE_ORDER` | [segment.rs](../../crates/scx-planar/src/segment.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::MAX_EXTENT_PIECES` | [`scx-profile`](scx-profile.md) `MAX_EXTENT_PIECES` | [seg.rs](../../crates/scx-profile/src/seg.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::MAX_LINE_PAIRS` | `MAX_LINE_PAIRS` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::MAX_PATH_ITEMS` | `MAX_PATH_ITEMS` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::MAX_PLACEMENT_PIECES` | `MAX_PIECES` | [placement.rs](../../crates/scx-planar/src/placement.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::MAX_POLYLINE_PIECES` | `MAX_POLYLINE_PIECES` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
@@ -881,6 +894,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::loop_orientation` | `orientation` | [winding.rs](../../crates/scx-planar/src/winding.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_signed_area` | `signed_area` | [winding.rs](../../crates/scx-planar/src/winding.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_winding` | `winding` | [winding.rs](../../crates/scx-planar/src/winding.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::loop_winding_paid` | `winding_paid` | [winding.rs](../../crates/scx-planar/src/winding.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loops_hold` | `loops_hold` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::moved_crossing` | `moved_crossing` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::nurbs_segments` | `nurbs_segments` | [nurbs_segments.rs](../../crates/scx-planar/src/nurbs_segments.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
@@ -890,6 +904,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::one_arc_chain` | `one_arc_chain` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::one_wall_across` | `one_wall_across` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::one_wall_over_cut` | `one_wall_over_cut` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::outline_region` | `outline_region` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::path_shapes` | `path_shapes` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::placement` | `placement` | [placement.rs](../../crates/scx-planar/src/placement.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::plane_relation` | `plane_relation` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |

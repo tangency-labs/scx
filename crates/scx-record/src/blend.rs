@@ -44,7 +44,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, LeadIn, Measure,
     NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section,
     Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
@@ -167,6 +167,8 @@ tags! {
     pub(crate) enum FullnessTag: "fullness" {
         EqualArea = 0, "equal_area";
         Unimodal = 1, "unimodal";
+        // the lead-in's length follows (format version 39)
+        LeadIn = 2, "lead_in";
     }
 }
 
@@ -868,7 +870,8 @@ fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
         .map_err(|e| ReadError::new(at, ReadCause::Law(Box::new(e))))
 }
 
-/// The section's tag, then a Gⁿ section's order and fullness or a conic's `rho`.
+/// The section's tag, then a Gⁿ section's order and fullness (a lead-in's with its length) or a
+/// conic's `rho`.
 impl Record for Section {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         match *self {
@@ -890,6 +893,10 @@ impl Record for Section {
                 match fullness {
                     Fullness::EqualArea => w.tag(FullnessTag::EqualArea),
                     Fullness::Unimodal => w.tag(FullnessTag::Unimodal),
+                    Fullness::LeadIn(l) => {
+                        w.tag(FullnessTag::LeadIn);
+                        w.f64(l.get())?;
+                    }
                     #[allow(unreachable_patterns)]
                     _ => return Err(no_record(w, "fullness")),
                 }
@@ -918,6 +925,12 @@ impl Record for Section {
                 let fullness = match r.tag()? {
                     FullnessTag::EqualArea => Fullness::EqualArea,
                     FullnessTag::Unimodal => Fullness::Unimodal,
+                    FullnessTag::LeadIn => {
+                        let at = r.at();
+                        LeadIn::new(r.f64()?)
+                            .map(Fullness::LeadIn)
+                            .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
+                    }
                 };
                 Self::Smooth { order, fullness }
             }

@@ -1537,6 +1537,59 @@ fn a_gn_round_grown_past_a_foot_has_its_bound_grown_over_its_thumbweight() {
     }
 }
 
+/// A lead-in grown past a foot: the usual one as any Gⁿ round, and a short one, whose weight falls
+/// to zero sooner past the foot, a shorter way. Either way the bound grows by no less than the
+/// closed form `T_m(2 te - 1)`, `m` the section's degree plus the net's, times the net's and the
+/// section's weight ratios read at the ends; what is over the section stays bit for bit; and an
+/// ask past the weight's zero is refused.
+#[test]
+fn a_lead_in_grown_past_a_foot_has_its_bound_grown_over_its_weight() {
+    use scx_surface::blend::{Fullness, LeadIn, Section, SmoothOrder};
+    for (length, degree, d) in [(1.0, 7_usize, 0.3), (0.2, 8, 0.05)] {
+        let section = Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::LeadIn(LeadIn::new(length).unwrap()),
+        };
+        let (s, dom) = round_of(2.0, 0.0, 4.0, section);
+        let src = blend_face(&s);
+        assert!(src.base().thumbweight().is_some(), "{length}");
+        let e = extend_by_distance(&s, dom, Boundary::VMax, d, ContinueAs::Natural).unwrap();
+        let out = blend_face(&e.extended.surface);
+        let te = out.across().unwrap().max();
+        assert!(te > 1.0, "{te}");
+        let m = degree + src.net().knot_vector(ParamAxis::V).degree();
+        let x = 2.0 * te - 1.0;
+        let grown = 0.5
+            * (fmath::powi(x + (x * x - 1.0).sqrt(), m as i32)
+                + fmath::powi(x - (x * x - 1.0).sqrt(), m as i32));
+        assert!(
+            out.bound() >= src.bound() * grown,
+            "{length}: {} under {}",
+            out.bound(),
+            src.bound() * grown
+        );
+        assert!(out.bound() < 1e-3, "{length}: {}", out.bound());
+        for (i, j) in [(0, 0), (2, 1), (4, 2)] {
+            let uv = Point2::new(
+                dom.x_min() + dom.x_interval().length() * f64::from(i) / 4.0,
+                dom.y_min() + dom.y_interval().length() * f64::from(j) / 2.0,
+            );
+            assert_eq!(e.extended.surface.point(uv), s.point(uv), "{uv:?}");
+        }
+        let far = extend_by_distance(&s, dom, Boundary::VMax, 50.0, ContinueAs::Natural);
+        if length < 1.0 {
+            let e = far.unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    SurfaceError::WeightVanishes { .. } | SurfaceError::NotExtendable { .. }
+                ),
+                "{e:?}"
+            );
+        }
+    }
+}
+
 /// A middle-radius Gⁿ round past a foot is refused by name: its weight is solved station by
 /// station, so it has no enclosure over the face (PF1203).
 #[test]

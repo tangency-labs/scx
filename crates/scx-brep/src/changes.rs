@@ -31,12 +31,14 @@
 //! `#[non_exhaustive]`.
 
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_num::error::ErrorKind;
 
+use crate::content::{Pay, in_blocks};
 use crate::id::{EdgeId, Entity, FaceId, IdMap, VertexId};
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
@@ -448,27 +450,47 @@ impl<I: Tracked> EntityChanges<I> {
     /// returns, maintaining canonical ordering and [`Merge::taken`] invariants, and clear
     /// `coincident`. `replaced`, `removed` and `split` are left unchanged.
     pub fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>) {
+        then::unpaid(self.map_origins_by(&mut |o, _| Ok(map(o)), &mut then::free));
+    }
+
+    /// [`EntityChanges::map_origins`], each entry paid for before it is read and `map` paying for what it
+    /// gives. Where that ends it, the lists are part mapped.
+    fn map_origins_by<E>(
+        &mut self,
+        map: &mut Mapping<'_, E>,
+        pay: &mut Pay<'_, E>,
+    ) -> Result<(), E> {
         for (_, origins) in &mut self.created {
-            let mapped = origins.iter().copied().flat_map(&mut map).collect();
+            pay(1)?;
+            let mut mapped = Vec::new();
+            for &o in origins.iter() {
+                pay(1)?;
+                mapped.extend(map(o, pay)?);
+            }
             *origins = Origins::normal(mapped);
         }
-        self.merged.retain_mut(|m| {
-            let mut taken: Vec<Origin> = m
-                .taken
-                .iter()
-                .copied()
-                .flat_map(&mut map)
-                .filter(|&o| o != Origin::Free && o != m.survivor.origin())
-                .collect();
+        for m in &mut self.merged {
+            in_blocks(1 + m.absorbed.len(), pay)?;
+            let mut taken = Vec::new();
+            for &o in &m.taken {
+                pay(1)?;
+                taken.extend(map(o, pay)?);
+            }
+            taken.retain(|&o| o != Origin::Free && o != m.survivor.origin());
             taken.sort_unstable();
             taken.dedup();
             leave_out(&mut taken, m.absorbed.iter().map(|a| a.origin()));
             m.taken = taken;
-            !m.absorbed.is_empty() || !m.taken.is_empty()
-        });
+        }
+        self.merged
+            .retain(|m| !m.absorbed.is_empty() || !m.taken.is_empty());
         self.coincident.clear();
+        Ok(())
     }
 }
+
+/// What an origin is replaced by, paid for before it is given ([`EntityChanges::map_origins`]).
+type Mapping<'m, E> = dyn FnMut(Origin, &mut Pay<'_, E>) -> Result<Vec<Origin>, E> + 'm;
 
 /// Take the values of `out` from `list`, both ascending: one pass over the two.
 fn leave_out<T: Ord>(list: &mut Vec<T>, out: impl IntoIterator<Item = T>) {
@@ -555,6 +577,31 @@ impl Changes {
             Origin::Operand(op, entity) => map(op, entity),
             other => vec![other],
         });
+    }
+
+    /// [`Changes::map_operand_origins`] for a caller with a budget and a stop: `pay` is told of each entry
+    /// before it is read, and `map` tells the one it is given of the origins it is about to give.
+    ///
+    /// # Errors
+    ///
+    /// The first that `pay` or `map` gives; the changes are used up then.
+    pub fn map_operand_origins_by<E>(
+        mut self,
+        mut map: impl FnMut(
+            Operand,
+            Entity,
+            &mut dyn FnMut(usize) -> Result<(), E>,
+        ) -> Result<Vec<Origin>, E>,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut map = |origin: Origin, pay: &mut Pay<'_, E>| match origin {
+            Origin::Operand(op, entity) => map(op, entity, pay),
+            other => Ok(vec![other]),
+        };
+        self.faces.map_origins_by(&mut map, &mut pay)?;
+        self.edges.map_origins_by(&mut map, &mut pay)?;
+        self.vertices.map_origins_by(&mut map, &mut pay)?;
+        Ok(self)
     }
 }
 
@@ -1023,11 +1070,19 @@ impl Log {
             }
         };
         let edges = self.lineage(&t.edges, self.start.edges, |e| {
-            edge_key(t, self.start.vertices, &vertices, &face, e)
+            let face = |f: FaceId, _: &mut Pay<'_, Infallible>| Ok(face(f));
+            then::unpaid(edge_key(
+                t,
+                self.start.vertices,
+                &vertices,
+                &face,
+                e,
+                &mut then::free,
+            ))
         });
         let edges = with_touches(edges, &self.edges, &t.edges, edge_touch);
         let faces = self.lineage(&t.faces, self.start.faces, |f| {
-            face_key(t, self.start.edges, &edges, f)
+            then::unpaid(face_key(t, self.start.edges, &edges, f, &mut then::free))
         });
         let faces = with_touches(faces, &self.faces, &t.faces, face_touch);
         Changes {
@@ -1260,71 +1315,86 @@ impl Ord for PieceKey {
 }
 
 /// What `id` stands for in a piece key: itself if the edit started with it, else its
-/// origins.
-fn bounding<I: Tracked>(id: I, start: usize, slot: usize, kind: &EntityChanges<I>) -> Vec<Origin> {
+/// origins; a unit of `pay` for each, before it is copied.
+fn bounding<I: Tracked, E>(
+    id: I,
+    start: usize,
+    slot: usize,
+    kind: &EntityChanges<I>,
+    pay: &mut Pay<'_, E>,
+) -> Result<Vec<Origin>, E> {
     if slot < start {
-        vec![id.origin()]
-    } else {
-        kind.origins(id).map_or_default(|o| o.as_slice().to_vec())
+        pay(1)?;
+        return Ok(vec![id.origin()]);
     }
+    let from = kind.origins(id).map_or(&[][..], Origins::as_slice);
+    in_blocks(from.len(), pay)?;
+    Ok(from.to_vec())
 }
 
-/// A face piece's key: the lineage of its edges, then its uses' uv midpoints, sorted.
-fn face_key(t: &Tables, edge_start: usize, edges: &EntityChanges<EdgeId>, f: FaceId) -> PieceKey {
+/// A face piece's key: the lineage of its edges, then its uses' uv midpoints, sorted. Every use of the
+/// boundary is read, and paid for before it is.
+fn face_key<E>(
+    t: &Tables,
+    edge_start: usize,
+    edges: &EntityChanges<EdgeId>,
+    f: FaceId,
+    pay: &mut Pay<'_, E>,
+) -> Result<PieceKey, E> {
     let Some(face) = t.faces.get(f) else {
-        return PieceKey::default();
+        return Ok(PieceKey::default());
     };
-    let uses = || face.loops.iter().flat_map(|l| &l.uses);
-    let mut bound: Vec<Origin> = uses()
-        .flat_map(|u| bounding(u.edge, edge_start, u.edge.index(), edges))
-        .collect();
+    let mut bound: Vec<Origin> = Vec::new();
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    for u in face.loops.iter().flat_map(|l| &l.uses) {
+        pay(1)?;
+        bound.extend(bounding(u.edge, edge_start, u.edge.index(), edges, pay)?);
+        let p = match &u.geom {
+            UseGeom::Pcurve { curve, interval } => curve.point(interval.mid()),
+            UseGeom::Point(p) => *p,
+        };
+        points.push([p.x, p.y]);
+    }
     bound.sort_unstable();
     bound.dedup();
-    let mut points: Vec<[f64; 2]> = uses()
-        .map(|u| {
-            let p = match &u.geom {
-                UseGeom::Pcurve { curve, interval } => curve.point(interval.mid()),
-                UseGeom::Point(p) => *p,
-            };
-            [p.x, p.y]
-        })
-        .collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    PieceKey {
+    Ok(PieceKey {
         bound,
         at: points.into_iter().flatten().collect(),
         sides: Vec::new(),
-    }
+    })
 }
 
 /// An edge piece's key: the lineage of its ends, then its interval, then the lineage of
-/// its fins' faces.
-fn edge_key(
+/// its fins' faces, which `face` gives and pays for. Each end and fin is paid for before it is read.
+fn edge_key<E>(
     t: &Tables,
     vertex_start: usize,
     vertices: &EntityChanges<VertexId>,
-    face: &impl Fn(FaceId) -> Vec<Origin>,
+    face: &impl Fn(FaceId, &mut Pay<'_, E>) -> Result<Vec<Origin>, E>,
     e: EdgeId,
-) -> PieceKey {
+    pay: &mut Pay<'_, E>,
+) -> Result<PieceKey, E> {
     let Some(geom) = t.edges.get(e) else {
-        return PieceKey::default();
+        return Ok(PieceKey::default());
     };
-    let mut bound: Vec<Origin> = geom
-        .ends
-        .iter()
-        .flat_map(|&v| bounding(v, vertex_start, v.index(), vertices))
-        .collect();
+    let mut bound: Vec<Origin> = Vec::new();
+    for &v in &geom.ends {
+        pay(1)?;
+        bound.extend(bounding(v, vertex_start, v.index(), vertices, pay)?);
+    }
     bound.sort_unstable();
     bound.dedup();
     let at = match &geom.shape {
         EdgeShape::Curve { interval, .. } => vec![interval.min(), interval.max()],
         EdgeShape::Collapsed => Vec::new(),
     };
-    let mut sides: Vec<Origin> = t
-        .adjacency
-        .get(e)
-        .map_or_default(|a| a.fins.iter().flat_map(|fin| face(fin.face)).collect());
+    let mut sides: Vec<Origin> = Vec::new();
+    for fin in t.adjacency.get(e).into_iter().flat_map(|a| &a.fins) {
+        pay(1)?;
+        sides.extend(face(fin.face, pay)?);
+    }
     sides.sort_unstable();
     sides.dedup();
-    PieceKey { bound, at, sides }
+    Ok(PieceKey { bound, at, sides })
 }

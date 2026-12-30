@@ -16,13 +16,14 @@
 // p = r - m(10) (0 where the rounds stay apart) and q = sqrt(r^2 - p^2), this is
 //   10 K r^2 (1 - pi/4) - (K^2 / tan(lean)) (r p^2 / 2 - J),
 //   J = ((r^3 - q^3) / 3 + r^2 (p asin(p / r) + q - r)) / 2.
-// It holds while the top is at least r / cos(lean) wide.
+// It holds while the wall keeps a foot between the two, w > K r (PF12262); past that no round of r
+// has the wall to roll on, and the size is refused.
 
 describe("leaning_side_rounds", "A block with one side leaning in: the upright edge across from it and the leaning edge beside it rounded, in either order or together, until the rounds trim each other");
 
 let w = param("w", 26.0, #{ min: 16.0, max: 40.0, unit: "mm" });
 let lean = param("lean", 45.0, #{ min: 5.0, max: 50.0, unit: "deg" });
-let r = param("r", 5.0, #{ min: 0.5, max: 6.0, unit: "mm" });
+let r = param("r", 5.0, #{ min: 0.5, max: 12.0, unit: "mm" });
 let order = choice("order", "upright_first", ["upright_first", "leaning_first", "together"]);
 
 let t = tan(lean * pi() / 180.0);
@@ -38,7 +39,7 @@ let out = switch order {
 
 let k = 1.0 + 1.0 / cos(lean * pi() / 180.0);
 let top = w - 10.0 * t;
-if top >= r * (k - 1.0) {
+if w > r * k {
     let p = r - top / k;
     let met = 0.0;
     if p > 0.0 {

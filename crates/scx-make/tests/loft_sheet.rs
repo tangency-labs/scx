@@ -194,6 +194,161 @@ fn columns() -> [Vec<PatchSide>; 3] {
     ]
 }
 
+/// #2995. The ruling at y = 12 is tangent to the second quarter circle at x = 0.
+/// At 80 degrees the second arc stops short of that tangent.
+fn arc_sheet(end: f64, cx: &mut Cx<'_>) -> Brep {
+    let frame = Frame::new(Point3::new(-14.0, 0.0, 0.0), -Vec3::X, Vec3::Z).unwrap();
+    let circle = Circle::new(frame, Length::from_mm(12.0), Sense::Forward).unwrap();
+    let first = PatchSide::new(
+        Curve::Circle(circle),
+        Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+    );
+    loft_sheet(
+        &[vec![first], vec![arc(12.0, 0.0, 0.0, end)]],
+        1,
+        [Leave::default(); 2],
+        cx,
+    )
+    .unwrap()
+    .body
+}
+
+/// Independently integrate the part at x >= cut. With c = 12 cos t, s = 12 sin t
+/// the sheet is (-14 + (14+c)v, s, (1-v)c). The cut fixes the lower limit on v.
+fn arc_sheet_area(cut: f64) -> f64 {
+    let end = if cut > 0.0 {
+        fmath::acos(cut / 12.0)
+    } else {
+        FRAC_PI_2
+    };
+    integral(0.0, end, 16, |t| {
+        let c = 12.0 * fmath::cos(t);
+        let s = 12.0 * fmath::sin(t);
+        let span = 14.0 + c;
+        integral((cut + 14.0) / span, 1.0, 16, |v| {
+            Vec3::new(c * c, s * (span - 14.0 * v), c * span).length()
+        })
+    })
+}
+
+/// Check both trims in the same scratch as the original surface. Cutting on either
+/// side of the corner changes which half keeps it, without changing the net.
+#[test]
+fn a_lofted_sheet_only_reports_the_flat_corner_on_the_piece_that_keeps_it() {
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::{Flaw, Plane};
+
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let check = |b: &Brep, cx: &mut Cx<'_>| {
+        let found = scx_check::check(b, cx, Scope::Full).unwrap();
+        assert_eq!(found.class, Class::Sheet);
+        assert!(found.undecided.is_empty(), "{found:?}");
+        match found.list.as_slice() {
+            [] => false,
+            [
+                Finding::SurfaceFlaw {
+                    flaw: Flaw::FlatCorner { .. },
+                    ..
+                },
+            ] => true,
+            _ => panic!("{found:?}"),
+        }
+    };
+    let whole = arc_sheet_area(-14.0);
+    for (end, flat) in [(FRAC_PI_2, true), (80.0_f64.to_radians(), false)] {
+        let sheet = arc_sheet(end, &mut cx);
+        assert_eq!(check(&sheet, &mut cx), flat);
+        let area = area_of(&sheet);
+        if flat {
+            near(area, whole, 1e-8);
+        }
+        for cut in [3.0, -5.0] {
+            let frame = Frame::new(Point3::new(cut, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let over = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+            let plane = scx_make::face(
+                &Surface::Plane(Plane::new(frame)),
+                &scx_make::Bound::Box(over),
+                &mut cx,
+            )
+            .unwrap();
+            let parts = scx_boolean::split_sheet(&sheet, &plane.body, &mut cx).unwrap();
+            assert_eq!(parts.len(), 2);
+            let mut total = 0.0;
+            let mut sides = Vec::new();
+            for part in &parts {
+                let b = &part.body;
+                let right = b.vertices().any(|v| v.point().x > cut + 1.0);
+                let a = area_of(b);
+                total += a;
+                if flat {
+                    let high = arc_sheet_area(cut);
+                    near(a, if right { high } else { whole - high }, 1e-7);
+                }
+                sides.push((right, check(b, &mut cx)));
+            }
+            near(total, area, 1e-7);
+            sides.sort_unstable();
+            assert_eq!(
+                sides,
+                [(false, flat && cut > 0.0), (true, flat && cut < 0.0)],
+                "cut {cut}, end {end}"
+            );
+        }
+    }
+}
+
+/// The same net cut short of its flat corner by a box in its parameters. The sides run the same way
+/// there, so a cut of 0.001 along one of them still passes the corner by 0.00002 mm: as far as the
+/// body states it the face ends in the corner, though its trim runs clear of it.
+#[test]
+fn a_sheet_that_ends_within_the_resolution_of_a_flat_corner_reports_it() {
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Flaw;
+
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let sheet = arc_sheet(FRAC_PI_2, &mut cx);
+    let surface = sheet.faces().next().unwrap().surface().clone();
+    let [corner] = scx_surface::flat_corner_params(&surface)[..] else {
+        panic!("one flat corner");
+    };
+    let Surface::Nurbs(net) = &surface else {
+        panic!("a net");
+    };
+    let (low, high) = (net.domain().min(), net.domain().max());
+    assert_eq!(corner, high);
+    for (short, kept) in [
+        ([0.0, 0.0], true),
+        ([0.0, 1e-9], true),
+        ([1e-7, 1e-7], true),
+        ([1e-4, 1e-4], true),
+        ([0.0, 1e-3], true),
+        ([3e-3, 0.0], false),
+        ([0.0, 1e-2], false),
+        ([1e-2, 1e-2], false),
+    ] {
+        let over =
+            Extent2d::from_bounds(low.x, low.y, high.x - short[0], high.y - short[1]).unwrap();
+        let cut = scx_make::face(&surface, &scx_make::Bound::Box(over), &mut cx).unwrap();
+        for scope in [Scope::Import, Scope::Full] {
+            let found = scx_check::check(&cut.body, &mut cx, scope).unwrap();
+            let flat = found.list.iter().any(|f| {
+                matches!(
+                    f,
+                    Finding::SurfaceFlaw {
+                        flaw: Flaw::FlatCorner { .. },
+                        ..
+                    }
+                )
+            });
+            assert_eq!(flat, kept, "{short:?} short, {scope:?}: {found:?}");
+        }
+    }
+}
+
 /// The pin's `a_loft_sheet_s_columns_share_their_seams`.
 #[test]
 fn a_sheet_s_columns_share_their_seams() {

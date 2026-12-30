@@ -75,6 +75,7 @@ use scx_planar::Segment;
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::Flat;
+use super::rules::LoftRules;
 use super::section::{Section, middle};
 use super::slab::skinned;
 use crate::Made;
@@ -295,9 +296,24 @@ pub fn loft_centerline(
     centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    loft_centerline_by(sections, centerline, LoftRules::new(), cx)
+}
+
+/// [`loft_centerline`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections and
+/// stations.
+///
+/// # Errors
+///
+/// As [`loft_centerline`].
+pub fn loft_centerline_by(
+    sections: &[Section],
+    centerline: impl Into<Centerline>,
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_centerline_within(sections, &centerline.into(), cx, &mut budget);
+    let made = loft_centerline_within(sections, &centerline.into(), rules, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -314,9 +330,23 @@ pub fn loft_centerline_sheet(
     centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    loft_centerline_sheet_by(sections, centerline, LoftRules::new(), cx)
+}
+
+/// [`loft_centerline_sheet`] by `rules`, as [`loft_centerline_by`].
+///
+/// # Errors
+///
+/// As [`loft_centerline`].
+pub fn loft_centerline_sheet_by(
+    sections: &[Section],
+    centerline: impl Into<Centerline>,
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = skin_along(sections, &centerline.into(), cx, &mut budget).and_then(|s| {
+    let made = skin_along(sections, &centerline.into(), rules, cx, &mut budget).and_then(|s| {
         let (body, walls, cuts) = s.plan.sheet(cx, &s.surface)?;
         if let Some(owed) = cuts.owed {
             cx.scratch.owe(owed, None);
@@ -343,10 +373,11 @@ pub fn loft_centerline_sheet(
 fn loft_centerline_within(
     sections: &[Section],
     centerline: &Centerline,
+    rules: LoftRules,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let s = skin_along(sections, centerline, cx, budget)?;
+    let s = skin_along(sections, centerline, rules, cx, budget)?;
     let (body, faces) = s.plan.body(cx, &s.surface, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
@@ -370,6 +401,7 @@ fn loft_centerline_within(
 fn skin_along(
     sections: &[Section],
     centerline: &Centerline,
+    rules: LoftRules,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Skin, MakeError> {
@@ -406,7 +438,7 @@ fn skin_along(
             ..s.clone()
         })
         .collect();
-    let mut plan = Plan::new(&straight, &Loft::new(), doc, budget, stop)?;
+    let mut plan = Plan::new(&straight, &Loft::new().with_rules(rules), doc, budget, stop)?;
     plan.owe(cx);
     let along: Vec<f64> = crossings
         .iter()
@@ -461,6 +493,7 @@ fn skin_along(
         &compatible,
         None,
         true,
+        rules,
         zone,
         |v| plan.skin(&compatible, v, &[]),
         None,

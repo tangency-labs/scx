@@ -1280,3 +1280,50 @@ fn only_a_ball_and_a_rod_near_the_node_are_read_so() {
         [1e-14, 0.0, 0.0]
     )));
 }
+
+/// The upright cylinder stops at z = ±5. On each lobe the height goes
+/// from zero to one extremum, through zero to the other, then back to
+/// the node. Clipping therefore keeps three pieces per lobe.
+#[test]
+fn thin_tee_clips_both_sides_of_each_lobe() {
+    let gap = 1.0 / 65536.0;
+    let a = cylinder([0.; 3], [0., 0., 1.], [1., 0., 0.], 10., [-5., 5.]);
+    let b = cylinder(
+        [0., -gap, 0.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        10. - gap,
+        [-40., 40.],
+    );
+    for answer in [solve(&a, &b), solve(&b, &a)] {
+        let (curves, points) = pieces(&answer);
+        let [node] = points[..] else {
+            panic!("{points:?}")
+        };
+        assert!(node.distance(Point3::new(0., -10., 0.)) < 1e-10);
+        assert_eq!(curves.len(), 6);
+        let mut ends = [0; 3];
+        for c in curves {
+            let (lo, hi) = (c.span.min(), c.span.max());
+            for p in [c.curve.point(lo), c.curve.point(hi)] {
+                if p.distance(node) < 1e-9 {
+                    ends[0] += 1;
+                } else {
+                    assert!((p.z.abs() - 5.).abs() < 1e-9, "{p:?}");
+                    ends[if p.z > 0. { 1 } else { 2 }] += 1;
+                }
+            }
+            for i in 0..=32 {
+                let p = c.curve.point(lo + (hi - lo) * f64::from(i) / 32.);
+                assert!(p.z.abs() <= 5. + 1e-9, "{p:?}");
+                assert!((p.x * p.x + p.y * p.y - 100.).abs() < 1e-9, "{p:?}");
+                let r = 10. - gap;
+                assert!(
+                    ((p.y + gap) * (p.y + gap) + p.z * p.z - r * r).abs() < 1e-9,
+                    "{p:?}"
+                );
+            }
+        }
+        assert_eq!(ends, [4, 4, 4]);
+    }
+}

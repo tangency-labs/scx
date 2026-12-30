@@ -209,7 +209,7 @@ pub(crate) struct End {
 
 /// The ends of the edges at `v` (a closed edge's two ends both there), in the order the
 /// vertex lists its edges.
-fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
+pub(crate) fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
     let mut out = Vec::new();
     let Some(vertex) = body.vertex(v) else {
         return out;
@@ -500,6 +500,18 @@ pub(crate) fn plan(
             let tol = body.resolution().approx().mm();
             let mut nets = crate::crease::Nets::new(promotes);
             nets.read_beside(body, ends.iter().map(|x| x.edge), tol, budget, stop)?;
+            // a net the round below would take for a plane is one here too, promoted or not:
+            // else the ball is rolled between two rims' planes and takes too much (issue 2585)
+            for f in ends
+                .iter()
+                .filter_map(|x| body.edge(x.edge))
+                .flat_map(|e| e.fins().map(|f| f.face))
+            {
+                let net = matches!(nets.surface(body, f), Some(Surface::Nurbs(_)));
+                if net && let Some((plane, _)) = outward(body, f, acc, budget, stop)? {
+                    nets.give(f, Surface::Plane(plane));
+                }
+            }
             if crate::crease::rims_touch(body, &nets, v, tol).is_some() {
                 continue;
             }

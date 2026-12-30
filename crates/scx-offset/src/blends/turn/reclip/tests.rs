@@ -149,7 +149,7 @@ fn asked(
     if stopped {
         stop.set();
     }
-    let by = || Some(faces.iter().map(|&f| (f, mm(d))).collect());
+    let by = |_: &mut Budget, _: &mut Cx<'_>| Ok(Some(faces.iter().map(|&f| (f, mm(d))).collect()));
     let plan = Recut::plan(b, faces, None, by, &mut pc.cx_stopping(&doc, &stop));
     (plan.map(|p| p.is_some()), pc.charged())
 }

@@ -84,8 +84,9 @@ pub(crate) struct Met {
 /// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
 /// plane through `at` across `along`, by Newton's method on the four parameters from `near`
 /// (the last station's). Newton runs while its step shrinks (to rounding, which the bend's
-/// small angle magnifies); the station is its last point, taken where both offsets lie within
-/// `within` of it. `None` where it does not settle there.
+/// small angle magnifies), or, where it goes on shrinking below the rounding of the points
+/// themselves ([`at_rounding`], row `PF12506`), to the last pass; the station is its last point,
+/// taken where both offsets lie within `within` of it. `None` where it does not settle there.
 fn station(
     [sa, sb]: [&Surface; 2],
     at: Point3,
@@ -97,12 +98,12 @@ fn station(
     let side = [Approach::Above; 2];
     let mut x = near;
     let mut last = f64::INFINITY;
+    let mut settled = None;
     // each pass shrinks the step or ends the solve; a double has no more bits to settle
     for _ in 0..f64::MANTISSA_DIGITS {
         // read to second order though only the first is used: an offset's first partials alone come from its
-        // base's second ones ([`scx_surface::Offset`], row PF12031), rounded another way. Where the offsets
-        // all but touch, this solve is almost singular and rounding decides whether it finds the station:
-        // with those, four of twenty shells that built are refused and three others build (row PF12506)
+        // base's second ones ([`scx_surface::Offset`], row PF12031), rounded another way, and the bodies
+        // made before keep their last digits
         let ja = sa.jet::<2>(Point2::new(x[0], x[1]), side);
         let jb = sb.jet::<2>(Point2::new(x[2], x[3]), side);
         let (pa, pb) = (ja.point(), jb.point());
@@ -127,11 +128,44 @@ fn station(
                 .then(|| (x, Point3::new(pa.x, pa.y, pa.z)));
         }
         last = step;
+        settled = (gap.length() <= within
+            && off.abs() <= within
+            && at_rounding([pa, pb], [au, av, bu, bv], x, dx))
+        .then(|| (x, Point3::new(pa.x, pa.y, pa.z)));
         for (xi, d) in x.iter_mut().zip(dx) {
             *xi -= d;
         }
     }
-    None
+    settled
+}
+
+/// Whether a Newton step on two surfaces' `points` is no more than rounding (row `PF12506`):
+/// `partials`, `values` and `steps` are the parameters' own, in one order. A point is a sum of
+/// terms as large as its coordinates and as each parameter times its partial, so it is known no
+/// better than to the last digit of the largest of those; a step that moves it by less leaves
+/// the solve where it stands. A step that is not a number is no rounding. This is a rule for when to
+/// stop, no statement of how near the point is.
+///
+/// Such steps can go on shrinking: a parameter that can take no step so small (a plane's `u`
+/// at 10) holds the gap at its last digit, while one near zero (a loft's `v` at `1e-5`) still
+/// follows, by ever less.
+fn at_rounding<const N: usize>(
+    points: [Vec3; 2],
+    partials: [Vec3; N],
+    values: [f64; N],
+    steps: [f64; N],
+) -> bool {
+    let speeds = partials.map(Vec3::length);
+    let terms = speeds.iter().zip(values).map(|(s, x)| s * x.abs());
+    let size = points
+        .iter()
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .chain(terms)
+        .fold(0.0_f64, f64::max);
+    speeds
+        .iter()
+        .zip(steps)
+        .all(|(s, d)| s * d.abs() <= f64::EPSILON * size)
 }
 
 /// Where the exact offsets `[sa, sb]` of two faces meet along their crease `(curve, interval)`
@@ -529,7 +563,8 @@ fn station_meet_from(
     };
     let first_t = lo - back / lo_speed;
     let path = |t: f64| -> Option<(Point3, Vec3)> {
-        if t > hi {
+        // the end itself too: just past it the curve may turn a corner (row PF12506)
+        if t >= hi {
             return Some((curve.point(hi) + hi_d * (t - hi), hi_d));
         }
         if t < lo {
@@ -1283,6 +1318,18 @@ pub(crate) fn creases(
     Ok(out)
 }
 
+/// The derivative of an edge's `(curve, interval)` at its parameter `t`, read from inside the edge:
+/// its curve may run on past its end round a corner (the outline of a loft's section, one curve
+/// over all its sides; row `PF12506`).
+fn edge_tangent((curve, interval): (&Curve, Extent1d), t: f64) -> Option<Vec3> {
+    let side = if t < interval.max() {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    curve.jet::<1>(t, side).d.first().copied()
+}
+
 /// The one point inside the crease `(curve, interval)` between the faces on `[(surface,
 /// pcurve); 2]` where they are tangent (row PF2468): where the crease is concave at one end
 /// and convex at the other, its parameter, found up front from the geometry.
@@ -1314,8 +1361,7 @@ fn interior_touch(
     // the signed turn at `t`, read on the faces' surfaces
     let turn = |t: f64| -> Option<f64> {
         let [na, nb] = faces.map(|(s, pc)| s.normal(pc.point(t), side).map(UnitVec3::as_vec));
-        let d = *curve.jet::<1>(t, Approach::Above).d.first()?;
-        Some(na?.cross(nb?).dot(d))
+        Some(na?.cross(nb?).dot(edge_tangent((curve, interval), t)?))
     };
     let (mut lo, mut hi) = (interval.min(), interval.max());
     let (Some(at_lo), Some(at_hi)) = (turn(lo), turn(hi)) else {
@@ -1933,10 +1979,10 @@ fn parting_gap(
     if !(interval.min() <= t && t <= interval.max()) {
         return 0.0;
     }
-    let (Some((wa, wb)), Some(natural), Some(&d)) = (
+    let (Some((wa, wb)), Some(natural), Some(d)) = (
         moves(t),
         surface.normal(pcurve.point(t), [Approach::Above; 2]),
-        curve.jet::<1>(t, Approach::Above).d.first(),
+        edge_tangent((curve, interval), t),
     ) else {
         return 0.0;
     };
@@ -2660,5 +2706,24 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(made, Smooth::Parts));
+    }
+
+    /// Row `PF12506`: beside the middle of a crease that is tangent there, a plane's `u` of 10
+    /// asked to move by 7e-16 cannot, and a loft's `v` of 2e-5 beside it can: steps of that size
+    /// are the points' rounding. A step well past the last digit of the largest term is not, nor
+    /// is one that is not a number.
+    #[test]
+    fn a_step_below_the_points_last_digit_is_rounding() {
+        let point = Vec3::new(-1.5e-4, 8.7, 15.0);
+        let partials = [Vec3::X, Vec3::Y, Vec3::Y * 18.0, Vec3::X * 8.0];
+        let values = [9.99984, 8.7, 2.515_625, 2e-5];
+        let rounds = |steps| at_rounding([point; 2], partials, values, steps);
+        assert!(rounds([7e-16, 0.0, 0.0, 9e-17]));
+        assert!(!rounds([1e-13, 0.0, 0.0, 9e-17]));
+        assert!(!rounds([7e-16, f64::NAN, 0.0, 9e-17]));
+        // the size counts, not the unit: the same places a thousand times smaller
+        let small =
+            |steps| at_rounding([point * 1e-3; 2], partials.map(|p| p * 1e-3), values, steps);
+        assert!(small([7e-16, 0.0, 0.0, 9e-17]) && !small([1e-13, 0.0, 0.0, 9e-17]));
     }
 }

@@ -2958,10 +2958,11 @@ fn roll_on_run(
             face: s.at.onto,
         })
     })?;
-    match crate::trace::piece_folds(&piece, tol, budget, stop).map_err(typed)? {
-        Some(cause) => Err(typed(cause)),
-        None => Ok(piece),
-    }
+    let refused = match crate::trace::piece_folds(&piece, tol, budget, stop).map_err(typed)? {
+        None => crate::touching::bent(body, [&piece], budget, stop).map_err(typed)?,
+        folds => folds,
+    };
+    refused.map_or(Ok(piece), |cause| Err(typed(cause)))
 }
 
 /// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the

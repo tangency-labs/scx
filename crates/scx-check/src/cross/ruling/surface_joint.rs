@@ -28,7 +28,7 @@ pub(super) fn line(u: Use<'_>) -> Option<(Point2<I>, Point2<I>, Point2<I>)> {
     };
     Some((curve.enclose_over(a, b), h, j))
 }
-fn slope(w: Face<'_>, rail: Use<'_>, sign: f64) -> Option<(I, I)> {
+fn slope(w: Face<'_>, rail: Use<'_>) -> Option<(f64, I, I)> {
     let UseGeom::Pcurve {
         curve: Curve2::Nurbs(p),
         ..
@@ -63,9 +63,8 @@ fn slope(w: Face<'_>, rail: Use<'_>, sign: f64) -> Option<(I, I)> {
         return None;
     }
     let (bounds, a, b) = line(rail)?;
-    let mut err = 0f64;
+    let mut sides = RailBounds::default();
     let mut join = 0f64;
-    let sign = iv(sign);
     let uses: Vec<_> = w.uses().collect();
     for i in 0..uses.len() {
         let (r, h, _) = line(*uses.get(i)?)?;
@@ -78,16 +77,41 @@ fn slope(w: Face<'_>, rail: Use<'_>, sign: f64) -> Option<(I, I)> {
         if (*uses.get(i)?).edge().id() == rail.edge().id() {
             continue;
         }
-        let mut slip = (sign * bounds.x - sign * r.x).hi;
-        for p in [a, b] {
-            slip = slip.min((sign * (p.x - r.x) + k * iv((p.y - r.y).mag())).hi);
-        }
-        if !slip.is_finite() {
-            return None;
-        }
-        err = err.max(slip);
+        sides.include(bounds.x, [a, b], r, k)?;
     }
-    Some((k, with_joins(iv(err), k, iv(join))))
+    let (dir, err) = sides.tighter();
+    Some((dir, k, with_joins(iv(err), k, iv(join))))
+}
+
+// A bowed trim can start on the opposite side of the chart midpoint
+// from most of the trim. Bound the other uses in both orientations in
+// one pass. Each bound holds for the whole wall, including the joins
+// accounted for above. Only the tighter one is sent to the separation
+// proof, which still has to show a positive margin over the whole strip.
+#[derive(Default)]
+struct RailBounds {
+    errors: [f64; 2],
+}
+
+impl RailBounds {
+    fn include(&mut self, x: I, ends: [Point2<I>; 2], r: Point2<I>, k: I) -> Option<()> {
+        for (error, sign) in self.errors.iter_mut().zip([iv(1.), iv(-1.)]) {
+            let mut slip = (sign * x - sign * r.x).hi;
+            for p in ends {
+                slip = slip.min((sign * (p.x - r.x) + k * iv((p.y - r.y).mag())).hi);
+            }
+            if !slip.is_finite() {
+                return None;
+            }
+            *error = error.max(slip);
+        }
+        Some(())
+    }
+
+    fn tighter(&self) -> (f64, f64) {
+        let [pos, neg] = self.errors;
+        if pos <= neg { (1., pos) } else { (-1., neg) }
+    }
 }
 
 // The support inequality at both ends of a straight gap in the trim
@@ -353,12 +377,7 @@ fn rational(
     {
         return None;
     }
-    let dir = if pc.point(interval.min(), scx_nurbs::Approach::Above).ok()?[0] < wb.mid().x {
-        1.
-    } else {
-        -1.
-    };
-    let (lip, eps) = slope(w, edge, dir)?;
+    let (dir, lip, eps) = slope(w, edge)?;
     let at = if col == 0 { dom.y_min() } else { dom.y_max() };
     let (leak, ratio) = outside(
         f,
@@ -552,7 +571,34 @@ fn rational(
 
 #[cfg(test)]
 mod join_tests {
-    use super::{iv, with_joins};
+    use super::{I, Point2, RailBounds, iv, with_joins};
+
+    #[test]
+    fn a_narrow_wall_is_not_its_first_station() {
+        // x = 1/4 + 3y/4 against x = 0. The start lies left of
+        // the chart midpoint even though the entire wall lies to
+        // the left of the rail. Also reflect and reverse the rail.
+        for sign in [1., -1.] {
+            let point = |x, y| Point2::new(iv(sign * x), iv(y));
+            let (a, b) = (point(0.25, 0.), point(1., 1.));
+            for ends in [[a, b], [b, a]] {
+                let mut sides = RailBounds::default();
+                let x = a.x.hull(b.x);
+                for r in [
+                    Point2::new(iv(0.).hull(a.x), a.y),
+                    Point2::new(iv(0.).hull(b.x), b.y),
+                    Point2::new(iv(0.), I::new(0., 1.)),
+                ] {
+                    sides.include(x, ends, r, iv(0.75)).unwrap();
+                }
+                let (dir, err) = sides.tighter();
+                assert!(dir * sign < 0. && err < 1e-12);
+                // A trim beyond the rail has to count on this side.
+                sides.include(x, ends, point(1.125, 1.), iv(0.75)).unwrap();
+                assert!(sides.tighter().1 >= 0.125);
+            }
+        }
+    }
 
     #[test]
     fn halfway_across_a_gap_needs_the_full_half_width() {

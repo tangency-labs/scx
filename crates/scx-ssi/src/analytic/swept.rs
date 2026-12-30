@@ -1400,7 +1400,7 @@ fn farthest(
     Some(0.5 * (a + b))
 }
 
-mod pair;
+pub(super) mod pair;
 pub(super) use pair::pair;
 
 #[cfg(test)]

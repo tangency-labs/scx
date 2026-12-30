@@ -5044,6 +5044,29 @@ fn end_exact(
     Ok(())
 }
 
+/// The conic two chamfer cones of one form share between `ends` (the side point and the shared
+/// rails' crossing), with its run: the common curve [`crate::cone_join`] gives a Join of two such
+/// (row `PF1982`), at a turn (row `PF12270`). `None` where the faces are not such cones.
+fn cones_conic(
+    [a, b]: [&BlendFace; 2],
+    ends: [Point3; 2],
+    res: Resolution,
+) -> Option<(Curve, Extent1d)> {
+    let (Some(ExactRound::Cone(ka)), Some(ExactRound::Cone(kb))) = (&a.exact, &b.exact) else {
+        return None;
+    };
+    // the ball over the chord, which the curve bows out of by no more than its control point says
+    let ball = (
+        ends[0].midpoint(ends[1]),
+        0.5 * (ends[1] - ends[0]).length(),
+    );
+    // as near as two places are one section's (`crate::trace`)
+    let fine = res.zone().mm() / 1024.0;
+    let conic = crate::cone_join::meet([ka, kb], ball, res)?.conic(ends, fine, res)?;
+    let curve = Curve::Nurbs(Arc::new(conic.curve(ends[0])?));
+    Some((curve, Extent1d::new(0.0, 1.0)?))
+}
+
 /// The closed-form section of chamfer faces `f` between `ends` (the side point and the shared
 /// rails' crossing), and its run between them. `None` where the two surfaces have none.
 ///
@@ -5372,6 +5395,7 @@ pub(crate) fn exact_mitre(
         match on_generator([fa, fb], [a0, b0], [x, c], reach, res, budget, stop)? {
             Some((curve, over, stands)) => Some((curve, over, Some(stands))),
             None => section([fa, fb], [x, c], reach, res, budget, stop)?
+                .or_else(|| cones_conic([fa, fb], [x, c], res))
                 .map(|(curve, over)| (curve, over, None)),
         }
     } else {
@@ -5686,27 +5710,40 @@ pub(crate) fn rebuild_on_blend(
     surface: &Surface,
     res: Resolution,
 ) -> Result<(), CornerError> {
-    let built = pcurve_of(&rail.curve, surface, rail.over, res).map_err(CornerError::Pcurve)?;
+    rail.on_blend = on_own_turn(rail, surface, rail.over, res)?;
+    Ok(())
+}
+
+/// The pcurve of [`rebuild_on_blend`] over `over`, the run `rail` is being trimmed to.
+///
+/// # Errors
+///
+/// Those of [`rebuild_on_blend`].
+pub(crate) fn on_own_turn(
+    rail: &FaceRail,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+) -> Result<Curve2, CornerError> {
+    let built = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
     let d = surface.domain();
     let periods = [d.u.period(), d.v.period()];
-    let t = rail.over.mid();
+    let t = over.mid();
     let (was, now) = (rail.on_blend.point(t), built.point(t));
     let turns = |p: Option<f64>, g: f64| p.map_or(0.0, |p| (g / p).round());
     let m = [
         turns(periods[0], was.x - now.x),
         turns(periods[1], was.y - now.y),
     ];
-    rail.on_blend = if m == [0.0, 0.0] {
-        built
-    } else {
-        scx_brep::pcurve::shifted(&built, m, periods).ok_or_else(|| {
-            CornerError::Pcurve(PcurveError::NoClosedForm {
-                curve: CurveKind::of(&rail.curve),
-                surface: SurfaceKind::of(surface),
-            })
-        })?
-    };
-    Ok(())
+    if m == [0.0, 0.0] {
+        return Ok(built);
+    }
+    scx_brep::pcurve::shifted(&built, m, periods).ok_or_else(|| {
+        CornerError::Pcurve(PcurveError::NoClosedForm {
+            curve: CurveKind::of(&rail.curve),
+            surface: SurfaceKind::of(surface),
+        })
+    })
 }
 
 /// The box in face `f`'s `uv` its rails' ends span, widened by half its size each way: the
@@ -6835,7 +6872,7 @@ fn exact_side_turn(
         crate::corner::trim_rail_at(body, &surface, sh, deep.2, t_d0, res, edge)?;
     } else {
         trim(body, sh, deep.2, t_d0, res, edge)?;
-        sh.on_blend = pcurve_of(&sh.curve, &surface, sh.over, res).map_err(CornerError::Pcurve)?;
+        rebuild_on_blend(sh, &surface, res)?;
     }
     if matches!(sd.curve, Curve::Line(_)) {
         crate::corner::trim_rail_at(body, &surface, sd, deep.2, td, res, edge)?;

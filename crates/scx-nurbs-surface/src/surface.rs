@@ -846,6 +846,40 @@ impl<const D: usize> NurbsSurface<D> {
         }))
     }
 
+    /// Whether [`NurbsSurface::knot_lines`] of the range has a line, by a binary search of the knots on
+    /// each copy instead of a walk past those outside the range. Every copy between the first and the last
+    /// has a line of its own, so few copies are searched. `None` where the lines cannot be told.
+    #[must_use]
+    pub fn knot_line_between(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<bool> {
+        if lo.is_nan() || hi.is_nan() {
+            return None;
+        }
+        let ends @ (a, b) = self.knot_vector(axis).ends();
+        let knots = self.knots(axis);
+        // a net without a period has its domain's ends for lines too
+        let period = self.period(axis);
+        let (from, to, mut copies) = match period {
+            None => (
+                knots.partition_point(|&k| k < a),
+                knots.partition_point(|&k| k <= b),
+                0..=0,
+            ),
+            Some(_) => (
+                knots.partition_point(|&k| k <= a),
+                knots.partition_point(|&k| k < b),
+                self.copies_met(axis, lo, hi)?,
+            ),
+        };
+        let inner = knots.get(from..to).unwrap_or_default();
+        Some(copies.any(|m| {
+            let at = |own: f64| period.map_or(own, |p| line_on(ends.into(), p, own, m as f64));
+            let next = inner.get(inner.partition_point(|&k| at(k) <= lo));
+            // where one copy meets the next, told apart: moved, it is rounded another way
+            let join = period.map(|_| at(b));
+            (next.map(|&k| at(k)).into_iter().chain(join)).any(|x| lo < x && x < hi)
+        }))
+    }
+
     /// The copies of the surface from the one `lo` is on to the one `hi` is on along `axis`, each as
     /// its whole periods from the net's own (row `PF7502`). `None` without a period, and where they
     /// cannot be told one by one: an end not finite, one so many periods out
@@ -1493,6 +1527,57 @@ mod tests {
         assert_eq!(times, vec![1, 3, 1]);
         for s in [&open, &closed] {
             assert!(s.knot_lines(ParamAxis::U, f64::NAN, 1.0).is_none());
+            assert!(s.knot_line_between(ParamAxis::U, f64::NAN, 1.0).is_none());
+        }
+    }
+
+    /// Whether there is a line is told as the list of them tells it: open and closed, clamped and not, from
+    /// and to a line and a step beside it, on copies near and far, with a period that rounds.
+    #[test]
+    fn a_knot_line_between_is_told_as_the_list_tells_it() {
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let of = |u: Vec<f64>| {
+            let u = KnotVector::new(2, u).unwrap();
+            let n = u.point_count();
+            let points = (0..n)
+                .flat_map(|i| {
+                    let x = i as f64;
+                    [0.0, 1.0].map(|z| [x, x * x, z])
+                })
+                .collect();
+            NurbsSurface::new(u, v.clone(), Net::new(n, 2, points).unwrap(), None).unwrap()
+        };
+        let mut nets = vec![
+            of(vec![0.1, 0.1, 0.1, 0.3, 0.3, 0.7, 0.8, 0.8, 0.8]),
+            of((0..10).map(|i| 0.1 * f64::from(i)).collect()),
+        ];
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = (ring.iter())
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let u = KnotVector::new(2, vec![0.1, 0.1, 0.1, 0.3, 0.7, 0.8, 0.8, 0.8]).unwrap();
+        let ring = NurbsSurface::new(u, v.clone(), Net::new(5, 2, points).unwrap(), None).unwrap();
+        nets.push(ring.with_period(ParamAxis::U).unwrap());
+        for net in nets {
+            let period = net.period(ParamAxis::U).unwrap_or(0.7);
+            let own: Vec<f64> = net.knots(ParamAxis::U).to_vec();
+            for far in [0.0, 1000.0] {
+                let at: Vec<f64> = [-2.0, -1.0, 0.0, 1.0, 2.0]
+                    .iter()
+                    .flat_map(|m| own.iter().map(move |k| k + (m + far) * period))
+                    .flat_map(|x| [x.next_down(), x, x.next_up(), x + 0.05])
+                    .collect();
+                for &lo in &at {
+                    for &hi in &at {
+                        let listed = (net.knot_lines(ParamAxis::U, lo, hi)).map(|l| l.count() > 0);
+                        assert_eq!(
+                            net.knot_line_between(ParamAxis::U, lo, hi),
+                            listed,
+                            "{lo:e} {hi:e}"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -30,7 +30,7 @@ use scx_surface::{KeptSide, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
-use super::uses::Uses;
+use super::uses::{READ, Uses, Work, unpaid};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
@@ -227,6 +227,69 @@ impl<'b> ChainLine<'b> {
             out,
             leave,
         })
+    }
+
+    /// The closed edge `edge` of `body`, left out of its face across it ([`ChainLine::left_by`]
+    /// says which face; the first of those beside it until then), for a blend that holds `order`.
+    /// The edge is paid for as [`Walk::paid`] does.
+    pub(super) fn ring(
+        body: &'b Brep,
+        edge: EdgeId,
+        order: EndOrder,
+        res: Resolution,
+        work: &mut Work<'_>,
+    ) -> Result<Self, SheetBlendError> {
+        let walk = Walk::paid(body, &[edge], work)?.holding(order);
+        let total = walk.length();
+        if !(total.is_finite() && total > 0.0) {
+            return Err(refused(SheetBlendRefusal::NotFinite));
+        }
+        let face = *walk
+            .faces
+            .first()
+            .ok_or(refused(SheetBlendRefusal::NoFace))?;
+        Ok(Self {
+            body,
+            walk,
+            starts: vec![0.0, total],
+            closed: true,
+            zone: res.zone().mm(),
+            smooth: smooth_within(total, res),
+            res,
+            faces: vec![face],
+            toward: Vec3::ZERO,
+            out: true,
+            leave: Leave::Across,
+        })
+    }
+
+    /// The same chain leaving `face` along every edge.
+    pub(super) fn left_by(mut self, face: FaceId) -> Self {
+        self.faces.fill(face);
+        self
+    }
+
+    /// The faces beside every edge of the chain, in id order.
+    pub(super) fn beside(&self) -> &[FaceId] {
+        &self.walk.faces
+    }
+
+    /// Each edge's support face.
+    pub(super) fn supports(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// The support face's normal at a point of the chain.
+    pub(super) fn normal(&self, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
+        Ok(self.seat(&at.station())?.normal)
+    }
+
+    /// The way out across the chain from `face` beside it at a point of it, a unit vector.
+    pub(super) fn out_of(&self, face: FaceId, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
+        across(
+            &self.walk.on_face(self.body, face, &at.station())?,
+            self.out,
+        )
     }
 
     /// Whether the chain closes.
@@ -685,6 +748,18 @@ impl<'b> ChainLine<'b> {
         count: usize,
         corners: [Option<&CornerLeave>; 2],
     ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+        unpaid(|work| self.frames_paid([from, to], backwards, count, corners, work))
+    }
+
+    /// [`ChainLine::frames`], each station paid for before it is read.
+    pub(super) fn frames_paid(
+        &self,
+        [from, to]: [&ChainPoint; 2],
+        backwards: bool,
+        count: usize,
+        corners: [Option<&CornerLeave>; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Vec<SectionFrame>, SheetBlendError> {
         if count < MIN_STATIONS {
             return Err(refused(SheetBlendRefusal::Stations { count }));
         }
@@ -700,6 +775,7 @@ impl<'b> ChainLine<'b> {
         let share = |i: usize| i as f64 / (count - 1) as f64;
         (0..count)
             .map(|i| {
+                work.charge(READ)?;
                 let (end, at) = if i == 0 {
                     (corners[0], from)
                 } else if i + 1 == count {

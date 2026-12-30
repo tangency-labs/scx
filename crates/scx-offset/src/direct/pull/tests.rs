@@ -273,3 +273,108 @@ fn the_pieces_of_a_split_are_paid_for_one_by_one() {
     let (used, loose) = read(u64::MAX, &stop);
     assert!(used == 0 && loose.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
 }
+
+/// A plate with `n` pockets in its top and the walls of the pockets that face +x, with no net anywhere.
+fn pocketed(n: u32) -> (Brep, Vec<(FaceId, Length)>) {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let mut block = |at: [f64; 3], size: [f64; 3]| {
+        let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&f, size.map(Length::from_mm), &mut own.cx(&doc))
+            .unwrap()
+            .body
+    };
+    let mut b = block([0.0; 3], [200.0, 10.0, 6.0]);
+    let tools: Vec<Brep> = (0..n)
+        .map(|i| block([1.0 + 4.0 * f64::from(i), 3.0, 3.0], [2.0, 4.0, 5.0]))
+        .collect();
+    for t in &tools {
+        b = boolean(&b, t, BooleanOp::Subtract, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+    }
+    let wall = |f: &Face<'_>| {
+        let far = f.uses().map(|u| u.start().point());
+        let (lo, hi) = far.fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.x), hi.max(p.x))
+        });
+        hi - lo < 1e-9 && lo > 0.5 && lo < 199.0 && (lo - 1.0).rem_euclid(4.0) < 1e-9
+    };
+    let asks = b
+        .faces()
+        .filter(wall)
+        .map(|f| (f.id(), Length::from_mm(0.5)));
+    let asks: Vec<_> = asks.collect();
+    assert_eq!(asks.len(), n as usize);
+    (b, asks)
+}
+
+/// The look for a net reads the plate that every pocket opens on once, not once for each wall asked, and pays for
+/// it before: with no net anywhere the work grows by the same for each pocket more, a grant one unit
+/// short ends it, and a stop does.
+#[test]
+fn the_look_for_nets_walks_each_outline_once() {
+    let look = |n: u32| {
+        let (b, asks) = pocketed(n);
+        let mut all = Budget::unlimited();
+        assert!(!nets_near(&b, &asks, &mut all, &Stop::new()).unwrap());
+        let all = all.used();
+        assert!(nets_near(&b, &asks, &mut Budget::new(all), &Stop::new()).is_ok());
+        for grant in 0..all {
+            let mut budget = Budget::new(grant);
+            let short = nets_near(&b, &asks, &mut budget, &Stop::new());
+            assert!(short.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+            assert_eq!(budget.used(), grant + 1);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = nets_near(&b, &asks, &mut Budget::unlimited(), &stop);
+        assert!(stopped.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+        all
+    };
+    let [few, more, most] = [10, 20, 30].map(look);
+    assert_eq!(most - more, more - few, "{few} {more} {most}");
+}
+
+/// The look is on the caller's budget with recognition off too, and is told where it finds nothing.
+#[test]
+fn the_look_for_nets_is_paid_for_with_promotion_off() {
+    let (b, asks) = pocketed(4);
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let mut look = Budget::unlimited();
+    nets_near(&b, &asks, &mut look, &Stop::new()).unwrap();
+    let mut left = None;
+    let mut budget = Budget::new(look.used() + 7);
+    let none = cx.metered(&mut budget, |cx| {
+        on_planes(&b, &asks, Look::Caller, cx, |_, cx| {
+            left = Some(cx.budget().remaining());
+            Ok(None)
+        })
+    });
+    assert!(none.unwrap().is_none());
+    assert_eq!(left, Some(7), "what the look took is not given again");
+    let mut budget = Budget::new(look.used() - 1);
+    let short = cx.metered(&mut budget, |cx| {
+        on_planes(&b, &asks, Look::Caller, cx, |_, _| Ok(None))
+    });
+    assert!(short.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+}
+
+/// An offset that comes to nothing tells what it read once, the look for nets with it.
+#[test]
+fn an_offset_that_misses_tells_its_look_for_nets_once() {
+    let (b, asks) = prism(24);
+    let doc = Document::default();
+    let mut look = Budget::unlimited();
+    nets_near(&b, &asks, &mut look, &Stop::new()).unwrap();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let (mut scratch, trace) = (scx_brep::op::Scratch::new(), scx_brep::op::NoTrace);
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+    assert!(offset_past_flush(&b, &asks, cx).unwrap().is_none());
+    let (charged, told) = (scratch.charged(), scratch.unreported());
+    assert!(told > look.used(), "{told}");
+    assert_eq!(told, charged);
+}

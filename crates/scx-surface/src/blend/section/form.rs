@@ -38,25 +38,50 @@ pub(crate) fn bern_pow<Z: Ring>(a: &[Z], n: usize) -> Vec<Z> {
     r
 }
 
+/// How a section crosses from its first foot's Taylor polynomial to its second's:
+/// `f = a / (a + b)`, `b(t) = a(1 - t)`. Either way `1 - f` leaves the first foot, and `f` the
+/// second, at order `n + 1`, so the section meets both supports to order `n`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Crossing {
+    /// `a = (1-t)^(n+1)`: every section but a short lead-in's.
+    Plain,
+    /// `a = (1-t)^(n+1) (1 - t + e t)`, `e` above 1: it leaves the feet `e` times as fast and is
+    /// the flatter between them for it ([`super::lead_in`]).
+    Soft(f64),
+}
+
+impl Crossing {
+    /// The degree in `t` of the section of order `n`.
+    pub(crate) const fn degree(self, n: usize) -> usize {
+        match self {
+            Self::Plain => 3 * n + 1,
+            Self::Soft(_) => 3 * n + 2,
+        }
+    }
+}
+
 /// The section of order `n` and weight `w` over the common denominator: its weights `W_j`
 /// and, for each foot `i` and jet `k`, the coefficient `g[i][k][j]` of the jet `c_ik` in
 /// `W_j P_j` (`j = 0..=3n+1`), all over `W_0` so that the first weight is 1:
 /// `W = ((1-t)^(n+1) + t^(n+1)) (1 - w + w t)^n (1 - w t)^n`,
 /// `g_0k = (1-t)^(n+1) (1 - w t)^n (-t)^k (1 - w + w t)^(n-k)`,
-/// `g_1k = t^(n+1) (1 - w + w t)^n (t - 1)^k (1 - w t)^(n-k)`.
+/// `g_1k = t^(n+1) (1 - w + w t)^n (t - 1)^k (1 - w t)^(n-k)`; under [`Crossing::Soft`] its `a`
+/// and `b` in place of `(1-t)^(n+1)` and `t^(n+1)`, and one more control point.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Form<Z = f64> {
     pub(crate) w: Vec<Z>,
     pub(crate) g: [Vec<Vec<Z>>; 2],
 }
 
-/// [`Form`] of order `n` at weight `w` (`w < 1`).
+/// [`Form`] of order `n` at weight `w` (`w < 1`), of the plain crossing.
+#[cfg(test)]
 pub(crate) fn form(n: usize, w: f64) -> Form {
-    form_in(n, w)
+    form_in(n, Crossing::Plain, w)
 }
 
-/// [`form`] in any ring: the weight a series, say, for a section along a spine.
-pub(crate) fn form_in<Z: Ring>(n: usize, w: Z) -> Form<Z> {
+/// [`Form`] of order `n`, `crossing` and weight `w` in any ring: the weight a series, say, for a
+/// section along a spine.
+pub(crate) fn form_in<Z: Ring>(n: usize, crossing: Crossing, w: Z) -> Form<Z> {
     let (zero, one) = (Z::lift(0.0), Z::lift(1.0));
     let mut a = vec![zero; n + 2];
     let mut b = vec![zero; n + 2];
@@ -65,6 +90,11 @@ pub(crate) fn form_in<Z: Ring>(n: usize, w: Z) -> Form<Z> {
     }
     if let Some(bn) = b.last_mut() {
         *bn = one; // t^(n+1)
+    }
+    if let Crossing::Soft(e) = crossing {
+        let e = Z::lift(e);
+        a = bern_mul(&a, &[one, e]); // (1 - t) + e t
+        b = bern_mul(&b, &[e, one]); // e (1 - t) + t
     }
     let one_minus_wt = [one, one - w];
     let one_minus_w_p_wt = [one - w, one];

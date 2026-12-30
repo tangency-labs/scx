@@ -176,6 +176,10 @@ pub(crate) fn touch_as_held(licence: &Licence<'_>) -> Result<Unproved<bool>, Ref
 /// edge, then the gap between the drops by `curve_max_distance_between` at the larger degree
 /// plus 3 even samples, `max_needed` the reach ([`sampled_curve_curve_gap`]; the pin's `this`
 /// is the section, its `other` the edge, whose points are sampled). Nothing is proved.
+///
+/// Of two circles the places on the line of their centres are asked first, where circles in parallel planes
+/// part most: farther there than the reach from the whole of the edge's circle, the piece does not run
+/// along the edge, wherever the even samples fall (PF12533: two rims 1.006e-5 apart over a few degrees between them).
 pub(crate) fn edge_coincides(
     licence: &Licence<'_>,
     (curve, t): (&Curve, Extent1d),
@@ -193,6 +197,13 @@ pub(crate) fn edge_coincides(
         return no(licence);
     };
     if !ends_on {
+        return no(licence);
+    }
+    if let (Curve::Circle(piece), Curve::Circle(other)) = (curve, edge)
+        && let Some(gap) = crate::faceface::widest_bulge(piece, other, (curve, t), budget, stop)
+            .map_err(|err| Refusal::of(crate::faceface::curve_failed(err, e, side)))?
+        && gap > reach
+    {
         return no(licence);
     }
     let gap = sampled_curve_curve_gap(

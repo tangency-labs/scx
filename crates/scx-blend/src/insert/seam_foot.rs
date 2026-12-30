@@ -336,7 +336,16 @@ impl Insert<'_> {
         let face = self.rolled_from(f, face).unwrap_or(face);
         let (old, against) = self.rolls.replaced(face, f.lead(), &self.cleared).ok()?;
         let against = against != f.against;
-        let rec = self.draft.face(face)?.record();
+        // a run's rail that takes the edge's place before its pieces are read (one that comes
+        // back before its link ends) leaves the face as it was before the round to say so
+        let now = self.draft.face(face)?.record();
+        let holds =
+            |r: &scx_brep::FaceRecord| r.loops.iter().any(|l| l.uses.iter().any(|u| u.edge == old));
+        let rec = if holds(now) {
+            now
+        } else {
+            self.body.face(face)?.record()
+        };
         let mut uses = rec
             .loops
             .iter()
@@ -349,18 +358,9 @@ impl Insert<'_> {
     }
 
     /// The face of `f`'s own edge that the rail on `face` rolled off, where the closed round `f`
-    /// is of rolled onto it round its edge ([`Insert::creased_closed`]). `None` elsewhere, and
+    /// is of rolled onto it along its edge ([`super::passed::Passed`]). `None` elsewhere, and
     /// where its two rails each did.
     fn rolled_from(&self, f: &BlendFace, face: FaceId) -> Option<FaceId> {
-        if self.creased_closed().is_none_or(|(e, _)| !f.covers(e)) || self.uses(face, f.lead()) {
-            return None;
-        }
-        let planned = super::corner::planned_of(self.plan, f.lead())?;
-        let runs = planned.trace()?.runs();
-        let mut off = (planned.seams().iter())
-            .filter(|s| s.at.onto == face)
-            .map(|s| runs.get(s.run)?.faces().into_iter().nth(s.at.rail));
-        let one = off.next()??;
-        off.all(|x| x == Some(one)).then_some(one)
+        (self.passed.rolled_off(f, face)).filter(|_| !self.uses(face, f.lead()))
     }
 }

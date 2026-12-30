@@ -52,15 +52,43 @@ fn with<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The slotted post, its seam `seam` degrees about z.
 fn slotted(seam: f64, proofs: Proofs) -> Brep {
+    slot_of(seam, HALF, FLOOR, [Maker::Kit; 2], proofs)
+}
+
+/// Who makes the post and the slot's block. The two makers' solids are the same, their vertices,
+/// edges and faces numbered in another order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    /// The test kit.
+    Kit,
+    /// `scx-make`, as the case lab.
+    Make,
+}
+
+/// The post and the slot's block by each pair of makers.
+const MAKERS: [[Maker; 2]; 4] = [
+    [Maker::Kit, Maker::Kit],
+    [Maker::Kit, Maker::Make],
+    [Maker::Make, Maker::Kit],
+    [Maker::Make, Maker::Make],
+];
+
+/// The post less a slot `2 half` wide with its floor at `floor`.
+fn slot_of(seam: f64, half: f64, floor: f64, [post, slot]: [Maker; 2], proofs: Proofs) -> Brep {
     with(proofs, |cx| {
         let s = seam.to_radians();
         let x = Vec3::new(fmath::cos(s), fmath::sin(s), 0.0);
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
-        let post = made::cylinder(&frame, mm(R), mm(TOP), cx.doc).unwrap().body;
-        let corner = Frame::new(Point3::new(0.0, -HALF, FLOOR), Vec3::Z, Vec3::X).unwrap();
-        let slot = made::block(&corner, [mm(40.0), mm(2.0 * HALF), mm(20.0)], cx.doc)
-            .unwrap()
-            .body;
+        let post = match post {
+            Maker::Kit => made::cylinder(&frame, mm(R), mm(TOP), cx.doc).unwrap().body,
+            Maker::Make => scx_make::cylinder(&frame, mm(R), mm(TOP), cx).unwrap().body,
+        };
+        let corner = Frame::new(Point3::new(0.0, -half, floor), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(40.0), mm(2.0 * half), mm(20.0)];
+        let slot = match slot {
+            Maker::Kit => made::block(&corner, size, cx.doc).unwrap().body,
+            Maker::Make => scx_make::block(&corner, size, cx).unwrap().body,
+        };
         boolean(&post, &slot, BooleanOp::Subtract, cx).unwrap().body
     })
 }
@@ -76,6 +104,11 @@ enum Part {
 
 /// The mouth's edges of `parts`: those of the slot's walls and floor on the post's wall or top.
 fn mouth(body: &Brep, parts: &[Part]) -> Vec<EdgeId> {
+    mouth_of(body, HALF, FLOOR, parts)
+}
+
+/// [`mouth`] of a slot `2 half` wide with its floor at `floor`.
+fn mouth_of(body: &Brep, half: f64, floor: f64, parts: &[Part]) -> Vec<EdgeId> {
     body.edges()
         .filter(|e| {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -84,13 +117,13 @@ fn mouth(body: &Brep, parts: &[Part]) -> Vec<EdgeId> {
             let p = curve.point(interval.mid());
             let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
             let wall = near(fmath::hypot(p.x, p.y), R);
-            let part = if wall && near(p.z, FLOOR) {
+            let part = if wall && near(p.z, floor) {
                 Part::Floor
-            } else if wall && near(p.y.abs(), HALF) && p.x > 0.0 && p.z > FLOOR {
+            } else if wall && near(p.y.abs(), half) && p.x > 0.0 && p.z > floor {
                 Part::Upright
-            } else if near(p.z, TOP) && near(p.y.abs(), HALF) {
+            } else if near(p.z, TOP) && near(p.y.abs(), half) {
                 Part::Side
-            } else if near(p.z, TOP) && near(p.x, 0.0) && p.y.abs() < HALF {
+            } else if near(p.z, TOP) && near(p.x, 0.0) && p.y.abs() < half {
                 Part::Back
             } else {
                 return false;
@@ -417,6 +450,77 @@ fn the_mouth_rounds_at_half_its_width_over_every_seam() {
                 (v - want).abs() <= 1e-4,
                 "seam {seam} {proofs:?}: {v} against {want}"
             );
+        }
+    }
+}
+
+/// The volume of the post with a slot `2 h` wide, its floor at `floor`, the whole mouth rounded `r`:
+/// the ball rolls round the back's two uprights. Integrated over the height from the solid's own
+/// sections, by the half `y > 0`, each round's circle by its angle so that no root is left at an end.
+///
+/// - The upright's ball stands at `(x0, c)`, `c = h + r`, `R - r` from the axis, and touches the
+///   post's wall at `y = R c / (R - r)`.
+/// - Where the top's rounds stand `o` out, the back moves by `o`, the wall beside it by `o`, and round
+///   the back's upright the section is a quarter disc.
+/// - Under the floor the slot starts at `p` from the axis, on the floor round's circle.
+fn rounded(h: f64, floor: f64, r: f64) -> f64 {
+    let c = h + r;
+    let x0 = ((R - r) * (R - r) - c * c).sqrt();
+    let last = PI - fmath::acos((R * c / (R - r) - c) / r);
+    // the slot past `y = c - r cos a` between `from` and the post's wall, over the upright's circle
+    let beside = |from: f64, n: u32, inner: &dyn Fn(f64) -> f64| {
+        integral(from, last, n, &|a| {
+            let y = c - r * fmath::cos(a);
+            let x = (x0 + r * fmath::sin(a)).max(inner(y));
+            (half(y) - x).max(0.0) * r * fmath::sin(a)
+        })
+    };
+    let above = |o: f64| {
+        let from = fmath::acos(((r - o) / r).clamp(-1.0, 1.0));
+        o * h + 0.25 * PI * o * o + cap(0.0) - cap(h + o) + beside(from, 16, &|_| 0.0)
+    };
+    let below = |p: f64| {
+        let inner = |y: f64| (p * p - y * y).max(0.0).sqrt();
+        integral(0.0, h, 8, &|y| half(y) - inner(y)) + beside(0.0, 200, &inner)
+    };
+    let top = integral(0.0, FRAC_PI_2, 16, &|b| {
+        above(r * (1.0 - fmath::cos(b))) * r * fmath::cos(b)
+    });
+    let foot = integral(0.0, FRAC_PI_2, 16, &|b| {
+        below(R - r + r * fmath::sin(b)) * r * fmath::sin(b)
+    });
+    PI * R * R * TOP - 2.0 * (top + (TOP - floor - r) * above(0.0) + foot)
+}
+
+/// A mouth rounded up to just under the largest ball that fits between the slot and the post's wall
+/// (row `PF12246`: 3.5 at 6 wide, 3 at 8 wide, 2.5 at 10 wide), at every seam and whatever order the
+/// post and the slot number their edges in. With the top rounded too one upright's rail was cut there
+/// and came back a turn away on its round's cylinder; of the solid as `scx-make` numbers it the mitre
+/// at that upright's foot was then not found from some size on (3.17 at 6 wide).
+#[test]
+fn the_mouth_rounds_up_to_the_ball_that_fits() {
+    for proofs in PROOFS {
+        for (h, floor, r, seams) in [
+            (HALF, FLOOR, 3.1, &[45.0][..]),
+            (HALF, FLOOR, 3.2, &[0.0, 17.0, 45.0, 180.0][..]),
+            (HALF, FLOOR, 3.49, &[45.0, 79.0][..]),
+            (4.0, 16.0, 2.9, &[0.0, 45.0][..]),
+            (5.0, 12.0, 2.4, &[45.0][..]),
+        ] {
+            let want = rounded(h, floor, r);
+            for (&seam, by) in seams.iter().flat_map(|s| MAKERS.map(|by| (s, by))) {
+                let tag = format!("slot {h} {floor} round {r} seam {seam} by {by:?} {proofs:?}");
+                let body = slot_of(seam, h, floor, by, proofs);
+                let ask = BlendAsk {
+                    edges: mouth_of(&body, h, floor, &ALL),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let done = with(proofs, |cx| blend(&body, &[ask], cx))
+                    .unwrap_or_else(|e| panic!("{tag}: {e}"));
+                let v = vol(&done.done.body);
+                assert!((v - want).abs() <= 1e-4, "{tag}: {v} against {want}");
+            }
         }
     }
 }
