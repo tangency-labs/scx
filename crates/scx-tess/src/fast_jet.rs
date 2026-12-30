@@ -70,6 +70,8 @@ fn quotient(h: H, u: H, v: H, rational: bool) -> Option<[P; 3]> {
     }
     Some(out)
 }
+// The padded table supports arbitrary degrees. Also the independent
+// reference for exact-width reads on both sides of repeated knots.
 fn ordinary<const M: usize>(
     s: &S,
     d: ParamAxis,
@@ -186,10 +188,12 @@ impl<const M: usize> Axis<M> {
                     }
                     (i - p, v, g)
                 } else {
-                    ordinary(s, d, u, us, &mut self.hint)?
+                    s.knot_vector(d)
+                        .first_rows_near::<M>(u, us, &mut self.hint)?
                 }
             } else {
-                ordinary(s, d, u, us, &mut self.hint)?
+                s.knot_vector(d)
+                    .first_rows_near::<M>(u, us, &mut self.hint)?
             };
             *self.entries.get_mut(k)? = Some((key, q));
         }
@@ -520,6 +524,8 @@ mod c1_tests {
 
     #[test]
     fn c1_axis_matches_knot_reader_at_seams_and_extensions() {
+        compare::<2>();
+        compare::<3>();
         compare::<4>();
         compare::<8>();
         compare::<12>();
