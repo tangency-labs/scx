@@ -3457,6 +3457,24 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
+    // The side and rim bounds above often settle a plane against a
+    // spline directly. Only then pay for subdividing the control hull.
+    if !check_contact
+        && tied.is_none()
+        && (shared.is_empty() || apart)
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::plane_hull::prove(a, b, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
     // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
     // strips and bands where a shared edge's pcurve runs across the net's box (no side band
