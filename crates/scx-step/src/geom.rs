@@ -826,10 +826,10 @@ pub(crate) fn cone_datum(s: &geom::Surface) -> Option<Point3> {
 /// and the angle as written. The written normal, `(radius + v tan a)(D(u) - tan a Z)`, is the
 /// reflection's too, so the face's sense stands.
 ///
-/// The nappe is the one the corner farthest from the axis is on. Where the axis at its height is
-/// not `clear` (mm) past the cone, measured square to it (`cos a` times the radius there: at 89
-/// degrees a corner 1 off the cone is 57 off in that radius), or with no corners (the basis of an offset, whose corners are the offset's), the
-/// frame is as written.
+/// The nappe is the one the corner farthest from the axis is on. The frame stays as written
+/// where the axis at that corner's height is not `clear` (mm) past the cone, measured square to
+/// it (`cos a` times the radius there: at 89 degrees a corner 1 off the cone is 57 off in that
+/// radius), and with no corners (the basis of an offset, whose corners are the offset's).
 fn on_corners_nappe(
     frame: Frame,
     radius: f64,
@@ -1586,10 +1586,10 @@ mod tests {
         }
     }
 
-    /// A cone turned onto its other nappe ([`on_corners_nappe`]) only where its face is surely
-    /// there: a corner at the apex, off it along the axis by less than the accuracy, turns
-    /// nothing, on a steep cone or a very flat one. A nearly straight cone that is turned is not
-    /// read as its cylinder: its radius at the written origin is the written one negated.
+    /// A cone is turned onto its other nappe ([`on_corners_nappe`]) only where its face is
+    /// surely there: a corner on the axis past the apex, off the cone by less than the accuracy,
+    /// turns nothing, on a steep cone or a very flat one. A nearly straight cone that is turned
+    /// is not read as its cylinder: its radius at the written origin is the written one negated.
     #[test]
     fn a_cone_turns_to_its_other_nappe_only_past_the_accuracy() {
         let (radius, clear) = (4.0, 1e-3);
