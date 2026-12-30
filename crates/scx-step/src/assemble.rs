@@ -703,14 +703,20 @@ impl<'a> Assembler<'a> {
     /// (row PF2830). An assembly is made under [`Proofs::Prove`] until this is asked.
     ///
     /// What so stands unproved is the caller's to settle. An edge that stands off its face past
-    /// the zone has no fitted pcurve, so [`finish`](Self::finish) refuses the body, or the body's
-    /// check ([`scx_check::check_proved`] at `Scope::Import`, with [`Assembled::proofs`]) finds
-    /// the edge off. Where either happens and a face is a spline's or a procedural surface's
-    /// ([`Self::has_spline_face`], asked before `finish` takes the assembly;
-    /// [`Assembled::left_to_fit`] says it of a body made), feed the same vertices, edges and faces
+    /// the zone has no pcurve within it: [`finish`](Self::finish) refuses the body, or makes it and
+    /// the body's check ([`scx_check::check_proved`] at `Scope::Import`, with
+    /// [`Assembled::proofs`]) tells. So where `finish` refuses for any cause but a stop, or that
+    /// check's list is not empty, whatever it holds, and a face is a spline's or a procedural
+    /// surface's ([`Self::has_spline_face`], asked before `finish` takes the assembly;
+    /// [`Assembled::left_to_fit`] says it of a body made), give the same vertices, edges and faces
     /// to a new assembly under [`Proofs::Prove`] and take what that gives: the edge then records
-    /// the gap it has, or the refusal is a proved one. Never do so after a stop. [`build`](crate::build)
-    /// follows the same rule.
+    /// the gap it has, or the refusal is a proved one. [`build`](crate::build) follows this rule.
+    ///
+    /// Under Sample a solid's shell, with or without such a face, also keeps the sides it was given
+    /// on an estimate of its volume, and where the sign of the volume stays undecided (row PF4357);
+    /// under Defer and Prove that sign is certified. The context owes [`Owed::SolidFacesOut`] for
+    /// it. A caller who does not know which way its faces point, or asks it of
+    /// [`Note::TurnedShell`], assembles under Prove.
     #[must_use]
     pub const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
