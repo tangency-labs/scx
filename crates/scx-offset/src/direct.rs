@@ -1999,12 +1999,10 @@ fn without_corners(
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
-    // And so does a move that closes a flat face between others moved with it (row `PF10121`), and a
-    // wall that passes several folds of a roof or a floor beside it (row `PF11636`).
+    // And so does a move that closes a flat face between others moved with it (row `PF10121`).
     if let Some(asks) = &asks
         && (walked(body, asks, hairs, remaining, cx)?
-            || crate::planar::past_ends(body, asks, remaining, cx.stop)?.is_some()
-            || several_folds(body, asks, remaining, cx)?)
+            || crate::planar::past_ends(body, asks, remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
@@ -2015,6 +2013,29 @@ fn without_corners(
         )?
         .kind();
         return Ok(include(followed(made), prior));
+    }
+    // So does a wall that passes several folds of a roof or a floor beside it (row `PF11636`). It passes no
+    // shoulder there, so one that parts its lump is refused.
+    if let Some(asks) = &asks
+        && several_folds(body, asks, remaining, cx)?
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_looked(body, asks, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        let before = remaining.used();
+        let parted = cx.metered(remaining, |cx| pull::parted(body, asks, &made, cx))?;
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
+        let look = remaining.used() - before;
+        return Ok(include(followed(made), prior + look));
     }
     // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
     // new surfaces meet in one, and the face offset carries them.

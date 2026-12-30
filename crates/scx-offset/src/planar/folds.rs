@@ -222,8 +222,8 @@ fn passes_a_tread(
 ///
 /// # Errors
 ///
-/// [`TopologyChanges`](crate::error::OffsetUnsupported::TopologyChanges) where a stage is refused: its own refusal
-/// names faces the caller does not have;
+/// The first stage's own; [`TopologyChanges`](crate::error::OffsetUnsupported::TopologyChanges) where a later one is
+/// refused, as that names faces the caller does not have; a defect as it is;
 /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
 pub(crate) fn parted(
     body: &Brep,
@@ -241,7 +241,10 @@ pub(crate) fn parted(
         let now = share(&left, part);
         let stage = |cx: &mut Cx<'_>| offset_faces_by(from, &now, Join::Extend, cx);
         let made = counted(budget, cx, stage, |d| Some(&d.report))?;
-        let made = made.map_err(|e| if e.spent() { e } else { topology(asks) })?;
+        let made = made.map_err(|e| {
+            let foreign = done.is_some() && e.declines() && !matches!(e, OffsetError::NoSolid);
+            if foreign { topology(asks) } else { e }
+        })?;
         let mut goes = None;
         if at.is_some() {
             let kept = made
