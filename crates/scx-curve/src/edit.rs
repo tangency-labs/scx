@@ -318,10 +318,10 @@ impl Curve2 {
 
     /// The same curve on the shifted parameter: `p'(t') = p(stretch t' - by)`, where the new
     /// parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the rounding of
-    /// the new coefficients for a line (any stretch), an angle line or an angle wave (stretch
-    /// one: their angle runs at unit rate), a NURBS curve (its knots moved, where none two
-    /// distinct meet) and an `OnChart` (its shift composed); `None` for any other kind or
-    /// case.
+    /// the new coefficients for a line (any stretch), an angle line, angle wave or boost line
+    /// (stretch one: their angle runs at unit rate), a NURBS curve (its knots moved, where
+    /// none two distinct meet) and an `OnChart` (its shift composed); `None` for any other
+    /// kind or case.
     #[must_use]
     pub fn reparametrized(&self, shift: ParamShift) -> Option<Self> {
         let (by, k) = (shift.by, shift.stretch);
@@ -367,7 +367,10 @@ impl Curve2 {
                 .ok()
                 .map(Self::AngleWave)
             }
-            Self::BoostLine(l) if k == 1.0 => Some(Self::BoostLine(l.shifted(by))),
+            Self::BoostLine(l) if k == 1.0 => {
+                let s = l.shifted(by);
+                (s.start().is_finite() && s.other().is_finite()).then_some(Self::BoostLine(s))
+            }
             Self::OnChart(o) => o.reparametrized(shift).ok().map(Self::from),
             Self::Nurbs(n) => shifted_nurbs(n, shift).map(|c| Self::Nurbs(Arc::new(c))),
             _ => None,
@@ -512,6 +515,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn boost_line_reparametrized_rejects_non_finite_overflow() {
+        let boosts = crate::boost_line::Boosts::new(-1.0, 1.0, 2).unwrap();
+        let start_big = crate::boost_line::BoostLine2::new(
+            boosts,
+            crate::AngleAxis::U,
+            -1e308,
+            Sense::Forward,
+            0.0,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(
+            Curve2::BoostLine(start_big).reparametrized(ParamShift::new(1e308)),
+            None
+        );
+        let other_big = crate::boost_line::BoostLine2::new(
+            boosts,
+            crate::AngleAxis::V,
+            0.0,
+            Sense::Forward,
+            1e308,
+            1e10,
+        )
+        .unwrap();
+        assert_eq!(
+            Curve2::BoostLine(other_big).reparametrized(ParamShift::new(-1e300)),
+            None
+        );
     }
 
     #[test]
