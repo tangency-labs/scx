@@ -32,7 +32,7 @@ pub fn with_sheet_filled<K, E>(
     op: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, E>,
 ) -> Result<Done<K>, E> {
     // (an open sheet has no region but the outside)
-    let parts = body.regions().len() > 1 && !body.regions().any(|r| r.is_solid());
+    let parts = body.regions().len() > 1 && !body.regions().any(scx_brep::Region::is_solid);
     if !parts || body.resolution() != cx.doc.resolution() {
         return op(body, cx);
     }
