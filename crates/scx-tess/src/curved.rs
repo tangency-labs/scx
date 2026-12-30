@@ -4574,7 +4574,7 @@ pub(crate) fn refine(
                 && unfolds == 0
                 && matches!(chart, Chart::Warped(_))
             {
-                ladder(s, budget).or_else(|| tiled_core(s, budget))
+                display_panel(s, budget)?
             } else {
                 None
             };
@@ -11146,7 +11146,7 @@ mod tests {
                                 assert_eq!(ladder(&s, &mut exact), Some(tris));
                                 let mut short = Budget::new(budget.used() - 1);
                                 assert!(ladder(&s, &mut short).is_none());
-                                assert_eq!(short.used(), 0);
+                                assert!(short.used() > short.limit());
                                 for p in s.xy.iter_mut().chain(&mut s.uv) {
                                     *p = Point2::new(-p.y, p.x);
                                 }
@@ -11206,6 +11206,27 @@ mod tests {
         s
     }
     #[test]
+    fn a_short_budget_does_not_select_another_panel() {
+        for s in [
+            ladder_ring(51, 1, 0., 1., true),
+            panel_points(25, true, 0., 1.),
+        ] {
+            let mut unlimited = Budget::unlimited();
+            let chosen = display_panel(&s, &mut unlimited).unwrap().unwrap();
+            let mut exact = Budget::new(unlimited.used());
+            assert_eq!(display_panel(&s, &mut exact), Ok(Some(chosen)));
+            for limit in [0, unlimited.used() / 2, unlimited.used() - 1] {
+                let mut short = Budget::new(limit);
+                assert_eq!(
+                    display_panel(&s, &mut short),
+                    Err(TessError::Exhausted { limit })
+                );
+                assert!(short.used() > short.limit());
+            }
+        }
+    }
+
+    #[test]
     fn tilted_grid_keeps_the_boundary_and_covers_the_rectangle_once() {
         for size in [25usize, 41, 64] {
             for (shift, scale) in [(0., 1.), (-16., 0.125), (1e6, 16.)] {
@@ -11244,7 +11265,7 @@ mod tests {
                     assert_eq!(tiled_core(&s, &mut tight), Some(tris));
                     let mut short = Budget::new(cost.used() - 1);
                     assert!(tiled_core(&s, &mut short).is_none());
-                    assert_eq!(short.used(), 0);
+                    assert!(short.used() > short.limit());
                 }
             }
         }
@@ -13573,6 +13594,19 @@ mod tests {
     }
 }
 
+/// A failed applicability test leaves the general triangulator available.
+/// A failed charge ends the request. Never switch triangulations on an
+/// insufficient budget, even if the other triangulation would be cheaper.
+fn display_panel(s: &Points, budget: &mut Budget) -> Result<Option<Vec<[u32; 3]>>, TessError> {
+    let mut work = Budget::new(budget.remaining());
+    let mut choice = ladder(s, &mut work);
+    if choice.is_none() && work.used() <= work.limit() {
+        choice = tiled_core(s, &mut work);
+    }
+    budget.charge(work.used())?;
+    Ok(choice)
+}
+
 /// A complete interior rectangle of grid points, separated from every
 /// existing trim. The perimeter is a hole in the temporary CDT of the
 /// fringe only. The original constraint list used for all subsequent
@@ -13682,16 +13716,6 @@ fn tiled_core(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
             ]);
         }
     }
-    let mut local = Budget::new(budget.remaining());
-    let mut tris = Triangulation::new(&fringe, &sides, Lenient::No, &mut local)
-        .ok()?
-        .triangles()
-        .ok()?;
-    for t in &mut tris {
-        for k in t {
-            *k = *old.get(*k as usize)?;
-        }
-    }
     // Also require a regular chart in the original coordinates and
     // no orientation reversal in its constrained fringe.
     let uv = s.uv.get(*starts.first()?..*starts.first()? + nx)?;
@@ -13708,6 +13732,15 @@ fn tiled_core(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
             return None;
         }
     }
+    let mut tris = Triangulation::new(&fringe, &sides, Lenient::No, budget)
+        .ok()?
+        .triangles()
+        .ok()?;
+    for t in &mut tris {
+        for k in t {
+            *k = *old.get(*k as usize)?;
+        }
+    }
     for &[a, b, c] in &tris {
         if scx_num::predicates::orient2d(
             *s.uv.get(a as usize)?,
@@ -13719,7 +13752,7 @@ fn tiled_core(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
         }
     }
     let count = 2 * (nx - 1) * (ny - 1);
-    local.charge(u64::try_from(count).ok()?).ok()?;
+    budget.charge(u64::try_from(count).ok()?).ok()?;
     tris.reserve(count);
     for y in 1..ny {
         for x in 1..nx {
@@ -13728,8 +13761,6 @@ fn tiled_core(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
             tris.extend([[a, a + 1, c + 1], [a, c + 1, c]]);
         }
     }
-    budget.charge(local.used()).ok()?;
-
     Some(tris)
 }
 
@@ -13771,7 +13802,11 @@ fn ladder(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
     {
         return None;
     }
-    ladder_along(s, n, budget, false).or_else(|| ladder_along(s, n, budget, true))
+    let first = ladder_along(s, n, budget, false);
+    if first.is_some() || budget.used() > budget.limit() {
+        return first;
+    }
+    ladder_along(s, n, budget, true)
 }
 
 /// Candidate generation can use either pair of coordinate directions.
@@ -13963,9 +13998,6 @@ fn ladder_along(s: &Points, n: usize, budget: &mut Budget, across: bool) -> Opti
             flip.join(a, &mut tris, &mut sides)?;
             pending.extend([side_of(u, m), side_of(v, k), side_of(u, k), side_of(v, m)]);
         }
-    }
-    if ((tris.len() + cost) as u64) > budget.remaining() {
-        return None;
     }
     budget.charge((tris.len() + cost) as u64).ok()?;
     Some(tris)

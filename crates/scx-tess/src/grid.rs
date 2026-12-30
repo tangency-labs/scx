@@ -4004,7 +4004,7 @@ impl Grid {
         budget: &Budget,
     ) -> Result<(), f64> {
         if let Some(laid) = self.lines.as_deref() {
-            if let Some(lines) = self.matched_lines(&laid.lines, s, budget) {
+            if let Some(lines) = self.matched_lines(&laid.lines, s) {
                 return Self::crossings(&lines, surface, s, budget);
             }
             return Self::crossings(&laid.lines, surface, s, budget);
@@ -4103,12 +4103,7 @@ impl Grid {
     // least twice as many segments along the chart as the grid does,
     // offer extra rows. Bound the total candidate count by twice
     // the boundary size. Keep all original lines and triangle tests.
-    fn matched_lines(
-        &self,
-        lines: &[Vec<f64>; 2],
-        s: &Points,
-        budget: &Budget,
-    ) -> Option<[Vec<f64>; 2]> {
+    fn matched_lines(&self, lines: &[Vec<f64>; 2], s: &Points) -> Option<[Vec<f64>; 2]> {
         if self.thinned.is_some()
             || self.ask.is_set()
             || !self.creases.is_empty()
@@ -4155,9 +4150,7 @@ impl Grid {
         let inner = n.checked_mul(along)?.checked_sub(1)?;
         let rows = (m + 1).checked_mul(across)?.checked_sub(1)?;
         let points = inner.checked_mul(rows)?;
-        if points > s.segments.len().checked_mul(2)?
-            || points as f64 > (budget.remaining() as f64).min(MAX_POINTS)
-        {
+        if points > s.segments.len().checked_mul(2)? || points as f64 > MAX_POINTS {
             return None;
         }
         let divide = |lines: &[f64], parts: usize| -> Option<Vec<f64>> {
@@ -6786,6 +6779,38 @@ mod tests {
         assert!((5e-7..=MERGE * chord).contains(&delta), "{delta}");
         assert_eq!(lines(0.249 * chord), Some((6, 0.249 * chord)));
         assert_eq!(lines(0.25 * chord), None);
+    }
+
+    #[test]
+    fn a_short_budget_does_not_select_another_panel_lattice() {
+        let surface = Surface::Nurbs(Arc::new(quarter_arcs(|_, xy, w| (xy, w))));
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let mut grid = Grid::over_box(&surface, box_, &spec).unwrap();
+        grid.lines = Some(Arc::new(Laid {
+            chart: grid.chart(&surface),
+            scale_free: true,
+            lines: [
+                (0..=16).map(|k| f64::from(k) / 16.).collect(),
+                vec![0., 0.5, 1.],
+            ],
+        }));
+        let mut s = Points::default();
+        for k in 0..=32 {
+            s.uv.push(Point2::new(f64::from(k) / 32., 0.));
+        }
+        for k in (0..=32).rev() {
+            s.uv.push(Point2::new(f64::from(k) / 32., 1.));
+        }
+        s.rings.push((0, 66));
+        s.segments.extend((0..66).map(|i| [i, (i + 1) % 66]));
+        s.at.extend(s.uv.iter().map(|&p| surface.point(p)));
+        s.pole.resize(66, false);
+        // The original 15 sites fit, the 31 matched to the two rims do not.
+        assert_eq!(grid.lattice(&surface, &mut s, &Budget::new(15)), Err(31.));
+        assert_eq!(s.uv.len(), 66);
+        assert!(grid.lattice(&surface, &mut s, &Budget::new(31)).is_ok());
+        assert_eq!(s.uv.len(), 97);
     }
 
     /// PF8632: a cone's net, its section four arcs on double knots, has an apex that is one point
