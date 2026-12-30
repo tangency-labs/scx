@@ -35,6 +35,8 @@ pub(super) fn scan(
     Ok(found)
 }
 
+pub(super) mod transverse;
+
 /// A blend beyond the end of a cylinder (#798). Read the cylinder's
 /// axial extent on the trim itself: pulling a space arc's box through
 /// a tilted frame can carry the cylinder far past its end. Cut only
