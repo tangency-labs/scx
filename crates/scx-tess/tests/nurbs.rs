@@ -1613,6 +1613,8 @@ fn parallel_display_replays_the_serial_budget_and_mesh() {
         let mut cache = DisplayCache::default();
         for body in [
             bumped().0,
+            creased_pair(1e-4).0,
+            creased_pair(1e-6).0,
             nurbs_one_wall(Kind::Cylinder),
             nurbs_one_wall(Kind::Sphere),
             bumped().0,

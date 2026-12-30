@@ -80,7 +80,7 @@ impl Checks {
         // For moderate charts retain all corner inputs through refinement.
         // On larger charts use the compact initial row index below.
         if s.shape.is_none()
-            && (matches!(bounds, Bounds::Analytic { .. }) || matches!(surface, Surface::Nurbs(_)))
+            && matches!(bounds, Bounds::Analytic { .. })
             && (MIN_SITES..=s.interior.allowance.min(PATCH_SITES)).contains(&s.uv.len())
             && s.segments.len() <= 2 * s.uv.len()
         {
@@ -125,27 +125,6 @@ impl Checks {
             .filter(|_| &self.surface == surface)
     }
 
-    // A finer snapshot can retain many subdivisions that a coarser
-    // request no longer needs. Only prefer it if the majority of its
-    // sampled failed readings is still relevant. This is purely a
-    // selection heuristic. Pass::get verifies every individual reuse.
-    pub(crate) fn relevant(&self, chord: f64) -> bool {
-        let Some(p) = self.patch.as_ref() else {
-            return false;
-        };
-        let mut balance = 0i32;
-        for r in p.tests.iter().step_by(p.tests.len().div_ceil(256).max(1)) {
-            if r.leans.is_none() {
-                balance += if r.limits.accepts(chord * (1. + SLACK)) {
-                    1
-                } else {
-                    -1
-                };
-            }
-        }
-        balance > 0
-    }
-
     pub(super) fn has_patch(&self) -> bool {
         self.patch.is_some()
     }
@@ -153,10 +132,11 @@ impl Checks {
     // Geometry and every bound except the chord must still agree. Each
     // stored reading carries its own interval of equivalent chord limits.
     fn compatible(&self, mut next: Bounds) -> bool {
-        let (
-            Bounds::Analytic { chord: old, .. } | Bounds::Sampled { chord: old, .. },
-            Bounds::Analytic { chord, .. } | Bounds::Sampled { chord, .. },
-        ) = (self.bounds, &mut next);
+        let (Bounds::Analytic { chord: old, .. }, Bounds::Analytic { chord, .. }) =
+            (self.bounds, &mut next)
+        else {
+            return false;
+        };
         *chord = old;
         self.bounds == next
     }
@@ -312,7 +292,6 @@ impl Checks {
 }
 
 pub(crate) struct Samples<'a> {
-    basis: Option<crate::fast_jet::Reader<'a>>,
     surface: &'a Surface,
     old: Option<Arc<Checks>>,
     index: usize,
@@ -332,7 +311,6 @@ impl<'a> Samples<'a> {
             .map_or(0, |v| v.first);
         Self {
             surface,
-            basis: None,
             old,
             index,
         }
@@ -362,11 +340,7 @@ impl<'a> Samples<'a> {
         }
         s.push(
             uv,
-            known.unwrap_or_else(|| {
-                self.basis
-                    .get_or_insert_with(|| crate::fast_jet::Reader::new(self.surface))
-                    .point(uv)
-            }),
+            known.unwrap_or_else(|| self.surface.point(uv)),
             None,
             false,
         );
@@ -443,7 +417,6 @@ struct Patch {
     sites: Vec<Site>,
     rows: usize,
     segments: Vec<[u32; 2]>,
-    rims: Vec<[u32; 2]>,
     heads: Vec<u16>,
     tests: Vec<Reading>,
     size: f64,
@@ -482,7 +455,9 @@ impl Pass {
     pub(super) fn take(s: &Points, initial: &mut Option<Arc<Checks>>, size: f64) -> Option<Self> {
         initial.as_ref()?.patch.as_ref()?;
         let mut next = Arc::try_unwrap(initial.take()?).ok()?;
-        let (Bounds::Analytic { chord, .. } | Bounds::Sampled { chord, .. }) = next.bounds;
+        let Bounds::Analytic { chord, .. } = next.bounds else {
+            return None;
+        };
         let old = s
             .interior
             .previous
@@ -492,9 +467,6 @@ impl Pass {
         let limit = s.interior.allowance.min(PATCH_SITES);
         let patch = next.patch.as_mut()?;
         patch.segments.clone_from(&s.segments);
-        if matches!(next.bounds, Bounds::Sampled { .. }) {
-            patch.rims = super::boundary_sides(s);
-        }
         patch.size = size;
         patch.rows = s.uv.len().min(limit);
         patch.tests.reserve((3 * s.uv.len()).min(limit * 3));
@@ -565,15 +537,13 @@ impl Pass {
             for (i, site) in p.sites.iter().enumerate().skip(start) {
                 let found = (if prev.sites.get(i) == Some(site) {
                     Some(i as u32)
-                } else if site.constrained && matches!(self.next.bounds, Bounds::Analytic { .. }) {
+                } else if site.constrained {
                     None
                 } else {
                     self.index.find(prev, site.uv)
                 })
                 .filter(|&j| {
-                    (!site.constrained
-                        || (self.same_wire && i == j as usize)
-                        || matches!(self.next.bounds, Bounds::Sampled { .. }))
+                    (!site.constrained || (self.same_wire && i == j as usize))
                         && (!site.pole || p.size == prev.size)
                         && prev.sites.get(j as usize) == Some(site)
                 });
@@ -586,29 +556,6 @@ impl Pass {
         let prev = self.old.as_ref()?.patch.as_ref()?;
         let [a, b, c] = t;
         let id = |v: u32| self.earlier.get(v as usize).copied();
-        if matches!(self.next.bounds, Bounds::Sampled { .. }) {
-            // The identical corner may be on a different wire after a trim.
-            // Compare actual boundary membership in both triangulations.
-            let p = self.next.patch.as_ref()?;
-            let [x, y, z] = [u32::from(id(a)?), u32::from(id(b)?), u32::from(id(c)?)];
-            let mut constrained = 0;
-            for j in [x, y, z] {
-                let v = prev.sites.get(j as usize)?;
-                if v.pole {
-                    return None;
-                }
-                constrained += usize::from(v.constrained);
-            }
-            if constrained >= 2 {
-                for ([i, j], [k, l]) in [([a, b], [x, y]), ([b, c], [y, z]), ([c, a], [z, x])] {
-                    if p.rims.binary_search(&[i.min(j), i.max(j)]).is_ok()
-                        != prev.rims.binary_search(&[k.min(l), k.max(l)]).is_ok()
-                    {
-                        return None;
-                    }
-                }
-            }
-        }
         let mut at = *prev.heads.get(usize::from(id(a)?))?;
         let tail = [id(b)?, id(c)?];
         // A high-valence pole cannot make lookup quadratic. A longer
@@ -635,14 +582,6 @@ impl Pass {
         None
     }
     pub(super) fn keep(&mut self, t: [u32; 3], read: &Read, limits: Limits) {
-        // A displayed gap at a wire is not the chord used for refinement.
-        // Reuse only the actual bend decisions observed by Grid::bound_in.
-        if matches!(self.next.bounds, Bounds::Sampled { .. })
-            && matches!(read, Read::Fails)
-            && !limits.failed.is_finite()
-        {
-            return;
-        }
         let Some(p) = self.next.patch.as_mut() else {
             return;
         };

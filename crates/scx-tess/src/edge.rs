@@ -404,7 +404,6 @@ pub(crate) fn sample_edge_for(
     let mut pin_len = f64::INFINITY;
     let mut section = false;
     let mut param_steps = Vec::new();
-    let mut later = Vec::new();
     let mut breaks = Vec::new();
     // A plane sets no length limit (face_need), has no curved display
     // rule and needs no grid. Skip its loop search even on a rim shared
@@ -415,18 +414,6 @@ pub(crate) fn sample_edge_for(
         // mesh keeps the pin's size, which reads the two directions apart already.
         if !grids.is_some_and(|g| g.most().is_finite())
             && let Some(arc) = crate::curved::RingGrid::of(u.face(), spec)
-                .and_then(|grid| grid.length(curve, u.geom()))
-        {
-            face_len = face_len.min(arc);
-            continue;
-        }
-        if let UseGeom::Pcurve {
-            curve: scx_curve::Curve2::AngleLine(l),
-            ..
-        } = u.geom()
-            && l.axis() == scx_curve::AngleAxis::U
-            && l.rate() == 0.
-            && let Some(arc) = crate::curved::RingGrid::strip(u.face(), spec)
                 .and_then(|grid| grid.length(curve, u.geom()))
         {
             face_len = face_len.min(arc);
@@ -512,14 +499,6 @@ pub(crate) fn sample_edge_for(
                     // A cell along the pcurve with no bound (a grid whose cells are bounded
                     // when read, [`Cells::OnAsk`]): the grid bounded whole, as before, which
                     // falls back from a merged net to the face's own or is none.
-                    if let Some(g) = grids.and_then(|g| g.of(u.face(), spec))
-                        && let Some(most) = grid::whole_limit(g, curve, lo, hi)
-                    {
-                        let found = g.crease_params(curve, lo, hi).ok_or_else(refused)?;
-                        breaks.extend(found);
-                        later.push((g, curve, Step { lo, hi, most }));
-                        continue;
-                    }
                     let whole;
                     let steps = if let Some((cache, _)) = previous.as_mut() {
                         cache
@@ -581,7 +560,6 @@ pub(crate) fn sample_edge_for(
         hi,
         &need,
         budget,
-        &later,
         wires.as_mut().map(|w| (w, id)),
         |params| {
             let (cache, rank) = previous.as_mut()?;
@@ -614,37 +592,13 @@ pub(crate) fn sample_edge_for(
         out.chord = chord;
         return Ok(out);
     }
-    let raw = out.chord.mm();
-    if !clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
-        return Err(TessError::Refused(TessRefusal::LoopTooSmall {
+    if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
+        Ok(out)
+    } else {
+        Err(TessError::Refused(TessRefusal::LoopTooSmall {
             edge: edge_index(id),
-        }));
+        }))
     }
-    // Snapping end samples to vertices can spend one resolution zone.
-    // Charge that motion only on an edge where it actually pushes the
-    // reported chord past the target. Re-evaluate the whole edge once,
-    // including the size field and the same end repair, on both faces.
-    let room = (need.chord - need.zone).next_down();
-    if raw <= need.chord && out.chord.mm() > need.chord && room > 0. {
-        stop.check()?;
-        let tighter = Need {
-            chord: room,
-            ..need
-        };
-        let mut next = samples_with(curve, lo, hi, &tighter, budget, &later, None, |_| None)
-            .map_err(|e| e.on_edge(edge_index(id)))?;
-        if spec.size_field().is_some() {
-            let at = next.params.iter().copied().zip(next.points.iter().copied());
-            (next.params, next.points) =
-                grade(|t| curve.point(t), lo, hi, at, &spec.ask(), budget, stop)?;
-        }
-        if clear_ends(&mut next, &ends, tighter.least, |t| curve.point(t))
-            && next.chord.mm() < out.chord.mm()
-        {
-            return Ok(next);
-        }
-    }
-    Ok(out)
 }
 
 /// How near two parameters of `curve` over `[lo, hi]` are one place of it but for rounding:
@@ -1239,7 +1193,7 @@ fn samples(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<EdgeSamples, CurveSampleError> {
-    samples_with(curve, lo, hi, need, budget, &[], None, |_| None)
+    samples_with(curve, lo, hi, need, budget, None, |_| None)
 }
 
 fn samples_with(
@@ -1248,7 +1202,6 @@ fn samples_with(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
-    later: &[(&Grid, &scx_curve::Curve2, Step)],
     memo: Option<(&mut Wires, EdgeId)>,
     previous: impl FnOnce(&[f64]) -> Option<Vec<Point3>>,
 ) -> Result<EdgeSamples, CurveSampleError> {
@@ -1290,36 +1243,12 @@ fn samples_with(
         _ => 0.0,
     };
     let near = 1e-9 * span;
-    // Keep every original partition boundary if *any* rule could
-    // require a split, including those from the other incident face.
-    let mut exact = Vec::new();
-    let mut steps = need.param_steps.as_slice();
-    let must_split = if later.is_empty() {
-        !steps.is_empty()
-    } else if plan.pieces.iter().all(|p| {
-        let mut least = least_step(steps, p.lo, p.hi);
-        for (_, _, s) in later {
-            if s.lo < p.hi && p.lo < s.hi {
-                least = least.min(s.most);
-            }
-        }
-        whole((p.hi - p.lo) / least).is_ok_and(|n| n <= p.count)
-    }) {
-        false
-    } else {
-        exact.extend_from_slice(steps);
-        for &(grid, c, s) in later {
-            exact.extend(grid::steps(grid, c, s.lo, s.hi).ok_or(CurveSampleError::NoBound)?);
-        }
-        steps = &exact;
-        true
-    };
-    if must_split {
+    if !need.param_steps.is_empty() {
         // More segments than the curve's own need: its chord bound still holds, each step
         // inside one it holds for.
         let mut pieces = Vec::with_capacity(plan.pieces.len());
         for p in plan.pieces {
-            stepped(p, steps, near, &mut pieces)?;
+            stepped(p, &need.param_steps, near, &mut pieces)?;
         }
         plan.pieces = pieces;
     }

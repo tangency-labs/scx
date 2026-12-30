@@ -1105,8 +1105,6 @@ fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2,
 /// grid are borrowed for the memo's whole life, so it never outlives them or sees another
 /// face's; it is never keyed by a net's address (a net read anew can reuse a freed one's).
 pub(crate) struct OnFace<'g> {
-    ends: crate::curved::Ends<'g>,
-    pub(crate) tests: crate::curved::Comparisons,
     grid: &'g Grid,
     surface: &'g Surface,
     boxes: Mutex<HashMap<[u64; 4], Option<Bend>, crate::memo::WordState>>,
@@ -1140,15 +1138,7 @@ impl OnFace<'_> {
 
     /// The same test with the failed limit retained.
     pub(crate) fn check(&self, t: &Corners) -> Result<Held, Miss> {
-        self.check_for(t, false)
-    }
-
-    /// Shaping can replace or discard any of its trial facets. Test the corner
-    /// turn on the retained triangulation in `curved::refine` in that case.
-    pub(crate) fn check_for(&self, t: &Corners, shaping: bool) -> Result<Held, Miss> {
         self.grid.bound_in(
-            (!shaping).then_some(&self.ends),
-            &self.tests,
             self.surface,
             t,
             &self.boxes,
@@ -1931,15 +1921,6 @@ fn fold_site(sampled: bool, mode: Proofs) -> Option<Basis> {
 }
 
 impl Grid {
-    /// The sampled lattice is the relevant work estimate for broad
-    /// trimmed panels even on supporting nets with few controls.
-    pub(crate) fn lattice_sites(&self) -> usize {
-        self.lines.as_ref().map_or(0, |laid| {
-            let [u, v] = &laid.lines;
-            u.len().saturating_mul(v.len())
-        })
-    }
-
     /// A sampled grid's one size of its face (the pin's `mesher::size::face_size`, the
     /// lattice side cap [`crate::sampled::side_cap`]): infinite for a flat net, `None` for a
     /// proved grid. The longest segment the Sample arm of the face's edges takes
@@ -2034,34 +2015,7 @@ impl Grid {
         // perf: the lines are read on every sampled face, flat or not, and cost reads even
         // where the mesh is the old even lattice's: 4542's fluted wall +0.06G, 4431's
         // tapered text +0.08G, 003's thread +0.04G under Sample (71 bodies: 2.81G -> 2.24G).
-        // Keep the chart and candidate rows in the coordinates of the
-        // support when a moving trim covers most of the domain. The
-        // original trim still decides membership and final checks.
-        let domain = {
-            let d = net.domain();
-            let (l, h) = (d.min(), d.max());
-            if !mode.samples()
-                && matches!(surface, Surface::Nurbs(_))
-                && creases.is_empty()
-                && !flat
-                && limits.angle.is_none()
-                && spec.size_field().is_none()
-            {
-                // Treat the directions independently. Splitting a trim into
-                // narrow panels in one direction does not require the grid
-                // to follow the other boundary as it moves. Only extend a
-                // line family over its own domain. Trimming and every
-                // sag, orientation and closure test remain local to the face.
-                let u = (hi.x - lo.x) * 2. >= h.x - l.x && l.x <= lo.x && hi.x <= h.x;
-                let v = (hi.y - lo.y) * 2. >= h.y - l.y && l.y <= lo.y && hi.y <= h.y;
-                (
-                    Point2::new(if u { l.x } else { lo.x }, if v { l.y } else { lo.y }),
-                    Point2::new(if u { h.x } else { hi.x }, if v { h.y } else { hi.y }),
-                )
-            } else {
-                (lo, hi)
-            }
-        };
+        let domain = (lo, hi);
         let keep = previous.filter(|old| {
             limits.angle.is_none()
                 && old.domain == domain
@@ -3218,8 +3172,6 @@ impl Grid {
     /// ([`OnFace::bound`]).
     pub(crate) fn on_face<'g>(&'g self, surface: &'g Surface) -> OnFace<'g> {
         OnFace {
-            ends: crate::curved::Ends::new(surface),
-            tests: crate::curved::Comparisons::new(),
             grid: self,
             surface,
             boxes: Mutex::default(),
@@ -3252,8 +3204,6 @@ impl Grid {
 
     fn bound_in(
         &self,
-        ends: Option<&crate::curved::Ends<'_>>,
-        tests: &crate::curved::Comparisons,
         surface: &Surface,
         t: &Corners,
         boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, crate::memo::WordState>>,
@@ -3318,14 +3268,6 @@ impl Grid {
             // bend decides; the sag shown carries a boundary corner's edge gap, which no point
             // inside mends (PF3956, the pin's #18432), and the corners' own gaps, read whole
             // (PF4015).
-            if !folded
-                && leans(up, n)
-                && matches!(surface, Surface::Nurbs(_))
-                && let Some(ends) = ends
-                && crate::curved::inside_turn(ends, t, n)
-            {
-                return Err(Miss::new(Check::Fold));
-            }
             let sag =
                 crate::sampled::sag_read(surface, t, jet.as_ref(), Some(sides), jets, side_at)
                     .ok_or(Miss::new(Check::Unresolved))?;
@@ -3341,10 +3283,7 @@ impl Grid {
                     })
                     .ok_or_else(|| Miss::over(Check::FoldFloor, seen(sag.bend), self.fold_floor));
             }
-            let bend = seen(sag.bend);
-            let held_here = bend <= self.chord * (1.0 + SLACK);
-            tests.include(bend, held_here);
-            return held_here
+            return (seen(sag.bend) <= self.chord * (1.0 + SLACK))
                 .then(|| held(seen(sag.shown).max(sag.edge)))
                 .ok_or_else(|| Miss::over(Check::SampledChord, seen(sag.bend), self.chord));
         }
@@ -3804,39 +3743,6 @@ impl Grid {
                     } else {
                         1
                     };
-                    // On adjacent narrow panels the same transverse bend
-                    // crosses many mandatory constraints. Start with the
-                    // first subdivision that each constraint's own middle
-                    // requires. The ordinary triangle readings follow.
-                    let n = if self.sampled
-                        && self.creases.len() > 1
-                        && n <= 4
-                        && self.chord > 0.
-                        && matches!(surface, Surface::Nurbs(_))
-                    {
-                        let mut prev = surface.point(p);
-                        let mut fail = false;
-                        for j in 0..n {
-                            let f = |i: f64| c.point(a + (b - a) * i / f64::from(n));
-                            let end = surface.point(f(f64::from(j + 1)));
-                            let center = f(f64::from(j) + 0.5);
-                            let delta = surface.point(center) - prev.midpoint(end);
-                            if surface
-                                .normal(center, [Approach::Above; 2])
-                                .is_some_and(|normal| {
-                                    delta.dot(normal.as_vec()).abs()
-                                        > self.chord * crate::sampled::SEEN
-                                })
-                            {
-                                fail = true;
-                                break;
-                            }
-                            prev = end;
-                        }
-                        if fail { n * 2 } else { n }
-                    } else {
-                        n
-                    };
                     // The stretch's first point is its end; each later stop is a point.
                     let first = u32::from(k == 0);
                     for j in first..n {
@@ -4003,9 +3909,6 @@ impl Grid {
         budget: &Budget,
     ) -> Result<(), f64> {
         if let Some(laid) = self.lines.as_deref() {
-            if let Some(lines) = self.matched_lines(&laid.lines, s, budget) {
-                return Self::crossings(&lines, surface, s, budget);
-            }
             return Self::crossings(&laid.lines, surface, s, budget);
         }
         let most = (budget.remaining() as f64).min(MAX_POINTS);
@@ -4095,96 +3998,6 @@ impl Grid {
             }
         }
         Ok(())
-    }
-
-    // A long thin chart may have two densely sampled boundaries
-    // but few interior sites across the gap. If both sides have at
-    // least twice as many segments along the chart as the grid does,
-    // offer extra rows. Bound the total candidate count by twice
-    // the boundary size. Keep all original lines and triangle tests.
-    fn matched_lines(
-        &self,
-        lines: &[Vec<f64>; 2],
-        s: &Points,
-        budget: &Budget,
-    ) -> Option<[Vec<f64>; 2]> {
-        if self.thinned.is_some()
-            || self.ask.is_set()
-            || !self.creases.is_empty()
-            || s.rings.len() != 1
-            || s.pole.contains(&true)
-            || !s.guides.is_empty()
-        {
-            return None;
-        }
-        let axis = usize::from(lines[0].len() < lines[1].len());
-        let n = lines.get(axis)?.len().checked_sub(1)?;
-        let m = lines.get(1 - axis)?.len().checked_sub(2)?;
-        if m == 0 || n < 8usize.checked_mul(m + 1)? || n.checked_mul(m.max(4))? > s.segments.len() {
-            return None;
-        }
-        let p = *lines.get(1 - axis)?.first()?;
-        let q = *lines.get(1 - axis)?.last()?;
-        let mut count = [0usize; 2];
-        for &[a, b] in &s.segments {
-            let at = |i: u32| {
-                s.uv.get(i as usize)
-                    .map(|uv| if axis == 0 { uv.y } else { uv.x })
-            };
-            let (x, y) = (at(a)?, at(b)?);
-            if x == p && y == p {
-                count[0] += 1;
-            }
-            if x == q && y == q {
-                count[1] += 1;
-            }
-        }
-        if count.iter().any(|&v| v < 2 * n) {
-            return None;
-        }
-        // Match the sampling already present on opposite sides, with
-        // bounded work. A single row between two dense rims otherwise
-        // sends both rows of triangles into serial edge refinement.
-        let along = if m == 1 {
-            (count[0].min(count[1]) / n).min(3)
-        } else {
-            2
-        };
-        let across = if m == 1 && along > 2 { 2 } else { 1 };
-        let inner = n.checked_mul(along)?.checked_sub(1)?;
-        let rows = (m + 1).checked_mul(across)?.checked_sub(1)?;
-        let points = inner.checked_mul(rows)?;
-        if points > s.segments.len().checked_mul(2)?
-            || points as f64 > (budget.remaining() as f64).min(MAX_POINTS)
-        {
-            return None;
-        }
-        let divide = |lines: &[f64], parts: usize| -> Option<Vec<f64>> {
-            if parts == 1 {
-                return Some(lines.to_vec());
-            }
-            let mut out = Vec::with_capacity((lines.len() - 1) * parts + 1);
-            for &[lo, hi] in lines.array_windows::<2>() {
-                out.push(lo);
-                for i in 1..parts {
-                    let x = if parts == 2 {
-                        lo.midpoint(hi)
-                    } else {
-                        lo + (hi - lo) * (i as f64 / parts as f64)
-                    };
-                    if !(*out.last()? < x && x < hi) {
-                        return None;
-                    }
-                    out.push(x);
-                }
-            }
-            out.push(*lines.last()?);
-            Some(out)
-        };
-        let mut out = [Vec::new(), Vec::new()];
-        *out.get_mut(axis)? = divide(lines.get(axis)?, along)?;
-        *out.get_mut(1 - axis)? = divide(lines.get(1 - axis)?, across)?;
-        Some(out)
     }
 
     /// A sampled grid's lattice ([`Grid::lattice`]): the inner crossings of its lines
@@ -4561,25 +4374,6 @@ fn from_bounds(grid: &Grid, j: &CurveJet2<1, Ivl>) -> Option<f64> {
             .as_deref()
             .map_or(step, |laid| step.max(lined_step(laid, j))),
     )
-}
-
-/// One enclosure over the entire interval, for a sampled grid.
-/// This can only prove that the wire already meets the face's UV rule.
-/// If it cannot, the ordinary per-piece bounds decide.
-pub(crate) fn whole_limit(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Option<f64> {
-    if !grid.sampled || grid.lines.is_none() || !matches!(curve, scx_curve::Curve2::Nurbs(_)) {
-        return None;
-    }
-    let j = curve.enclose_jet_over(lo, hi);
-    let valid = |a: Ivl| a.lo.is_finite() && a.hi.is_finite() && a.lo <= a.hi;
-    if ![j.point.x, j.point.y, j.d[0].x, j.d[0].y]
-        .into_iter()
-        .all(valid)
-    {
-        return None;
-    }
-    let most = from_bounds(grid, &j)?;
-    (most > 0. && most.is_finite()).then_some(most)
 }
 
 /// A pcurve's first family of interval enclosures depends only on
