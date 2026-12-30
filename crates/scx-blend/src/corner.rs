@@ -5119,6 +5119,9 @@ pub(crate) fn smooth_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
 pub(crate) enum CapOn {
     /// Square to the edge.
     Square,
+    /// Square to the edge at the tip of a gap, where a support's next edge touches the round's
+    /// and runs back beside it ([`crate::free_cap::in_gap`]): the support runs on past the vertex.
+    Gap,
     /// Square to the edge, or holding a support's crease at the vertex ([`held`]): a smooth
     /// End's.
     Held,
@@ -5220,6 +5223,10 @@ pub(crate) fn missed_side_cap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Cap>, Halt> {
+    // an end face that touches a support at the vertex cuts neither rail (scx issue 2833)
+    if let Some(cap) = crate::free_cap::in_gap(body, plan, (v, e), budget, stop)? {
+        return Ok(Some(cap));
+    }
     match missed_side(body, plan, v, e, budget, stop) {
         Ok(cap) => Ok(Some(cap)),
         Err(None) => Ok(None),
@@ -6342,7 +6349,7 @@ pub(crate) fn cap_by(
     // the proofs owed for the retries taken on the way (the field's docs)
     let mut retried = Vec::new();
     let along = match &on {
-        CapOn::Square => None,
+        CapOn::Square | CapOn::Gap => None,
         // a crease of a support at the vertex that leans over the round is held by the cap
         // (the pin's `end_cap`), the rails crossing that plane as on a slanted one (PF973)
         CapOn::Held => {
@@ -6505,7 +6512,12 @@ pub(crate) fn cap_by(
         // Its continuation to the foot is a new spoke, like a lean.
         // On an end face's plane, a support that runs on past the vertex, its edge there away
         // from the round: the plane cuts it in a new line on the round's side (row PF6777).
+        // At a gap's tip the edge runs back along the round's own: the plane cuts the support in a
+        // new line on the round's side too (scx issue 2833).
         } else if lean > LEAN
+            || (matches!(cap_on, CapOn::Gap)
+                && lean < 0.0
+                && tau.cross(out).length() <= crate::free_cap::TOUCH)
             || (matches!(cap_on, CapOn::End(_))
                 && crate::free_cap::into_support(body, face, e, v)
                     .is_some_and(|into| tau.dot(into) < -LEAN))
@@ -6550,7 +6562,7 @@ pub(crate) fn cap_by(
         plane: Surface::Plane(Plane::new(frame)),
         on: match on {
             CapOn::End(p) => Some(p.face),
-            CapOn::Square | CapOn::Held | CapOn::Tangent(_) => None,
+            CapOn::Square | CapOn::Gap | CapOn::Held | CapOn::Tangent(_) => None,
         },
         tilted: matches!(on, CapOn::Tangent(_)),
         wall: None,

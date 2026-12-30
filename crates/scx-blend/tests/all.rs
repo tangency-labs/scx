@@ -246,6 +246,7 @@ mod g2_pocket_floor;
 mod g2_round_over_hole;
 mod g2_turn_mitre;
 mod gable_rim_turn;
+mod gap_tip;
 mod geom;
 mod grazing;
 mod groove_ball_junction;

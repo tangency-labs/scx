@@ -155,11 +155,18 @@ fn unwalked_cap(
     // tangent along a support's side edge to the plane square to the edge, the round's
     // ledge on that plane (row PF6133); else the cut by the end face
     if c.others().len() <= 2 {
-        let curved = plain_end(body, e, c.others())
-            .and_then(|(end, _)| body.face(end))
-            .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
-        return if curved {
-            Ok(on_tangent_plane(plan, v, e).map(|cap| cap.map(|cap| (cap, None))))
+        let curved = plain_end(body, e, c.others()).filter(|&(end, _)| {
+            body.face(end)
+                .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
+        });
+        return if let Some(at) = curved {
+            match on_tangent_plane(plan, v, e) {
+                Ok(None) => {
+                    let cap = gap_cap(body, plan, (v, e), at, meter)?;
+                    Ok(Ok(cap.map(|cap| (cap, None))))
+                }
+                done => Ok(done.map(|cap| cap.map(|cap| (cap, None)))),
+            }
         } else {
             Ok(Ok(
                 on_step(body, plan, (v, e), c.others(), meter)?.map(|cap| (cap, None))
@@ -1660,6 +1667,173 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
     Some((end, supports))
 }
 
+/// The largest sine between two faces' normals where one may touch the other ([`gap_at`]).
+pub(crate) const TOUCH: f64 = 5e-3;
+
+/// The cap at the tip of a gap that closes to nothing ([`gap_cap`]) where the blend of `e` ends
+/// alone at `v` on the one end face of a plain end, for the ends that aren't [`free_cap`]'s: one a
+/// rail runs out at ([`corner::missed_side_cap`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn in_gap(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cap>, Halt> {
+    let Some(c) = plan.corner(v).filter(|c| c.blended() == [e]) else {
+        return Ok(None);
+    };
+    match plain_end(body, e, c.others()) {
+        Some(at) => gap_cap(body, plan, (v, e), at, &mut Meter { budget, stop }),
+        None => Ok(None),
+    }
+}
+
+/// Whether the end face `end` and the support across the side edge `side` close a gap to nothing at
+/// the end `v` of `e`: they touch there, one facing the other, and air lies between them.
+///
+/// They touch where the tilt between them along `e` changes its sign within the resolution of the
+/// vertex, and where they come nearest there is nothing between them. A nose set a little into its wall
+/// crosses it instead, some way along `e`, and one set a little off it leaves a slot: a plane square to
+/// `e` at `v` would cut into the nose there. Nothing is what the two draw apart by over half the
+/// resolution from where they are nearest, as they bend: set that far in, a nose crosses its wall within
+/// the resolution of there, whatever its radius. Air lies between them where `side` is a concave edge, read to
+/// second order ([`crate::chain::sides`]); it is convex where the material closes to nothing instead
+/// (a knife edge). `false` where any of this does not read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn gap_at(
+    body: &Brep,
+    (v, e): (VertexId, EdgeId),
+    (end, side): (FaceId, EdgeId),
+    meter: &mut Meter<'_>,
+) -> Result<bool, Halt> {
+    let (Some(edge), Some(vertex), Some(out)) = (body.edge(e), body.vertex(v), leaving(body, e, v))
+    else {
+        return Ok(false);
+    };
+    let Some(support) = body
+        .edge(side)
+        .and_then(|x| x.fins().map(|x| x.face).find(|&f| f != end))
+    else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    let (mut tilts, mut gaps) = ([0.0; 2], [0.0; 2]);
+    for ((tilt, gap), by) in tilts.iter_mut().zip(&mut gaps).zip([-zone, zone]) {
+        let q = vertex.point() + out * by;
+        let (Some((n, a)), Some((m, b))) = (
+            outward_near(body, end, q, meter)?,
+            outward_near(body, support, q, meter)?,
+        ) else {
+            return Ok(false);
+        };
+        if n.dot(m) >= 0.0 || n.cross(m).length() > TOUCH {
+            return Ok(false);
+        }
+        *tilt = (n + m).dot(out);
+        *gap = (b - a).dot(n);
+    }
+    let turned = tilts[0].abs() + tilts[1].abs();
+    if tilts[0] * tilts[1] > 0.0 || turned <= 0.0 {
+        return Ok(false);
+    }
+    // the gap falls by the tilt, which runs evenly to nothing, from the first place to the nearest one
+    let nearest = gaps[0] - tilts[0].abs() * zone * tilts[0].abs() / turned;
+    if nearest.abs() > 0.0625 * turned * zone {
+        return Ok(false);
+    }
+    let size = (edge.end().point() - edge.start().point()).length();
+    match crate::plan::character(body, side, size, meter.budget, meter.stop) {
+        Ok(c) => Ok(c == crate::plan::Character::Sharp(Bend::Concave)),
+        Err(PlanError::Exhausted(x)) => Err(Halt::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(Halt::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The outward normal of face `f` at the foot of `q` on its surface, and that foot; `None` where it
+/// does not read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn outward_near(
+    body: &Brep,
+    f: FaceId,
+    q: Point3,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Vec3, Point3)>, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let foot = match s.invert(q, None, None, meter.budget, meter.stop) {
+        Ok(found) => found.into_foot(),
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let solid_front = face.shell(FaceSide::Front).region().is_solid();
+    Ok(s.normal(foot.at, [Approach::Above; 2]).map(|n| {
+        let n = n.as_vec();
+        (if solid_front { -n } else { n }, s.point(foot.at))
+    }))
+}
+
+/// The cap of the convex blend of `e` at its plain end `v` in the tip of a gap that closes to
+/// nothing: the curved end face `end` touches a support there ([`gap_at`]; a round nose that
+/// touches the wall the edge runs along, scx issue 2833). The end face leaves the vertex along the
+/// edge, so its surface doesn't cross the blend beside the vertex and can't cut it. The material
+/// runs on past the vertex, and the cap square to the edge is its boundary. `None` where the end is
+/// no such tip or the cap is not proved ([`proved_by`], the module's docs): the cut by the end face,
+/// as before.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn gap_cap(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    (end, supports): (FaceId, [FaceId; 2]),
+    meter: &mut Meter<'_>,
+) -> Result<Option<Cap>, Halt> {
+    let curved = body
+        .face(end)
+        .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
+    if !curved || corner::bend_of(plan, e) != Some(Bend::Convex) {
+        return Ok(None);
+    }
+    let sides: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {
+        x.edges()
+            .filter(|x| {
+                let on = |f: FaceId| x.fins().any(|g| g.face == f);
+                on(end) && supports.iter().any(|&s| on(s))
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    });
+    let mut gap = false;
+    for side in sides {
+        gap |= gap_at(body, (v, e), (end, side), meter)?;
+    }
+    if !gap {
+        return Ok(None);
+    }
+    let cap = corner::cap_by(body, plan, v, e, corner::Next::One, corner::CapOn::Gap);
+    Ok(match cap.filter(|cap| sections_straight(body, cap)) {
+        Some(cap) if proved_by(body, e, &cap, true, meter)? => Some(cap),
+        _ => None,
+    })
+}
+
 /// [`plain_end`], or that end with one support split along an edge that ends at the vertex, the
 /// face past it (its continuation) carrying the support on smoothly there and meeting the end
 /// face in its place (row `PF7373`): a block's end and a log's end disc in one plane, left two
@@ -2445,6 +2619,17 @@ fn class_along(
         return Ok((Ledge::Open(end), None));
     };
     let n = n.as_vec();
+    // a plane along the edge closes nothing: `F` touches a support there ([`gap_cap`])
+    if n.dot(out).abs() <= TOUCH
+        && gap_at(body, (v, e), (end, junction), &mut Meter { budget, stop }).map_err(
+            |h| match h {
+                Halt::Exhausted(x) => SurfaceError::Exhausted(x),
+                Halt::Stopped => SurfaceError::Stopped,
+            },
+        )?
+    {
+        return Ok((Ledge::Not, None));
+    }
     if carried
         && !(level
             && n.cross(out).length() <= corner::FLUSH
