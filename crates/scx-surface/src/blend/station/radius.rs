@@ -24,6 +24,7 @@ pub struct RadiusBand<'a> {
     region: [Ivl; 4],
     inverse: [[f64; 4]; 4],
     q: f64,
+    root: [Ivl; 4],
     over: [Foot<Ivl>; 2],
     heading: (Vec3<Ivl>, Vec3<Ivl>),
 }
@@ -123,7 +124,8 @@ impl Blend {
             |_| Ok::<_, Infallible>(Some(here.f)),
             |y| Ok(at(y).map(|v| v.columns)),
         );
-        let region = proof?.region;
+        let proof = proof?;
+        let region = proof.region;
         // The known root must lie in this very box. Even if Newton can
         // reach a second solution at another size, it cannot be accepted
         // here. Stay on the same analytic charts as well as knot spans.
@@ -153,6 +155,7 @@ impl Blend {
             inverse,
             q,
             over,
+            root: proof.root,
             heading: (c, d),
         })
     }
@@ -254,5 +257,81 @@ impl RadiusBand<'_> {
             bound,
             residual,
         })
+    }
+}
+
+/// Shared fourth-order bounds for the knots of a proved family.
+pub struct RadiusKnots<'a> {
+    band: RadiusBand<'a>,
+    over: super::Over,
+    fourth: [f64; 4],
+}
+
+impl<'a> RadiusBand<'a> {
+    /// Prove a common fourth-order bound for both rails. The bound sizes
+    /// steps and bounds the Hermite remainder in [`RadiusKnots::span`].
+    /// Returns `None` if the series does not enclose on this whole band.
+    /// A wide band can give a loose fit. Try a narrower band or the usual
+    /// [`Blend::rail_span`] if the required accuracy is not met.
+    #[must_use]
+    pub fn rail_knots(self) -> Option<RadiusKnots<'a>> {
+        let over = self.jacobian(self.ts, self.radii, self.root)?;
+        let fourth = super::super::net::fourth_over_radii(
+            self.blend, self.ts, self.seed, &over, self.radii,
+        )?;
+        Some(RadiusKnots {
+            band: self,
+            fourth,
+            over,
+        })
+    }
+
+    fn jacobian(&self, ts: Ivl, r: Ivl, root: [Ivl; 4]) -> Option<super::Over> {
+        let [a, b] = feet(self.blend, self.seed, root)?;
+        let (c, d) = heading_over(self.blend, ts, Approach::Above);
+        let z = system(&a, &b, SizeAt::Radii(r, r), c, d);
+        value_finite(&z).then_some(super::Over {
+            root,
+            region: self.region,
+            columns: z.columns,
+            held: super::Held::Read,
+        })
+    }
+}
+
+impl RadiusKnots<'_> {
+    /// Prove the station and tangent at this radius from above. The fourth
+    /// coefficient bounds cover every knot of the prepared family.
+    #[must_use]
+    pub fn at_parameter(&self, t: f64, radius: Length) -> Option<super::super::RailKnot> {
+        let point = self.band.at_parameter(t, radius)?;
+        let ov = self
+            .band
+            .jacobian(Ivl::from(t), Ivl::from(radius.mm()), point.proved())?;
+        let mut current = self.band.blend.clone();
+        current.size = Size::Constant(radius);
+        current
+            .knot_with_fourth(&point, Approach::Above, Ok(ov), Some(self.fourth))
+            .ok()
+    }
+
+    pub(in crate::blend) const fn proof(&self) -> (&super::Over, [f64; 4], Ivl) {
+        (&self.over, self.fourth, self.band.ts)
+    }
+
+    /// Prove both rail cubics over a subinterval. The prepared range must
+    /// cover the usual small outward margin at each end. A point band
+    /// cannot certify a span. As with [`Blend::rail_span`], the caller must
+    /// check the returned fit against the required accuracy.
+    #[must_use]
+    pub fn span(&self, sub: Ivl, radius: Length) -> Option<super::super::RailSpan> {
+        if !sub.is_finite() || sub.lo >= sub.hi {
+            return None;
+        }
+        let a = self.at_parameter(sub.lo, radius)?;
+        let b = self.at_parameter(sub.hi, radius)?;
+        let mut current = self.band.blend.clone();
+        current.size = Size::Constant(radius);
+        current.span_by(&a, &b, None, Some(self)).ok()
     }
 }

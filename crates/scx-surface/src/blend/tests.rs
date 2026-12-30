@@ -1393,6 +1393,36 @@ fn radius_band_keeps_the_selected_root() {
                 assert!(s.centre().distance(centre(r) + Vec3::X * t) <= s.bound());
                 assert!(s.feet()[1].distance(point(r) + Vec3::X * t) <= s.bound());
             }
+            let knots = run.rail_knots().unwrap();
+            let sub = Ivl::new(-0.001, 0.001);
+            for r in [0.749, 0.751, 0.75] {
+                let span = knots.span(sub, mm(r)).unwrap();
+                for f in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let t = sub.lo + (sub.hi - sub.lo) * f;
+                    let k = knots.at_parameter(t, mm(r)).unwrap();
+                    let s = k.station().unwrap();
+                    let mut moved = b.clone();
+                    moved.size = Size::Constant(mm(r));
+                    let other = moved.rail_knot(s, Approach::Above).unwrap();
+                    for (a, o) in k
+                        .velocity_enclosure()
+                        .into_iter()
+                        .zip(other.velocity_enclosure())
+                    {
+                        assert!(a.meet(o).is_some());
+                    }
+                    for (i, [a, b, c, d]) in span.controls().into_iter().enumerate() {
+                        let lerp = |p: Point2, q: Point2| p + (q - p) * f;
+                        let p = lerp(lerp(a, b), lerp(b, c));
+                        let q = lerp(lerp(b, c), lerp(c, d));
+                        let got = moved.supports()[i].surface().point(lerp(p, q));
+                        assert!(got.distance(s.feet()[i]) <= span.bound()[i] + s.bound());
+                    }
+                }
+            }
+            assert!(knots.span(sub, mm(0.752)).is_none());
+            assert!(knots.span(Ivl::new(-0.002, 0.002), mm(anchor)).is_none());
+            assert!(knots.span(Ivl::from(0.0), mm(anchor)).is_none());
             for r in [0.72, 0.75, 0.78, 0.73, 0.77, 0.72] {
                 let s = band.at(mm(r)).unwrap();
                 assert!(s.bound() < 1e-10);
