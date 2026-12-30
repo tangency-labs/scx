@@ -699,10 +699,20 @@ impl<'a> Assembler<'a> {
 
     /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
     /// Sample an edge's gap from a spline or procedural face (row PF5824) is left to its
-    /// fitted pcurve ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too
-    /// (row PF2830).
+    /// fitted pcurve ([`Owed::StepEdgeGap`]), whose bound is deferred too
+    /// (row PF2830). An assembly is made under [`Proofs::Prove`] until this is asked.
+    ///
+    /// What so stands unproved is the caller's to settle. An edge that stands off its face past
+    /// the zone has no fitted pcurve, so [`finish`](Self::finish) refuses the body, or the body's
+    /// check ([`scx_check::check_proved`] at `Scope::Import`, with [`Assembled::proofs`]) finds
+    /// the edge off. Where either happens and a face is a spline's or a procedural surface's
+    /// ([`Self::has_spline_face`], asked before `finish` takes the assembly;
+    /// [`Assembled::left_to_fit`] says it of a body made), feed the same vertices, edges and faces
+    /// to a new assembly under [`Proofs::Prove`] and take what that gives: the edge then records
+    /// the gap it has, or the refusal is a proved one. Never do so after a stop. [`build`](crate::build)
+    /// follows the same rule.
     #[must_use]
-    pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
+    pub const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
         self
     }
@@ -721,8 +731,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
-    /// [`Self::gaps`] leaves an edge's gap to the fit under Defer and Sample, row PF5824).
-    pub(crate) fn has_spline_face(&self) -> bool {
+    /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824).
+    #[must_use]
+    pub fn has_spline_face(&self) -> bool {
         self.faces
             .iter()
             .any(|f| matches!(f.surface, Surface::Nurbs(_) | Surface::Procedural(_)))

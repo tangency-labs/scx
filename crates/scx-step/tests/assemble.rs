@@ -15,17 +15,21 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_check::Scope;
+use scx_check::{Finding, Findings, Scope};
 use scx_curve::{Curve, Line};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_step::assemble::{Assembled, Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
-use scx_step::{Note, ShellRole, SolidOrSheet, Uncertainty};
+use scx_step::{BuildError, Note, ShellRole, SolidOrSheet, Uncertainty};
 use scx_surface::{Plane, Surface};
 
 fn run<R>(f: impl FnOnce(&Document, &mut Cx<'_>) -> R) -> R {
@@ -180,9 +184,7 @@ fn a_closed_edge_on_a_spline_keeps_its_sense() {
         [0.0, 0.0, 0.0],
     ];
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
-    let curve = Curve::Nurbs(std::sync::Arc::new(
-        NurbsCurve::new(knots, points, None).unwrap(),
-    ));
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
     for same_sense in [true, false] {
         run(|doc, cx| {
             let mut asm = Assembler::new(
@@ -255,7 +257,7 @@ fn a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_i
         }
         knots.extend([n as f64; 3]);
         let kv = KnotVector::new(2, knots).unwrap();
-        Curve::Nurbs(std::sync::Arc::new(
+        Curve::Nurbs(Arc::new(
             NurbsCurve::new(kv, points, Some(weights)).unwrap(),
         ))
     };
@@ -405,4 +407,128 @@ fn a_thin_ring_with_one_long_outer_arc_is_not_turned_over() {
             parts.notes
         );
     });
+}
+
+/// The saddle `z = 3 x y / 100` over `[0,10]×[0,10]`, a bilinear patch as a spline.
+fn saddle() -> Surface {
+    let ends = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 3.0],
+    ];
+    let net = Net::new(2, 2, points).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ends(), ends(), net, None).unwrap(),
+    ))
+}
+
+/// The sheet of one face on [`saddle`], assembled and checked under `proofs` in a source stating
+/// 0.01 mm. Its sides are the patch's straight sides, but for the one along x: that one bows
+/// upward, `off` mm from the patch at its middle.
+fn bowed_saddle(off: f64, proofs: Proofs) -> Result<(Brep, Assembled, Findings), BuildError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let shell = ShellSpec {
+        entity: 1,
+        role: ShellRole::Sheet,
+        reversed: false,
+    };
+    let mut asm = Assembler::new(
+        &doc,
+        SolidOrSheet::Sheet,
+        Uncertainty::Stated(0.01),
+        scx_step::ProvedTo::Document,
+        vec![shell],
+        None,
+    )
+    .under(proofs);
+    let p = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, 10.0, 3.0),
+        Point3::new(0.0, 10.0, 0.0),
+    ];
+    let mut budget = cx.budget();
+    let mut uses = Vec::new();
+    for k in 0..4 {
+        let (a, b) = (p[k], p[(k + 1) % 4]);
+        let curve = if k == 0 {
+            // At (5, 0) the patch's normal is (0, -0.15, 1) by its length; a quadratic's middle
+            // is half its middle control point's height.
+            let rise = 2.0 * off * (1.0_f64 + 0.15 * 0.15).sqrt();
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0, 0.0], [5.0, 0.0, rise], [10.0, 0.0, 0.0]];
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        } else {
+            Curve::Line(Line::new(a, b - a).unwrap())
+        };
+        let start = asm.add_vertex(k as u64, a).unwrap();
+        let end = asm.add_vertex((k as u64 + 1) % 4, b).unwrap();
+        let spec = EdgeSpec {
+            entity: 10 + k as u64,
+            curve_entity: 20 + k as u64,
+            curve,
+            start,
+            end,
+            same_sense: true,
+        };
+        uses.push(asm.add_edge(spec, &mut budget, cx.stop).unwrap());
+    }
+    asm.add_face(FaceSpec {
+        entity: 30,
+        shell: 0,
+        surface: saddle(),
+        natural: true,
+        bounds: vec![BoundSpec {
+            uses,
+            outer: true,
+            pcurves: Vec::new(),
+        }],
+        points: Vec::new(),
+    });
+    assert!(asm.has_spline_face());
+    let (body, parts) = asm.finish(&mut cx)?;
+    let findings = scx_check::check_proved(&body, &parts.proofs, &mut cx, Scope::Import).unwrap();
+    Ok((body, parts, findings))
+}
+
+/// [`Assembler::under`] by a caller of the finishing step. A sheet whose edge lies on its spline
+/// face, or within the zone (1e-5) of it, is one body in both modes, its edges' gaps left to the
+/// fit under Sample alone. An edge past the zone, by a fifth of it as by a hundred zones, is never
+/// taken in silence under Sample: the assembly is refused or its check finds it, and Prove, asked
+/// then, records the distance it stands off.
+#[test]
+fn an_edge_off_its_spline_face_is_found_under_sample() {
+    let zone = Document::default().resolution().zone().mm();
+    for off in [0.0, 0.5 * zone, 0.9 * zone] {
+        let (p, pp, pf) = bowed_saddle(off, Proofs::Prove).unwrap();
+        let (s, sp, sf) = bowed_saddle(off, Proofs::Sample).unwrap();
+        assert!(pf.is_clean() && sf.is_clean(), "{off}: {pf:?} {sf:?}");
+        assert!(!pp.left_to_fit && sp.left_to_fit, "{off}");
+        let counts = |b: &Brep| [b.faces().len(), b.edges().len(), b.vertices().len()];
+        assert_eq!((counts(&p), counts(&s)), ([1, 4, 4], [1, 4, 4]), "{off}");
+    }
+    for (off, made) in [(1.01, true), (1.2, true), (2.0, false), (100.0, false)] {
+        let off = off * zone;
+        match bowed_saddle(off, Proofs::Sample) {
+            Err(e) => assert!(!made, "{off}: {e:?}"),
+            // Made, so only the check tells.
+            Ok((_, parts, f)) => {
+                assert!(made && parts.left_to_fit, "{off}");
+                assert!(
+                    matches!(f.list[..], [Finding::EdgeOffFace { .. }]),
+                    "{off}: {:?}",
+                    f.list
+                );
+            }
+        }
+        let (p, _, f) = bowed_saddle(off, Proofs::Prove).unwrap();
+        assert!(f.is_clean(), "{off}: {f:?}");
+        let most = p.edges().filter_map(|e| e.accuracy());
+        let most = most.map(|r| r.acc.length().mm()).fold(0.0, f64::max);
+        assert!((off..=1.1 * off).contains(&most), "{off}: recorded {most}");
+    }
 }
