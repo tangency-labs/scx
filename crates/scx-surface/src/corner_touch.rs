@@ -34,14 +34,18 @@
 //! can lie off the sides; one that comes back to the plane further on (its near pieces
 //! are not reached from the corner); a contact along a whole side, which has its own proofs; and
 //! one along a line inside the net.
+//!
+//! The patches and the pieces are charged to the caller's budget, [`units`] each. Where that runs out,
+//! or the caller stops, no answer is given either, and the search that comes next says which it was.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::bezier::{Patch, patches_over};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Plane;
 
@@ -225,17 +229,27 @@ fn length(z: Vec3) -> Ivl {
     (Ivl::from(z.x).square() + Ivl::from(z.y).square() + Ivl::from(z.z).square()).sqrt()
 }
 
+/// The work of one patch or piece of `net`: a unit for each 16 coefficients, as a
+/// [`Budget`]'s other callers charge theirs.
+fn units(net: &NurbsSurface<3>) -> u64 {
+    let of = |axis| net.knots(axis).degree() as u64 + 1;
+    (of(ParamAxis::U) * of(ParamAxis::V)).div_ceil(16)
+}
+
 /// The corner of `net` where alone a face on it touches a face on `plane`, up to a quarter of the
 /// coincidence `reach` (module docs); `None` where no corner gives the proof. `uv` is the box of the
 /// net's face, `gap` how far at most a point of that face lies from the net's points over its domain,
-/// and `plane_uv` the plane face's box.
+/// and `plane_uv` the plane face's box. `None` too where `budget` ran out or `stop` is set.
 #[must_use]
 pub fn touches_at(
     (net, uv, gap): (&NurbsSurface<3>, &Extent2d, f64),
     (plane, plane_uv): (&Plane, &Extent2d),
     reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Point3> {
     let d = net.domain();
+    let each = units(net);
     let frame = plane.frame();
     let (o, z) = (frame.origin(), *frame.z());
     let bar = 0.25 * reach;
@@ -275,6 +289,10 @@ pub fn touches_at(
         .filter(|(_, p)| (*p - o).dot(z).abs() <= bar)
         .find(|(c, _)| {
             let made = patches.get_or_insert_with(|| {
+                let spans = |axis| net.knots(axis).span_count() as u64;
+                let count = spans(ParamAxis::U).saturating_mul(spans(ParamAxis::V));
+                budget.charge(count.saturating_mul(each)).ok()?;
+                stop.check().ok()?;
                 let len = length(z);
                 let (_, _, all) = patches_over(net, &d)?;
                 all.iter()
@@ -282,19 +300,27 @@ pub fn touches_at(
                     .collect::<Option<Vec<_>>>()
             });
             made.as_ref().is_some_and(|pieces| {
-                leaves_from(pieces, (*c, &d), (gap, lean(plane, plane_uv)), bar)
+                let leaning = (gap, lean(plane, plane_uv));
+                leaves_from(pieces, (*c, &d), leaning, bar, |n| {
+                    budget.charge(each.saturating_mul(n)).is_ok() && !stop.is_set()
+                })
             })
         })
         .map(|(_, p)| p)
 }
 
-/// The proof for the corner at `c` of the net's domain `d`.
+/// The proof for the corner at `c` of the net's domain `d`. `may` charges that many pieces, and says
+/// whether to go on.
 fn leaves_from(
     pieces: &[Piece],
     (c, d): (Point2, &Extent2d),
     (gap, lean): (f64, Ivl),
     bar: f64,
+    mut may: impl FnMut(u64) -> bool,
 ) -> bool {
+    if !may(pieces.len() as u64) {
+        return false;
+    }
     // the side the net leaves the plane to, read where it is farthest from it
     let far = pieces
         .iter()
@@ -338,7 +364,7 @@ fn leaves_from(
     let mut read = 0;
     while let Some(p) = open.pop() {
         read += 1;
-        if read > PIECES {
+        if read > PIECES || !may(1) {
             return false;
         }
         if is_near(&p) {
@@ -393,11 +419,37 @@ mod tests {
     fn corner(net: &NurbsSurface<3>, uv: [f64; 4], gap: f64) -> Option<Point3> {
         let plane = Plane::new(Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap());
         let of = |[a, b, c, d]: [f64; 4]| Extent2d::from_bounds(a, b, c, d).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         touches_at(
             (net, &of(uv), gap),
             (&plane, &of([-50.0, -50.0, 50.0, 50.0])),
             REACH,
+            &mut budget,
+            &stop,
         )
+    }
+
+    /// The patches and the pieces are charged; one unit short, or stopped, no corner is found.
+    #[test]
+    fn the_work_is_charged_and_stops() {
+        let net = sheet([0.0, 1e-4, 1e-4, -5.0], -1.0);
+        let plane = Plane::new(Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap());
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let wide = Extent2d::from_bounds(-50.0, -50.0, 50.0, 50.0).unwrap();
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let at = touches_at((&net, &uv, 0.0), (&plane, &wide), REACH, &mut budget, stop);
+            (at, budget.used())
+        };
+        let (at, used) = ask(u64::MAX, &Stop::new());
+        assert_eq!(at, Some(Point3::ORIGIN));
+        assert!((3..200).contains(&used), "{used}");
+        assert_eq!(ask(used, &Stop::new()), (at, used));
+        assert_eq!(ask(used - 1, &Stop::new()).0, None);
+        assert_eq!(ask(0, &Stop::new()).0, None);
+        let stopped = Stop::new();
+        stopped.set();
+        assert_eq!(ask(u64::MAX, &stopped).0, None);
     }
 
     const WHOLE: [f64; 4] = [0.0, 0.0, 1.0, 1.0];

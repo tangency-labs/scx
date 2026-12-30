@@ -3351,12 +3351,12 @@ fn pair<'n, 'b: 'n>(
     // perf: a point of each corner of the net, for a plane and a net that share a vertex and no edge.
     if !check_contact && shared.is_empty() {
         let sides = [(&side_a, &ea, side_pad_a), (&side_b, &eb, side_pad_b)];
-        let touch = |(net, uv, pad): (&Surface, &Extent2d, f64),
+        let mut touch = |(net, uv, pad): (&Surface, &Extent2d, f64),
                      (plane, at): (&Surface, &Extent2d)| {
             let (Surface::Nurbs(net), Surface::Plane(plane)) = (net, plane) else {
                 return None;
             };
-            touches_at((net, uv, pad), (plane, at), allowed)
+            touches_at((net, uv, pad), (plane, at), allowed, budget, stop)
         };
         let [(sa, ua, pa), (sb, ub, pb)] = sides;
         let at = touch((sa, ua, pa), (sb, ub)).or_else(|| touch((sb, ub, pb), (sa, ua)));

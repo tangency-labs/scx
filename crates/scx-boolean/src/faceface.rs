@@ -9897,14 +9897,15 @@ fn pairs<'o>(
             // stage 2 has the merged point there, nothing is left to trace.
             let touches_at_a_corner =
                 |read: &crate::tangent_along::NetRead<'_>,
-                 (other, other_uv): (&Surface, &Extent2d)| {
+                 (other, other_uv): (&Surface, &Extent2d),
+                 budget: &mut Budget| {
                     let (Surface::Nurbs(net), Surface::Plane(plane), Some(gap)) =
                         (read.net(), other, read.strayed())
                     else {
                         return false;
                     };
                     let net = (&**net, read.uv(), gap);
-                    touches_at(net, (plane, other_uv), reach).is_some_and(|p| {
+                    touches_at(net, (plane, other_uv), reach, budget, stop).is_some_and(|p| {
                         ix.through(fa, fb)
                             .iter()
                             .filter_map(|&i| found.points.get(i))
@@ -9940,7 +9941,7 @@ fn pairs<'o>(
                 };
                 Ok(
                     crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some()
-                        || touches_at_a_corner(&read, (other, &other_uv))
+                        || touches_at_a_corner(&read, (other, &other_uv), budget)
                         || !ix.crossed_by(net, wall, budget, stop)?
                             && crate::tangent_wall::stands_clear(&read, (other, 0.0), reach),
                 )

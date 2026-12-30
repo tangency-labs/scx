@@ -46,6 +46,9 @@ fn no_finding(b: &Brep, what: &str) {
     let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
     assert_eq!(found.class, scx_check::Class::Solid, "{what}");
     assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    if !found.undecided.is_empty() {
+        eprintln!("OPEN {what}: {:?}", found.undecided);
+    }
 }
 
 fn near(got: f64, want: f64, what: &str) {
@@ -142,4 +145,36 @@ fn sampled_8_and_10() {
 #[test]
 fn proved_5_and_2() {
     over_the_corner(Proofs::Prove, 5.0, 2.0);
+}
+
+/// A pad whose own side runs through the stretch the second round stays near the top in, 0.05 from the
+/// corner at (2, 75), on either side of it.
+#[test]
+fn a_pad_whose_side_runs_beside_the_corner() {
+    let b = rounded(Proofs::Sample, 5.0, 2.0);
+    let own = vol(&b);
+    for [x0, y0, x1, y1] in [
+        [0.0, 60.0, 2.05, 80.0],
+        [2.05, 60.0, 20.0, 80.0],
+        [0.0, 60.0, 20.0, 74.95],
+        [0.0, 74.95, 20.0, 80.0],
+        [2.05, 60.0, 20.0, 74.95],
+        [0.0, 74.95, 2.05, 80.0],
+        [0.0, 60.0, 1.95, 80.0],
+        [0.0, 60.0, 20.0, 75.05],
+    ] {
+        let what = format!("pad {x0} {y0} to {x1} {y1}");
+        let pad = block([x0, y0, 20.0], [x1, y1, 25.0]);
+        match with(Proofs::Sample, |cx| boolean(&b, &pad, BooleanOp::Union, cx)) {
+            Ok(made) => {
+                eprintln!(
+                    "PAD {what}: {}",
+                    vol(&made.body) - own - 5.0 * (x1 - x0) * (y1 - y0)
+                );
+                no_finding(&made.body, &what);
+                near(vol(&made.body), own + 5.0 * (x1 - x0) * (y1 - y0), &what);
+            }
+            Err(e) => eprintln!("PAD {what}: refused, {e}"),
+        }
+    }
 }
