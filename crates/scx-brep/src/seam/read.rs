@@ -72,6 +72,7 @@ use super::SeamError;
 use crate::boundary::{knots_within, part_work, point_work, poles};
 use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::op::{Memo, Scratch, Weigh};
 use crate::paying::{Free, Payer, READ_PER_UNIT, paid};
 use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
@@ -438,6 +439,31 @@ impl SeamSpeeds {
     }
 }
 
+/// A cylinder's angular speed proof is valid at every axial height in
+/// [-ROOM, ROOM]. Its V domain is unbounded, with no pieces or wrapping. In
+/// `Cylinder::eval` V enters only as V * Z. Both partials of that product
+/// contain V times a lifted zero, which has identical widened endpoints
+/// for every finite V. U, the radius and the axes must still match exactly.
+/// `WallKey::ROOM` leaves room for the new height term as well as a new
+/// origin. The test only applies when the first enclosure succeeded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CylinderStrip {
+    wall: WallKey,
+    u: [u64; 2],
+}
+
+impl Weigh for CylinderStrip {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+impl Weigh for Speed {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// The same pcurve boxes are walked against several copies of a seam. Share their
 /// speed enclosures within one reading, where the wall, direction and sampling flag
 /// stay the same. Even on a hit the walk takes and pays for exactly the same steps.
@@ -451,6 +477,8 @@ struct Speeds<'a> {
 struct ReadingBoxes<'a> {
     /// A bounded table from earlier readings, for translated analytic walls only.
     shared: Option<&'a mut Boxes>,
+    /// Optional storage for proved cylinder strips across passes.
+    prior: Option<(WallKey, &'a mut Scratch)>,
     /// Stays available on every kind and after the shared table fills.
     local: Boxes,
 }
@@ -459,23 +487,63 @@ impl Speeds<'_> {
     /// Keep a bounded prefix. A long or highly subdivided curve cannot grow the
     /// table without bound, and a miss simply reads the wall.
     const LOCAL: usize = 256;
-    const SHARED: usize = 1024;
+    const SHARED: usize = 4096;
 
     fn over(&self, c: Ivl, w: Ivl) -> Speed {
-        let key = [c.lo, c.hi, w.lo, w.hi].map(f64::to_bits);
+        let local = [c.lo, c.hi, w.lo, w.hi].map(f64::to_bits);
         let mut boxes = self
             .boxes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let strip = self.across == 0
+            && matches!(self.piece.wall, Surface::Cylinder(_))
+            && w.is_finite()
+            && w.mag() <= WallKey::ROOM;
+        let key = if strip {
+            [c.lo.to_bits(), c.hi.to_bits(), 0, 0]
+        } else {
+            local
+        };
         if let Some(&speed) = boxes
             .shared
             .as_ref()
             .and_then(|b| b.get(&key))
-            .or_else(|| boxes.local.get(&key))
+            .or_else(|| boxes.local.get(&local))
         {
             return speed;
         }
-        let speed = self.piece.speed(self.across, c, w, self.sampled);
+        let store = boxes
+            .shared
+            .as_ref()
+            .is_some_and(|s| s.len() < Self::SHARED);
+        let speed = if strip
+            && store
+            && let Some((wall, scratch)) = &mut boxes.prior
+        {
+            let input = CylinderStrip {
+                wall: *wall,
+                u: [c.lo.to_bits(), c.hi.to_bits()],
+            };
+            // Only the angular endpoints are needed to find a candidate. The
+            // entire wall and strip are compared before reusing its proof.
+            let slot = scx_base::hash::mix(&input.u);
+            match scratch.memo::<_, Speed>(slot, input) {
+                Memo::Hit(hit) => {
+                    // The surrounding walk pays for each box, including hits.
+                    let Ok(speed) = hit.charge(|_| Ok::<(), std::convert::Infallible>(()));
+                    speed
+                }
+                Memo::Miss(miss) => {
+                    let speed = self.piece.speed(self.across, c, w, self.sampled);
+                    if speed.portable && self.sampled.get().is_none() {
+                        miss.keep(scratch, speed, 0);
+                    }
+                    speed
+                }
+            }
+        } else {
+            self.piece.speed(self.across, c, w, self.sampled)
+        };
         if speed.portable
             && self.sampled.get().is_none()
             && let Some(shared) = &mut boxes.shared
@@ -483,7 +551,7 @@ impl Speeds<'_> {
         {
             shared.insert(key, speed);
         } else if boxes.local.len() < Self::LOCAL {
-            boxes.local.insert(key, speed);
+            boxes.local.insert(local, speed);
         }
         speed
     }
@@ -1225,7 +1293,7 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, Unread> {
-        self.meets_with(rail, budget, stop, &mut SeamSpeeds::default())
+        self.meets_with(rail, budget, stop, &mut SeamSpeeds::default(), None)
     }
 
     pub(super) fn meets_with(
@@ -1234,6 +1302,7 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
         memo: &mut SeamSpeeds,
+        scratch: Option<&mut Scratch>,
     ) -> Result<Met, Unread> {
         let gap = rail.gap.value();
         if !(gap.is_finite() && gap >= 0.0) {
@@ -1244,7 +1313,7 @@ impl SeamPiece {
             return Ok(Met::Miss);
         }
         let read = match &self.line {
-            Some(line) => self.meets_line(*line, rail, gap, budget, stop, memo),
+            Some(line) => self.meets_line(*line, rail, gap, budget, stop, memo, scratch),
             None => self.meets_slanted(rail, budget, stop),
         };
         match read {
@@ -1275,6 +1344,7 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
         memo: &mut SeamSpeeds,
+        mut scratch: Option<&mut Scratch>,
     ) -> Result<Met, Halt> {
         let at = rail.curve.point(rail.over.mid());
         // The seam's own evidence: the recorded bound where it is one, else it is measured.
@@ -1290,12 +1360,20 @@ impl SeamPiece {
             let proved = whole && proved && owed.is_none();
             found.answer(proved, owed, at, !(whole && known))
         };
-        match self.read(line, rail, Some([gap, own]), budget, stop, memo) {
+        match self.read(
+            line,
+            rail,
+            Some([gap, own]),
+            budget,
+            stop,
+            memo,
+            scratch.as_deref_mut(),
+        ) {
             Ok(read) => Ok(answer(read, true, at)),
             // perf: a curve not decided within its gap is read once more, as its pcurve, for
             // `Undecided::unproved`. That is never given as proved.
             Err(Halt::Undecided(at)) if gap > 0.0 || own > 0.0 => {
-                match self.read(line, rail, Some([0.0; 2]), budget, stop, memo) {
+                match self.read(line, rail, Some([0.0; 2]), budget, stop, memo, scratch) {
                     Ok(read) => Ok(answer(read, false, at)),
                     Err(Halt::Undecided(_)) => Err(Halt::Undecided(at)),
                     Err(other) => Err(other),
@@ -1321,7 +1399,15 @@ impl SeamPiece {
         let Some(line) = self.line else {
             return Ok(false);
         };
-        match self.read(line, rail, None, budget, stop, &mut SeamSpeeds::default()) {
+        match self.read(
+            line,
+            rail,
+            None,
+            budget,
+            stop,
+            &mut SeamSpeeds::default(),
+            None,
+        ) {
             Ok((Found::Miss, _)) => Ok(true),
             Ok((Found::Contacts(c), _)) => Ok(c.events.is_empty() && c.along.is_empty()),
             Err(Halt::Undecided(_)) => Ok(false),
@@ -1341,6 +1427,7 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
         memo: &mut SeamSpeeds,
+        scratch: Option<&mut Scratch>,
     ) -> Result<(Found, Option<Owed>), Halt> {
         let [gap, own] = gaps.unwrap_or([0.0; 2]);
         let over = rail.over;
@@ -1367,6 +1454,7 @@ impl SeamPiece {
             boxes: Mutex::new(ReadingBoxes {
                 local: Boxes::new(),
                 shared: memo.boxes(&self.wall, line.across),
+                prior: scratch.and_then(|s| Some((WallKey::of(&self.wall, line.across)?, s))),
             }),
         };
         for turn in first..=last {
@@ -1971,12 +2059,107 @@ mod tests {
             boxes: Mutex::new(ReadingBoxes {
                 local: Boxes::new(),
                 shared: memo.boxes(&piece.wall, 0),
+                prior: None,
             }),
         };
         let speed = speeds.over(c, w);
         assert!(speed.whole.is_finite() && !speed.portable);
         assert!(sampled.get().is_none());
         assert!(memo.walls.values().all(Boxes::is_empty));
+    }
+
+    #[test]
+    fn one_cylinder_strip_covers_all_finite_heights_in_range() {
+        let c = Ivl::new(-0.2, 0.1);
+        let bits = |s: Speed| [s.off.lo, s.off.hi, s.whole, s.along].map(f64::to_bits);
+        let mut scratch = Scratch::new();
+        for axis in [Vec3::Z, Vec3::new(1.0, -2.0, 3.0)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let frame = Frame::new(Point3::new(-1e8, 2e8, 3e8), axis, Vec3::X).unwrap();
+                let wall = Cylinder::new(frame, Length::from_mm(1.0), sense).unwrap();
+                let piece = SeamPiece::new(
+                    &wall.into(),
+                    &Line::new(frame.origin() + *frame.x(), *frame.z() * sense.sign())
+                        .unwrap()
+                        .into(),
+                    exact(
+                        &Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0))
+                            .unwrap()
+                            .into(),
+                    ),
+                    over(0.0, 1.0),
+                    REACH,
+                );
+                let first = piece.speed(0, c, Ivl::from(0.0), &OnceLock::new());
+                for w in [
+                    Ivl::new(1.0, 1.25),
+                    Ivl::from(-0.0),
+                    Ivl::new(-1e6, 1e6),
+                    Ivl::new(-WallKey::ROOM, WallKey::ROOM),
+                ] {
+                    let direct = piece.speed(0, c, w, &OnceLock::new());
+                    assert_eq!(bits(direct), bits(first));
+                    let mut memo = SeamSpeeds::default();
+                    let sampled = OnceLock::new();
+                    let speeds = Speeds {
+                        piece: &piece,
+                        across: 0,
+                        sampled: &sampled,
+                        boxes: Mutex::new(ReadingBoxes {
+                            local: Boxes::new(),
+                            shared: memo.boxes(&piece.wall, 0),
+                            prior: Some((WallKey::of(&piece.wall, 0).unwrap(), &mut scratch)),
+                        }),
+                    };
+                    assert_eq!(bits(speeds.over(c, w)), bits(direct));
+                    assert!(sampled.get().is_none());
+                    let _ = scratch.end_pass();
+                }
+            }
+        }
+        assert!(!scratch.is_empty());
+    }
+
+    #[test]
+    fn a_moving_circular_rail_keeps_the_walk_and_its_budget() {
+        let piece = seam(0.0, 8.0);
+        let read = |z: f64, scratch: Option<&mut Scratch>, budget: &mut Budget, stop: &Stop| {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let rail = OnWall {
+                curve: &scx_curve::Circle::new(frame, Length::from_mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                pcurve: &Line2::new(Point2::new(0.0, z), Vec2::new(1.0, 0.0))
+                    .unwrap()
+                    .into(),
+                over: over(0.0, std::f64::consts::TAU),
+                held: [Some(Stand::Inside(z)); 2],
+                gap: Bound::Proved(1e-9),
+            };
+            piece.meets_with(&rail, budget, stop, &mut SeamSpeeds::default(), scratch)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        for z in [1.0, 3.0, 2.0, 0.5] {
+            let mut cold = Budget::unlimited();
+            let expected = read(z, None, &mut cold, &stop);
+            assert!(matches!(expected, Ok(Met::Contacts(_))));
+            let mut warm = Budget::new(cold.used());
+            assert_eq!(read(z, Some(&mut scratch), &mut warm, &stop), expected);
+            assert_eq!(warm.used(), cold.used());
+            let mut short = Budget::new(cold.used() - 1);
+            assert_eq!(
+                read(z, Some(&mut scratch), &mut short, &stop),
+                Err(Unread::Exhausted)
+            );
+            let _ = scratch.end_pass();
+        }
+        assert!(!scratch.is_empty());
+        stop.set();
+        assert_eq!(
+            read(1.0, Some(&mut scratch), &mut Budget::unlimited(), &stop),
+            Err(Unread::Stopped)
+        );
     }
 
     #[test]
@@ -2006,7 +2189,7 @@ mod tests {
                 held: [Some(Stand::End(0)); 2],
                 gap: Bound::Proved(1e-9),
             };
-            piece.meets_with(&rail, budget, stop, memo)
+            piece.meets_with(&rail, budget, stop, memo, None)
         };
         let stop = Stop::new();
         let mut memo = SeamSpeeds::default();

@@ -377,6 +377,7 @@ pub(super) fn plan(
     draft: &Draft,
     (face, back): (FaceId, Option<&Surface>),
     (seams, speeds): (&[SeamEdge], &mut super::SeamSpeeds),
+    scratch: Option<&mut crate::op::Scratch>,
     skip: &[EdgeId],
     res: Resolution,
     budget: &mut Budget,
@@ -393,6 +394,7 @@ pub(super) fn plan(
         loops: &f.record().loops,
         seams,
         speeds,
+        scratch,
         skip,
         zone: res.zone().mm(),
         owed: Vec::new(),
@@ -550,6 +552,7 @@ struct Reading<'a> {
     loops: &'a [LoopRecord],
     seams: &'a [SeamEdge],
     speeds: &'a mut super::SeamSpeeds,
+    scratch: Option<&'a mut crate::op::Scratch>,
     skip: &'a [EdgeId],
     zone: f64,
     /// What the readings so far owe, each once.
@@ -788,7 +791,7 @@ impl Reading<'_> {
         stop: &Stop,
     ) -> Result<Met, SeamError> {
         seam.piece
-            .meets_with(rail, budget, stop, self.speeds)
+            .meets_with(rail, budget, stop, self.speeds, self.scratch.as_deref_mut())
             .map_err(|e| match e {
                 Unread::Exhausted => self.unread(false),
                 Unread::Stopped => self.unread(true),
@@ -1616,6 +1619,7 @@ mod tests {
             &d,
             (face, None),
             (&seams, &mut crate::seam::SeamSpeeds::default()),
+            None,
             &[],
             res,
             &mut budget,

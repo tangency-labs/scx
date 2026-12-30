@@ -6765,13 +6765,14 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        let done = scx_brep::seam::cut_across_holes_with(
+        let done = scx_brep::seam::cut_across_holes_cached(
             &mut draft,
             f,
             cx.doc,
             &mut budget,
             cx.stop,
             &mut speeds,
+            Some(cx.scratch),
         )
         .map_err(|cause| match cause {
             scx_brep::seam::SeamError::Unread { stopped: true, .. } => InsertError::Stopped,

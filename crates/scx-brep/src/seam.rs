@@ -3054,6 +3054,7 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         draft,
         of,
         (&seams, &mut SeamSpeeds::default()),
+        None,
         &skip,
         res,
         &mut budget,
@@ -3363,6 +3364,24 @@ pub fn cut_across_holes_with(
     stop: &Stop,
     speeds: &mut SeamSpeeds,
 ) -> Result<SeamCut, SeamError> {
+    cut_across_holes_cached(draft, face, doc, budget, stop, speeds, None)
+}
+
+/// [`cut_across_holes_with`] also retaining proved cylinder strips in the
+/// caller's scratch. No crossing or decision is reused.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`].
+pub fn cut_across_holes_cached(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    speeds: &mut SeamSpeeds,
+    scratch: Option<&mut crate::op::Scratch>,
+) -> Result<SeamCut, SeamError> {
     let uncut = |owed| SeamCut { cut: false, owed };
     let zone = doc.resolution().zone().mm();
     let Some(f) = draft.face(face) else {
@@ -3380,6 +3399,7 @@ pub fn cut_across_holes_with(
         draft,
         (face, None),
         (&seams, speeds),
+        scratch,
         &[],
         doc.resolution(),
         budget,
