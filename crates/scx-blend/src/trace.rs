@@ -5536,6 +5536,63 @@ struct Leg {
     clear: [f64; 2],
 }
 
+/// A station and a cell solve both rails together. Where both rails are
+/// open, the second search can take those same solves from the first.
+/// Keep only a small prefix of this span, never a face classification:
+/// each rail still visits and pays for its own tree in its own order.
+#[derive(Default)]
+struct ExitReads {
+    stations: Vec<(u64, Station)>,
+    cells: Vec<([u64; 2], Option<[Extent2d; 2]>)>,
+    share: bool,
+}
+
+impl ExitReads {
+    const LIMIT: usize = 32;
+
+    fn station(
+        &mut self,
+        j: usize,
+        t: f64,
+        budget: &mut Budget,
+        solve: impl FnOnce(&mut Budget) -> Result<Station, TraceError>,
+    ) -> Result<Station, TraceError> {
+        if self.share
+            && j == 1
+            && let Some((_, s)) = self.stations.iter().find(|(k, _)| *k == t.to_bits())
+        {
+            // The one charge in Tracer::station_at, including exhaustion.
+            budget.charge(1)?;
+            return Ok(*s);
+        }
+        let s = solve(budget)?;
+        if self.share && j == 0 && self.stations.len() < Self::LIMIT {
+            self.stations.push((t.to_bits(), s));
+        }
+        Ok(s)
+    }
+
+    fn cells(
+        &mut self,
+        j: usize,
+        sub: [f64; 2],
+        solve: impl FnOnce() -> Option<[Extent2d; 2]>,
+    ) -> Option<[Extent2d; 2]> {
+        let key = sub.map(f64::to_bits);
+        if self.share
+            && j == 1
+            && let Some((_, c)) = self.cells.iter().find(|(k, _)| *k == key)
+        {
+            return *c;
+        }
+        let c = solve();
+        if self.share && j == 0 && self.cells.len() < Self::LIMIT {
+            self.cells.push((key, c));
+        }
+        c
+    }
+}
+
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
 /// the last parameter where the foot was read on its face, and the first foot after it that
 /// is read outside but only within the tolerance of the face's boundary
@@ -17155,9 +17212,15 @@ impl<'a> Tracer<'a> {
             // knot the march cut there from and the leg's spans before it
             let mut rewound: [Option<(RailKnot, usize)>; 2] = [None, None];
             let stood = held;
+            let mut reads = ExitReads {
+                share: open == [true; 2],
+                ..ExitReads::default()
+            };
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
-                    *slot = match here.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
+                    *slot = match here
+                        .exit_tracked(j, &cur, &knot, &span, dir, &mut reads, budget, stop)
+                    {
                         Ok((x, track)) => {
                             leg.exit_past_end |= track.past_end;
                             let before = held.get_mut(j).and_then(Option::take);
@@ -18702,7 +18765,18 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
-        Ok(self.exit_tracked(j, cur, knot, span, dir, budget, stop)?.0)
+        Ok(self
+            .exit_tracked(
+                j,
+                cur,
+                knot,
+                span,
+                dir,
+                &mut ExitReads::default(),
+                budget,
+                stop,
+            )?
+            .0)
     }
 
     /// [`Self::exit`] with how the search read the feet ([`Track`]): where it finds no exit,
@@ -18715,6 +18789,7 @@ impl<'a> Tracer<'a> {
         knot: &RailKnot,
         span: &RailSpan,
         dir: f64,
+        reads: &mut ExitReads,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Exit, Track), TraceError> {
@@ -18747,10 +18822,10 @@ impl<'a> Tracer<'a> {
                 if near || m == from.t() || m == knot.t() {
                     break;
                 }
-                let to = self.station_at(a, b, m, budget)?;
+                let to = reads.station(j, m, budget, |bgt| self.station_at(a, b, m, bgt))?;
                 let (t0, t1) = (from.t(), m);
                 let ends = ([a, b], span);
-                let x = self.exit_search(j, ends, [t0, t1], to, &mut track, budget, stop)?;
+                let x = self.exit_search(j, ends, [t0, t1], to, &mut track, reads, budget, stop)?;
                 if x.is_some() {
                     return Ok((x, track));
                 }
@@ -18780,6 +18855,7 @@ impl<'a> Tracer<'a> {
             [cur.t(), knot.t()],
             end_station,
             &mut track,
+            reads,
             budget,
             stop,
         )?;
@@ -18796,14 +18872,15 @@ impl<'a> Tracer<'a> {
         over: [f64; 2],
         end: Station,
         track: &mut Track,
+        reads: &mut ExitReads,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
         if self.exits.is_some() {
-            self.sampled_exit(j, ends, over, end, track, budget, stop)
+            self.sampled_exit(j, ends, over, end, track, reads, budget, stop)
         } else {
             let depth = CELL_DEPTH + RIM_DEPTH;
-            self.first_exit(j, ends, over, end, depth, track, budget, stop)
+            self.first_exit(j, ends, over, end, depth, track, reads, budget, stop)
         }
     }
 
@@ -18839,6 +18916,7 @@ impl<'a> Tracer<'a> {
         [from, to]: [f64; 2],
         end: Station,
         track: &mut Track,
+        reads: &mut ExitReads,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
@@ -18866,7 +18944,7 @@ impl<'a> Tracer<'a> {
             let at = if k == EXIT_SAMPLES {
                 end.take()
             } else if self.point_side(j, between(t))? == UvSide::Outside {
-                Some(self.station_at(a, b, t, budget)?)
+                Some(reads.station(j, t, budget, |bgt| self.station_at(a, b, t, bgt))?)
             } else {
                 None
             };
@@ -18878,11 +18956,11 @@ impl<'a> Tracer<'a> {
                 if self.quarter_meets_rim(j, [between(prev), between(t)], &mut rims)? {
                     let at = match at {
                         Some(s) => s,
-                        None => self.station_at(a, b, t, budget)?,
+                        None => reads.station(j, t, budget, |bgt| self.station_at(a, b, t, bgt))?,
                     };
                     let ends = ([a, b], span);
                     if let Some(x) =
-                        self.first_exit(j, ends, [prev, t], at, depth, track, budget, stop)?
+                        self.first_exit(j, ends, [prev, t], at, depth, track, reads, budget, stop)?
                     {
                         return Ok(Some(x));
                     }
@@ -18895,9 +18973,17 @@ impl<'a> Tracer<'a> {
                     && (self.rim_unseen(j, span, ([prev, t], false), budget, stop)?).is_none()
                 {
                     track.hold(t, at);
-                } else if let Some(x) =
-                    self.first_exit(j, ([a, b], span), [prev, t], at, depth, track, budget, stop)?
-                {
+                } else if let Some(x) = self.first_exit(
+                    j,
+                    ([a, b], span),
+                    [prev, t],
+                    at,
+                    depth,
+                    track,
+                    reads,
+                    budget,
+                    stop,
+                )? {
                     return Ok(Some(x));
                 }
             }
@@ -18968,17 +19054,20 @@ impl<'a> Tracer<'a> {
         end: Station,
         depth: u32,
         track: &mut Track,
+        reads: &mut ExitReads,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
         budget.charge(1)?;
         let sub = [from.min(to), from.max(to)];
         // row PF6732: a held chamfer's cells are sampled, as its spans are
-        let cells = if self.blend.held_along() {
-            self.blend.rail_cells_sampled(a, b, sub)
-        } else {
-            self.blend.rail_cells(a, b, sub)
-        };
+        let cells = reads.cells(j, sub, || {
+            if self.blend.held_along() {
+                self.blend.rail_cells_sampled(a, b, sub)
+            } else {
+                self.blend.rail_cells(a, b, sub)
+            }
+        });
         let side = match cells {
             Some(cells) => match cells.get(j) {
                 Some(c) => self.cell_side(j, *c)?,
@@ -19028,14 +19117,22 @@ impl<'a> Tracer<'a> {
                     return Ok(None);
                 }
                 let m = 0.5 * (from + to);
-                let sm = self.station_at(a, b, m, budget)?;
+                let sm = reads.station(j, m, budget, |bgt| self.station_at(a, b, m, bgt))?;
                 let ends = ([a, b], span);
-                if let Some(x) =
-                    self.first_exit(j, ends, [from, m], sm, depth - 1, track, budget, stop)?
-                {
+                if let Some(x) = self.first_exit(
+                    j,
+                    ends,
+                    [from, m],
+                    sm,
+                    depth - 1,
+                    track,
+                    reads,
+                    budget,
+                    stop,
+                )? {
                     return Ok(Some(x));
                 }
-                self.first_exit(j, ends, [m, to], end, depth - 1, track, budget, stop)
+                self.first_exit(j, ends, [m, to], end, depth - 1, track, reads, budget, stop)
             }
         }
     }
@@ -23396,6 +23493,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_rails_pay_for_the_same_station_and_read_their_own_cell() {
+        let (blend, seed) = cornered(true);
+        let mut reads = ExitReads {
+            share: true,
+            ..ExitReads::default()
+        };
+        let mut work = Budget::new(2);
+        let t = 0.5;
+        let s = reads
+            .station(0, t, &mut work, |b| {
+                b.charge(1)?;
+                Ok(blend.station_from(t, seed(t)).unwrap())
+            })
+            .unwrap();
+        let other = reads.station(1, t, &mut work, |_| panic!()).unwrap();
+        assert_eq!(other.uv(), s.uv());
+        assert_eq!(work.used(), 2);
+        assert!(matches!(
+            reads.station(1, t, &mut work, |_| panic!()),
+            Err(TraceError::Exhausted(_))
+        ));
+        let cells = [
+            Extent2d::from_bounds(0., 0., 1., 1.).unwrap(),
+            Extent2d::from_bounds(0., 0., 2., 2.).unwrap(),
+        ];
+        let sub = [0., t];
+        assert_eq!(reads.cells(0, sub, || Some(cells)), Some(cells));
+        assert_eq!(reads.cells(1, sub, || panic!()), Some(cells));
+        assert_eq!(reads.cells(1, [0., t.next_up()], || None), None);
+    }
+
     /// A round rail with both feet of a span on a straight edge and its middle past it (row
     /// `PF11161`), on a plane and on the same plane as a net, whose way is its chord: the chord runs
     /// along the edge and the rail does not. Past the tolerance both leave the face, by 4.5e-5 and
@@ -23437,6 +23566,7 @@ mod tests {
                             station(to),
                             RIM_DEPTH,
                             &mut track,
+                            &mut ExitReads::default(),
                             &mut Budget::unlimited(),
                             &stop,
                         )
