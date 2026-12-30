@@ -288,6 +288,7 @@ mod shell_cavity_certs;
 mod shell_chamfer_corner;
 mod shell_corner_lobes;
 mod shell_crossing_bosses;
+mod shell_crossing_slots;
 mod shell_cut_ball;
 mod shell_drilled_tip;
 mod shell_gist_1207;
