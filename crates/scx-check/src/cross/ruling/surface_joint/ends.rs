@@ -25,14 +25,18 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
     let rail = Curve::Nurbs(Arc::new(
         NurbsCurve::new(cubic.clone(), controls.to_vec(), None).unwrap(),
     ));
-    for cut in [false, true] {
+    // A cut parameter alone does not interrupt the contact. Omitting
+    // either end or the middle from the common edges does.
+    for (times, sewn) in [
+        (vec![0., 1.], vec![true]),
+        (vec![0., 0.125, 0.875, 1.], vec![false, true, false]),
+        (vec![0., 0.125, 0.875, 1.], vec![true, false, true]),
+        (vec![0., 0.125, 0.875, 1.], vec![true, true, true]),
+        (vec![0., 0.25, 1.], vec![true, true]),
+    ] {
+        let covers = sewn.iter().all(|&part| part);
         let mut d = Draft::new();
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-        let times = if cut {
-            vec![0., 0.125, 0.875, 1.]
-        } else {
-            vec![0., 1.]
-        };
         let pts = times
             .iter()
             .map(|&y| {
@@ -40,10 +44,11 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
                     .unwrap()
             })
             .collect::<Vec<_>>();
-        let mut shared = None;
+        let mut shared = Vec::new();
         let mut faces = Vec::new();
         for wall in [false, true] {
             let mut contour = Vec::new();
+            let mut next = 0;
             for (i, pair) in times.windows(2).enumerate() {
                 let interval = Extent1d::new(pair[0], pair[1]).unwrap();
                 let mut add = || {
@@ -56,8 +61,16 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
                     ))
                     .unwrap()
                 };
-                let edge = if i == usize::from(cut) {
-                    *shared.get_or_insert_with(add)
+                let edge = if sewn[i] {
+                    if wall {
+                        let edge = shared[next];
+                        next += 1;
+                        edge
+                    } else {
+                        let id = add();
+                        shared.push(id);
+                        id
+                    }
                 } else {
                     add()
                 };
@@ -150,13 +163,22 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
         let strip = body.face(faces[0]).unwrap();
         let wall = body.face(faces[1]).unwrap();
         let stop = Stop::new();
+        if shared.len() == 3 {
+            shared.reverse();
+            let limits = |ids: &[_]| {
+                super::super::run::span(wall, strip, ids, &mut Budget::unlimited(), &stop)
+            };
+            assert_eq!(limits(&shared), Extent1d::new(0., 1.));
+            assert!(limits(&[shared[0], shared[2]]).is_none());
+            assert!(limits(&[shared[0], shared[1], shared[1]]).is_none());
+        }
         let run = |budget: &mut Budget| {
             crate::cross::ruling::scan(budget, &stop, |share| {
-                super::prove(wall, strip, shared.unwrap(), 1e-5, 1e-5, share, &stop)
+                super::prove(wall, strip, &shared, 1e-5, 1e-5, share, &stop)
             })
         };
         let mut budget = Budget::unlimited();
-        assert_eq!(run(&mut budget).unwrap(), !cut);
+        assert_eq!(run(&mut budget).unwrap(), covers);
         let work = budget.used();
         assert!(work > 1 && work < super::WORK);
         for grant in [0, 1, work - 1, work, work + 1] {
@@ -167,7 +189,7 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
                 assert!(matches!(result, Err(crate::cross::Halt::Exhausted)));
                 assert!(b.used() > b.limit());
             } else {
-                assert_eq!(result.unwrap(), !cut);
+                assert_eq!(result.unwrap(), covers);
                 assert_eq!(b.used(), work + 7);
             }
         }

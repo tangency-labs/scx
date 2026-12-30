@@ -3507,14 +3507,14 @@ fn pair<'n, 'b: 'n>(
         && !same_net
         && apart
         && tied.is_none()
-        && let &[id] = shared.as_slice()
+        && !shared.is_empty()
         && matches!(
             (a.surface(), b.surface()),
             (Surface::Nurbs(_), Surface::Nurbs(_))
         )
     {
         match ruling::scan(budget, stop, |share| {
-            ruling::surface_joint::prove(a, b, id, allowed, zone, share, stop)
+            ruling::surface_joint::prove(a, b, &shared, allowed, zone, share, stop)
         }) {
             Ok(true) => return Ok(()),
             Ok(false) => {}

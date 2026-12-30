@@ -36,6 +36,7 @@ pub(super) fn scan(
 }
 
 pub(super) mod linear;
+mod run;
 pub(super) mod surface_joint;
 mod trace_strip;
 pub(super) mod transverse;

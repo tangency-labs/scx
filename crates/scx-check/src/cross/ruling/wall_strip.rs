@@ -158,21 +158,21 @@ impl Wall<'_> {
 pub(super) fn prove(
     w: Face<'_>,
     f: Face<'_>,
-    id: scx_brep::EdgeId,
+    ids: &[scx_brep::EdgeId],
     allowed: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<f64> {
     match f.surface().exact_net()?.degree(U) {
-        3 => inner::<4>(w, f, id, allowed, budget, stop),
-        7 => inner::<8>(w, f, id, allowed, budget, stop),
+        3 => inner::<4>(w, f, ids, allowed, budget, stop),
+        7 => inner::<8>(w, f, ids, allowed, budget, stop),
         _ => None,
     }
 }
 fn inner<const N: usize>(
     w: Face<'_>,
     f: Face<'_>,
-    id: scx_brep::EdgeId,
+    ids: &[scx_brep::EdgeId],
     allowed: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -196,6 +196,7 @@ fn inner<const N: usize>(
     if uv.x_min() < dom.x_min() || uv.x_max() > dom.x_max() {
         return None;
     }
+    let &id = ids.first()?;
     let edge = w.uses().find(|t| t.edge().id() == id)?;
     if edge.edge().fins().len() != 2 {
         return None;
@@ -206,6 +207,16 @@ fn inner<const N: usize>(
     } = edge.edge().shape()
     else {
         return None;
+    };
+    let original = interval;
+    // The edge interval used by the endpoint bound may span consecutive
+    // uses only after proving that every point belongs to a physical edge.
+    let joined;
+    let interval = if ids.len() == 1 {
+        original
+    } else {
+        joined = super::run::span(w, f, ids, budget, stop)?;
+        &joined
     };
     let col = (0..=1).find(|&col| n.points().column(col).is_some_and(|p| p.eq(q.points())))?;
     if q.weighted_points().is_some_and(|p| p != q.points())
@@ -251,7 +262,7 @@ fn inner<const N: usize>(
     else {
         return None;
     };
-    if interval != trim {
+    if original != trim {
         return None;
     }
     let m = w.surface().exact_net()?;

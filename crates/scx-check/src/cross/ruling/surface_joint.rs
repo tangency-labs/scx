@@ -203,7 +203,7 @@ const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
     b: Face<'_>,
-    id: scx_brep::EdgeId,
+    ids: &[scx_brep::EdgeId],
     allowed: f64,
     zone: f64,
     budget: &mut Budget,
@@ -213,14 +213,14 @@ pub(in crate::cross) fn prove(
         return None;
     }
     let mut share = Budget::new(budget.remaining().min(WORK));
-    let ok = trial(a, b, id, allowed, zone, &mut share, stop);
+    let ok = trial(a, b, ids, allowed, zone, &mut share, stop);
     budget.record(share.used().min(WORK));
     ok.filter(|_| share.used() <= share.limit()).map(|_| ())
 }
 fn trial(
     a: Face<'_>,
     b: Face<'_>,
-    id: scx_brep::EdgeId,
+    ids: &[scx_brep::EdgeId],
     allowed: f64,
     zone: f64,
     budget: &mut Budget,
@@ -239,6 +239,11 @@ fn trial(
     {
         return None;
     }
+    let &id = ids.first()?;
+    // The rational proof still uses the gap and endpoints of one use.
+    if n.degree(V) != 1 && ids.len() != 1 {
+        return None;
+    }
     for face in [w, f] {
         super::trims_read(face.uses().map(Use::geom), &mut super::paid(budget, stop))?;
         if face.record().is_bounded_region() != Some(true) {
@@ -253,7 +258,7 @@ fn trial(
         budget.charge(net.points().points().len() as u64).ok()?;
     }
     if n.degree(V) == 1 {
-        super::wall_strip::prove(w, f, id, allowed, budget, stop)
+        super::wall_strip::prove(w, f, ids, allowed, budget, stop)
     } else {
         rational(w, f, id, allowed, zone, budget, stop)
     }
