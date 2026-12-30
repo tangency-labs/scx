@@ -211,7 +211,9 @@ impl Cached {
 }
 pub(super) mod iso;
 
+mod join;
 mod straight;
+mod trace;
 
 use scx_brep::{EdgeShape, Use};
 use scx_num::budget::{Budget, Stop};
@@ -249,9 +251,12 @@ pub(super) fn upper(u: Use<'_>, limit: f64, budget: &mut Budget, stop: &Stop) ->
     stop.check().ok()?;
     let mut trial = Budget::new(grant);
     let answer = match (curve, u.face().surface()) {
-        (Curve::Nurbs(c), Surface::Nurbs(w)) => {
-            straight::upper(w, c, u.geom(), limit, &mut trial, stop)
-        }
+        (Curve::Nurbs(c), Surface::Nurbs(w)) => match pc {
+            Curve2::Nurbs(p) if p.degree() > 1 || p.points().len() > 2 => {
+                join::upper(w, c, p, *over, limit, &mut trial, stop)
+            }
+            _ => straight::upper(w, c, u.geom(), limit, &mut trial, stop),
+        },
         _ => None,
     };
     budget.record(trial.used().min(grant));
