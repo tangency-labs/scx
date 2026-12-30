@@ -317,6 +317,7 @@ mod shell_short_wall;
 mod shell_slot_loft;
 mod shell_smooth_vertex;
 mod shell_spurs;
+mod shell_square_loft;
 mod shell_step_corners;
 mod shell_step_curved_sides;
 mod shell_swept_tube_seam;
