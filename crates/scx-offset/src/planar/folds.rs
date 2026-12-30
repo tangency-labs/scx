@@ -1,16 +1,15 @@
 // Written for solidcorex. Apache-2.0.
-//! Where the move of a wall is parted, because it passes more than one fold of a roof or a floor beside
+//! Where the direct move of a wall is parted, because it goes in past more than one fold of a roof or a floor beside
 //! it (row `PF11636`, issue #2613).
 //!
-//! The wall ends at the roof, and past a fold at the roof's next face. Past one, the join makes that itself. Past
-//! several it refuses, and the raw offset is read by winding number. The raw offset knows the faces the wall
-//! had at the start alone: past the first fold the edge between the first roof face and the next wall comes
-//! out the other way round, and the piece it counts wrong there is right again by the winding rule. The
-//! edges past the second fold were never the wall's. They do not turn, and what stands between the
-//! folds is counted as it was: a lip past the wall that nothing of the body asks for.
+//! The wall ends at the roof, and past a fold at the roof's next face. Past several folds in one go the direct move
+//! could leave what stands between them: a lip past the wall that nothing of the body asks for. The face offset takes
+//! its raw offset along there ([`again`](super::again)). It refuses some of these moves that the direct one has right,
+//! so the whole move is not handed to it.
 //!
 //! **So** each stage passes one place where the wall comes to a corner. It ends between that one and
-//! the next, and the rest is made on the body it leaves, where the wall ends at the next roof face.
+//! the next, and the rest is made on the body it leaves, where the wall ends at the next roof face. Every stage is a
+//! face offset.
 //!
 //! **The places** are read off the body as given: the corners the wall's plane comes to as it climbs the
 //! edges that start at it. Corners at one height are one place, as where a fold runs along the wall.
@@ -19,6 +18,9 @@
 //!
 //! **Treads.** A face that looks the way the wall does, behind a corner that goes in, is no fold: a top that rises past
 //! the one beside it, or sinks past it, leaves it standing. Such a move is left to one go, folds or not.
+//!
+//! **Outwards.** Where the wall draws a face beside it out, the roof may run on over its own folds, as a face pushed
+//! past the end of the one beside it does. Such a move is left to one go.
 //!
 //! **Folds along the wall.** Two of them, one after the other, are left to one go. There the roof beside the wall runs
 //! on to it at its own slope, past one fold as past several, or the wall leaves the folds behind whole.
@@ -46,8 +48,8 @@ struct Place {
 }
 
 /// The part of the move `asks` to make first, where a wall of a body of planes passes more than one place on
-/// its way; `None` where it passes at most one or a tread, where two lie too close together, where
-/// the faces that move do not lie on one plane, and where the distance is not finite.
+/// its way; `None` where it passes at most one or a tread, where it draws a face beside it out, where two lie too close
+/// together, where the faces that move do not lie on one plane, and where the distance is not finite.
 ///
 /// # Errors
 ///
@@ -109,6 +111,10 @@ pub(crate) fn first(
             }
         }
         if here <= tol {
+            // An edge that runs back from the wall: the faces at it grow as the wall goes.
+            if ends.iter().any(|e| e.1 < -tol) {
+                return Ok(None);
+            }
             continue;
         }
         passed.push(v.id());
