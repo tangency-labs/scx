@@ -22,8 +22,8 @@ use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, direct, offset_
 use scx_surface::Surface;
 
 use crate::sc_b12::{
-    block, chamfer, cylinder, edge_at, extrude_xy, face_at, fillet, mm, offset_at, polygon, rel,
-    sound, union, vol, with_cx,
+    block, chamfer, cylinder, edge_at, extrude_xy, face_at, fillet, frame, mm, offset_at, polygon,
+    rel, sound, union, vol, with_cx,
 };
 
 /// A 40 x 50 x 8 plate about the origin, its corners rounded 9, with a boss `R` = 7 wide and 6 high
@@ -34,12 +34,22 @@ fn plate(at: [f64; 2], foot: f64) -> Brep {
 
 /// [`plate`] with the boss's foot sharp.
 fn bare(at: [f64; 2]) -> Brep {
+    turned(at, 0.0)
+}
+
+/// [`bare`] with the seam of the boss's wall `seam` degrees round from x.
+fn turned(at: [f64; 2], seam: f64) -> Brep {
     let mut b = block([-20.0, -25.0, 0.0], [40.0, 50.0, 8.0]);
     for [x, y] in [[20.0, 25.0], [20.0, -25.0], [-20.0, 25.0], [-20.0, -25.0]] {
         b = fillet(&b, &[[x, y, 4.0]], 9.0);
     }
-    let boss = cylinder([at[0], at[1], 7.0], [0.0, 0.0, 1.0], 7.0, 7.0);
-    union(&b, &boss)
+    let (sin, cos) = (
+        scx_num::fmath::sin(seam.to_radians()),
+        scx_num::fmath::cos(seam.to_radians()),
+    );
+    let on = frame([at[0], at[1], 7.0], [0.0, 0.0, 1.0], [cos, sin, 0.0]);
+    let boss = with_cx(|cx| scx_make::cylinder(&on, mm(7.0), mm(7.0), cx));
+    union(&b, &boss.unwrap().body)
 }
 
 /// The volume of a foot blend `foot` wide about a boss `b` in radius at `at`, summed over the angle
@@ -389,6 +399,34 @@ fn a_chamfered_foot_is_not_left_hanging_either() {
                 DeleteUnsupported::MixedLoops { .. },
             )))) if !held.drawn() => {}
             other => panic!("{held:?}: {:?}", other.map(|b| vol(&b))),
+        }
+    }
+}
+
+/// The side moved in, and out until the corner stands clear of the foot, which is then whole again. Wherever the
+/// boss's seam is: at 45 and 90 degrees it runs into the foot where the corner cuts it.
+#[test]
+fn a_side_moves_out_until_its_corner_is_clear_of_the_foot_wherever_the_seam_is() {
+    let at = [11.5, 16.9];
+    for seam in [0.0, 45.0, 90.0, 180.0, 270.0] {
+        for round in [true, false] {
+            let blend = if round { fillet } else { chamfer };
+            let foot = [[at[0] - 4.2, at[1] - 5.6, 8.0]];
+            let part = blend(&turned(at, seam), &foot, 1.2);
+            right("the part", &part, volume_of(at, 1.2, round, 20.0));
+            let side = face_at(&part, [20.0, 0.0, 4.0]);
+            for by in [-0.2, 0.5, 2.0, 3.0] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("seam {seam}, round {round}, by {by}, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (doc, mut scratch) = (Document::default(), Scratch::new());
+                    let stop = Stop::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = offset_faces(&part, &[(side, mm(by))], Join::Extend, &mut cx);
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                    right(&what, &made, volume_of(at, 1.2, round, 20.0 + by));
+                }
+            }
         }
     }
 }
