@@ -817,7 +817,7 @@ type BoundaryJob<'a> = dyn Fn(usize) + Sync + 'a;
 /// [`crate::Face::uv_box_by`] or [`crate::Face::read_region_within`] pays
 /// exactly the ordinary cached amount, including every enclosure in a block.
 pub fn prepare_face_boxes(faces: &[crate::Face<'_>], scope: &dyn Fn(usize, &BoundaryJob<'_>)) {
-    use crate::cells::FaceCell;
+    use crate::cells::{FaceCell, SurfaceBox};
     use std::sync::OnceLock;
 
     let mut groups = Vec::new();
@@ -859,7 +859,9 @@ pub fn prepare_face_boxes(faces: &[crate::Face<'_>], scope: &dyn Fn(usize, &Boun
                 let _ = slot.get_or_init(|| block(lp, range.clone()));
             }
         } else if let Some(f) = simple.get(i - jobs.len()) {
-            let _ = f.bounding_box();
+            // Only the surface box is cached. The growth by rim accuracy
+            // belongs to the later read, with that body's resolution.
+            SurfaceBox::of(f.record());
         }
     });
     for (f, range) in groups {
@@ -871,7 +873,7 @@ pub fn prepare_face_boxes(faces: &[crate::Face<'_>], scope: &dyn Fn(usize, &Boun
         {
             slot.get_or_init(|| Box::new(boundary));
         }
-        let _ = f.bounding_box();
+        SurfaceBox::of(rec);
     }
 }
 

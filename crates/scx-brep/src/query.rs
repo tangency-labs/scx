@@ -1447,7 +1447,7 @@ mod tests {
 
     // Boundary-only fixture, like face_on. Alternate stored directions
     // and weights, with joins inside and across worker ranges.
-    fn many_uses(per_side: u32) -> (crate::Brep, crate::FaceId) {
+    fn many_uses(per_side: u32, mixed: bool) -> (crate::Brep, crate::FaceId) {
         use scx_nurbs::NurbsCurve;
         let mut d = crate::Draft::new();
         let solid = d.add_region(true).unwrap();
@@ -1470,25 +1470,38 @@ mod tests {
             let edge = d
                 .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
                 .unwrap();
+            // Use 5 stops short. The first block must close the gap to the
+            // start of use 6, a line read from the next block.
+            let mut end = at(i + 1);
+            if mixed && i == 5 {
+                end.x -= 0.5;
+                end.y += 0.25;
+            }
             let (a, b, sense) = if i % 2 == 0 {
-                (at(i), at(i + 1), Sense::Forward)
+                (at(i), end, Sense::Forward)
             } else {
-                (at(i + 1), at(i), Sense::Reversed)
+                (end, at(i), Sense::Reversed)
             };
-            let ctrl = (0..=7)
-                .map(|j| {
-                    let p = a + (b - a) * (f64::from(j) / 7.);
-                    [p.x, p.y]
-                })
-                .collect();
-            let weights = (i % 3 == 0).then(|| vec![1., 1., 0.9, 1., 1., 1., 1., 1.]);
-            let knots = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
-            let curve = NurbsCurve::new(knots, ctrl, weights).unwrap();
+            let curve = if mixed && i % 4 == 2 {
+                Curve2::Line(scx_curve::Line2::new(a, b - a).unwrap())
+            } else {
+                let ctrl = (0..=7)
+                    .map(|j| {
+                        let p = a + (b - a) * (f64::from(j) / 7.);
+                        [p.x, p.y]
+                    })
+                    .collect();
+                let weights = (i % 3 == 0).then(|| vec![1., 1., 0.9, 1., 1., 1., 1., 1.]);
+                let knots = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
+                Curve2::Nurbs(std::sync::Arc::new(
+                    NurbsCurve::new(knots, ctrl, weights).unwrap(),
+                ))
+            };
             uses.push(crate::EdgeUse::new(
                 edge,
                 sense,
                 UseGeom::Pcurve {
-                    curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                    curve,
                     interval: Extent1d::new(0., 1.).unwrap(),
                 },
             ));
@@ -1531,14 +1544,26 @@ mod tests {
                 sides,
             )
         };
-        for size in [1, 7, 10] {
-            let (plain, id) = many_uses(size);
+        for (size, mixed) in [(1, false), (7, false), (10, false), (8, true)] {
+            let (plain, id) = many_uses(size, mixed);
             let f = plain.face(id).unwrap();
             let want = read(f);
             assert!(want.0 > 0 && want.2.is_some() && want.3.is_some());
             assert_eq!(want, read(f));
+            // At x = 11.75 the gap from (11.5, 0.25) to (12, 0)
+            // crosses y = 0.125. Test the gap itself and both sides.
+            let across_gap = |face: Face<'_>| {
+                [0.0625, 0.125, 0.1875].map(|y| face.contains_uv(Point2::new(11.75, y)))
+            };
+            let expected_gap = across_gap(f);
+            if mixed {
+                assert_eq!(
+                    expected_gap,
+                    [UvSide::Outside, UvSide::Near, UvSide::Inside].map(Some)
+                );
+            }
             for omit in [false, true] {
-                let (body, id) = many_uses(size);
+                let (body, id) = many_uses(size, mixed);
                 let f = body.face(id).unwrap();
                 assert!(!f.uv_box_is_read());
                 crate::prepare_face_boxes(&[f], &|n, job| {
@@ -1550,7 +1575,9 @@ mod tests {
                         }
                     }
                 });
+                assert_eq!(f.uv_box_is_read(), size >= 7 || !omit);
                 assert_eq!(read(f), want);
+                assert_eq!(across_gap(f), expected_gap);
                 let stop = Stop::new();
                 let mut short = Budget::new(want.1 - 1);
                 assert!(f.read_region_within(&mut short, &stop).is_err());
