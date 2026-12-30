@@ -16,7 +16,8 @@
 //! alone crosses it.
 //!
 //! **Where it applies.** Only where the whole body grows or shrinks, faces that look the same way by
-//! the same distance (`super::grows`). What a gap that closes leaves is then nothing, for good. Where faces
+//! the same distance (`super::grows`), and for a shell where a strip closes (below): all its faces but the
+//! open ones go by the wall. What a gap that closes leaves is then nothing, for good. Where faces
 //! go by distances of their own a stage would give a face that is only passed, a void's floor under a
 //! floor pushed down, a place of its own to go on from.
 //!
@@ -27,7 +28,12 @@
 //! ([`turns_twice`]: a square hole closing to a line; [`rings`]: walls that go round, three or more, with nothing to
 //! show at their ends). Then the split is that moment itself: there the closed part has no width left.
 //!
-//! What neither sees would leave a face of the result that looks the other way from the one that moved there.
+//! **A strip that closes** is read wrongly from its first contact on ([`Part::strip`], #2899): the end of a wall
+//! between one wall that stands in and one that stands out, as two slots that cross at an angle leave it
+//! beside a corner. The move is split where it closes. There a corner of four faces may be left, on the
+//! floor of the slot that ended the strip, and it parts by the two wedges at it (`super::wedges`).
+//!
+//! What none of these sees would leave a face of the result that looks the other way from the one that moved there.
 //! No such result is given (`Soup::faces_on`): the move is refused by name.
 //!
 //! **The contacts are exact events.** Every corner is the meet of three planes that keep their
@@ -54,6 +60,9 @@ pub(super) struct Swept {
     pub d: f64,
     pub from: Vec<Vec3>,
     pub to: Vec<Vec3>,
+    /// Whether the edge from each corner to the next has its two neighbours in the loop on either side of
+    /// it, as a step has, and the walls there are both on their way ([`Part::strip`]).
+    pub steps: Vec<bool>,
 }
 
 impl Swept {
@@ -74,13 +83,17 @@ pub(super) enum Split {
     Whole,
     /// As far as this part of it first.
     At(f64),
-    /// Two contacts lie too close together to tell which is first.
+    /// Two contacts lie too close together to tell which is first, or a strip closes where no body can
+    /// be cleaned ([`Part::told`]).
     Unordered,
 }
 
 /// Contacts nearer than the zone are one, and ones this many zones apart leave room for a split:
 /// what the split leaves on either side is then several zones wide.
 const APART: f64 = 16.0;
+/// How many times as far as the faces a corner may go that the body is cleaned at: a wall leaning by a ten
+/// thousandth to the edge it ends, where a zone is a tenth of a millimetre along it.
+const FLEET: f64 = 1e4;
 /// Where between two contacts the move is split. Anywhere will do; a plain fraction would meet
 /// other faces of a body of round measures.
 pub(crate) const BETWEEN: f64 = 0.618;
@@ -148,6 +161,12 @@ struct Part {
     along: Vec3,
     loops: Vec<usize>,
     reach: Reach,
+    /// Whether it is the end of a strip between a wall that stands in and one that stands out (#2899): a
+    /// step in one of its two faces, and in the other, the strip, both neighbours lead the same way.
+    /// Where it has no length left the one wall ends the other and the strip is gone, but the raw offset
+    /// goes on to count it, with what lies between it and the two walls. An end between two walls that
+    /// both stand out is a rib's: they pass each other, and what that counts lies in the open.
+    strip: bool,
 }
 
 impl Part {
@@ -158,6 +177,15 @@ impl Part {
         let is = (b.to - a.to).dot(self.along);
         passes(was, is, tol)
     }
+
+    /// Whether the body can be cleaned where this strip closes, at the part `at` of a move by `far`: the
+    /// faces have gone more than [`APART`] zones, and its corners go no more than [`FLEET`] times as far as
+    /// they do. A wall that is nearly level with the strip's end takes the corner along so fast that a
+    /// zone's play in it is a length of the body.
+    fn told(&self, at: f64, far: f64, tol: f64) -> bool {
+        let slow = |t: &Track| (t.to - t.from).length() <= FLEET * far;
+        at * far > APART * tol && self.ends.iter().all(slow)
+    }
 }
 
 /// Two parts of the raw offset met on the way.
@@ -166,6 +194,16 @@ struct Contact {
     s: f64,
     /// The loops that met.
     loops: Vec<usize>,
+}
+
+/// Whether each strip of `swept` that closes on the way ([`Part::strip`]) does so where the body can be
+/// cleaned ([`Part::told`]); `None` where none closes.
+pub(super) fn strips_close(swept: &[Swept], tol: f64) -> Option<bool> {
+    let far = swept.iter().map(|l| l.d.abs()).fold(0.0, f64::max);
+    let edges = parts(swept, tol).1.into_iter().filter(|e| e.strip);
+    edges
+        .filter_map(|e| Some(e.told(e.turns(tol)?, far, tol)))
+        .reduce(|a, b| a && b)
 }
 
 /// How the move of `swept` is to be made (module docs), split at the part `between` of the way
@@ -199,6 +237,7 @@ pub(super) fn split(
     met.sort_by(|a, b| a.s.total_cmp(&b.s));
     spend(budget, stop, met.len())?;
     let one = tol / fastest;
+    let far = swept.iter().map(|l| l.d.abs()).fold(0.0, f64::max);
     // The loops that have met something at an earlier moment, and which hang together by that.
     let mut before: Vec<bool> = vec![false; swept.len()];
     let mut hangs: Vec<usize> = (0..swept.len()).collect();
@@ -255,7 +294,13 @@ pub(super) fn split(
             })
             .collect();
         spend(budget, stop, edges.len())?;
-        if turns_twice(swept, &edges, &now, at, tol, budget, stop)?
+        let mut strips = now.iter().filter(|e| e.strip).peekable();
+        let strip = strips.peek().is_some();
+        if !strips.all(|e| e.told(at, far, tol)) {
+            return Ok(Split::Unordered);
+        }
+        if strip
+            || turns_twice(swept, &edges, &now, at, tol, budget, stop)?
             || rings(swept, &here, &now, at, tol, budget, stop)?
         {
             return Ok(if end.s - start.s > one {
@@ -711,7 +756,7 @@ fn corners_pass(
 /// The corners and the edges of the raw offset, each once.
 fn parts(swept: &[Swept], tol: f64) -> (Vec<Part>, Vec<Part>) {
     let mut corners: BTreeMap<Way, Shared<Track>> = BTreeMap::new();
-    let mut edges: BTreeMap<[Way; 2], Shared<[Track; 2]>> = BTreeMap::new();
+    let mut edges: BTreeMap<[Way; 2], Shared<([Track; 2], bool)>> = BTreeMap::new();
     for (l, face) in swept.iter().enumerate() {
         for i in 0..face.from.len() {
             let (a, b) = (face.corner(i), face.corner(i + 1));
@@ -722,7 +767,9 @@ fn parts(swept: &[Swept], tol: f64) -> (Vec<Part>, Vec<Part>) {
             }
             if ka != kb {
                 let key = if ka < kb { [ka, kb] } else { [kb, ka] };
-                edges.entry(key).or_insert(([a, b], Vec::new())).1.push(l);
+                let (it, on) = edges.entry(key).or_insert((([a, b], false), Vec::new()));
+                it.1 ^= get(&face.steps, i, false);
+                on.push(l);
             }
         }
     }
@@ -731,8 +778,9 @@ fn parts(swept: &[Swept], tol: f64) -> (Vec<Part>, Vec<Part>) {
         along: Vec3::ZERO,
         loops,
         reach: Reach::of([t], tol),
+        strip: false,
     });
-    let edges = edges.into_values().filter_map(|(ends, loops)| {
+    let edges = edges.into_values().filter_map(|((ends, strip), loops)| {
         let [a, b] = ends;
         let (was, is) = (b.from - a.from, b.to - a.to);
         let long = if was.length() > tol { was } else { is };
@@ -741,6 +789,7 @@ fn parts(swept: &[Swept], tol: f64) -> (Vec<Part>, Vec<Part>) {
             along: long * (1.0 / long.length()),
             loops,
             reach: Reach::of(ends, tol),
+            strip,
         })
     });
     (corners.collect(), edges.collect())

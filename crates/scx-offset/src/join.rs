@@ -1173,6 +1173,19 @@ fn gated(
             return settled(done, &mut budget).map(Gated::passed);
         }
     }
+    // A strip of a wall that closes on the way takes a loop of a face with it. Each face drawn with the
+    // loops it had is no shell's then, though none need cross another, and the move is made in stages: all
+    // but the open faces go one way by the wall, so what closes is gone for good (#2899). Chosen from the
+    // input.
+    if one_distance_opened(asks, offsetting).is_some()
+        && crate::planar::strips_close(body, asks, &mut budget, cx.stop)?.is_some()
+    {
+        let refused = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: asks.iter().map(|a| a.0).collect(),
+            cause: None,
+        });
+        return resolve_by(body, asks, true, refused, &mut budget, cx).map(Gated::unpassed);
+    }
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => {
@@ -2141,13 +2154,25 @@ pub(crate) fn resolve(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let every = crate::planar::grows(body, asks);
+    resolve_by(body, asks, every, refused, budget, cx)
+}
+
+/// [`resolve`], in stages where something closes on the way with `every`.
+fn resolve_by(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    every: bool,
+    refused: OffsetError,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
     let resolvable =
         changes(&refused) || matches!(&refused, OffsetError::Local(e) if moved_past(e));
     if !resolvable {
         return Err(refused);
     }
-    let every = crate::planar::grows(body, asks);
     match planar_offset(body, asks, every.then_some(BETWEEN), budget, cx) {
         Ok(None) => Err(refused),
         // Refused as the winding path's own refusals are, below.

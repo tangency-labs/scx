@@ -111,11 +111,25 @@ pub(crate) fn eliminated(
     let mut cylinders = BTreeSet::new();
     let mut bands: Vec<(FaceId, [FaceId; 2])> = Vec::new();
     let mut mated = BTreeMap::new();
+    // Whether the offset itself takes the short walls out, asked once one is found.
+    let mut by_itself: Option<bool> = None;
     for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
         match rails(body, f, -along.mm(), tol, &asked) {
             Some(Eliminated::Mated(beside)) => {
                 faces.insert(f);
                 mated.insert(f, (beside, -along.mm()));
+            }
+            Some(Eliminated::Short(beside)) => {
+                let left = if let Some(left) = by_itself {
+                    left
+                } else {
+                    crate::planar::strips_close(body, asks, &mut budget, cx.stop)? == Some(true)
+                };
+                by_itself = Some(left);
+                if !left {
+                    faces.insert(f);
+                    mated.insert(f, (beside, -along.mm()));
+                }
             }
             Some(Eliminated::WithItsCylinder(c)) => {
                 faces.insert(f);
@@ -282,6 +296,9 @@ fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
 enum Eliminated {
     /// These neighbours' offsets meet across it.
     Mated([FaceId; 2]),
+    /// Its two neighbours meet across it, and one of its corners is reentrant ([`short`]). On a body of
+    /// planes alone the offset takes it out where it closes, whatever ends it (`crate::planar`, #2899).
+    Short([FaceId; 2]),
     /// A sector beside a cylinder (this face) as thin as the wall, which has no inset either:
     /// the corner is the cylinder's other neighbours' (module docs, "Sectors of a band").
     WithItsCylinder(FaceId),
@@ -316,7 +333,7 @@ fn rails(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> 
             continue;
         }
         if short::closes(body, p, [ea, eb], d, tol, parallel) {
-            return Some(Eliminated::Mated([f1, f2]));
+            return Some(Eliminated::Short([f1, f2]));
         }
         let (Some(strip), Some(n1), Some(n2)) =
             (plane_of(body, p), plane_of(body, f1), plane_of(body, f2))
