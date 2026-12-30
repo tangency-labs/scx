@@ -50,6 +50,7 @@ pub(crate) fn run(
     body: &Brep,
     budget: &mut Budget,
     stop: &Stop,
+    mut pass: Option<&mut crate::preview::Pass<'_>>,
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
@@ -57,6 +58,15 @@ pub(crate) fn run(
             continue;
         }
         stop.check().map_err(|_| CheckError::Cancelled)?;
+        if let Some(p) = pass.as_deref_mut()
+            && let Some(work) = p.nesting(face.id())
+            && work <= budget.remaining()
+        {
+            budget.record(work);
+            p.keep_nesting(face.id(), work);
+            continue;
+        }
+        let before = budget.used();
         let pay = |work: Work| {
             stop.check().map_err(|_| CheckError::Cancelled)?;
             budget
@@ -64,6 +74,9 @@ pub(crate) fn run(
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })
         };
         let failed = unnested_paid(face.record(), pay, |_| {})?;
+        if let Some(p) = pass.as_deref_mut() {
+            p.keep_nesting(face.id(), budget.used() - before);
+        }
         out.extend(failed.into_iter().map(|f| Finding::LoopNotNested {
             face: face.id(),
             inner: f.inner,
