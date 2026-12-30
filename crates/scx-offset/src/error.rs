@@ -667,6 +667,13 @@ pub enum ShellWhy {
         /// The pocket's wall.
         face: FaceId,
     },
+    /// An inward shell whose wall leaves nothing of one part of a chamfer and something of the part
+    /// beside it (issue #3439, `crate::strip`): in the cavity the chamfer ends somewhere along that part,
+    /// which is not built. A wall thick enough for the whole chamfer to go is.
+    ChamferEnds {
+        /// The part with something left.
+        face: FaceId,
+    },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
     /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
     /// cavity would end on each alone, a sound solid with a wrong volume.
@@ -835,6 +842,10 @@ impl fmt::Display for OffsetUnsupported {
             Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
+            Self::Shell(ShellWhy::ChamferEnds { .. }) => {
+                "the wall leaves nothing of one part of a chamfer and something of the next, and a chamfer that \
+                 ends partway is not built yet: a thicker wall closes all of it, a thinner one none"
+            }
             Self::Shell(ShellWhy::SplitBall { .. }) => {
                 "the open pieces of a ball could not be put on one ball"
             }
@@ -1673,6 +1684,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::LandedCut { face }
             | Self::ThreadTurnsMeet { face }
             | Self::WallInCap { face }
+            | Self::ChamferEnds { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

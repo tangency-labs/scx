@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "../../scx-make/tests/issue_kit/mod.rs"]
-mod issue_kit;
+pub(crate) mod issue_kit;
 
 use core::f64::consts::PI;
 

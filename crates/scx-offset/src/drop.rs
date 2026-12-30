@@ -704,12 +704,31 @@ pub(crate) struct Dropped {
     /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
     /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
     pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
+    /// The part of a chamfer that a strip dropped beside it leaves to end along it
+    /// (`crate::strip`, "Parts of a chamfer"): where the cavity is not built, the shell is refused by its name.
+    pub(crate) ended: Option<FaceId>,
 }
 
 impl Dropped {
     /// Whether nothing is dropped.
     pub(crate) fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.run_on.is_none()
+    }
+
+    /// `e`, the shell's refusal, as [`ShellWhy::ChamferEnds`] where a chamfer ends along a part of it
+    /// ([`Self::ended`]). One that is no answer on the shape stays, and one that names another cause.
+    pub(crate) fn named(&self, e: OffsetError) -> OffsetError {
+        let other = matches!(
+            e,
+            OffsetError::Unsupported(OffsetUnsupported::Shell(_)) | OffsetError::WallTooThin { .. }
+        );
+        let on_the_shape = matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+        match self.ended {
+            Some(face) if on_the_shape && !other => {
+                OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::ChamferEnds { face }))
+            }
+            _ => e,
+        }
     }
 }
 
@@ -728,20 +747,21 @@ pub(crate) fn dropped(
     cx: &mut Cx<'_>,
 ) -> Result<Dropped, OffsetError> {
     let (mut faces, nothing_left) = collapsing(body, asks, cx)?;
-    let (strips, with_cylinder) = crate::strip::eliminated(body, asks, cx)?;
+    let strips = crate::strip::eliminated(body, asks, cx)?;
     // A sector goes with its cylinder only where that cylinder is dropped too.
-    let mut first = if with_cylinder.iter().any(|f| faces.contains(f)) {
-        strips.clone()
+    let mut first = if strips.cylinders.iter().any(|f| faces.contains(f)) {
+        strips.faces.clone()
     } else {
         BTreeSet::new()
     };
     first.extend(riding(body, &faces, nothing_left, cx)?);
-    faces.extend(strips);
+    faces.extend(strips.faces);
     Ok(Dropped {
         faces,
         first,
         run_on: None,
         strips: BTreeMap::new(),
+        ended: strips.ended,
     })
 }
 
@@ -860,6 +880,7 @@ fn delete(
             first: dropped.first.clone(),
             run_on: None,
             strips: BTreeMap::new(),
+            ended: None,
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {

@@ -1623,7 +1623,8 @@ pub(crate) fn hollow_on(
                 choose,
                 look,
                 cx,
-            );
+            )
+            .map_err(|e| dropped.named(e));
         }
         // A slot whose moved floor lands on the moved face below it, or passes it, is split off
         // the cavity's source, decided up front from the faces' supports (row `PF5723`,

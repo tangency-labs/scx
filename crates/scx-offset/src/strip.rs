@@ -58,6 +58,9 @@
 //! **Strips of a ball** (the pin's #34118, solidcraft#34026; row `PF7214`): what a ball leaves of
 //! a corner of planes, eliminated once the corner's inset ridge is in the inset ball ([`ball`]).
 //!
+//! **Parts of a chamfer** that are neither plane nor cone, over a round that leans on the chamfered side
+//! (issue #3439): eliminated where their whole inset is past the insets beside them ([`chamfer`]).
+//!
 //! **Short walls** (the pin's #37233, solidcraft#37004; row `PF7861`): a wall between a pocket's
 //! corner and a hole it runs into, one corner reentrant and the other convex ([`short`]). Two of
 //! them beside each other between parallel walls do not both go ([`last_between_parallels`]).
@@ -77,6 +80,7 @@ use crate::error::OffsetError;
 use crate::extinct::{Halfspace, one_sided, plane_of};
 
 mod ball;
+mod chamfer;
 mod curved;
 pub(crate) mod opening;
 pub(crate) mod short;
@@ -90,19 +94,28 @@ fn gamma_64() -> f64 {
     nu / (1.0 - nu)
 }
 
-/// The faces of `asks` that are plane strips or sectors of a band eliminated by their inward
-/// offset (module docs), and the cylinders beside the sectors that go with them
-/// ([`Eliminated::WithItsCylinder`]).
+/// What an inward offset eliminates of the faces asked ([`eliminated`]).
+pub(crate) struct Gone {
+    /// The strips, sectors and parts of a chamfer.
+    pub(crate) faces: BTreeSet<FaceId>,
+    /// The cylinders beside them that go with them ([`Eliminated::WithItsCylinder`]).
+    pub(crate) cylinders: BTreeSet<FaceId>,
+    /// The part of a chamfer that has something left beside one that goes ([`chamfer::ended`]).
+    pub(crate) ended: Option<FaceId>,
+}
+
+/// The faces of `asks` that are plane strips, sectors of a band or parts of a chamfer eliminated by their
+/// inward offset (module docs), and what goes or ends with them.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a ball's strip
-/// ([`ball::eliminated`]).
+/// ([`ball::eliminated`]) and a chamfer's ([`chamfer::read`]).
 pub(crate) fn eliminated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &Cx<'_>,
-) -> Result<(BTreeSet<FaceId>, BTreeSet<FaceId>), OffsetError> {
+) -> Result<Gone, OffsetError> {
     let mut budget = cx.budget();
     // the pin's `b.tolerance()`, its zone
     let tol = body.resolution().zone().mm();
@@ -111,6 +124,7 @@ pub(crate) fn eliminated(
     let mut cylinders = BTreeSet::new();
     let mut bands: Vec<(FaceId, [FaceId; 2])> = Vec::new();
     let mut mated = BTreeMap::new();
+    let mut parts = Vec::new();
     for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
         match rails(body, f, -along.mm(), tol, &asked) {
             Some(Eliminated::Mated(beside)) => {
@@ -126,6 +140,20 @@ pub(crate) fn eliminated(
                     faces.insert(f);
                 } else if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
                     bands.push((f, beside));
+                } else {
+                    let by = (-along.mm(), tol);
+                    let read = chamfer::read(body, f, by, &asked, (&mut budget, cx.stop))?;
+                    parts.extend(read.map(|_| f));
+                    match read {
+                        None | Some(chamfer::Part::Left) => {}
+                        Some(chamfer::Part::Eliminated) => {
+                            faces.insert(f);
+                        }
+                        Some(chamfer::Part::WithItsCylinder(c)) => {
+                            faces.insert(f);
+                            cylinders.insert(c);
+                        }
+                    }
                 }
             }
         }
@@ -140,7 +168,12 @@ pub(crate) fn eliminated(
             faces.insert(f);
         }
     }
-    Ok((faces, cylinders))
+    let ended = chamfer::ended(body, &parts, &faces, (&mut budget, cx.stop))?;
+    Ok(Gone {
+        faces,
+        cylinders,
+        ended,
+    })
 }
 
 /// Steps of the bisection for the distance a strip closes at: as many as halve an interval of
