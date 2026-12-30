@@ -833,7 +833,7 @@ fn a_hollow_larger_than_the_body_is_refused_by_name() {
     assert_eq!(at(30.0), is(DomeRefusal::HollowLeaves));
     // through the lower cone, with more left than is taken: by the face
     let through = reached(&saucer, top, 5.0, Profile::Elliptical);
-    assert!(through != top);
+    assert_ne!(through, top);
 }
 
 /// At the depth 19 of 20 the cap is not told from the walls beside it: the body is made, right by
