@@ -1,0 +1,195 @@
+// Written for solidcorex. Apache-2.0.
+//! A plate's side moved beside a boss whose foot blend runs out over the plate's rounded corner
+//! (solidcore's #39443 and #41009). The corner goes along with its side and cuts the foot where it
+//! now stands: the part made in that place.
+//!
+//! **Truth.** The plate, the boss, and the foot summed over the circles about the boss's axis: the
+//! round is `f (1 - cos a)` high at `b + f (1 - sin a)` from it, the chamfer `f (1 - u)` at `b + f u`,
+//! over the part of each circle on the plate. The circle of radius `r`, its middle `s` from the
+//! corner's, leaves the corner's circle, radius `c`, where the cosine of the angle from the line
+//! through both is `(c^2 - s^2 - r^2) / (2 s r)`. No kernel result is in it.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_brep::Brep;
+use scx_num::fmath::{acos, cos, sin};
+
+use crate::sc_b12::{block, chamfer, cylinder, fillet, offset_at, rel, sound, union, vol};
+
+/// A boss of radius `b`, `h` high at (`x`, `y`), its foot blended `f`.
+#[derive(Clone, Copy, Debug)]
+struct Boss {
+    b: f64,
+    h: f64,
+    f: f64,
+    x: f64,
+    y: f64,
+    chamfered: bool,
+}
+
+/// A plate `l` by `w` about the origin, `t` thick, its corners rounded `c`, and its bosses, each near
+/// a corner of its +x side.
+#[derive(Debug)]
+struct Plate<'b> {
+    l: f64,
+    w: f64,
+    t: f64,
+    c: f64,
+    bosses: &'b [Boss],
+}
+
+impl Plate<'_> {
+    fn made(&self) -> Brep {
+        let (x, y) = (self.l / 2.0, self.w / 2.0);
+        let mut b = block([-x, -y, 0.0], [self.l, self.w, self.t]);
+        for [x, y] in [[x, y], [x, -y], [-x, y], [-x, -y]] {
+            b = fillet(&b, &[[x, y, self.t / 2.0]], self.c);
+        }
+        for o in self.bosses {
+            let up = [0.0, 0.0, 1.0];
+            b = union(&b, &cylinder([o.x, o.y, self.t - 1.0], up, o.b, o.h + 1.0));
+            let blend = if o.chamfered { chamfer } else { fillet };
+            b = blend(&b, &[[o.x - o.b, o.y, self.t]], o.f);
+        }
+        b
+    }
+
+    /// The volume with the +x side moved out by `d`.
+    fn volume(&self, d: f64) -> f64 {
+        const N: u32 = 20_000;
+        let mut v = ((self.l + d) * self.w - (4.0 - PI) * self.c * self.c) * self.t;
+        for o in self.bosses {
+            v += PI * o.b * o.b * o.h;
+            let (dx, dy) = (
+                o.x - (self.l / 2.0 + d - self.c),
+                o.y.abs() - (self.w / 2.0 - self.c),
+            );
+            let s = (dx * dx + dy * dy).sqrt();
+            for i in 0..N {
+                let u = (f64::from(i) + 0.5) / f64::from(N);
+                let a = u * PI / 2.0;
+                let (r, high, wide) = if o.chamfered {
+                    (o.b + o.f * u, o.f * (1.0 - u), o.f)
+                } else {
+                    let wide = o.f * cos(a) * PI / 2.0;
+                    (o.b + o.f * (1.0 - sin(a)), o.f * (1.0 - cos(a)), wide)
+                };
+                let past = (self.c * self.c - s * s - r * r) / (2.0 * s * r);
+                let off = if past < 1.0 {
+                    acos(past.max(-1.0))
+                } else {
+                    0.0
+                };
+                v += high * r * 2.0 * (PI - off) * wide / f64::from(N);
+            }
+        }
+        v
+    }
+
+    /// The +x side moved by each of `by`: the right volume, a clean body, and as many faces as
+    /// the part made there.
+    fn moves(&self, by: &[f64]) {
+        let part = self.made();
+        assert!(rel(vol(&part), self.volume(0.0)) < 1e-7, "{self:?}");
+        for &d in by {
+            let made = offset_at(&part, &[([self.l / 2.0, 0.0, self.t / 2.0], d)])
+                .unwrap_or_else(|e| panic!("{self:?} by {d}: {e:?}"));
+            sound("moved", &made);
+            let (got, want) = (vol(&made), self.volume(d));
+            assert!(rel(got, want) < 1e-7, "{self:?} by {d}: {got}, not {want}");
+            assert_eq!(made.faces().len(), part.faces().len(), "{self:?} by {d}");
+        }
+    }
+}
+
+const fn boss(b: f64, h: f64, f: f64, [x, y]: [f64; 2]) -> Boss {
+    Boss {
+        b,
+        h,
+        f,
+        x,
+        y,
+        chamfered: false,
+    }
+}
+
+#[test]
+fn a_side_moves_beside_a_foot_round_over_its_corner() {
+    let plate = |l, w, t, c, o: Boss, by: &[f64]| {
+        let bosses = &[o];
+        Plate { l, w, t, c, bosses }.moves(by);
+    };
+    let o = boss(5.77, 11.63, 1.208, [20.453, 19.777]);
+    plate(55.4, 53.7, 6.74, 8.01, o, &[0.263, 1.5, -0.1]);
+    // the corner cuts the foot only just
+    let o = boss(4.53, 8.0, 0.508, [9.099, 12.545]);
+    plate(35.0, 36.44, 4.54, 11.28, o, &[-0.578, 0.4]);
+}
+
+#[test]
+fn a_side_moves_between_two_foot_rounds_over_its_corners() {
+    let o = boss(3.443, 8.0, 1.374, [19.862, 18.193]);
+    let bosses = &[o, Boss { y: -o.y, ..o }];
+    let (l, w, t, c) = (52.47, 48.49, 7.67, 9.92);
+    Plate { l, w, t, c, bosses }.moves(&[-1.248, 0.8]);
+}
+
+#[test]
+fn a_side_moves_beside_a_foot_chamfer_over_its_corner() {
+    for (l, w, t, c, o, d) in [
+        (
+            46.52,
+            38.41,
+            6.88,
+            10.63,
+            boss(6.754, 8.0, 0.957, [14.915, 11.247]),
+            -0.412,
+        ),
+        (
+            38.83,
+            52.52,
+            4.95,
+            10.52,
+            boss(3.797, 8.0, 0.407, [14.559, 18.839]),
+            -0.218,
+        ),
+        (
+            38.07,
+            33.13,
+            4.73,
+            9.86,
+            boss(4.982, 8.0, 1.255, [11.873, 10.018]),
+            0.245,
+        ),
+    ] {
+        let bosses = &[Boss {
+            chamfered: true,
+            ..o
+        }];
+        Plate { l, w, t, c, bosses }.moves(&[d]);
+    }
+}
+
+/// The shape of https://github.com/tangency-labs/scx/issues/2681: the foot runs over the corner by
+/// about 0.5 and stays clear of the straight sides. The volumes, before the move, 0.4 in and 0.4 out, are
+/// the truth above, written out.
+#[test]
+fn a_side_moves_in_and_out_beside_a_foot_of_1_over_a_corner_of_11() {
+    for (chamfered, before, inward, outward) in [
+        (true, 16730.6957, 16601.2429, 16859.3393),
+        (false, 16718.0581, 16589.6005, 16846.1712),
+    ] {
+        let bosses = &[Boss {
+            chamfered,
+            ..boss(7.0, 10.0, 1.0, [16.5, 11.5])
+        }];
+        let (l, w, t, c) = (50.0, 40.0, 8.0, 11.0);
+        let plate = Plate { l, w, t, c, bosses };
+        for (d, want) in [(0.0, before), (-0.4, inward), (0.4, outward)] {
+            let by_hand = plate.volume(d);
+            assert!((by_hand - want).abs() < 1e-4, "{d}: {by_hand}, not {want}");
+        }
+        plate.moves(&[-0.4, 0.4]);
+    }
+}

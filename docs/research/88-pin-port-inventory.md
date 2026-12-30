@@ -174463,7 +174463,7 @@ A plate's side moved in beside a boss whose foot round runs over the rounded cor
 - **Work:** one balance pays for the decision over all its faces and is noted in the scratch on every way out; a face is told once, and the uses of a face across are indexed once. A rim in n pieces costs at most 5n units.
 - A defect of a local operation is no refusal to fill the plain holes for (`holes::retried`).
 - **Narrower than the pin:** the pin has the rule at every refusal of its first try, here only `GapDoesNotClose` leads to a second.
-- **Open:** the right body. The foot has to come off first and go back last (the pin's #39443, where the foot runs over the corner alone; it refuses one over the side too). `scx_local::delete_faces` does not take such a foot off yet (`MixedLoops`, or a `LoopOrientation` defect). PF10364: where the corner does come off under a foot that stays, the foot can be left hanging over the corner's new place.
+- **The right body** of a foot blend on a cylinder over a carried corner is built since 12-30, below. The refusal stands for the others.
 - Tests: `corner_under_foot`. sampled: none. retries: none new (fewer reach `PinRetry`). slow-downs: two rail normals after a refusal, an `identify` for each curved face the round ends on.
 
 ## PF10364 as built (12-27): a boss's foot is not left hanging over a corner that follows its side
@@ -178790,3 +178790,13 @@ the general intersector cannot trace.
 - **A wall of exactly 1e-5** over a hollow is judged as the Full check judges it, which finds the faces crossing at 1e-5 today, on a solid with voids as well: read as a solid, named. It follows the check when that is cured (PF10945).
 - **Cost.** One closed shell: nothing. `perf:` two or more: their faces' boxes; for shells near another a tree of those and an outline, each once; a ray where a point of one is in the other's box; the walk of the two trees for each pair of which one may lie in the other or be a hollow. Every step is charged before it is made and asks the stop, also while pairs are gathered (`BoxTree::pairs_until`). At most half of what is left of the build's budget goes on it: the charge that fails is not taken from the caller. On a CI runner, one timing each: 1,000 hollows in one cube 0.40 s, 1,000 boxes beside each other 0.37 s; 1,000 boxes in each other (500,000 pairs) 17 s; 1,000 hollows that share walls with their neighbours 16 s, about 1 ms for each touching pair.
 - Tests: `tests/hollows.rs`, the pin's five among them, and `assemble/hollows/tests.rs`. sampled: none. retries: none.
+
+## PF10346 and PF10364, the right body, as built (12-30): a foot comes off first and goes back last
+
+A plate's side moves beside a boss whose foot round or foot chamfer runs out over the plate's rounded corner. The foot comes off, the corner after it, the side moves, the corner goes back and the foot last, as if it had been made after the move.
+
+- **Delete** (`scx_local` `delete::foot`, #1562). The gap of such a blend has two cycles: the post's rim, once round, and one over the flat and the faces past its edge. The flat's arcs there run round the post as a hole's rim does, which tells the blend from a rim's round with holes in it (`mouths`). The flat takes a whole circle about the post, its seam's spoke run on to it, and the other cycle closes as it would alone: a lens for two runs, a collapse for three or four. It was `MixedLoops`, or a `LoopOrientation` defect.
+- **Offset** (`blends::over`, #2681), beside `blends::behind` and by the same second delete and second reblend. The feet are read from the body before the move: a torus or cone between a plane and a cylinder square to it, which a carried round ends on, none of whose neighbours is asked. A cone's setbacks are read from its circles on the two.
+- **More than the pin:** a foot over the corner and the plate's next side too (the pin refuses it). A foot over the moved side itself stays on, as before.
+- **Not taken:** a foot whose rail is a net's arc or an ellipse wide of the circle, and one on a wall that is no cylinder. The two refusals above stand for them. A side moved directly (`direct::move_faces`) leaves the foot on and names it (`Hanging`) where it would hang.
+- Tests: scx-blend `delete_foot`; scx-offset `foot_over_corner`, `corner_under_foot` (four of its tests asked for a refusal and now ask for the plate's volume by hand). sampled: none. retries: none. slow-downs: a second delete and reblend where a foot runs over a carried round; elsewhere a walk of the edges beside each carried round, charged.

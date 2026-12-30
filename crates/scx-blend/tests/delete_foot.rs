@@ -1,0 +1,175 @@
+// Written for solidcorex. Apache-2.0.
+//! Delete Face on the blend round a boss's foot where it runs out over the plate's rounded corner.
+//! The boss runs on to the plate's top, a whole circle there, and the top gets its corner back: the
+//! plate and the boss, whose volumes are known by hand.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_check::{Class, Scope};
+use scx_local::delete_faces;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+/// The plate's sides, its thickness, its corner's radius, the boss's radius and its height.
+const SIDE: f64 = 40.0;
+const THICK: f64 = 10.0;
+const CORNER: f64 = 8.0;
+const BOSS: f64 = 5.0;
+const HIGH: f64 = 10.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn vol(b: &Brep) -> f64 {
+    let to = RelAccuracy::new(1e-12).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, to, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// The frame at `p`, its x axis `turn` radians round z: where a boss has its seam.
+fn frame(p: [f64; 3], turn: f64) -> Frame {
+    let x = Vec3::new(cos(turn), sin(turn), 0.0);
+    Frame::new(Point3::new(p[0], p[1], p[2]), Vec3::Z, x).unwrap()
+}
+
+/// The edge whose middle is nearest `p`.
+fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    let off = |e: &scx_brep::Edge<'_>| {
+        let x = e.bounding_box().unwrap();
+        x.min().midpoint(x.max()).distance(p)
+    };
+    b.edges()
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap()
+        .id()
+}
+
+fn blended(what: &str, b: &Brep, edge: EdgeId, size: Size, section: Section) -> Brep {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size,
+        section,
+    };
+    let done = with_cx(|cx| blend(b, &[ask], cx));
+    done.unwrap_or_else(|e| panic!("{what}: {e:?}")).done.body
+}
+
+/// The plate with its corner at (`SIDE`, `SIDE`) rounded.
+fn plate() -> Brep {
+    let size = [SIDE, SIDE, THICK].map(mm);
+    let b = with_cx(|cx| scx_make::block(&frame([0.0; 3], 0.0), size, cx))
+        .unwrap()
+        .body;
+    let corner = edge_at(&b, [SIDE, SIDE, THICK / 2.0]);
+    blended(
+        "corner",
+        &b,
+        corner,
+        Size::Radius(mm(CORNER)),
+        Section::Circle,
+    )
+}
+
+/// The boss on the plate `off` from the middle of its corner's round, `way` radians round it, its
+/// seam `seam` radians round.
+fn with_boss(off: f64, way: f64, seam: f64) -> (Brep, [f64; 2]) {
+    let c = SIDE - CORNER;
+    let at = [c + off * cos(way), c + off * sin(way)];
+    let boss = frame([at[0], at[1], THICK - 1.0], seam);
+    let boss = with_cx(|cx| scx_make::cylinder(&boss, mm(BOSS), mm(HIGH + 1.0), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&plate(), &boss, BooleanOp::Union, cx)).unwrap();
+    (b.body, at)
+}
+
+/// The blend at the foot: the one torus or cone.
+fn foot(b: &Brep) -> FaceId {
+    let mut found = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Cone(_)));
+    let foot = found.next().unwrap().id();
+    assert!(found.next().is_none());
+    foot
+}
+
+fn sound(what: &str, b: &Brep) {
+    let r = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+}
+
+fn close(what: &str, got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1e-10 * want,
+        "{what}: {got} != {want}"
+    );
+}
+
+/// The plate and the boss without its foot.
+fn sharp() -> f64 {
+    let corner = CORNER * CORNER * (1.0 - PI / 4.0);
+    (SIDE * SIDE - corner) * THICK + PI * BOSS * BOSS * HIGH
+}
+
+/// A foot round and a foot chamfer over the corner alone, the boss in the middle of the corner and
+/// to either side, its seam under the corner, away from it, and where the blend leaves the plate.
+/// Off, the volume is the plate's and the boss's; put on again, it is the one before. A seam at 90
+/// is left out: the Fillet refuses the first round there on the last of the three bosses.
+#[test]
+fn a_foot_blend_over_a_rounded_corner_comes_off_and_goes_back() {
+    let chamfer = |d| Size::Chamfer(Chamfer::Equal(mm(d)));
+    for (off, way, wide) in [(2.0, 45.0, 1.3), (2.2, 25.0, 0.95), (2.2, 70.0, 0.9)] {
+        for seam in [0.0, 45.0, 100.0, 225.0] {
+            for round in [true, false] {
+                let what = format!("off {off} way {way} wide {wide} seam {seam} round {round}");
+                let (b, at) = with_boss(off, f64::to_radians(way), f64::to_radians(seam));
+                close(&what, vol(&b), sharp());
+                let rim = [at[0], at[1], THICK];
+                let put = |when: &str, b: &Brep| {
+                    let (size, section) = if round {
+                        (Size::Radius(mm(wide)), Section::Circle)
+                    } else {
+                        (chamfer(wide), Section::Chord)
+                    };
+                    blended(
+                        &format!("{what}, {when}"),
+                        b,
+                        edge_at(b, rim),
+                        size,
+                        section,
+                    )
+                };
+                let footed = put("first", &b);
+                let before = vol(&footed);
+                assert!(before > sharp() + 1.0, "{what}: {before}");
+                let done = with_cx(|cx| delete_faces(&footed, &[foot(&footed)], cx));
+                let back = done.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                close(&what, vol(&back), sharp());
+                assert_eq!(back.faces().len(), b.faces().len(), "{what}");
+                sound(&what, &back);
+                close(&what, vol(&put("again", &back)), before);
+            }
+        }
+    }
+}

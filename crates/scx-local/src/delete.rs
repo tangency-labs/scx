@@ -32,6 +32,9 @@
 //!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
 //!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
 //!   vertices merge on it, each carrying at most one spoke (a seam) along.
+//! - **Foot.** A post's foot blend cut off by the edge of the flat it stands on: one cycle is the
+//!   post's rim, the other runs over the flat and the faces past its edge. The flat closes round
+//!   the post, a whole circle there, and out to its own edge by a collapse or a lens ([`foot`]).
 //! - **Split ring** (`CO34b`). A ring round split by seams into `n >= 2` faces: two cycles of
 //!   `n` edges each, on two distinct analytic neighbours, whose vertices the round's cross
 //!   edges pair one to one. The neighbours close to the same closed piece of their section
@@ -144,6 +147,7 @@ use end_panels::EndPanels;
 pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
 pub(crate) mod extended;
 mod flat;
+mod foot;
 mod frustum;
 mod held;
 mod interrupted;
@@ -5271,7 +5275,13 @@ fn close(
             .map(Reach::whole)
             .ok_or_else(|| LocalDefect::Boundary.into());
     }
-    // The same where a neighbour's seam or a pole meets the gap ([`across_seam`]).
+    // A post's foot blend that runs out over the edge of the flat it stands on ([`foot`]).
+    if reach.is_empty()
+        && let Some(reach) = foot::close(work, faces, cycles, plan)?
+    {
+        return Ok(reach);
+    }
+    // Whole holes where a neighbour's seam or a pole meets the gap ([`across_seam`]).
     if let Some(reach) = across_seam::close(work, faces, cycles, plan)? {
         return Ok(reach);
     }
