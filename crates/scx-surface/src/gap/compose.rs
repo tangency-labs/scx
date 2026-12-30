@@ -1263,22 +1263,57 @@ impl PcurveOnCells<'_> {
         nets: &mut Nets,
         heap: &mut BinaryHeap<Node>,
     ) -> Option<f64> {
-        let UvPiece { u, v, w } = pcurve_piece(self.0.pcurve, ab)?;
+        let image = Image {
+            n: self.0.n,
+            pcurve: self.0.pcurve,
+            kept: self.0.kept,
+            net: self.0.net,
+        };
+        let mut lower = 0.0_f64;
+        let parts = image.pieces(ab, nets, |node| {
+            let at = node.judge(self.0.curve, pad).ok()?;
+            if let Some(at) = at {
+                lower = lower.max(at);
+            }
+            Some(at.is_some())
+        })?;
+        heap.extend(parts);
+        Some(lower)
+    }
+}
+
+/// A trim on its net, independent of the curve or second image it is measured against.
+struct Image<'a> {
+    n: &'a NurbsSurface<3>,
+    pcurve: &'a Curve2,
+    kept: [Option<Ivl>; 2],
+    net: Option<super::nurbs::NetPad>,
+}
+
+impl Image<'_> {
+    /// The homogeneous image over every cell that may contain a point of the trim.
+    fn pieces(
+        &self,
+        ab: (f64, f64),
+        nets: &mut Nets,
+        mut keep: impl FnMut(&mut Node) -> Option<bool>,
+    ) -> Option<Vec<Node>> {
+        let UvPiece { u, v, w } = pcurve_piece(self.pcurve, ab)?;
         let w = w.as_deref();
         let (hu, hv) = (hull_over(&u, w)?, hull_over(&v, w)?);
-        let [ku, kv] = self.0.kept;
-        if self.0.net.is_some_and(|p| {
+        let [ku, kv] = self.kept;
+        if self.net.is_some_and(|p| {
             let on = |(lo, hi), kept| kept_to(Ivl::new(lo, hi), kept);
             !p.holds(on(hu, ku), on(hv, kv))
         }) {
             return None;
         }
-        let us = cells(self.0.n, ParamAxis::U, hu, ku)?;
-        let vs = cells(self.0.n, ParamAxis::V, hv, kv)?;
+        let us = cells(self.n, ParamAxis::U, hu, ku)?;
+        let vs = cells(self.n, ParamAxis::V, hv, kv)?;
         if us.len() * vs.len() > CELLS {
             return None;
         }
-        let (m, q) = (self.0.n.degree(ParamAxis::U), self.0.n.degree(ParamAxis::V));
+        let (m, q) = (self.n.degree(ParamAxis::U), self.n.degree(ParamAxis::V));
         let along = |x: &[Ivl], axis: ParamAxis, cells: &[Cell], degree: usize| {
             cells
                 .iter()
@@ -1291,11 +1326,10 @@ impl PcurveOnCells<'_> {
         };
         let us = along(&u, ParamAxis::U, &us, m)?;
         let vs = along(&v, ParamAxis::V, &vs, q)?;
-        let mut lower = 0.0_f64;
         let mut parts = Vec::with_capacity(us.len() * vs.len());
         for (cu, lu, bu) in &us {
             for (cv, lv, bv) in &vs {
-                let net = net_of(nets, self.0.n, (cu.span, cv.span))?;
+                let net = net_of(nets, self.n, (cu.span, cv.span))?;
                 let sides = [(cu.below, cu.above), (cv.below, cv.above)];
                 let leaves = [lu, lv].into_iter().zip(sides).any(|(x, (below, above))| {
                     let Some((lo, hi)) = hull_over(x, w) else {
@@ -1320,20 +1354,18 @@ impl PcurveOnCells<'_> {
                     sides,
                     depth: 0,
                 };
-                if let Some(at) = node.judge(self.0.curve, pad).ok()? {
-                    lower = lower.max(at);
+                if keep(&mut node)? {
                     parts.push(node);
                 }
             }
         }
-        heap.extend(parts);
-        Some(lower)
+        Some(parts)
     }
 
     /// Values along `axis` mapped so that the cell is `[0, 1]`; weighted by `wt` where
     /// given, `(x - (shift + lo) W) / (hi - lo)`, the weight kept.
     fn in_cell(&self, x: &[Ivl], wt: Option<&[Ivl]>, axis: ParamAxis, c: &Cell) -> Option<Poly> {
-        let knots = self.0.n.knots(axis);
+        let knots = self.n.knots(axis);
         let (lo, hi) = (
             Ivl::from(*knots.get(c.span)?),
             Ivl::from(*knots.get(c.span + 1)?),
@@ -1395,6 +1427,79 @@ fn composed(net: &[Vec<[Ivl; 4]>], bu: &[Scaled], bv: &[Scaled]) -> Option<Vec<[
             Some([x / b, y / b, z / b, w / b])
         })
         .collect()
+}
+
+/// A certified upper bound in mm on the distance between two trim images at
+/// matching parameters throughout one piece. Both surfaces must be the actual
+/// nets being compared. Split at the trims' knots first. Returns `None` if
+/// the piece cannot be bounded this way, including at a periodic cut.
+///
+/// On each possible pair of knot cells the images are homogeneous Bernstein
+/// polynomials. Subtract them *before* taking the norm, as for an edge against
+/// one image. With positive denominator coefficients the difference is a convex
+/// combination of the coefficient ratios. Even a cell met only partway through
+/// the piece is bounded on the entire piece.
+#[must_use]
+pub fn pcurve_pair_bound(
+    nets: [&NurbsSurface<3>; 2],
+    trims: [&Curve2; 2],
+    span: (f64, f64),
+) -> Option<f64> {
+    let (a, b) = span;
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let mut degree = 0;
+    for (n, p) in nets.into_iter().zip(trims) {
+        let d = match p {
+            Curve2::Line(_) => 1,
+            Curve2::Nurbs(c) => c.degree(),
+            _ => return None,
+        };
+        degree += d * (n.degree(ParamAxis::U) + n.degree(ParamAxis::V));
+        if degree > MOST
+            || [ParamAxis::U, ParamAxis::V]
+                .into_iter()
+                .any(|axis| n.period(axis).is_some())
+        {
+            return None;
+        }
+    }
+    let pieces = |n, pcurve| {
+        let image = Image {
+            n,
+            pcurve,
+            kept: [None; 2],
+            net: None,
+        };
+        let parts = image.pieces(span, &mut Nets::new(), |_| Some(true))?;
+        (!parts.is_empty()).then_some(parts)
+    };
+    let [na, nb] = nets;
+    let [pa, pb] = trims;
+    let left = pieces(na, pa)?;
+    let right = pieces(nb, pb)?;
+    let mut upper = 0.0_f64;
+    for r in right {
+        let c = CurvePiece {
+            points: r.surface.iter().map(|&[x, y, z, _]| [x, y, z]).collect(),
+            weights: Some(column(&r.surface, 3)?),
+            off: 0.0,
+        };
+        for l in &left {
+            for (v, w) in difference(&l.surface, &c)? {
+                if !(w.lo > 0.0) || !w.is_finite() || !v.iter().all(|x| x.is_finite()) {
+                    return None;
+                }
+                let bound = norm(v) / w;
+                if !bound.is_finite() {
+                    return None;
+                }
+                upper = upper.max(bound.mag());
+            }
+        }
+    }
+    Some(upper)
 }
 
 #[cfg(test)]
