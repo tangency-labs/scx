@@ -1448,6 +1448,7 @@ pub(crate) fn run(
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
+    mut pass: Option<&mut crate::preview::Pass<'_>>,
 ) -> Result<Found, CheckError> {
     let zone = body.resolution().zone().mm();
     let contact = body.resolution().contact();
@@ -1461,7 +1462,16 @@ pub(crate) fn run(
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        one(edge, zone, contact, scope, proofs, &mut sub, stop, &mut out);
+        // Ties with more fins can consult other boundaries of the faces.
+        let reuse = pass.as_deref_mut().filter(|_| edge.fins().len() == 2);
+        if let Some(known) = reuse.as_ref().and_then(|p| p.order(edge.id(), share)) {
+            sub = known;
+        } else {
+            one(edge, zone, contact, scope, proofs, &mut sub, stop, &mut out);
+        }
+        if let Some(p) = reuse {
+            p.keep_order(edge.id(), sub);
+        }
         out.short |= sub.used() > share;
         hand_back(budget, &sub, stop)?;
     }
@@ -2576,7 +2586,7 @@ mod tests {
         let ask = |limit: u64| {
             let mut budget = Budget::new(limit);
             let (scope, proofs, stop) = (Scope::Full, Proofs::Prove, Stop::new());
-            let found = run(&body, scope, proofs, &mut budget, &stop).unwrap();
+            let found = run(&body, scope, proofs, &mut budget, &stop, None).unwrap();
             (found, budget.used())
         };
         let (whole, used) = ask(1 << 30);
