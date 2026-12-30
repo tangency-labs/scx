@@ -146,7 +146,8 @@ fn turned(
     // patches, each split up front into sub-patches every orbit meets at most once: such a
     // sub-patch sweeps one solid with walls only on its boundary, so no two pieces stand on
     // one wall inside it; a face or piece left alone sweeps by itself.
-    if !fronts.is_empty() {
+    // The front may fall into parts no edge joins: each is a sheet of its own.
+    for fronts in joined(fronts, zone) {
         let sheet = front_sheet(&fronts, zone, cx)?;
         let faces: Vec<(Face<'_>, f64)> = sheet
             .faces
@@ -357,6 +358,77 @@ fn edge_at(e: Edge<'_>, x: Point3) -> f64 {
     let (p, q) = (e.start().point(), e.end().point());
     let d = q - p;
     (x - p).dot(d) / d.dot(d)
+}
+
+/// The stretches of its edges `front` keeps, each as parameters on its edge ([`edge_at`]), with the
+/// edge's length.
+fn stretches(front: &Front<'_>) -> Vec<(EdgeId, [f64; 2], f64)> {
+    let whole = |e: Edge<'_>| {
+        (
+            e.id(),
+            [0.0, 1.0],
+            e.start().point().distance(e.end().point()),
+        )
+    };
+    let Some(cut) = &front.cut else {
+        return front.face.uses().map(|u| whole(u.edge())).collect();
+    };
+    let next = cut.signs.iter().cycle().skip(1);
+    let sides = cut.signs.iter().zip(next);
+    let mut out = Vec::new();
+    for (u, (&a, &b)) in front.face.uses().zip(sides) {
+        let (e, [_, all], length) = whole(u.edge());
+        let (p, q) = (u.start().point(), u.end().point());
+        if a && b {
+            out.push((e, [0.0, all], length));
+        } else if a || b {
+            let x = edge_at(u.edge(), cut.crossing(p, q));
+            let kept = edge_at(u.edge(), if a { p } else { q });
+            out.push((e, [x.min(kept), x.max(kept)], length));
+        }
+    }
+    out
+}
+
+/// `fronts` in groups joined along the stretches of edges they share, by more than the zone, each in
+/// the order they came: two parts of the front may meet nowhere, or in a corner alone.
+// perf: each front's edges once; only the fronts on one edge, two in a body, are compared.
+fn joined(fronts: Vec<Front<'_>>, zone: f64) -> Vec<Vec<Front<'_>>> {
+    let mut on: BTreeMap<EdgeId, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+    let mut beside: Vec<Vec<usize>> = vec![Vec::new(); fronts.len()];
+    for (i, front) in fronts.iter().enumerate() {
+        for (e, [a, b], length) in stretches(front) {
+            let list = on.entry(e).or_default();
+            for &(j, [c, d]) in list.iter() {
+                if i != j && (b.min(d) - a.max(c)) * length > zone {
+                    for (one, two) in [(i, j), (j, i)] {
+                        if let Some(next) = beside.get_mut(one) {
+                            next.push(two);
+                        }
+                    }
+                }
+            }
+            list.push((i, [a, b]));
+        }
+    }
+    // the first of each front's group, walked from it
+    let mut first: Vec<Option<usize>> = vec![None; fronts.len()];
+    for i in 0..fronts.len() {
+        let mut todo = vec![i];
+        while let Some(j) = todo.pop() {
+            if let Some(of) = first.get_mut(j)
+                && of.is_none()
+            {
+                *of = Some(i);
+                todo.extend(beside.get(j).into_iter().flatten());
+            }
+        }
+    }
+    let mut out: BTreeMap<Option<usize>, Vec<Front<'_>>> = BTreeMap::new();
+    for (of, front) in first.into_iter().zip(fronts) {
+        out.entry(of).or_default().push(front);
+    }
+    out.into_values().collect()
 }
 
 /// The front as one sheet: each of `fronts` (in order) a face of it, a wholly front face
