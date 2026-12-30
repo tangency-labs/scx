@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A dome on a planar face of a body (the pin's #19532, research 78 LO9): the face raised along
-//! its outward normal into a cap of height `h` whose outline is the face's own edges.
+//! its outward normal into a cap of height `h` whose outline is the face's own edges, or sunk
+//! into the body as a hollow of that depth.
 //!
 //! The cap is exact and rational, one face per smooth run of the outline, each on the full box
 //! of its own surface. With `C` the face's centroid, `n` its outward unit normal, `B(t)` the
@@ -31,16 +32,27 @@
 //! line, and the face beside it is given its pcurve again on that form; every other edge
 //! keeps its curve. The new edges are the cap's meridians (one per corner of the outline, or
 //! one seam), and the new vertex the apex.
+//!
+//! **Inward** (scx issue 3411). The hollow is the same cap mirrored in the face, `y(s)` for
+//! `-y(s)`: its volume is the outward one's, taken off. Its cap has a face per edge of the outline,
+//! also where the outline is smooth: the cap leaves the face square to it, so along an upright wall
+//! the two are tangent, and a cap face that runs on past a wall's end was left undecided against
+//! that wall by the full check. The hollow must stay in the material: a face of the body in it,
+//! crossing it or nearer to it than the resolution refuses by name
+//! ([`DomeRefusal::HollowReaches`]; the proof is [`clear`]'s). Under a wall that leans in below the
+//! face an elliptical hollow, square to the face at its rim, is outside the material from the
+//! start, so it is refused at every depth.
 
 use core::fmt;
 
 mod cap;
+mod clear;
 mod outline;
 mod spline;
 mod star;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, FaceId, LineageError};
+use scx_brep::{Brep, EdgeId, FaceId, FinishCause, LineageError, OrientationCause};
 use scx_num::units::Length;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
@@ -64,7 +76,7 @@ pub enum Profile {
 pub enum DomeShape {
     /// Out of the body, along the face's outward normal.
     Outward(Profile),
-    /// Into the body: not built yet, [`DomeUnsupported::Inward`].
+    /// Into the body, against the face's outward normal: a hollow.
     Inward(Profile),
 }
 
@@ -92,14 +104,22 @@ pub enum DomeRefusal {
     NonFiniteHeight,
     /// A spherical dome needs a circular face.
     SphericalNeedsCircle,
+    /// An inward dome's hollow holds another face of the body, crosses it or comes nearer to it
+    /// than the resolution. A face at the outline starts at the cap: it is asked how near it comes
+    /// below a thin strip along the outline ([`clear`]'s notes), and in the strip only whether the
+    /// two cross.
+    HollowReaches {
+        /// The face.
+        face: FaceId,
+    },
+    /// An inward dome's hollow is larger than the material it would be cut from, so it leaves it.
+    HollowLeaves,
 }
 
 /// What a dome does not do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DomeUnsupported {
-    /// A dome cut into the body.
-    Inward,
     /// An edge whose curve has no exact NURBS form here (a parabola, a hyperbola, an
     /// unclamped B-spline).
     EdgeCurve {
@@ -141,6 +161,10 @@ pub enum DomeDefect {
 impl fmt::Display for DomeRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::HollowReaches { face } => {
+                return write!(f, "the hollow would reach face {face} of the body");
+            }
+            Self::HollowLeaves => "the hollow would leave the body",
             Self::NotPlanar => "the face is not planar",
             Self::Holes => "the face has holes, and a dome takes one outline",
             Self::NotOnSolid => "the face does not separate a solid from a void",
@@ -158,15 +182,16 @@ impl fmt::Display for DomeRefusal {
 impl std::error::Error for DomeRefusal {}
 
 /// The dome of height `height` on `face` of `body`: `shape` is the cap's direction and
-/// meridian.
+/// meridian. An inward dome whose clearance from another face is not decided is made and owes
+/// [`Owed::EditPairs`](scx_num::cert::Owed), on the body and in the report.
 ///
 /// # Errors
 ///
 /// [`LocalRefusal::NoFace`](crate::LocalRefusal::NoFace) for a face the body does not
 /// hold, and [`LocalRefusal::Dome`](crate::LocalRefusal::Dome) for a face or height the
-/// dome cannot take (see [`DomeRefusal`]);
-/// [`LocalCause::Dome`](crate::LocalCause::Dome) for an inward dome, an edge with no exact
-/// form, or a star proof that ran out of subdivisions ([`DomeUnsupported::Unproven`]);
+/// dome cannot take, or a hollow that reaches another face (see [`DomeRefusal`]);
+/// [`LocalCause::Dome`](crate::LocalCause::Dome) for an edge with no exact form or a star proof
+/// that ran out of subdivisions ([`DomeUnsupported::Unproven`]);
 /// a [`LocalDefect`] when a stage's own postcondition failed;
 /// [`LocalError::Stopped`] when the stop flag was set.
 pub fn dome(
@@ -176,9 +201,9 @@ pub fn dome(
     shape: DomeShape,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Domed>, LocalError> {
-    let profile = match shape {
-        DomeShape::Outward(p) => p,
-        DomeShape::Inward(_) => return Err(DomeUnsupported::Inward.into()),
+    let (profile, inward) = match shape {
+        DomeShape::Outward(p) => (p, false),
+        DomeShape::Inward(p) => (p, true),
     };
     let h = height.mm();
     if !h.is_finite() {
@@ -192,13 +217,46 @@ pub fn dome(
     let mut steps = 0_u64;
     prove_star(&outline, &mut steps)?;
     let meridian = cap::meridian(profile, &outline, h)?;
+    let (meridian, h) = if inward {
+        (meridian.mirrored(), -h)
+    } else {
+        (meridian, h)
+    };
+    let runs = if inward {
+        cap::Runs::PerEdge
+    } else {
+        cap::Runs::Smooth
+    };
+    let hollow = clear::Hollow {
+        face,
+        outline: &outline,
+        profile,
+        depth: height.mm(),
+    };
+    let told = !inward || clear::swallowed(body, &hollow, cx)?;
     let mut draft = body.edit();
-    let built = cap::build(&mut draft, face, &outline, &meridian, h, *cx.doc)?;
-    let (made, changes) = draft
-        .finish(cx.doc)
-        .map_err(|un| LocalDefect::Finish(un.cause))?;
+    let built = cap::build(&mut draft, face, &outline, &meridian, (h, runs), *cx.doc)?;
+    let (made, changes) = draft.finish(cx.doc).map_err(|un| match un.cause {
+        // more is taken away than was there
+        FinishCause::Orientation(OrientationCause::Inward { .. }) if inward => {
+            LocalError::from(DomeRefusal::HollowLeaves)
+        }
+        cause => LocalDefect::Finish(cause).into(),
+    })?;
     let work = steps + built.control_points as u64;
-    Ok(Done::new(made, changes, Report::empty(work)))
+    if !inward {
+        return Ok(Done::new(made, changes, Report::empty(work)));
+    }
+    let (clear, asked) = cx.own_budget(|budget, cx| {
+        let clear = clear::reached([body, &made], &built.faces, &hollow, budget, cx)?;
+        Ok::<_, LocalError>((clear, budget.used()))
+    })?;
+    let done = Done::new(made, changes, Report::empty(work.saturating_add(asked)));
+    Ok(if told && clear {
+        done
+    } else {
+        crate::engulfed::owed(done, cx)
+    })
 }
 
 /// Proves the outline star-shaped about its centroid, or says why not.
@@ -238,13 +296,29 @@ impl scx_brep::Located for DomeDefect {
     }
 }
 
+impl scx_brep::Located for DomeRefusal {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::HollowReaches { face } => face.loci(),
+            Self::NotPlanar
+            | Self::Holes
+            | Self::NotOnSolid
+            | Self::OpenOutline
+            | Self::NotStar
+            | Self::NonPositiveHeight
+            | Self::NonFiniteHeight
+            | Self::SphericalNeedsCircle
+            | Self::HollowLeaves => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for DomeUnsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::EdgeCurve { edge } | Self::Unproven { edge, .. } | Self::WeightRange { edge } => {
                 edge.loci()
             }
-            Self::Inward => Vec::new(),
         }
     }
 }

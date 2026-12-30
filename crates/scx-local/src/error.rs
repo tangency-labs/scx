@@ -681,7 +681,6 @@ impl fmt::Display for LocalDefect {
 impl fmt::Display for DomeUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Inward => f.write_str("a dome cut into the body is not made"),
             Self::EdgeCurve { .. } => {
                 f.write_str("an outline edge's curve has no exact NURBS form here")
             }
@@ -1308,6 +1307,7 @@ impl scx_brep::Located for LocalRefusal {
             Self::NoFace(c0) | Self::NoOuterLoop(c0) | Self::NothingToUntrim(c0) => c0.loci(),
             Self::NoEdge(c0) => c0.loci(),
             Self::NotAHole { face, .. } => face.loci(),
+            Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),
             Self::Delete(c0) => c0.loci(),
             Self::Extend(c0) => c0.loci(),
@@ -1320,7 +1320,6 @@ impl scx_brep::Located for LocalRefusal {
             | Self::NoFaces
             | Self::EveryFace
             | Self::JoinAngle
-            | Self::Dome(..)
             | Self::Fans(..)
             | Self::EdgeEdit(..) => Vec::new(),
         }

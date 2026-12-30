@@ -340,7 +340,7 @@
 | Module | Source | Description |
 |---|---|---|
 | `scx_local::blend` | [blend.rs](../../crates/scx-local/src/blend.rs) | Fillets found and taken off (research 78 LO6, ruling B): `identify` reads the chain of rounds through a face, `remove` deletes chains with the gap closed by their supports. |
-| `scx_local::dome` | [dome.rs](../../crates/scx-local/src/dome.rs) | A dome on a planar face of a body (the pin's #19532, research 78 LO9): the face raised along its outward normal into a cap of height `h` whose outline is the face's own edges. |
+| `scx_local::dome` | [dome.rs](../../crates/scx-local/src/dome.rs) | A dome on a planar face of a body (the pin's #19532, research 78 LO9): the face raised along its outward normal into a cap of height `h` whose outline is the face's own edges, or sunk into the body as a hollow of that depth. |
 | `scx_local::paid` | [paid.rs](../../crates/scx-local/src/paid.rs) | Reads of a face that cost by the numbers it stores, paid for before they are made. |
 | `scx_local::passes` | [passes.rs](../../crates/scx-local/src/passes.rs) | A face beside a moved plane that the move closes to nothing on the way, taken out before the move (row `PF875`, research 88 "offset port slice 5 as built"): a port of the pin's `first_closing` and `closes_at` (`offset_faces.rs`). |
 | `scx_local::read_nets` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | Procedural faces put on their nets for a face-by-face edit, and back after it (rows `PF1050`, `PF8753`; the pin's `OffsetExecutive::replace_implicit_offsets`, which its offset and its `transform_face` both run first). |

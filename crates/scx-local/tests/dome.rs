@@ -25,9 +25,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{
-    DomeRefusal, DomeShape, DomeUnsupported, LocalCause, LocalError, LocalRefusal, Profile, dome,
-};
+use scx_local::{DomeRefusal, DomeShape, LocalError, LocalRefusal, Profile, dome};
 use scx_make::{Bound, Span, block, cylinder, extrude, face};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
@@ -611,16 +609,494 @@ fn a_spherical_dome_needs_a_circular_face() {
     );
 }
 
+/// `body` hollowed from `face`: `want` its volume by the closed form, and the full check clean
+/// with nothing owed.
+#[track_caller]
+fn hollow_is(body: &Brep, face: FaceId, h: f64, profile: Profile, want: f64) -> Brep {
+    let doc = doc();
+    let mut plain = PlainCx::new();
+    let done = dome(
+        body,
+        face,
+        mm(h),
+        DomeShape::Inward(profile),
+        &mut plain.cx(&doc),
+    )
+    .unwrap();
+    assert!(done.report.warnings.is_empty(), "{h}: {:?}", done.report);
+    assert!(done.body.noted().is_empty(), "{h}");
+    volume_is(&done.body, want);
+    let found = scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.is_clean() && found.is_proved(), "{h}: {found:?}");
+    done.body
+}
+
+/// The face an inward dome is refused for.
+#[track_caller]
+fn reached(body: &Brep, face: FaceId, h: f64, profile: Profile) -> FaceId {
+    match run(body, face, h, DomeShape::Inward(profile)) {
+        Err(LocalError::Refused(LocalRefusal::Dome(DomeRefusal::HollowReaches { face }))) => face,
+        other => panic!("{h}: {other:?}"),
+    }
+}
+
+/// `a` less `b`, and its planar face at the height `z`.
+fn cut(a: &Brep, b: &Brep, z: f64) -> (Brep, FaceId) {
+    let doc = doc();
+    let body = scx_boolean::boolean(
+        a,
+        b,
+        scx_boolean::BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.bounding_box().is_some_and(|b| b.min().z > z - 0.1)
+        })
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// A cylinder of radius 10 and height 20 on z = 0.
+fn a_tall_cylinder() -> scx_make::Made<scx_make::CylinderFaces> {
+    cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap()
+}
+
+/// scx issue 3411. The cylinder has the volume 2000 pi; the half ellipsoid takes
+/// `2/3 pi r^2 h = 200 pi h / 3` off, the spherical cap `pi h (3 r^2 + h^2) / 6`.
 #[test]
-fn an_inward_dome_is_not_supported_yet() {
-    let (b, top) = the_block();
-    let err = run(&b, top, 4.0, DomeShape::Inward(Profile::Elliptical)).err();
-    assert_eq!(
-        err,
-        Some(LocalError::Unsupported(LocalCause::Dome(
-            DomeUnsupported::Inward
-        )))
+fn a_cylinder_is_hollowed_by_the_closed_forms() {
+    let c = a_tall_cylinder();
+    for h in [1.0, 5.0, 9.0] {
+        let made = hollow_is(
+            &c.body,
+            c.faces.top,
+            h,
+            Profile::Elliptical,
+            PI * (2000.0 - 200.0 * h / 3.0),
+        );
+        // the wall, the bottom and one cap face, whose apex is h below the top
+        assert_eq!(made.faces().len(), 3);
+        assert!(
+            made.vertices()
+                .any(|v| (v.point() - Point3::new(0.0, 0.0, 20.0 - h)).length() < 1e-12)
+        );
+        hollow_is(
+            &c.body,
+            c.faces.top,
+            h,
+            Profile::Spherical,
+            PI * (2000.0 - h * (300.0 + h * h) / 6.0),
+        );
+    }
+}
+
+/// A block 40 x 30 x 20 on z = 0 whose upright edges are rounded by 5, its top and the top's area,
+/// `1200 - (4 - pi) 25`.
+fn a_rounded_block() -> (Brep, FaceId, f64) {
+    let q = |x: f64, y: f64, from: f64| quarter([x, y], 5.0, from);
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p(a[0], a[1]), p(b[0], b[1]));
+    let (body, top) = prism(
+        vec![
+            l([-15.0, -15.0], [15.0, -15.0]),
+            q(15.0, -10.0, -FRAC_PI_2),
+            l([20.0, -10.0], [20.0, 10.0]),
+            q(15.0, 10.0, 0.0),
+            l([15.0, 15.0], [-15.0, 15.0]),
+            q(-15.0, 10.0, FRAC_PI_2),
+            l([-20.0, 10.0], [-20.0, -10.0]),
+            q(-15.0, -10.0, PI),
+        ],
+        20.0,
     );
+    (body, top, 1200.0 - (4.0 - PI) * 25.0)
+}
+
+/// The hollow takes 2/3 of the top's area by its depth. The outline is smooth all round and the
+/// walls are tangent to the cap at the rim; one cap face round the whole of it was undecided
+/// against the four flat walls.
+#[test]
+fn a_rounded_block_is_hollowed_with_a_face_per_edge() {
+    let (b, top, area) = a_rounded_block();
+    for h in [1.0, 5.0, 9.0] {
+        let made = hollow_is(
+            &b,
+            top,
+            h,
+            Profile::Elliptical,
+            area * (20.0 - 2.0 * h / 3.0),
+        );
+        assert_eq!(made.faces().len(), 9 + 8);
+    }
+    // outward the cap is one face, as before
+    let raised = run(&b, top, 5.0, outward()).unwrap();
+    assert_eq!(raised.faces().len(), 9 + 1);
+}
+
+/// At the depth 19 of 20 the cap is not told from the walls beside it: the body is made, right by
+/// its volume, and owes the question, on itself and in the report.
+#[test]
+fn a_hollow_not_told_from_its_walls_owes_the_question() {
+    let (b, top, area) = a_rounded_block();
+    let doc = doc();
+    let done = dome(
+        &b,
+        top,
+        mm(19.0),
+        DomeShape::Inward(Profile::Elliptical),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    volume_is(&done.body, area * (20.0 - 38.0 / 3.0));
+    assert!(!done.report.warnings.is_empty());
+    assert!(!done.body.noted().is_empty());
+}
+
+/// A void in the block, the box from (-2, -2, 13) to (2, 2, 15): its corners are at the depths 5
+/// and 7. In the hollow of the depth 12 it lies whole, with no face crossing another; the one of
+/// the depth 4 ends 1 above it.
+#[test]
+fn a_hollow_in_a_block_takes_in_a_void_or_clears_it() {
+    let (b, _, area) = a_rounded_block();
+    let at = plain().offset(13.0).unwrap();
+    let at = Frame::new(
+        at.origin() + Vec3::new(-2.0, -2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let void = block(
+        &at,
+        [mm(4.0), mm(4.0), mm(2.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let (body, top) = cut(&b, &void.body, 20.0);
+    hollow_is(
+        &body,
+        top,
+        4.0,
+        Profile::Elliptical,
+        area * (20.0 - 8.0 / 3.0) - 32.0,
+    );
+    for h in [5.0, 6.0, 12.0] {
+        let face = reached(&body, top, h, Profile::Elliptical);
+        let bx = body.face(face).unwrap().bounding_box().unwrap();
+        assert!(bx.min().z > 12.9 && bx.max().z < 15.1, "{h}: {bx:?}");
+    }
+}
+
+/// A block 20 x 30 whose wall at x = 10 has a waist: a cubic that from the rim at z = 20 goes out,
+/// then in to x = 6.75, and out to 10 at z = 0. The elliptical hollow beside that wall is
+/// `10 sqrt(1 - (y / h)^2)` wide at the depth y, all along it: by its depth it clears the wall by
+/// more than 1, touches it, or crosses it. The touch is found from the two curves. The wall is at
+/// the outline, so the touch is no crossing and only the distance tells.
+#[test]
+fn a_hollow_that_touches_a_waist_below_its_rim_is_refused() {
+    let ends = [[10.0, 0.0], [1.0, 9.0], [14.0, 14.0], [10.0, 20.0]];
+    let wall = |t: f64| -> [f64; 2] {
+        let s = 1.0 - t;
+        let b = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+        core::array::from_fn(|k| (0..4).map(|i| b[i] * ends[i][k]).sum())
+    };
+    let samples: Vec<[f64; 2]> = (1..200_000).map(|i| wall(f64::from(i) / 2e5)).collect();
+    // an ellipse through (x, depth y) has the depth y / sqrt(1 - (x / 10)^2)
+    let touch = samples
+        .iter()
+        .filter(|[x, _]| *x < 10.0 - 1e-6)
+        .map(|[x, z]| (20.0 - z) / (1.0 - x * x / 100.0).sqrt())
+        .fold(f64::INFINITY, f64::min);
+    assert!(touch > 14.0 && touch < 19.5, "{touch}");
+    let at = |i: usize| p(ends[i][0], ends[i][1]);
+    let region = region(vec![
+        Segment::line(p(-10.0, 0.0), at(0)),
+        Segment::Cubic {
+            start: at(0),
+            c1: at(1),
+            c2: at(2),
+            end: at(3),
+        },
+        Segment::line(at(3), p(-10.0, 20.0)),
+        Segment::line(p(-10.0, 20.0), p(-10.0, 0.0)),
+    ]);
+    let upright = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let vase = extrude(
+        &region,
+        &upright,
+        Span::new(mm(0.0), mm(30.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let find = |z: f64| {
+        vase.faces()
+            .find(|f| {
+                f.bounding_box()
+                    .is_some_and(|b| (b.max().z - z).abs() < 0.1 && (b.min().z - z).abs() < 0.1)
+            })
+            .unwrap()
+            .id()
+    };
+    let (top, bottom) = (find(20.0), find(0.0));
+    let clear = 0.75 * touch;
+    // both curves are smooth, so the nearest of the samples is the gap to far under 0.1
+    let gap = samples
+        .iter()
+        .step_by(500)
+        .filter(|[_, z]| *z < 14.0)
+        .flat_map(|w| {
+            (0..400).map(move |i| {
+                let a = FRAC_PI_2 * f64::from(i) / 400.0;
+                (w[0] - 10.0 * a.cos()).hypot(w[1] - 20.0 + clear * a.sin())
+            })
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(gap > 1.0, "{gap}");
+    hollow_is(
+        &vase,
+        top,
+        clear,
+        Profile::Elliptical,
+        volume(&vase) - 400.0 * clear,
+    );
+    for h in [touch, touch + 0.3] {
+        let face = reached(&vase, top, h, Profile::Elliptical);
+        assert!(face != bottom && face != top, "{h}");
+    }
+}
+
+/// The outward normal of a bottom face points down, so its hollow goes up.
+#[test]
+fn a_bottom_face_is_hollowed_upward() {
+    let c = a_tall_cylinder();
+    let made = hollow_is(
+        &c.body,
+        c.faces.bottom,
+        5.0,
+        Profile::Elliptical,
+        PI * (2000.0 - 1000.0 / 3.0),
+    );
+    assert!(
+        made.vertices()
+            .any(|v| (v.point() - Point3::new(0.0, 0.0, 5.0)).length() < 1e-12)
+    );
+}
+
+/// As deep as the cylinder is high the apex is on the bottom, where the full check finds nothing;
+/// deeper, the bottom is in the hollow. Just short of it by less than the resolution is refused
+/// too, and by ten resolutions is made.
+#[test]
+fn a_hollow_through_the_bottom_is_refused_by_name() {
+    let c = a_tall_cylinder();
+    for h in [20.0 - 5e-6, 20.0, 25.0] {
+        assert_eq!(
+            reached(&c.body, c.faces.top, h, Profile::Elliptical),
+            c.faces.bottom
+        );
+    }
+    let h = 20.0 - 1e-4;
+    let made = run(
+        &c.body,
+        c.faces.top,
+        h,
+        DomeShape::Inward(Profile::Elliptical),
+    )
+    .unwrap();
+    volume_is(&made, PI * (2000.0 - 200.0 * h / 3.0));
+    // deeper than its radius the spherical hollow is wider than the cylinder
+    for h in [11.0, 20.0, 25.0] {
+        assert_eq!(
+            reached(&c.body, c.faces.top, h, Profile::Spherical),
+            c.faces.wall
+        );
+    }
+}
+
+/// A bore of radius 2 along x at z = 12: its top is 6 below the cylinder's. The hollow touches it
+/// at the depth 6 and runs into it past that.
+#[test]
+fn a_hollow_that_reaches_a_bore_is_refused_by_name() {
+    let c = a_tall_cylinder();
+    let along = Frame::new(
+        Point3::new(-20.0, 0.0, 12.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let bore = cylinder(&along, mm(2.0), mm(40.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (body, top) = cut(&c.body, &bore.body, 20.0);
+    hollow_is(
+        &body,
+        top,
+        5.9,
+        Profile::Elliptical,
+        volume(&body) - PI * 200.0 * 5.9 / 3.0,
+    );
+    for h in [6.0, 7.0, 9.0, 15.0] {
+        let face = reached(&body, top, h, Profile::Elliptical);
+        let Some(Surface::Cylinder(wall)) = body.face(face).map(|f| f.surface().clone()) else {
+            panic!("{h}: not the bore");
+        };
+        assert!((wall.radius().mm() - 2.0).abs() < 1e-12, "{h}");
+    }
+}
+
+/// A ball of air, radius 2, its middle 6 below the top. At the depths 9 and 12 it lies whole
+/// in the hollow, so that no face crosses another and only a point of it tells.
+#[test]
+fn a_hollow_that_takes_in_a_cavity_is_refused_by_name() {
+    let c = a_tall_cylinder();
+    let at = plain().offset(14.0).unwrap();
+    let ball = scx_make::sphere(&at, mm(2.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (body, top) = cut(&c.body, &ball.body, 20.0);
+    hollow_is(
+        &body,
+        top,
+        3.0,
+        Profile::Elliptical,
+        PI * (2000.0 - 32.0 / 3.0 - 200.0),
+    );
+    for h in [4.0, 6.0, 9.0, 12.0] {
+        let face = reached(&body, top, h, Profile::Elliptical);
+        let on = body.face(face).map(|f| f.surface().clone());
+        assert!(matches!(on, Some(Surface::Sphere(_))), "{h}: {on:?}");
+    }
+}
+
+/// A wall that leans in below the top, from radius 10 down to 8.25 over 20. The elliptical hollow
+/// is square to the top at its rim, so it is outside the material from the start; the shallow
+/// spherical one leaves the rim inside it. The frustum has the volume
+/// `20 pi (100 + 82.5 + 68.0625) / 3`.
+#[test]
+fn a_hollow_under_a_wall_that_leans_in_is_refused_where_it_leaves_the_material() {
+    let k = scx_make::cone(
+        &plain(),
+        [mm(8.25), mm(10.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let top = k.faces.top.unwrap();
+    for h in [1.0, 5.0, 9.0] {
+        assert_eq!(
+            reached(&k.body, top, h, Profile::Elliptical),
+            k.faces.wall,
+            "{h}"
+        );
+    }
+    let whole = 20.0 * PI * (100.0 + 82.5 + 68.0625) / 3.0;
+    hollow_is(
+        &k.body,
+        top,
+        5.0,
+        Profile::Spherical,
+        whole - PI * 5.0 * 325.0 / 6.0,
+    );
+}
+
+/// At the rim the spherical cap falls away from the face at `2 atan(h / r)`, so under a wall at the
+/// angle `w` to the face, measured in the material, it is right up to `h = r tan(w / 2)`. Here
+/// `tan w = 20 / 1.75`, which gives the depth 9.163.
+#[test]
+fn a_spherical_hollow_under_a_leaning_wall_is_made_up_to_its_angle() {
+    let k = scx_make::cone(
+        &plain(),
+        [mm(8.25), mm(10.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let top = k.faces.top.unwrap();
+    let t = 20.0 / 1.75;
+    let last = 10.0 * (f64::hypot(1.0, t) - 1.0) / t;
+    assert!((last - 9.163).abs() < 1e-3);
+    let whole = 20.0 * PI * (100.0 + 82.5 + 68.0625) / 3.0;
+    let h = last - 0.05;
+    hollow_is(
+        &k.body,
+        top,
+        h,
+        Profile::Spherical,
+        whole - PI * h * (300.0 + h * h) / 6.0,
+    );
+    assert_eq!(
+        reached(&k.body, top, last + 0.05, Profile::Spherical),
+        k.faces.wall
+    );
+}
+
+/// A half ball of radius 10, its flat face up. Hollowed as deep as it is round the cap lies on
+/// the ball's own face, which is at the outline: nothing would be left, or a shell thinner than
+/// the resolution. A shell 1e-4 deep at the bottom is refused as well: both caps are arcs through
+/// the rim, `2 x 1e-4 / 20 = 1e-5` apart in angle there, so within the resolution for the first
+/// millimetre. The ball has the volume `2000 pi / 3`.
+#[test]
+fn a_half_ball_is_hollowed_but_not_to_its_own_face() {
+    let doc = doc();
+    let ball = scx_make::sphere(&plain(), mm(10.0), &mut PlainCx::new().cx(&doc)).unwrap();
+    let above = Frame::new(
+        Point3::new(-20.0, -20.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let half = block(
+        &above,
+        [mm(40.0), mm(40.0), mm(20.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let (body, top) = cut(&ball.body, &half.body, 0.0);
+    hollow_is(
+        &body,
+        top,
+        5.0,
+        Profile::Elliptical,
+        PI * (2000.0 - 1000.0) / 3.0,
+    );
+    for h in [5.0, 9.0] {
+        hollow_is(
+            &body,
+            top,
+            h,
+            Profile::Spherical,
+            PI * (2000.0 / 3.0 - h * (300.0 + h * h) / 6.0),
+        );
+    }
+    for profile in [Profile::Elliptical, Profile::Spherical] {
+        for h in [10.0 - 1e-4, 10.0 - 5e-6, 10.0, 11.0] {
+            let face = reached(&body, top, h, profile);
+            assert!(face != top, "{h} {profile:?}");
+        }
+    }
+}
+
+/// The refusals an outward dome has stand inward too.
+#[test]
+fn an_inward_dome_takes_the_same_heights_and_outlines() {
+    let (b, top) = the_block();
+    for (h, profile, why) in [
+        (0.0, Profile::Elliptical, DomeRefusal::NonPositiveHeight),
+        (-1.0, Profile::Elliptical, DomeRefusal::NonPositiveHeight),
+        (f64::NAN, Profile::Elliptical, DomeRefusal::NonFiniteHeight),
+        (4.0, Profile::Spherical, DomeRefusal::SphericalNeedsCircle),
+    ] {
+        assert_eq!(
+            run(&b, top, h, DomeShape::Inward(profile)).err(),
+            Some(LocalError::Refused(LocalRefusal::Dome(why)))
+        );
+    }
 }
 
 /// Research 78's LO9 note 23: the cap face is a NURBS face whose outline edges are iso-lines

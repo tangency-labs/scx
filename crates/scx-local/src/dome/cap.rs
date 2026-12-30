@@ -33,6 +33,18 @@ pub(super) enum Meridian {
 }
 
 impl Meridian {
+    /// The meridian mirrored in the face: the hollow's, whose heights go the other way.
+    pub(super) fn mirrored(mut self) -> Self {
+        let points: &mut [[f64; 3]] = match &mut self {
+            Self::One(p) => p,
+            Self::Two(p) => p,
+        };
+        for [_, height, _] in points {
+            *height = -*height;
+        }
+        self
+    }
+
     /// The seam and the surface use the same points and knots on [0, 1].
     fn parts(&self) -> (&[[f64; 3]], &'static [f64]) {
         match self {
@@ -154,20 +166,35 @@ pub(super) fn smooth_runs(pieces: &[Piece]) -> Vec<Vec<usize>> {
 pub(super) struct Built {
     /// Cap control points over all the faces (the cost of the cap).
     pub control_points: usize,
+    /// The cap's faces.
+    pub faces: Vec<FaceId>,
 }
 
-/// Replaces `face` of `draft` by the cap, one face per smooth run of `outline`, joined on
-/// the outline's own edges and vertices.
+/// What of the outline one face of the cap takes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Runs {
+    /// Each smooth run of edges.
+    Smooth,
+    /// Each edge.
+    PerEdge,
+}
+
+/// Replaces `face` of `draft` by the cap, `height` along the outward normal (below zero for a
+/// hollow) and with a face per run of `outline` as `runs` says, joined on the outline's own
+/// edges and vertices.
 pub(super) fn build(
     draft: &mut Draft,
     face: FaceId,
     outline: &Outline,
     meridian: &Meridian,
-    height: f64,
+    (height, runs): (f64, Runs),
     doc: scx_brep::Document,
 ) -> Result<Built, LocalError> {
     let (centre, normal) = (outline.centre, outline.normal);
-    let runs = smooth_runs(&outline.pieces);
+    let runs = match runs {
+        Runs::Smooth => smooth_runs(&outline.pieces),
+        Runs::PerEdge => (0..outline.pieces.len()).map(|i| vec![i]).collect(),
+    };
     let [cx, cy, cz] = centre;
     let apex_at = Point3::new(
         cx + height * normal[0],
@@ -215,6 +242,7 @@ pub(super) fn build(
         meridians.push(edge);
     }
     let mut control_points = 0;
+    let mut faces = Vec::with_capacity(runs.len());
     for (r, run) in runs.iter().enumerate() {
         let pieces: Vec<&Piece> = run.iter().filter_map(|&i| outline.pieces.get(i)).collect();
         let (curve, uses) = run_curve_and_uses(&pieces)?;
@@ -249,11 +277,15 @@ pub(super) fn build(
             vec![LoopRecord::new(loop_uses)],
         );
         let id = draft.add_face(record)?;
+        faces.push(id);
         draft
             .derive(id, Origin::Face(face))
             .map_err(DomeDefect::Lineage)?;
     }
-    Ok(Built { control_points })
+    Ok(Built {
+        control_points,
+        faces,
+    })
 }
 
 fn unit() -> Result<Extent1d, DomeDefect> {
