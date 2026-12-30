@@ -12,14 +12,15 @@
 //!   crosses again in its middle ([`Place`]), at most [`MEND_ROUNDS`] times over. A pair is cut only where the two pieces of curve are proved
 //!   at least the body's zone apart ([`Curve::proved_apart`]): edges that meet are pinched (a
 //!   planar face) or refused, however fine their chords.
-//! - **A spike of no width.** One straight edge runs back along another, its end vertex inside
-//!   the other, which has no point there. The vertex goes into the other's polyline, so every
-//!   face on that edge has it, and the shared run is two sides that bound nothing between them.
-//!   So does each sample of either inside the other's segment along the run (an edge sampled to
-//!   a curved neighbour's size beside one its two planes leave whole), so both runs have the
-//!   same nodes. Only a node proved within the zone of the edge is put in, its distance is added to the
+//! - **A run of no width.** One edge runs back along another within the zone: a straight one, its
+//!   end vertex inside the other (a spike), or an arc, as where a hole goes on under another a hair
+//!   to its side. Sampled apart, the strip between the two can come out inside out. Each node of
+//!   either within the zone of the other goes into the other's polyline, so every face on that edge
+//!   has it, both runs have the same nodes, and the shared run is two sides that bound nothing
+//!   between them. A run that ends where the edges part has a node there, the last place within the
+//!   zone. Only a node proved within the zone of the edge is put in, its distance is added to the
 //!   polyline's chord, and only where the two runs are then one segment, once each way round
-//!   the face: edges that only touch stay refused.
+//!   the face: straight edges that only touch stay refused, others are a touch (below).
 //! - **A touch.** On a planar face, two curves that meet where their chords cross (not proved
 //!   apart) share the boundary node nearest the crossing chord, within the spec's chord of it
 //!   (the pin's `snap_touches`): the boundary passes it twice. A node whose pinch would turn
@@ -178,6 +179,14 @@ struct Side<'b> {
 type Ring = Vec<(u32, Point2)>;
 
 impl Side<'_> {
+    /// The piece from `p` to `q` of it, as the face runs it.
+    fn way(&self, p: u32, q: u32) -> (u32, u32) {
+        match self.sense {
+            Sense::Forward => (p, q),
+            Sense::Reversed => (q, p),
+        }
+    }
+
     fn straight(&self) -> bool {
         matches!(self.curve, Curve::Line(_))
     }
@@ -439,8 +448,10 @@ fn faults(
         cuts.extend(found);
         any
     };
+    let Some(runs) = runs(s, wire, zone, budget, stop)? else {
+        return Ok(None);
+    };
     let mut crossings = Vec::new();
-    let mut inside = Vec::new();
     let mut touching = Vec::new();
     for [i, j] in close(s, zone.mm()) {
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
@@ -454,21 +465,9 @@ fn faults(
                 )?);
             }
         }
-        // A run along each other first: rounding may have its two sides cross.
-        let before = inside.len();
-        if a.straight() && b.straight() && a.line != b.line {
-            for (on, of) in [(a, b), (b, a)] {
-                // Its vertices, and its samples: an edge sampled to its other face's size (a
-                // display mesh's, the pin's `edge_h`) has nodes along the run the edge running
-                // back along it has not.
-                for &v in &of.ends {
-                    if let Some(cut) = vertex_on(on, v, wire, zone) {
-                        inside.push((on, cut));
-                    }
-                }
-            }
-        }
-        if inside.len() > before {
+        // A run along each other first: rounding, or the edges' own places, may have its two
+        // sides cross.
+        if runs.lines.contains(&pair_of(a.line, b.line)) {
             continue;
         }
         touching.extend(nodes_on(a, b, wire, vertices, zone));
@@ -505,15 +504,202 @@ fn faults(
         }
     }
     cuts.extend(touching);
-    if !inside.is_empty() {
-        inside.sort_by(|a, b| a.1.order(&b.1));
-        inside.dedup_by(|a, b| a.1.order(&b.1) == Ordering::Equal);
-        if !runs_back(s, &inside) {
+    // A node a run puts into a segment is not put in again by a touch, at its chord's place.
+    let named = |c: &Cut| {
+        let same = |r: &Cut| (r.line, r.segment) == (c.line, c.segment);
+        let v = c.vertex.map(|v| v.0);
+        v.is_some()
+            && runs
+                .cuts
+                .iter()
+                .any(|r| same(r) && r.vertex.map(|v| v.0) == v)
+    };
+    cuts.retain(|c| !named(c));
+    cuts.extend(runs.cuts);
+    Ok(Some(cuts))
+}
+
+/// The cuts that give edges running along each other within the zone the same nodes, and the
+/// pairs of polylines they are on.
+#[derive(Debug, Default)]
+struct Runs {
+    cuts: Vec<Cut>,
+    lines: BTreeSet<[usize; 2]>,
+}
+
+fn pair_of(a: usize, b: usize) -> [usize; 2] {
+    [a.min(b), a.max(b)]
+}
+
+/// The [`Runs`] of a face's boundary `s` (module doc): each node of one edge within the zone of
+/// another goes into it where a side beside the node is then run back by the other; with all of
+/// them in, a node where the two part. `None` where two straight edges only touch.
+fn runs(
+    s: &[Side<'_>],
+    wire: &Mesh,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Runs>, TessError> {
+    let sag = |g: &Side<'_>| wire.edges.get(g.line).map_or(0.0, |l| l.chord.mm());
+    let most = s.iter().map(sag).fold(0.0, f64::max);
+    let mut inside: Vec<Put<'_, '_>> = Vec::new();
+    for [i, j] in close(s, zone.mm() + most) {
+        let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
+            continue;
+        };
+        if a.line == b.line {
+            continue;
+        }
+        for (on, of) in [(a, b), (b, a)] {
+            // Its vertices, and its samples: an edge sampled to its other face's size (a
+            // display mesh's, the pin's `edge_h`) has nodes along the run the edge running
+            // back along it has not.
+            for &v in &of.ends {
+                if let Some(cut) = node_on(on, v, wire, zone, sag(on), budget, stop)? {
+                    inside.push(Put { on, of, cut });
+                }
+            }
+        }
+    }
+    inside.sort_by(|a, b| a.cut.order(&b.cut).then(a.of.line.cmp(&b.of.line)));
+    // Without one that only touches, another beside it may be one too.
+    loop {
+        let sides = sides(s, &inside, wire, zone);
+        let all = inside.len();
+        let mut touch = false;
+        inside.retain(|p| {
+            let runs = runs_back(&sides, p);
+            touch |= !runs && p.on.straight() && p.of.straight();
+            runs
+        });
+        if touch {
             return Ok(None);
         }
-        cuts.extend(inside.iter().map(|(_, c)| *c));
+        if inside.len() == all {
+            break;
+        }
     }
-    Ok(Some(cuts))
+    let mut runs = Runs::default();
+    if inside.is_empty() {
+        runs.cuts = partings(s, wire, zone, budget, stop)?;
+        return Ok(Some(runs));
+    }
+    runs.lines = inside
+        .iter()
+        .map(|p| pair_of(p.on.line, p.of.line))
+        .collect();
+    runs.cuts = inside.iter().map(|p| p.cut).collect();
+    runs.cuts.dedup_by(|a, b| a.order(b) == Ordering::Equal);
+    Ok(Some(runs))
+}
+
+/// A node of `of`'s edge to put into `on`.
+struct Put<'s, 'b> {
+    on: &'s Side<'b>,
+    of: &'s Side<'b>,
+    cut: Cut,
+}
+
+/// [`vertex_on`] for a node near the chord of `on`, no farther than its curve can be.
+fn node_on(
+    on: &Side<'_>,
+    v: u32,
+    wire: &Mesh,
+    zone: Length,
+    sag: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, TessError> {
+    let at = |i: u32| wire.positions.get(i as usize).copied();
+    let (Some(p), Some(a), Some(b)) = (at(v), at(on.ends[0]), at(on.ends[1])) else {
+        return Ok(None);
+    };
+    if (scx_num::line::nearest_on_segment(p, a, b).0 - p).length() > sag + 2.0 * zone.mm() {
+        return Ok(None);
+    }
+    vertex_on(on, v, wire, zone, budget, stop)
+}
+
+/// Where edges that share a side of the boundary `s`, run back, part beyond it: on the polyline
+/// of lower index, in the segment past their last common node, the last place within the zone of
+/// the other edge. In the next round it is a node of the run, and the other edge gets it.
+fn partings(
+    s: &[Side<'_>],
+    wire: &Mesh,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Cut>, TessError> {
+    let ways = sides(s, &[], wire, zone);
+    let mut cuts = Vec::new();
+    // The two polylines of each shared side.
+    let mut shared = BTreeMap::new();
+    for g in s {
+        let own = (g.way(g.ends[0], g.ends[1]), g.line);
+        if ways.binary_search(&own).is_ok()
+            && let Some(of) = back(&ways, own)
+        {
+            shared.insert((g.line, g.segment), of);
+        }
+    }
+    let over: BTreeMap<usize, (&Curve, [f64; 2])> = s.iter().fold(BTreeMap::new(), |mut m, g| {
+        let all = m.entry(g.line).or_insert((g.curve, g.over));
+        all.1 = [all.1[0].min(g.over[0]), all.1[1].max(g.over[1])];
+        m
+    });
+    for g in s {
+        if shared.contains_key(&(g.line, g.segment)) {
+            continue;
+        }
+        let before = g
+            .segment
+            .checked_sub(1)
+            .and_then(|k| shared.get(&(g.line, k)));
+        let after = shared.get(&(g.line, g.segment + 1));
+        // From the common node, and to the other end.
+        for (of, from, to) in [(before, 0.0, 1.0), (after, 1.0, 0.0)] {
+            let Some((curve, [lo, hi])) = of.filter(|&&of| g.line < of).and_then(|of| over.get(of))
+            else {
+                continue;
+            };
+            let Some(whole) = Extent1d::new(*lo, *hi) else {
+                continue;
+            };
+            let point = |f: f64| g.curve.point((1.0 - f) * g.over[0] + f * g.over[1]);
+            // Off the other edge by no more than the zone, less what the place is rounded by.
+            let mut near = |f: f64| -> Result<bool, TessError> {
+                let p = point(f);
+                let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+                let most = zone.mm() - scx_num::certified::gamma(64) * size;
+                let t = foot(curve, p, whole, *lo, budget, stop)?;
+                Ok(t.is_some_and(|t| off(curve, t.clamp(*lo, *hi), p) <= most))
+            };
+            if near(to)? || !near(from)? {
+                continue;
+            }
+            let (mut within, mut past) = (from, to);
+            loop {
+                let mid = 0.5 * (within + past);
+                // No place between them.
+                if mid == within || mid == past {
+                    break;
+                }
+                if near(mid)? {
+                    within = mid;
+                } else {
+                    past = mid;
+                }
+            }
+            let ends = g.ends.map(|i| wire.positions.get(i as usize).copied());
+            let p = point(within);
+            let beside = |e: Option<Point3>| e.is_none_or(|e| (e - p).length() <= zone.mm());
+            if !ends.into_iter().any(beside) {
+                cuts.extend(g.cut(within));
+            }
+        }
+    }
+    Ok(cuts)
 }
 
 /// How far off the line of a chord, as a fraction of its squared length times [`STRADDLE`], a
@@ -590,7 +776,7 @@ fn rim_on_line(
     if !flat_over(on, node, wire) {
         return Ok(None);
     }
-    let Some(cut) = vertex_on(on, node, wire, zone) else {
+    let Some(cut) = vertex_on(on, node, wire, zone, budget, stop)? else {
         return Ok(None);
     };
     if cut.vertex.is_none_or(|(_, off)| off > chord) {
@@ -600,11 +786,13 @@ fn rim_on_line(
         let Some(own) = wire.edges.get(rim.line).map(|e| &e.points) else {
             return Ok(None);
         };
-        let lies = |v: Option<&u32>| {
-            v.is_some_and(|&v| on.ends.contains(&v) || vertex_on(on, v, wire, zone).is_some())
-        };
-        if !(lies(own.first()) && lies(own.last())) {
-            return Ok(None);
+        for v in [own.first(), own.last()] {
+            let Some(&v) = v else {
+                return Ok(None);
+            };
+            if !on.ends.contains(&v) && vertex_on(on, v, wire, zone, budget, stop)?.is_none() {
+                return Ok(None);
+            }
         }
     }
     let Some(plane) = plane_of(face) else {
@@ -1079,37 +1267,71 @@ fn apart(a: &Side<'_>, b: &Side<'_>, zone: Length, stop: &Stop) -> Result<bool, 
         .map_err(|_| TessError::Cancelled)
 }
 
-/// The cut putting the vertex `v` into the straight segment `on`: proved within `zone` of its
+/// The cut putting the node `v` into the segment `on`: proved within `zone` of its
 /// curve, and not within it of either end.
-fn vertex_on(on: &Side<'_>, v: u32, wire: &Mesh, zone: Length) -> Option<Cut> {
-    let Curve::Line(line) = on.curve else {
-        return None;
-    };
+fn vertex_on(
+    on: &Side<'_>,
+    v: u32,
+    wire: &Mesh,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, TessError> {
     let at = |i: u32| wire.positions.get(i as usize).copied();
     if on.ends.contains(&v) {
-        return None;
+        return Ok(None);
     }
-    let p = at(v)?;
+    let Some(p) = at(v) else {
+        return Ok(None);
+    };
     for end in on.ends {
-        if (at(end)? - p).length() <= zone.mm() {
-            return None;
+        if at(end).is_none_or(|e| (e - p).length() <= zone.mm()) {
+            return Ok(None);
         }
     }
     let [lo, hi] = on.over;
-    let at = (line.closest(p).at - lo) / (hi - lo);
+    let Some(over) = Extent1d::new(lo, hi) else {
+        return Ok(None);
+    };
+    let Some(foot) = foot(on.curve, p, over, lo + (hi - lo) * 0.5, budget, stop)? else {
+        return Ok(None);
+    };
+    let at = (foot - lo) / (hi - lo);
     let t = lo + (hi - lo) * at;
     // Plainly past the zone: no bound on it is within.
     if (on.curve.point(t) - p).length() > 2.0 * zone.mm() {
-        return None;
+        return Ok(None);
     }
     let off = off(on.curve, t, p);
-    (0.0 < at && at < 1.0 && off <= zone.mm()).then_some(Cut {
+    Ok((0.0 < at && at < 1.0 && off <= zone.mm()).then_some(Cut {
         line: on.line,
         segment: on.segment,
         at,
         place: from_low(on.ends, at),
         vertex: Some((v, off)),
-    })
+    }))
+}
+
+/// The parameter of `curve`'s point nearest `p`: on a line anywhere on it, on any other curve
+/// over the piece `over`, a spline's from `start`. `None` where none is found.
+fn foot(
+    curve: &Curve,
+    p: Point3,
+    over: Extent1d,
+    start: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TessError> {
+    if let Curve::Line(line) = curve {
+        return Ok(Some(line.closest(p).at));
+    }
+    match curve.point_near(p, &over, start, budget, stop) {
+        Ok(t) => Ok(t),
+        Err(CurveError::Exhausted(x)) => Err(x.into()),
+        Err(CurveError::Stopped) => Err(TessError::Cancelled),
+        // A curve with no inversion has no node put in, as before.
+        Err(_) => Ok(None),
+    }
 }
 
 /// A bound on the distance from `p` to the curve's point at `t`.
@@ -1120,46 +1342,58 @@ fn off(curve: &Curve, t: f64, p: Point3) -> f64 {
         .hi
 }
 
-/// Whether each vertex of `inside` (sorted) put into its segment makes a side there that
-/// another straight edge of the boundary `s` has too, run the other way round the face.
-fn runs_back(s: &[Side<'_>], inside: &[(&Side<'_>, Cut)]) -> bool {
-    // Every straight side with the vertices in, as the face runs it, by its edge.
-    let mut sides = Vec::new();
-    let mut made = Vec::new();
-    for g in s.iter().filter(|g| g.straight()) {
-        let mut push = |p: u32, q: u32| {
-            let side = match g.sense {
-                Sense::Forward => (p, q),
-                Sense::Reversed => (q, p),
+/// A side as the face runs it, and its polyline.
+type Way = ((u32, u32), usize);
+
+/// The sides of the boundary `s` that are their edges, with the nodes `inside` (sorted) put in,
+/// sorted: not one of a curved edge from a node a pinch put in from past the zone.
+fn sides(s: &[Side<'_>], inside: &[Put<'_, '_>], wire: &Mesh, zone: Length) -> Vec<Way> {
+    let mut out = Vec::with_capacity(s.len() + inside.len());
+    for g in s {
+        let k = inside.partition_point(|p| (p.cut.line, p.cut.segment) < (g.line, g.segment));
+        let own = inside.iter().skip(k);
+        let own = own.take_while(|p| (p.cut.line, p.cut.segment) == (g.line, g.segment));
+        let on = |k: usize| {
+            let (Some(&i), Some(&t)) = (g.ends.get(k), g.over.get(k)) else {
+                return false;
             };
-            sides.push((side, g.line));
-            (side, g.line)
+            let p = wire.positions.get(i as usize);
+            g.straight() || p.is_some_and(|p| (g.curve.point(t) - *p).length() <= zone.mm())
         };
-        let mut from = g.ends[0];
-        let mut before = None;
-        for (_, c) in inside
-            .iter()
-            .filter(|(_, c)| (c.line, c.segment) == (g.line, g.segment))
-        {
-            let Some((v, _)) = c.vertex else { continue };
-            let side = push(from, v);
-            if let Some(b) = before.replace(side) {
-                made.push([b, side]);
+        let mut from = (g.ends[0], on(0));
+        let nodes = own.filter_map(|p| p.cut.vertex.map(|v| (v.0, true)));
+        for to in nodes.chain([(g.ends[1], on(1))]) {
+            // The same node, near two segments of the other edge.
+            if from.0 != to.0 && from.1 && to.1 {
+                out.push((g.way(from.0, to.0), g.line));
             }
-            from = v;
-        }
-        let side = push(from, g.ends[1]);
-        if let Some(b) = before {
-            made.push([b, side]);
+            from = to;
         }
     }
-    sides.sort_unstable();
-    let back = |((p, q), line): &((u32, u32), usize)| {
-        let k = sides.partition_point(|s| s.0 < (*q, *p));
-        let here = sides.iter().skip(k).take_while(|s| s.0 == (*q, *p));
-        here.filter(|s| s.1 != *line).count() == 1
+    out.sort_unstable();
+    out
+}
+
+/// The other polyline whose side runs `way` back, where one side alone does.
+fn back(sides: &[Way], ((p, q), line): Way) -> Option<usize> {
+    let k = sides.partition_point(|s| s.0 < (q, p));
+    let here = sides.iter().skip(k).take_while(|s| s.0 == (q, p));
+    let mut other = here.map(|s| s.1).filter(|l| *l != line);
+    other.next().filter(|_| other.next().is_none())
+}
+
+/// Whether the node `put` makes a side of its segment, before it or after it, that the
+/// boundary's `sides` have on another edge too, run the other way round the face.
+fn runs_back(sides: &[Way], put: &Put<'_, '_>) -> bool {
+    let Some((v, _)) = put.cut.vertex else {
+        return false;
     };
-    made.iter().all(|[a, b]| back(a) || back(b))
+    // The node's sides on its new polyline: each starts from it or ends at it.
+    let line = put.on.line;
+    sides
+        .iter()
+        .filter(|(w, l)| *l == line && (w.0 == v || w.1 == v))
+        .any(|w| back(sides, *w).is_some())
 }
 
 /// The cut putting into the segment `on` the node of the face's loops `rings` nearest its
