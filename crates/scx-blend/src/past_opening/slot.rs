@@ -42,7 +42,7 @@ use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
@@ -99,6 +99,10 @@ pub(crate) struct Slot {
     pub(super) over: bool,
     /// Whether the pieces lie on a circle ([`High`]).
     pub(super) round: bool,
+    /// Whether the blend passes below the floors it was read along, not only below what lies behind.
+    own: bool,
+    /// The opening read along another edge of its wall, where that gives a section too.
+    other: Option<Box<Self>>,
 }
 
 /// A pair of pieces round a circle beside a foot whose blend is higher than the opening between them.
@@ -404,15 +408,28 @@ impl Way {
     /// How far along the way from `p` it meets the plane of normal `n` through `on`; of a
     /// circle's two places the one nearer the gap's middle. `None` where it does not.
     fn meets(&self, p: Point3, n: Vec3, on: Point3) -> Option<f64> {
+        if let Self::Turn { centre, axis, .. } = *self {
+            let (c, x, y) = Self::arms(p, centre, axis);
+            let far = fmath::hypot(x.dot(n), y.dot(n));
+            if (on - c).dot(n).abs() > far {
+                return None;
+            }
+        }
+        self.nearest(p, n, on)
+    }
+
+    /// [`Self::meets`], and where a circle turns back before the plane, the place it does.
+    fn nearest(&self, p: Point3, n: Vec3, on: Point3) -> Option<f64> {
         let t = match *self {
             Self::Line(d) => (on - p).dot(n) / d.dot(n),
             Self::Turn { centre, axis, gap } => {
                 let (c, x, y) = Self::arms(p, centre, axis);
                 let (a, b, d) = (x.dot(n), y.dot(n), (on - c).dot(n));
                 let (over, turn) = (d / fmath::hypot(a, b), fmath::atan2(b, a));
-                if over.is_nan() || over.abs() > 1.0 {
+                if over.is_nan() {
                     return None;
                 }
+                let over = over.clamp(-1.0, 1.0);
                 let open = fmath::atan2((1.0 - over * over).sqrt(), over);
                 let middle = 0.5 * gap;
                 [turn - open, turn + open]
@@ -1163,12 +1180,16 @@ impl Reader<'_> {
             }
         }
         // the walk from wall to wall, over each edge of the first
+        let (mut readings, mut told): (Vec<Slot>, _) = (Vec::new(), None);
         for (e, _) in self.across(a.wall, cx)? {
             let Some(run) = self.straight(e, near) else {
                 continue;
             };
             if run.dot(walls[1].0).abs() > FIND {
                 continue;
+            }
+            if let Some((_, guessed)) = told {
+                self.guessed = guessed;
             }
             let Some(chain) = self.chain((a, b, way), (e, run), (near, fine), cx)? else {
                 continue;
@@ -1180,11 +1201,31 @@ impl Reader<'_> {
                 (reach, near, fine),
                 cx,
             )?;
-            if read.is_some() {
-                return Ok(read);
+            let Some(read) = read else { continue };
+            // no geometry comes of a guess that the first one does without
+            if self.guessed && told.is_some_and(|(_, guessed)| !guessed) {
+                continue;
             }
+            // what the first reading tells of the opening holds: the others are for one in which
+            // something stands
+            told.get_or_insert((self.under, self.guessed));
+            readings.push(read);
         }
-        Ok(None)
+        if let Some((under, guessed)) = told {
+            (self.under, self.guessed) = (under, guessed);
+        }
+        // round a circle one along the floors the blend passes below comes first: along another the
+        // opening is filled no farther than to them
+        if matches!(way, Way::Turn { .. }) {
+            readings.sort_by_key(|s| !s.own);
+        }
+        // each with the one after it
+        Ok(readings.into_iter().rev().fold(None, |other, s| {
+            Some(Slot {
+                other: other.map(Box::new),
+                ..s
+            })
+        }))
     }
 
     /// Whether a piece of `end`'s edge that is not `picked` lies between it and the end at `to`, along
@@ -1895,8 +1936,13 @@ impl Reader<'_> {
         cx: &Cx<'_>,
     ) -> Step<Slot> {
         let o = a.at;
-        // across the slot, and out of it: away from the first floor's edge along the wall
-        let Some(u) = (a.onward - run * a.onward.dot(run)).normalized() else {
+        // across the slot, and out of it: away from the first floor's edge along the wall. Round a
+        // circle from one end to the other, as the way on at one of them leans to the opening
+        let over = match way {
+            Way::Line(_) => a.onward,
+            Way::Turn { .. } => walls[1].1 - o,
+        };
+        let Some(u) = (over - run * over.dot(run)).normalized() else {
             return Ok(None);
         };
         let u = Vec3::from(u);
@@ -1956,8 +2002,18 @@ impl Reader<'_> {
         // a round floor that bulges into the slot is highest between its feet
         let mut bulges = vec![false; chain.len()];
         let mut highest = feet.clone();
+        // the flat floors, each by its two feet: round a circle a blend may pass below one of them
+        // and below none of its feet
+        let mut flats: Vec<[Point2; 2]> = Vec::new();
+        // the round ones about the circle's own direction, each by its middle, whether it bulges, and
+        // its two feet: a line of the blend is deepest in one on the line through both middles
+        let mut rounds: Vec<(Point2, bool, [Point2; 2])> = Vec::new();
         for (((f, e, q), bulge), ends) in chain.iter().zip(&mut bulges).zip(feet.windows(2)) {
-            let (Quadric::Cone { origin, .. }, [from, to]) = (q, ends) else {
+            let [from, to] = ends else { continue };
+            let Quadric::Cone { origin, .. } = q else {
+                if matches!(way, Way::Turn { .. }) {
+                    flats.push([*from, *to]);
+                }
                 continue;
             };
             let Some(&on) = self.points(*e).first() else {
@@ -1970,6 +2026,9 @@ impl Reader<'_> {
             *bulge = n.dot(on - *origin) > 0.0;
             if *bulge && (from.x - c.x) * (to.x - c.x) < 0.0 {
                 highest.push(Point2::new(c.x, c.y + (*from - c).length()));
+            }
+            if matches!(way, Way::Turn { axis, .. } if axis.cross(run).length() <= FIND) {
+                rounds.push((c, *bulge, [*from, *to]));
             }
         }
         // every line of the blend from wall to wall: the heights along the run it lies at, how
@@ -1985,16 +2044,54 @@ impl Reader<'_> {
             };
             let [lo, hi] = way.heights(p, [t0, t1], (o, run));
             need = [need[0].min(lo), need[1].max(hi)];
-            for t in [t0, t1] {
-                top = top.max(flat(way.point(p, t)).y);
+            top = top.max(way.heights(p, [t0, t1], (o, up))[1]);
+            for [from, to] in &flats {
+                let at = |f: &Point2| o + u * f.x + up * f.y;
+                let across = at(to) - at(from);
+                let Some(n) = run.cross(across).normalized().map(Vec3::from) else {
+                    continue;
+                };
+                let n = if n.dot(up) < 0.0 { -n } else { n };
+                let (Some(s0), Some(s1)) = (way.nearest(p, u, at(from)), way.nearest(p, u, at(to)))
+                else {
+                    return Ok(None);
+                };
+                below |= way.heights(p, [s0, s1], (at(from), n))[0] < -fine;
+            }
+            for (c, bulge, [from, to]) in &rounds {
+                let Way::Turn { centre, axis, .. } = way else {
+                    continue;
+                };
+                let (middle, _, _) = Way::arms(p, centre, axis);
+                let (middle, r) = (flat(middle), (*from - *c).length());
+                let far = (flat(p) - middle).length();
+                let Some(d) = (*c - middle).normalized().map(Vec2::from) else {
+                    continue;
+                };
+                for at in [middle + d * far, middle - d * far] {
+                    let off = at - *c;
+                    let on = *c + off * (r / off.length());
+                    let over = (on.x - from.x) * (on.x - to.x) < 0.0 && (on.y > c.y) == *bulge;
+                    let deep = if *bulge {
+                        r - off.length()
+                    } else {
+                        off.length() - r
+                    };
+                    below |= over && deep > fine;
+                }
             }
             for f in &highest {
+                // round a circle a line of the blend may turn back before it is over the foot
                 let Some(t) = way.meets(p, u, o + u * f.x) else {
-                    return Ok(None);
+                    continue;
                 };
                 below |= flat(way.point(p, t)).y < f.y - fine;
             }
         }
+        let below_own = below;
+        // round a circle the opening's borders were followed already: the blend goes over it wherever
+        // between the walls that is
+        below |= self.over && matches!(way, Way::Turn { .. });
         self.under |= below;
         // the opening's faces against the edge's two: under both of a convex edge, whose material
         // it is cut from; at a concave edge, under or crossing into at least one of them (a window
@@ -2241,7 +2338,10 @@ impl Reader<'_> {
             Way::Line(d) => a.at + d * (0.5 * a.at.distance(walls[1].1)).min(0.25 * reach),
             Way::Turn { gap, .. } => way.point(a.at, 0.5 * gap),
         };
-        let deep = feet.iter().map(|f| f.y).fold(f64::NEG_INFINITY, f64::max);
+        let deep = highest
+            .iter()
+            .map(|f| f.y)
+            .fold(f64::NEG_INFINITY, f64::max);
         let beyond = if bend == Bend::Convex {
             middle
         } else {
@@ -2263,9 +2363,25 @@ impl Reader<'_> {
                     }
                 }
             };
-            let mut by = (flat(middle).y - deep)
-                .min(levels[1] - levels[0])
-                .min(reach);
+            // a far side that goes round with the edge is higher at its feet than the middle is
+            let mut clear = flat(middle).y - deep;
+            if clear <= fine {
+                clear = f64::INFINITY;
+                for (_, e, q) in chain {
+                    let Some(&on) = self.points(*e).first() else {
+                        return Ok(None);
+                    };
+                    let n = match q {
+                        Quadric::Plane { normal, .. } => *normal,
+                        Quadric::Cone { .. } => up,
+                    };
+                    let [d, _] = out_of(q, (on, n), &[middle]);
+                    if d.abs() > fine {
+                        clear = clear.min(d.abs());
+                    }
+                }
+            }
+            let mut by = clear.min(levels[1] - levels[0]).min(reach);
             if let Some((at, n)) = lid {
                 let d = (middle - at).dot(n);
                 if d > fine {
@@ -2322,6 +2438,8 @@ impl Reader<'_> {
             fine,
             over: false,
             round: false,
+            own: below_own,
+            other: None,
         }))
     }
 }
@@ -2335,6 +2453,11 @@ fn meet((p, a, b): (Point2, f64, f64), (q, c, d): (Point2, f64, f64)) -> Option<
 }
 
 impl Slot {
+    /// The next reading of the opening.
+    pub(super) fn other(&self) -> Option<&Self> {
+        self.other.as_deref()
+    }
+
     /// The plan that fills it; `None` where a face about it is not read.
     pub(super) fn plan(&self, body: &Brep) -> Option<PastOpening> {
         let (o, run) = (self.frame.origin(), Vec3::from(self.frame.z()));

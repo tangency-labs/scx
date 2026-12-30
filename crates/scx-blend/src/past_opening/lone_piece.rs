@@ -2925,18 +2925,33 @@ fn on_quadrics(
     let mut run_on: Vec<(PastOpening, super::Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
     for s in slots {
-        let Some(plan) = s.plan(body) else {
+        let (mut read, mut made, mut failed) = (Some(s), false, false);
+        while let Some(r) = read {
+            let got = match r.plan(body) {
+                Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
+                    Columns::Made(c) => {
+                        run_on.extend(c.into_iter().map(|c| (plan.clone(), c)));
+                        made = true;
+                        break;
+                    }
+                    got => got,
+                },
+                None => Columns::Failed,
+            };
+            // what the first reading gives holds, unless one along another edge is made: that one may
+            // hold nothing of the part
+            failed |= matches!(got, Columns::Failed) && core::ptr::eq(r, s);
+            read = r.other();
+        }
+        if !made && failed {
             return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
-        };
-        match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
-            Columns::Made(c) => run_on.extend(c.into_iter().map(|c| (plan.clone(), c))),
+        }
+        if !made && s.over {
             // over a window's ceiling the ordinary blend would leave out what it cuts off there
-            Columns::Inapplicable if s.over && !s.round => {
+            if !s.round {
                 return Ok(Err((s.edge, s.wall, BesideWhy::NotClear)));
             }
-            Columns::Inapplicable if s.over => left = left.or(Some((s.edge, s.wall))),
-            Columns::Inapplicable => {}
-            Columns::Failed => return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt))),
+            left = left.or(Some((s.edge, s.wall)));
         }
     }
     let lone = ends.first().map(|l| (l.edge, l.wall));
