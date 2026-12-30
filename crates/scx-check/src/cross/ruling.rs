@@ -19,6 +19,8 @@ use scx_surface::{
     patch::{Jet1, Patch, pieces_met},
 };
 
+pub(super) mod plane_hull;
+
 // The scan and the general intersector spend one pair share. A miss
 // still pays for every visited span, hull and gap subdivision. The
 // optional proof alone cannot distinguish a miss from a refused tick.
