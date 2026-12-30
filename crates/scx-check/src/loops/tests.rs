@@ -1142,3 +1142,286 @@ fn a_dense_edge_is_read_no_further_than_it_is_paid_for() {
     let one = [0.5, 0.5001];
     assert_eq!(read(usize::MAX, one), (Ok(()), 0, 0, 0));
 }
+
+/// A regular bilinear strip S(u,h)=(u, h(1-u+u cos theta), hu sin theta), h=2v-1.
+/// Two trims have h=0 and h linear from start to width. With start = -0.98 width
+/// they cross exactly once at u=49/99. Near a half turn an endpoint gap nearly
+/// disappears in the search plane, or that plane shows a spurious second crossing.
+fn twisted_strip(theta: f64, start: f64, width: f64, mask: u8, split: bool) -> Brep {
+    use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = |n: usize| KnotVector::new(n, [vec![0.; n + 1], vec![1.; n + 1]].concat()).unwrap();
+    let (s, c) = fmath::sin_cos(theta);
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![[0., -1., 0.], [0., 1., 0.], [1., -c, -s], [1., c, s]],
+    )
+    .unwrap();
+    let surface = Surface::Nurbs(NurbsSurface::new(k(1), k(1), net, None).unwrap().into());
+    let uv = [(0., 0.), (1., 0.), (1., width), (0., start)];
+    let at = |(u, h): (f64, f64)| Point3::new(u, h * (1. - u + u * c), h * u * s);
+    let v = uv.map(|q| d.add_vertex(VertexRecord::new(at(q))).unwrap());
+    let unit = Extent1d::new(0., 1.).unwrap();
+    let mut uses = vec![];
+    let mut long_edges = vec![];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let long = i == 0 || i == 2;
+        let reverse = i == 0 && mask & 1 != 0 || i == 2 && mask & 2 != 0;
+        let (i, j) = if reverse { (j, i) } else { (i, j) };
+        let a = at(uv[i]);
+        let b = at(uv[j]);
+        let h = at(((uv[i].0 + uv[j].0) * 0.5, (uv[i].1 + uv[j].1) * 0.5));
+        let pole = h + (h - a.midpoint(b));
+        let curve = if i.min(j) == 2 {
+            // The lift is quadratic. Recover its middle pole from the midpoint.
+            Curve::Nurbs(
+                NurbsCurve::new(
+                    k(2),
+                    vec![a.to_array(), pole.to_array(), b.to_array()],
+                    None,
+                )
+                .unwrap()
+                .into(),
+            )
+        } else {
+            Curve::Line(Line::new(a, b - a).unwrap())
+        };
+        let e = d
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve,
+                    interval: unit,
+                },
+                [v[i], v[j]],
+            ))
+            .unwrap();
+        let p = |(u, h): (f64, f64)| Point2::new(u, 0.5 + 0.5 * h);
+        let pc = Curve2::Line(Line2::new(p(uv[i]), p(uv[j]) - p(uv[i])).unwrap());
+        if long {
+            long_edges.push(e);
+        }
+        uses.push(EdgeUse::new(
+            e,
+            if reverse {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: unit,
+            },
+        ));
+    }
+    d.add_face(FaceRecord::new(
+        surface,
+        [shell; 2],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    if split {
+        for id in long_edges {
+            d.split_edge(id, 0.25).unwrap();
+        }
+    }
+
+    d.finish(&scx_brep::Document::default())
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn a_twisted_strip_cannot_hide_a_crossing_in_projection() {
+    let doc = scx_brep::Document::default();
+    let mut cx = scx_brep::op::PlainCx::new();
+    for theta in [0., 1.56, 2.1, 2.6, 3., 3.05, -2.6, -3.] {
+        for width in [1e-4, 2e-4, 1e-3, 2e-3] {
+            for mask in 0..4 {
+                for split in [false, true] {
+                    let check = |start, cx: &mut scx_brep::op::PlainCx| {
+                        let b = twisted_strip(theta, start, width, mask, split);
+                        crate::check(&b, &mut cx.cx(&doc), crate::Scope::Full).unwrap()
+                    };
+                    let r = check(-0.98 * width, &mut cx);
+                    assert!(
+                        r.list
+                            .iter()
+                            .any(|f| matches!(f, Finding::LoopsCross { .. }))
+                            || r.undecided
+                                .iter()
+                                .any(|f| matches!(f, Undecided::LoopsCross { .. })),
+                        "missed crossing at {theta} {width} {mask} {split}"
+                    );
+                    if width >= 1e-3 {
+                        let good = check(0.98 * width, &mut cx);
+                        assert!(
+                            good.is_proved(),
+                            "valid strip at {theta} {width} {mask} {split}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn circles_cross_even_with_both_seams_just_beside_the_crossing() {
+    let dir = |[x, y]: [f64; 2], d: f64| {
+        let (s, c) = fmath::sin_cos(d / 5.0);
+        [(x * c - y * s) / 5.0, (x * s + y * c) / 5.0]
+    };
+    for da in [-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2] {
+        for db in [-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2] {
+            let (found, open) = two_circles([
+                ([0.0, 0.0], 5.0, dir([3.0, 4.0], da)),
+                ([6.0, 0.0], 5.0, dir([-3.0, -4.0], db)),
+            ]);
+            assert!(found.len() == 2 && open.is_none(), "{da} {db} {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_twisted_run_requires_measurable_departure_in_either_direction() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut draft = Draft::new();
+    let v = draft.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+    let e = draft.add_edge_pending([v, v]).unwrap();
+    let k = |n: usize| KnotVector::new(n, [vec![0.; n + 1], vec![1.; n + 1]].concat()).unwrap();
+    for far in [0., 700000.] {
+        for theta in [
+            0f64,
+            0.2,
+            0.8,
+            1.3,
+            core::f64::consts::FRAC_PI_2,
+            1.72,
+            2.1,
+            2.6,
+            3.0,
+        ] {
+            let (s, c) = fmath::sin_cos(theta);
+            let p = |x: f64, y: f64, z: f64| [x + far, y - far, z + far];
+            let poles = vec![p(0., -1., 0.), p(0., 1., 0.), p(1., -c, -s), p(1., c, s)];
+            let surface = Surface::Nurbs(
+                NurbsSurface::new(k(1), k(1), Net::new(2, 2, poles).unwrap(), None)
+                    .unwrap()
+                    .into(),
+            );
+
+            // h in Bernstein form on this strip. A degree n-1 parameter
+            // curve lifts exactly to degree n by multiplying h by u and 1-u.
+            for value in [
+                &[0., 0.][..],
+                &[0., 1e-6],
+                &[0., 1e-11],
+                &[0.001, -0.003, 0.001],
+            ] {
+                for ra in [false, true] {
+                    for rb in [false, true] {
+                        let curve = |h: &[f64], rev: bool| {
+                            let n = h.len();
+                            let mut poles = Vec::new();
+                            for i in 0..=n {
+                                let a = i as f64 / n as f64;
+                                let left = (1. - a) * h[i.min(n - 1)];
+                                let right = a * h[i.saturating_sub(1)];
+                                poles.push(p(a, left + c * right, s * right));
+                            }
+                            let mut params: Vec<_> = h
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &v)| [i as f64 / (n - 1) as f64, 0.5 + 0.5 * v])
+                                .collect();
+                            if rev {
+                                poles.reverse();
+                                params.reverse();
+                            }
+                            (
+                                Curve::Nurbs(NurbsCurve::new(k(n), poles, None).unwrap().into()),
+                                Curve2::Nurbs(
+                                    NurbsCurve::new(k(n - 1), params, None).unwrap().into(),
+                                ),
+                            )
+                        };
+                        let (qa, ua) = curve(&[0., 0.], ra);
+                        let (qb, ub) = curve(value, rb);
+                        let bound = |curve, uv| Bound {
+                            id: e,
+                            curve,
+                            spans: Rc::new(all(curve, 0., 1.)),
+                            uv: vec![(0, uv)],
+                            lo: 0.,
+                            hi: 1.,
+                            ends: [v, v],
+                            next: [Vec::new(), Vec::new()],
+                            bx: Curve::enclose_over(curve, 0., 1.),
+                            reach: 1e-5,
+                            stated: 1e-5,
+                            smooth: true,
+                            stops: [false; 2],
+                        };
+                        let (a, b) = (bound(&qa, &ua), bound(&qb, &ub));
+                        for (aa, bb) in [(&a, &b), (&b, &a)] {
+                            let pair = Pair {
+                                surface: &surface,
+                                edges: &[],
+                                a: aa,
+                                b: bb,
+                                joint: FREE,
+                                allowed: 2e-5,
+                                same: 1e-5,
+                                end: 2e-5,
+                                slack: Some(2e-5),
+                            };
+                            let range = [0., 1.];
+                            let paired = if ra == rb { range } else { [1., 0.] };
+
+                            if value.len() == 3 {
+                                // h changes sign twice. Neither crossing may be
+                                // dropped just because of a spurious shallow dip.
+                                let (hits, open) = pair
+                                    .search(&(aa.whole(), bb.whole()), &mut Budget::new(1 << 24));
+                                assert!(
+                                    !hits.is_empty() || open.is_some(),
+                                    "double crossing {theta} {far}"
+                                );
+                            } else {
+                                let opens = matches!(
+                                    pair.changes(aa, bb, range, paired, true),
+                                    Change::Opens
+                                );
+                                if value[1] == 1e-6 {
+                                    assert!(opens, "missed opening {theta} {far}");
+                                } else if value[1] == 0. || far > 0. {
+                                    // A displacement of 1e-11 at this translation does
+                                    // not survive storage in the 3D control points.
+                                    assert!(!opens, "spurious opening {theta} {far}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slope_proves_drift_only_on_the_inner_common_run() {
+    let a = [Ivl::new(-1., 1.), Ivl::new(0., 2.)];
+    let b = [Ivl::new(3., 5.), Ivl::new(4., 6.)];
+    // Both graphs cover [2,3]. Using the outer overlap [0,5] instead
+    // would claim five times the guaranteed change.
+    let by = drift(a, b, Ivl::new(-3., -2.));
+    assert!(by > 1.99 && by <= 2.);
+    assert_eq!(drift(a, b, Ivl::new(-1., 2.)), 0.);
+    assert_eq!(drift(a, [Ivl::new(1.5, 3.); 2], Ivl::from(2.)), 0.);
+}
