@@ -69,6 +69,7 @@ pub(crate) fn wire_for(
     stop: &Stop,
 ) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
     wire_levels_for(
+        None,
         body,
         spec,
         meshed,
@@ -115,6 +116,7 @@ pub(crate) struct Leveled {
 /// edges a crowded face's relaxing left coarse back to the full turning bound.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wire_levels_for(
+    executor: Option<&dyn scx_algo::executor::Executor>,
     body: &Brep,
     spec: &TessSpec,
     meshed: impl Fn(FaceId) -> bool + Copy,
@@ -142,7 +144,129 @@ pub(crate) fn wire_levels_for(
     if let Some(c) = cache.as_deref_mut() {
         c.start_wire(body, spec);
     }
+    let mut next = Vec::new();
+    if let Some(exec) = executor
+        && budget.limit() == u64::MAX
+        && let Some(cache) = cache.as_deref()
+        && !stop.is_set()
+    {
+        // Long spline edges and sets of medium-sized ones can both
+        // dominate the first wire, before there are derivative bounds
+        // to replay. Count the joint work, stopping at the scheduling
+        // threshold. The threshold concerns parallelism only. A line
+        // carrying a spline pcurve then joins the same batch.
+        let mut controls = 0_usize;
+        let large = all.iter().any(|e| {
+            let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Nurbs(c),
+                ..
+            } = e.shape()
+            else {
+                return false;
+            };
+            let n = c.points().len();
+            controls = controls.saturating_add(n);
+            n > 32 || controls >= 128
+        });
+        if large {
+            let heavy: Vec<_> = all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let spline = matches!(
+                        e.shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Nurbs(_),
+                            ..
+                        }
+                    ) || e.uses().any(|u| {
+                        matches!(
+                            u.geom(),
+                            scx_brep::UseGeom::Pcurve {
+                                curve: scx_curve::Curve2::Nurbs(_),
+                                ..
+                            }
+                        )
+                    });
+                    spline.then_some(i)
+                })
+                .collect();
+            if heavy.len() >= 2 {
+                let mut active = vec![false; body.face_slots()];
+                for f in body.faces() {
+                    if let Some(v) = active.get_mut(f.id().index()) {
+                        *v = meshed(f.id());
+                    }
+                }
+                let active = |id: FaceId| active.get(id.index()).copied().unwrap_or(false);
+                let mut charts = std::collections::BTreeMap::new();
+                for &j in &heavy {
+                    let Some(edge) = all.get(j) else {
+                        continue;
+                    };
+                    if let scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Nurbs(c),
+                        ..
+                    } = edge.shape()
+                        && c.points().len() > 256
+                    {
+                        let key = std::sync::Arc::as_ptr(c) as usize;
+                        charts
+                            .entry(key)
+                            .and_modify(|v: &mut Option<_>| {
+                                v.get_or_insert_with(|| {
+                                    std::sync::Arc::new(crate::edge::Common::new(c))
+                                });
+                            })
+                            .or_insert(None);
+                    }
+                }
+                next = scx_algo::executor::map(exec, heavy.len(), |i| {
+                    let mut local = cache.clone();
+                    let mut work = Budget::unlimited();
+                    let rank = *heavy.get(i)?;
+                    let edge = *all.get(rank)?;
+                    if let scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Nurbs(c),
+                        ..
+                    } = edge.shape()
+                    {
+                        local.wires.shared = charts
+                            .get(&(std::sync::Arc::as_ptr(c) as usize))
+                            .cloned()
+                            .flatten();
+                    }
+                    let value = sample_edge_for(
+                        edge,
+                        spec,
+                        active,
+                        Some(grids),
+                        grids.edges(),
+                        Some((&mut local, rank)),
+                        &mut work,
+                        stop,
+                    );
+                    Some((rank, value, work.used(), local))
+                })
+                .and_then(|jobs| jobs.into_iter().collect::<Option<Vec<_>>>())
+                .unwrap_or_default();
+            }
+        }
+    }
+    let mut ready = next.into_iter().peekable();
     for (rank, &e) in all.iter().enumerate() {
+        if let Some((_, value, cost, local)) = ready.next_if(|item| item.0 == rank) {
+            stop.check()?;
+            if let Some(c) = cache.as_deref_mut() {
+                c.absorb_samples(&local);
+            }
+            budget.charge(cost)?;
+            match value {
+                Err(e) if e.ends_run() || refused.is_none() => return Err(e),
+                s => sampled.push(s),
+            }
+            continue;
+        }
         let previous = cache.as_deref_mut().map(|c| (c, rank));
         match sample_edge_for(
             e,

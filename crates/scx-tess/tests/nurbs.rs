@@ -105,6 +105,34 @@ fn spec(chord: f64) -> TessSpec {
     TessSpec::new(Length::from_mm(chord), Resolution::default()).unwrap()
 }
 
+/// A narrow spline bump turns a normal past a shaped facet near its corner.
+/// Only Sample may keep the facet by its chord, and it must name the face.
+#[test]
+fn a_turn_after_shaping_is_recorded_under_sample_only() {
+    let knots = [0., 0., 0., 0.475, 0.5, 0.525, 1., 1., 1.];
+    let (b, top) = bumped_by((&knots, &[0., 0., 2., 0., 0., 0.]), (&U, &CU));
+    let shaped = spec(0.16).with_min_angle(scx_tess::MESH_MIN_ANGLE).unwrap();
+    for mode in [Proofs::Sample, Proofs::Defer, Proofs::Prove] {
+        let (plan, stats) =
+            scx_tess::display_plan(&b, &shaped, mode, &mut Budget::new(1_000_000), &Stop::new())
+                .unwrap();
+        if mode == Proofs::Sample {
+            assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+            assert_eq!(stats.folds_held, [scx_tess::face_index(top)]);
+            assert_eq!(stats.folds_owe(), Some(Owed::SampledDisplayFold));
+            for (_, sag) in &plan.mesh.chord_bound {
+                assert!(sag.mm() <= 0.16);
+            }
+        } else {
+            assert!(stats.folds_held.is_empty(), "{mode:?}");
+            assert_eq!(stats.folds_basis, None, "{mode:?}");
+            if mode == Proofs::Prove {
+                assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+            }
+        }
+    }
+}
+
 fn mesh_of(body: &Brep, spec: &TessSpec) -> Result<Mesh, TessError> {
     tessellate(body, spec, &mut Budget::unlimited(), &Stop::new())
 }
@@ -1597,6 +1625,225 @@ fn a_crease_a_hair_inside_a_side_meshes_closed() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// Three spline charts and two long spline wires exercise both independent
+/// batches. The block stays exact, with the original edge parameters.
+#[test]
+fn display_dispatches_charts_and_wires_in_the_callers_executor() {
+    use scx_algo::executor::{Executor, Scoped};
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_nurbs::NurbsCurve;
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_parallel};
+    use std::sync::Mutex;
+
+    struct Count {
+        team: Scoped,
+        sizes: Mutex<Vec<usize>>,
+    }
+    impl Executor for Count {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            self.sizes.lock().unwrap().push(n);
+            self.team.scope(n, &|i| f(n - 1 - i));
+        }
+    }
+
+    let doc = Document::default();
+    let block = generate(Kind::Block, 0, 1).unwrap().draft;
+    let found = block.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut draft = generate(Kind::Block, 0, 1).unwrap().draft;
+    for face in found.faces().take(3) {
+        let rec = draft.face_mut(face.id()).unwrap();
+        rec.surface = Surface::Nurbs(Arc::new(
+            rec.surface.to_nurbs(&face.uv_box().unwrap()).unwrap(),
+        ));
+    }
+    for (edge, count) in found.edges().zip([32, 64]) {
+        let EdgeShape::Curve { curve, interval } = &mut draft.edge_mut(edge.id()).unwrap().shape
+        else {
+            panic!("a block edge is a line");
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let params: Vec<_> = (0..=count)
+            .map(|k| lo + (hi - lo) * f64::from(k) / f64::from(count))
+            .collect();
+        let controls = params
+            .iter()
+            .map(|&t| {
+                let p = curve.point(t);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let knots = std::iter::once(lo).chain(params).chain([hi]).collect();
+        *curve = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), controls, None).unwrap(),
+        ));
+    }
+    let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let tolerance = spec(0.01);
+    let mut reference = Budget::unlimited();
+    let stop = Stop::new();
+    let expected = display_mesh(&body, &tolerance, &mut reference, &stop).unwrap();
+    assert!(expected.1.unmeshed.is_empty());
+    for workers in [1_usize, 3] {
+        let executor = Count {
+            team: Scoped::new(workers.try_into().unwrap()),
+            sizes: Mutex::default(),
+        };
+        let mut budget = Budget::unlimited();
+        let actual = display_mesh_parallel(
+            &executor,
+            &body,
+            &tolerance,
+            &mut DisplayCache::default(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let sizes = executor.sizes.into_inner().unwrap();
+        assert!(sizes.contains(&3), "missing grid batch: {sizes:?}");
+        assert!(sizes.contains(&2), "missing wire batch: {sizes:?}");
+        assert_eq!(actual, expected);
+        assert_eq!(budget.used(), reference.used());
+    }
+}
+
+/// Changing both trim and resolution must leave the mesh and charge identical
+/// to a cold, serial calculation, including across a failed operation.
+#[test]
+fn parallel_display_replays_the_serial_budget_and_mesh() {
+    use scx_algo::executor::{Executor, Scoped, Serial};
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_parallel};
+
+    let scoped = Scoped::new(4.try_into().unwrap());
+    for dispatcher in [&Serial as &dyn Executor, &scoped] {
+        let mut cache = DisplayCache::default();
+        for body in [
+            bumped().0,
+            creased_pair(1e-4).0,
+            creased_pair(1e-6).0,
+            nurbs_one_wall(Kind::Cylinder),
+            nurbs_one_wall(Kind::Sphere),
+            bumped().0,
+        ] {
+            for share in [1e-2, 1e-3, 1e-2] {
+                let tolerance = spec(scx_tess::extent(&body) * share);
+                let mut baseline = Budget::unlimited();
+                let stop = Stop::new();
+                let expected = display_mesh(&body, &tolerance, &mut baseline, &stop).unwrap();
+                assert!(expected.1.unmeshed.is_empty());
+                let charge = baseline.used();
+                let cancelled = Stop::new();
+                cancelled.set();
+                for (limit, signal) in [
+                    (u64::MAX, &stop),
+                    (charge, &stop),
+                    (charge.saturating_sub(1), &stop),
+                    (charge, &cancelled),
+                    (u64::MAX, &stop),
+                    (charge, &stop),
+                ] {
+                    let mut budget = Budget::new(limit);
+                    let actual = display_mesh_parallel(
+                        dispatcher,
+                        &body,
+                        &tolerance,
+                        &mut cache,
+                        &mut budget,
+                        signal,
+                    );
+                    if limit < charge || signal.is_set() {
+                        let mut reference = Budget::new(limit);
+                        assert_eq!(
+                            actual.unwrap_err(),
+                            display_mesh(&body, &tolerance, &mut reference, signal).unwrap_err()
+                        );
+                        assert_eq!(budget.used(), reference.used());
+                    } else {
+                        assert_eq!(actual.as_ref(), Ok(&expected));
+                        assert_eq!(budget.used(), charge);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A reproducible timing probe that also runs unchanged on the previous API.
+#[test]
+#[ignore = "release display timing"]
+#[allow(clippy::disallowed_types)] // Release measurement only.
+fn display_of_alternating_nurbs_resolutions() {
+    use scx_tess::{DisplayCache, display_mesh_cached};
+    use std::{hint::black_box, time::Instant};
+
+    let cases = [
+        ("bump", bumped().0),
+        ("cylinder", nurbs_one_wall(Kind::Cylinder)),
+        ("sphere", nurbs_one_wall(Kind::Sphere)),
+    ];
+    for (name, body) in &cases {
+        let size = scx_tess::extent(body);
+        let tolerances = [spec(size * 1e-3), spec(size * 2e-3)];
+        for cold in [true, false] {
+            let mut cache = DisplayCache::default();
+            let mut timings = Vec::new();
+            for i in 0..31 {
+                if cold {
+                    cache = DisplayCache::default();
+                }
+                let now = Instant::now();
+                let (display, stats) = display_mesh_cached(
+                    body,
+                    &tolerances[i % 2],
+                    &mut cache,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let elapsed = now.elapsed();
+                assert!(stats.unmeshed.is_empty());
+                black_box(display);
+                if i != 0 {
+                    timings.push(elapsed);
+                }
+            }
+            timings.sort_unstable();
+            eprintln!(
+                "{name} cold={cold} median={:?} p95={:?}",
+                timings[15], timings[28]
+            );
+        }
+    }
+}
+
+/// Report the actual sampled display on a range of nets and creased trims.
+/// The largest sag is the mesh's reported display reading in millimetres.
+#[test]
+#[ignore = "display counts and largest measured sag"]
+fn display_counts_and_sag() {
+    let bodies = [
+        ("bump", bumped().0),
+        ("cylinder", nurbs_one_wall(Kind::Cylinder)),
+        ("sphere", nurbs_one_wall(Kind::Sphere)),
+        ("crease", creased_pair(1e-4).0),
+        ("close", creased_pair(1e-6).0),
+    ];
+    for (name, body) in &bodies {
+        for share in [1e-2, 1e-3, 2e-3] {
+            let tol = spec(scx_tess::extent(body) * share);
+            let mut work = Budget::unlimited();
+            let (m, stats) = scx_tess::display_mesh(body, &tol, &mut work, &Stop::new()).unwrap();
+            let largest = m.sag().iter().map(|(_, v)| v.mm()).fold(0., f64::max);
+            eprintln!(
+                "{name} {share} triangles={} sag={largest:.10} work={} refused={}",
+                m.triangles().len(),
+                work.used(),
+                stats.unmeshed.len()
+            );
         }
     }
 }
