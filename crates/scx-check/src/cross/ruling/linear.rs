@@ -10,7 +10,7 @@ use scx_num::{
 };
 use scx_nurbs_surface::ParamAxis::{U, V};
 use scx_surface::Surface;
-// Preserve work for the general intersection path. The calculation
+// Use the same capped scan for every grant. The calculation
 // uses the whole cylinder. Only the spline trim needs to be read.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
@@ -21,13 +21,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !allowed.is_finite() || allowed <= 0. {
+    if !allowed.is_finite() || allowed <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = separate(a, b, ids, allowed, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|()| share.used() <= WORK)
+    ok.filter(|()| share.used() <= share.limit())
 }
 fn separate(
     a: Face<'_>,
