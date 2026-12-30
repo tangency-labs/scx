@@ -201,8 +201,8 @@ pub(super) fn boundary(
     }
     (count > 0).then_some(limit)
 }
-// Only try this additional bound with enough work left for the
-// standard search. Both azimuth directions share one grant.
+// Both azimuth directions share one capped scan. Keep its place
+// before the standard search even on a short grant.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -212,13 +212,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !limit.is_finite() || limit <= 0. {
+    if !limit.is_finite() || limit <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = trial(a, b, limit, zone, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|_| share.used() <= WORK).map(|_| ())
+    ok.filter(|_| share.used() <= share.limit()).map(|_| ())
 }
 fn trial(
     a: Face<'_>,
