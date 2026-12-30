@@ -137,6 +137,10 @@
 //! - [`Finding::InsideOut`]: a certified ray shows the shell turned the wrong way for its region;
 //! - [`Finding::ShellMisplaced`]: a shell is proved on the wrong side of another of its region.
 
+mod session;
+pub use session::FullSession;
+use session::Pass;
+
 use std::collections::BTreeSet;
 
 use crate::knee::Knee;
@@ -2107,7 +2111,7 @@ pub fn check_proved(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, proved, None, cx, scope)
+    checked(body, proved, None, cx, scope, None)
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (an operation's input, the body
@@ -2169,6 +2173,7 @@ pub fn check_since(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2211,6 +2216,7 @@ pub fn check_edit(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2264,7 +2270,7 @@ pub fn check_feature(
                 pairs: Some(cross),
                 every_fold: true,
             };
-            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
+            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature, None)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
@@ -2387,6 +2393,8 @@ fn checked(
     edit: Option<Edit<'_>>,
     cx: &mut Cx<'_>,
     scope: Scope,
+    // Only the default unlimited full proof can run passes in parallel.
+    executor: Option<&dyn scx_algo::executor::Executor>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
@@ -2430,16 +2438,42 @@ fn checked(
         } else {
             gaps::OpenGaps::Undecided
         };
-        let found = gaps::run(
-            body,
-            scope,
-            proved,
-            only.as_deref(),
-            deferred,
-            open,
-            budget,
-            cx.stop,
-        )?;
+        let stop = cx.stop;
+        let proofs = cx.settings.proofs;
+        let pass = |what, work: &mut Budget| match what {
+            Pass::Gaps => gaps::run(
+                body,
+                scope,
+                proved,
+                only.as_deref(),
+                deferred,
+                open,
+                work,
+                stop,
+            ),
+            Pass::Cross => cross::run(body, Touching::ShellsApart, work, stop),
+            Pass::Order => radial::run(body, scope, proofs, work, stop),
+            Pass::Loops => loops::run(body, work, stop),
+            Pass::Clear => clearance::run(body, work, stop),
+            Pass::Twins => clearance::edges(body, work, stop),
+            Pass::Chains => clearance::chains(body, work, stop),
+            Pass::Tubes => tube::run(body, scope, work, stop),
+            Pass::Nesting => nest_loops::run(body, work, stop).map(only_list),
+            Pass::Pinches => pinched_walls::run(body, work, stop).map(only_list),
+            Pass::Slits => slits::run(body, work, stop).map(only_list),
+        };
+        let (mut completed, surfaces, shapes) = match executor {
+            Some(exec) => {
+                let ready = session::prepare(body, exec, cx, budget, &pass)?;
+                (Some(ready.passes), Some(ready.folds), Some(ready.shapes))
+            }
+            None => (None, None, None),
+        };
+        let mut read = |what, work: &mut Budget| match &mut completed {
+            Some(done) => done.remove(&what).ok_or(CheckError::Cancelled),
+            None => pass(what, work),
+        };
+        let found = read(Pass::Gaps, budget)?;
         let mut unchecked: Vec<(Entity, Owed)> = found
             .unchecked
             .iter()
@@ -2453,11 +2487,11 @@ fn checked(
         unchecked.extend(scx_brep::op::decided(body));
         // a face whose surface is defined on an estimate, whatever is proved about it (row PF7215)
         unchecked.extend(on_estimates(body));
-        let clear = clearance::run(body, budget, cx.stop)?;
-        let twins = clearance::edges(body, budget, cx.stop)?;
-        let chained = clearance::chains(body, budget, cx.stop)?;
-        let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        let clear = read(Pass::Clear, budget)?;
+        let twins = read(Pass::Twins, budget)?;
+        let chained = read(Pass::Chains, budget)?;
+        let tubes = read(Pass::Tubes, budget)?;
+        let order = read(Pass::Order, budget)?;
         unchecked.extend(
             order
                 .unchecked
@@ -2466,13 +2500,16 @@ fn checked(
         );
         unchecked.sort();
         unchecked.dedup();
-        let mut flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        let (mut flaws, shapes) = match shapes {
+            Some((health, shapes)) => (health, Some(shapes)),
+            None => (health::run(body, cx.scratch, proofs, budget, stop)?, None),
+        };
         if let (Some(e), Some((base, _))) = (edit, &since)
             && !e.every_fold
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
-        let unnested = nest_loops::run(body, budget, cx.stop)?;
+        let unnested = read(Pass::Nesting, budget)?.list;
         list.extend(found.list);
         list.extend(clear.list);
         list.extend(twins.list);
@@ -2497,7 +2534,7 @@ fn checked(
             // names, `check` and `check_edit` every pair.
             let owes = scope == Scope::Feature && !cx.proves();
             let (pairs, unasked) = match edit {
-                _ if scope.face_pairs() => (Some(cross::pairs(body)), Vec::new()),
+                _ if scope.face_pairs() => (None, Vec::new()),
                 Some(Edit {
                     pairs: Some(cross), ..
                 }) => {
@@ -2527,9 +2564,16 @@ fn checked(
                 unchecked.sort();
                 unchecked.dedup();
             }
-            if let Some(pairs) = pairs {
-                let crossed =
-                    cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
+            let crossed = if scope.face_pairs() {
+                Some(read(Pass::Cross, budget)?)
+            } else {
+                pairs
+                    .map(|pairs| {
+                        cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)
+                    })
+                    .transpose()?
+            };
+            if let Some(crossed) = crossed {
                 list.extend(crossed.list);
                 // a doubt the intersector's answer states is owed in every mode (PF7402)
                 unchecked.extend(crossed.owed);
@@ -2550,13 +2594,16 @@ fn checked(
                 .as_ref()
                 .filter(|_| edit.is_some_and(|e| !e.every_fold))
                 .map(|(_, records)| crate::touched_faces(body, records));
-            let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
+            let folds = match surfaces {
+                Some(folds) => folds,
+                None => fold::run(body, moved.as_deref(), budget, stop)?,
+            };
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
-            list.extend(pinched_walls::run(body, budget, cx.stop)?);
-            list.extend(slits::run(body, budget, cx.stop)?);
-            let looped = loops::run(body, budget, cx.stop)?;
+            list.extend(read(Pass::Pinches, budget)?.list);
+            list.extend(read(Pass::Slits, budget)?.list);
+            let looped = read(Pass::Loops, budget)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);
@@ -2578,25 +2625,14 @@ fn checked(
                 .settle_with(|_| ());
             unchecked.extend(owed);
             undecided.extend(rest);
-            let mut sections = curves::section::Sections::new(body);
-            list.extend(trims::run(
-                body,
-                &mut sections,
-                &mut undecided,
-                cx.scratch,
-                &mut knees,
-                budget,
-                cx.stop,
-            )?);
-            let shaped = curves::run(
-                body,
-                cx.scratch,
-                &mut sections,
-                cx.settings.proofs,
-                &mut knees,
-                budget,
-                cx.stop,
-            )?;
+            let shape = match shapes {
+                Some(shape) => shape,
+                None => shapes_of(body, cx.scratch, proofs, budget, stop)?,
+            };
+            knees = shape.knees;
+            list.extend(shape.trims);
+            undecided.extend(shape.open);
+            let shaped = shape.curves;
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
             // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)
@@ -2635,6 +2671,59 @@ fn checked(
             unchecked,
             short,
         })
+    })
+}
+
+fn only_list(list: Vec<Finding>) -> Found {
+    Found {
+        list,
+        ..Found::default()
+    }
+}
+
+// The trim and curve checks ask the same section reader. Keep them on
+// one task so a second request for a section uses the same answer and
+// pays exactly what the original serial walk paid.
+struct Shapes {
+    knees: Vec<Knee>,
+    trims: Vec<Finding>,
+    open: Vec<Undecided>,
+    curves: Found,
+}
+
+fn shapes_of(
+    body: &Brep,
+    scratch: &mut scx_brep::op::Scratch,
+    proofs: scx_brep::op::Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Shapes, CheckError> {
+    let mut sections = curves::section::Sections::new(body);
+    let mut open = Vec::new();
+    let mut knees = Vec::new();
+    let trims = trims::run(
+        body,
+        &mut sections,
+        &mut open,
+        scratch,
+        &mut knees,
+        budget,
+        stop,
+    )?;
+    let curves = curves::run(
+        body,
+        scratch,
+        &mut sections,
+        proofs,
+        &mut knees,
+        budget,
+        stop,
+    )?;
+    Ok(Shapes {
+        knees,
+        trims,
+        open,
+        curves,
     })
 }
 
