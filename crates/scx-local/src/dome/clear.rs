@@ -50,6 +50,7 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Cylinder, Short, Surface};
@@ -179,7 +180,7 @@ impl Hollow<'_> {
             .flat_map(|p| p.run.points())
             .all(|p| {
                 let at = c.frame().to_local(Point3::from_array(*p));
-                at.x.hypot(at.y) <= c.radius().mm() + ROUND
+                fmath::hypot(at.x, at.y) <= c.radius().mm() + ROUND
             })
     }
 
@@ -284,8 +285,8 @@ pub(super) fn swallowed(
     Ok(decided)
 }
 
-/// The faces of `made`, the dome of `body`, beside the cap's own, `caps`, asked how near they come to it. Answers
-/// whether every one was decided.
+/// The faces of `made`, the dome of `body`, beside the cap's own, `caps`, asked how near they come
+/// to it. Answers whether every one was decided.
 ///
 /// # Errors
 ///
