@@ -1,0 +1,398 @@
+// Written for solidcorex. Apache-2.0.
+//! Boundary surfaces through four curves in one plane, held to the area inside them
+//! (`scx_surfacing::bridge::boundary_surface`, scx#2715). The areas come from Green's theorem
+//! over the curves as they are written here, without a kernel.
+//!
+//! Beside a corner that points into the loop the four-sided patch lies over itself: over the
+//! lines through (0, 0), (20, 0), (6, 6) and (0, 20) its area is 137.415, the region's 120.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::{Circle, Curve};
+use scx_make::{EndOrder, PatchSide};
+use scx_mass::{RelAccuracy, area};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::Surface;
+use scx_surfacing::bridge::{
+    BoundaryCurve, BoundaryFace, BridgeError, CurveSource, boundary_surface,
+};
+
+type P = [f64; 2];
+
+/// One side of a loop, drawn in the plane.
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    Line(P, P),
+    Cubic([P; 4]),
+    /// The same, with a knot in the middle: a spline of two spans.
+    Divided([P; 4]),
+    /// About a centre with a radius, from an angle on by a sweep (negative: clockwise).
+    Arc(P, f64, f64, f64),
+    /// The apex of a loop of three sides.
+    Apex(P),
+}
+
+/// Where the plane of a loop lies: its origin and its two axes.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+}
+
+/// The XY plane; turned by 37 degrees in itself and moved; tilted and far from the origin.
+fn places() -> [Place; 3] {
+    let at = |o: Point3, z: Vec3, x: Vec3| {
+        let f = Frame::new(o, z, x).unwrap();
+        Place {
+            o,
+            x: f.x().as_vec(),
+            y: f.y().as_vec(),
+        }
+    };
+    let a = 37.0_f64.to_radians();
+    [
+        at(Point3::ORIGIN, Vec3::Z, Vec3::X),
+        at(
+            Point3::new(-31.0, 12.5, 4.0),
+            Vec3::Z,
+            Vec3::new(fmath::cos(a), fmath::sin(a), 0.0),
+        ),
+        at(
+            Point3::new(410.0, -230.0, 95.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(3.0, 0.0, -1.0),
+        ),
+    ]
+}
+
+impl Place {
+    fn at(&self, p: P) -> Point3 {
+        self.o + self.x * p[0] + self.y * p[1]
+    }
+
+    fn curve(&self, side: &Side) -> BoundaryCurve {
+        let over = |c: Curve, lo: f64, hi: f64| {
+            CurveSource::Side(PatchSide::new(c, Extent1d::new(lo, hi).unwrap()))
+        };
+        let source = match *side {
+            Side::Line(a, b) => CurveSource::Points(vec![self.at(a), self.at(b)]),
+            Side::Cubic(c) => {
+                let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+                let points = c.map(|q| self.at(q).to_array()).to_vec();
+                let c = NurbsCurve::<3>::new(knots.unwrap(), points, None).unwrap();
+                over(Curve::Nurbs(Arc::new(c)), 0.0, 1.0)
+            }
+            Side::Divided([a, b, c, d]) => {
+                let half = |p: P, q: P| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+                let (ab, bc, cd) = (half(a, b), half(b, c), half(c, d));
+                let (abc, bcd) = (half(ab, bc), half(bc, cd));
+                let points = [a, ab, abc, half(abc, bcd), bcd, cd, d];
+                let knots = [vec![0.0; 4], vec![0.5; 3], vec![1.0; 4]].concat();
+                let c = NurbsCurve::<3>::new(
+                    KnotVector::new(3, knots).unwrap(),
+                    points.map(|q| self.at(q).to_array()).to_vec(),
+                    None,
+                )
+                .unwrap();
+                over(Curve::Nurbs(Arc::new(c)), 0.0, 1.0)
+            }
+            Side::Arc(c, r, from, sweep) => {
+                // clockwise: the circle seen from below, where the angle `t` is `-t` here
+                let z = self.x.cross(self.y) * sweep.signum();
+                let f = Frame::new(self.at(c), z, self.x).unwrap();
+                let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+                let from = from * sweep.signum();
+                over(Curve::Circle(c), from, from + sweep.abs())
+            }
+            Side::Apex(p) => CurveSource::Point(self.at(p)),
+        };
+        BoundaryCurve {
+            source,
+            order: EndOrder::G0,
+            strength: 1.0,
+        }
+    }
+}
+
+/// The same side run the other way.
+fn back(side: Side) -> Side {
+    match side {
+        Side::Line(a, b) => Side::Line(b, a),
+        Side::Cubic([a, b, c, d]) => Side::Cubic([d, c, b, a]),
+        Side::Divided([a, b, c, d]) => Side::Divided([d, c, b, a]),
+        Side::Arc(c, r, from, sweep) => Side::Arc(c, r, from + sweep, -sweep),
+        Side::Apex(p) => Side::Apex(p),
+    }
+}
+
+/// The loop of lines through `corners`.
+fn lines(c: [P; 4]) -> [Side; 4] {
+    core::array::from_fn(|k| Side::Line(c[k], c[(k + 1) % 4]))
+}
+
+/// The loop's four sides as a boundary surface: the first and the third across from each other.
+fn through(sides: &[Side; 4], place: &Place) -> Result<(Brep, FaceId), BridgeError> {
+    let [a, b, c, d] = sides.each_ref().map(|s| place.curve(s));
+    let made = boundary_surface(
+        &[a, c],
+        &[d, b],
+        &mut PlainCx::new().cx(&Document::default()),
+    )?;
+    let BoundaryFace { face, basis } = made.faces;
+    assert_eq!(basis, None, "nothing owed");
+    Ok((made.body, face))
+}
+
+fn area_of(b: &Brep) -> f64 {
+    area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Every way the loop can be given: in each place, begun at each side, run either way, its
+/// curves run with the loop or every other one against it.
+fn every_way(sides: [Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
+    let mut out = Vec::new();
+    for (n, place) in places().into_iter().enumerate() {
+        for start in 0..4 {
+            for (over, against) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut s: [Side; 4] = core::array::from_fn(|k| sides[(start + k) % 4]);
+                if over {
+                    s.reverse();
+                    s = s.map(back);
+                }
+                if against {
+                    s[1] = back(s[1]);
+                    s[2] = back(s[2]);
+                }
+                let what = format!("place {n}, from side {start}, over {over}, against {against}");
+                out.push((what, place, s, over));
+            }
+        }
+    }
+    out
+}
+
+/// The loop, run counter-clockwise as drawn, is one clean face of the area `want` on its
+/// plane with one edge a curve, however it is given. Its normal is the right-hand rule's about
+/// the loop as given, the one the four-sided patch of a loop has. Whether it lies on the plane
+/// (`Surface::Plane`) or on the four-sided patch is `plane`.
+fn is_its_region(sides: [Side; 4], want: f64, within: f64, plane: bool) {
+    let curves = sides.iter().filter(|s| !matches!(s, Side::Apex(_))).count();
+    for (what, place, sides, over) in every_way(sides) {
+        let (b, f) = through(&sides, &place).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let got = area_of(&b);
+        assert!((got - want).abs() < within, "{what}: area {got} vs {want}");
+        assert_eq!(b.faces().len(), 1, "{what}");
+        let edges = b
+            .edges()
+            .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
+            .count();
+        assert_eq!(edges, curves, "{what}: one edge a curve");
+        let face = b.face(f).unwrap();
+        let on_plane = matches!(face.surface(), Surface::Plane(_));
+        assert_eq!(on_plane, plane, "{what}: {:?}", face.surface());
+        let uv = face.uv_box().unwrap();
+        let mid = Point2::new(
+            0.5 * (uv.min().x + uv.max().x),
+            0.5 * (uv.min().y + uv.max().y),
+        );
+        let n = face.surface().normal(mid, [Approach::Above; 2]).unwrap();
+        let up = place.x.cross(place.y) * if over { -1.0 } else { 1.0 };
+        assert!(
+            n.as_vec().dot(up) > 1.0 - 1e-9,
+            "{what}: {n:?} against {up:?}"
+        );
+        let r = scx_check::check(
+            &b,
+            &mut PlainCx::new().cx(&Document::default()),
+            Scope::Full,
+        )
+        .unwrap();
+        assert!(r.is_clean() && r.class != Class::Solid, "{what}: {r:?}");
+    }
+}
+
+/// Four lines, the corner (6, 6) pointing in. By the shoelace formula the area is
+/// `(20 * 6 + 6 * 20) / 2 = 120`.
+#[test]
+fn four_lines_with_an_inward_corner_are_the_face_inside_them() {
+    let corners = [[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]];
+    is_its_region(lines(corners), 120.0, 1e-9, true);
+}
+
+/// The same corners with a spline of two spans in place of the first line: it stays one edge. The
+/// spline bulges out of the loop by an area of 51 past its chord.
+#[test]
+fn a_spline_beside_an_inward_corner_stays_one_edge() {
+    let mut sides = lines([[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]]);
+    sides[0] = Side::Divided([[0.0, 0.0], [6.0, -5.0], [14.0, -5.0], [20.0, 0.0]]);
+    is_its_region(sides, 171.0, 1e-9, true);
+}
+
+/// The loop of scx#2715: a line, a cubic, an arc and a line, the corner between the cubic and
+/// the arc pointing in by 55 degrees. The area is 390.612324 for the four corners, 11.822158
+/// between the cubic and its chord and 72.468077 between the arc and its chord.
+#[test]
+fn a_loop_of_lines_a_cubic_and_an_arc_with_an_inward_corner_is_the_face_inside_it() {
+    let top = [7.558057485, 19.682832836];
+    let (first, last) = ([12.835583882, -6.427340681], [0.2055171, -2.411136203]);
+    let centre = [-6.522992428, 8.327664270];
+    let end = [-18.737267875, 4.950364848];
+    let angle = |p: P| fmath::atan2(p[1] - centre[1], p[0] - centre[0]);
+    let sweep = angle(end) - angle(last);
+    assert!((sweep.to_degrees() + 106.613).abs() < 1e-3, "{sweep}");
+    // drawn clockwise: given the other way round it runs counter-clockwise
+    let drawn = [
+        Side::Line(top, first),
+        Side::Cubic([
+            first,
+            [7.708259154, -8.119100554],
+            [4.374300663, -4.171123836],
+            last,
+        ]),
+        Side::Arc(centre, 12.6725955, angle(last), sweep),
+        Side::Line(end, top),
+    ];
+    let mut sides = drawn.map(back);
+    sides.reverse();
+    is_its_region(sides, 474.902_559_450, 1e-6, true);
+}
+
+/// Four arcs of more than half a turn over the sides of the square of side 10, bulging out of
+/// it: every corner points in, so the corners all turn alike, against the loop. The area is the
+/// square's and four segments', `r^2 (t - sin t) / 2` each.
+#[test]
+fn a_loop_whose_corners_all_point_in_is_the_face_inside_it() {
+    let (half, off) = (5.0, 2.0);
+    let r = fmath::hypot(half, off);
+    let open = fmath::atan2(half, off);
+    let sweep = 2.0 * PI - 2.0 * open;
+    let sides = core::array::from_fn(|k: usize| {
+        let out = [
+            [0.0, -half - off],
+            [half + off, 0.0],
+            [0.0, half + off],
+            [-half - off, 0.0],
+        ][k];
+        // from the angle of the way into the square, on by `open`
+        let inward = [0.5 * PI, PI, 1.5 * PI, 2.0 * PI][k];
+        Side::Arc(out, r, inward + open, sweep)
+    });
+    let want = 100.0 + 2.0 * r * r * (sweep - fmath::sin(sweep));
+    is_its_region(sides, want, 1e-8, true);
+}
+
+/// Three sides and an apex: a cubic that leaves the corner (0, 0) away from the loop, so the
+/// corner points in, and two lines. The area is the triangle's 200 and the 120 between the cubic
+/// and its chord.
+#[test]
+fn a_loop_of_three_sides_with_an_inward_corner_is_the_face_inside_it() {
+    let sides = [
+        Side::Cubic([[0.0, 0.0], [-6.0, -10.0], [14.0, -10.0], [20.0, 0.0]]),
+        Side::Line([20.0, 0.0], [0.0, 20.0]),
+        Side::Apex([0.0, 20.0]),
+        Side::Line([0.0, 20.0], [0.0, 0.0]),
+    ];
+    is_its_region(sides, 320.0, 1e-9, true);
+}
+
+/// Loops whose corners all point out keep the four-sided patch they had: four lines of area
+/// `(20 * 14 + 14 * 20) / 2 = 280`, and with an arc of 60 degrees in place of the first line,
+/// bulging into the loop, less its segment `r^2 (t - sin t) / 2`, `r = 20`.
+#[test]
+fn loops_whose_corners_point_out_keep_their_patch() {
+    let corners = [[0.0, 0.0], [20.0, 0.0], [14.0, 14.0], [0.0, 20.0]];
+    let mut sides = lines(corners);
+    is_its_region(sides, 280.0, 1e-9, false);
+    let t = PI / 3.0;
+    let centre = [10.0, -20.0 * fmath::cos(0.5 * t)];
+    sides[0] = Side::Arc(centre, 20.0, 0.5 * PI + 0.5 * t, -t);
+    is_its_region(sides, 280.0 - 200.0 * (t - fmath::sin(t)), 1e-6, false);
+}
+
+/// A corner that points in by less than the resolution is straight, and the loop keeps its
+/// patch. The side before the corner is 5e-4 long, so over its length it leaves the line of the
+/// next one by 0.7e-5 or 1.3e-5, either side of the zone of 1e-5, at an angle (0.8 or 1.5 degrees)
+/// past the half a degree of a flat corner.
+#[test]
+fn a_corner_straight_to_the_resolution_keeps_its_patch() {
+    for (off, plane) in [(0.7e-5, false), (1.3e-5, true)] {
+        let (long, d) = (5.0e-4, 0.5_f64.sqrt());
+        // from (10, 10) towards (0, 0), and off that line into the loop
+        let near = [10.0 - long * d + off * d, 10.0 - long * d - off * d];
+        let sides = lines([[0.0, 0.0], [20.0, 0.0], [10.0, 10.0], near]);
+        for place in places() {
+            let (b, f) = through(&sides, &place).unwrap();
+            let on_plane = matches!(b.face(f).unwrap().surface(), Surface::Plane(_));
+            assert_eq!(on_plane, plane, "off by {off}");
+            // less the sliver between the line and the corner, 7.1 mm by `off`
+            let got = area_of(&b);
+            assert!((got - 100.0).abs() < 2e-4, "off by {off}: {got}");
+        }
+    }
+}
+
+/// A loop that touches itself at a corner bounds two regions and is no one face: two lobes, each
+/// a line out from the origin and a cubic back to it.
+#[test]
+fn a_flat_loop_that_touches_itself_at_a_corner_is_refused() {
+    let lobe = |s: f64| {
+        let out = [10.0 * s, 0.0];
+        [
+            Side::Line([0.0, 0.0], out),
+            Side::Cubic([out, [10.0 * s, 8.0 * s], [4.0 * s, 8.0 * s], [0.0, 0.0]]),
+        ]
+    };
+    let ([a, b], [c, d]) = (lobe(1.0), lobe(-1.0));
+    for (what, place, sides, _) in every_way([a, b, c, d]) {
+        let e = through(&sides, &place).expect_err(&what);
+        assert_eq!(e, BridgeError::Regions(2), "{what}");
+    }
+}
+
+/// A loop that crosses itself has no region inside it: refused, naming the loop. The two
+/// lobes of the first are alike, so its area vector is zero; those of the second are not.
+#[test]
+fn a_flat_loop_that_crosses_itself_is_refused() {
+    for corners in [
+        [[0.0, 0.0], [10.0, 0.0], [0.0, 8.0], [10.0, 8.0]],
+        [[0.0, 0.0], [10.0, 0.0], [2.0, 8.0], [6.0, 8.0]],
+    ] {
+        for (what, place, sides, _) in every_way(lines(corners)) {
+            let e = through(&sides, &place).expect_err(&what);
+            assert!(
+                matches!(
+                    e,
+                    BridgeError::Region(scx_planar::CurveRegionsError::Loop { .. })
+                ),
+                "{what}: {e:?}"
+            );
+        }
+    }
+}
