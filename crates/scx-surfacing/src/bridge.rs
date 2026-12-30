@@ -52,12 +52,13 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{CurveRegionsError, region_of_curves};
+use scx_planar::{CurveRegion, CurveRegions, CurveRegionsError, region_of_curves};
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::{Aim, Bracket, GapError, curve_curve_gap, partials_flat};
 
@@ -2272,7 +2273,7 @@ pub fn boundary_surface(
     }
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         if let Some(flat) = PlaneLoop::of(&us, &vs, zone)
-            && flat.points_in(zone)
+            && flat.points_in(zone) == Some(true)
         {
             return flat.face(true, cx);
         }
@@ -2552,25 +2553,18 @@ impl PlaneLoop {
     /// `zone` of the other's line. A loop whose area has no sign (its two lobes are alike) runs
     /// neither way, and each corner that turns counts.
     ///
-    /// `false` where a side's area cannot be read (a weight not positive, which the patch refuses,
-    /// or a degree past the binomial table).
-    fn points_in(&self, zone: f64) -> bool {
-        let Some(about) = self.pieces.first().map(|(c, over)| c.point(over.min())) else {
-            return false;
-        };
+    /// `None`, not known, where a side's area cannot be read (a weight not positive, which the patch
+    /// refuses, or a degree past the binomial table).
+    fn points_in(&self, zone: f64) -> Option<bool> {
+        let (first, over) = self.pieces.first()?;
+        let about = first.point(over.min());
         let (mut area, mut rounding) = (0.0, 0.0);
         // each piece's directions at its start and its end, the way the loop runs, and its length
         let mut ends = Vec::with_capacity(self.pieces.len());
         for ((c, over), &forward) in self.pieces.iter().zip(&self.forward) {
-            let Some(part) = c.area_part(about, *over) else {
-                return false;
-            };
-            let first = c.tangent_dir(over.min(), Approach::Above);
-            let last = c.tangent_dir(over.max(), Approach::Below);
-            let (Some(first), Some(last)) = (first, last) else {
-                return false;
-            };
-            let (first, last) = (first.as_vec(), last.as_vec());
+            let part = c.area_part(about, *over)?;
+            let first = c.tangent_dir(over.min(), Approach::Above)?.as_vec();
+            let last = c.tangent_dir(over.max(), Approach::Below)?.as_vec();
             let twice = part.twice_area.dot(self.normal);
             rounding += part.rounding;
             if forward {
@@ -2587,32 +2581,47 @@ impl PlaneLoop {
             0.0
         };
         let before = ends.iter().cycle().skip(ends.len().saturating_sub(1));
-        ends.iter()
-            .zip(before)
-            .any(|(&(leave, _, len), &(_, arrive, len_before))| {
-                let turn = arrive.cross(leave).dot(self.normal);
-                turn.abs() * len.min(len_before) > zone && turn * way <= 0.0
-            })
+        let mut corners = ends.iter().zip(before);
+        Some(corners.any(|(&(leave, _, len), &(_, arrive, len_before))| {
+            let turn = arrive.cross(leave).dot(self.normal);
+            turn.abs() * len.min(len_before) > zone && turn * way <= 0.0
+        }))
     }
 
     /// The plane region the loop bounds, as a sheet of one face. A spline is cut at its knots to
     /// read the region; `whole` makes it one edge again, as on a patch.
     fn face(&self, whole: bool, cx: &mut Cx<'_>) -> Result<Made<BoundaryFace>, BridgeError> {
-        let doc = *cx.doc;
+        let (one, frame) = self.region(cx)?;
+        Self::sheet(&one, &frame, whole, cx)
+    }
+
+    /// The one plane region the loop bounds, in its frame.
+    fn region(&self, cx: &mut Cx<'_>) -> Result<(CurveRegion, Frame), BridgeError> {
         let mut budget = cx.budget();
-        let found = region_of_curves(&self.pieces, doc.resolution(), &mut budget, cx.stop);
+        let found = region_of_curves(&self.pieces, cx.doc.resolution(), &mut budget, cx.stop);
         cx.scratch.note_charged(budget.used());
-        let found = found.map_err(BridgeError::Region)?;
-        let [one] = found.regions.as_slice() else {
-            return Err(BridgeError::Regions(found.regions.len()));
-        };
+        let CurveRegions { frame, regions } = found.map_err(BridgeError::Region)?;
+        let count = regions.len();
+        match <[CurveRegion; 1]>::try_from(regions) {
+            Ok([one]) => Ok((one, frame)),
+            Err(_) => Err(BridgeError::Regions(count)),
+        }
+    }
+
+    /// The region `one` in `frame` as a sheet of one face ([`Self::face`]).
+    fn sheet(
+        one: &CurveRegion,
+        frame: &Frame,
+        whole: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Made<BoundaryFace>, BridgeError> {
         let joins: Vec<LoopJoins> = if whole {
             one.joins.iter().cloned().map(Some).collect()
         } else {
             Vec::new()
         };
         let region = core::slice::from_ref(&one.region);
-        let m = scx_make::sheet_joined(region, &[joins], &found.frame, cx)?;
+        let m = scx_make::sheet_joined(region, &[joins], frame, cx)?;
         let [face] = m.faces.faces.as_slice() else {
             return Err(BridgeError::Regions(m.faces.faces.len()));
         };
