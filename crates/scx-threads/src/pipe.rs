@@ -43,6 +43,7 @@ use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::ratio::Ratio;
+use crate::text::single_spaced;
 use crate::types::{Inches, KeptAsPrinted, Limits, Side, checked_in_range};
 
 pub mod american;
@@ -530,7 +531,7 @@ impl Thread {
         let not_found = || ThreadError::NotFound {
             what: Sought::PipeDesignation,
         };
-        let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let t = single_spaced(text);
         if t.is_empty() || t.len() > 40 {
             return Err(not_found());
         }

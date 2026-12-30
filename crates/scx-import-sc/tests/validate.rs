@@ -337,6 +337,44 @@ fn one_defect_fixtures_are_refused_each_for_its_cause() {
                 b
             },
         ),
+        (
+            "hole of no edges",
+            Site::Loop { face: 0, r#loop: 1 },
+            C::EmptyLoop,
+            {
+                let mut b = sheet();
+                b.faces[0].loops.push(Loop::Edges { edges: vec![] });
+                b
+            },
+        ),
+        (
+            "pcurve past its edge",
+            Site::Use {
+                face: 0,
+                r#loop: 0,
+                position: 2,
+            },
+            C::PcurveInterval,
+            {
+                let mut b = sheet();
+                if let Loop::Edges { edges } = &mut b.faces[0].loops[0] {
+                    edges[2].pcurve = segment2([1.0, 1.0], [0.0, 1.0], 0.0, 1.001);
+                }
+                b
+            },
+        ),
+        ("shell of no faces", Site::Shell(0), C::EmptyShell, {
+            let mut b = sheet();
+            if let Shell::Faces { faces, .. } = &mut b.shells[0] {
+                faces.clear();
+            }
+            b
+        }),
+        ("wire of no edges", Site::Shell(1), C::EmptyShell, {
+            let mut b = sheet_with_lower_forms();
+            b.shells[1] = Shell::Wire { edges: vec![] };
+            b
+        }),
         ("no shells", Site::Body, C::ShellCount, {
             let mut b = sheet();
             b.shells.clear();

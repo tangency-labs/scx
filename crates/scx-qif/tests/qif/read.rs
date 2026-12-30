@@ -2248,6 +2248,22 @@ fn what_contradicts_itself_in_a_requirement_is_named() {
             true,
         ),
         (
+            "<PositionCharacteristicDefinition ",
+            "<ZoneShape>",
+            "<ZoneShape><PlanarZone/>",
+            nominal("Position"),
+            Unread::Undecided("ZoneShape"),
+            true,
+        ),
+        (
+            "<DatumReferenceFrame ",
+            "<SimpleDatum>",
+            "<CompoundDatum/><SimpleDatum>",
+            nominal("Parallelism"),
+            Unread::Undecided("CompoundDatum"),
+            true,
+        ),
+        (
             "<FlatnessCharacteristicDefinition ",
             "</FlatnessCharacteristicDefinition>",
             "<StatisticalCharacteristic>true</StatisticalCharacteristic>\

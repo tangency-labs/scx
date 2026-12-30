@@ -9,12 +9,12 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, RegionId, ShellId, VertexId};
-use scx_num::budget::Budget;
+use scx_brep::{Brep, EdgeId, FaceSide, RegionId, ShellId, VertexId};
+use scx_num::budget::{Budget, Stop};
 
 use crate::boolean::{NoItems, interfere};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
-use crate::faceface::face_face;
+use crate::faceface::{FaceFace, Lying, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint as Stage5, imprint as stage5};
 
@@ -55,23 +55,37 @@ pub fn imprint(
     what: Imprint,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    Ok(imprinted(target, tool, what, Dangling::Dropped, cx)?.0)
+    let lines = match what {
+        Imprint::Edges => Lines::Sections,
+        Imprint::EdgesAndFaces => Lines::Outlines,
+    };
+    cx.own_budget(|budget, cx| {
+        Ok(imprinted_on(target, tool, lines, Dangling::Dropped, budget, cx)?.0)
+    })
 }
 
-/// [`imprint`] with [`Imprint::Edges`], and whether a section that ends inside a target face was
-/// left out of it: the tool crosses the target there, and the result does not show it. On the
-/// caller's `budget`: the result's work is what that has spent, with what the caller spent before.
-///
-/// # Errors
-///
-/// As [`imprint`].
+/// Which lines to write inside the target's faces.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lines {
+    /// Surface sections, as in [`Imprint::Edges`].
+    Sections,
+    /// Sections and sheet edges that part an extension.
+    Extension,
+    /// Include the outlines of faces lying on the target ([`Imprint::EdgesAndFaces`]).
+    Outlines,
+}
+
+/// Imprint for a stop, reporting whether a dangling cut was dropped. Only a section
+/// can stop part of the width: a sheet edge has to part the reach to stop it.
+/// The second look with slits therefore still reads sections alone.
 pub(crate) fn imprint_telling(
     target: &Brep,
     tool: &Brep,
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, bool), BooleanError> {
-    imprinted_on(target, tool, Imprint::Edges, Dangling::Dropped, budget, cx)
+    imprinted_on(target, tool, lines, Dangling::Dropped, budget, cx)
 }
 
 /// [`imprint`] with [`Imprint::Edges`], a section that ends inside a target face kept as a
@@ -92,26 +106,14 @@ pub(crate) fn imprint_with_slits(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    Ok(imprinted_on(target, tool, Imprint::Edges, Dangling::Slits, budget, cx)?.0)
+    Ok(imprinted_on(target, tool, Lines::Sections, Dangling::Slits, budget, cx)?.0)
 }
 
-/// [`imprint`], the dangling cuts of the target's faces as `dangling` says, and whether one was
-/// dropped.
-fn imprinted(
-    target: &Brep,
-    tool: &Brep,
-    what: Imprint,
-    dangling: Dangling,
-    cx: &mut Cx<'_>,
-) -> Result<(Done<NoItems>, bool), BooleanError> {
-    cx.own_budget(|budget, cx| imprinted_on(target, tool, what, dangling, budget, cx))
-}
-
-/// [`imprinted`] on `budget`.
+/// Imprint on the caller's budget, reporting whether a dangling cut was dropped.
 fn imprinted_on(
     target: &Brep,
     tool: &Brep,
-    what: Imprint,
+    lines: Lines,
     dangling: Dangling,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -129,11 +131,17 @@ fn imprinted_on(
     let ops = drawn.ops(ops);
     let mut found = interfere(ops, budget, cx.stop)?;
     let mut ff = face_face(ops, &mut found, budget, cx.stop)?;
-    if what == Imprint::Edges {
-        // The tool's edges inside the target's faces are the outlines of tool faces lying
-        // on them; an edge along a target edge cuts no face and stays.
+    if lines != Lines::Outlines {
+        // Stage 4 records a sheet that meets the extension along its rim or a join as a
+        // lying edge, without a section. An extension keeps those stretches, whether the
+        // sheet stands on it there or lies in it; the edges of solids are left out.
+        // A run along a target edge cuts no face and always stays.
+        let kept = match lines {
+            Lines::Extension => of_sheets(ops, &ff, budget, cx.stop)?,
+            _ => BTreeSet::new(),
+        };
         ff.lying
-            .retain(|l| !(l.side == Side::B && l.along.is_none()));
+            .retain(|l| l.side != Side::B || l.along.is_some() || kept.contains(&l.edge));
     }
     let m = stage5(
         ops,
@@ -149,6 +157,35 @@ fn imprinted_on(
     let mut done = finish_target(m, cx, budget)?;
     done.changes = drawn.since(done.changes, &done.body);
     Ok((done, dropped))
+}
+
+/// The edges of the tool's sheets that lie inside a face of the target, none of a solid's.
+/// A unit is paid for each such edge and each of its uses.
+fn of_sheets(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
+    let mut out = BTreeSet::new();
+    let inside = |l: &&Lying| l.side == Side::B && l.along.is_none();
+    for l in ff.lying.iter().filter(inside) {
+        stop.check()?;
+        budget.charge(1)?;
+        let Some(edge) = ops.b.edge(l.edge) else {
+            continue;
+        };
+        let mut sheet = edge.fins().len() > 0;
+        for u in edge.uses() {
+            budget.charge(1)?;
+            let solid = |side| u.face().shell(side).region().is_solid();
+            sheet &= !FaceSide::BOTH.into_iter().any(solid);
+        }
+        if sheet {
+            out.insert(l.edge);
+        }
+    }
+    Ok(out)
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they

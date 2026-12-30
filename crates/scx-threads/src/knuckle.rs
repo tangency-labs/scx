@@ -34,6 +34,7 @@ use core::fmt;
 use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
+use crate::text::{up_to_three_digits, without_spaces};
 use crate::types::checked_in_range;
 pub use crate::types::{Basis, Standing};
 
@@ -200,11 +201,7 @@ impl Series {
     /// The series of a name: `series 1`, `Series 2`, `1`, `2` (case and spaces ignored).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Series> {
-        let squeezed: String = name
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase();
+        let squeezed = without_spaces(name).to_lowercase();
         match squeezed.strip_prefix("series").unwrap_or(squeezed.as_str()) {
             "1" => Some(Series::One),
             "2" => Some(Series::Two),
@@ -391,20 +388,17 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::KnuckleDesignation,
         };
-        let squeezed: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase();
+        let squeezed = without_spaces(text).to_lowercase();
         let rest = squeezed.strip_prefix("rd").ok_or_else(missing)?;
         let (d, pitch) = match rest.split_once(['x', '×']) {
             Some((d, p)) => (d, Some(p)),
             None => (rest, None),
         };
-        let d = small_number(d).ok_or_else(missing)?;
+        let d = up_to_three_digits(d).ok_or_else(missing)?;
         let t = Thread::new(d).ok_or_else(missing)?;
         if let Some(p) = pitch {
-            let n = small_number(p.strip_prefix("1/").ok_or_else(missing)?).ok_or_else(missing)?;
+            let n = up_to_three_digits(p.strip_prefix("1/").ok_or_else(missing)?)
+                .ok_or_else(missing)?;
             if n != u16::from(t.tpi()) {
                 return Err(missing());
             }
@@ -469,14 +463,6 @@ impl fmt::Display for Thread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.designation())
     }
-}
-
-/// A whole number of one to three ASCII digits.
-fn small_number(s: &str) -> Option<u16> {
-    if s.is_empty() || s.len() > 3 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@
 //!   changed by hand, with two DATA sections or more. One that was read has them sorted. So no
 //!   lookup does.
 //! - [`Resolver::into_root`] finds the caller's key once for all lookups from that document.
+//!   [`Found::resolve`] goes on from an entity found there, and compares numbers alone too.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -78,6 +79,38 @@ pub struct Target<'a> {
     pub id: u64,
     /// The instance in that exchange, without copying or renumbering it.
     pub instance: &'a Instance,
+}
+
+/// An entity that a [`Root`] found ([`Root::find`]), with the exchanges it was found in. So what it
+/// names is looked up in those and no others, whatever names they have in another map.
+#[derive(Clone, Copy)]
+pub struct Found<'s, 'a> {
+    target: Target<'a>,
+    resolver: &'s Resolver<'a>,
+    /// Where its document stands among those of the resolver.
+    at: usize,
+}
+
+impl<'s, 'a> Found<'s, 'a> {
+    /// The entity.
+    #[must_use]
+    pub const fn target(&self) -> Target<'a> {
+        self.target
+    }
+
+    /// The entity that this one calls `#id`: an instance names others by the ids of its own exchange.
+    /// Like [`Root::find`], but from its document. It follows up to [`MAX_HOPS`] references of its
+    /// own, and the finding's source is `id`.
+    pub fn resolve(&self, id: u64) -> Result<Self, Finding<'s>> {
+        let document = self.target.document;
+        let unknown = Finding {
+            source: id,
+            document,
+            id,
+            problem: Problem::MissingDocument(document),
+        };
+        self.resolver.follow_from(self.at, unknown)
+    }
 }
 
 /// Why one reference could not be bound. Other references can still be resolved.
@@ -304,7 +337,7 @@ impl<'a> Resolver<'a> {
             problem: Problem::MissingDocument(document),
         };
         let (at, _) = find(&self.documents, |d| d.key, document, compared).ok_or(unknown)?;
-        self.follow_from(at, unknown)
+        Ok(self.follow_from(at, unknown)?.target)
     }
 
     /// Follows the reference `unknown` names as its source, from the document at `at` of
@@ -313,7 +346,7 @@ impl<'a> Resolver<'a> {
         &'s self,
         mut at: usize,
         unknown: Finding<'s>,
-    ) -> Result<Target<'a>, Finding<'s>> {
+    ) -> Result<Found<'s, 'a>, Finding<'s>> {
         let source = unknown.source;
         let mut seen = BTreeSet::new();
         let mut id = source;
@@ -339,10 +372,14 @@ impl<'a> Resolver<'a> {
                 .and_then(|k| file.references.get(k));
             let Some((_, bound)) = bound else {
                 return instance
-                    .map(|instance| Target {
-                        document: key,
-                        id,
-                        instance,
+                    .map(|instance| Found {
+                        target: Target {
+                            document: key,
+                            id,
+                            instance,
+                        },
+                        resolver: self,
+                        at,
                     })
                     .ok_or_else(|| finding(Problem::MissingInstance));
             };
@@ -384,7 +421,7 @@ impl<'a> Root<'a> {
 
     /// The local ids its REFERENCE section gives, in id order, each once (also one defined twice,
     /// whose lookup is [`Problem::RepeatedId`]).
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+    pub fn ids(&self) -> impl DoubleEndedIterator<Item = u64> + ExactSizeIterator + '_ {
         self.references().iter().map(|(id, _)| *id)
     }
 
@@ -397,6 +434,11 @@ impl<'a> Root<'a> {
 
     /// [`Resolver::resolve`] from this document.
     pub fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>> {
+        Ok(self.find(source)?.target)
+    }
+
+    /// [`Self::resolve`], with the way on to what the entity names.
+    pub fn find(&self, source: u64) -> Result<Found<'_, 'a>, Finding<'_>> {
         let document = self.resolver.documents.get(self.at).map_or("", |d| d.key);
         let unknown = Finding {
             source,

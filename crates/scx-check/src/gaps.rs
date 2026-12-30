@@ -20,6 +20,14 @@
 //! the surface's lower bound past `re`. What neither decides is [`Undecided::EdgeOffFace`]:
 //! no trim-restricted gap is built (74 §28 argues why the check does not need one).
 //!
+//! **A spline edge on a spline wall** is first compared with its image over whole knot cells
+//! ([`compose`]), where its trim is a parameter line, or a slanted straight line across cells
+//! of a bounded degree. Both are written as homogeneous polynomials in one parameter and
+//! subtracted before they are bounded, so weights of another scale or knots of their own cost
+//! nothing. It takes at most a sixteenth of the question's work and leaves the search at least
+//! 32,768 units; a bound within the limit is a proof, and where it gives none the search
+//! answers as before. It never makes a finding.
+//!
 //! **A recorded certificate** (04 SP2, 74 §35): under [`Scope::Import`] and
 //! [`Scope::Stitched`], a gap the body records with a [`Cert`](scx_num::cert::Cert) of the question's claim whose
 //! bound is within the question's allowance is taken as decided, not proved again: a use's
@@ -60,6 +68,8 @@
 //!
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
+
+pub(crate) mod compose;
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -370,6 +380,10 @@ pub(crate) fn trim_within(
     };
     let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
     let surface = u.face().surface();
+    if compose::upper(u, limit, &mut own, stop).is_some() {
+        budget.record(own.used());
+        return Ok(true);
+    }
     let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, &mut own, stop);
     budget.record(own.used().max(1));
     match found {
@@ -569,6 +583,9 @@ fn lift_bracket(
     stop: &Stop,
 ) -> Option<Result<Bracket, GapError>> {
     let surface = u.face().surface();
+    if let Some(b) = compose::upper(u, width, budget, stop).and_then(|gap| Bracket::new(0.0, gap)) {
+        return Some(Ok(b));
+    }
     Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
             let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
@@ -1298,6 +1315,9 @@ fn use_gap(
         }
     };
     let first = rb.min(re);
+    if let Some(b) = compose::upper(u, first, budget, stop).and_then(|gap| Bracket::new(0.0, gap)) {
+        return Ok(Verdict::Clean(b));
+    }
     let v = verdict(run(first, budget), rb)?;
     if first < rb
         && let Verdict::Open(..) = v

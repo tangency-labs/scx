@@ -587,13 +587,12 @@ fn a_connector_that_folds_the_walls_is_refused_and_plain_squares_pair_alike() {
         (0, at(1, 0.0)),
         (0, at(0, 0.5)),
     ] {
-        assert_eq!(
-            pairs(&how, section, point),
-            Err(MakeError::Loft(LoftError::Refused(
-                LoftRefusal::WallsFold { section: 0 }
-            ))),
-            "{section} {point:?}"
-        );
+        let got = pairs(&how, section, point);
+        let Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { section: 0, .. }))) =
+            got
+        else {
+            panic!("{section} {point:?}: {got:?}");
+        };
     }
 }
 

@@ -6,6 +6,7 @@
 //! no curve a file can draw, and is refused.
 
 use core::f64::consts::TAU;
+use std::collections::BTreeSet;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -20,7 +21,7 @@ use scx_p21::product::Operator;
 use super::swept::{vector_mm, wound};
 use super::trims::runs_as_made;
 use super::{NotMade, curve, curve_err, edge_curve, point, replica_curve, vec};
-use crate::import::GeomCause;
+use crate::import::{GeomCause, Note};
 
 /// A piece of a curve, run from the start of its range to the end.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +55,44 @@ pub(crate) struct Written {
     pub off: f64,
     /// How far the points that the curve is made of are off. Not told of an edge.
     pub rounded: Rounded,
+    /// The locally refined curve of the file that the curve is made of, if it is of one.
+    pub refined: Option<Refined>,
+}
+
+/// A locally refined curve as it was read ([`Note::CurveRefinementLost`](crate::Note)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Refined {
+    /// The entity id.
+    pub curve: u64,
+    /// The number of its control points now.
+    pub points: usize,
+    /// How far (mm) it is moved at most.
+    pub moved: f64,
+}
+
+impl Refined {
+    /// The loss, to the user of the curve.
+    pub(crate) fn note(self, user: u64) -> Note {
+        let Self {
+            curve,
+            points,
+            moved,
+        } = self;
+        Note::CurveRefinementLost {
+            user,
+            curve,
+            points,
+            moved,
+        }
+    }
+
+    /// The losses of `pieces`, each curve once.
+    pub(crate) fn notes<'a>(user: u64, pieces: impl Iterator<Item = &'a Written>) -> Vec<Note> {
+        let mut seen = BTreeSet::new();
+        let lost = pieces.filter_map(|w| w.refined);
+        let lost = lost.filter(|r| seen.insert(r.curve));
+        lost.map(|r| r.note(user)).collect()
+    }
 }
 
 /// How far the points that a curve is made of are off, told once where they are gone through.
@@ -165,6 +204,7 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                 curve: is_own(under),
                 off: off_1.max(off_2),
                 rounded: placed(under, feet)?.1,
+                refined: None,
             };
             between(g, ends, written, *sense == same, feet.near)
         }
@@ -515,6 +555,7 @@ impl<'c> Base<'c> {
             curve: true,
             off: off_1.max(off_2),
             rounded,
+            refined: None,
         };
         let mut made = between(g, ends, written, sense == self.same, feet.near)?;
         for o in self.replicas.iter().rev() {
@@ -650,6 +691,7 @@ pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet
         curve: is_own(c),
         off: 0.0,
         rounded: Rounded::default(),
+        refined: None,
     };
     let ends = [feet.at(&g, ends[0])?, feet.at(&g, ends[1])?];
     between(g, ends, written, up == runs_as_made(c), feet.near)

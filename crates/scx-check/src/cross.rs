@@ -878,16 +878,19 @@ use crate::{Fold, fold};
 use self::band::crease::halves::{self, HalvesEnd, halves_clean};
 use self::conic_at::ConicAt;
 use self::corner::Local;
+use self::edge_hulls::EdgeHulls;
 
 mod asks;
 mod balls;
 mod band;
 mod beside;
+mod cone;
 mod conic_at;
 mod corner;
 #[cfg(test)]
 mod crease_end;
 mod cusp;
+mod edge_hulls;
 mod fan;
 mod fitted;
 mod flank;
@@ -899,6 +902,7 @@ mod opposite;
 mod parted;
 mod rims;
 mod ruling;
+mod shallow;
 mod side;
 mod wedge;
 
@@ -1192,6 +1196,7 @@ pub(crate) fn run_pairs_capped(
     // Each NURBS face's plane or cylinder where it is proved on one ([`read_as`]), read at its
     // first pair that asks and kept for the rest.
     let mut flats = BTreeMap::new();
+    let bands = cone::Cache::default();
     // Each NURBS face's whole knot spans and its heights as the crease proof reads them
     // ([`band::crease::Kept`]), kept for its other pairs.
     let mut spans = BTreeMap::new();
@@ -1232,6 +1237,7 @@ pub(crate) fn run_pairs_capped(
             touch,
             &mut speeds,
             &mut flats,
+            &bands,
             &mut spans,
             &mut kept_speeds,
             &asked,
@@ -1503,7 +1509,29 @@ fn asked_within<'s>(
 /// The pairs whose boxes meet, and every pair with a face that has no box, each once, the
 /// lower id first, in order.
 pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
-    pairs_at(body, body.faces())
+    // The full query visits every face, so take the grown boxes from
+    // the same tree that will be searched. Rebuilding each box here
+    // repeats the enclosure of trimmed spline patches. The tree stores
+    // the exact face_box values, including unresolved faces separately.
+    let tree = body.face_tree();
+    let mut pairs = Vec::new();
+    if let Some(root) = tree.root() {
+        for &(x, bx) in root.faces() {
+            for b in body.faces_meeting(bx) {
+                let y = b.id();
+                if x < y {
+                    pairs.push((x, y));
+                }
+            }
+        }
+    }
+    for &x in tree.unboxed() {
+        for y in body.faces().map(Face::id).filter(|&y| x < y) {
+            pairs.push((x, y));
+        }
+    }
+    pairs.sort_unstable();
+    pairs
 }
 
 /// Query only the supplied faces, always against the whole body. Box
@@ -1597,29 +1625,47 @@ struct Bound<'a> {
 /// gathered again for every pair). Reads as the list of bounds.
 struct Bounds<'a> {
     list: Vec<Bound<'a>>,
+    /// Only the general search needs boundary-end distances.
+    /// A shared face owns at most one immutable index. Construct it
+    /// on the first query, from the bounds in their original order.
+    endpoints: OnceCell<EndIndex>,
+    /// Whether the face fills its window ([`parted::fills`]), kept for its other pairs.
+    fills: OnceCell<(Extent2d, bool)>,
+    reach: OnceCell<Option<f64>>,
+}
+
+impl Bounds<'_> {
+    fn endpoints(&self) -> &EndIndex {
+        self.endpoints.get_or_init(|| {
+            let ends = self
+                .list
+                .iter()
+                .flat_map(|b| {
+                    [b.over.min(), b.over.max()].map(|t| boxed(b.curve.point_over(Ivl::new(t, t))))
+                })
+                .collect();
+            EndIndex::new(ends)
+        })
+    }
+}
+
+struct EndIndex {
     ends: Vec<[Ivl; 3]>,
     /// The ends' indices by the low side of their boxes along x ([`Self::nearest_end`]).
     by_x: Vec<(f64, usize)>,
     /// Whether an end's box has no low side along x to sort by (read every end then).
     unsorted: bool,
-    /// Whether the face fills its window ([`parted::fills`]), kept for its other pairs.
-    fills: OnceCell<bool>,
-    /// The largest allowance of the face's uses ([`trims_reach`]), kept likewise.
-    reach: OnceCell<Option<f64>>,
 }
 
-impl<'a> Bounds<'a> {
-    fn new(list: Vec<Bound<'a>>, ends: Vec<[Ivl; 3]>) -> Self {
+impl EndIndex {
+    fn new(ends: Vec<[Ivl; 3]>) -> Self {
         let mut by_x: Vec<(f64, usize)> = ends.iter().map(|e| e[0].lo).zip(0..).collect();
         by_x.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let unsorted = by_x.iter().any(|(x, _)| x.is_nan());
         Self {
-            list,
             ends,
             by_x,
             unsorted,
-            fills: OnceCell::new(),
-            reach: OnceCell::new(),
         }
     }
 
@@ -1707,7 +1753,6 @@ fn trims_reach(
 fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     let mut out: Vec<Bound<'_>> = Vec::new();
-    let mut ends: Vec<[Ivl; 3]> = Vec::new();
     for l in face.loops() {
         for u in l.uses() {
             let e = u.edge();
@@ -1718,8 +1763,21 @@ fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
                 continue;
             }
             seen.insert(e.id());
-            let p = curve.enclose_over(interval.min(), interval.max());
-            let bx = [p.x, p.y, p.z];
+            // The edge owns a certified box over its actual interval,
+            // including every interior knot, before accuracy growth.
+            let bx = if matches!(curve, Curve::Nurbs(_))
+                && let Some(b) = e.curve_box()
+            {
+                let (lo, hi) = (b.min(), b.max());
+                [
+                    Ivl::new(lo.x, hi.x),
+                    Ivl::new(lo.y, hi.y),
+                    Ivl::new(lo.z, hi.z),
+                ]
+            } else {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                [p.x, p.y, p.z]
+            };
             if !bx.iter().all(|c| c.is_finite()) {
                 return None;
             }
@@ -1727,9 +1785,6 @@ fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
                 UseGeom::Pcurve { curve, .. } => Some(curve),
                 UseGeom::Point(_) => None,
             };
-            ends.extend(
-                [interval.min(), interval.max()].map(|t| boxed(curve.point_over(Ivl::new(t, t)))),
-            );
             out.push(Bound {
                 edge: e.id(),
                 curve,
@@ -1739,7 +1794,12 @@ fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
             });
         }
     }
-    Some(Rc::new(Bounds::new(out, ends)))
+    Some(Rc::new(Bounds {
+        list: out,
+        endpoints: OnceCell::new(),
+        fills: OnceCell::new(),
+        reach: OnceCell::new(),
+    }))
 }
 
 /// [`analytic::intersect`] for two faces of a body, whose surfaces may go on over seams: a crossing
@@ -1826,6 +1886,36 @@ fn inside_box(face: Face<'_>) -> Option<Extent2d> {
     Extent2d::from_bounds(x0, y0, x1, y1)
 }
 
+/// A plane with all four points within d would put each of the
+/// three chord vectors in a slab of half-width 2d around its parallel
+/// vector space. Expanding det(x,y,z) in that normal direction gives
+/// |det| <= 2d (|y cross z| + |z cross x| + |x cross y|).
+/// A strict violation only rules out plane recognition. No crossing
+/// decision is made here, and a failed bound retains the usual test.
+fn outside_slab(n: &NurbsSurface<3>, area: Extent2d, d: f64) -> bool {
+    let pick = |u: f64, v: f64| {
+        Vec3::from_array(n.point_over([Ivl::from(u), Ivl::from(v)], [Approach::Above; 2]))
+    };
+    let (a, b, m) = (area.min(), area.max(), area.mid());
+    let o = pick(a.x, a.y);
+    let x = pick(b.x, a.y) - o;
+    let y = pick(a.x, b.y) - o;
+    let xy = x.cross(y);
+    let area = xy.norm();
+    let twice = Ivl::from(2.) * Ivl::from(d);
+    let rejects = |z: Vec3<Ivl>| {
+        let det = xy.dot(z);
+        let limit = twice * (area + x.cross(z).norm() + y.cross(z).norm());
+        det.lo.is_finite()
+            && det.hi.is_finite()
+            && det.lo <= det.hi
+            && limit.hi.is_finite()
+            && limit.hi >= 0.
+            && det.mig() > limit.hi
+    };
+    rejects(pick(m.x, a.y) - o) || rejects(pick(a.x, m.y) - o) || rejects(pick(b.x, b.y) - o)
+}
+
 /// The surface of kind `kind` `face` lies on (module doc, "Flat faces as their planes" and "A
 /// net on its partner's cylinder"): its own surface where that is of the kind; for a NURBS
 /// face, the one `recognize_kinds` proves within the face's recorded accuracy (at least the
@@ -1852,6 +1942,13 @@ fn read_as(
     }
     let over = inside_box(face)?;
     let bound = read_bound(face, zone);
+    if let (Surface::Nurbs(n), Read::Plane) = (face.surface(), kind)
+        && core::ptr::eq(n.as_ref(), n.formula())
+        && budget.charge(6).is_ok()
+        && outside_slab(n, over, bound)
+    {
+        return None;
+    }
     let accuracy = Accuracy::new(Length::from_mm(bound))?;
     let kinds = match kind {
         Read::Plane => RecognizeKinds::Plane,
@@ -3084,6 +3181,7 @@ fn pair<'n, 'b: 'n>(
     touch: Touching,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
+    bands: &cone::Cache,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
     asked: &'n AskedNets<'b>,
@@ -3292,6 +3390,23 @@ fn pair<'n, 'b: 'n>(
         };
     // Faces of shells apart that share no vertex: whether they touch is their distance
     // (module doc, shells touching).
+    // Separate trimmed panels may be charts of the very same spline.
+    // In that case the ordinary coincident-surface classifier below
+    // already intersects the parameter boxes on every periodic lift.
+    // Avoid speculative separation tests derived for different nets.
+    // Still ask all edge, shell, fold and overlap questions.
+    let same_net =
+        !check_contact && matches!(a.surface(), Surface::Nurbs(_)) && a.surface() == b.surface();
+    if !same_net && !check_contact && !shared.is_empty() && tied.is_none() && apart {
+        match ruling::scan(budget, stop, |share| {
+            cone::decide(body, a, b, allowed, share, stop, bands)
+                .or_else(|| cone::decide(body, b, a, allowed, share, stop, bands))
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     let by_distance = check_contact && corners_of().is_empty();
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
@@ -3357,6 +3472,24 @@ fn pair<'n, 'b: 'n>(
     // for less (a block's twin took twice its work with both). Reading a net's heights costs a
     // product a control point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    // A cylinder and a ruled spline strip, as a chamfer read from a file is, decided whole
+    // (`ruling::linear`, #3349): before the bands and the search, which take a second on a pair.
+    if !check_contact
+        && tied.is_none()
+        && (shared.is_empty() || (apart && shared.len() == 1))
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Cylinder(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Cylinder(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::linear::prove(a, b, &shared, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     // Two curved faces on shared edges, decided whole from both faces' enclosures (`band::both`,
     // row PF6873): before the bands, whose many pieces and the search they leave are what it
     // spares. The two proofs share one part of the grant, and no pair is tried by both.
@@ -3364,7 +3497,8 @@ fn pair<'n, 'b: 'n>(
     // before: up to 1.3e9 instructions, at the most cells. A shallow joint whose bands were
     // cheap costs more where it is proved too: one curved wall on one curved sheet, leaving it at
     // slope 0.05, 0.07e9 -> 0.58e9 (at 0.1, 0.07e9 -> 0.24e9; upright, 0.046e9 -> 0.011e9).
-    if proved_one.is_none()
+    if !same_net
+        && proved_one.is_none()
         && !shared.is_empty()
         && !band::crease::has_flat(faces, allowed, spans)
         && on_share(budget, &mut out.asked, |own| {
@@ -3534,7 +3668,7 @@ fn pair<'n, 'b: 'n>(
             Closed::Solved(x) => Some(x),
             _ => None,
         }
-    } else if a.surface() == b.surface() {
+    } else if same_net || a.surface() == b.surface() {
         // One surface in one parameterization (module doc, "One NURBS surface"): the faces
         // share every point of both their uv boxes, and nothing else is asked.
         Some(Intersection::Coincident(one_surface_overlap(
@@ -3764,9 +3898,16 @@ fn pair<'n, 'b: 'n>(
         // Chosen from the two trims before either is asked; it clears no pair by itself.
         // perf: each boundary pcurve enclosed once a face, against up to `PAIRS` pairs of cells.
         let filled = || {
-            [(&ba, ea), (&bb, eb)]
-                .iter()
-                .all(|(rim, window)| *rim.fills.get_or_init(|| parted::fills(rim, *window)))
+            [(&ba, ea), (&bb, eb)].iter().all(|(rim, window)| {
+                let &(seen, filled) = rim
+                    .fills
+                    .get_or_init(|| (*window, parted::fills(rim, *window)));
+                if seen == *window {
+                    filled
+                } else {
+                    parted::fills(rim, *window)
+                }
+            })
         };
         if check_contact && at_corners.is_empty() && !filled() {
             match parted::parted(
@@ -4691,6 +4832,89 @@ fn pair<'n, 'b: 'n>(
             // Which sides of a ball and its wall hold no crossing (module doc, "A ball and its
             // wall a rounding off"), asked at the first circle left beside a smooth joint.
             let mut sides: Option<Option<beside::Sides>> = None;
+            // A shallow but genuine crossing may be tagged tangent by
+            // the sweep intersector's angular policy. A further witness
+            // may reject the pair, but never declare a pair clean.
+            if [a, b]
+                .iter()
+                .all(|face| matches!(face.surface(), Surface::Nurbs(_)))
+            {
+                let mut shallow_open = false;
+                for c in curves
+                    .iter()
+                    .filter(|c| c.contact == Contact::Tangent && matches!(c.curve, Curve::Line(_)))
+                {
+                    let mut pending = vec![c.span];
+                    while let Some(span) = pending.pop() {
+                        let mid = span.mid();
+                        let p = c.curve.point(mid);
+                        let radius = shallow::witness([a, b], p, allowed, budget, stop);
+                        if stop.check().is_err() {
+                            return Err(CheckError::Cancelled);
+                        }
+                        if budget.used() > budget.limit() {
+                            return halt(Halt::Exhausted, open, out);
+                        }
+                        let Some(shallow::Witness { radius, resolved }) = radius else {
+                            continue;
+                        };
+                        // A shared vertex owns the whole witness ball. If its
+                        // record ends along the ruling, try the exposed halves
+                        // independently. Convexity holds a straight half with
+                        // both ends in the same record. Every new candidate
+                        // must still pass the full interior root proof.
+                        if let Some(k) = pair.corners.iter().find(|k| k.holds_point(p, radius)) {
+                            if span.min() < mid && mid < span.max() {
+                                for end in [span.max(), span.min()] {
+                                    if !k.holds_point(c.curve.point(end), 0.)
+                                        && let Some(part) =
+                                            Extent1d::new(end.min(mid), end.max(mid))
+                                    {
+                                        pending.push(part);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let mut lo = f64::INFINITY;
+                        for k in [0, 1] {
+                            match pair.signed(k, p, Some(UvSide::Inside), budget, stop) {
+                                Ok((v, ..)) => {
+                                    lo = lo.min((Ivl::from(v.lo) - Ivl::from(radius)).lo);
+                                }
+                                Err(h) => return halt(h, open, out),
+                            }
+                        }
+                        if lo > allowed
+                            && let Some(depth) = Bracket::new(lo, f64::INFINITY)
+                        {
+                            if resolved
+                                && pair.corners.iter().all(|k| {
+                                    k.holds().is_none_or(|r| {
+                                        (p - k.at).length()
+                                            > (r + radius) * (1. + 4. * f64::EPSILON)
+                                    })
+                                })
+                            {
+                                out.list.push(Finding::FacesCross {
+                                    a: ia,
+                                    b: ib,
+                                    witness: p,
+                                    depth,
+                                    allowed: Length::from_mm(allowed),
+                                });
+                                return Ok(());
+                            }
+                            // A narrow root does not settle the other rulings
+                            // or the branches still to be scored below.
+                            if !shallow_open {
+                                out.undecided.push(open(Why::Enclosure));
+                                shallow_open = true;
+                            }
+                        }
+                    }
+                }
+            }
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
                 let claim = claim_of(c.near);
                 let spans = unshared(
@@ -6032,6 +6256,13 @@ struct Corner {
 }
 
 impl Corner {
+    /// The point and its error ball belong to the same shared vertex.
+    /// Use the record, never the zone floor on the vertex's reach.
+    fn holds_point(&self, p: Point3, radius: f64) -> bool {
+        self.holds()
+            .is_some_and(|r| ((p - self.at).length() + radius) * (1.0 + 4.0 * f64::EPSILON) <= r)
+    }
+
     /// The radius a crossing piece is the vertex's within: its record or the pair's own run.
     fn holds(&self) -> Option<f64> {
         match (self.recorded, self.run) {
@@ -7313,7 +7544,7 @@ struct Pair<'a> {
     flat: [Option<FlatRead>; 2],
 }
 
-impl Pair<'_> {
+impl<'a> Pair<'a> {
     /// For two faces of one surface with the same edges round both: a point of the lower face
     /// inside the higher one, and its depth, where that is past the allowance. The two are then
     /// one region, laid on each other (row PF9165); `None` where they are its two sides, or no
@@ -7386,7 +7617,7 @@ impl Pair<'_> {
                 return Ok(false);
             }
             // Each scored face's boundary ends: points of its boundary, from which no point
-            // lies further inside it than from them ([`Bounds::ends`]).
+            // lies further inside it than from them ([`EndIndex::ends`]).
             let near: Vec<&Bounds<'_>> = scored
                 .iter()
                 .filter_map(|&k| self.bounds.get(k))
@@ -7455,6 +7686,7 @@ impl Pair<'_> {
         // The least far end, the first face's among equals, as one list read in order.
         let mut best: Option<(f64, &[Ivl; 3])> = None;
         for bs in ends {
+            let bs = bs.endpoints();
             if let Some((d, i)) = bs.nearest_end(&p, allowed)
                 && let Some(x) = bs.ends.get(i)
                 && best.is_none_or(|(b, _)| d.total_cmp(&b).is_lt())
@@ -7467,6 +7699,34 @@ impl Pair<'_> {
         };
         budget.charge(1).map_err(|_| Halt::Exhausted)?;
         let mut h = s1 - s0;
+        // A single witness beyond the end ball rejects all larger
+        // dyadic trims. The speed at the endpoint merely predicts
+        // a witness. Accepting any trim still requires the original
+        // enclosure of its entire span, including all knot spans.
+        if matches!(curve, Curve::Nurbs(_)) && allowed > 0. && h.is_normal() {
+            let side = if from_start {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let [d] = curve.jet::<1>(t, side).d;
+            let ratio = h * d.length() / (4.0 * allowed);
+            if ratio.is_finite() && ratio >= 4.0 {
+                let skip = fmath::log2(ratio).floor().min(60.0) as i32;
+                let step = h * fmath::powi(2., -skip);
+                let witness = if from_start { s0 + step } else { s1 - step };
+                if step.is_normal()
+                    && s0 < witness
+                    && witness < s1
+                    && boxed(curve.point_over(Ivl::from(witness)))
+                        .iter()
+                        .zip(x)
+                        .any(|(&u, &v)| u.is_finite() && v.is_finite() && (u - v).mig() > allowed)
+                {
+                    h = 0.5 * step;
+                }
+            }
+        }
         while h > 0.0 {
             let (a, b) = if from_start {
                 (s0, s0 + h)
@@ -8111,6 +8371,7 @@ impl Pair<'_> {
         (s0, s1): (f64, f64),
         p: Point3,
         bx: &[Ivl; 3],
+        edges: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, Halt> {
@@ -8176,7 +8437,7 @@ impl Pair<'_> {
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
                 spend(budget, stop)?;
-                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, edges, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
                     break;
@@ -8228,6 +8489,7 @@ impl Pair<'_> {
         m: f64,
         bx: &[Ivl; 3],
         sd: [Option<Ivl>; 2],
+        edges: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, Halt> {
@@ -8266,7 +8528,7 @@ impl Pair<'_> {
             }
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
-                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, edges, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
                     break;
@@ -8511,6 +8773,7 @@ impl Pair<'_> {
         i: usize,
         s0: f64,
         s1: f64,
+        edge_hulls: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, Point3, Piece), Halt> {
@@ -8590,10 +8853,7 @@ impl Pair<'_> {
                 && self
                     .corners
                     .iter()
-                    .filter_map(|k| Some((k.at, k.holds()?)))
-                    .any(|(at, r)| {
-                        ((p - at).length() + witness_claim / 3.0) * (1.0 + 4.0 * f64::EPSILON) <= r
-                    })
+                    .any(|k| k.holds_point(p, witness_claim / 3.0))
             {
                 lower = f64::NEG_INFINITY;
             }
@@ -8705,7 +8965,7 @@ impl Pair<'_> {
         if self.offset == 0.0
             && upper > self.allowed
             && lower <= self.allowed
-            && let Some(off) = self.outside_trim(it, (s0, s1), p, &bx, budget, stop)?
+            && let Some(off) = self.outside_trim(it, (s0, s1), p, &bx, edge_hulls, budget, stop)?
         {
             upper = upper.min(off + claim);
         }
@@ -8714,7 +8974,8 @@ impl Pair<'_> {
         if self.offset == 0.0
             && upper > self.allowed
             && lower <= self.allowed
-            && let Some(off) = self.outside_by_pcurve(it, (s0, s1), m, &bx, sd, budget, stop)?
+            && let Some(off) =
+                self.outside_by_pcurve(it, (s0, s1), m, &bx, sd, edge_hulls, budget, stop)?
         {
             upper = upper.min((Ivl::from(off) + Ivl::from(claim)).hi);
         }
@@ -9092,6 +9353,9 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Outcome, CheckError> {
+        // The pieces of this pair ask about the same whole edges (#2385). Its faces'
+        // Bounds can outlive the search and serve other pairs, so keep the hulls here.
+        let mut edge_hulls = EdgeHulls::default();
         let mut heap = BinaryHeap::new();
         // The highest lower bound found, and its point.
         let mut best: Option<(f64, Point3)> = None;
@@ -9120,7 +9384,7 @@ impl Pair<'_> {
             }),
         };
         for (i, it) in items.iter().enumerate() {
-            match self.piece(items, i, it.s0, it.s1, budget, stop) {
+            match self.piece(items, i, it.s0, it.s1, &mut edge_hulls, budget, stop) {
                 Ok((lo, p, pc)) => {
                     if lo > floor(best) {
                         best = Some((lo, p));
@@ -9221,7 +9485,7 @@ impl Pair<'_> {
                 });
             }
             for (s0, s1) in [(pc.s0, m), (m, pc.s1)] {
-                match self.piece(items, pc.item, s0, s1, budget, stop) {
+                match self.piece(items, pc.item, s0, s1, &mut edge_hulls, budget, stop) {
                     Ok((v, p, next)) => {
                         if v > floor(best) {
                             best = Some((v, p));
@@ -9289,13 +9553,14 @@ fn boxes_lower(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
 /// circle where it is the farther bound (row PF2921: a shank's section 1e-5 inside its hole's
 /// rim, whose pieces' boxes reach across the rim all along it); else [`edge_apart`].
 #[allow(clippy::too_many_arguments)]
-fn piece_apart(
+fn piece_apart<'a>(
     curve: &Curve,
     (s0, s1): (f64, f64),
-    b: &Bound<'_>,
+    b: &Bound<'a>,
     bx: &[Ivl; 3],
     need: f64,
     hull: &OnceCell<Option<(Vec<Point3>, f64)>>,
+    edge_hulls: &mut EdgeHulls<'a>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Halt> {
@@ -9318,7 +9583,7 @@ fn piece_apart(
                 _ => boxed,
             }
         }
-        _ => edge_apart(b, h(), bx, need, budget, stop)?,
+        _ => edge_apart(b, h(), bx, need, edge_hulls, budget, stop)?,
     })
 }
 
@@ -9332,11 +9597,12 @@ fn piece_apart(
 /// the piece narrows the gap. Both hulls flatten quadratically in their lengths, so a piece
 /// at `d` from an edge of radius `R` is proved apart in pieces about `sqrt(8 d R)` long. At
 /// or under `need` where no bound past it is found. One unit a stretch.
-fn edge_apart(
-    b: &Bound<'_>,
+fn edge_apart<'a>(
+    b: &Bound<'a>,
     hull: Option<&(Vec<Point3>, f64)>,
     bx: &[Ivl; 3],
     need: f64,
+    edge_hulls: &mut EdgeHulls<'a>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Halt> {
@@ -9362,10 +9628,10 @@ fn edge_apart(
             least = least.min(g);
             continue;
         }
-        let Some(Apart { gap, thick }) = b
-            .curve
-            .hull_points(t0, t1)
-            .and_then(|(eh, ee)| hulls_apart(pts, *err, &eh, ee))
+        let Some(Apart { gap, thick }) = edge_hulls
+            .stretch(b, t0, t1)
+            .as_deref()
+            .and_then(|(eh, ee)| hulls_apart(pts, *err, eh, *ee))
         else {
             return Ok(0.0);
         };
@@ -9615,6 +9881,28 @@ mod tests {
     }
 
     #[test]
+    fn lazy_endpoints_are_the_same_enclosures_in_the_same_order() {
+        for kind in Kind::ALL {
+            let draft = generate(kind, 0, 3).unwrap().draft;
+            let (body, _) = draft.finish(&Document::default()).unwrap();
+            for f in body.faces() {
+                let b = bounds(f).unwrap();
+                assert!(b.endpoints.get().is_none());
+                let mut expected = Vec::new();
+                for bound in b.iter() {
+                    for t in [bound.over.min(), bound.over.max()] {
+                        expected.push(boxed(bound.curve.point_over(Ivl::new(t, t))));
+                    }
+                }
+                let index = b.endpoints();
+                assert!(core::ptr::eq(index, b.endpoints()));
+                assert_eq!(index.ends, expected, "{kind:?} {:?}", f.id());
+                assert_eq!(index.by_x.len(), expected.len());
+            }
+        }
+    }
+
+    #[test]
     fn local_box_queries_match_filtering_the_whole_set() {
         for kind in [
             Kind::Block,
@@ -9670,7 +9958,7 @@ mod tests {
             })
             .collect();
         ends.extend(ends.clone().into_iter().take(40));
-        let bs = Bounds::new(Vec::new(), ends.clone());
+        let bs = EndIndex::new(ends.clone());
         for _ in 0..300 {
             let (x, y, z) = (next(), next(), next());
             let p = [Ivl::new(x, x + 0.1), Ivl::new(y, y), Ivl::new(z, z)];
@@ -11043,7 +11331,9 @@ mod tests {
         };
         let upper = |p: &Pair<'_>, s0: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let got = p.piece(std::slice::from_ref(&item), 0, s0, 1.0, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let items = std::slice::from_ref(&item);
+            let got = p.piece(items, 0, s0, 1.0, &mut hulls, &mut budget, &stop);
             let Ok((_, _, pc)) = got else {
                 panic!("the piece is scored")
             };
@@ -11209,7 +11499,9 @@ mod tests {
         };
         let piece = |p: &Pair<'_>, s0: f64, s1: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let got = p.piece(std::slice::from_ref(&item), 0, s0, s1, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let items = std::slice::from_ref(&item);
+            let got = p.piece(items, 0, s0, s1, &mut hulls, &mut budget, &stop);
             let Ok((_, _, pc)) = got else {
                 panic!("the piece is scored")
             };
@@ -11605,7 +11897,7 @@ mod tests {
     }
 
     /// A cubic through `pts` (clamped, one span per three controls past the first).
-    fn cubic(pts: Vec<[f64; 3]>) -> Curve {
+    pub(super) fn cubic(pts: Vec<[f64; 3]>) -> Curve {
         let spans = pts.len() - 3;
         let mut knots = vec![0.0; 4];
         knots.extend((1..spans).map(|i| i as f64 / spans as f64));
@@ -11711,10 +12003,11 @@ mod tests {
         let stop = Stop::new();
         for (len, apart) in [((d * big).sqrt(), true), (0.5 * PI * big, false)] {
             let t1 = t0 + len / (big + d);
-            let (pts, err) = arc.hull_points(t0, t1).unwrap();
+            let hull = arc.hull_points(t0, t1).unwrap();
             let bx = boxed(arc.enclose_over(t0, t1));
             let mut budget = Budget::unlimited();
-            let got = edge_apart(b, Some(&(pts, err)), &bx, need, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let got = edge_apart(b, Some(&hull), &bx, need, &mut hulls, &mut budget, &stop);
             let Ok(l) = got else { panic!("{len}: {got:?}") };
             if apart {
                 assert!(l > need && l <= d * (1.0 + 1e-9), "{len}: {l:e}");
@@ -11783,6 +12076,7 @@ mod tests {
                 (a, b),
                 m,
                 &[q.x, q.y, q.z],
+                &mut EdgeHulls::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -11862,7 +12156,10 @@ mod tests {
             let bx = [q.x, q.y, q.z];
             let m = c.point(0.5);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let Ok(got) = pair.outside_trim(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
+            let mut hulls = EdgeHulls::default();
+            let Ok(got) =
+                pair.outside_trim(&it, (0.0, 1.0), m, &bx, &mut hulls, &mut budget, &stop)
+            else {
                 panic!("the bound is asked")
             };
             got
@@ -11936,10 +12233,11 @@ mod tests {
                         claim,
                         ..Item::on(c, a, b)
                     };
-                    let q = c.enclose_over(a, b);
+                    let bx = boxed(c.enclose_over(a, b));
                     let mut budget = Budget::unlimited();
                     let m = c.point(0.5 * (a + b));
-                    pair.outside_trim(&it, (a, b), m, &[q.x, q.y, q.z], &mut budget, &Stop::new())
+                    let mut hulls = EdgeHulls::default();
+                    pair.outside_trim(&it, (a, b), m, &bx, &mut hulls, &mut budget, &Stop::new())
                         .unwrap()
                 };
                 let ask = |c: &Curve, span| of([wall, cap], c, Target::Against(1), 0.0, span);
@@ -12230,10 +12528,12 @@ mod tests {
         // The hold's premise: no cut of the loose arc scores at or under the allowance, to
         // a sixty-fourth of its span; the tight arc's pieces do at once.
         let (lo, hi) = (a + quarter, a + 2.0 * quarter);
+        let mut hulls = EdgeHulls::default();
         for k in 0..64 {
             let w = (hi - lo) / 64.0;
             let (s0, s1) = (lo + w * f64::from(k), lo + w * f64::from(k + 1));
-            let Ok((_, _, pc)) = pair.piece(&items, 1, s0, s1, &mut budget, &stop) else {
+            let Ok((_, _, pc)) = pair.piece(&items, 1, s0, s1, &mut hulls, &mut budget, &stop)
+            else {
                 panic!("a piece is scored")
             };
             assert!(pc.upper > allowed, "{} at {s0}..{s1}", pc.upper);
@@ -12244,7 +12544,8 @@ mod tests {
                 pc.upper
             );
         }
-        let Ok((_, _, pc)) = pair.piece(&items, 0, a, a + quarter, &mut budget, &stop) else {
+        let Ok((_, _, pc)) = pair.piece(&items, 0, a, a + quarter, &mut hulls, &mut budget, &stop)
+        else {
             panic!("a piece is scored")
         };
         assert!(pc.upper <= allowed, "{}", pc.upper);
@@ -13216,7 +13517,8 @@ mod tests {
             },
         ];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let Ok((_, _, pp)) = pair.piece(&items, 1, tp, tp1, &mut budget, &stop) else {
+        let mut hulls = EdgeHulls::default();
+        let Ok((_, _, pp)) = pair.piece(&items, 1, tp, tp1, &mut hulls, &mut budget, &stop) else {
             panic!("P's piece")
         };
         assert!(
@@ -13332,7 +13634,10 @@ mod tests {
                 if reach < 0.0 {
                     let piece = |s0, s1| {
                         let mut b = Budget::unlimited();
-                        let Ok((_, _, pc)) = pair.piece(&items, 0, s0, s1, &mut b, &stop) else {
+                        let mut hulls = EdgeHulls::default();
+                        let Ok((_, _, pc)) =
+                            pair.piece(&items, 0, s0, s1, &mut hulls, &mut b, &stop)
+                        else {
                             panic!("a scored piece")
                         };
                         pc
@@ -13651,7 +13956,10 @@ mod tests {
                     ..Item::on(&curve, t, end)
                 }];
                 let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
-                let Ok((_, _, whole)) = pair.piece(&items, 0, t, end, &mut budget, &stop) else {
+                let mut hulls = EdgeHulls::default();
+                let Ok((_, _, whole)) =
+                    pair.piece(&items, 0, t, end, &mut hulls, &mut budget, &stop)
+                else {
                     panic!("a scored piece")
                 };
                 assert!(whole.upper > a && pair.held(&whole, whole.claim));
@@ -13760,7 +14068,8 @@ mod tests {
                 ..Item::on(&curve, 0.0, 1.0)
             }];
             let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
-            let whole = pair.piece(&items, 0, 0.0, 1.0, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let whole = pair.piece(&items, 0, 0.0, 1.0, &mut hulls, &mut budget, &stop);
             let Ok((_, _, whole)) = whole else {
                 panic!("the whole is scored")
             };
@@ -13811,7 +14120,9 @@ mod tests {
                     ..Item::on(&p_arc, tp, tp1)
                 }];
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let Ok((_, _, pp)) = pair.piece(&items, 0, tp, tp1, &mut budget, &stop) else {
+                let mut hulls = EdgeHulls::default();
+                let Ok((_, _, pp)) = pair.piece(&items, 0, tp, tp1, &mut hulls, &mut budget, &stop)
+                else {
                     panic!("the arc's piece")
                 };
                 // Its distance from the rim plus the curve's bound, a hair over for the rounding.
@@ -14247,7 +14558,8 @@ mod tests {
         let piece = |pair: &Pair<'_>, d0: f64, d1: f64| {
             let (s0, s1) = (at(d0).min(at(d1)), at(d0).max(at(d1)));
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            pair.piece(&items, 0, s0, s1, &mut budget, &stop)
+            let mut hulls = EdgeHulls::default();
+            pair.piece(&items, 0, s0, s1, &mut hulls, &mut budget, &stop)
                 .map(|(_, _, pc)| pc.upper)
                 .ok()
         };
@@ -14550,5 +14862,42 @@ mod tests {
             panic!("rod")
         };
         assert!(asked(&other, &twin(&rod.body)).is_none());
+    }
+}
+#[test]
+fn excluding_a_plane_requires_more_than_a_thin_slab() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    let extent = Extent2d::from_bounds(0., 0., 1., 1.).unwrap();
+    let zone = 1e-5;
+    for shift in [0., 1e4, 1e6] {
+        for sign in [-1., 1.] {
+            for axis in [0, 1, 2] {
+                for rational in [false, true] {
+                    let bowed = |h: f64| {
+                        let mut q = Vec::new();
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                let mut p = [
+                                    f64::from(i) + shift,
+                                    sign * (f64::from(j) - shift),
+                                    shift + (if i == 1 { h } else { -h }),
+                                ];
+                                p.rotate_left(axis);
+                                q.push(p);
+                            }
+                        }
+                        let kv = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+                        let w = rational.then(|| {
+                            Net::new(3, 3, vec![1., 0.4, 1., 1.4, 2., 1.3, 1., 0.9, 1.]).unwrap()
+                        });
+                        NurbsSurface::new(kv.clone(), kv, Net::new(3, 3, q).unwrap(), w).unwrap()
+                    };
+                    assert!(!outside_slab(&bowed(0.), extent, zone));
+                    assert!(!outside_slab(&bowed(zone * 0.99), extent, zone));
+                    assert!(outside_slab(&bowed(0.1), extent, zone));
+                }
+            }
+        }
     }
 }

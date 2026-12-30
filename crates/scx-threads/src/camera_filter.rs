@@ -16,6 +16,7 @@ use scx_num::units::Length;
 use crate::error::{Quantity, Result, Sought, ThreadError};
 use crate::metric::{self, Basic, Class, ClassLimits, Profile};
 use crate::num::hundredths;
+use crate::text::without_spaces;
 use crate::types::checked_in_range;
 
 /// The 28 sizes, ascending: (major diameter, pitch) in hundredths of a millimetre. Pitch 0.5: 13.5, 16.5, 19.5,
@@ -126,11 +127,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::CameraFilterDesignation,
         };
-        let t: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_ascii_uppercase();
+        let t = without_spaces(text).to_ascii_uppercase();
         let rest = t.strip_prefix('M').ok_or_else(missing)?;
         let (d, p) = rest.split_once(['X', '×']).ok_or_else(missing)?;
         let d = metric::parse_hundredths(d).ok_or_else(missing)?;

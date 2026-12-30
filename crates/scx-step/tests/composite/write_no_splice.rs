@@ -10,8 +10,8 @@ use scx_num::frame::Frame;
 use scx_p21::part42::geom::{Curve, Placement};
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ReadOptions;
-use scx_step::composite::{Composites, Outline, Ply, Segment, UnreadKind, read};
-use scx_step::write::composite::{Composite, NoSpliceArea, PlyShapeId, Record};
+use scx_step::composite::{Composites, InstructionKind, Outline, Ply, Segment, UnreadKind, read};
+use scx_step::write::composite::{Composite, Instruction, PlyShapeId, Record};
 use scx_step::write::{
     Child, CompositeCause, Element, Omitted, Part, WriteError, WriteOptions, Written,
     plan_composite, write_composite,
@@ -62,11 +62,11 @@ pub(super) fn plate(b: &[Brep]) -> Composite<'_> {
     q.shapes[0].key = Some(Q);
     c.plies = vec![p, q];
     c.tables[0].sequences.truncate(2);
-    c.no_splice_areas.push(NoSpliceArea {
-        id: "keep whole",
+    c.instructions.push(Instruction {
         target: Some(Q),
         outline: Some(outline(RECTANGLE)),
         frame: Some(FRAME),
+        ..Instruction::new(InstructionKind::NoSpliceArea, "keep whole")
     });
     c
 }
@@ -116,9 +116,9 @@ fn assert_areas(ex: &scx_p21::Exchange, back: &Composites, q: &Ply, areas: usize
         .unwrap()
         .record("PLY_LAMINATE_TABLE")
         .unwrap();
-    assert_eq!(back.no_splice_areas.len(), areas);
+    assert_eq!(back.instructions.len(), areas);
     let mut ids = Vec::new();
-    for a in &back.no_splice_areas {
+    for a in &back.instructions {
         let d = ex.get(a.entity).unwrap().record("NO_SPLICE_AREA").unwrap();
         assert_eq!(d.len(), 4);
         let id = d[0].as_str().unwrap();
@@ -157,7 +157,7 @@ fn the_same_rectangle_stays_on_q_in_both_orders() {
         assert!(
             w.needing
                 .iter()
-                .any(|n| n.element == Element::NoSpliceArea { area: 0 })
+                .any(|n| n.element == Element::Instruction { instruction: 0 })
         );
         assert_q(&w.into_parts().0.text, names, 1);
         c.tables[0].sequences.reverse();
@@ -196,7 +196,7 @@ fn an_area_stays_on_the_keyed_piece_of_a_ply() {
         let q = &back.plies[piece];
         assert_eq!(q.name, "Q");
         assert_areas(&ex, &back, q, 1);
-        assert_eq!(back.no_splice_areas[0].ply, Some(piece));
+        assert_eq!(back.instructions[0].ply, Some(piece));
     }
 }
 
@@ -205,11 +205,11 @@ fn a_duplicate_or_deleted_piece_target_never_selects_its_sibling() {
     let b = [sheet(0.), sheet(0.125)];
     let mut c = pieced(&b);
     c.plies[2].shapes[0].key = Some(Q);
-    check_missing(&b[0], &c, &[UnreadKind::NoSplicePly]);
+    check_missing(&b[0], &c, &[UnreadKind::InstructionPly]);
     c.plies[2].shapes[0].key = None;
     c.plies.remove(1);
     c.plies[0].pieces = vec![1];
-    check_missing(&b[0], &c, &[UnreadKind::NoSplicePly]);
+    check_missing(&b[0], &c, &[UnreadKind::InstructionPly]);
 }
 
 #[test]
@@ -222,14 +222,14 @@ fn a_piece_shared_by_two_parts_has_no_unique_area_formation() {
     assembly.extend(parts(&b[1]));
     assembly[0].children.push(Child::new(1, Frame::WORLD));
     let write = |opts: &WriteOptions| checked_parts(&assembly, &c, opts);
-    let cause = CompositeCause::NoSplicePly { area: 0 };
+    let cause = CompositeCause::InstructionPly { instruction: 0 };
     let w = write(&WriteOptions::default()).unwrap();
     assert_eq!(
         w.omitted,
         [(
             0,
             Omitted::Composite {
-                record: Record::NoSpliceArea(0),
+                record: Record::Instruction(0),
                 cause: cause.clone(),
             }
         )]
@@ -244,11 +244,11 @@ fn two_areas() -> String {
     let b = [sheet(0.), sheet(0.125)];
     let mut c = plate(&b);
     c.tables[0].sequences.reverse();
-    c.no_splice_areas.push(NoSpliceArea {
-        id: "second",
+    c.instructions.push(Instruction {
         target: Some(Q),
         outline: Some(outline(SECOND_RECTANGLE)),
         frame: Some(SECOND_FRAME),
+        ..Instruction::new(InstructionKind::NoSpliceArea, "second")
     });
     checked(&b[0], &c, &strict()).unwrap().into_parts().0.text
 }
@@ -306,12 +306,12 @@ fn an_overlap_area_on_q_is_not_a_second_owner() {
 fn a_missing_target_keeps_the_other_area_and_its_original_input_index() {
     let b = [sheet(0.), sheet(0.125)];
     let mut c = plate(&b);
-    c.no_splice_areas.insert(
+    c.instructions.insert(
         0,
-        NoSpliceArea {
+        Instruction {
             id: "missing",
             target: None,
-            ..c.no_splice_areas[0].clone()
+            ..c.instructions[0].clone()
         },
     );
     let w = checked(&b[0], &c, &WriteOptions::default()).unwrap();
@@ -320,15 +320,15 @@ fn a_missing_target_keeps_the_other_area_and_its_original_input_index() {
         [(
             0,
             Omitted::Composite {
-                record: Record::NoSpliceArea(0),
-                cause: CompositeCause::NoSplicePly { area: 0 },
+                record: Record::Instruction(0),
+                cause: CompositeCause::InstructionPly { instruction: 0 },
             }
         )]
     );
     assert!(
         w.needing
             .iter()
-            .any(|n| n.element == Element::NoSpliceArea { area: 1 })
+            .any(|n| n.element == Element::Instruction { instruction: 1 })
     );
     assert_q(&w.into_parts().0.text, ["P", "Q"], 1);
 }
@@ -341,7 +341,7 @@ fn check_missing(b: &Brep, c: &Composite<'_>, reasons: &[UnreadKind]) {
         .map(|(part, record)| {
             assert_eq!(*part, 0);
             let Omitted::Composite {
-                record: Record::NoSpliceArea(0),
+                record: Record::Instruction(0),
                 cause,
             } = record
             else {
@@ -375,15 +375,15 @@ fn every_missing_link_is_named_before_writing() {
         if mask & 1 != 0 {
             c.plies.pop();
             c.tables[0].sequences.pop();
-            reasons.push(UnreadKind::NoSplicePly);
+            reasons.push(UnreadKind::InstructionPly);
         }
         if mask & 2 != 0 {
-            c.no_splice_areas[0].outline = None;
-            reasons.push(UnreadKind::NoSpliceOutline);
+            c.instructions[0].outline = None;
+            reasons.push(UnreadKind::InstructionOutline);
         }
         if mask & 4 != 0 {
-            c.no_splice_areas[0].frame = None;
-            reasons.push(UnreadKind::NoSpliceFrame);
+            c.instructions[0].frame = None;
+            reasons.push(UnreadKind::InstructionFrame);
         }
         check_missing(&b[0], &c, &reasons);
     }
@@ -394,15 +394,15 @@ fn ambiguous_target_and_unwritable_location_leave_the_laminate_alone() {
     let b = [sheet(0.), sheet(0.125)];
     let mut c = plate(&b);
     c.plies[0].shapes[0].key = Some(Q);
-    check_missing(&b[0], &c, &[UnreadKind::NoSplicePly]);
+    check_missing(&b[0], &c, &[UnreadKind::InstructionPly]);
     c.plies[0].shapes[0].key = None;
-    let a = &mut c.no_splice_areas[0];
+    let a = &mut c.instructions[0];
     a.outline.as_mut().unwrap().segments.clear();
     a.frame.as_mut().unwrap().ref_direction = FRAME.axis;
     check_missing(
         &b[0],
         &c,
-        &[UnreadKind::NoSpliceOutline, UnreadKind::NoSpliceFrame],
+        &[UnreadKind::InstructionOutline, UnreadKind::InstructionFrame],
     );
 }
 
@@ -426,7 +426,7 @@ fn edition_three_lists_the_area_separately_or_refuses() {
     };
     assert_eq!(
         w.omitted,
-        [omitted(Record::Table(0)), omitted(Record::NoSpliceArea(0))]
+        [omitted(Record::Table(0)), omitted(Record::Instruction(0))]
     );
     assert_eq!(w.edition, Ap242Edition::Third);
     assert!(!w.into_parts().0.text.contains("NO_SPLICE_AREA"));

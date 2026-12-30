@@ -535,6 +535,14 @@ fn hostile_input_never_panics() {
             why: Broken::PitchTooCoarse
         })
     );
+    // by the unified minor diameter, 0.24 - 1.2269 / 5: that of the UNJ thread itself is positive
+    const { assert!(0.24 < unified::K_MINOR_EXTERNAL / 5.0 && 0.24 > unj::K_MINOR_EXTERNAL / 5.0) };
+    assert_eq!(
+        refused(0.24, 5.0, Class::B3),
+        Some(ThreadError::NotAThread {
+            why: Broken::PitchTooCoarse
+        })
+    );
     assert!(matches!(
         failure(&find(0.3, 30.0)),
         Some(ThreadError::NotFound { .. })

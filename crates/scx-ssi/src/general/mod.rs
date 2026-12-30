@@ -918,6 +918,7 @@ fn spindles_by(
         &pieces::kept_onto_knots(None, b, be, acc[1]),
     );
     let bar = within.mm().min(res.approx().mm());
+    let tol = coincident(res, acc[0], acc[1]).mm();
     let mut here = |a: &Surface, b: &Surface, pair: &SpindlePair| {
         let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
         let found = survey.candidates();
@@ -940,8 +941,8 @@ fn spindles_by(
             }
         }))
     };
-    let local =
-        local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    let local = local::Local::of(a, ae, b, be, tol, &[])
+        .and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
     let mut found = match local {
         Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
             .map_err(|e| l.error(e))?
@@ -1125,7 +1126,9 @@ fn moved_in(
         Some([a?, b?])
     };
     let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
-    let first = local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let first =
+        local::Local::of(a, ae, b, be, tol, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
     // Both surfaces move into the frame exactly, so what is proved in it is proved of the
     // surfaces given (row PF7345): into the first where they do, else into the finest they do.
     // But where a side kept a point stands off its stored place, both surfaces' displacements are
@@ -1157,7 +1160,7 @@ fn moved_in(
                 None => local::Room::of(s),
             };
             let rooms = room(a).zip(room(b));
-            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, &[ra, rb]));
+            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, tol, &[ra, rb]));
             l.and_then(|l| {
                 let at = into(&mut store, &l)?;
                 exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))

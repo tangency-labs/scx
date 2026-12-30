@@ -226,6 +226,49 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
     one(c, 5.0, [0.0, 359.0], &UP);
 }
 
+/// A diameter too large to store can still leave a small, measurable gap in the sketch.
+#[test]
+fn a_scaled_arc_closes_by_its_gap_in_millimetres() {
+    for (radius, scale) in [(10.0, 1.0), (1e308, 1e-307)] {
+        let got = arc_pieces(Point3::ORIGIN, radius, [0.0, 359.999], &UP, scale).unwrap();
+        let ArcPieces::Whole {
+            closed: Some(c), ..
+        } = got
+        else {
+            panic!("{radius} at {scale}: {got:?}")
+        };
+        assert!((c.gap - 0.000_174_532_925_2).abs() < 1e-13, "{c:?}");
+        assert_eq!(c.limit, 1e-3);
+    }
+}
+
+/// Squaring a tiny distance before applying the scale would lose the ends.
+#[test]
+fn a_scaled_arc_keeps_its_distinct_ends() {
+    for (radius, scale) in [(10.0, 1.0), (1e-230, 1e231), (1e308, 1e-307)] {
+        let got = arc_pieces(Point3::ORIGIN, radius, [0.0, 270.0], &UP, scale).unwrap();
+        assert!(matches!(got, ArcPieces::One(_)), "{got:?}");
+    }
+}
+
+/// Both sides of the centre-error comparison used to overflow and compare equal.
+#[test]
+fn a_scaled_arc_too_large_for_three_points_is_split() {
+    for (radius, scale) in [(1e18, 1.0), (1e308, 1e-290), (1e-230, 1e248)] {
+        let got = arc_pieces(Point3::ORIGIN, radius, [0.0, 270.0], &UP, scale).unwrap();
+        assert!(
+            matches!(
+                got,
+                ArcPieces::Halves {
+                    ends_lost: false,
+                    ..
+                }
+            ),
+            "{got:?}"
+        );
+    }
+}
+
 /// 2e-11 degrees across 0, one way round and the other: a short arc, never a circle, and one nearly
 /// whole, a circle where the gap is under 0.001 mm, with the gap told. The f64 nearest to
 /// 359.99999999998 is 2.0009e-11 short of 360.

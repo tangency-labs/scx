@@ -188,7 +188,7 @@ pub(crate) fn run_on(
         let id = edge.id();
         let (lo, hi) = spans_over(curve, interval);
         let piece = match Extent1d::new(lo, hi) {
-            Some(over) if over != curve.domain() => curve.trimmed(over).map(Arc::new),
+            Some(over) if over != curve.domain() => whole_piece(curve, over).map(Arc::new),
             _ => Ok(Arc::clone(curve)),
         };
         let piece = match piece {
@@ -521,7 +521,7 @@ pub(crate) fn radius_pass(
         Some(over) if over != curve.domain() => {
             // the piece's copy of the curve; the tests pay for their own walks
             pay((curve.points().len() / BLOCK) as u64, budget, stop)?;
-            match curve.trimmed(over) {
+            match whole_piece(curve, over) {
                 Ok(p) => Arc::new(p),
                 Err(_) => return Ok(false),
             }
@@ -593,5 +593,12 @@ pub(crate) fn spans_over<const D: usize>(curve: &NurbsCurve<D>, interval: Extent
     )
 }
 
+mod slice;
 #[cfg(test)]
 mod tests;
+pub(crate) fn whole_piece<const D: usize>(
+    c: &NurbsCurve<D>,
+    over: Extent1d,
+) -> Result<NurbsCurve<D>, scx_nurbs::NurbsError> {
+    slice::restrict(c, over).map_or_else(|| c.trimmed(over), Ok)
+}
