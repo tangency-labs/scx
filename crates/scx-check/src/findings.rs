@@ -1805,6 +1805,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             gaps::OpenGaps::Undecided,
             budget,
             cx.stop,
+            None,
         )?;
         let (mut list, mut undecided) = (found.list, found.undecided);
         list.sort_by_key(gaps::finding_key);
@@ -2107,7 +2108,7 @@ pub fn check_proved(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, proved, None, cx, scope)
+    checked(body, proved, None, cx, scope, None)
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (an operation's input, the body
@@ -2169,6 +2170,7 @@ pub fn check_since(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2211,6 +2213,7 @@ pub fn check_edit(
         }),
         cx,
         scope,
+        None,
     )
 }
 
@@ -2264,7 +2267,7 @@ pub fn check_feature(
                 pairs: Some(cross),
                 every_fold: true,
             };
-            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
+            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature, None)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
@@ -2379,6 +2382,15 @@ fn sort_taken(
     (asked, taken)
 }
 
+/// Keep the same full check for a preview, with no external proofs or feature scope.
+pub(crate) fn preview(
+    body: &Brep,
+    cx: &mut Cx<'_>,
+    pass: &mut crate::preview::Pass<'_>,
+) -> Result<Findings, CheckError> {
+    checked(body, &[], None, cx, Scope::Full, Some(pass))
+}
+
 /// [`check_proved`], and under [`Scope::Feature`] with an `edit` the gaps scoped to
 /// [`Brep::edges_since`], and with its `pairs` the face pairs of [`pairs_since`].
 fn checked(
@@ -2387,6 +2399,7 @@ fn checked(
     edit: Option<Edit<'_>>,
     cx: &mut Cx<'_>,
     scope: Scope,
+    mut pass: Option<&mut crate::preview::Pass<'_>>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
@@ -2439,6 +2452,7 @@ fn checked(
             open,
             budget,
             cx.stop,
+            pass.as_deref_mut(),
         )?;
         let mut unchecked: Vec<(Entity, Owed)> = found
             .unchecked
@@ -2457,7 +2471,14 @@ fn checked(
         let twins = clearance::edges(body, budget, cx.stop)?;
         let chained = clearance::chains(body, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        let order = radial::run(
+            body,
+            scope,
+            cx.settings.proofs,
+            budget,
+            cx.stop,
+            pass.as_deref_mut(),
+        )?;
         unchecked.extend(
             order
                 .unchecked
@@ -2472,7 +2493,7 @@ fn checked(
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
-        let unnested = nest_loops::run(body, budget, cx.stop)?;
+        let unnested = nest_loops::run(body, budget, cx.stop, pass)?;
         list.extend(found.list);
         list.extend(clear.list);
         list.extend(twins.list);
