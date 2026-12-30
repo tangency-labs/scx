@@ -390,7 +390,7 @@ fn arrows(n: &Net, q: &NurbsCurve<3>, col: usize, pen: [X; 2]) -> Option<(I, I)>
     Some((iv(slope) * iv(wt), iv(magnitude) / iv(slope)))
 }
 // A clipped projection is only a sufficient bound. Both orders share
-// one limited attempt and leave a reserve for the usual intersector.
+// one capped attempt, charged even on a short grant.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -401,13 +401,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !limit.is_finite() || limit <= 0. {
+    if !limit.is_finite() || limit <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = trial(a, b, shared, limit, zone, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|()| share.used() <= WORK)
+    ok.filter(|()| share.used() <= share.limit())
 }
 fn trial(
     a: Face<'_>,
