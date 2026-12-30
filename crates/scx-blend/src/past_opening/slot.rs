@@ -2062,8 +2062,15 @@ impl Reader<'_> {
                 let Way::Turn { centre, axis, .. } = way else {
                     continue;
                 };
-                let (middle, _, _) = Way::arms(p, centre, axis);
-                let (middle, r) = (flat(middle), (*from - *c).length());
+                let (arm, x, y) = Way::arms(p, centre, axis);
+                let (middle, r) = (flat(arm), (*from - *c).length());
+                // the way from `p` goes on between the walls only, not to the circle's far side
+                let half = 0.5 * (t0 + t1);
+                let between = |at: Point2| {
+                    let v = o + u * at.x + up * at.y - arm;
+                    let t = half + wrapped(fmath::atan2(v.dot(y), v.dot(x)) - half);
+                    t > t0.min(t1) && t < t0.max(t1)
+                };
                 let far = (flat(p) - middle).length();
                 let Some(d) = (*c - middle).normalized().map(Vec2::from) else {
                     continue;
@@ -2077,7 +2084,7 @@ impl Reader<'_> {
                     } else {
                         off.length() - r
                     };
-                    below |= over && deep > fine;
+                    below |= over && deep > fine && between(at);
                 }
             }
             for f in &highest {

@@ -186,9 +186,14 @@ fn the_far_side_of_a_pocket_is_measured_all_along_it() {
     assert!(out.is_empty(), "{out:#?}");
 }
 
-/// The same at a convex edge, a disc's rim, over a slot in its top and a flat cut into its side.
+/// The same at a convex edge, a disc's rim, over a slot in its top and a flat cut into its side. And beside
+/// a notch with a hollow floor that the blend does not come down to.
 #[test]
 fn a_rim_blend_goes_on_over_a_slot_and_a_flat() {
+    let mut hollow = cylinder([25.0, 0.0, -1.0], [0.0, 0.0, 1.0], 10.0, 12.0);
+    for y in [4.0, -24.0] {
+        hollow = cut(&hollow, &block([10.0, y, -2.0], [30.0, 20.0, 14.0]));
+    }
     let mut out = Vec::new();
     for deg in [0.0, 30.0, 180.0] {
         let disc = upright(0.0, [20.0; 2], 10.0, deg);
@@ -196,6 +201,7 @@ fn a_rim_blend_goes_on_over_a_slot_and_a_flat() {
         for (case, win) in [
             ("slot", block([10.0, -8.0, 8.5], [20.0, 16.0, 5.0])),
             ("flat", block([19.0, -5.0, -1.0], [5.0, 10.0, 20.0])),
+            ("hollow", hollow.clone()),
         ] {
             let case = format!("{case}, seam {deg}");
             out.extend(faults(&case, (&disc, &win), RIM, &asks));
