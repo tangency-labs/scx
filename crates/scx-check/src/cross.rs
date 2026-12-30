@@ -898,6 +898,7 @@ mod necked;
 mod node;
 mod opposite;
 mod parted;
+mod quadratic_joint;
 mod rims;
 mod ruling;
 mod shallow;
@@ -3436,6 +3437,23 @@ fn pair<'n, 'b: 'n>(
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
+    }
+    if !check_contact
+        && apart
+        && tied.is_none()
+        && let [edge] = shared.as_slice()
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Nurbs(_), Surface::Nurbs(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            quadratic_joint::separate(a, b, *edge, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
     }
     // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
     // "A procedural face's net"; row PF4833).
