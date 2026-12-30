@@ -51,9 +51,10 @@
 //! angle in `[-pi/2, pi/2]`, a lobe is a rational quartic in `t` on `[-1, 1]`; its two
 //! Bezier pieces on `[-1, 0]` and `[0, 1]` have positive weights (the whole interval's do
 //! not: they vanish at its interior control points), so a lobe is one NURBS of degree four
-//! with nine control points. (Where a piece's weights are not all certainly positive the pair
+//! with nine control points before subdivision. A thin tee gets a shorter span at each end
+//! (see [`lobe`]). Where a piece's weights are not all certainly positive the pair
 //! is [`Closed::General`]; the oblique tee's weight has a `sin(phi)` term, so its two ends,
-//! both the node, carry different weights.)
+//! both the node, carry different weights.
 //!
 //! **Certified, not toleranced.** The class is decided exactly on the input doubles
 //! ([`Expansion`]): the axis's squared distance from the centre (or between the axes) equals
@@ -484,12 +485,17 @@ fn spans(
     };
     let mut cuts = vec![-1.0, 1.0];
     for (n, k) in clip.sides().into_iter().chain(tube.iter().copied()) {
-        for (piece, lo) in [(0..5, -1.0), (4..9, 0.0)] {
-            let f: Vec<f64> = piece
-                .clone()
-                .filter_map(|i| Some(n.dot(Vec3::from(*wp.get(i)?)) + k * w.get(i)?))
+        // Each inner knot has multiplicity four, so every span is a Bezier piece.
+        for i in c.knot_vector().span_indices() {
+            let lo = *c.knots().get(i)?;
+            let hi = *c.knots().get(i + 1)?;
+            let f: Vec<f64> = wp
+                .get(i - 4..=i)?
+                .iter()
+                .zip(w.get(i - 4..=i)?)
+                .map(|(&p, &weight)| n.dot(Vec3::from(p)) + k * weight)
                 .collect();
-            let roots = bernstein_roots(&f, lo, lo + 1.0, RootLimits::DEFAULT);
+            let roots = bernstein_roots(&f, lo, hi, RootLimits::DEFAULT);
             if !roots.isolated {
                 return None;
             }
@@ -541,6 +547,21 @@ const CONTROLS: [[f64; 5]; 5] = [
 /// The most a lobe's weight at its middle and at its ends may differ by, as a factor, before its
 /// halves are reparametrised ([`lobe`]).
 const EVEN: f64 = 32.0;
+
+/// Both pieces of a quartic at `t`, sharing their join. Work in homogeneous
+/// intervals so de Casteljau's rounding enters the same bound as the input controls.
+fn subdivide([a, b, c, d, e]: [[Ivl; 4]; 5], t: f64) -> [[Ivl; 4]; 9] {
+    let mix = |mut p: [Ivl; 4], q: [Ivl; 4]| {
+        for (x, y) in p.iter_mut().zip(q) {
+            *x = x.times_point(1.0 - t) + y.times_point(t);
+        }
+        p
+    };
+    let (ab, bc, cd, de) = (mix(a, b), mix(b, c), mix(c, d), mix(d, e));
+    let (abc, bcd, cde) = (mix(ab, bc), mix(bc, cd), mix(cd, de));
+    let (left, right) = (mix(abc, bcd), mix(bcd, cde));
+    [a, ab, abc, left, mix(left, right), right, cde, de, e]
+}
 
 /// The lobe through `psi` in `[-pi/2, pi/2]` (`phi = psi`, or `psi + pi` for the
 /// `second`), run backwards (`psi` to `-psi`) when `flip`: a NURBS of degree four on
@@ -623,8 +644,27 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
         let last = homogeneous.last_mut()?;
         last[3] = last[3].hull(first);
     }
-    let mut points = Vec::with_capacity(9);
-    let mut weights = Vec::with_capacity(9);
+    let mut knots = vec![-1.0; 5];
+    // On a thin tee the first pole past the node stands O(sqrt(R / (R-r)))
+    // radii away. Even after reparametrising, a seam crossing can fall entirely
+    // between the first two samples of a span, and the pole inflates the box
+    // used to check speed. Give each end its own span of width 1/rho. Its
+    // first pole is now nearer by another factor of rho on top of the weight
+    // ratio 1/rho. Both cuts are dyadic and leave the parameter unchanged.
+    if halves > 1.0 {
+        let step = 1.0 / halves;
+        let left = subdivide(homogeneous.get(..5)?.try_into().ok()?, step);
+        let right = subdivide(homogeneous.get(4..)?.try_into().ok()?, 1.0 - step);
+        homogeneous = left.into_iter().chain(right.into_iter().skip(1)).collect();
+        knots.extend([step - 1.0; 4]);
+        knots.extend([0.0; 4]);
+        knots.extend([1.0 - step; 4]);
+    } else {
+        knots.extend([0.0; 4]);
+    }
+    knots.extend([1.0; 5]);
+    let mut points = Vec::with_capacity(homogeneous.len());
+    let mut weights = Vec::with_capacity(homogeneous.len());
     let (mut delta, mut eta) = (0.0_f64, 0.0_f64);
     for [x, y, z, w] in homogeneous {
         if !w.is_positive() {
@@ -669,9 +709,6 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     {
         *last = first;
     }
-    let mut knots = vec![-1.0; 5];
-    knots.extend([0.0; 4]);
-    knots.extend([1.0; 5]);
     let curve = NurbsCurve::new(KnotVector::new(4, knots).ok()?, points, Some(weights)).ok()?;
     Some((curve, bound, halves))
 }

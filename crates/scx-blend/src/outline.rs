@@ -437,6 +437,30 @@ pub(crate) fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
     line_edge_within(body, e, CURVE_TOL)
 }
 
+/// [`line_edge`], with `each` asked before each pole of a spline is read ([`Curve::line_within_paid`]).
+///
+/// # Errors
+///
+/// `each`'s, at once.
+pub(crate) fn line_edge_paid<E>(
+    body: &Brep,
+    e: EdgeId,
+    each: impl FnMut() -> Result<(), E>,
+) -> Result<Option<(Line, [Point3; 2])>, E> {
+    let Some(ed) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(None);
+    };
+    let ends = [ed.start().point(), ed.end().point()];
+    if let Curve::Line(l) = curve {
+        return Ok(Some((*l, ends)));
+    }
+    let read = curve.line_within_paid(*interval, CURVE_TOL, each)?;
+    Ok(read.and_then(|(o, du)| Some((Line::new(o, du).ok()?, ends))))
+}
+
 /// [`line_edge`] within `tol`: for the edges of a face that itself is read as its plane within it.
 fn line_edge_within(body: &Brep, e: EdgeId, tol: f64) -> Option<(Line, [Point3; 2])> {
     let ed = body.edge(e)?;

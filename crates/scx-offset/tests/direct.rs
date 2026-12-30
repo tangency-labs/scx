@@ -19,6 +19,7 @@ use scx_surface::{Surface, blend::Section};
 
 mod apex;
 mod arc;
+mod ball_end;
 mod band_end;
 mod bar;
 mod blend_end;
@@ -5587,10 +5588,10 @@ fn a_pocket_wall_opens_through_a_leaning_or_a_round_side() {
     }
 }
 
-/// Every face held as a NURBS net. With promotion off no net may be read as a plane: the direct
-/// move says that it cannot tell, and no body is made.
+/// Every face held as a NURBS net. With promotion off the body made keeps them, and it is the same
+/// body (issue #1252).
 #[test]
-fn a_pocket_wall_of_nets_opens_where_it_may_be_read_as_a_plane() {
+fn a_pocket_wall_of_nets_opens_and_keeps_its_nets_with_promotion_off() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -5602,19 +5603,11 @@ fn a_pocket_wall_of_nets_opens_where_it_may_be_read_as_a_plane() {
         let settings = cx.settings.with_geometry_promotion_disabled(true);
         let mut plain = Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
         for by in [16., 50.] {
-            let refused = direct::move_faces(&b, &[wall], Motion::Offset(mm(-by)), &mut plain)
-                .map(|made| made.body.faces().len());
-            assert!(
-                matches!(
-                    &refused,
-                    Err(scx_offset::OffsetError::Local(
-                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
-                            scx_local::MoveRefusal::PassesAsNet { .. }
-                        ))
-                    ))
-                ),
-                "{by}: {refused:?}"
-            );
+            let made = direct::move_faces(&b, &[wall], Motion::Offset(mm(-by)), &mut plain);
+            let made = made.unwrap().body;
+            assert!((valid(&made, &mut plain) - open).abs() < 1e-7, "{by}");
+            let nets = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+            assert!(made.faces().all(nets), "{by}");
         }
     }
 }

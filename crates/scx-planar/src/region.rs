@@ -4,6 +4,7 @@
 //! loop is.
 
 use core::convert::Infallible;
+use std::collections::BTreeMap;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
@@ -16,7 +17,7 @@ use crate::contact::{Contact, Shape, contact, corner_at, joint_reach, point_apar
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
-use crate::winding::{orientation, signed_area, winding};
+use crate::winding::{orientation, signed_area, winding, winding_paid};
 
 /// A closed loop: each segment ends exactly where the next (cyclically) starts.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,11 +61,6 @@ impl Loop {
             .iter()
             .flat_map(move |s| (0..samples_per_segment).map(move |k| s.point_at(k as f64 / denom)))
     }
-
-    /// The number of turns it makes about `p` counter-clockwise, for a point off it.
-    fn winding(&self, p: Point2) -> Option<i64> {
-        winding(&self.segments, p)
-    }
 }
 
 /// Where a point lies against a region.
@@ -81,10 +77,37 @@ pub enum Place {
 /// An end of a line as [`Region::holds_lines`] holds it: where, its name, and whether it is
 /// a joint of the loops.
 #[derive(Clone, Copy)]
-struct End {
-    at: Point2,
-    name: u32,
-    joint: bool,
+pub(crate) struct End {
+    pub(crate) at: Point2,
+    pub(crate) name: u32,
+    pub(crate) joint: bool,
+}
+
+/// The distances asked between two calls of `pay` in [`held_ends`], and how many are one unit.
+const NEAR: usize = 1024;
+const NEAR_UNIT: u64 = 64;
+/// The pairs held against each other between two calls of `pay` in [`Region::holds_ends`], a unit each.
+const HELD: usize = 64;
+
+/// The steps of a plain walk since `pay` was last asked: it is at each [`NEAR`] of them, one unit for
+/// [`NEAR_UNIT`]. Kept from one walk to the next, so many short ones are asked for as one long one.
+#[derive(Default)]
+pub(crate) struct Pace(usize);
+
+impl Pace {
+    /// One step more.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(crate) fn step<E>(&mut self, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
+        self.0 += 1;
+        if self.0 < NEAR {
+            return Ok(());
+        }
+        self.0 = 0;
+        pay(NEAR as u64 / NEAR_UNIT)
+    }
 }
 
 /// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
@@ -92,57 +115,87 @@ struct End {
 /// each other, or through others of that name, are one: held at the loops' joint where one of them
 /// is on it, else at the least of their points, by x and then y. `None` where that is not one
 /// place: an end near two joints, or one further than `res` from where it would be held.
-fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
-    /// An end as given: where, its name, and the loops' joint it is on.
-    type Given = (Point2, u32, Option<Point2>);
+///
+/// Each end is held against each joint, and against the others of its name once.
+///
+/// # Errors
+///
+/// `pay`'s, asked before each [`NEAR`] distances.
+pub(crate) fn held_ends<E>(
+    loops: &[Segment],
+    lines: &[InnerLine],
+    res: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Vec<[End; 2]>>, E> {
+    /// An end as given: where, the loops' joint it is on, and its place among the ends.
+    type Given = (Point2, Option<Point2>, usize);
     let near = |a: Point2, b: Point2| a.distance(b) <= res;
-    let given = |at: Point2, name: u32, on_loop: bool| -> Option<Given> {
-        let mut joints = loops
-            .iter()
-            .flat_map(|s| [s.start(), s.end()])
-            .filter(|&p| on_loop && near(p, at));
-        let joint = joints.next();
-        joints
-            .all(|p| Some(p) == joint)
-            .then_some((at, name, joint))
-    };
-    let mut all = Vec::with_capacity(lines.len());
-    for l in lines {
+    let mut names: BTreeMap<u32, Vec<Given>> = BTreeMap::new();
+    let ends = lines.iter().flat_map(|l| {
         let ([a, b], [m, n], [p, q]) = (l.ends, l.names, l.on_loop);
-        all.push([given(a, m, p)?, given(b, n, q)?]);
-    }
-    let held = |one: Given| -> Option<End> {
-        let mut cluster = vec![one];
-        let mut left: Vec<Given> = all.iter().flatten().copied().collect();
-        left.retain(|o| o.1 == one.1);
-        loop {
-            let (more, rest): (Vec<Given>, Vec<Given>) = left
-                .into_iter()
-                .partition(|o| cluster.iter().any(|c| near(c.0, o.0)));
-            if more.is_empty() {
-                break;
+        [(a, m, p), (b, n, q)]
+    });
+    for (i, (at, name, on_loop)) in ends.enumerate() {
+        let mut joint: Option<Point2> = None;
+        for some in loops.chunks(NEAR).filter(|_| on_loop) {
+            pay(2 * some.len() as u64 / NEAR_UNIT)?;
+            for p in some.iter().flat_map(|s| [s.start(), s.end()]) {
+                if near(p, at) && *joint.get_or_insert(p) != p {
+                    return Ok(None);
+                }
             }
-            cluster.extend(more);
-            left = rest;
         }
-        let least = |a: Point2, b: Point2| {
-            let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
-            if order.is_gt() { b } else { a }
-        };
-        let mut joints = cluster.iter().filter_map(|o| o.2);
-        let at = match joints.next() {
-            Some(j) => joints.all(|k| k == j).then_some(j)?,
-            None => cluster.iter().map(|o| o.0).fold(one.0, least),
-        };
-        cluster.iter().all(|o| near(o.0, at)).then_some(End {
-            at,
-            name: one.1,
-            joint: one.2.is_some(),
-        })
+        names.entry(name).or_default().push((at, joint, i));
+    }
+    let mut held: Vec<Option<End>> = vec![None; 2 * lines.len()];
+    for (name, mut left) in names {
+        while let Some(first) = left.pop() {
+            // all that hang together with it, each asked once what is near it
+            let mut cluster = vec![first];
+            let mut asked = 0;
+            while let Some(&(from, ..)) = cluster.get(asked) {
+                asked += 1;
+                let mut rest = Vec::with_capacity(left.len());
+                for some in left.chunks(NEAR) {
+                    pay(some.len() as u64 / NEAR_UNIT)?;
+                    for &o in some {
+                        let to = if near(from, o.0) {
+                            &mut cluster
+                        } else {
+                            &mut rest
+                        };
+                        to.push(o);
+                    }
+                }
+                left = rest;
+            }
+            pay(cluster.len() as u64 / NEAR_UNIT)?;
+            let least = |a: Point2, b: Point2| {
+                let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+                if order.is_gt() { b } else { a }
+            };
+            let mut joints = cluster.iter().filter_map(|o| o.1);
+            let at = match joints.next() {
+                Some(j) if joints.all(|k| k == j) => j,
+                Some(_) => return Ok(None),
+                None => cluster.iter().map(|o| o.0).fold(first.0, least),
+            };
+            for (p, joint, i) in cluster {
+                if !near(p, at) {
+                    return Ok(None);
+                }
+                if let Some(end) = held.get_mut(i) {
+                    let joint = joint.is_some();
+                    *end = Some(End { at, name, joint });
+                }
+            }
+        }
+    }
+    let two = |two: &[Option<End>]| match *two {
+        [Some(a), Some(b)] => Some([a, b]),
+        _ => None,
     };
-    all.iter()
-        .map(|&[a, b]| Some([held(a)?, held(b)?]))
-        .collect()
+    Ok(held.chunks(2).map(two).collect())
 }
 
 /// A straight line drawn inside a region ([`Region::holds_lines`]), bounding nothing. It may
@@ -753,6 +806,21 @@ impl Region {
     /// its left. A region with no pinch has one walk per loop, its segments in order.
     #[must_use]
     pub fn walks(&self) -> Vec<Vec<SegmentRef>> {
+        let mut free = |_| Ok::<(), Infallible>(());
+        let Ok(walks) = self.walks_paced(&mut Pace::default(), &mut free);
+        walks
+    }
+
+    /// [`Region::walks`], each segment a step of `pace`.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(crate) fn walks_paced<E>(
+        &self,
+        pace: &mut Pace,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<Vec<SegmentRef>>, E> {
         let loops: Vec<&[Segment]> = core::iter::once(self.outer.segments.as_slice())
             .chain(self.holes.iter().map(|h| h.segments.as_slice()))
             .collect();
@@ -763,7 +831,25 @@ impl Region {
                 LoopId::Hole(l - 1)
             }
         };
-        let mut used: Vec<Vec<bool>> = loops.iter().map(|l| vec![false; l.len()]).collect();
+        // At a pinch, after the segment that arrives comes the one that leaves next to it.
+        let mut onward = BTreeMap::new();
+        for rays in &self.rays {
+            for (i, r) in rays.iter().enumerate() {
+                pace.step(pay)?;
+                let next = rays.get((i + rays.len() - 1) % rays.len());
+                if let Some(next) = next.filter(|n| !r.leaving && n.leaving) {
+                    let next = (next.in_loop, next.segment);
+                    onward.entry((r.in_loop, r.segment)).or_insert(next);
+                }
+            }
+        }
+        let mut used: Vec<Vec<bool>> = Vec::with_capacity(loops.len());
+        let mut total = 0;
+        for l in &loops {
+            pace.step(pay)?;
+            used.push(vec![false; l.len()]);
+            total += l.len();
+        }
         let mut walks = Vec::new();
         for (l, segs) in loops.iter().enumerate() {
             if segs.is_empty() || used.get(l).and_then(|u| u.first()).copied().unwrap_or(true) {
@@ -773,8 +859,8 @@ impl Region {
             let mut cur = start;
             let mut walk = Vec::new();
             // every segment once: the walk ends back at its start
-            let total: usize = loops.iter().map(|l| l.len()).sum();
             for _ in 0..total {
+                pace.step(pay)?;
                 if let Some(u) = used.get_mut(cur.0).and_then(|u| u.get_mut(cur.1)) {
                     *u = true;
                 }
@@ -783,20 +869,9 @@ impl Region {
                     segment: cur.1,
                 });
                 let n = loops.get(cur.0).map_or(1, |l| l.len().max(1));
-                let end = loops
-                    .get(cur.0)
-                    .and_then(|l| l.get(cur.1))
-                    .map(Segment::end);
-                let at = end.and_then(|e| self.pinches.iter().position(|&p| p == e));
-                let next = at
-                    .and_then(|k| self.rays.get(k))
-                    .and_then(|rays| {
-                        let i = rays
-                            .iter()
-                            .position(|r| !r.leaving && r.in_loop == cur.0 && r.segment == cur.1)?;
-                        let r = rays.get((i + rays.len() - 1) % rays.len())?;
-                        r.leaving.then_some((r.in_loop, r.segment))
-                    })
+                let next = onward
+                    .get(&cur)
+                    .copied()
                     .unwrap_or((cur.0, (cur.1 + 1) % n));
                 if next == start {
                     break;
@@ -805,7 +880,7 @@ impl Region {
             }
             walks.push(walk);
         }
-        walks
+        Ok(walks)
     }
 
     /// The region, when it has no pinch: for an operation that holds each loop apart from
@@ -952,13 +1027,35 @@ impl Region {
             .chain(&self.holes)
             .flat_map(|l| l.segments().iter().copied())
             .collect();
-        let Some(ends) = held_ends(&loops, lines, res) else {
+        let mut free = |_| Ok::<(), Infallible>(());
+        let Ok(ends) = held_ends(&loops, lines, res, &mut free);
+        let Some(ends) = ends else {
             return false;
         };
+        let Ok(held) = self.holds_ends(&loops, lines, &ends, &mut free);
+        held
+    }
+
+    /// [`Region::holds_lines`] with the `ends` that [`held_ends`] gave for the `lines` beside the
+    /// region's segments `loops`.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, asked before each [`HELD`] pairs of a line with a segment or another line, a unit for
+    /// each. That is the price of the few times more a segment is gone over to place the line inside:
+    /// there it is asked for nothing, after each [`NEAR`] of them.
+    pub(crate) fn holds_ends<E>(
+        &self,
+        loops: &[Segment],
+        lines: &[InnerLine],
+        ends: &[[End; 2]],
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let res = self.resolution.zone().mm();
         let held: Vec<([End; 2], Segment, f64)> = lines
             .iter()
             .zip(ends)
-            .map(|(l, two)| {
+            .map(|(l, &two)| {
                 let ([a, b], [from, to]) = (l.ends, two);
                 // past the rounding of the distances
                 let moved = from.at.distance(a).max(to.at.distance(b));
@@ -991,30 +1088,63 @@ impl Region {
             let off = off + 8.0 * f64::EPSILON * size;
             contact(&Shape::new(&rest), &Shape::new(other), &[], off) == Contact::Apart
         };
-        held.iter().enumerate().all(|(i, (ends, line, off))| {
+        for (i, (ends, line, off)) in held.iter().enumerate() {
             let shared = |with: &dyn Fn(&End) -> bool| -> Vec<Point2> {
                 ends.iter().filter(|e| with(e)).map(|e| e.at).collect()
             };
-            loops.iter().all(|s| {
-                let on = shared(&|e| e.joint && (e.at == s.start() || e.at == s.end()));
-                apart(line, s, &on, *off) && clear(line, s, &on, *off)
-            }) && held.iter().skip(i + 1).all(|(others, other, more)| {
-                let one = |e: &End, o: &End| e.name == o.name && e.at == o.at;
-                let on = shared(&|e| others.iter().any(|o| one(e, o)));
-                let off = off + more;
-                // both ways round: the same answer whichever is given first
-                apart(line, other, &on, off)
-                    && clear(line, other, &on, off)
-                    && clear(other, line, &on, off)
-            }) && self.classify_within(line.point_at(0.5), res + off) == Ok(Place::Inside)
-        })
+            for some in loops.chunks(HELD) {
+                pay(some.len() as u64)?;
+                if !some.iter().all(|s| {
+                    let on = shared(&|e| e.joint && (e.at == s.start() || e.at == s.end()));
+                    apart(line, s, &on, *off) && clear(line, s, &on, *off)
+                }) {
+                    return Ok(false);
+                }
+            }
+            for some in held.get(i + 1..).unwrap_or_default().chunks(HELD) {
+                pay(some.len() as u64)?;
+                if !some.iter().all(|(others, other, more)| {
+                    let one = |e: &End, o: &End| e.name == o.name && e.at == o.at;
+                    let on = shared(&|e| others.iter().any(|o| one(e, o)));
+                    let off = off + more;
+                    // both ways round: the same answer whichever is given first
+                    apart(line, other, &on, off)
+                        && clear(line, other, &on, off)
+                        && clear(other, line, &on, off)
+                }) {
+                    return Ok(false);
+                }
+            }
+            let mut pace = Pace::default();
+            let mut poll = || pace.step(&mut |_| pay(0));
+            if self.classify_polled(line.point_at(0.5), res + off, &mut poll)? != Ok(Place::Inside)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:
     /// [`Place::Boundary`] unless `p` is proved more than `r` from every segment.
     pub(crate) fn classify_within(&self, p: Point2, r: f64) -> Result<Place, PlanarError> {
+        let Ok(place) = self.classify_polled(p, r, &mut || Ok::<(), Infallible>(()));
+        place
+    }
+
+    /// [`Region::classify_within`], with `poll` asked before each segment it goes over.
+    ///
+    /// # Errors
+    ///
+    /// `poll`'s; the place's own are inside.
+    fn classify_polled<E>(
+        &self,
+        p: Point2,
+        r: f64,
+        poll: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Place, PlanarError>, E> {
         if !(p.x.is_finite() && p.y.is_finite()) {
-            return Err(PlanarError::PointNotFinite);
+            return Ok(Err(PlanarError::PointNotFinite));
         }
         let ip = IP::exact(p);
         let res = Iv::exact(r);
@@ -1024,36 +1154,40 @@ impl Region {
         if let [s @ Segment::Circle { centre, radius, .. }] = self.outer.segments.as_slice()
             && self.holes.is_empty()
         {
-            return match crate::contact::circle_position(ip, s.start(), *centre, *radius, res) {
+            let at = crate::contact::circle_position(ip, s.start(), *centre, *radius, res);
+            return Ok(match at {
                 None => Ok(Place::Boundary),
                 Some(Verdict::Yes) => Ok(Place::Inside),
                 Some(Verdict::No) => Ok(Place::Outside),
                 Some(Verdict::Undecided) => Err(PlanarError::Undecided {
                     in_loop: LoopId::Outer,
                 }),
-            };
+            });
         }
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {
+                poll()?;
                 if line_box_far(s, p, r) {
                     continue;
                 }
                 if point_apart(ip, &Shape::new(s), res) != Verdict::Yes {
-                    return Ok(Place::Boundary);
+                    return Ok(Ok(Place::Boundary));
                 }
             }
         }
-        let wind = |l: &Loop, id| l.winding(p).ok_or(PlanarError::Undecided { in_loop: id });
-        if wind(&self.outer, LoopId::Outer)? == 0 {
-            return Ok(Place::Outside);
-        }
-        for (i, h) in self.holes.iter().enumerate() {
-            if wind(h, LoopId::Hole(i))? != 0 {
-                return Ok(Place::Outside);
+        // Outside the outer loop, or inside a hole: the first loop that says so, or is undecided.
+        let holes = self.holes.iter().enumerate();
+        let holes = holes.map(|(i, h)| (h, LoopId::Hole(i)));
+        for (l, in_loop) in core::iter::once((&self.outer, LoopId::Outer)).chain(holes) {
+            let Some(turns) = winding_paid(&l.segments, p, |_| poll())? else {
+                return Ok(Err(PlanarError::Undecided { in_loop }));
+            };
+            if (turns == 0) == (in_loop == LoopId::Outer) {
+                return Ok(Ok(Place::Outside));
             }
         }
-        Ok(Place::Inside)
+        Ok(Ok(Place::Inside))
     }
 }
 

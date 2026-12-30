@@ -73,6 +73,8 @@ pub mod control_spline;
 mod cross;
 mod curve_regions;
 mod drawn;
+mod drawn_lines;
+mod drawn_touches;
 mod ellipse_arc;
 mod erode;
 pub mod error;
@@ -111,6 +113,7 @@ mod sources;
 pub mod spline;
 mod stack;
 pub mod tidy;
+mod touch_gap;
 mod touch_split;
 mod transform;
 mod winding;
@@ -142,6 +145,7 @@ pub use curve_regions::{
     regions_in_frame_paid,
 };
 pub use drawn::{Drawn, LobeJoint, LobeRay};
+pub use drawn_lines::{LineEnd, LinedStep, LinedWalks, LinesFault, MAX_LINE_PAIRS, outline_region};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
@@ -209,4 +213,5 @@ pub use transform::{
 };
 pub use winding::{
     orientation as loop_orientation, signed_area as loop_signed_area, winding as loop_winding,
+    winding_paid as loop_winding_paid,
 };

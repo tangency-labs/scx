@@ -11,8 +11,9 @@
 
 use scx_brep::Face;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
 
 use crate::error::{BodyqDefect, BodyqError};
 
@@ -42,4 +43,33 @@ pub fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
     let (lo, hi) = (bx.min(), bx.max());
     let part = |c: f64, a: f64, b: f64| Ivl::from(c) * Ivl::new(a, b);
     part(d.x, lo.x, hi.x) + part(d.y, lo.y, hi.y) + part(d.z, lo.z, hi.z)
+}
+
+/// An interval holding `d . p` for every point `p` of a cylinder's or a cone's face, by its axis:
+/// the heights the face has along it, and about it the whole circle there. `None` for a face on
+/// any other surface, or with no uv box.
+///
+/// It is tight where `d` is near the axis, however the body lies: [`face_range_along`] adds up
+/// what each coordinate may be, so of a rod standing on a plate at an angle to the coordinates it
+/// says that the rod reaches into the plate (issue 1059). Across the axis that one is the tighter
+/// for a part of a turn.
+#[must_use]
+pub fn round_range_along(face: Face<'_>, d: Vec3) -> Option<Ivl> {
+    let (frame, sense, radius, slope) = match face.surface() {
+        Surface::Cylinder(c) => (c.frame(), c.sense(), c.radius(), 0.0),
+        Surface::Cone(c) => (c.frame(), c.sense(), c.radius(), c.slope()),
+        _ => return None,
+    };
+    let dot = |w: Vec3| {
+        let part = |a: f64, b: f64| Ivl::from(a) * Ivl::from(b);
+        part(d.x, w.x) + part(d.y, w.y) + part(d.z, w.z)
+    };
+    let uv = face.uv_box()?;
+    let v = Ivl::new(uv.min().y, uv.max().y);
+    // The heights of a face turned inside out run down its frame's axis.
+    let up = v * Ivl::from(sense.sign());
+    let widest = (Ivl::from(radius.mm()) + Ivl::from(slope) * v).mag();
+    let across = dot(frame.x().into()).square() + dot(frame.y().into()).square();
+    let about = round_up(widest * across.sqrt().hi);
+    Some(dot(frame.origin().to_vec()) + dot(frame.z().into()) * up + Ivl::new(-about, about))
 }

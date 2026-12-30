@@ -101,6 +101,12 @@ fn reach(body: &Brep, about: Point3) -> f64 {
     })
 }
 
+/// [`Estimate::reached`]: where the error holds what a trim may pass by an estimate alone it is never
+/// said to be reached, however small that is beside the body.
+fn reached(accuracy: RelAccuracy, value: f64, error: f64, owed: Option<Owed>) -> bool {
+    owed != Some(Owed::MissedRun) && accuracy.holds(value, error)
+}
+
 /// The volume enclosed by the solid regions, with its error estimate: the integration's own.
 /// What the operations that made the body left out of it is [`Mass::removed`] and
 /// [`Mass::removed_owed`], or the body's own `Brep::removed` and `Brep::noted`.
@@ -155,7 +161,7 @@ pub fn volume(
     Ok(Estimate {
         value,
         error,
-        reached: accuracy.holds(value, error),
+        reached: reached(accuracy, value, error, owed),
         edges: 0.0,
         gaps_proved,
         rounding_estimated,
@@ -225,7 +231,7 @@ pub fn area(
     Ok(Estimate {
         value,
         error,
-        reached: accuracy.holds(value, error),
+        reached: reached(accuracy, value, error, owed),
         edges,
         gaps_proved,
         rounding_estimated: false,
@@ -251,7 +257,7 @@ pub fn face_area(
     Ok(Estimate {
         value: r.value[0],
         error: r.error[0],
-        reached: accuracy.holds(r.value[0], r.error[0]),
+        reached: reached(accuracy, r.value[0], r.error[0], r.owed),
         edges: r.edges,
         gaps_proved: r.gaps_proved,
         rounding_estimated: false,
@@ -284,7 +290,7 @@ pub fn face_area_moment(
     let area = Estimate {
         value: r.value[0],
         error: r.error[0],
-        reached: accuracy.holds(r.value[0], r.error[0]),
+        reached: reached(accuracy, r.value[0], r.error[0], r.owed),
         edges: r.edges,
         gaps_proved: r.gaps_proved,
         rounding_estimated: false,
@@ -498,12 +504,15 @@ fn removed_bound(body: &Brep) -> f64 {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
-    use super::farther;
+    use super::{farther, mass, reached};
     use crate::error::MassError;
     use crate::face::rim;
     use crate::kronrod::Meter;
+    use crate::{MassSpec, RelAccuracy};
     use scx_brep::Document;
+    use scx_brep::op::Scratch;
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Owed;
     use scx_testkit::bodies::{Kind, generate};
 
     /// A point a hair outside the box adds its hair (PF10375): the powers' difference loses one
@@ -523,6 +532,34 @@ mod tests {
         }
         // far out it is the plain difference
         assert_eq!(farther(2.0, 6.0, 3), 512.0 - 8.0);
+    }
+
+    /// PF12234: a missed run beside a body it is nothing to, by its estimate, is no accuracy reached.
+    /// A retry's debt says nothing of that.
+    #[test]
+    fn what_owes_a_missed_run_is_never_reached() {
+        let asked = RelAccuracy::new(1e-6).unwrap();
+        for (owed, want) in [
+            (None, true),
+            (Some(Owed::ScxRetry), true),
+            (Some(Owed::MissedRun), false),
+        ] {
+            assert_eq!(reached(asked, 1.0, 1e-9, owed), want);
+            assert!(!reached(asked, 1.0, 1e-3, owed));
+            let made = generate(Kind::Block, 0, 1).unwrap().draft;
+            let (body, _) = made
+                .finish(&Document::default())
+                .map_err(|u| u.cause)
+                .unwrap();
+            let (spec, stop) = (MassSpec::new(asked), Stop::new());
+            let mut budget = Budget::unlimited();
+            let whole = mass(&body, &spec, &mut Scratch::new(), &mut budget, &stop);
+            let whole = crate::Mass {
+                owed,
+                ..whole.unwrap()
+            };
+            assert_eq!(whole.reached(asked), want);
+        }
     }
 
     /// What a far point costs is charged before it is spent, and asks the stop flag.

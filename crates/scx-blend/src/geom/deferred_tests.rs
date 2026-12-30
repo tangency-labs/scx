@@ -21,10 +21,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, LeadIn, Section, SmoothOrder};
 
 use super::{GeomError, roll_on_run};
-use crate::{BlendAsk, InsertError, Plan, PlanError, Size, TraceError, blend, plan};
+use crate::{BlendAsk, InsertError, Plan, PlanError, Size, SizeError, TraceError, blend, plan};
 
 fn with_cx<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
@@ -217,4 +217,38 @@ fn a_fold_on_such_a_piece_is_refused_as_the_plans_is() {
     let got = crate::insert::faces_refused(&plan, 0, GeomError::RollOn { cause });
     let want = InsertError::Plan(PlanError::Trace { ask: 0, cause });
     assert_eq!(got, want);
+}
+
+/// A lead-in on such a piece is held to straight sections there too: the plan has not seen its faces.
+/// It has the ball of the round planned, so it crosses the seam at the same place.
+#[test]
+fn a_lead_in_on_such_a_piece_is_refused_beside_a_face_that_bends() {
+    let body = part();
+    let plan = planned(&body);
+    let (chain, stop) = (&plan.chains()[0], Stop::new());
+    let seam = chain.seams().iter().find(|s| s.traced.is_none()).unwrap();
+    let lead_in = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::USUAL),
+    };
+    let traced = crate::trace::trace_on_rims(
+        &body,
+        chain.chain(),
+        &Size::Radius(Length::from_mm(1.0)),
+        lead_in,
+        Length::from_mm(TOL),
+        &crate::closed::Rims::new(&body),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    let mut budget = Budget::unlimited();
+    let got = roll_on_run(&body, traced.runs(), &[], seam, TOL, &mut budget, &stop);
+    let Err(GeomError::RollOn {
+        cause: TraceError::Size { cause, .. },
+    }) = got
+    else {
+        panic!("{:?}", got.map(|r| r.faces()));
+    };
+    assert!(matches!(cause, SizeError::LeadInBesideBend { .. }));
 }

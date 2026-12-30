@@ -10,7 +10,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::BooleanOp;
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Budget;
@@ -22,7 +22,7 @@ use scx_offset::{Join, direct, offset_faces};
 
 use crate::past_an_end::{mm, run};
 use crate::wall_shows_past_a_fold::{
-    Folds, Move, Way, body, both, by_hand, height, moved_from, prism, wall_of,
+    Folds, Move, Way, body, both, by_hand, height, moved_from, prism,
 };
 
 /// Folds that end on the next wall, 1.2, 3, 5.5 and 7.5 along x from its corner with the one that moves.
@@ -40,17 +40,30 @@ fn turned(body: &Brep, axis: Vec3, angle: f64) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
+/// The wall of `given` that `it` moves.
+#[track_caller]
+fn wall_of(given: &Brep, it: Move) -> FaceId {
+    let out = if it.0 { -Vec3::Y } else { Vec3::Y };
+    let mut walls = given.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(p, n)| (n - out).length() < 1e-9 && (p.y - 8.0).abs() < 1e-9)
+    });
+    let wall = walls.next().unwrap().id();
+    assert!(walls.next().is_none());
+    wall
+}
+
 /// What Offset Face makes of `it`, and the direct move the same: that has its own way past one fold, which no
 /// wall here passes by more than `ONE`.
 #[track_caller]
 fn both_ways(given: &Brep, it: Move) -> Option<f64> {
     const ONE: f64 = 0.7;
-    let offset = moved_from(given, it, 0.0);
+    let offset = moved_from(given, it, 0.0, 0.0);
     if it.4.abs() < ONE {
         return offset;
     }
     let by = Motion::Offset(mm(if it.0 { -it.4 } else { it.4 }));
-    let wall = wall_of(given, it, 0.0);
+    let wall = wall_of(given, it);
     let made = run(Proofs::Prove, |cx| {
         direct::move_faces(given, &[wall], by, cx)
     });

@@ -119,10 +119,23 @@ fn clear(
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0, |m: f64, x| m.max(x.abs()));
     let aim = Aim::near_at(allowed, scale);
-    let mut own = Budget::new(budget.remaining().min(PAIR_WORK));
-    // what the pair spends comes off the caller's budget, which refuses where that is short
+    let left = budget.remaining();
+    let mut own = Budget::new(left.min(PAIR_WORK));
     let near = faces_contact(body, &[a.face], body, &[b.face], aim, &mut own, stop);
+    // what the pair spends comes off the caller's budget
     budget.charge(own.used())?;
+    let ran_out = matches!(
+        near,
+        Err(ContactError::Short {
+            why: Short::Exhausted(_),
+            ..
+        } | ContactError::Query(BodyqError::Exhausted { .. }))
+    );
+    if ran_out && left < PAIR_WORK {
+        // the caller's budget cut it short, not the pair's share: more work may prove it clear
+        let limit = budget.limit();
+        return Err(BodyqError::Exhausted { limit });
+    }
     match near {
         Ok(near) => Ok(near.gap.exceeds(allowed) == Some(true)),
         Err(ContactError::Short { reached, why }) => match why {

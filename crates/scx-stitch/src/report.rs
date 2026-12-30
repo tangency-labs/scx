@@ -18,7 +18,9 @@ pub enum Want {
     /// A closed, oriented body: refused when an edge is left open. A sheet joined to a
     /// solid's edges makes the space it closes off with the solid's faces material, and the
     /// faces that leaves inside go ([`StitchReport::inside`]). Sheets that close on their own
-    /// beside a solid are a solid of their own.
+    /// beside a solid are a solid of their own. Refused too where two sets of sheets that close
+    /// run through each other ([`SolidFault::Crossing`](crate::SolidFault::Crossing)); two that
+    /// only stand against each other are two solids.
     Solid,
     /// As [`Want::Solid`] when the joins close every sheet (no edge left open, no wire or
     /// lone vertex), otherwise as [`Want::Sheets`]: a repair that cannot know beforehand
@@ -159,7 +161,9 @@ pub enum Left {
     /// one edge of all their faces: a pair of them is undecided or apart, two of the faces
     /// leave the edge alike (sheets lying on each other), or one is a solid's. None of them
     /// is joined to it, since a choice would be a guess. Sheets that meet along one line at
-    /// different angles are joined there, however many ([`Joined`]).
+    /// different angles are joined there, however many ([`Joined`]). Within a caller's gap also
+    /// an edge that pieces of two or more others could join once it or they are cut, their
+    /// corners as near as each other: none is cut for it.
     Ambiguous {
         /// The result's edge.
         edge: EdgeId,

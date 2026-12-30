@@ -1110,7 +1110,7 @@ fn derivs_over<T: Ranged, const N: usize, const K: usize>(
 
     // ndu[r][j] (r <= j): the basis functions of degree j. ndu[j][r] (j > r): the knot
     // differences they divide by.
-    let mut ndu = if size_of::<T>() > 64 {
+    let mut ndu = if size_of::<T>() > 64 || (N == FULL && size_of::<T>() > 32) {
         repeat::<_, N>(&repeat::<_, N>(&zero))
     } else {
         [[zero; N]; N]

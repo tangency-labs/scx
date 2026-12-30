@@ -1520,7 +1520,16 @@ fn a_leaning_lug_s_sides_go_on_below_its_foot() {
             ] {
                 let what = format!("{how} {d}, a lug on {foot:?} leaning {lean:?}");
                 match got {
+                    // `4.5 - 0.75 t` is out of the block's front 6 down, and the chamfer 8: nothing
+                    // is left that the lug stands on (row PF8065)
+                    Err(InsertError::Kept {
+                        cause: KeepError::SupportTaken { .. },
+                        ..
+                    }) if !rolled && (lean, d) == ([0.75, 0.75], 8.0) => {}
                     Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(_) if !rolled && (lean, d) == ([0.75, 0.75], 8.0) => {
+                        wrong.push(format!("{what}: built, the lug loose"));
+                    }
                     Ok(got) => {
                         sound(&what, &got);
                         // the lug's near side touches the round of 3 along a line, 1.2 down: what
@@ -1702,11 +1711,12 @@ fn a_tall_post_that_leans_a_little_loses_nothing() {
 }
 
 /// Row `PF6778`: a lug leaning back 45 degrees, its foot 5 to 8 behind the edge, so its sides carried
-/// on run forward and out of the block's front under a chamfer of 9. A slot in the top in front of
+/// on run forward and out of the block's front under a chamfer of 7. A slot in the top in front of
 /// it, 2.5 to 3.5 behind the edge and deeper than the chamfer, crosses what lies between them. Where
 /// it is wider than the lug it parts that: the piece the lug stands on stays, the one past the slot
 /// goes as it does anywhere else along the edge. Where a web 4 wide is left in the slot's middle the
-/// two are one piece and both stay.
+/// two are one piece and both stay. A chamfer of 9 passes behind the foot and leaves the lug nothing to
+/// stand on: refused (row `PF8065`).
 #[test]
 fn a_slot_before_a_boss_parts_what_stays_from_what_goes() {
     let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
@@ -1714,18 +1724,32 @@ fn a_slot_before_a_boss_parts_what_stays_from_what_goes() {
     let lug = extrude_in(&f, side, vec![], 15.0, 25.0);
     let slot = |from: f64, to: f64| block([from, 2.5, 6.0], [to - from, 1.0, 8.0]);
     let whole = block([0.0; 3], [40.0, 30.0, 14.0]);
-    // the chamfer takes `y + t < 9` at depth t, the slots 6 of that for each 1 along the edge
+    // the chamfer takes `y + t < 7` at depth t, the slots 4 of that for each 1 along the edge
     let parted = cut(&whole, &slot(10.0, 30.0));
     let webbed = cut(&cut(&whole, &slot(10.0, 18.0)), &slot(22.0, 30.0));
-    // inside the lug's sides, `5 - t < y < 8 - t`: 9 behind the slot, 3 across it and 7.5 before it
+    // of that inside the lug's sides, `5 - t < y < 8 - t`: 5 behind the slot, 2 across it, 5 before it
     for (part, slotted, stays, past) in [
-        (parted, 20.0, 90.0, Where::Outside),
-        (webbed, 16.0, 90.0 + 4.0 * 3.0 + 75.0, Where::Inside),
+        (parted, 20.0, 50.0, Where::Outside),
+        (webbed, 16.0, 50.0 + 4.0 * 2.0 + 50.0, Where::Inside),
     ] {
         let b = union(&part, &lug);
-        let got = chamfer(&b, &[edge_at(&b, [2.0, 0.0, 14.0])], 9.0).unwrap();
+        let edge = edge_at(&b, [2.0, 0.0, 14.0]);
+        let loose = chamfer(&b, &[edge], 9.0);
+        assert!(
+            matches!(
+                loose,
+                Err(InsertError::Kept {
+                    cause: KeepError::SupportTaken { .. },
+                    ..
+                })
+            ),
+            "{:?}",
+            loose.map(|b| b.lumps().count())
+        );
+        let got = chamfer(&b, &[edge], 7.0).unwrap();
+        assert_eq!(got.lumps().count(), 1);
         sound("slotted", &got);
-        let (takes, want) = (vol(&b) - vol(&got), 20.0 * 81.0 - 6.0 * slotted - stays);
+        let (takes, want) = (vol(&b) - vol(&got), 20.0 * 49.0 - 4.0 * slotted - stays);
         assert!((takes - want).abs() < 1e-6, "{takes} against {want}");
         // behind the slot, and before it
         assert_eq!(classify(&got, [20.5, 4.5, 12.0]), Where::Inside);

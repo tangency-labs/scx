@@ -18,9 +18,9 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, FinishCause, GeometryCause,
     RegionId, ShellRecord, VertexId, VertexRecord,
 };
-use scx_check::{Finding, Scope, check};
+use scx_check::{CheckError, Finding, Scope, check};
 use scx_curve::{Circle, Curve, Line};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -125,7 +125,26 @@ fn unnested(b: &Brep) -> Vec<(usize, Option<usize>)> {
         all = found;
     }
     let face = b.faces().next().unwrap();
-    assert_eq!(scx_check::loops_unnested(face), !all.is_empty());
+    let proved = scx_check::loops_unnested(face);
+    assert_eq!(proved, !all.is_empty());
+    let paid = |limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let told = scx_check::loops_unnested_paid(face, &mut budget, stop);
+        (told, budget.used())
+    };
+    let (told, used) = paid(u64::MAX, &stop);
+    assert_eq!(told.unwrap(), proved);
+    if used > 0 {
+        let short = paid(used - 1, &stop).0;
+        assert!(
+            matches!(short, Err(CheckError::Exhausted { .. })),
+            "{short:?}"
+        );
+        let ended = Stop::new();
+        ended.set();
+        let stopped = paid(u64::MAX, &ended).0;
+        assert!(matches!(stopped, Err(CheckError::Cancelled)), "{stopped:?}");
+    }
     all
 }
 

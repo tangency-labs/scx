@@ -653,7 +653,7 @@ impl Ask<'_, '_> {
 }
 
 /// The loop run the other way.
-fn reversed(runs: &[Run]) -> Vec<Run> {
+pub(super) fn reversed(runs: &[Run]) -> Vec<Run> {
     runs.iter()
         .rev()
         .map(|r| Run {

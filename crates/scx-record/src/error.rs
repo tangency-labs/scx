@@ -159,9 +159,10 @@ pub enum ReadCause {
     ///
     /// [`Blend::new`]: scx_surface::blend::Blend::new
     Blend(Box<BlendError>),
-    /// A blend's section as read does not build: [`Rho::new`]'s cause.
+    /// A blend's section as read does not build: [`Rho::new`]'s or [`LeadIn::new`]'s cause.
     ///
     /// [`Rho::new`]: scx_surface::blend::Rho::new
+    /// [`LeadIn::new`]: scx_surface::blend::LeadIn::new
     Section(Box<SectionError>),
     /// A blend's size law as read does not build: [`Law::new`]'s cause.
     ///

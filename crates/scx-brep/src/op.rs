@@ -949,6 +949,13 @@ impl Scratch {
         self.overruns.load(Ordering::Relaxed)
     }
 
+    /// Adds `count` step budgets that ran out in another scratch: a caller that ran a part of its
+    /// work on a scratch of the part's own carries its [`overruns`](Self::overruns) here, as it
+    /// does the work by [`note_charged`](Self::note_charged).
+    pub fn note_overruns(&mut self, count: u64) {
+        self.overruns.fetch_add(count, Ordering::Relaxed);
+    }
+
     /// Takes back what [`unreported`](Self::unreported) grew by since it read `since`: a caller
     /// that puts that work in its own report, so that it is counted once.
     pub const fn take_unreported(&mut self, since: u64) -> u64 {
@@ -1630,6 +1637,16 @@ pub enum WarningKind {
         /// A point where it is cut off, x, y and z: on the cut side of the raised or sunk piece.
         at: [Mm; 3],
     },
+    /// An extrude up to the next body started partly inside the bodies and partly in air, and kept one
+    /// of the two parts, as asked: this piece of its start cap, of the other part, was left out (row
+    /// `PF12444`). The entity is the start face it is a piece of, an id of the prism. One each piece.
+    StartPartLeftOut {
+        /// The piece lies inside the bodies' material; in air otherwise.
+        inside: bool,
+        /// A point on the piece's boundary, x, y and z: the middle of an edge of it, which may be one it
+        /// shares with the part kept.
+        at: [Mm; 3],
+    },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
     /// pieces that share nothing else there, as where a pocket's side just meets a hole's rim and that
     /// point is all that holds the two parts beside it together, a drill just meets a wall's outline,
@@ -1660,6 +1677,10 @@ pub enum WarningKind {
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
     /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
     /// `PF9798` and `PF9761`): one warning each, `after` `None`, as nothing moved.
+    ///
+    /// And by a tapered extrusion whose walls meet just at the end asked for, once: it has no face
+    /// there. It is made new and no operand's face is lost, so the entity is the vertex of the result
+    /// where they meet, as [`EndedShort`](WarningKind::EndedShort)'s is (issue #1241).
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],
@@ -2511,14 +2532,18 @@ pub fn afresh(
 /// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
 /// crate::Draft::write_pcurves) and its kin) does so on its own.
 pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
-    let owing: Vec<_> = (was.iter())
-        .filter(|(_, _, r)| r.basis.owes().is_some())
-        .collect();
+    let of = |edge: EdgeId, sense: Sense| (edge, sense == Sense::Forward);
+    let mut owing: BTreeMap<_, Vec<&Arc<Recorded>>> = BTreeMap::new();
+    for (e, s, r) in was {
+        if r.basis.owes().is_some() {
+            owing.entry(of(*e, *s)).or_default().push(r);
+        }
+    }
     if owing.is_empty() {
         return;
     }
     for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
-        for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
+        for r in owing.get(&of(w.edge, w.sense)).into_iter().flatten() {
             w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
         }
     }
@@ -2584,6 +2609,50 @@ pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<War
 /// nested operations settled since `mark` are added to the body's [`Brep::noted`].
 pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
     recorded(body, scratch, mark, false)
+}
+
+/// Records on `face` of an operation's finished result, settled already, that it owes `owed` for a retry
+/// more, as [`settle`] places a note there, and gives the warnings of it: each of the face's edges whose
+/// own record owes it, or the outside region where every one owes another. It reads that face alone.
+/// `pay` is told before each edge is read what that comes to.
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends it: the result is then not to be used.
+pub fn owe_on_face<E>(
+    body: &mut Brep,
+    scratch: &mut Scratch,
+    face: FaceId,
+    owed: Owed,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Warning>, E> {
+    let note = Basis::Sampled { owed };
+    let mut edges = Vec::new();
+    for u in body.face(face).into_iter().flat_map(crate::Face::uses) {
+        // here, where the note is placed, and where it is read back
+        pay(3)?;
+        edges.push(u.record().edge);
+    }
+    scratch.settled.push(note);
+    let placed = body.owe(Some(Entity::Face(face)), note).is_ok();
+    let mut out = Vec::new();
+    for e in edges {
+        pay(0)?;
+        let r = body.edge(e).and_then(crate::Edge::accuracy);
+        if r.is_some_and(|r| r.basis.debts().sampled().any(|o| o == owed)) {
+            out.push(Entity::Edge(e));
+        }
+    }
+    if !placed || out.is_empty() {
+        out.push(Entity::Region(RegionId::OUTSIDE));
+    }
+    out.sort();
+    out.dedup();
+    let kind = WarningKind::Sampled { owed };
+    Ok(out
+        .into_iter()
+        .map(|entity| Warning { entity, kind })
+        .collect())
 }
 
 /// [`record_owed`] for a maker's result, a body made from nothing: a Sampled or Decided note

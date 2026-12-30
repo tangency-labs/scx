@@ -61,6 +61,7 @@ mod slit;
 mod table;
 mod tables;
 mod touched;
+mod use_pairs;
 mod use_proof;
 mod view;
 
@@ -95,12 +96,13 @@ pub use pcurve::{
 };
 pub use pinch::{Pinch, pinched};
 pub use proof::{Contacts, ContractProof};
-pub use query::CellSides;
+pub use query::{CellSides, flat_surface_by};
 pub use record::{
     CrossingRun, CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin,
     LoopRecord, MadeOver, RegionRecord, ShellRecord, UseGeom, VertexRecord,
 };
 pub use since::Since;
+pub use use_pairs::{Across, EdgePairs, Piece, UsePair, UsePairs};
 pub use use_proof::{OnSurface, UseProof};
 pub use view::{Drafting, Edge, Face, Finished, Loop, Region, Shell, Stage, Use, Vertex};
 

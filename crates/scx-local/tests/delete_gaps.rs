@@ -993,7 +993,11 @@ fn an_open_keyway_in_a_part_barrel_deleted_gives_the_part_barrel() {
     );
     close(vol(&whole), 1100.0);
     let b = minus(&whole, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
-    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    // By quadrature over the keyway's heights.
+    close(vol(&b), 1_059.277_572_974_048);
+    // The floor's arc is a circle from the barrel's own start (row PF12005), and a circle's box is
+    // its control net's: it reaches y = -5.196 here, the arc itself -4.964.
+    let g = faces_in(&b, [-1.0, -5.2, 8.0], [1.0, -3.0, 20.0]);
     assert_eq!(g.len(), 4);
     let done = healed(&b, &g, 1100.0);
     assert_eq!(done.body.faces().count(), 5);

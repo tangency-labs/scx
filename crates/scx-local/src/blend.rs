@@ -635,6 +635,15 @@ pub fn smooth_between(
     let mut sides = nurbs::Sides::default();
     let mut smooth = Ok(false);
     for e in face.uses().map(scx_brep::Use::edge) {
+        // a step for each edge looked at, not for those shared alone
+        if cx.stop.check().is_err() {
+            smooth = Err(LocalError::Stopped);
+            break;
+        }
+        if budget.charge(1).is_err() {
+            smooth = Err(LocalError::SeamProofExhausted(e.id()));
+            break;
+        }
         if a != b && e.fins().any(|x| x.face == b) {
             smooth = nurbs::tangent(body, e.id(), &mut sides, &mut budget, cx.stop);
             if !matches!(smooth, Ok(false)) {

@@ -260,7 +260,8 @@ pub enum RevolvedError {
     },
     /// The offset meridian reaches or crosses the axis at `at`. `Refused`.
     CrossesAxis {
-        /// The middle of the piece where it was found.
+        /// The middle of the piece where it was found; for a caller whose face lies past the end the
+        /// offset was cut at, that cut.
         at: f64,
     },
     /// The checks were not decided within their halvings ([`MAX_PIECES`]). `Exhausted`.

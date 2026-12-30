@@ -143,7 +143,7 @@ fn spans(surface: &Surface, uv: Extent2d) -> Option<(u64, Option<[Extent2d; 2]>)
 }
 
 /// The poles of a net, which every copy of it walks.
-fn poles(net: &NurbsSurface<3>) -> u64 {
+pub(super) fn poles(net: &NurbsSurface<3>) -> u64 {
     let along = |axis| (net.knots(axis).len() - net.degree(axis) - 1) as u64;
     along(ParamAxis::U) * along(ParamAxis::V)
 }

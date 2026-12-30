@@ -420,10 +420,11 @@ fn past_side(
                 if was <= lo + tol || was >= hi - tol {
                     continue;
                 }
-                if now > hi + tol {
+                // A whole resolution past the end is past it, as less is on it ([`crate::direct::pull::to_tangency`]).
+                if now >= hi + tol {
                     return Some((id, side, hi - was));
                 }
-                if now < lo - tol {
+                if now <= lo - tol {
                     return Some((id, side, was - lo));
                 }
             }

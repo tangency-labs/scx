@@ -59,6 +59,7 @@ use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
 pub use open::{JoinedRegions, OpenError, Voids};
+pub(crate) use radial::TIED;
 pub use radial::{Coincident, FinOrderError, RadialOrder};
 pub use reverse::ReverseError;
 pub use split::SplitError;

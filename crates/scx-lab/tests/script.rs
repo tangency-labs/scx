@@ -173,6 +173,41 @@ fn the_sphere_case_crosses_the_seam_where_it_says() {
     }
 }
 
+/// Issue 1483: a top round of exactly half the box's narrower side is asked of the kernel, either
+/// side the narrower; just over half the script refuses, naming the size.
+#[test]
+fn the_sphere_case_rounds_the_top_by_up_to_half_the_boxs_narrower_side() {
+    let case = include_str!("../cases/sphere_box.rhai");
+    let top = |w: f64, d: f64, r: f64| {
+        load(
+            case,
+            &at(&[
+                ("w", Value::Num(w)),
+                ("d", Value::Num(d)),
+                ("fillet_top", Value::Text("on".into())),
+                ("top_fillet", Value::Num(r)),
+            ]),
+        )
+    };
+    for (w, d, half) in [
+        (6.0, 6.0, 3.0),
+        (6.0, 8.0, 3.0),
+        (8.0, 5.0, 2.5),
+        (5.0, 5.0, 2.5),
+        (4.2, 9.0, 2.1),
+    ] {
+        for r in [0.9 * half, half] {
+            let made = top(w, d, r).unwrap_or_else(|e| panic!("{w} by {d}, {r}: {e}"));
+            assert_eq!(made.point.get("top_fillet"), Some(&Value::Num(r)));
+        }
+    }
+    for (w, d, over) in [(5.0, 8.0, 2.500_001), (8.0, 5.0, 2.6), (5.0, 5.0, 2.501)] {
+        let e = top(w, d, over).map(|_| ()).unwrap_err().to_string();
+        let want = format!("the top fillet {over} is more than half the box's narrower side");
+        assert!(e.contains(&want), "{w} by {d}, {over}: {e}");
+    }
+}
+
 #[test]
 fn a_sweep_past_the_host_limit_is_refused_before_it_is_made() {
     // 10 000 x 10 000 points: refused from the axes' lengths alone, at once.

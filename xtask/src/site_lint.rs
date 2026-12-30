@@ -86,6 +86,11 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "rails_off",
         "the gap of a sampled net's rails from their continued walls, read at stations under Sample only: the rails' own debt covers it, and Defer encloses it as Prove does (row PF9155)",
     ),
+    (
+        "scx-blend/src/crease.rs",
+        "shallower_second",
+        "which of two crossing rim rounds is cut first: no decision is sampled by it, the two orders make one body, and where proofs run each order refuses some sizes the other builds, so Prove and Defer keep plan order (row PF12013)",
+    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

@@ -80,6 +80,7 @@ mod face;
 mod faceted;
 mod flux;
 mod guard;
+mod hidden;
 mod integrand;
 mod kronrod;
 mod memo;

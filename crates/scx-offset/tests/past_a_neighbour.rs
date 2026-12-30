@@ -615,11 +615,10 @@ fn an_underside_goes_in_past_the_top_of_a_rib_over_a_leaning_wall() {
 
 /// A bevel of 1 along a cap, and beside the cap a notch in the block's side whose roof ends on the bevel, half way
 /// in. Past the roof's end and short of the bevel's the tip of the roof would be left in front of the cap's new
-/// plane: the moves refuse it by name, on planes and on nets. Up to the roof's end the cap moves, and on planes
-/// the direct move goes on from the bevel's end, where the tip is cut off. (Offset Face on planes leaves the tip and
-/// says so; that is older than this rule and not asked here.)
+/// plane: on nets the moves refuse it by name. On planes the bevel's corner is filled first (PF11454), and every
+/// move is the plain cut, past the bevel's end too. Up to the roof's end the cap moves on both.
 #[test]
-fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
+fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_goes_past_it_on_planes_and_is_refused_on_nets() {
     let side = Frame::new(Point3::new(0., 0., 0.), -Vec3::Y, Vec3::X).unwrap();
     let bevelled = [[-10., -10.], [10., -10.], [10., 9.], [9., 10.], [-10., 10.]];
     let whole = prism_on(&bevelled, &side, [-10., 10.]);
@@ -633,7 +632,8 @@ fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
     let twin = nurbs_twin(&b, &[]).unwrap().body;
     // The slab less the notch, 5 wide and 2.5 high, and less the bevel, which cuts the notch above 9 - d.
     let short = |d: f64| {
-        let bevel = 20. * (1. - d) * (1. - d) / 2. - 5. * (0.5 - d) * (0.5 - d) / 2.;
+        let (long, roof) = ((1. - d).max(0.), (0.5 - d).max(0.));
+        let bevel = 20. * long * long / 2. - 5. * roof * roof / 2.;
         400. * (20. - d) - 12.5 * (1.5 - d) - bevel
     };
     for (what, b) in [("planes", &b), ("nets", &twin)] {
@@ -643,7 +643,9 @@ fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
         }
         for d in [0.6, 0.75, 0.9, 0.999] {
             for (how, made) in each(b, cap, -d) {
-                if what == "planes" && how.starts_with("offset") {
+                if what == "planes" {
+                    let got = volume(&made.unwrap_or_else(|e| panic!("{how} {d}: {e:?}")));
+                    assert!((got - short(d)).abs() < 1e-5, "{how} {d}: {got}");
                     continue;
                 }
                 let named = matches!(
@@ -658,10 +660,8 @@ fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
     }
     for (d, want) in [(1., 7593.75), (1.001, 7593.3625), (1.4, 7438.75)] {
         for (how, made) in each(&b, cap, -d) {
-            if how.starts_with("direct") {
-                let got = volume(&made.unwrap_or_else(|e| panic!("{how} {d}: {e:?}")));
-                assert!((got - want).abs() < 1e-5, "{how} {d}: {got} for {want}");
-            }
+            let got = volume(&made.unwrap_or_else(|e| panic!("{how} {d}: {e:?}")));
+            assert!((got - want).abs() < 1e-5, "{how} {d}: {got} for {want}");
         }
     }
 }

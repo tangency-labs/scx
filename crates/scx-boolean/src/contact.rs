@@ -51,7 +51,10 @@ use crate::ball_ring::{
 use crate::clear::Clear;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{read_spindles, spindle_torus};
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
+use crate::fitted_touch::Placed;
+use crate::geom::{
+    EdgeFoot, Operands, Side, edge_foot, edge_foot_by_span, face_foot, pay, recorded, surface_foot,
+};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::over_seam::{OverSeams, SeamMemo};
 use crate::own_crossing::{OwnCrossings, SeamPast};
@@ -283,10 +286,11 @@ pub(crate) struct Contact {
     /// ball's pole that is on neither of the two walls it stands between ([`between_faces`],
     /// PF6288): the crossing is a place of its own, never that end.
     pub(crate) off_end: Option<Side>,
-    /// The side whose edge places the point, where the other member is a procedural face read
-    /// through its fitted net (`ef`): the crossing was solved on the net, so the edge's own
-    /// point is exact on the edge, and the face's is its definition at the net's uv, off the
-    /// edge by the fit. `None` where neither member is the better witness (PF6294).
+    /// The side whose member places the point. An edge's, where the other member is a procedural
+    /// face read through its fitted net (`ef`): the crossing was solved on the net, so the edge's
+    /// own point is exact on the edge, and the face's is its definition at the net's uv, off the
+    /// edge by the fit (PF6294). A face's, where a fitted edge touches it at a place the surfaces
+    /// give ([`crate::fitted_touch`]). `None` where neither member is the better witness.
     pub(crate) placed_by: Option<Side>,
     /// Whether the two members meet on the curve a thin lens closes on past two chamfers' rims, each
     /// within its reach of a corner on its own rim, though the corners may stand farther apart
@@ -327,7 +331,7 @@ impl Contact {
         self
     }
 
-    /// The contact, placed by `side`'s edge (see its `placed_by`).
+    /// The contact, placed by `side`'s member (see its `placed_by`).
     const fn placed_by(mut self, side: Option<Side>) -> Self {
         self.placed_by = side;
         self
@@ -5832,6 +5836,39 @@ fn on_face(
             h => vec![h],
         })
         .collect();
+    // A fitted edge touching the face that one of its own walls touches: placed by the surfaces.
+    let at = ((ops, side, touched), ed, fc, (acc, reach));
+    let (mut hits, mut by_surfaces) = placed_by_surfaces(at, curve, hits, budget, stop)?;
+    // One the reach leaves out by the edge's own accuracy, where the walls touch.
+    let missed = crate::fitted_touch::missed(
+        (ops, side, touched),
+        ed,
+        fc,
+        (curve, interval),
+        (&surface, &over),
+        &hits,
+        reach,
+        on_surface,
+        budget,
+        stop,
+    )?;
+    if !missed.is_empty() {
+        let new = |x: &Placed| {
+            by_surfaces
+                .binary_search_by(|t| t.total_cmp(&x.foot.t))
+                .is_err()
+        };
+        let missed: Vec<Placed> = missed.into_iter().filter(new).collect();
+        by_surfaces.extend(missed.iter().map(|x| x.foot.t));
+        by_surfaces.sort_by(f64::total_cmp);
+        hits.extend(missed.into_iter().map(|x| CurveSurfaceHit::Point {
+            t: x.foot.t,
+            uv: x.uv,
+            point: x.foot.point,
+            contact: HitContact::Tangent,
+        }));
+        in_order(&mut hits);
+    }
     // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
     let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;
     // PF11523: an edge between two spindles crosses a third where the three walls meet.
@@ -6168,6 +6205,10 @@ fn on_face(
                         let fitted =
                             matches!(fc.surface(), Surface::Procedural(_)) && !is_read && gap > 0.0;
                         let direct = end.is_none() && !tangent;
+                        // A touch placed by the surfaces is on this face, and the fitted edge
+                        // passes beside it ([`crate::fitted_touch`]).
+                        let by_surfaces =
+                            tangent && by_surfaces.binary_search_by(|x| x.total_cmp(&t)).is_ok();
                         contacts.push(
                             Contact::of(
                                 side,
@@ -6181,7 +6222,11 @@ fn on_face(
                             )
                             .owing(touch, side, e)
                             .off_end_where(off_end, side)
-                            .placed_by((fitted && direct).then_some(side)),
+                            .placed_by(if by_surfaces {
+                                Some(fside)
+                            } else {
+                                (fitted && direct).then_some(side)
+                            }),
                         );
                     }
                     // A hit past the face's uv box by up to the reach has its uv clamped
@@ -6603,6 +6648,163 @@ pub(crate) fn past_box(
     }
     let past = scx_num::interval::norm3_upper(far);
     past.is_finite().then_some(past)
+}
+
+/// `hits` of the edge `ed` of `side` with the face `fc`, each touch of a fitted edge where the surfaces
+/// place it ([`crate::fitted_touch`]), and the edge's parameters of those, in order. Two touches the
+/// surfaces place at one place are one: each came there over the one patch about it. Limit: that is the
+/// place in space. An edge that returns to a point visits it at two parameters, and nothing here proves
+/// those two visits are one event; two touches with no other placed between them are joined all the same.
+///
+/// # Errors
+///
+/// [`crate::fitted_touch::placed`]'s and [`on_the_face`]'s.
+#[expect(clippy::type_complexity, reason = "the stage's read-only context")]
+pub(crate) fn placed_by_surfaces(
+    ((ops, side, touched), ed, fc, (acc, reach)): (
+        (Operands<'_>, Side, &Touched),
+        Edge<'_>,
+        Face<'_>,
+        (Option<Accuracy>, f64),
+    ),
+    curve: &Curve,
+    hits: Vec<CurveSurfaceHit>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, Vec<f64>), BooleanError> {
+    if !matches!(curve, Curve::Nurbs(_)) {
+        return Ok((hits, Vec::new()));
+    }
+    // each by its parameter, its number in `out` and its place
+    let mut placed: Vec<(f64, usize, Point3)> = Vec::new();
+    let mut out = Vec::with_capacity(hits.len());
+    for h in hits {
+        let CurveSurfaceHit::Point {
+            t,
+            contact: HitContact::Tangent,
+            ..
+        } = h
+        else {
+            out.push(h);
+            continue;
+        };
+        let by = (ops, side, touched);
+        let at = crate::fitted_touch::placed(by, ed, fc, (curve, t), reach, budget, stop)?;
+        let at = match at {
+            Some(at) => on_the_face(ops, touched, (side, ed), fc, at, (acc, reach), budget, stop)?,
+            None => None,
+        };
+        let Some(Placed { at, uv, foot, .. }) = at else {
+            out.push(h);
+            continue;
+        };
+        placed.push((foot.t, out.len(), at));
+        out.push(CurveSurfaceHit::Point {
+            t: foot.t,
+            uv,
+            point: foot.point,
+            contact: HitContact::Tangent,
+        });
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut twice = vec![false; out.len()];
+    placed.dedup_by(|x, kept| {
+        let one = x.2.distance(kept.2) <= reach * crate::fitted_touch::NEAR;
+        if let Some(gone) = twice.get_mut(x.1) {
+            *gone = one;
+        }
+        one
+    });
+    let mut twice = twice.into_iter();
+    out.retain(|_| twice.next() != Some(true));
+    if !placed.is_empty() {
+        in_order(&mut out);
+    }
+    Ok((out, placed.into_iter().map(|x| x.0).collect()))
+}
+
+/// Puts `hits` in the order of the edge's parameter, as the intersector gives them.
+fn in_order(hits: &mut [CurveSurfaceHit]) {
+    let start = |h: &CurveSurfaceHit| match *h {
+        CurveSurfaceHit::Point { t, .. } => t,
+        CurveSurfaceHit::Overlap { t } => t.min(),
+    };
+    hits.sort_by(|a, b| start(a).total_cmp(&start(b)));
+}
+
+/// The touch `at` of the fitted edge `ed` of `side` with the face `fc` ([`crate::fitted_touch`]), as
+/// the face's boundary leaves it. Beside a seam of the face it is on the seam: the edge crosses the
+/// seam there too, and the two are one place. On an edge that ends the face, or at a vertex, it is
+/// `None`: that is a touch of two edges, which has its own reading ([`crate::one_touch`]). So it is beside
+/// two seams, and where the way from the touch found to this one, the step to the seam with it, is not
+/// proved to lie on one patch of the face ([`crate::fitted_touch::one_patch`]).
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`]; [`boundary_near`]'s and the feet's.
+// perf: a second reading of the face's boundary for a touch placed so: a unit an edge, and 64 vertices or
+// poles a unit; and `one_patch`.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+pub(crate) fn on_the_face(
+    ops: Operands<'_>,
+    touched: &Touched,
+    (side, ed): (Side, Edge<'_>),
+    fc: Face<'_>,
+    at: Placed,
+    (acc, reach): (Option<Accuracy>, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, BooleanError> {
+    let (f, fside) = (fc.id(), side.other());
+    if let Some(parts) = touched.parts(fside, f) {
+        pay(
+            (parts.edges.len() + parts.vertices.len() / 64) as u64,
+            budget,
+            stop,
+        )?;
+        let poles = |&e: &EdgeId| match ops.of(fside).edge(e).map(Edge::shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                ..
+            }) => n.points().len(),
+            _ => 0,
+        };
+        pay(
+            parts.edges.iter().map(poles).sum::<usize>() as u64 / 64,
+            budget,
+            stop,
+        )?;
+    }
+    let at = match boundary_near(ops, touched, fside, f, at.at, acc, None, budget, stop)? {
+        Near::Clear => at,
+        Near::Vertex(..) => return Ok(None),
+        Near::Edges(near) => {
+            // a seam is an edge with two fins of the face: an edge of an open sheet has one
+            let seam = |e: EdgeId| {
+                let e = ops.of(fside).edge(e);
+                e.is_some_and(|e| e.fins().len() == 2 && e.fins().all(|x| x.face == f))
+            };
+            let &[(e, _, on, ..)] = near.as_slice() else {
+                return Ok(None);
+            };
+            if !seam(e) {
+                return Ok(None);
+            }
+            let Some(foot) = edge_foot_by_span(ed, side, on, reach, budget, stop)? else {
+                return Ok(None);
+            };
+            let (uv, ..) = surface_foot(fc, fside, on, budget, stop)?;
+            Placed {
+                at: on,
+                uv,
+                foot,
+                ..at
+            }
+        }
+    };
+    let by = (ops, side, touched);
+    let whole = crate::fitted_touch::one_patch(by, ed, fc, &at, reach, budget, stop)?;
+    Ok(whole.then_some(at))
 }
 
 /// What of a face's boundary lies within coincidence of a point.

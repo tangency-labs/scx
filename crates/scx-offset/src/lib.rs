@@ -23,6 +23,7 @@ mod apex;
 mod bend_holes;
 mod between;
 mod blends;
+mod bosses;
 mod breakthrough;
 mod by_shell;
 mod capped;

@@ -151,7 +151,6 @@ impl EndSolid {
     /// a cone): the quadratic `A t^2 + B t + C <= 0` of the surface's implicit form, on the
     /// cone's own nappe. `None` where the line misses the solid or only touches it.
     pub(crate) fn chord(&self, o: Point3, d: Vec3) -> Option<[f64; 2]> {
-        let perp = |w: Vec3, z: Vec3| w - z * w.dot(z);
         if let Self::Band(band) = self {
             return band.chord(o, d);
         }
@@ -173,27 +172,7 @@ impl EndSolid {
         {
             return slab_chord(o - foot, d, axis, radius, toward);
         }
-        let (a, b, c) = match *self {
-            Self::Cylinder { foot, axis, radius } => {
-                let (e, pd) = (perp(o - foot, axis), perp(d, axis));
-                (pd.dot(pd), 2.0 * e.dot(pd), e.dot(e) - radius * radius)
-            }
-            Self::Sphere { centre, radius } => {
-                let e = o - centre;
-                (d.dot(d), 2.0 * e.dot(d), e.dot(e) - radius * radius)
-            }
-            Self::Cone { apex, axis, slope } => {
-                let e = o - apex;
-                let (pe, pd) = (perp(e, axis), perp(d, axis));
-                let (ez, dz, k2) = (e.dot(axis), d.dot(axis), slope * slope);
-                (
-                    pd.dot(pd) - k2 * dz * dz,
-                    2.0 * (pe.dot(pd) - k2 * ez * dz),
-                    pe.dot(pe) - k2 * ez * ez,
-                )
-            }
-            Self::Torus { .. } | Self::Slab { .. } | Self::Band(_) => return None,
-        };
+        let (a, b, c) = self.quadratic(o, d)?;
         let disc = b * b - 4.0 * a * c;
         if !(disc > 0.0 && a != 0.0) {
             return None;
@@ -225,6 +204,78 @@ impl EndSolid {
         } else {
             [f64::NEG_INFINITY, lo]
         })
+    }
+
+    /// `A`, `B` and `C` of the quadratic `A t^2 + B t + C` of the implicit form along `o + t d`,
+    /// below zero inside (in a cone's other nappe too). `None` for a kind that is not one quadric.
+    fn quadratic(&self, o: Point3, d: Vec3) -> Option<(f64, f64, f64)> {
+        let perp = |w: Vec3, z: Vec3| w - z * w.dot(z);
+        Some(match *self {
+            Self::Cylinder { foot, axis, radius } => {
+                let (e, pd) = (perp(o - foot, axis), perp(d, axis));
+                (pd.dot(pd), 2.0 * e.dot(pd), e.dot(e) - radius * radius)
+            }
+            Self::Sphere { centre, radius } => {
+                let e = o - centre;
+                (d.dot(d), 2.0 * e.dot(d), e.dot(e) - radius * radius)
+            }
+            Self::Cone { apex, axis, slope } => {
+                let e = o - apex;
+                let (pe, pd) = (perp(e, axis), perp(d, axis));
+                let (ez, dz, k2) = (e.dot(axis), d.dot(axis), slope * slope);
+                (
+                    pd.dot(pd) - k2 * dz * dz,
+                    2.0 * (pe.dot(pd) - k2 * ez * dz),
+                    pe.dot(pe) - k2 * ez * ez,
+                )
+            }
+            Self::Torus { .. } | Self::Slab { .. } | Self::Band(_) => return None,
+        })
+    }
+
+    /// The `t` at which the line `o + t d` is deepest in the solid by its implicit form, or
+    /// nearest to it where it misses. `None` where there is no such place, as [`Self::quadratic`].
+    pub(crate) fn deepest(&self, o: Point3, d: Vec3) -> Option<f64> {
+        let (a, b, _) = self.quadratic(o, d)?;
+        (a > 0.0).then_some(-0.5 * b / a)
+    }
+
+    /// The solid with its wall moved in by `by`, for the round kinds of [`Self::quadratic`]. `None`
+    /// where nothing is left.
+    pub(crate) fn thinner(&self, by: f64) -> Option<Self> {
+        match *self {
+            Self::Cylinder { foot, axis, radius } if radius > by => Some(Self::Cylinder {
+                foot,
+                axis,
+                radius: radius - by,
+            }),
+            Self::Sphere { centre, radius } if radius > by => Some(Self::Sphere {
+                centre,
+                radius: radius - by,
+            }),
+            // the same cone, its apex moved in by `by` over the sine of the half angle
+            Self::Cone { apex, axis, slope } if slope > 0.0 => Some(Self::Cone {
+                apex: apex + axis * (by * (1.0 + slope * slope).sqrt() / slope),
+                axis,
+                slope,
+            }),
+            _ => None,
+        }
+    }
+
+    /// How far `p` stands off the solid's wall, below zero inside, for the kinds of
+    /// [`Self::thinner`].
+    pub(crate) fn off(&self, p: Point3) -> Option<f64> {
+        let from = |e: Vec3, axis: Vec3| (e - axis * e.dot(axis)).length();
+        match *self {
+            Self::Cylinder { foot, axis, radius } => Some(from(p - foot, axis) - radius),
+            Self::Sphere { centre, radius } => Some((p - centre).length() - radius),
+            Self::Cone { apex, axis, slope } => {
+                let e = p - apex;
+                Some((from(e, axis) - slope * e.dot(axis)) / (1.0 + slope * slope).sqrt())
+            }
+            Self::Torus { .. } | Self::Slab { .. } | Self::Band(_) => None,
+        }
     }
 
     /// A bound `b` such that no point `at + q + t d` inside the solid with `|q| <= w` has

@@ -47,7 +47,10 @@ use std::collections::BTreeSet;
 use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
-use scx_local::{AtPlate, DraftAngle, DraftPicks, Drafted, LocalDefect, LocalError};
+use scx_local::{
+    AtPlate, DraftAngle, DraftPicks, DraftRefusal, Drafted, LocalDefect, LocalError, LocalRefusal,
+    NetsRead,
+};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -176,7 +179,8 @@ fn drafted(
 /// a drafted face filled first and cut again after ([`crate::pockets`], the pin's #32349):
 /// drafted faces leaning in as far as or past such a pocket's walls close off the face it
 /// opens on, which the draft's replacement cannot take away. Where no such pocket opens, the
-/// draft as it always was; where that route fails too, the first refusal stands. The second
+/// draft as it always was, and one refused at a hole made again with the nets read
+/// ([`between_nets`]); where that route fails too, the first refusal stands. The second
 /// try is the pin's own retry (`move_draft_onto`), owing [`Owed::PinRetry`] on the result
 /// (RD row to be assigned, `PF4578`).
 fn pocketed(
@@ -227,14 +231,18 @@ fn pocketed(
         drafted(body, faces, neutral, (pull, angle, at), cx)
     });
     let first = match within(&budget, made) {
-        Err(e) if !pockets.is_empty() && !ends(&e) => e,
+        Err(e) if !ends(&e) && (!pockets.is_empty() || through(&e)) => e,
         made => return made,
     };
     // The first try's notes go with it.
     drop(cx.scratch.take_owed(mark));
     let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, (pull, angle, at), cx);
     let again = cx.metered(&mut budget, |cx| {
-        draft_without_pockets(body, faces, &pockets, cx, draft)
+        if pockets.is_empty() {
+            between_nets(body, picks, neutral, (pull, angle, at), cx)
+        } else {
+            draft_without_pockets(body, faces, &pockets, cx, draft)
+        }
     });
     match within(&budget, again) {
         Ok(Some(done)) => {
@@ -248,6 +256,47 @@ fn pocketed(
             Err(first)
         }
     }
+}
+
+/// Whether `e` names a hole that a drafted face breaks through.
+const fn through(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::BreaksThrough { .. }
+        )))
+    )
+}
+
+/// [`pocketed`] of `body` with its nets read as the surfaces they are, where the draft of the nets breaks
+/// through a hole in the face beside it: a pocket's walls are known only as planes and cylinders
+/// ([`crate::pockets`]). The nets that are to stay nets go back on the body made ([`NetsRead`]). `None` where no
+/// net is read, and where one does not go back.
+///
+/// # Errors
+///
+/// Those of the reading and of the draft.
+// perf: the reading of every net of the body and a second draft, only for a draft that is refused at a hole.
+fn between_nets(
+    body: &Brep,
+    picks: &DraftPicks,
+    neutral: &Plane,
+    by: (UnitVec3, DraftAngle, AtPlate),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Drafted>>, OffsetError> {
+    let mut budget = cx.budget();
+    let nets = NetsRead::of(body, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let Some(nets) = nets.map_err(OffsetError::Local)? else {
+        return Ok(None);
+    };
+    let made = cx.metered(&mut budget, |cx| {
+        pocketed(&nets.body, picks, neutral, by, cx)
+    })?;
+    let before = budget.used();
+    let back = nets.back(made, &mut budget, cx);
+    cx.scratch.note_charged(budget.used() - before);
+    back.map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any

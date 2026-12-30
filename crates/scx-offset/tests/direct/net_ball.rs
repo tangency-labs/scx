@@ -234,6 +234,53 @@ fn a_net_given_short_of_the_mouth_is_not_cut_at_the_far_crossing() {
     });
 }
 
+/// A ball joined to the cube, its poles along Z, moved out by 0.05 on the slant: its net goes on,
+/// and its rim runs over the knot it ended at between two samples of the rim. The volume is given
+/// at every accuracy, where the body is made and far out, and is one within the errors stated: it
+/// was refused at 1e-7, 1e-8 and 1e-10 and given at 1e-6 and 1e-9, 1e-5 off.
+#[test]
+fn a_ball_moved_past_its_net_has_a_volume_at_every_accuracy() {
+    use scx_mass::{RelAccuracy, volume};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = Frame::new(Point3::new(0., 8., 0.), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at, mm(5.), cx).unwrap().body;
+    let on = boolean(&cube(cx), &ball, BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let wall = on
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let body = on_nets(&on, cx);
+    let settings = cx.settings.with_geometry_promotion_disabled(true);
+    let cx = &mut Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
+    let by = Motion::Translate(Vec3::new(-0.36, 0.48, 0.8) * 0.05);
+    let done = direct::move_faces(&body, &[wall], by, cx).unwrap().body;
+    // from both places: a move changes no volume
+    let mut found: Vec<(f64, f64)> = Vec::new();
+    for far in [Vec3::ZERO, Vec3::new(5000., -3000., 7000.)] {
+        let mut d = done.edit();
+        d.transform(&Affine::translation(far), cx.doc).unwrap();
+        let body = d.finish(cx.doc).unwrap().0;
+        for digits in 4..=12 {
+            let accuracy = RelAccuracy::new(scx_num::fmath::powi(10., -digits)).unwrap();
+            let mut budget = Budget::new(1_000_000);
+            let v = volume(&body, accuracy, cx.scratch, &mut budget, cx.stop)
+                .unwrap_or_else(|e| panic!("{far:?} 1e-{digits}: {e:?}"));
+            for (value, error) in &found {
+                assert!(
+                    (v.value - value).abs() <= v.error + error,
+                    "{far:?}: {found:?} {v:?}"
+                );
+            }
+            found.push((v.value, v.error));
+        }
+    }
+}
+
 /// Lifted off the fill it ran into smoothly, which no net says is a fill, the ball would meet the
 /// fill's continuation somewhere up its side and lose its top there (2 to 5 mm3 of it): refused.
 #[test]

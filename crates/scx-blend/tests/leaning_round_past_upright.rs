@@ -17,7 +17,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -105,6 +105,94 @@ fn a_leaning_round_beside_an_upright_one_does_not_hang_on_the_order() {
                 let both = blended(&leaning(w, deg), &[up, lean], r, false, proofs);
                 is(&format!("{what} together"), &both, volume);
             }
+        }
+    }
+}
+
+/// Rounds of `up` and `lean` in turn, the upright edge first or last.
+fn turned(w: f64, deg: f64, [up, lean]: [f64; 2], upright_first: bool, side: f64) -> Brep {
+    let [u, l] = picks(w, deg).map(|[x, _, z]| [x, side, z]);
+    let steps = if upright_first {
+        [(u, up), (l, lean)]
+    } else {
+        [(l, lean), (u, up)]
+    };
+    steps.iter().fold(leaning(w, deg), |b, &(at, r)| {
+        blended(&b, &[at], r, false, Proofs::Sample)
+    })
+}
+
+/// Row `PF12262` (the case lab's `leaning_side_rounds`, "fails at r 6 but not at 5.8"): the second
+/// round's rail leaves the wall over the smooth end of the first one, whose radius is its own, so
+/// its ball never rolls there and the two trim each other as in one blend. At `w` 20 and 45 degrees
+/// that begins at 5.8579 (10 / (1 + cos 45)); past 7.0711 the leaning round takes the whole of the
+/// wall's top edge. The wall has a foot left between the two up to 8.2843. On either wall.
+#[test]
+fn equal_rounds_of_one_wall_trim_each_other_while_some_of_it_is_left() {
+    for (w, deg, r, volume) in [
+        (20.0, 45.0, 5.85, 2_823.051_316_108_186),
+        (20.0, 45.0, 5.86, 2_822.452_449_302_837_5),
+        (20.0, 45.0, 6.0, 2_813.972_887_335_361),
+        (20.0, 45.0, 7.5, 2_712.775_611_342_520_3),
+        (20.0, 45.0, 8.2, 2_659.874_101_967_307),
+        (16.0, 45.0, 6.0, 2_019.897_099_302_378),
+        (26.0, 30.0, 12.0, 3_958.097_469_815_488),
+        (24.0, 20.0, 11.0, 3_900.102_414_795_130_2),
+    ] {
+        for side in [20.0, 0.0] {
+            let what = format!("w {w} deg {deg} r {r} at y {side}");
+            for first in [true, false] {
+                let body = turned(w, deg, [r, r], first, side);
+                is(&format!("{what} upright first {first}"), &body, volume);
+            }
+            let at = picks(w, deg).map(|[x, _, z]| [x, side, z]);
+            let both = blended(&leaning(w, deg), &at, r, false, Proofs::Sample);
+            is(&format!("{what} together"), &both, volume);
+        }
+    }
+    let [up, lean] = picks(20.0, 45.0);
+    let first = blended(&leaning(20.0, 45.0), &[up], 6.0, false, Proofs::Prove);
+    let body = blended(&first, &[lean], 6.0, false, Proofs::Prove);
+    is("proved", &body, 2_813.972_887_335_361);
+}
+
+/// At `w` 20 and 45 degrees the leaning round beside an upright one of 5 leaves the wall a foot up to
+/// `(20 - 5) cos 45`, 10.6066. Past that the size is refused, naming that one: it builds.
+#[test]
+fn a_round_that_takes_the_whole_wall_names_what_is_left_of_it() {
+    let [up, lean] = picks(20.0, 45.0);
+    let first = blended(&leaning(20.0, 45.0), &[up], 5.0, false, Proofs::Sample);
+    let (doc, settings) = (
+        Document::default(),
+        Settings::new().with_proofs(Proofs::Sample),
+    );
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges_at(&first, &[lean]),
+        size: Size::Radius(mm(10.7)),
+        section: Section::Circle,
+    };
+    let refused = blend(&first, &[ask], &mut cx).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    let left = (20.0 - 5.0) * fmath::cos(45_f64.to_radians());
+    assert!(fits < left && left - fits < 0.03, "{fits} for {left}");
+    let body = blended(&first, &[lean], fits, false, Proofs::Sample);
+    sound("at the size named", &body);
+}
+
+/// A second round larger than the first does not fit in it either (row `PF12262`).
+#[test]
+fn a_larger_second_round_trims_the_first() {
+    for (rounds, upright_first, volume) in [
+        ([5.0, 8.0], true, 2_753.844_397_601_349_6),
+        ([6.0, 5.0], false, 2_846.988_487_509_650_4),
+    ] {
+        for side in [20.0, 0.0] {
+            let body = turned(20.0, 45.0, rounds, upright_first, side);
+            is(&format!("{rounds:?} at y {side}"), &body, volume);
         }
     }
 }

@@ -40,8 +40,7 @@ point twice_r_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input
 
 point leaning_first
-  note The body of twice_r with the leaning edge rounded first. Measured failure: scx refuses the upright round (blend_too_large); the closed form is 2870.502717.
-  row PF11671
+  note The body of twice_r with the leaning edge rounded first (PF11671, cured with PF12262). The closed form; solidcore refuses (docs/12 round-over-the-last-of-a-top-edge-refused).
   mode sample
   param lean 45.0
   param nurbs off
@@ -49,6 +48,26 @@ point leaning_first
   param r 5.0
   param w 20.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  pin_wrong round-over-the-last-of-a-top-edge-refused truth 2870.502717
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect ahead
+
+point r_6
+  note The rail of the leaning round leaves the wall over the smooth end of the upright round, whose radius is its own: the two trim each other (PF12262). The closed form; solidcore refuses (docs/12 round-over-the-last-of-a-top-edge-refused).
+  mode sample
+  param lean 45.0
+  param nurbs off
+  param order upright_first
+  param r 6.0
+  param w 20.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point r_6_leaning_first
+  note The body of r_6 with the leaning edge rounded first (PF12262). The closed form; solidcore refuses (docs/12 round-over-the-last-of-a-top-edge-refused).
+  mode sample
+  param lean 45.0
+  param nurbs off
+  param order leaning_first
+  param r 6.0
+  param w 20.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

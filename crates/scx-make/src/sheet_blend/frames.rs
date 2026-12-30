@@ -522,10 +522,7 @@ impl Walk {
     /// run into the second), by its vertices.
     pub(super) fn new(body: &Brep, chain: &[EdgeId]) -> Result<Self, SheetBlendError> {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = Work {
-            budget: &mut budget,
-            stop: &stop,
-        };
+        let mut work = Work::new(&mut budget, &stop);
         Self::paid(body, chain, &mut work)
     }
 

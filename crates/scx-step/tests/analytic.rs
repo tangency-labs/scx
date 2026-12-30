@@ -6310,3 +6310,106 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
         }
     }
 }
+
+#[test]
+fn independent_step_builds_collect_in_file_order() {
+    use scx_algo::executor::{Scoped, Serial};
+    /// Runs the items listed alone, some twice.
+    struct Some3([usize; 3]);
+    impl scx_step::Executor for Some3 {
+        fn scope(&self, _: usize, f: &(dyn Fn(usize) + Sync)) {
+            self.0.iter().for_each(|&i| f(i));
+        }
+    }
+    /// Runs the first item and the last but one, then stops: what it left out is cancelled.
+    struct Stopping<'a>(&'a Stop);
+    impl scx_step::Executor for Stopping<'_> {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            f(0);
+            f(n - 2);
+            self.0.set();
+            f(1);
+        }
+    }
+    let mut w = W::default();
+    let mut parts = Vec::new();
+    for size in 1..=4 {
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [f64::from(size); 3],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        parts.push(w.add(format!("MANIFOLD_SOLID_BREP('ok',#{shell})")));
+        parts.push(cone_with(&mut w, Some([4.0, 0.0, 5.0])));
+    }
+    let ex = w.part(&parts);
+    let doc = Document::default();
+    for limit in [1, u64::MAX] {
+        let run = |pool: Option<&dyn scx_step::Executor>| {
+            let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let opts = ReadOptions::default();
+            let result = match pool {
+                Some(pool) => scx_step::import_with_executor(&ex, &opts, &mut cx, pool),
+                None => import(&ex, &opts, &mut cx),
+            }
+            .unwrap();
+            let bodies: Vec<_> = result
+                .built
+                .iter()
+                .map(|b| (b.entity, vol(b).to_bits()))
+                .collect();
+            let refused: Vec<_> = result
+                .unbuilt
+                .iter()
+                .map(|b| (b.entity, b.why.name()))
+                .collect();
+            let counted = [scratch.charged(), scratch.unreported(), scratch.overruns()];
+            (bodies, refused, counted)
+        };
+        let expected = run(None);
+        // the caller tells its own budget running out from a limit inside a step by this count
+        assert_eq!(expected.2[2] > 0, limit == 1, "{:?}", expected.2);
+        if limit == u64::MAX {
+            assert_eq!(expected.0.len(), 4);
+        }
+        assert_eq!(run(Some(&Serial)), expected);
+        assert_eq!(run(Some(&Scoped::new(3.try_into().unwrap()))), expected);
+        // what an executor leaves out is built by the caller, and what it runs twice counts once
+        assert_eq!(run(Some(&Some3([2, 0, 2]))), expected);
+        assert_eq!(run(Some(&Some3([5, 5, 5]))), expected);
+    }
+    // A stop on the way: what was built before it stays, in file order and with its counts, and
+    // every other body is cancelled. The seventh body is there without the second to the sixth.
+    for limit in [1, u64::MAX] {
+        let settings = Settings::new().with_budget(limit);
+        let (stop, opts) = (Stop::new(), ReadOptions::default());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = scx_step::import_with_executor(&ex, &opts, &mut cx, &Stopping(&stop)).unwrap();
+        let alone = |i: usize| {
+            let (mut scratch, stop) = (Scratch::default(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let read = read(&ex, &opts).unwrap();
+            let made = scx_step::build_body(&ex, &read.bodies[i], &opts, &mut cx);
+            let id = read.bodies[i].entity;
+            (id, made.map(|b| vol(&b).to_bits()).ok(), scratch.overruns())
+        };
+        let done = [alone(0), alone(6)];
+        let built: Vec<_> = got
+            .built
+            .iter()
+            .map(|b| (b.entity, vol(b).to_bits()))
+            .collect();
+        let want: Vec<_> = done.iter().filter_map(|d| Some((d.0, d.1?))).collect();
+        assert_eq!(built, want, "{limit}");
+        let cancelled = |u: &&scx_step::Unbuilt| matches!(u.why, BuildError::Cancelled);
+        assert_eq!(got.unbuilt.iter().filter(cancelled).count(), 6, "{limit}");
+        assert_eq!(built.len() + got.unbuilt.len(), 8, "{limit}");
+        assert_eq!(scratch.overruns(), done[0].2 + done[1].2, "{limit}");
+    }
+}

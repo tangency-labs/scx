@@ -999,17 +999,18 @@ fn a_rail_rolled_past_its_side_edge_ends_on_the_face_beyond() {
     }
 }
 
-/// A rail that leaves its face partway along, across a smooth seam onto an earlier round
-/// (row `PF1143`): a prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted
-/// bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r`
-/// meets the slanted round's seam on the bottom face before the back face once `r` passes
-/// where that seam reaches the back (`4 - 2·√116/10`). Past it the pin's rollover fails and the
-/// round is refused as too large, naming that bound less the fit margin (the pin's
-/// `refuse_rollover_past_its_fit`, `RailLeavesFace`); scx refuses it alike. Before the fix
-/// scx built `r = 3` as a plain round on the bottom's extension (571.458…), not the
-/// material's. The volumes and the named size are the pin's.
+/// A rail that leaves its face partway along, across a smooth seam onto an earlier round (rows
+/// `PF1143`, `PF12262`): a prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted
+/// bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r` meets
+/// the slanted round's seam on the bottom face before the back face once `r` passes where that
+/// seam reaches the back (`4 - 2·√116/10`, 1.8459). A ball smaller than 2 rolls on over the first
+/// round. A larger one does not fit in it: the two rounds trim each other, as in one blend.
+///
+/// The volumes up to that place are the pin's. Past it the pin's rollover fails and it names the
+/// size as too large (docs/12, `round-over-the-last-of-a-top-edge-refused`); the volumes at 3 and 4 are
+/// integrated without a kernel: over the plan, the taller of what the two rounds alone take.
 #[test]
-fn a_rail_leaving_partway_onto_a_round_is_too_large() {
+fn a_rail_leaving_partway_onto_a_smaller_round_is_trimmed_by_it() {
     let prism = extrude(
         vec![
             Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
@@ -1029,26 +1030,20 @@ fn a_rail_leaving_partway_onto_a_round_is_too_large() {
         .unwrap()
         .done
         .body;
-    let named = 1.835_934_081_546_210_8;
     for (r, want) in [
         (1.5, 585.926128612294),
         (1.8, 583.801570429929),
-        (named, 583.521184649809),
+        (1.835_934_081_546_210_8, 583.521184649809),
+        (3.0, 571.458_033_985_043_5),
+        (4.0, 556.601_563_906_201_1),
     ] {
         let out = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap().done.body;
         let got = vol(&out);
         assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
     }
-    for r in [3.0, 4.0] {
-        let refused = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = refused else {
-            panic!("r {r}: {refused:?}");
-        };
-        assert!((fits - named).abs() <= 1e-8, "r {r}: {fits}");
-    }
 }
 
-/// [`a_rail_leaving_partway_onto_a_round_is_too_large`]'s prism, its left bottom edge (whose
+/// [`a_rail_leaving_partway_onto_a_smaller_round_is_trimmed_by_it`]'s prism, its left bottom edge (whose
 /// rail rolls over onto the slanted round) asked at 3 with the left top and back top edges,
 /// whose rails do not roll: the refusal names the rolled edge's fit alone, as the pin's
 /// `refuse_rollover_past_its_fit` does; the edges that do not roll are not sized (PF3037

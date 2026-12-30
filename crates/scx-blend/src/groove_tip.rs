@@ -57,13 +57,16 @@
 //! way); the ball is an analytic sphere the part lies inside and each wall an analytic plane,
 //! the other wall's rim lying on its outer side (the root is concave); and the walls' bisector
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
-//! images of these faces are not taken (until PF6194 settles their reading).
+//! images of these faces are not read as the sphere and planes they may be.
 //!
-//! The same groove on a torus (a torus's tube) or a rod has no cone for a rim's chamfer: there the
-//! law is built from each wall's whole-rim chamfer by the blend ([`host`], rows `PF6268`,
+//! The same groove on a torus (a torus's tube), a rod or a net has no cone for a rim's chamfer: there
+//! the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows `PF6268`,
 //! `PF6270`, `PF7999`), chosen up front from the host's kind: a torus, a cylinder, or a net that
 //! closes both ways or runs straight, as their images do, read as the net it is (rows `PF6337`,
-//! `PF6375`). Any other chamfer (one rim, a coil's helicoidal walls) is the blend's.
+//! `PF6375`). A net that closes one way and comes to a point at both its ends, as the ball's image
+//! does, is taken where the bevels run round and the part is the three faces alone (issue 1087);
+//! where they stop at each other the blend's own mitre at the tips is the same body. Any other
+//! chamfer (one rim, a coil's helicoidal walls) is the blend's.
 
 mod host;
 mod host_seam;
@@ -155,6 +158,17 @@ pub enum GrooveTipError {
         /// Where the intersector stopped, where it says.
         at: Option<Point3>,
     },
+    /// A bevel's rail passes a pole of the host's net at `at` so near that the rail's trace in the
+    /// net's parameters turns within the tolerance there (issue 1087).
+    NearPole {
+        /// The rail's point there.
+        at: Point3,
+    },
+    /// A bevel's fitted net turns at a joint of its pieces, which the full check finds (issue 1087).
+    Creased {
+        /// The bevel's face, in the part its wall cuts alone.
+        face: FaceId,
+    },
     /// The strip's faces were not asked to the end: the work allowance or a stop.
     Check(CheckError),
 }
@@ -179,6 +193,8 @@ impl GrooveTipError {
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
+            | Self::NearPole { .. }
+            | Self::Creased { .. }
             | Self::Unresolved { .. } => ErrorKind::Unsupported,
         }
     }
@@ -214,6 +230,13 @@ impl core::fmt::Display for GrooveTipError {
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
+            Self::NearPole { .. } => {
+                write!(
+                    f,
+                    "a bevel's rail passes too near a pole of the grooved face"
+                )
+            }
+            Self::Creased { .. } => write!(f, "a bevel's fitted face has a crease"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
             }
@@ -227,9 +250,10 @@ impl Located for GrooveTipError {
         match self {
             Self::Tool(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
-            Self::Broken { at } => at.loci(),
+            Self::Broken { at } | Self::NearPole { at } => at.loci(),
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
-            Self::Check(_)
+            Self::Creased { .. }
+            | Self::Check(_)
             | Self::RimLoop(_)
             | Self::HostFoot(_)
             | Self::SlabSide
@@ -452,9 +476,8 @@ fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {
     Some(curve.point(interval.min() + 0.5 * interval.length()))
 }
 
-/// Face `f`'s surface where it is a plane or a sphere. A NURBS image is not read as either
-/// here: the route takes analytic faces only until the stand-in's promotion is settled
-/// (PF6194), so the NURBS twins keep their own path.
+/// Face `f`'s surface where it is a plane or a sphere. A NURBS image is not read as either: it is
+/// taken as the net it is ([`host::poled`]), so geometry promotion has no part in it.
 fn analytic(body: &Brep, f: FaceId) -> Option<Surface> {
     let surface = body.face(f)?.surface();
     matches!(surface, Surface::Plane(_) | Surface::Sphere(_)).then(|| surface.clone())
@@ -622,6 +645,10 @@ fn on_one_surface(
     // on round its circle meets nothing but them (no other cut or stock in its way)
     if body.faces().count() != 3 {
         return Ok(None);
+    }
+    // on nets the same law from the blend's own chamfers, where the bevels run round (issue 1087)
+    if host.is_some_and(host::poled) {
+        return host::option_f(body, asks, &g, opts, cx);
     }
     let Some(Surface::Sphere(sphere)) = analytic(body, g.ball) else {
         return Ok(None);

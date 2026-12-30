@@ -604,6 +604,22 @@ impl std::error::Error for AttributeCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum CompositeCause {
+    /// The no-splice area does not name exactly one shape of a ply that is written. Its ply may
+    /// have been left out with its table, which is then listed too.
+    NoSplicePly {
+        /// The area.
+        area: usize,
+    },
+    /// The no-splice area has no writable outline.
+    NoSpliceOutline {
+        /// The area.
+        area: usize,
+    },
+    /// The no-splice area has no writable frame.
+    NoSpliceFrame {
+        /// The area.
+        area: usize,
+    },
     /// The edition of AP242 asked for does not hold layers as the practice has them
     /// ([`EditionChoice::Named`](super::EditionChoice::Named)).
     Edition {
@@ -717,6 +733,9 @@ impl CompositeCause {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::NoSplicePly { .. } => crate::composite::UnreadKind::NoSplicePly.name(),
+            Self::NoSpliceOutline { .. } => crate::composite::UnreadKind::NoSpliceOutline.name(),
+            Self::NoSpliceFrame { .. } => crate::composite::UnreadKind::NoSpliceFrame.name(),
             Self::Edition { .. } => "step_composite_edition",
             Self::BadReference { .. } => "step_composite_bad_reference",
             Self::BadTable { .. } => "step_composite_bad_table",
@@ -742,6 +761,16 @@ impl fmt::Display for CompositeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
+            Self::NoSplicePly { area } => write!(
+                f,
+                "no-splice area {area} does not name one shape of one ply in the file"
+            ),
+            Self::NoSpliceOutline { area } => {
+                write!(f, "no-splice area {area} has no writable outline")
+            }
+            Self::NoSpliceFrame { area } => {
+                write!(f, "no-splice area {area} has no writable frame")
+            }
             Self::LaminateLeftOut { table } => {
                 write!(f, "table {table}, of a laminate in it, was left out")
             }
@@ -1657,6 +1686,9 @@ impl scx_brep::Located for CompositeCause {
             Self::Body { cause, .. } => cause.loci(),
             Self::Edition { .. }
             | Self::BadReference { .. }
+            | Self::NoSplicePly { .. }
+            | Self::NoSpliceOutline { .. }
+            | Self::NoSpliceFrame { .. }
             | Self::BadTable { .. }
             | Self::Mismatch { .. }
             | Self::Zone { .. }

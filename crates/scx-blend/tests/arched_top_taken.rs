@@ -14,12 +14,15 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_blend::{InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
+use scx_make::Turn;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 use crate::sc::{block, common, cut, mm, rel, sound, union, vol, with_cx};
@@ -100,10 +103,19 @@ fn made_by(proofs: Proofs, b: &Brep, edges: &[EdgeId], ask: Blend) -> Result<Bre
 }
 
 fn asked(proofs: Proofs, b: &Brep, asks: &[scx_blend::BlendAsk]) -> Result<Brep, InsertError> {
+    blended(proofs, b, asks).map(|b| b.done.body)
+}
+
+/// [`asked`] with what it says of the faces it made.
+fn blended(
+    proofs: Proofs,
+    b: &Brep,
+    asks: &[scx_blend::BlendAsk],
+) -> Result<scx_blend::Blended, InsertError> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend(b, asks, &mut cx).map(|b| b.done.body)
+    scx_blend::blend(b, asks, &mut cx)
 }
 
 fn made(b: &Brep, edges: &[EdgeId], ask: Blend) -> Result<Brep, InsertError> {
@@ -846,6 +858,73 @@ fn unequal_volume(d: f64, [outer, inner]: [f64; 2]) -> f64 {
     )
 }
 
+/// Take the two top rims in disc, bore order or the reverse. The radius
+/// belongs to the rim even when the order changes.
+fn check_rim_rounds(
+    b: &Brep,
+    pair: [EdgeId; 2],
+    (outer, inner): (f64, f64),
+    radii: [f64; 2],
+    want: f64,
+    reverse: bool,
+) {
+    let mut asks = [0, 1].map(|i| scx_blend::BlendAsk {
+        edges: vec![pair[i]],
+        size: Size::Radius(mm(radii[i])),
+        section: Section::Circle,
+    });
+    if reverse {
+        asks.reverse();
+    }
+    for proofs in BOTH {
+        let case =
+            format!("radii {radii:?}, seams {outer}/{inner}, reversed {reverse}, {proofs:?}");
+        let blended = blended(proofs, b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let out = &blended.done.body;
+        sound(&case, out);
+        let got = vol(out);
+        assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+        // each round is made along its own rim, by the ask that named it, whichever was cut first
+        for (rim, big, r) in [
+            (pair[0], 15.0 - radii[0], radii[0]),
+            (pair[1], 5.0 + radii[1], radii[1]),
+        ] {
+            let mut along = blended.made.iter().filter(|m| m.edge() == rim).peekable();
+            assert!(along.peek().is_some(), "{case}: no round along {rim}");
+            for m in along {
+                assert_eq!(asks[m.ask()].edges, [rim], "{case}");
+                let face = out.face(m.face()).unwrap();
+                let scx_surface::Surface::Torus(t) = face.surface() else {
+                    panic!("{case}: {:?}", face.surface());
+                };
+                let off = (t.major().mm() - big).abs().max((t.minor().mm() - r).abs());
+                assert!(off < 1e-9, "{case}: {t:?}");
+                let faces = &blended.done.changes.faces;
+                let (_, from) = faces.created.iter().find(|(f, _)| *f == m.face()).unwrap();
+                let of = |e| from.contains(Origin::Edge(e));
+                assert_eq!(pair.map(of), pair.map(|e| e == rim), "{case}: {from:?}");
+            }
+        }
+        // the disc's and the bore's walls are kept or made from the walls they were
+        let walls = |b: &Brep| -> Vec<(FaceId, f64)> {
+            let of = |f: scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Cylinder(c) => Some((f.id(), c.radius().mm())),
+                _ => None,
+            };
+            b.faces().filter_map(of).collect()
+        };
+        let before = walls(b);
+        for (f, r) in walls(out) {
+            let &(was, _) = before.iter().find(|w| (w.1 - r).abs() < 1e-9).unwrap();
+            let made = &blended.done.changes.faces.created;
+            let kept = f == was;
+            let from = made.iter().find(|(x, _)| *x == f);
+            let named = from.is_some_and(|(_, o)| o.contains(Origin::Face(was)));
+            assert!(kept || named, "{case}: the wall of {r}: {from:?}");
+        }
+    }
+}
+
 /// Two asks in one call. In the first pair both rounds run past the
 /// opposite rim, in the second only the larger does. Swap which is larger.
 #[test]
@@ -877,24 +956,8 @@ fn unequal_rounds_on_an_eccentric_bore_at_fixed_seams() {
             *edges.iter().find(at).unwrap()
         };
         let pair = [edge(15.0), edge(5.0)];
-        let check = |radii: [f64; 2], want: f64, reverse: bool| {
-            let mut asks = [0, 1].map(|i| scx_blend::BlendAsk {
-                edges: vec![pair[i]],
-                size: Size::Radius(mm(radii[i])),
-                section: Section::Circle,
-            });
-            if reverse {
-                asks.reverse();
-            }
-            for proofs in BOTH {
-                let case = format!(
-                    "radii {radii:?}, seams {outer}/{inner}, reversed {reverse}, {proofs:?}"
-                );
-                let out = asked(proofs, &b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
-                sound(&case, &out);
-                let got = vol(&out);
-                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
-            }
+        let check = |radii, want, reverse| {
+            check_rim_rounds(&b, pair, (outer, inner), radii, want, reverse);
         };
         for (radii, want) in cases {
             check(radii, want, false);
@@ -905,6 +968,118 @@ fn unequal_rounds_on_an_eccentric_bore_at_fixed_seams() {
             check(cases[0].0, cases[0].1, true);
             let clear = [0.05, 0.03];
             check(clear, unequal_volume(d, clear), false);
+        }
+    }
+}
+
+/// #649. With the larger cut first, the second cut could lose a span at the
+/// bore seam. Change each seam separately, then turn both by half a turn.
+#[test]
+fn crossing_rim_rounds_in_either_pick_order() {
+    let d = 9.9;
+    for seams @ (outer, inner) in [(200., 27.6), (199.9, 27.6), (200., 27.7), (20., 207.6)] {
+        let b = bored_disc(d, outer, inner);
+        let mut edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        let radius = |e| match b.edge(e).unwrap().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => c.radius().mm(),
+            _ => panic!("expected a circular rim"),
+        };
+        edges.sort_by(|&a, &b| radius(b).total_cmp(&radius(a)));
+        let pair = edges.try_into().unwrap();
+        let check = |radii, expected: f64| {
+            let want = unequal_volume(d, radii);
+            assert!((want - expected).abs() < 1e-6, "{radii:?}: {want}");
+            for reverse in [false, true] {
+                check_rim_rounds(&b, pair, seams, radii, want, reverse);
+            }
+        };
+        check([0.8, 0.2], 3_128.812_612_939);
+        check([0.2, 0.8], 3_136.615_446_198);
+        if seams == (200., 27.6) {
+            check([0.5, 0.5], 3_135.087_086_227);
+        }
+    }
+}
+
+/// #649. Two rounds of one size asked for one by one are the two of one ask, in either order.
+#[test]
+fn equal_rim_rounds_asked_one_by_one_at_any_seam() {
+    let (d, radii) = (9.9, [0.5, 0.5]);
+    let want = unequal_volume(d, radii);
+    assert!((want - 3_135.087_086_227).abs() < 1e-6, "{want}");
+    for seams @ (outer, inner) in RIM_SEAMS {
+        let b = bored_disc(d, outer, inner);
+        let mut edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        let long = |e: &EdgeId| match b.edge(*e).unwrap().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => c.radius().mm() > 10.,
+            _ => panic!("expected a circular rim"),
+        };
+        edges.sort_by_key(|e| !long(e));
+        let pair = edges.try_into().unwrap();
+        for reverse in [false, true] {
+            check_rim_rounds(&b, pair, seams, radii, want, reverse);
+        }
+    }
+}
+
+/// #649. The same body by hand: the disc's rim is rounded by 0.8 first, then a turned ring takes the
+/// bore's rim off by 0.2. The first round runs down the bore's wall, along an edge stored as a
+/// spline about 5e-6 off it, and that edge crosses the ring's foot at a shallow angle. At some places
+/// of the seams the Boolean lost the piece between the two (`LooseSpan`).
+#[test]
+fn a_ring_cut_across_the_edge_of_a_round_builds_at_any_seam() {
+    let (d, radii) = (9.9, [0.8, 0.2]);
+    let ring = |x: f64, rim: f64, r: f64, seam: f64| {
+        // the region between the rim, its two feet and the round, turned about the rim's axis
+        let (s, c) = fmath::sin_cos(seam.to_radians());
+        let out = Vec3::new(c, s, 0.);
+        let frame = Frame::new(Point3::new(x, 0., HIGH), out.cross(Vec3::Z), out).unwrap();
+        let (corner, top) = (Point2::new(rim, 0.), Point2::new(rim - r, 0.));
+        let (side, centre) = (Point2::new(rim, -r.abs()), Point2::new(rim - r, -r.abs()));
+        let sense = if r > 0. {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        let section = vec![
+            Segment::line(corner, top),
+            Segment::arc(centre, top, side, sense),
+            Segment::line(side, corner),
+        ];
+        let section = Region::new(section, vec![], Document::default().resolution()).unwrap();
+        with_cx(|cx| {
+            scx_make::revolve(&section, &frame, Turn::Full, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let want = unequal_volume(d, radii);
+    for (outer, inner) in [(200., 27.6), (199.7, 27.6), (200., 27.9), (0., 0.)] {
+        for proofs in BOTH {
+            let case = format!("seams {outer}/{inner}, {proofs:?}");
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let less = |a: &Brep, b: &Brep| {
+                let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    .body
+            };
+            // a disc's round is taken from inside its rim, a bore's from outside it
+            let first = less(
+                &bored_disc(d, outer, inner),
+                &ring(0., 15., radii[0], outer),
+            );
+            let out = less(&first, &ring(d, 5., -radii[1], inner));
+            sound(&case, &out);
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
         }
     }
 }

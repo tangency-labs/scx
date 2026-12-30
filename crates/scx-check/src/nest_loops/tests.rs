@@ -6,6 +6,7 @@ use core::f64::consts::TAU;
 use scx_brep::{EdgeId, EdgeUse, ShellId};
 use scx_curve::{Circle2, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
 use scx_surface::{Cylinder, Plane, Surface};
@@ -60,12 +61,13 @@ fn circle(r: f64, sense: Sense) -> LoopRecord {
 /// Reference independent of both the boxes and the candidate order.
 fn scan(rec: &FaceRecord) -> Vec<Failed> {
     let all: Vec<_> = rec.loops.iter().map(|lp| Alone::of(rec, lp)).collect();
+    let holds = |a: &Alone, p| a.holds::<()>(p, &mut |_| Ok(())).unwrap();
     let outer = all.first().filter(|a| a.ccw == Some(true));
     let first = usize::from(outer.is_some());
     let mut out = Vec::new();
     for (inner, lp) in rec.loops.iter().enumerate().skip(first) {
         let Some(p) = sample(lp) else { continue };
-        if let Some(side @ (UvSide::Outside | UvSide::Near)) = outer.and_then(|o| o.holds(p)) {
+        if let Some(side @ (UvSide::Outside | UvSide::Near)) = outer.and_then(|o| holds(o, p)) {
             out.push(Failed {
                 inner,
                 within: None,
@@ -75,7 +77,7 @@ fn scan(rec: &FaceRecord) -> Vec<Failed> {
             .iter()
             .enumerate()
             .skip(first)
-            .find(|&(j, a)| j != inner && a.holds(p) == Some(UvSide::Inside))
+            .find(|&(j, a)| j != inner && holds(a, p) == Some(UvSide::Inside))
         {
             out.push(Failed {
                 inner,
@@ -91,6 +93,8 @@ fn compare(rec: &FaceRecord, expected: &[(usize, Option<usize>)]) -> u64 {
     let mut budget = Budget::new(u64::MAX);
     let found = unnested(rec, |n| budget.charge(n)).unwrap();
     assert_eq!(found, scan(rec));
+    let read = unnested_paid(rec, PaidAlone::of, |_| Ok::<_, ()>(()), |_| {});
+    assert_eq!(read.unwrap(), found, "read as it is paid for");
     let pairs: Vec<_> = found.iter().map(|f| (f.inner, f.within)).collect();
     assert_eq!(pairs, expected);
     budget.used()
@@ -104,9 +108,9 @@ fn unnested_with<E>(
 ) -> Result<Vec<Failed>, E> {
     let asked = |work| match work {
         Work::Ask => charge(1),
-        Work::Look(_) => Ok(()),
+        Work::Look(_) | Work::Read(_) => Ok(()),
     };
-    unnested_paid(rec, asked, queried)
+    unnested_paid(rec, whole, asked, queried)
 }
 
 #[test]
@@ -304,11 +308,12 @@ fn hits_past_a_displaced_prefix_are_paid_for_as_they_are_found() {
         let mut hits = 0;
         let found = unnested_paid(
             &rec,
+            whole,
             |work| {
                 calls += 1;
                 match work {
                     Work::Ask => asked += 1,
-                    Work::Look(units) => looked += units,
+                    Work::Look(units) | Work::Read(units) => looked += units,
                 }
                 Ok::<(), ()>(())
             },
@@ -325,7 +330,7 @@ fn hits_past_a_displaced_prefix_are_paid_for_as_they_are_found() {
         let all = asked + looked;
         for (grant, enough) in [(all, true), (all - 1, false), (all / 2, false), (0, false)] {
             let mut budget = Budget::new(grant);
-            let done = unnested_paid(&rec, |w| budget.charge(w.units()), |_| {});
+            let done = unnested_paid(&rec, whole, |w| budget.charge(w.units()), |_| {});
             assert_eq!(done.is_ok(), enough, "{grant} of {all}");
         }
         // a stop is seen at the next unit, wherever the walk is
@@ -333,6 +338,7 @@ fn hits_past_a_displaced_prefix_are_paid_for_as_they_are_found() {
             let mut seen = 0;
             let stopped = unnested_paid(
                 &rec,
+                whole,
                 |_| {
                     seen += 1;
                     if seen > late { Err(()) } else { Ok(()) }
@@ -356,11 +362,66 @@ fn the_index_is_paid_for_before_it_is_built() {
     );
     let mut none = Budget::new(0);
     let mut searches = 0;
-    let done = unnested_paid(&rec, |w| none.charge(w.units()), |_| searches += 1);
+    let done = unnested_paid(&rec, whole, |w| none.charge(w.units()), |_| searches += 1);
     assert!(done.is_err());
     assert_eq!(searches, 0);
     let mut budget = Budget::new(64);
-    let done = unnested_paid(&rec, |w| budget.charge(w.units()), |_| {});
+    let done = unnested_paid(&rec, whole, |w| budget.charge(w.units()), |_| {});
     assert!(done.unwrap().is_empty());
     assert!(budget.used() > 0);
+}
+
+/// A ring of `n` lines round `(x, 0)`, counter-clockwise or clockwise.
+fn divided(x: f64, r: f64, n: u32, ccw: bool) -> LoopRecord {
+    let at = |i: u32| {
+        let a = TAU * f64::from(i % n) / f64::from(n) * if ccw { 1.0 } else { -1.0 };
+        Point2::new(x + r * fmath::cos(a), r * fmath::sin(a))
+    };
+    let line = |i: u32| {
+        let curve = Curve2::Line(Line2::through(at(i), at(i + 1)).unwrap());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let geom = UseGeom::Pcurve { curve, interval };
+        EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom)
+    };
+    LoopRecord::new((0..n).map(line).collect())
+}
+
+/// Two loops of many edges are paid for by their edges, not as two loops: a loop before it is copied, and
+/// in small steps from there, so that a stop is heard late in the reading too. Nothing is asked after it.
+#[test]
+fn two_loops_of_many_edges_are_paid_for_as_they_are_read() {
+    const N: u32 = 20_000;
+    for (x, nested) in [(0.0, true), (30.0, false)] {
+        let rec = plane(vec![divided(0.0, 10.0, N, true), divided(x, 2.0, N, false)]);
+        let mut asked = Vec::new();
+        let pay = |w: Work| {
+            asked.push(w.units());
+            Ok::<_, ()>(())
+        };
+        let failed = unnested_paid(&rec, PaidAlone::of, pay, |_| {}).unwrap();
+        assert_eq!(failed.is_empty(), nested, "{failed:?}");
+        assert!(failed.iter().all(|f| f.side == UvSide::Outside));
+        let all: u64 = asked.iter().sum();
+        assert!(all >= 2 * u64::from(N), "{all}");
+        assert_eq!(asked[0], 1 + u64::from(N), "before the first copy");
+        let steps = asked.len();
+        assert!(steps > 100, "{steps}");
+
+        let on = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let pay = |w: Work| budget.charge(w.units());
+            unnested_paid(&rec, PaidAlone::of, pay, |_| {}).is_ok()
+        };
+        assert!(on(all) && !on(all - 1) && !on(u64::from(N)));
+
+        for late in [1, steps / 3, steps / 2, steps - 1] {
+            let mut seen = 0;
+            let pay = |_| {
+                seen += 1;
+                if seen > late { Err(()) } else { Ok(()) }
+            };
+            assert!(unnested_paid(&rec, PaidAlone::of, pay, |_| {}).is_err());
+            assert_eq!(seen, late + 1);
+        }
+    }
 }

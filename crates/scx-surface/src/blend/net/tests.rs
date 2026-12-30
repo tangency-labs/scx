@@ -1699,6 +1699,54 @@ fn a_smooth_round_on_a_straight_spine_is_certified() {
     }
 }
 
+fn lead_in(order: SmoothOrder, length: f64) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::LeadIn(super::super::LeadIn::new(length).unwrap()),
+    }
+}
+
+/// A lead-in is certified as the other Gⁿ sections are, a short one with its one degree more: in
+/// one span on a straight spine, and with its bound over the sampled distance on every span of a
+/// turning one and of a bore's rim.
+#[test]
+fn a_lead_in_is_certified() {
+    for (length, degree) in [(0.2, 8), (0.5, 8), (1.0, 7), (3.0, 7)] {
+        let section = lead_in(SmoothOrder::G2, length);
+        let n = net(&square(1.0, section, x_line(1.0)), run(0.0, 3.0), 1e-7);
+        assert_eq!(n.undecided(), None, "{length}");
+        assert_eq!(n.spans().len(), 1, "{length}");
+        assert_eq!(n.net().knot_vector(ParamAxis::V).degree(), degree);
+        let rim = rim();
+        let rim = Blend::new(
+            rim.supports().clone(),
+            rim.spine().clone(),
+            rim.size().clone(),
+            section,
+        )
+        .unwrap();
+        for (b, along, tol) in [
+            (square(1.0, section, bent(1.0)), run(0.2, 0.5), 1e-4),
+            (rim, run(0.3, 0.8), 1e-3),
+        ] {
+            let n = net(&b, along, tol);
+            assert_eq!(n.undecided(), None, "{length}");
+            assert!(n.bound().unwrap() <= tol, "{length}");
+            let mut memo = super::SectionMemo::new();
+            for s in n.spans() {
+                let SpanProof::Certified { bound } = s.proof() else {
+                    panic!("unproven {s:?}");
+                };
+                let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                });
+                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                assert!(seen <= bound, "{length}: {seen} > {bound}");
+            }
+        }
+    }
+}
+
 /// A Gⁿ round on a turning spine (the planes meet at a right angle along an edge the spine
 /// leaves) is certified, with the bound over the sampled distance on every span.
 #[test]

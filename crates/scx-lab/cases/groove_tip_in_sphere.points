@@ -251,8 +251,7 @@ point chamfer_runs_round
   expect truth 4109.790782016 tol 0.00001 bug pin-closing-groove-chamfer-end-set-by-box
 
 point chamfer_runs_round_nurbs
-  note NURBS twin of chamfer_runs_round: 5 degree walls, zA 6.15, both rims chamfered 1.5, the inputs exact NURBS first. scx refuses blend_mitre where it builds the analytic truth 4109.790782 (each bevel run on round the ball, ruling D95, F). The pin ends the bevels where its box cuts them, 4150.268738 (docs/12 pin-closing-groove-chamfer-end-set-by-box).
-  row PF6004
+  note NURBS twin of chamfer_runs_round: 5 degree walls, zA 6.15, both rims chamfered 1.5, the inputs exact NURBS first. Each bevel runs on round the ball and closes on itself (ruling D95, F), as on the analytic faces: truth 4109.790782 (wrap_truth.py, there), the bevels here fitted. The pin ends the bevels where its box cuts them, 4146.619238 (docs/12 pin-closing-groove-chamfer-end-set-by-box).
   mode sample
   param blend chamfer
   param cut groove
@@ -265,12 +264,10 @@ point chamfer_runs_round_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":1310.4249232298334,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":4146.619238347626}
-  pin_wrong pin-closing-groove-chamfer-end-set-by-box truth 4109.790782
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
-  twin scx PF6004 verdict right=analytic
+  expect truth 4109.790782 tol 0.0001 bug pin-closing-groove-chamfer-end-set-by-box
+  twin scx PF6548 faces:6/8 right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs faces:11/12,volume,shape right=undecided
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx builds it from the analytic faces (the closing-groove route takes analytic faces only), so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the ball's net and at one tip of the groove, which the union leaves (PF6548). The pin's own move is an observation (docs/12)
 
 point cyl_groove_only
   note Host rod (radius 10 along x, 80 long), the V-groove across it (zA 8, 45 degrees), no blend: 8000 pi less the groove, 25106.343002788 (closed form).

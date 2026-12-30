@@ -806,3 +806,92 @@ fn a_gap_within_what_a_light_weight_loses_is_no_point() {
     // Of an ordinary weight so small a gap is rounding, as before.
     assert!(ask(&strip([1e-300; 2], 1.0), 0.5, 0.0));
 }
+
+/// The span a parameter is in, found by halving, is the one a walk from the first knot finds, at every
+/// knot, repeated or not, and between them, for the points one line reads and for a range's.
+#[test]
+fn the_points_read_at_a_parameter_are_those_a_walk_finds() {
+    let inner = [0.1, 0.2, 0.2, 0.5, 0.5, 0.5, 0.75];
+    for p in 1..=3 {
+        let mut knots = vec![0.0; p + 1];
+        knots.extend(inner);
+        knots.extend(vec![1.0; p + 1]);
+        let n = knots.len() - p - 1;
+        let walk =
+            |after: &dyn Fn(f64) -> bool| (p..n - 1).take_while(|&k| !after(knots[k + 1])).count();
+        let mut at = vec![0.05, 0.15, 0.3, 0.6, 0.9];
+        at.extend(knots.iter().flat_map(|&t| [t, t.next_up().min(1.0)]));
+        for &a in &at {
+            let first = walk(&|x| x > a);
+            assert_eq!(first_read(p, &knots, n, a), first, "degree {p} at {a}");
+            for &b in at.iter().filter(|&&b| b >= a) {
+                let end = p + walk(&|x| x >= b).max(first);
+                let got = indices(p, &knots, n, Some([a, b]));
+                assert_eq!(got, Some((first, end)), "degree {p}, {a} to {b}");
+            }
+        }
+    }
+}
+
+/// Flat bilinear patches, `along` points on the side that is asked and `across` the other way.
+fn sheet(side: Boundary, along: usize, across: usize) -> NurbsSurface<3> {
+    let (nu, nv) = match side.along() {
+        ParamAxis::U => (along, across),
+        ParamAxis::V => (across, along),
+    };
+    let row = |i| (0..nv).map(|j| ([f(i), f(j), 0.0], 1.0)).collect();
+    spline([1, 1], &(0..nu).map(row).collect::<Vec<_>>())
+}
+
+/// Row PF12326: a side asked with a budget costs the two points across it of each of its lines, however
+/// long the net is the other way. With a unit less it is not told, and nothing is told once the stop is set.
+#[test]
+fn a_side_is_paid_for_by_the_points_it_reads() {
+    for side in Boundary::ALL {
+        for across in [2, 64, 8192] {
+            let s = sheet(side, 64, across);
+            let ask = |units: u64, stop: &Stop| {
+                let mut budget = Budget::new(units);
+                let told = s.boundary_collapsed_within(side, 1e-5, &mut budget, stop);
+                (told, budget.used())
+            };
+            let at = format!("{side:?} of 64 by {across}");
+            assert_eq!(ask(128, &Stop::new()), (Ok(false), 128), "{at}");
+            let short = ask(127, &Stop::new()).0;
+            assert!(
+                matches!(short, Err(NurbsSurfaceError::Exhausted(_))),
+                "{at}"
+            );
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, used) = ask(128, &stop);
+            assert!(
+                matches!(stopped, Err(NurbsSurfaceError::Stopped(_))),
+                "{at}"
+            );
+            assert_eq!(used, 0, "{at}");
+        }
+    }
+}
+
+/// A long side is read a block at a time, and a stop between two blocks ends it there.
+#[test]
+fn a_stop_partway_along_a_long_side_ends_the_reading() {
+    for side in Boundary::ALL {
+        let s = sheet(side, 8192, 3);
+        let (stop, mut paid) = (Stop::new(), Vec::new());
+        let told = s.side_collapsed(side, 1e-5, &mut |reads| {
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            paid.push(reads);
+            if paid.len() == 3 {
+                stop.set();
+            }
+            Ok(())
+        });
+        assert!(
+            matches!(told, Err(NurbsSurfaceError::Stopped(_))),
+            "{side:?}"
+        );
+        assert_eq!(paid, [2 * ROW_BLOCK; 3], "{side:?}");
+    }
+}

@@ -297,11 +297,11 @@ fn up(n: Vec3, what: &str) -> bool {
     n.z > 0.0
 }
 
-/// PF3065 review (A): the plane route's normal follows the patch route's, the right-hand rule
-/// about the loop `u0, v1, u1, v0` run from `u0` towards `v1`. The four corners of the circle
+/// PF3065 review (A): the plane route's normal follows the patch route's, `u x v` of the first
+/// v-curve and the u-curve it starts on as they are drawn (PF12267, #2640). The four corners of the circle
 /// of radius 50 joined by quarter arcs (tangent corners: the plane route) and by lines (square
-/// corners: the Coons patch), in three family orders: each order gives the disc and the square
-/// the same normal; the default order's is `-z`, as main's patch of the arcs had it.
+/// corners: the Coons patch), all drawn counter-clockwise, in three family orders: each order
+/// gives the disc and the square the same normal, `+z`.
 #[test]
 fn a_flat_loop_takes_the_normal_the_patch_of_its_sides_has() {
     let q = |k: f64| arc(p(0.0, 0.0, 2.0), 50.0, k * FRAC_PI_2, FRAC_PI_2);
@@ -326,14 +326,14 @@ fn a_flat_loop_takes_the_normal_the_patch_of_its_sides_has() {
         assert_eq!(nd, ns, "{what}: disc {nd}, square {ns}");
         seen.push(nd);
     }
-    assert_eq!(seen.first(), Some(&false), "the default order: {seen:?}");
+    assert_eq!(seen, [true; 3], "drawn counter-clockwise, in every order");
 }
 
 /// PF3065 review (A): the three-sided loop with a tangent corner, its families swapped (the
-/// lines as the u-curves, the half circle and the apex as the v-curves): the loop runs from the
-/// first line towards the apex, clockwise seen from `+z`, so its normal is `-z`, as main's
-/// patch of these sides had it; as given (the half circle first) it runs counter-clockwise,
-/// `+z`.
+/// lines as the u-curves, the half circle and the apex as the v-curves): `v` is the half circle,
+/// drawn from (0, 0) to (10, 0), and `u` the line it starts on, drawn down to (0, 0), so the
+/// normal is `+z` (PF12267, #2640). As given, `v` is that line and `u` the half circle, which
+/// stands for the apex the line starts on: `-z`.
 #[test]
 fn a_three_sided_loop_keeps_the_patch_normal_with_its_families_swapped() {
     let apex = || BoundaryCurve {
@@ -353,9 +353,9 @@ fn a_three_sided_loop_keeps_the_patch_normal_with_its_families_swapped() {
     let a = area_of(&b);
     assert!((a - want).abs() < 1e-9 * want, "area {a} vs {want}");
     clean_sheet(&b, "swapped");
-    assert!(!up(normal_of(&b, f), "swapped"));
+    assert!(up(normal_of(&b, f), "swapped"));
     let (b, f) = network(&[half(), apex()], &lines());
-    assert!(up(normal_of(&b, f), "as given"));
+    assert!(!up(normal_of(&b, f), "as given"));
 }
 
 /// PF3065 review (B): two half circles and one line across from a tangent corner are no loop:
