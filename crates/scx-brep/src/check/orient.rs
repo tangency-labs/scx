@@ -602,14 +602,13 @@ fn projected_side(
 /// Every NURBS face lies in the support's knot rectangle, up to wrapping
 /// a direction for which the net has a proved period. As in
 /// `boundary::within_domain`, require a witness that the loop hull actually
-/// meets the rectangle. A line segment starting in the chart suffices.
+/// meets the rectangle. A line midpoint in the chart suffices.
 /// The complement and the undecided walk both include the natural window.
 /// Without a witness, take the ordinary boundary path.
 fn contained(rec: &FaceRecord, w: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
     use scx_num::interval::Ivl;
     let domain = w.domain();
     let (a, b) = (domain.min(), domain.max());
-    let in_domain = |p: Point2| a.x <= p.x && p.x <= b.x && a.y <= p.y && p.y <= b.y;
     let line = |start: f64, step: f64, t: Ivl| -> Ivl {
         if step == 0. {
             Ivl::from(start)
@@ -625,7 +624,6 @@ fn contained(rec: &FaceRecord, w: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
         .iter()
         .flat_map(|lp| &lp.uses)
         .any(|u| match &u.geom {
-            UseGeom::Point(p) => in_domain(*p),
             UseGeom::Pcurve {
                 curve: Curve2::Line(l),
                 interval: i,
@@ -635,7 +633,8 @@ fn contained(rec: &FaceRecord, w: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
                 let (x, y) = (line(o.x, d.x, t), line(o.y, d.y, t));
                 a.x <= x.lo && x.hi <= b.x && a.y <= y.lo && y.hi <= b.y
             }
-            UseGeom::Pcurve { .. } => false,
+            // Point-only loops do not contribute to the boundary hull.
+            UseGeom::Point(_) | UseGeom::Pcurve { .. } => false,
         })
 }
 
@@ -1986,6 +1985,64 @@ mod tests {
         d.add_face(FaceRecord::new(cap, [inner, outer], loops))
             .unwrap();
         (d.finish(&doc).unwrap().0, inner)
+    }
+
+    #[test]
+    fn a_point_loop_does_not_bring_the_trim_hull_into_the_net() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_curve::Line2;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let grid = Net::new(
+            2,
+            2,
+            vec![[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.]],
+        )
+        .unwrap();
+        let net = std::sync::Arc::new(NurbsSurface::new(k.clone(), k, grid, None).unwrap());
+        for x in [0.25, 1. + 1e-8] {
+            let outer = LoopRecord::new(
+                [
+                    ((x, 0.25), (1., 0.)),
+                    ((x + 0.5, 0.25), (0., 1.)),
+                    ((x + 0.5, 0.75), (-1., 0.)),
+                    ((x, 0.75), (0., -1.)),
+                ]
+                .into_iter()
+                .zip(0..)
+                .map(|(((u, v), (du, dv)), i)| {
+                    let line = Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap();
+                    EdgeUse::new(
+                        EdgeId::from_raw(i),
+                        Sense::Forward,
+                        UseGeom::Pcurve {
+                            curve: Curve2::Line(line),
+                            interval: Extent1d::new(0., 0.5).unwrap(),
+                        },
+                    )
+                })
+                .collect(),
+            );
+            let point = LoopRecord::new(vec![EdgeUse::new(
+                EdgeId::from_raw(4),
+                Sense::Forward,
+                UseGeom::Point(Point2::new(0.5, 0.5)),
+            )]);
+            for loops in [vec![point.clone(), outer.clone()], vec![outer, point]] {
+                let rec = FaceRecord::new(
+                    Surface::Nurbs(net.clone()),
+                    [ShellId::from_raw(0); 2],
+                    loops,
+                );
+                assert_eq!(contained(&rec, &net), x < 1.);
+                let hull = Boundary::of(&rec).uv_box().unwrap();
+                assert_eq!(hull.min().x <= 1., x < 1.);
+            }
+        }
     }
 
     #[test]
