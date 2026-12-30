@@ -35,6 +35,8 @@ pub(super) fn scan(
     Ok(found)
 }
 
+pub(super) mod linear;
+mod trace_strip;
 pub(super) mod transverse;
 
 /// A blend beyond the end of a cylinder (#798). Read the cylinder's
