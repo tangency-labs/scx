@@ -210,3 +210,51 @@ impl Cached {
     }
 }
 pub(super) mod iso;
+
+mod straight;
+
+use scx_brep::{EdgeShape, Use};
+use scx_num::budget::{Budget, Stop};
+
+// Leave the ordinary piece count and at least fifteen sixteenths of
+// the caller's remaining work for the search if this scan misses.
+pub(super) fn upper(u: Use<'_>, limit: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+        return None;
+    };
+    let scx_brep::UseGeom::Pcurve {
+        curve: pc,
+        interval: over,
+    } = u.geom()
+    else {
+        return None;
+    };
+    if interval != over || !limit.is_finite() || limit <= 0. {
+        return None;
+    }
+    if let Curve2::Line(l) = pc {
+        let d = l.direction();
+        let p = l.origin();
+        if (d.x == 1. && d.y == 0. && p.x == 0.) || (d.y == 1. && d.x == 0. && p.y == 0.) {
+            return iso::upper(u, limit, budget, stop);
+        }
+    }
+    let left = budget.remaining();
+    let grant = (left / 16)
+        .min(left.saturating_sub(1 << 15))
+        .min(super::LIFT_WORK);
+    if grant == 0 {
+        return None;
+    }
+    stop.check().ok()?;
+    let mut trial = Budget::new(grant);
+    let answer = match (curve, u.face().surface()) {
+        (Curve::Nurbs(c), Surface::Nurbs(w)) => {
+            straight::upper(w, c, u.geom(), limit, &mut trial, stop)
+        }
+        _ => None,
+    };
+    budget.record(trial.used().min(grant));
+    stop.check().ok()?;
+    answer.filter(|_| trial.used() <= grant)
+}
