@@ -53,6 +53,7 @@ struct Wall<'a> {
     base: f64,
     scale: I,
     strip: I,
+    end: (I, I),
     limit: f64,
 }
 impl Wall<'_> {
@@ -133,7 +134,12 @@ impl Wall<'_> {
                 I::hull,
             )?;
             let v = d / det;
-            let error = ((iv(v.mag()) + iv((-self.strip.lo).max(0.))) * speed.norm()).hi;
+            // R(u) can be on the continuation of the shared edge. Also
+            // pay for the distance along R to its clamped parameter.
+            let error = ((iv(v.mag()) + iv((-self.strip.lo).max(0.))) * speed.norm()
+                + self.end.0
+                + self.end.1 * iv(v.mag()))
+            .hi;
             if error.is_finite() && error <= self.limit {
                 return Some(error);
             }
@@ -265,6 +271,45 @@ fn inner<const N: usize>(
     }
     let scale = iv(wd.x_max()) - iv(wd.x_min());
     let range = (I::new(b.x_min(), b.x_max()) - iv(wd.x_min())) / scale;
+    let end = if interval.min() <= uv.x_min() && uv.x_max() <= interval.max() {
+        (iv(0.), iv(0.))
+    } else {
+        let (a, b) = if col == 0 {
+            (dom.y_min(), dom.y_max())
+        } else {
+            (dom.y_max(), dom.y_min())
+        };
+        let (leak, ratio) = super::surface_joint::outside(f, interval.min(), interval.max(), a, b)?;
+        // Include every span between a possible contact and the
+        // clamped parameter. No such path enters the open interval
+        // covered by the edge, even if the whole trim lies past it.
+        let mut speed = 0f64;
+        for i in (0..len - 1).step_by(t) {
+            stop.check().ok()?;
+            budget.charge(1).ok()?;
+            let (lo, hi) = (*k.get(i + t)?, *k.get(i + N)?);
+            if (lo >= interval.min() && hi <= interval.max())
+                || hi <= uv.x_min().min(interval.min())
+                || lo >= uv.x_max().max(interval.max())
+            {
+                continue;
+            }
+            budget.charge(t as u64).ok()?;
+            let step = iv(hi) - iv(lo);
+            if step.lo <= 0. {
+                return None;
+            }
+            for pair in q.points().get(i..i + N)?.windows(2) {
+                let d = vec(*pair.get(1)?) - vec(*pair.first()?);
+                let bound = d.norm() * iv(t as f64) / step;
+                if !bound.is_finite() {
+                    return None;
+                }
+                speed = speed.max(bound.hi);
+            }
+        }
+        (leak * iv(speed), ratio * iv(speed))
+    };
     let mut wall = Wall {
         k: m.knots(V),
         a: m.points().row(0)?,
@@ -276,6 +321,7 @@ fn inner<const N: usize>(
         base: wd.x_min(),
         scale,
         strip,
+        end,
         limit,
     };
     let s0 = wall.prop(uv.x_min());
@@ -421,9 +467,10 @@ mod tests {
             base: 0.,
             scale: iv(1.),
             strip: I::new(0., 1.),
+            end: (iv(0.), iv(0.)),
             limit: 1e-6,
         };
-        let check = |z, work, stop: &Stop| {
+        let check = |wall: &Wall, z, work, stop: &Stop| {
             let mut p = a.map(vec);
             p[1].z = iv(z);
             p[2].z = iv(z);
@@ -438,10 +485,18 @@ mod tests {
             )
         };
         let stop = Stop::new();
-        assert!(check(0., 256, &stop).is_some());
-        assert!(check(-0.02, 256, &stop).is_none());
-        assert!(check(0., 0, &stop).is_none());
+        assert!(check(&wall, 0., 256, &stop).is_some());
+        assert!(check(&wall, -0.02, 256, &stop).is_none());
+        assert!(check(&wall, 0., 0, &stop).is_none());
+        // The entire untrimmed rail is on the wall. A shorter
+        // physical edge cannot account for the contact at its ends.
+        let mut wall = wall;
+        wall.end = (iv(0.01), iv(0.));
+        assert!(check(&wall, 0., 4096, &stop).is_none());
+        wall.end = (iv(0.), iv(4.));
+        assert!(check(&wall, 0., 4096, &stop).is_some());
+        assert!(check(&wall, -0.5e-6, 4096, &stop).is_none());
         stop.set();
-        assert!(check(0., 256, &stop).is_none());
+        assert!(check(&wall, 0., 256, &stop).is_none());
     }
 }
