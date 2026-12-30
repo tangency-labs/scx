@@ -2807,7 +2807,8 @@ pub(super) fn image_gap(
     })
 }
 
-/// [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
+/// First try the common polynomial enclosure for conics on spline charts.
+/// Otherwise use [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
 /// "Measured edges"): `None` where the budget runs out, an enclosure fails, or a piece's
 /// middle is measured at `cap` or past it.
 fn image_gap_under(
@@ -2818,6 +2819,9 @@ fn image_gap_under(
     cap: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
+    if let Some(b) = crate::gaps::compose::conic::upper(surface, pcurve, curve, span, cap, budget) {
+        return Some(b);
+    }
     let up = 1.0 + 16.0 * f64::EPSILON;
     gap_by(
         surface,
@@ -4237,6 +4241,50 @@ mod tests {
 
     use super::*;
 
+    // The cubic Hermite chart edge of a ruled wall interpolates the
+    // circle's position and tangent at both ends, but misses in between.
+    #[test]
+    fn a_conic_and_a_ruled_wall_keep_their_common_parameter() {
+        use scx_num::{
+            frame::{Frame, Sense},
+            units::Length,
+            vector3d::Point3,
+        };
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::Net;
+        use std::sync::Arc;
+        let end = 0.12_f64;
+        let frame = Frame::new(Point3::new(0., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        let circle = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(1.), Sense::Forward).unwrap(),
+        );
+        let knots = |b| KnotVector::new(1, vec![0., 0., b, b]).unwrap();
+        let cubic = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let (s, c) = fmath::sin_cos(end);
+        let h = end / 3.;
+        let poles = [[1., 0.], [1., h], [c + h * s, s - h * c], [c, s]];
+        let net = Net::new(
+            4,
+            2,
+            poles
+                .into_iter()
+                .flat_map(|[x, y]| [[x, y, 0.], [x, y, 1.]])
+                .collect(),
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(
+            scx_nurbs_surface::NurbsSurface::new(cubic, knots(1.), net, None).unwrap(),
+        ));
+        let uv = Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(knots(end), vec![[0., 0.], [1., 0.]], None).unwrap(),
+        ));
+        let gap = |cap, b: &mut Budget| image_gap_under(&wall, &uv, &circle, (0., end), cap, b);
+        let mut budget = Budget::new(16);
+        let certified = gap(1e-5, &mut budget).unwrap();
+        assert!(certified > 5e-7 && certified < 1e-5);
+        assert!(gap(4e-7, &mut Budget::unlimited()).is_none());
+        assert!(gap(1e-5, &mut Budget::new(0)).is_none());
+    }
     fn at(t: (f64, f64), laps: [i8; 2]) -> Piece {
         let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
         let bx =
