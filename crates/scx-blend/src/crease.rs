@@ -11860,15 +11860,16 @@ fn corner_piece(
         .body))
 }
 
-/// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it.
+/// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it, each
+/// ended at `r`'s other end as the slab is: at a slight turn a gap is longer than the edge.
 fn with_gaps(
     r: &Round,
     slab: Brep,
     cuts: &[Cut; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
-    let mut slab = slab;
-    for c in cuts {
+    let mut wedges = [None, None];
+    for (c, slot) in cuts.iter().zip(&mut wedges) {
         let Some(gap) = c.gap else {
             continue;
         };
@@ -11888,9 +11889,42 @@ fn with_gaps(
         let wedge = polyhedron(&corners, &rings, cx)
             .map_err(CreaseError::Make)?
             .body;
-        slab = boolean(&slab, &wedge, BooleanOp::Union, cx)
+        *slot = Some((wedge, corners));
+    }
+    let mut slab = slab;
+    let mut join = |piece: &Brep, cx: &mut Cx<'_>| -> Result<(), CreaseError> {
+        if solids(piece) > 0 {
+            slab = boolean(&slab, piece, BooleanOp::Union, cx)
+                .map_err(CreaseError::Boolean)?
+                .body;
+        }
+        Ok(())
+    };
+    for (made, far) in wedges.iter().zip(cuts.iter().rev()) {
+        let Some((wedge, corners)) = made else {
+            continue;
+        };
+        if corners.iter().all(|q| (*q - far.at).dot(far.normal) >= 0.0) {
+            join(wedge, cx)?;
+            continue;
+        }
+        // perf: a half-space cut more, where a gap may pass the round's other end only
+        let big = 1.0
+            + 2.0
+                * corners
+                    .iter()
+                    .map(|q| (*q - far.at).length())
+                    .fold(0.0, f64::max);
+        let flat = far.normal.any_perp().into();
+        let short = keep_side(wedge, far.at, far.normal, flat, big, cx)?;
+        join(&short, cx)?;
+    }
+    // past both walls, what lies in both gaps
+    if let [Some((a, _)), Some((b, _))] = &wedges {
+        let both = boolean(a, b, BooleanOp::Intersect, cx)
             .map_err(CreaseError::Boolean)?
             .body;
+        join(&both, cx)?;
     }
     Ok(Ok(slab))
 }
