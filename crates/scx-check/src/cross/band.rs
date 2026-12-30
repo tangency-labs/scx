@@ -117,7 +117,7 @@
 //! taken, and the pair is asked whole as before. Where the two sides' accuracies, recorded or
 //! so measured, still leave no band (their least bound `2 acc + acc'` at the allowance: a
 //! shelled round's corner patch and its walls, each recorded at the zone, which is the
-//! allowance; row `PF2436`), both images are measured again, each halved until its bound is
+//! allowance; row `PF2436`), both images are measured again, each seeking a bound
 //! under a cap from the room the band leaves ([`fitted`]): its gap sampled at the first
 //! pieces' ends plus a third of what the samples leave of the allowance. The band then reads
 //! the two bounds, and the corner balls at the edge's ends read their larger in place of the
@@ -129,7 +129,8 @@
 //! pieces). A side already within its cap keeps its record unmeasured.
 //! A circle or an ellipse against a polynomial pcurve on a spline is first compared with its
 //! image in one common parameter, on a share of the pair's work (`gaps::compose::conic`);
-//! where that proves no bound under the cap, the halved pieces answer.
+//! a NURBS edge on an exact net can use the surface's own bound on the same difference
+//! ([`net_gap_under`]). Where neither proves a bound under the cap, the halved pieces answer.
 //! Each side is measured on its own (row `PF9421`, a shelled round's rail fitted 4.95e-6 off
 //! the wall and lying on the round to 2e-13): the samples miss the wall's farthest place, so
 //! its cap is under its true gap, and it keeps its record. The edge's record, 4.85e-6, is
@@ -1510,6 +1511,7 @@ pub(super) fn banded(
                 lifts,
                 &out.trims.lifts,
                 budget,
+                stop,
             )
             .map(|l| (e, Laid { defined, ..l }))
         })
@@ -1588,6 +1590,7 @@ pub(super) fn banded(
                 lifts,
                 &out.trims.lifts,
                 budget,
+                stop,
             )
         {
             let mut finer = Finer::of(share);
@@ -1748,6 +1751,7 @@ fn laid_along<'a>(
     lifts: Lifts,
     kept: &KeptLifts,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -1849,6 +1853,7 @@ fn laid_along<'a>(
             pads,
             allowed,
             budget,
+            stop,
         )
     {
         ua.2 = ga;
@@ -2816,6 +2821,58 @@ pub(super) fn image_gap(
     )
 }
 
+/// The NURBS trial of [`image_gap_under`], on its share of the pair's budget.
+/// The surface proof can subtract the edge from the composed image before
+/// bounding the difference. A common turn then needs no separate enclosure
+/// on each side. As in the tangent proof, add back any step at a cut.
+fn net_gap_under(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (a, b): (f64, f64),
+    cap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    let Curve::Nurbs(edge) = curve else {
+        return None;
+    };
+    let trim = match pcurve {
+        Curve2::Line(_) => 0,
+        Curve2::Nurbs(n) => n.knots().len(),
+        _ => return None,
+    };
+    let span = Extent1d::new(a, b)?;
+    if !(a.is_finite() && b.is_finite() && a < b && cap > 0.0 && cap.is_finite()) {
+        return None;
+    }
+    // As in the ruling proof, pay for both knot lists before the search
+    // sorts them. A short grant leaves the ordinary walk its full budget.
+    let work = u64::try_from(edge.knots().len().checked_add(trim)?).ok()?;
+    if work > budget.remaining() {
+        return None;
+    }
+    stop.check().ok()?;
+    budget.charge(work).ok()?;
+    let on = unrolled(surface, pcurve, (a, b), || budget.charge(1).ok())?;
+    let room = (Ivl::from(cap) - Ivl::from(on.step)).lo;
+    if room <= 0.0 {
+        return None;
+    }
+    let gap = scx_surface::pcurve_edge_gap(
+        &on.surface,
+        pcurve,
+        curve,
+        &span,
+        scx_surface::Aim::Against(room),
+        budget,
+        stop,
+    )
+    .ok()?;
+    let upper = padded(gap.upper(), on.step);
+    (upper < cap).then_some(upper)
+}
+
 /// Try the common polynomial enclosure before the walk where it has a separate share.
 /// With a tight grant use it only if the ordinary walk cannot finish.
 /// Otherwise use [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
@@ -2828,15 +2885,24 @@ fn image_gap_under(
     span: (f64, f64),
     cap: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<f64> {
     // Keep an ordinary band count for the measurement, also when a
     // single span needs bisections. The count is a reserve, not an
     // upper bound on the adaptive walk. Charge failed trials as well.
-    let candidate = matches!(pcurve, Curve2::Nurbs(_))
+    let conic = matches!(pcurve, Curve2::Nurbs(_))
         && matches!(surface, Surface::Nurbs(_))
         && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_));
+    let spline = matches!(curve, Curve::Nurbs(_))
+        && matches!(pcurve, Curve2::Line(_) | Curve2::Nurbs(_))
+        && surface.exact_net().is_some();
+    let candidate = conic || spline;
     let common = |share: &mut Budget| {
-        crate::gaps::compose::conic::upper(surface, pcurve, curve, span, cap, share)
+        if spline {
+            net_gap_under(surface, pcurve, curve, span, cap, share, stop)
+        } else {
+            crate::gaps::compose::conic::upper(surface, pcurve, curve, span, cap, share)
+        }
     };
     let left = budget.remaining();
     let spare = left.saturating_sub(MAX_PIECES as u64);
@@ -2862,6 +2928,7 @@ fn image_gap_under(
         span,
         cap,
         |pending| {
+            stop.check().ok()?;
             if late && budget.remaining() < pending as u64 && budget.remaining() > 0 {
                 late = false;
                 bound = common(budget);
@@ -2940,6 +3007,7 @@ fn fitted(
     pads: [f64; 2],
     allowed: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<([f64; 2], bool)> {
     let sampled = |surface: &Surface, pcurve: &Curve2| {
         (0..=FIRST_PIECES).fold(0.0f64, |g, k| {
@@ -2976,7 +3044,7 @@ fn fitted(
         if cap <= 0.0 {
             return None;
         }
-        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget).map(|g| padded(g, pad))
+        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget, stop).map(|g| padded(g, pad))
     };
     let [aa, ab] = acc;
     match [under(sa, pa, ga, aa, pad_a), under(sb, pb, gb, ab, pad_b)] {
@@ -4320,7 +4388,9 @@ mod tests {
         let uv = Curve2::Nurbs(Arc::new(
             NurbsCurve::new(knots(end), vec![[0., 0.], [1., 0.]], None).unwrap(),
         ));
-        let gap = |cap, b: &mut Budget| image_gap_under(&wall, &uv, &circle, (0., end), cap, b);
+        let gap = |cap, b: &mut Budget| {
+            image_gap_under(&wall, &uv, &circle, (0., end), cap, b, &Stop::new())
+        };
         // A generous grant takes the shortcut immediately. A tight
         // one recovers only after the pending work cannot fit.
         let mut normal = Budget::new(MAX_PIECES as u64 * 2);
@@ -4404,7 +4474,8 @@ mod tests {
                 let expected = old(&mut full).unwrap();
                 let least = full.used();
                 let mut exact = Budget::new(least);
-                let actual = image_gap_under(&wall, &uv, &circle, span, cap, &mut exact);
+                let actual =
+                    image_gap_under(&wall, &uv, &circle, span, cap, &mut exact, &Stop::new());
                 assert!(least > FIRST_PIECES as u64);
                 assert!(old(&mut Budget::new(least - 1)).is_none());
                 // The ordinary walk cannot finish below this grant.
@@ -4412,7 +4483,10 @@ mod tests {
                 // run out. Record that first refused charge only once.
                 for left in 0..least {
                     let mut short = Budget::new(left);
-                    assert!(image_gap_under(&wall, &uv, &circle, span, cap, &mut short).is_none());
+                    assert!(
+                        image_gap_under(&wall, &uv, &circle, span, cap, &mut short, &Stop::new())
+                            .is_none()
+                    );
                     assert_eq!(short.used(), left + 1);
                 }
                 assert_eq!(actual, Some(expected));
@@ -4504,7 +4578,15 @@ mod tests {
             let least = old.used();
             assert!(measure(&mut Budget::new(least - 1)).is_none());
             let mut exact = Budget::new(least);
-            let got = image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut exact);
+            let got = image_gap_under(
+                &crossed,
+                &uv,
+                &edge,
+                (0., end),
+                cap,
+                &mut exact,
+                &Stop::new(),
+            );
 
             assert_eq!(got, Some(expected));
             assert_eq!(exact.used(), least);
@@ -4513,13 +4595,29 @@ mod tests {
             // done, while the refused charge stays in the trial.
             let mut more = Budget::new(MAX_PIECES as u64 + 1);
             assert_eq!(
-                image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut more),
+                image_gap_under(
+                    &crossed,
+                    &uv,
+                    &edge,
+                    (0., end),
+                    cap,
+                    &mut more,
+                    &Stop::new()
+                ),
                 Some(expected)
             );
             assert_eq!(more.used(), least + 1);
             let mut full = Budget::unlimited();
             assert_eq!(
-                image_gap_under(&crossed, &uv, &edge, (0., end), cap, &mut full),
+                image_gap_under(
+                    &crossed,
+                    &uv,
+                    &edge,
+                    (0., end),
+                    cap,
+                    &mut full,
+                    &Stop::new()
+                ),
                 Some(expected)
             );
             assert_eq!(full.used(), least + trial.used());
@@ -4846,6 +4944,100 @@ mod tests {
         assert!(gap.is_none());
     }
 
+    /// A cubic wall and a rail running on it. The tangent varies along the rail,
+    /// even where the difference is identically zero. Move the trim off the rail
+    /// between two consecutive sizing samples without moving either sample.
+    #[test]
+    fn a_net_bound_follows_the_whole_trim_between_the_samples() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.])
+            .unwrap_or_else(|_| unreachable!());
+        let points = [[0., 0., 0.], [1., 2., 0.], [2., 2., 0.], [3., 0., 0.]];
+        let rows = points
+            .into_iter()
+            .flat_map(|[x, y, z]| [[x, y, z], [x, y, 1.]])
+            .collect();
+        let net = NurbsSurface::new(
+            knots.clone(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap_or_else(|_| unreachable!()),
+            Net::new(4, 2, rows).unwrap_or_else(|_| unreachable!()),
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        let wall = Surface::Nurbs(net.into());
+        let rail = Curve::Nurbs(
+            NurbsCurve::new(knots, points.to_vec(), None)
+                .unwrap_or_else(|_| unreachable!())
+                .into(),
+        );
+        let span = (0., 1.);
+        let cap = 1e-6;
+        let stop = Stop::new();
+        let bound = |trim: &Curve2, budget: &mut Budget| {
+            net_gap_under(&wall, trim, &rail, span, cap, budget, &stop)
+        };
+        let trim = |h| {
+            through(
+                (0..=16)
+                    .map(|i| [f64::from(i) / 16., if i == 3 { h } else { 0. }])
+                    .collect(),
+            )
+        };
+        let mut budget = Budget::unlimited();
+        let got = bound(&trim(0.75 * cap), &mut budget).unwrap_or_else(|| unreachable!());
+        assert!((0.75 * cap..cap).contains(&got));
+        assert!(budget.used() > 0);
+        // A whole-band check fits where enclosing the two tangents separately
+        // would need thousands of subdivisions. A short trial cannot claim
+        // the unseen excursion or spend the walk's reserve.
+        let measure =
+            |h, b: &mut Budget| image_gap_under(&wall, &trim(h), &rail, span, cap, b, &stop);
+        let mut share = Budget::new(1024);
+        assert!(measure(0.75 * cap, &mut share).is_some_and(|g| g >= 0.75 * cap && g < cap));
+        assert!(share.used() <= 128);
+        assert!(measure(2. * cap, &mut Budget::unlimited()).is_none());
+        let mut tiny = Budget::new(8);
+        assert!(bound(&trim(0.), &mut tiny).is_none());
+        assert_eq!(tiny.used(), 0);
+        assert!(bound(&trim(cap), &mut budget).is_none());
+        assert!(bound(&trim(2. * cap), &mut budget).is_none());
+        assert!(bound(&trim(0.), &mut Budget::new(0)).is_none());
+        stop.set();
+        assert!(bound(&trim(0.), &mut budget).is_none());
+    }
+
+    /// The last row of the net lies on the rail, but the first row is a step
+    /// away. A trim crossing the cut must pay for that step, even when the
+    /// unfolded image stays much closer than the requested cap.
+    #[test]
+    fn a_net_bound_counts_the_step_at_a_periodic_cut() {
+        let step = 4.95e-6;
+        let (_, ring) = far_ring(step);
+        let knots =
+            scx_nurbs::KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap_or_else(|_| unreachable!());
+        let points = vec![[0., step, 1e6], [0., step, 1e6 + 1.]];
+        let edge = Curve::Nurbs(
+            scx_nurbs::NurbsCurve::new(knots, points, None)
+                .unwrap_or_else(|_| unreachable!())
+                .into(),
+        );
+        let trim = through(vec![[4. - 1e-8, 0.], [4. + 1e-8, 1.]]);
+        let bound = |cap| {
+            net_gap_under(
+                &ring,
+                &trim,
+                &edge,
+                (0., 1.),
+                cap,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert!(bound(step / 2.).is_none());
+        assert!(bound(3. * step).is_some_and(|g| g >= step));
+    }
+
     /// Two faces recorded at the allowance on their edge (row PF2436): no band at their
     /// recorded accuracies. Two planes 4.1e-6 apart, the edge on the upper one: the lower
     /// image lies 4.1e-6 off the edge and the upper on it, so the samples leave
@@ -4887,6 +5079,7 @@ mod tests {
                 pads,
                 allowed,
                 budget,
+                &Stop::new(),
             )
             .map(|(out, alone)| {
                 assert!(!alone);
@@ -4902,7 +5095,15 @@ mod tests {
         assert!(least_of(ga, gb) < allowed);
         // A cap under the true gap is never proved.
         assert_eq!(
-            image_gap_under(&lower, &pcurve, &edge, span, 0.9 * off, &mut budget),
+            image_gap_under(
+                &lower,
+                &pcurve,
+                &edge,
+                span,
+                0.9 * off,
+                &mut budget,
+                &Stop::new()
+            ),
             None
         );
         assert_eq!(fit(&line(2.0 * off), &mut budget), None);
@@ -4925,6 +5126,7 @@ mod tests {
             [0.0, 0.0],
             allowed,
             &mut budget,
+            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         assert!((off..off + room).contains(&ka), "{ka:e}");
@@ -4978,7 +5180,17 @@ mod tests {
                 acc.reverse();
             }
             let budget = &mut Budget::unlimited();
-            let (mut out, alone) = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget)?;
+            let (mut out, alone) = fitted(
+                s,
+                p,
+                &edge,
+                (0.0, 1.0),
+                acc,
+                [0.0; 2],
+                allowed,
+                budget,
+                &Stop::new(),
+            )?;
             assert!(alone);
             if swap {
                 out.reverse();
@@ -5063,7 +5275,8 @@ mod tests {
             for (gap, least, most) in [(d, d, 1.05 * d), (0.0, 0.0, 0.05 * d)] {
                 let (edge, ring) = far_ring(gap);
                 let budget = &mut Budget::unlimited();
-                let to_edge = image_gap_under(&ring, way, &edge, (0.0, 1.0), 1e-5, budget);
+                let to_edge =
+                    image_gap_under(&ring, way, &edge, (0.0, 1.0), 1e-5, budget, &Stop::new());
                 // against the plane's image, which is the edge
                 let span = (0.0, 1.0);
                 let on = |s, p| unrolled(s, p, span, || Some(())).unwrap_or_else(|| unreachable!());
@@ -5111,7 +5324,17 @@ mod tests {
                 acc.reverse();
             }
             let budget = &mut Budget::unlimited();
-            let got = fitted(s, p, &edge, (0.0, 1.0), acc, [0.0; 2], allowed, budget);
+            let got = fitted(
+                s,
+                p,
+                &edge,
+                (0.0, 1.0),
+                acc,
+                [0.0; 2],
+                allowed,
+                budget,
+                &Stop::new(),
+            );
             let (mut out, alone) = got.unwrap_or_else(|| unreachable!("{gap:e} {swap}"));
             if swap {
                 out.reverse();
