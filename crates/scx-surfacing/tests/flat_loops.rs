@@ -589,7 +589,7 @@ fn is_outside(sides: &[Side; 4], inner: Side) {
     for (what, _, ways, _, third) in every_network(sides, inner) {
         let e = network(&ways).map(|(_, f)| f).expect_err(&what);
         assert!(
-            format!("{e:?}").starts_with(&format!("OutsideLoop {{ curve: {third},")),
+            matches!(e, BridgeError::OutsideLoop { curve, .. } if curve == third),
             "{what}: {e:?}"
         );
     }
@@ -803,7 +803,7 @@ fn a_loop_held_to_a_flat_sheet_inside_it_is_refused() {
     ];
     for (what, _, _, made) in held(&sides, [0.0, 10.0], EndOrder::G1) {
         let e = made.map(|(_, f)| f).expect_err(&what);
-        assert!(format!("{e:?}").starts_with("Folds {"), "{what}: {e:?}");
+        assert!(matches!(e, BridgeError::Folds { .. }), "{what}: {e:?}");
     }
 }
 
@@ -865,5 +865,6 @@ fn asking_whether_the_patch_folds_is_charged_to_the_budget() {
     let e = boundary_surface(&[a, c], &[d, b], &mut cx.cx(&Document::default()))
         .map(|m| m.faces)
         .expect_err("ten units are too few");
+    assert!(matches!(e, BridgeError::Fold(_)), "{e:?}");
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
 }
