@@ -104,6 +104,13 @@ fn a_wall_moved_in_past_several_folds_leaves_no_lip() {
     }
 }
 
+/// A pocket under a ceiling that falls less and less and rises again came out too small, with no warning.
+#[test]
+fn a_wall_moved_in_past_several_folds_of_a_valley_is_right() {
+    const VALLEY: Folds = &[(-19.0, -0.3), (1.2, -0.1), (3.0, 0.1), (5.5, 0.3)];
+    right((true, -12.0, 0.3, VALLEY, -PAST[0]));
+}
+
 #[test]
 fn a_wall_goes_past_several_folds_a_hundred_metres_out() {
     const FAR: f64 = 100_000.0;
