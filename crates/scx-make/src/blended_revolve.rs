@@ -87,8 +87,9 @@ use crate::sweep::stitched_face;
 const SAME: f64 = 1e-12;
 
 /// A turn within this many quarter turns past a whole number of them takes that number of
-/// arcs. The number is part of the surface's definition where the two regions differ, and an
-/// angle read off a part that lies askew comes out at 90 degrees or a rounding past it.
+/// arcs. A bound for the rounding of the angle, not a tolerance for shapes. The number is
+/// part of the surface's definition where the two regions differ, and an angle read off a
+/// part that lies askew comes out at 90 degrees or a rounding past it.
 const WHOLE: f64 = 1e-9;
 
 /// Why a [`blended_revolve`]'s two regions do not pair up.
