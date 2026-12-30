@@ -212,6 +212,7 @@ impl Cached {
 pub(super) mod iso;
 
 mod join;
+mod round;
 mod straight;
 mod trace;
 
@@ -253,9 +254,27 @@ pub(super) fn upper(u: Use<'_>, limit: f64, budget: &mut Budget, stop: &Stop) ->
     let answer = match (curve, u.face().surface()) {
         (Curve::Nurbs(c), Surface::Nurbs(w)) => match pc {
             Curve2::Nurbs(p) if p.degree() > 1 || p.points().len() > 2 => {
-                join::upper(w, c, p, *over, limit, &mut trial, stop)
+                join::upper(trace::Wall::Spline(w), c, p, *over, limit, &mut trial, stop)
             }
             _ => straight::upper(w, c, u.geom(), limit, &mut trial, stop),
+        },
+        (
+            Curve::Nurbs(c),
+            wall @ (Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Torus(_)
+            | Surface::Sphere(_)),
+        ) => match pc {
+            Curve2::Nurbs(p) => join::upper(
+                trace::Wall::Round(wall),
+                c,
+                p,
+                *over,
+                limit,
+                &mut trial,
+                stop,
+            ),
+            _ => None,
         },
         _ => None,
     };

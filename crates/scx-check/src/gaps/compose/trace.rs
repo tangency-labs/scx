@@ -177,8 +177,13 @@ impl Difference {
         Some(a.max(b))
     }
 }
+#[derive(Clone, Copy)]
+pub(super) enum Wall<'a> {
+    Spline(&'a NurbsSurface<3>),
+    Round(&'a super::Surface),
+}
 pub(super) struct Trace<'a> {
-    pub(super) w: &'a NurbsSurface<3>,
+    pub(super) w: Wall<'a>,
     pub(super) pc: &'a NurbsCurve<2>,
     pub(super) o: [f64; 3],
     pub(super) limit: f64,
@@ -213,17 +218,26 @@ impl Trace<'_> {
                 .reduce(I::hull)?;
             q.range().meet(hull)
         };
-        let xs = cells(self.w, U, extent(path[0], 0)?)?;
-        let ys = cells(self.w, V, extent(path[1], 1)?)?;
         let edge = rail(piece)?;
+        let region = [extent(path[0], 0)?, extent(path[1], 1)?];
+        let w = match self.w {
+            Wall::Round(surface) => {
+                return super::round::bound(
+                    surface, path, region, self.o, &edge, self.limit, budget, stop,
+                );
+            }
+            Wall::Spline(w) => w,
+        };
+        let xs = cells(w, U, region[0])?;
+        let ys = cells(w, V, region[1])?;
         let mut max = 0f64;
         for (r, u) in xs {
             for &(s, v) in &ys {
                 stop.check().ok()?;
                 budget
-                    .charge(((self.w.degree(U) + 1) * (self.w.degree(V) + 1)) as u64)
+                    .charge(((w.degree(U) + 1) * (w.degree(V) + 1)) as u64)
                     .ok()?;
-                let h = surface(self.w, self.o, r, s, path)?;
+                let h = surface(w, self.o, r, s, path)?;
                 let mut d = [E::const_i(ii(0.)); 3];
                 for ((x, a), b) in d.iter_mut().zip(h).zip(edge) {
                     *x = a * edge[3] - b * h[3];
@@ -269,31 +283,36 @@ impl Trace<'_> {
     }
     pub(super) fn prepare(&self, t: Extent1d, budget: &mut Budget, stop: &Stop) -> Option<()> {
         let pc = self.pc;
-        let w = self.w;
+
         if !(self.limit > 0.
             && self.limit.is_finite()
             && t.min() < t.max()
             && t.min() >= pc.domain().min()
             && t.max() <= pc.domain().max()
             && pc.weights().is_none()
-            && (1..=D).contains(&pc.degree())
-            && std::ptr::eq(w, w.formula()))
+            && (1..=D).contains(&pc.degree()))
         {
             return None;
         }
-        if [U, V]
-            .iter()
-            .any(|&axis| !(1..WIDE).contains(&w.degree(axis)))
-        {
-            return None;
-        }
-        for k in [pc.knot_vector(), w.knot_vector(U), w.knot_vector(V)] {
+        let mut check = |k: &scx_nurbs::KnotVector| {
             stop.check().ok()?;
             if !k.is_clamped() || k.knots().len() > 4096 {
                 return None;
             }
             budget.charge(k.knots().len() as u64).ok()?;
-            k.check_continuous().ok()?;
+            k.check_continuous().ok()
+        };
+        check(pc.knot_vector())?;
+        if let Wall::Spline(w) = self.w {
+            if !std::ptr::eq(w, w.formula()) {
+                return None;
+            }
+            for axis in [U, V] {
+                if !(1..WIDE).contains(&w.degree(axis)) {
+                    return None;
+                }
+                check(w.knot_vector(axis))?;
+            }
         }
         Some(())
     }
