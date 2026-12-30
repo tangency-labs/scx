@@ -397,12 +397,14 @@ pub(crate) fn sample_edge_for(
         return Ok(EdgeSamples::collapsed());
     };
     let id = edge.id();
+    let mut previous = previous;
     let mut face_len = f64::INFINITY;
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
     let mut pin_len = f64::INFINITY;
     let mut section = false;
     let mut param_steps = Vec::new();
+    let mut later = Vec::new();
     let mut breaks = Vec::new();
     // A plane sets no length limit (face_need), has no curved display
     // rule and needs no grid. Skip its loop search even on a rim shared
@@ -413,6 +415,18 @@ pub(crate) fn sample_edge_for(
         // mesh keeps the pin's size, which reads the two directions apart already.
         if !grids.is_some_and(|g| g.most().is_finite())
             && let Some(arc) = crate::curved::RingGrid::of(u.face(), spec)
+                .and_then(|grid| grid.length(curve, u.geom()))
+        {
+            face_len = face_len.min(arc);
+            continue;
+        }
+        if let UseGeom::Pcurve {
+            curve: scx_curve::Curve2::AngleLine(l),
+            ..
+        } = u.geom()
+            && l.axis() == scx_curve::AngleAxis::U
+            && l.rate() == 0.
+            && let Some(arc) = crate::curved::RingGrid::strip(u.face(), spec)
                 .and_then(|grid| grid.length(curve, u.geom()))
         {
             face_len = face_len.min(arc);
@@ -498,8 +512,24 @@ pub(crate) fn sample_edge_for(
                     // A cell along the pcurve with no bound (a grid whose cells are bounded
                     // when read, [`Cells::OnAsk`]): the grid bounded whole, as before, which
                     // falls back from a merged net to the face's own or is none.
+                    if let Some(g) = grids.and_then(|g| g.of(u.face(), spec))
+                        && let Some(most) = grid::whole_limit(g, curve, lo, hi)
+                    {
+                        let found = g.crease_params(curve, lo, hi).ok_or_else(refused)?;
+                        breaks.extend(found);
+                        later.push((g, curve, Step { lo, hi, most }));
+                        continue;
+                    }
                     let whole;
-                    let (grid, steps) = if let Some(steps) = grid::steps(grid, curve, lo, hi) {
+                    let steps = if let Some((cache, _)) = previous.as_mut() {
+                        cache
+                            .wires
+                            .trims
+                            .steps((u.face().id(), id), grid, curve, lo, hi)
+                    } else {
+                        grid::steps(grid, curve, lo, hi)
+                    };
+                    let (grid, steps) = if let Some(steps) = steps {
                         (grid, steps)
                     } else {
                         whole = Grid::of(u.face(), spec, Cells::Eager).ok_or_else(refused)?;
@@ -542,11 +572,26 @@ pub(crate) fn sample_edge_for(
     };
 
     let (lo, hi) = (interval.min(), interval.max());
-    let mut out = samples_with(curve, lo, hi, &need, budget, |params| {
-        let (cache, rank) = previous?;
-        cache.edge_points(edge, rank, params)
-    })
-    .map_err(|e| e.on_edge(edge_index(id)))?;
+    let mut wires = previous
+        .as_mut()
+        .map(|(cache, _)| std::mem::take(&mut cache.wires));
+    let sampled = samples_with(
+        curve,
+        lo,
+        hi,
+        &need,
+        budget,
+        &later,
+        wires.as_mut().map(|w| (w, id)),
+        |params| {
+            let (cache, rank) = previous.as_mut()?;
+            cache.edge_points(edge, *rank, params)
+        },
+    );
+    if let Some((cache, _)) = previous {
+        cache.wires = wires.unwrap_or_default();
+    }
+    let mut out = sampled.map_err(|e| e.on_edge(edge_index(id)))?;
     if spec.size_field().is_some() {
         let ends = out.params.iter().copied().zip(out.points.iter().copied());
         (out.params, out.points) =
@@ -569,13 +614,37 @@ pub(crate) fn sample_edge_for(
         out.chord = chord;
         return Ok(out);
     }
-    if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
-        Ok(out)
-    } else {
-        Err(TessError::Refused(TessRefusal::LoopTooSmall {
+    let raw = out.chord.mm();
+    if !clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
+        return Err(TessError::Refused(TessRefusal::LoopTooSmall {
             edge: edge_index(id),
-        }))
+        }));
     }
+    // Snapping end samples to vertices can spend one resolution zone.
+    // Charge that motion only on an edge where it actually pushes the
+    // reported chord past the target. Re-evaluate the whole edge once,
+    // including the size field and the same end repair, on both faces.
+    let room = (need.chord - need.zone).next_down();
+    if raw <= need.chord && out.chord.mm() > need.chord && room > 0. {
+        stop.check()?;
+        let tighter = Need {
+            chord: room,
+            ..need
+        };
+        let mut next = samples_with(curve, lo, hi, &tighter, budget, &later, None, |_| None)
+            .map_err(|e| e.on_edge(edge_index(id)))?;
+        if spec.size_field().is_some() {
+            let at = next.params.iter().copied().zip(next.points.iter().copied());
+            (next.params, next.points) =
+                grade(|t| curve.point(t), lo, hi, at, &spec.ask(), budget, stop)?;
+        }
+        if clear_ends(&mut next, &ends, tighter.least, |t| curve.point(t))
+            && next.chord.mm() < out.chord.mm()
+        {
+            return Ok(next);
+        }
+    }
+    Ok(out)
 }
 
 /// How near two parameters of `curve` over `[lo, hi]` are one place of it but for rounding:
@@ -1170,7 +1239,7 @@ fn samples(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<EdgeSamples, CurveSampleError> {
-    samples_with(curve, lo, hi, need, budget, |_| None)
+    samples_with(curve, lo, hi, need, budget, &[], None, |_| None)
 }
 
 fn samples_with(
@@ -1179,6 +1248,8 @@ fn samples_with(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    later: &[(&Grid, &scx_curve::Curve2, Step)],
+    memo: Option<(&mut Wires, EdgeId)>,
     previous: impl FnOnce(&[f64]) -> Option<Vec<Point3>>,
 ) -> Result<EdgeSamples, CurveSampleError> {
     // The edge chord's bound site (PF3519, PF3773, PF4335): the closed forms and the NURBS
@@ -1202,7 +1273,7 @@ fn samples_with(
         BoundSite::SampledEdgeChord,
         budget,
         (),
-        |budget, ()| Ok::<_, Infallible>(proved(curve, lo, hi, need, budget)),
+        |budget, ()| Ok::<_, Infallible>(proved(curve, lo, hi, need, budget, memo)),
         |budget, lic, ()| sampled::edge(lic, curve, lo, hi, need, budget),
     );
     let est = match est {
@@ -1219,12 +1290,36 @@ fn samples_with(
         _ => 0.0,
     };
     let near = 1e-9 * span;
-    if !need.param_steps.is_empty() {
+    // Keep every original partition boundary if *any* rule could
+    // require a split, including those from the other incident face.
+    let mut exact = Vec::new();
+    let mut steps = need.param_steps.as_slice();
+    let must_split = if later.is_empty() {
+        !steps.is_empty()
+    } else if plan.pieces.iter().all(|p| {
+        let mut least = least_step(steps, p.lo, p.hi);
+        for (_, _, s) in later {
+            if s.lo < p.hi && p.lo < s.hi {
+                least = least.min(s.most);
+            }
+        }
+        whole((p.hi - p.lo) / least).is_ok_and(|n| n <= p.count)
+    }) {
+        false
+    } else {
+        exact.extend_from_slice(steps);
+        for &(grid, c, s) in later {
+            exact.extend(grid::steps(grid, c, s.lo, s.hi).ok_or(CurveSampleError::NoBound)?);
+        }
+        steps = &exact;
+        true
+    };
+    if must_split {
         // More segments than the curve's own need: its chord bound still holds, each step
         // inside one it holds for.
         let mut pieces = Vec::with_capacity(plan.pieces.len());
         for p in plan.pieces {
-            stepped(p, &need.param_steps, near, &mut pieces)?;
+            stepped(p, steps, near, &mut pieces)?;
         }
         plan.pieces = pieces;
     }
@@ -1291,6 +1386,7 @@ fn proved(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    memo: Option<(&mut Wires, EdgeId)>,
 ) -> Result<Plan, CurveSampleError> {
     match curve {
         Curve::Line(l) => line(l.direction().length() * (hi - lo), lo, hi, need),
@@ -1304,7 +1400,7 @@ fn proved(
             let (a, b) = (h.semi_x().mm(), h.semi_y().mm());
             open_conic(Open::Hyperbola(a, b), lo, hi, need)
         }
-        Curve::Nurbs(n) => nurbs(n, lo, hi, need, budget),
+        Curve::Nurbs(n) => nurbs(n, lo, hi, need, budget, memo),
         other => Err(CurveSampleError::CurveKind {
             kind: CurveKind::of(other),
         }),
@@ -1331,7 +1427,7 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
 /// The curved faces' lattice side (`SIDE` of the equilateral side whose enclosing circle the
 /// chord allows on a sphere of radius `rho`): a boundary segment no longer leaves a triangle
 /// on it room to pass without being obtuse.
-fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
+pub(crate) fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
     let c = spec.chord().mm().min(rho);
     crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c))
 }
@@ -1692,14 +1788,16 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
 /// length is longer by the slopes' difference, and two tangents lie at most twice the two
 /// curves' tilt further apart.
 fn nurbs(
-    curve: &NurbsCurve<3>,
+    owner: &std::sync::Arc<NurbsCurve<3>>,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    memo: Option<(&mut Wires, EdgeId)>,
 ) -> Result<Plan, CurveSampleError> {
     // The bounds read the same curve with its weights near one: the same to the bit but
     // where huge weights overflow its derivatives' sums (PF1833).
+    let curve = owner.as_ref();
     let near_one = curve.weights_near_one();
     let curve = near_one.as_deref().unwrap_or(curve);
     if let Some(c) = curve.coarsened(grid::MERGE * need.chord) {
@@ -1719,6 +1817,30 @@ fn nurbs(
             return plan;
         }
     }
+    if let Some((wires, id)) = memo
+        && budget.limit() == u64::MAX
+    {
+        if let Some(slot) = wires.shared.as_ref()
+            && slot.owner.as_ptr() == std::sync::Arc::as_ptr(owner)
+        {
+            let fans = need
+                .angle
+                .map(|_| slot.fans.get_or_init(|| Fans::of(curve)));
+            return spans_cached(curve, lo, hi, need, budget, None, fans);
+        }
+        if curve.points().len() > 256 {
+            return spans(curve, lo, hi, need, budget);
+        }
+
+        let mut replay = Replay::for_edge(owner, wires.prior.get(&id).map(AsRef::as_ref));
+        let plan = spans_cached(curve, lo, hi, need, budget, Some(&mut replay), None)?;
+        replay
+            .new
+            .bounds
+            .sort_unstable_by_key(|(f, x)| (x.lo.to_bits(), x.hi.to_bits(), *f));
+        wires.put(id, std::sync::Arc::new(replay.new));
+        return Ok(plan);
+    }
     spans(curve, lo, hi, need, budget)
 }
 
@@ -1730,6 +1852,102 @@ fn spans(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<Plan, CurveSampleError> {
+    spans_cached(curve, lo, hi, need, budget, None, None)
+}
+
+// Geometric derivative enclosures depend on the immutable curve and
+// interval, not the requested chord. Keep one generation. Weak ownership
+// guards against allocation reuse without retaining old control nets.
+// Splitting, merging and the allowance test always run on the new spec.
+#[derive(Debug)]
+struct Runs {
+    owner: std::sync::Weak<NurbsCurve<3>>,
+    bounds: Vec<(u64, Bound)>,
+}
+// Shared by the tasks of one wire only. The proof of a span cone
+// uses the source curve independent of any edge trim or spacing.
+#[derive(Debug)]
+pub(crate) struct Common {
+    owner: std::sync::Weak<NurbsCurve<3>>,
+    fans: std::sync::OnceLock<Fans>,
+}
+impl Common {
+    pub(crate) fn new(owner: &std::sync::Arc<NurbsCurve<3>>) -> Self {
+        Self {
+            owner: std::sync::Arc::downgrade(owner),
+            fans: std::sync::OnceLock::new(),
+        }
+    }
+}
+type Book = std::collections::BTreeMap<EdgeId, std::sync::Arc<Runs>>;
+#[derive(Default, Debug, Clone)]
+pub(crate) struct Wires {
+    trims: grid::Trims,
+    pub(crate) shared: Option<std::sync::Arc<Common>>,
+    prior: std::sync::Arc<Book>,
+    next: Book,
+    used: usize,
+}
+impl Wires {
+    pub(crate) fn advance(&mut self) {
+        self.trims.advance();
+        self.prior = std::sync::Arc::new(std::mem::take(&mut self.next));
+        self.used = 0;
+    }
+    fn put(&mut self, id: EdgeId, item: std::sync::Arc<Runs>) {
+        let cost = item.bounds.len() + 1;
+        if cost + self.used <= 32768 && !item.bounds.is_empty() {
+            self.used += cost;
+            self.next.insert(id, item);
+        }
+    }
+    pub(crate) fn absorb(&mut self, job: &Self) {
+        self.trims.absorb(&job.trims);
+        for (&id, entry) in &job.next {
+            self.put(id, entry.clone());
+        }
+    }
+}
+
+struct Replay<'a> {
+    old: Option<&'a Runs>,
+    new: Runs,
+    cubic: Option<Box<CubicSpan>>,
+}
+impl<'a> Replay<'a> {
+    fn for_edge(owner: &std::sync::Arc<NurbsCurve<3>>, prior: Option<&'a Runs>) -> Self {
+        let owner = std::sync::Arc::downgrade(owner);
+        let old = prior.filter(|x| x.owner.ptr_eq(&owner));
+        Self {
+            old,
+            new: Runs {
+                owner,
+                bounds: vec![],
+            },
+            cubic: None,
+        }
+    }
+    fn lookup(&mut self, a: f64, b: f64, fan: u64) -> Option<Bound> {
+        let old = self.old?;
+        let idx = old
+            .bounds
+            .binary_search_by_key(&(a.to_bits(), b.to_bits(), fan), |(f, x)| {
+                (x.lo.to_bits(), x.hi.to_bits(), *f)
+            })
+            .ok()?;
+
+        Some(old.bounds.get(idx)?.1)
+    }
+}
+fn spans_cached(
+    curve: &NurbsCurve<3>,
+    lo: f64,
+    hi: f64,
+    need: &Need,
+    budget: &mut Budget,
+    mut memo: Option<&mut Replay>,
+    shared: Option<&Fans>,
+) -> Result<Plan, CurveSampleError> {
     let mut cuts = vec![lo];
     for &k in curve.knots() {
         if k > lo && k < hi && cuts.last().is_some_and(|&last| k > last) {
@@ -1738,11 +1956,35 @@ fn spans(
     }
     cuts.push(hi);
     let still = Still::of(curve);
-    let fans = Fans::of(curve);
+    // The control fan only bounds the optional turning limit.
+    // Preserve the usual C' jump and corner tests at knots. The
+    // sampled bisection route requests its own initial fans.
+    let own = if shared.is_none() && need.angle.is_some() {
+        Some(Fans::of(curve))
+    } else {
+        None
+    };
+    let fans = shared.or(own.as_ref());
     let mut runs: Vec<Bound> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
-            let fan = fans.over(a, b);
+            let fan = fans.map_or(f64::INFINITY, |s| s.over(a, b));
+            let multiple = memo
+                .as_deref_mut()
+                .and_then(|r| r.prepare_cubic(curve, a, b))
+                .is_some_and(|s| s.needs_multiple(b - a, need));
+            #[cfg(test)]
+            if multiple {
+                assert!(quick_span(curve, a, b, fan).is_none_or(|q| q.raw(need) > 1.));
+            }
+            if !multiple
+                && let Some(q) = quick_span(curve, a, b, fan)
+                && q.raw(need) <= 1.0
+            {
+                budget.charge(1)?;
+                runs.push(q);
+                continue;
+            }
             // Below degree 3 `C''` is constant on a span: its centred enclosure is its value,
             // and the hulls add nothing but their cost.
             // perf: where the centred bounds already stop the halving, the hulls are cost
@@ -1752,9 +1994,12 @@ fn spans(
             let piece = (curve.degree() > 2)
                 .then(|| curve.bezier_piece(a, b))
                 .flatten();
-            let span = hulled(enclose(curve, still, fan, a, b, budget)?, piece.as_ref());
+            let span = hulled(
+                enclose(&mut memo, curve, still, fan, a, b, budget)?,
+                piece.as_ref(),
+            );
             let merged = merge(
-                grow(curve, still, fan, (span, piece), need, 0, budget)?,
+                grow(&mut memo, curve, still, fan, (span, piece), need, 0, budget)?,
                 need,
             );
             // A run with no count keeps none through `across` (it joins only runs of one
@@ -2008,6 +2253,7 @@ impl Still {
 /// about the sum of the legs' directions whose half-angle `a` reaches the farthest leg,
 /// convex where `a` is under a right angle, two tangents are at most `2 a` apart. A span with
 /// a weight not above 0 or a wider cone has none (infinite).
+#[derive(Debug)]
 struct Fans {
     /// Each span's `(lo, hi, fan)`.
     spans: Vec<(f64, f64, f64)>,
@@ -2137,14 +2383,35 @@ fn centred_jet(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> ([Ivl; 3], [Ivl; 3]) 
 
 /// One enclosure, charged one unit.
 fn enclose(
+    memo: &mut Option<&mut Replay>,
     curve: &NurbsCurve<3>,
     still: Still,
-    span_fan: f64,
+    fan: f64,
     lo: f64,
     hi: f64,
     budget: &mut Budget,
 ) -> Result<Bound, CurveSampleError> {
     budget.charge(1)?;
+    let Some(r) = memo.as_deref_mut() else {
+        return Ok(enclosed(curve, still, fan, lo, hi));
+    };
+    let bound = r.lookup(lo, hi, fan.to_bits()).unwrap_or_else(|| {
+        if !still.at(lo)
+            && !still.at(hi)
+            && let Some(bound) = r.cubic(curve, lo, hi, fan)
+        {
+            #[cfg(test)]
+            assert_bound_eq(bound, enclosed(curve, still, fan, lo, hi));
+            return bound;
+        }
+        enclosed(curve, still, fan, lo, hi)
+    });
+    if r.new.bounds.len() < 1024 {
+        r.new.bounds.push((fan.to_bits(), bound));
+    }
+    Ok(bound)
+}
+fn enclosed(curve: &NurbsCurve<3>, still: Still, span_fan: f64, lo: f64, hi: f64) -> Bound {
     // A rational piece with no still end: the numerators' Bernstein hulls (PF1809), which
     // close on the span's own values as the piece shrinks (the interval quotient rule's
     // enclosures of a short rational piece stay many times wide), where they bound the speed
@@ -2152,6 +2419,9 @@ fn enclose(
     // needs the box of `C''`), and for a polynomial piece, whose hulls [`grow`] meets them
     // with ([`hulled`]).
     let ends_still = still.at(lo) || still.at(hi);
+    if !ends_still && let Some(bound) = equal_weight_bound(curve, lo, hi, span_fan) {
+        return bound;
+    }
     let hull = if curve.is_rational() {
         curve.piece_bounds(lo, hi)
     } else {
@@ -2162,7 +2432,7 @@ fn enclose(
         && b.speed.lo > 0.0
     {
         let least_speed = b.speed.lo;
-        return Ok(Bound {
+        return Bound {
             lo,
             hi,
             m1: b.speed.hi,
@@ -2173,7 +2443,7 @@ fn enclose(
                 .min(b.bend / least_speed * (1.0 + 8.0 * f64::EPSILON)),
             turn: span_fan,
             kink: 0.0,
-        });
+        };
     }
     let (d1, d2) = centred_jet(curve, lo, hi);
     let speed = scx_num::vector3d::Vec3::new(d1[0], d1[1], d1[2]).norm();
@@ -2223,7 +2493,7 @@ fn enclose(
             f64::INFINITY
         };
     }
-    Ok(out)
+    out
 }
 
 /// `own`, a polynomial piece's bounds met with its Bernstein hulls': each the less of its
@@ -2258,6 +2528,7 @@ fn hulled(own: Bound, piece: Option<&BezierPiece>) -> Bound {
 /// with its Bernstein coefficients, its bounds met with them ([`hulled`]), and so do its
 /// halves.
 fn grow(
+    memo: &mut Option<&mut Replay>,
     curve: &NurbsCurve<3>,
     still: Still,
     fan: f64,
@@ -2276,11 +2547,11 @@ fn grow(
         .and_then(|p| p.split_at(mid))
         .map_or((None, None), |(l, r)| (Some(l), Some(r)));
     let left = hulled(
-        enclose(curve, still, fan, own.lo, mid, budget)?,
+        enclose(memo, curve, still, fan, own.lo, mid, budget)?,
         lp.as_ref(),
     );
     let right = hulled(
-        enclose(curve, still, fan, mid, own.hi, budget)?,
+        enclose(memo, curve, still, fan, mid, own.hi, budget)?,
         rp.as_ref(),
     );
     // An infinite own count always splits; a finite one only for a clear gain (an infinite
@@ -2289,8 +2560,9 @@ fn grow(
     if raw.is_finite() && left.raw(need) + right.raw(need) >= GAIN * raw {
         return Ok(vec![own]);
     }
-    let mut leaves = grow(curve, still, fan, (left, lp), need, depth + 1, budget)?;
+    let mut leaves = grow(memo, curve, still, fan, (left, lp), need, depth + 1, budget)?;
     leaves.extend(grow(
+        memo,
         curve,
         still,
         fan,
@@ -2365,6 +2637,16 @@ fn over_knot(
         return Ok(None);
     }
     budget.charge(2)?;
+    let knots = curve.knots();
+    let multiplicity = knots.partition_point(|&x| x <= b.lo) - knots.partition_point(|&x| x < b.lo);
+    if multiplicity < curve.degree() && a.least_speed > 0. && b.least_speed > 0. {
+        let joined = Bound {
+            kink: round_up(a.kink + b.kink).max(f64::MIN_POSITIVE),
+            turn: a.whole_turn() + b.whole_turn(),
+            ..a.join(b)
+        };
+        return Ok((joined.raw(need) <= 1.).then_some(joined));
+    }
     let k = Ivl::from(b.lo);
     let side = |s| {
         let (_, [[x, y, z]]) = curve.jet_over::<Ivl, 1>(k, s);
@@ -4458,5 +4740,596 @@ mod tests {
                 .params()
                 .contains(&1.3)
         );
+    }
+}
+
+/// Bound all three derivatives (including order zero) by local B-spline
+/// control hulls. Differentiate homogeneous controls before taking hulls.
+/// The derivative basis over any one positive span is nonnegative and
+/// sums to one, including the limits from within the span.
+fn quick_span(c: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+    let k = c.knots();
+    let p = c.degree();
+    if !(3..=16).contains(&p) {
+        return None;
+    }
+    let i = k.partition_point(|&x| x <= lo).checked_sub(1)?;
+    if i < p || hi > *k.get(i + 1)? || lo >= hi {
+        return None;
+    }
+    let base = i - p;
+    let origin = *c.points().get(base)?;
+    let zero = Ivl::from(0.);
+    let mut row = [[zero; 4]; 17];
+    for (j, a) in row.iter_mut().take(p + 1).enumerate() {
+        let r = j + base;
+        let w = Ivl::from(match c.weights() {
+            Some(v) => *v.get(r)?,
+            None => 1.,
+        });
+        for d in 0..3 {
+            let o = Ivl::from(*origin.get(d)?);
+            let pt = w * (Ivl::from(*c.points().get(r)?.get(d)?) - o);
+            *a.get_mut(d)? = if let Some(h) = c.weighted_points() {
+                pt.hull(Ivl::from(*h.get(r)?.get(d)?) - w * o)
+            } else {
+                pt
+            };
+        }
+        a[3] = w;
+    }
+    let hull = |s: &[[Ivl; 4]]| {
+        s.iter().copied().reduce(|a, b| {
+            [
+                a[0].hull(b[0]),
+                a[1].hull(b[1]),
+                a[2].hull(b[2]),
+                a[3].hull(b[3]),
+            ]
+        })
+    };
+    let a = hull(row.get(..=p)?)?;
+    if a[3].lo <= 0. {
+        return None;
+    }
+    let mut derivative = |j: usize| {
+        let n = p + 1 - j;
+        for l in 0..n {
+            let r = base + l;
+            let h = Ivl::from(*k.get(r + p + 1)?) - Ivl::from(*k.get(r + j)?);
+            if h.lo <= 0. {
+                return None;
+            }
+            let mul = Ivl::from(n as f64) / h;
+            let b = *row.get(l + 1)?;
+            for (x, y) in row.get_mut(l)?.iter_mut().zip(b) {
+                *x = mul * (y - *x);
+            }
+        }
+        hull(row.get(..n)?)
+    };
+    let b = derivative(1)?;
+    let d = derivative(2)?;
+    let mut first = [zero; 3];
+    let mut second = [zero; 3];
+    for l in 0..3 {
+        let at = *a.get(l)? / a[3];
+        let u = (*b.get(l)? - b[3] * at) / a[3];
+        *first.get_mut(l)? = u;
+        *second.get_mut(l)? = (*d.get(l)? - d[3] * at - Ivl::from(2.) * b[3] * u) / a[3];
+    }
+    let norm = |[x, y, z]: [Ivl; 3]| scx_num::vector3d::Vec3::new(x, y, z).norm();
+    let m2 = norm(second).hi;
+    let speed = norm(first);
+    if !(speed.lo > 0. && speed.hi.is_finite() && m2.is_finite()) {
+        return None;
+    }
+    Some(Bound {
+        lo,
+        hi,
+        m1: speed.hi,
+        least_speed: speed.lo,
+        m2,
+        rate: round_up(m2 / speed.lo),
+        turn,
+        kink: 0.,
+    })
+}
+
+// If the active weights on this span are identical, the denominator
+// is exactly constant by partition of unity. Both the Euclidean data
+// and the dehomogenized stored numerators must be enclosed. Bound
+// the two polynomial derivatives on this subinterval using their
+// local B-spline controls, without forming rational products.
+fn equal_weight_bound(curve: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+    use scx_num::vector3d::Vec3;
+    let weights = curve.weights()?;
+    let p = curve.degree();
+    if !(2..=8).contains(&p) || lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+        return None;
+    }
+    let knots = curve.knots();
+    let span = knots.partition_point(|&x| x <= lo).checked_sub(1)?;
+    let first = span.checked_sub(p)?;
+    if hi > *knots.get(span + 1)? {
+        return None;
+    }
+    let w = *weights.get(first)?;
+    if !(w > 0. && w.is_finite() && weights.get(first..=span)?.iter().all(|&x| x == w)) {
+        return None;
+    }
+    let w = Ivl::from(w);
+    let z = Ivl::from(0.);
+    let mut row = [Vec3::new(z, z, z); 9];
+    let h = curve.weighted_points()?;
+    for (j, point) in row.get_mut(..=p)?.iter_mut().enumerate() {
+        let a = *curve.points().get(first + j)?;
+        let b = *h.get(first + j)?;
+        let at = |x, y| Ivl::from(x).hull(Ivl::from(y) / w);
+        *point = Vec3::new(at(a[0], b[0]), at(a[1], b[1]), at(a[2], b[2]));
+    }
+    let mut limits = [z; 2];
+    for order in 1..=2 {
+        let degree = p - order;
+        for i in 0..=degree {
+            let width = Ivl::from(*knots.get(first + i + p + 1)?)
+                - Ivl::from(*knots.get(first + i + order)?);
+            if width.lo <= 0. {
+                return None;
+            }
+            *row.get_mut(i)? =
+                (*row.get(i + 1)? - *row.get(i)?) * (Ivl::from((degree + 1) as f64) / width);
+        }
+        let mut upper = 0_f64;
+        let mut hull = None;
+        // The derivative knot vector omits 'order' end knots on
+        // either side. Its active controls start at the same index.
+        for k in 0..=degree {
+            let mut work = row;
+            for r in 1..=degree {
+                let x = if r <= degree - k { lo } else { hi };
+                for i in (r..=degree).rev() {
+                    let a = *knots.get(first + order + i)?;
+                    let b = *knots.get(first + i + p + 1 - r)?;
+                    if a.partial_cmp(&b) != Some(std::cmp::Ordering::Less) {
+                        return None;
+                    }
+                    if x == b {
+                        continue;
+                    }
+                    if x == a {
+                        *work.get_mut(i)? = *work.get(i - 1)?;
+                        continue;
+                    }
+                    let (a, b, x) = (Ivl::from(a), Ivl::from(b), Ivl::from(x));
+                    *work.get_mut(i)? =
+                        (*work.get(i - 1)? * (b - x) + *work.get(i)? * (x - a)) / (b - a);
+                }
+            }
+            let v = *work.get(degree)?;
+            let length = v.norm();
+            if !length.is_finite() {
+                return None;
+            }
+            upper = upper.max(length.hi);
+            hull = Some(hull.map_or(v, |c: Vec3<Ivl>| {
+                Vec3::new(c.x.hull(v.x), c.y.hull(v.y), c.z.hull(v.z))
+            }));
+        }
+        let lower = hull?.norm().lo;
+        if !(lower.is_finite() && lower <= upper) {
+            return None;
+        }
+        *limits.get_mut(order - 1)? = Ivl::new(lower, upper);
+    }
+    let [speed, bend] = limits;
+    if speed.lo <= 0. {
+        return None;
+    }
+    Some(Bound {
+        lo,
+        hi,
+        m1: speed.hi,
+        least_speed: speed.lo,
+        m2: bend.hi,
+        rate: (bend / speed).hi,
+        turn,
+        kink: 0.,
+    })
+}
+
+// The first derivative of an equal-weight cubic is quadratic and the
+// second is linear. A bisection visits both end blossoms repeatedly.
+// Keep the derivative controls once per knot span, and the two levels
+// of each endpoint's blossom for its two children. Every operation
+// below follows the scalar interval evaluation in equal_weight_bound.
+type Derivative = scx_num::vector3d::Vec3<Ivl>;
+
+#[derive(Clone, Copy)]
+struct CubicAt {
+    t: f64,
+    row: [Derivative; 2],
+    speed: Derivative,
+    bend: Derivative,
+}
+
+struct CubicSpan {
+    knots: [f64; 4],
+    first: [Derivative; 3],
+    second: [Derivative; 2],
+    recent: [Option<CubicAt>; 4],
+    cursor: usize,
+}
+
+impl CubicSpan {
+    fn new(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<Self> {
+        if curve.degree() != 3 || lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+            return None;
+        }
+        let knots = curve.knots();
+        let k = knots.partition_point(|&x| x <= lo).checked_sub(1)?;
+        let i = k.checked_sub(3)?;
+        if hi > *knots.get(k + 1)? {
+            return None;
+        }
+        let weights = curve.weights()?.get(i..=k)?;
+        let w = *weights.first()?;
+        if !(w > 0. && w.is_finite() && weights.iter().all(|&x| x == w)) {
+            return None;
+        }
+        let w = Ivl::from(w);
+        let xyz = curve.points().get(i..=k)?;
+        let numerator = curve.weighted_points()?.get(i..=k)?;
+        let point = |j: usize| {
+            let (x, n) = (*xyz.get(j)?, *numerator.get(j)?);
+            let at = |x, n| Ivl::from(x).hull(Ivl::from(n) / w);
+            Some(Derivative::new(
+                at(x[0], n[0]),
+                at(x[1], n[1]),
+                at(x[2], n[2]),
+            ))
+        };
+        let row = [point(0)?, point(1)?, point(2)?, point(3)?];
+        let derivative = |data: &[Derivative], order: usize, j: usize| {
+            let width = Ivl::from(*knots.get(i + j + 4)?) - Ivl::from(*knots.get(i + j + order)?);
+            if width.lo <= 0. {
+                return None;
+            }
+            Some((*data.get(j + 1)? - *data.get(j)?) * (Ivl::from((4 - order) as f64) / width))
+        };
+        let first = [
+            derivative(&row, 1, 0)?,
+            derivative(&row, 1, 1)?,
+            derivative(&row, 1, 2)?,
+        ];
+        let second = [derivative(&first, 2, 0)?, derivative(&first, 2, 1)?];
+        let knots = [
+            *knots.get(k - 1)?,
+            *knots.get(k)?,
+            *knots.get(k + 1)?,
+            *knots.get(k + 2)?,
+        ];
+        Some(Self {
+            knots,
+            first,
+            second,
+            recent: [None; 4],
+            cursor: 0,
+        })
+    }
+
+    fn interpolate(u: Derivative, v: Derivative, a: f64, b: f64, t: f64) -> Option<Derivative> {
+        if a.partial_cmp(&b) != Some(std::cmp::Ordering::Less) {
+            return None;
+        }
+        if t == b {
+            return Some(v);
+        }
+        if t == a {
+            return Some(u);
+        }
+        let (a, b, t) = (Ivl::from(a), Ivl::from(b), Ivl::from(t));
+        Some((u * (b - t) + v * (t - a)) / (b - a))
+    }
+
+    fn endpoint(&mut self, t: f64) -> Option<CubicAt> {
+        for p in self.recent.iter().flatten() {
+            if p.t.to_bits() == t.to_bits() {
+                return Some(*p);
+            }
+        }
+        let [a, b, c, d] = self.knots;
+        let [x, y, z] = self.first;
+        let row = [
+            Self::interpolate(x, y, a, c, t)?,
+            Self::interpolate(y, z, b, d, t)?,
+        ];
+        let speed = Self::interpolate(row[0], row[1], b, c, t)?;
+        let bend = Self::interpolate(self.second[0], self.second[1], b, c, t)?;
+        let result = CubicAt {
+            t,
+            row,
+            speed,
+            bend,
+        };
+        *self.recent.get_mut(self.cursor)? = Some(result);
+        self.cursor = (self.cursor + 1) % self.recent.len();
+        Some(result)
+    }
+
+    fn range<const N: usize>(data: [Derivative; N]) -> Option<Ivl> {
+        let mut upper = 0_f64;
+        let mut hull = None;
+        for v in data {
+            let length = v.norm();
+            if !length.is_finite() {
+                return None;
+            }
+            upper = upper.max(length.hi);
+            hull = Some(hull.map_or(v, |c: Derivative| {
+                Derivative::new(c.x.hull(v.x), c.y.hull(v.y), c.z.hull(v.z))
+            }));
+        }
+        let lower = hull?.norm().lo;
+        (lower.is_finite() && lower <= upper).then(|| Ivl::new(lower, upper))
+    }
+
+    fn bound(&mut self, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+        let [_, b, c, _] = self.knots;
+        if !(b <= lo && lo < hi && hi <= c) {
+            return None;
+        }
+        let left = self.endpoint(lo)?;
+        let right = self.endpoint(hi)?;
+        let middle = Self::interpolate(left.row[0], left.row[1], b, c, hi)?;
+        let speed = Self::range([left.speed, middle, right.speed])?;
+        let bend = Self::range([left.bend, right.bend])?;
+        if speed.lo <= 0. {
+            return None;
+        }
+        Some(Bound {
+            lo,
+            hi,
+            m1: speed.hi,
+            least_speed: speed.lo,
+            m2: bend.hi,
+            rate: (bend / speed).hi,
+            turn,
+            kink: 0.,
+        })
+    }
+}
+
+impl Replay<'_> {
+    fn prepare_cubic(&mut self, curve: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<&mut CubicSpan> {
+        if curve.degree() != 3 || !curve.is_rational() {
+            return None;
+        }
+        if self
+            .cubic
+            .as_ref()
+            .is_none_or(|span| !(span.knots[1] <= lo && hi <= span.knots[2]))
+        {
+            let next = CubicSpan::new(curve, lo, hi)?;
+            if let Some(span) = self.cubic.as_deref_mut() {
+                *span = next;
+            } else {
+                self.cubic = Some(Box::new(next));
+            }
+        }
+        self.cubic.as_deref_mut()
+    }
+
+    fn cubic(&mut self, curve: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+        self.prepare_cubic(curve, lo, hi)?.bound(lo, hi, turn)
+    }
+}
+
+#[cfg(test)]
+fn assert_bound_eq(a: Bound, b: Bound) {
+    let bits = |x: Bound| {
+        [
+            x.lo,
+            x.hi,
+            x.m1,
+            x.least_speed,
+            x.m2,
+            x.rate,
+            x.turn,
+            x.kink,
+        ]
+        .map(f64::to_bits)
+    };
+    assert_eq!(bits(a), bits(b), "{a:?} {b:?}");
+}
+
+#[cfg(test)]
+mod equal_cubic_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use std::sync::Arc;
+
+    #[test]
+    fn subdivision_keeps_all_equal_weight_interval_bounds_bit_for_bit() {
+        let mut matched = 0;
+        for knots in [
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            vec![-3., -3., -3., -3., 0., 0., 0.25, 1., 1., 1., 1.],
+            vec![
+                0., 0., 0., 0., 0.25, 0.25, 0.25, 0.25001, 0.25001, 0.88, 1., 1., 1., 1.,
+            ],
+            vec![0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.],
+        ] {
+            let count = knots.len() - 4;
+            for shift in [0., -220500., 268435456.] {
+                for scale in [0.0025, -1., 12.25] {
+                    let points: Vec<_> = (0..count)
+                        .map(|i| {
+                            let j = i as f64;
+                            [shift + scale * j, shift - scale * j * j, scale / (1. + j)]
+                        })
+                        .collect();
+                    for weight in [0.134, 1., 23.625] {
+                        let curve = Arc::new(
+                            NurbsCurve::new(
+                                KnotVector::new(3, knots.clone()).unwrap(),
+                                points.clone(),
+                                Some(vec![weight; count]),
+                            )
+                            .unwrap(),
+                        );
+                        let mut memo = Replay::for_edge(&curve, None);
+                        for (i, pair) in knots[3..=count].windows(2).enumerate() {
+                            let [a, b] = [pair[0], pair[1]];
+                            if a == b {
+                                continue;
+                            }
+                            for n in [1, 2, 4, 8, 16, 5, 3, 1] {
+                                let at = |j| {
+                                    if j == n {
+                                        b
+                                    } else {
+                                        a + (b - a) * f64::from(j) / f64::from(n)
+                                    }
+                                };
+                                for j in 0..n {
+                                    let (lo, hi) = (at(j), at(j + 1));
+                                    let turn = if i % 2 == 0 { f64::INFINITY } else { 0.375 };
+                                    let ordinary = equal_weight_bound(&curve, lo, hi, turn);
+                                    let shared = memo.cubic(&curve, lo, hi, turn);
+                                    assert_eq!(shared.is_some(), ordinary.is_some());
+                                    if let (Some(a), Some(b)) = (shared, ordinary) {
+                                        assert_bound_eq(a, b);
+                                        matched += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(matched > 5000);
+    }
+
+    #[test]
+    fn clipped_cubic_rejects_only_the_full_control_hull_under_tight_limits() {
+        let mut need = Need {
+            edges: Proofs::Prove,
+            chord: f64::INFINITY,
+            angle: None,
+            floor: 0.0,
+            edge_length: None,
+            slope: 0.0,
+            face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
+            pin_len: f64::INFINITY,
+            param_steps: Vec::new(),
+            breaks: Vec::new(),
+            least: 1,
+            zone: 0.0,
+        };
+        let mut counts = [0; 3];
+        for shift in [0., -3.25, 16.] {
+            for weight in [0.134, 1., 23.625] {
+                let k = KnotVector::new(
+                    3,
+                    [0., 0., 0., 0., 1., 1., 1., 1.].map(|x| x + shift).to_vec(),
+                )
+                .unwrap();
+                // The middle derivative control has x=89.97. On [0,0.001]
+                // even the speed is below 3.01. The shortcut only excludes
+                // the coarse quick_span hull, never the clipped curve.
+                let curve = NurbsCurve::new(
+                    k,
+                    vec![[0., 0., 0.], [0.01, 1., 0.], [30., 2., 0.], [30.01, 3., 0.]],
+                    Some(vec![weight; 4]),
+                )
+                .unwrap();
+                let span = CubicSpan::new(&curve, shift, shift + 1.).unwrap();
+                for [a, b] in [
+                    [0., 0.001],
+                    [0.999, 1.],
+                    [0.015, 0.037],
+                    [0.25, 0.75],
+                    [0.5, 0.5_f64.next_up() + 1e-8],
+                ] {
+                    let (lo, hi) = (a + shift, b + shift);
+                    let h = hi - lo;
+                    let q = quick_span(&curve, lo, hi, f64::INFINITY).unwrap();
+                    assert!(q.m1 >= 89.96);
+                    let length = h * q.m1;
+                    let chord = h * h * q.m2 / 8.;
+                    for (category, bound) in [length, length, chord].into_iter().enumerate() {
+                        for value in [
+                            0.25 * bound,
+                            bound.next_down(),
+                            bound,
+                            bound.next_up(),
+                            2. * bound,
+                            f64::INFINITY,
+                        ] {
+                            need.edge_length = (category == 0).then_some(value);
+                            need.face_len = if category == 1 { value } else { f64::INFINITY };
+                            need.chord = if category == 2 { value } else { f64::INFINITY };
+                            let reject = span.needs_multiple(h, &need);
+                            if reject {
+                                assert!(q.raw(&need) > 1.);
+                                counts[category] += 1;
+                            }
+                            if value >= 2. * bound {
+                                assert!(q.raw(&need) <= 1.);
+                                assert!(!reject);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(counts.into_iter().all(|count| count >= 45));
+    }
+
+    #[test]
+    fn span_must_not_leak_into_a_nonconstant_weight_neighbour() {
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 1., 1., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1.5, 2., 0.],
+            [2., 2., 1.],
+            [2., 3., 1.],
+        ];
+        let weights = vec![1., 1., 1., 1., 1_f64.next_up()];
+        let curve = Arc::new(NurbsCurve::new(k, pts, Some(weights)).unwrap());
+        let mut memo = Replay::for_edge(&curve, None);
+        assert!(memo.cubic(&curve, 0., 0.5, 0.).is_some());
+        assert!(memo.cubic(&curve, 0.25, 0.75, 0.).is_none());
+        assert!(memo.cubic(&curve, 0.5, 0.51, 0.).is_none());
+        assert!(memo.cubic(&curve, 0.2, 0.2, 0.).is_none());
+        let left = memo.cubic(&curve, 0.125, 0.5, 0.).unwrap();
+        assert_bound_eq(left, equal_weight_bound(&curve, 0.125, 0.5, 0.).unwrap());
+    }
+}
+
+// quick_span bounds the hull of all derivative controls. With constant
+// weights the denominator derivatives are zero. The same Euclidean
+// derivative controls are inside both enclosures (the origin shift
+// cancels). The minimum absolute coordinate of any one such control
+// bounds that hull's maximum norm from below. If even this partial
+// lower bound excludes the single-segment path, run ordinary subdivision.
+impl CubicSpan {
+    fn needs_multiple(&self, h: f64, need: &Need) -> bool {
+        let lower = |rows: &[Derivative]| {
+            rows.iter()
+                .fold(0_f64, |v, r| v.max(r.x.mig()).max(r.y.mig()).max(r.z.mig()))
+        };
+        let bend = lower(&self.second);
+        if bend.is_finite() && need.chord > 0. && h * sqrt(bend / (8. * need.chord)) > 1. {
+            return true;
+        }
+        let length = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+        let speed = lower(&self.first);
+        speed.is_finite() && need.slope >= 0. && length > 0. && h * speed / length > 1.
     }
 }

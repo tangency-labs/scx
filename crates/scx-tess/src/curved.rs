@@ -39,6 +39,7 @@
 
 mod history;
 mod sections;
+mod walk;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
 pub(crate) use sections::{Poll, Sections, Share};
 
@@ -258,7 +259,18 @@ impl Rules {
     pub(crate) fn for_face(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let mut rules = Self::of(face.surface(), spec)?;
         if let Kind::Round { apart, .. } = &mut rules.kind
-            && RingGrid::of(face, spec).is_some()
+            && (RingGrid::of(face, spec).is_some() || RingGrid::strip(face, spec).is_some())
+        {
+            *apart = true;
+            rules.ring_grid = true;
+        }
+        Some(rules)
+    }
+
+    pub(crate) fn for_display(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+        let mut rules = Self::of(face.surface(), spec)?;
+        if let Kind::Round { apart, .. } = &mut rules.kind
+            && RingGrid::strip(face, spec).is_some()
         {
             *apart = true;
             rules.ring_grid = true;
@@ -968,6 +980,78 @@ pub(crate) struct RingGrid {
 }
 
 impl RingGrid {
+    /// On a trimmed ring, sample the long parallel in its own angular
+    /// direction. Apply the full two-direction proof to every triangle,
+    /// including triangles at the ends of the strip.
+    pub(crate) fn strip(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+        let Surface::Torus(t) = face.surface() else {
+            return None;
+        };
+        let tube = t.minor().mm();
+        let outer = t.major().mm() + tube;
+        if outer < 9.0 * tube
+            || spec.angle().is_some()
+            || spec.edge_length().is_some()
+            || spec.min_angle().is_some()
+            || spec.size_field().is_some()
+            || face.loops().len() != 1
+        {
+            return None;
+        }
+        let mut first_parallel = None;
+        let mut closed = false;
+        let mut count = 0;
+        for u in face.uses() {
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return None;
+            };
+            match curve {
+                Curve2::AngleLine(l) if l.rate() == 0.0 => {
+                    if l.axis() == AngleAxis::U {
+                        if !matches!(
+                            u.edge().shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            }
+                        ) || first_parallel == Some(u.edge().id())
+                        {
+                            return None;
+                        }
+                        first_parallel = Some(u.edge().id());
+                        closed |= u.edge().ends()[0] == u.edge().ends()[1];
+                        count += 1;
+                    }
+                }
+                Curve2::Line(l) if l.direction().x == 0.0 => {}
+                Curve2::Nurbs(n)
+                    if n.points()
+                        .first()
+                        .is_some_and(|x| n.points().iter().all(|p| p[0] == x[0])) => {}
+                _ => return None,
+            }
+        }
+        if count != 2 {
+            return None;
+        }
+        // Split the chord budget evenly. At coarse chords the long
+        // direction may otherwise leave the tube entirely. Keep its sag
+        // within that of a 22.5-degree arc on the tube as well.
+        let half = 0.5 * spec.chord().mm();
+        let limit = half.min(tube * (1.0 - cos(PI / 16.0)));
+        let along = ring_step(outer, limit).min(FRAC_PI_2);
+        // Long, closed rows need two fewer bisections to repay checking
+        // every stored corner and both angular spans. The least parallel
+        // gives a conservative estimate. This only selects the lattice.
+        if closed && (t.major().mm() - tube) * along < 4.0 * crate::edge::chord_side(tube, spec) {
+            return None;
+        }
+        Some(Self {
+            along,
+            across: ring_step(tube, half).min(FRAC_PI_2),
+        })
+    }
+
     /// The steps of a complete ring at chord alone; `None` for any other face or ask, which
     /// keeps the lattice of equilateral triangles. Only where the outer radius is nine times
     /// the tube's or more (a circle's steps go with the root of its radius: three times as many
@@ -1419,6 +1503,12 @@ impl Reader<'_> {
     ) -> Option<(Corners, Option<f64>)> {
         let [t0, t1, t2] = t;
         let mut c = corners(s, t)?;
+        // A short collapsed trim can repeat a mesh index even when
+        // the support has no pole. Keep pole_pair for zero-area topology;
+        // every distinct corner still contributes to the geometric bound.
+        if c.pole.contains(&true) && regular_round(self.surface) {
+            c.pole = [false; 3];
+        }
         if self.rims {
             let on = boundary.get_or_insert_with(|| boundary_sides(s));
             // Boundary pairs are sorted with the smaller index first.
@@ -1428,7 +1518,20 @@ impl Reader<'_> {
                 && t0.min(t1).min(t2) <= last
             {
                 for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
-                    *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
+                    let key = [p.min(q), p.max(q)];
+                    // A ring laid in contour order usually has its side
+                    // starting at k in sorted slot k+1. A local lookup
+                    // may also prove a miss between two adjacent keys.
+                    // On any other layout use the ordinary binary search.
+                    let hint = (key[0] as usize).saturating_add(1);
+                    *r = if let Some([a, b]) = on.get(hint..).and_then(|v| v.first_chunk::<2>())
+                        && a <= &key
+                        && &key <= b
+                    {
+                        *a == key || *b == key
+                    } else {
+                        on.binary_search(&key).is_ok()
+                    };
                 }
             }
         }
@@ -1754,6 +1857,11 @@ fn off_pole(uv: [Point2; 3], pole: [bool; 3]) -> Option<Point2> {
     (n > 0.0).then(|| Point2::new(x / n, y / n))
 }
 
+fn regular_round(surface: &Surface) -> bool {
+    matches!(surface, Surface::Cylinder(_))
+        || matches!(surface, Surface::Torus(t) if t.pole().is_none())
+}
+
 /// The normal a triangle's corner on a pole gets ([`pole_normal`]).
 enum AtPole {
     /// The surface's limit normal along the triangle's way in, at the triangle's own point
@@ -1857,6 +1965,56 @@ fn net_limit(
     let n = net.pole_normal(net.on_range(foot.to_array(), dir), dir, reach)?;
     let [x, y, z] = n.normal;
     Ok((Vec3::new(x, y, z), foot, n.order))
+}
+
+/// A corner can lose a partial without an entire edge collapsing.
+/// Evaluate the directional limit at the corner itself. This choice
+/// depends on the triangle and cannot be cached by corner alone.
+fn corner_limit(surface: &Surface, uv: Point2, g: Point2) -> Option<Vec3> {
+    let net = surface.exact_net()?;
+    let dir = [g.x - uv.x, g.y - uv.y];
+    let n = net.pole_normal(uv.to_array(), dir, 0.).ok()?;
+    let [x, y, z] = n.normal;
+    Some(Vec3::new(x, y, z))
+}
+
+// A rounded derivative of a homogeneous point can have an
+// unreliable direction while still exceeding the normalisation floor.
+// A poor condition here requests an interval limit for shading. Neither
+// topology nor the orientation and refinement checks read this branch.
+fn ill_conditioned_corner(surface: &Surface, uv: Point2, g: Point2) -> bool {
+    let Surface::Nurbs(net) = surface else {
+        return false;
+    };
+    let d = net.domain();
+    if (uv.x != d.x_min() && uv.x != d.x_max()) || (uv.y != d.y_min() && uv.y != d.y_max()) {
+        return false;
+    }
+    ill_conditioned_jet(surface, uv, g)
+}
+
+// A trimmed side can also end at an interpolating interior knot.
+fn ill_conditioned_jet(surface: &Surface, uv: Point2, g: Point2) -> bool {
+    let Surface::Nurbs(net) = surface else {
+        return false;
+    };
+    let d = net.domain();
+    let sign = |x, y| {
+        if x < y {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let j = surface.jet::<1>(uv, [sign(uv.x, g.x), sign(uv.y, g.y)]);
+    let (Some(a), Some(b)) = (j.get(1, 0), j.get(0, 1)) else {
+        return true;
+    };
+    let a = a * (d.x_max() - d.x_min());
+    let b = b * (d.y_max() - d.y_min());
+    let speed = a.length_squared().max(b.length_squared());
+    let scale = speed.max(j.point().length_squared());
+    a.cross(b).length_squared() <= f64::EPSILON * speed * scale
 }
 
 /// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole
@@ -2051,7 +2209,7 @@ pub(crate) struct Comparisons {
 }
 
 impl Comparisons {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             passed: AtomicU64::new(0),
             failed: AtomicU64::new(f64::INFINITY.to_bits()),
@@ -2071,7 +2229,7 @@ impl Comparisons {
         }
     }
 
-    fn include(&self, sag: f64, held: bool) {
+    pub(crate) fn include(&self, sag: f64, held: bool) {
         if held && sag.to_bits() > self.passed.load(Ordering::Relaxed) {
             self.passed.store(sag.to_bits(), Ordering::Relaxed);
         } else if !held && sag.to_bits() < self.failed.load(Ordering::Relaxed) {
@@ -2242,6 +2400,9 @@ impl Interior {
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
+    /// Local to a single display request, never stored in a part.
+    pub(crate) walk: Option<Arc<walk::Walk>>,
+    pub(crate) assist: Option<Arc<Assist>>,
     pub(crate) interior: Interior,
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
@@ -2274,7 +2435,7 @@ pub(crate) struct Points {
     /// The points in the scaled `uv` the triangulation runs in.
     pub(crate) xy: Vec<Point2>,
     /// Each loop's points in loop order, `[from, to)` of [`Points::order`] per loop.
-    rings: Vec<(usize, usize)>,
+    pub(super) rings: Vec<(usize, usize)>,
     /// The point of each loop of one point (a body touching another at a vertex): it has no
     /// side, so what reads the boundary's sides to keep clear of it reads these too
     /// ([`Contacts`]).
@@ -2441,7 +2602,14 @@ impl Points {
     /// The same ordered inputs give the same CDT, including ties. Charge
     /// the same work. If it might run out, let the original charges locate
     /// the exact failure.
-    fn initial(&mut self, budget: &mut Budget) -> Result<Arc<Triangulation>, CdtError> {
+    pub(crate) fn initial(&mut self, budget: &mut Budget) -> Result<Arc<Triangulation>, CdtError> {
+        if let Some(walk) = self.walk.clone() {
+            return walk.initial(self, budget);
+        }
+        self.initial_local(budget)
+    }
+
+    fn initial_local(&mut self, budget: &mut Budget) -> Result<Arc<Triangulation>, CdtError> {
         // Keep only the inputs until they repeat. Unrelated faces need
         // no copy of the triangulation.
         const MAX_SEED: usize = 2048;
@@ -2515,7 +2683,10 @@ impl Points {
         Arc::make_mut(cdt).insert(added, budget)
     }
 
-    fn chart_triangles(&mut self, cdt: &Arc<Triangulation>) -> Result<Vec<[u32; 3]>, CdtError> {
+    pub(crate) fn chart_triangles(
+        &mut self,
+        cdt: &Arc<Triangulation>,
+    ) -> Result<Vec<[u32; 3]>, CdtError> {
         if let Some(seed) = self.seed.as_mut()
             && let Some(step) = seed.rounds.iter_mut().find(|r| Arc::ptr_eq(&r.cdt, cdt))
         {
@@ -2881,6 +3052,25 @@ impl Points {
     /// [`refine`].
     fn keep_surface_points(&mut self) {
         self.surface.resize_with(self.uv.len(), OnceLock::new);
+    }
+
+    /// On a sampled spline the first check needs the surface point at
+    /// every retained wire node. Use one exact tensor reader for those
+    /// points rather than starting a fresh basis calculation per node.
+    /// New nodes and moved UVs still take the ordinary lazy path.
+    fn prime_wire(&self, surface: &Surface) {
+        if self.uv.len() < 32 || !matches!(surface, Surface::Nurbs(_)) {
+            return;
+        }
+        let mut reader = crate::fast_jet::Reader::new(surface);
+        for ((&uv, index), slot) in self.uv.iter().zip(&self.mesh).zip(&self.surface) {
+            if index.is_some() {
+                slot.get_or_init(|| {
+                    let p = reader.point(uv);
+                    (uv, p.is_finite().then_some(p))
+                });
+            }
+        }
     }
 
     /// The surface's point at point `k`'s `uv`, read once while the point stays there (where
@@ -3334,7 +3524,7 @@ pub(crate) fn curved_face(
     let first = s.uv.len();
     s.interior.division = None;
     let chart = if rules.ring_grid
-        && let Some(chart) = ring_lattice(s, surface, lo, hi)
+        && let Some(chart) = ring_lattice(s, surface, lo, hi, rules)
     {
         chart
     } else {
@@ -3407,6 +3597,10 @@ pub(crate) fn curved_face(
     // analytic charts can keep separate comparisons for each triangle.
     let per_triangle = s.interior.checks.as_ref().is_some_and(|c| c.has_patch());
     let record = track || per_triangle;
+    // Whole-chart comparisons cannot be replayed per triangle.
+    if record || sampled || rules.ask.is_set() || rules.shaped || stored.is_none() {
+        s.assist = None;
+    }
     let holds = |sag: f64| {
         let held = sag <= rules.chord * (1.0 + SLACK);
         if record && sag > 0. {
@@ -4218,7 +4412,24 @@ pub(crate) fn refine(
     // triangulation a centroid turned the lattice's next cell into a triangle two columns long,
     // which failed in its turn, a column a round along a wall, past the rounds.
     let spline = rims && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
-    let in_place = (cap.is_some() || spline) && s.shape.is_none() && !has_pole;
+    // A crease is a fixed segment of the chart. Retriangulate
+    // around its newly placed points: blindly bisecting interior
+    // diagonals can repeat the same inverted wedge on both halves.
+    let in_place = (cap.is_some() || spline)
+        && (!spline || s.creases.is_empty())
+        && s.shape.is_none()
+        && !has_pole;
+    // On a sampled patch held by creases the in-place strip path is
+    // unavailable. A failed chord can survive a long chain of centroid
+    // insertions. Bisect the longest non-boundary side instead. Retain
+    // every edge, crease and triangulation check of the regular walk.
+    let bisect = spline
+        && !in_place
+        && cap.is_none()
+        && !s.creases.is_empty()
+        && s.guides.is_empty()
+        && s.shape.is_none()
+        && !has_pole;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
     let mut cuts: Vec<[u32; 2]> = Vec::new();
@@ -4301,12 +4512,16 @@ pub(crate) fn refine(
     // over once per mend (PF4069: 190G instructions for a corner-patched body at 0.00074, 89G
     // kept).
     let mut kept = Kept::default();
+    let mut crease_reuse = Passed::default();
     // Under a cap ([`Capping`], the thinned grid's bound site): the points the face had before
     // any was added, the triangles of the last round read that failed, and whether the cap
     // ended the rounds.
     let seeds = s.uv.len();
     let mut initial = s.interior.checks.take();
     let mut pass = comparisons.and_then(|_| history::Pass::take(s, &mut initial, size));
+    if comparisons.is_none() && initial.as_ref().is_some_and(|x| x.has_patch()) {
+        pass = history::Pass::take(s, &mut initial, size);
+    }
     let mut failing: Vec<[u32; 3]> = Vec::new();
     let mut capped;
     'mesh: loop {
@@ -4325,6 +4540,9 @@ pub(crate) fn refine(
                 })
                 .transpose()?;
             s.keep_surface_points();
+            if spline && round == 0 && unfolds == 0 {
+                s.prime_wire(surface);
+            }
             let held = live
                 .as_ref()
                 .and_then(|l| l.cdt.as_ref())
@@ -4348,8 +4566,21 @@ pub(crate) fn refine(
             // A sloping rim can give Delaunay a long chord on the rim alone.
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
-            tris = if let Some(t) = panels {
-                t
+            let tiled = if panels.is_none()
+                && spline
+                && in_place
+                && cap.is_none()
+                && round == 0
+                && unfolds == 0
+                && matches!(chart, Chart::Warped(_))
+            {
+                display_panel(s, budget)?
+            } else {
+                None
+            };
+            let panel = tiled.is_some();
+            tris = if let Some(core) = panels.or(tiled) {
+                core
             } else if let Some(cdt) = l.cdt.as_mut() {
                 s.advance(cdt, budget).map_err(failed)?;
                 s.chart_triangles(cdt).map_err(failed)?
@@ -4362,7 +4593,7 @@ pub(crate) fn refine(
                 let cdt = l.cdt.insert(s.initial(budget).map_err(failed)?);
                 s.chart_triangles(cdt).map_err(failed)?
             };
-            let strip = l.cdt.is_none();
+            let strip = !panel && l.cdt.is_none();
             // A sampled grid's warped frame has [`lay_ears`] instead.
             if !strip && !rims && matches!(chart, Chart::Warped(_)) {
                 let right = |c: &Corners| turns_left(c.uv) && !faces_away(c, surface);
@@ -4423,6 +4654,15 @@ pub(crate) fn refine(
             if !cached {
                 l.fresh.reserve(tris.len());
             }
+            let previous_crease = core::mem::take(&mut crease_reuse);
+            let assist = s.assist.take().filter(|_| {
+                !cached
+                    && ((stored.is_some() && regular_round(surface))
+                        || (rims && comparisons.is_some() && stored.is_none()))
+            });
+            if let Some(help) = assist.as_ref() {
+                help.start(s, &tris, stored.is_some() && regular_round(surface));
+            }
             for (ti, t) in tris.iter().enumerate() {
                 // perf: a load per 1,024 triangles; one pass can have millions.
                 if ti % sections::BLOCK == 0 {
@@ -4432,6 +4672,18 @@ pub(crate) fn refine(
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
                 let [t0, t1, t2] = *t;
+                if !previous_crease.is_empty()
+                    && pass.is_none()
+                    && writer.is_none()
+                    && let Some(&h) = previous_crease.get(&(t0, t1, t2))
+                {
+                    l.fresh.push((*t, h));
+                    worst = worst.max(h.sag);
+                    if h.leans {
+                        leaning.push(*t);
+                    }
+                    continue;
+                }
                 if cached {
                     let key = turned(*t);
                     let known = l.passed.get(&key).copied().or_else(|| {
@@ -4448,22 +4700,33 @@ pub(crate) fn refine(
                     }
                 }
                 let decision = if let (Some(v), Some(tests)) = (pass.as_mut(), comparisons) {
-                    let (reading, interval) = if let Some(hit) = v.get(*t) {
-                        hit
-                    } else {
-                        // A cone may reject a midpoint before a tighter
-                        // bound passes. Keep both tests with this triangle.
-                        tests.reset();
-                        let read = reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?;
-                        (read, tests.limits())
-                    };
+                    let (reading, interval) =
+                        if let Some(hit) = v.get(*t).or_else(|| assist.as_ref()?.lookup(ti, *t)) {
+                            hit
+                        } else {
+                            // A cone may reject a midpoint before a tighter
+                            // bound passes. Keep both tests with this triangle.
+                            tests.reset();
+                            let read = reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?;
+                            (read, tests.limits())
+                        };
                     v.keep(*t, &reading, interval);
                     reading
+                } else if let Some(v) = pass.as_mut() {
+                    let read = if let Some((hit, _)) = v.get(*t) {
+                        hit
+                    } else {
+                        reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?
+                    };
+                    v.keep(*t, &read, crate::sampled::Limits::default());
+                    read
                 } else if let (Some(old), Some(w)) = (&earlier, writer.as_mut())
                     && let Some(h) = old.lookup(w, *t)
                 {
                     w.hits += 1;
                     Read::Holds(h)
+                } else if let Some((hit, _)) = assist.as_ref().and_then(|h| h.lookup(ti, *t)) {
+                    hit
                 } else {
                     reader.read(s, *t, &mut l.boundary).ok_or_else(lost)?
                 };
@@ -4539,15 +4802,7 @@ pub(crate) fn refine(
                         if !s.creases.is_empty()
                             && ((round > 0 && cap.is_none()) || faces_away(&c, surface))
                         {
-                            let sides = crease_sides.get_or_insert_with(|| {
-                                let mut sides: Vec<_> = s
-                                    .creases
-                                    .iter()
-                                    .map(|&[a, b]| [a.min(b), a.max(b)])
-                                    .collect();
-                                sides.sort_unstable();
-                                sides
-                            });
+                            let sides = crease_sides.get_or_insert_with(|| crease_keys(s));
                             for ((p, q), r) in [((t0, t1), 2), ((t1, t2), 0), ((t2, t0), 1)] {
                                 if sides.binary_search(&[p.min(q), p.max(q)]).is_ok()
                                     && sags_past(s, surface, [p, q], c.at.get(r).copied())
@@ -4573,13 +4828,13 @@ pub(crate) fn refine(
                                     !faces_at_corners(surface, &c, (q - p).cross(r - p))
                                 });
                             only_away &= away;
-                            halved |= away;
-                            if away {
+                            halved |= away || bisect;
+                            if away || bisect {
                                 let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                                 c.rim = [(t0, t1), (t1, t2), (t2, t0)]
                                     .map(|(p, q)| on.binary_search(&[p.min(q), p.max(q)]).is_ok());
                             }
-                            let side = (away || (cap.is_some() && !in_place))
+                            let side = (away || bisect || (cap.is_some() && !in_place))
                                 .then_some(())
                                 .and_then(|()| longest_inner(&c))
                                 .map(|i| match i {
@@ -4587,6 +4842,16 @@ pub(crate) fn refine(
                                     1 => [t1, t2],
                                     _ => [t2, t0],
                                 });
+                            // Split a constrained crease through the CDT, keeping
+                            // the segment on both sides, never as a free point.
+                            if bisect && let Some([a, b]) = side {
+                                let key = [a.min(b), a.max(b)];
+                                let on = crease_sides.get_or_insert_with(|| crease_keys(s));
+                                if on.binary_search(&key).is_ok() {
+                                    halve.push(key);
+                                    continue;
+                                }
+                            }
                             added.push(match side {
                                 Some(e) => side_middle(s, e).ok_or_else(lost)?,
                                 None if rims => centroid(c.uv),
@@ -4595,6 +4860,9 @@ pub(crate) fn refine(
                         }
                     }
                 }
+            }
+            if let Some(h) = assist {
+                h.closed.store(true, Ordering::Relaxed);
             }
             if let Some(w) = writer {
                 w.record(&l.fresh);
@@ -4727,7 +4995,13 @@ pub(crate) fn refine(
                 continue;
             }
             if in_place || strip {
-                l.accept();
+                // In the first round, every triangle has just been read in
+                // order. No map and no repeated failed reads are needed
+                // while the split queue still has that exact ordering.
+                let ordered = !cached && in_place && spline;
+                if !ordered {
+                    l.accept();
+                }
                 // A strip starts with just edge samples. Their measured
                 // chord can be zero even when a rung needs refinement.
                 let tol = if strip { s.tol } else { chord.mm() };
@@ -4736,6 +5010,13 @@ pub(crate) fn refine(
                     &mut tris,
                     &reader,
                     &l.passed,
+                    ordered.then_some(&l.fresh),
+                    comparisons,
+                    if comparisons.is_none() || spline {
+                        pass.as_mut()
+                    } else {
+                        None
+                    },
                     tol,
                     SplitWork {
                         id,
@@ -4762,6 +5043,20 @@ pub(crate) fn refine(
                     }
                 }
                 if room.is_none() && !done.failing.is_empty() {
+                    // A long diagonal can face away from a regular patch
+                    // even though its sag already meets the chord. When
+                    // no local flip lays it down, refine its interior and
+                    // rebuild the connectivity, then recheck the full net.
+                    if in_place
+                        && spline
+                        && unfolds < UNFOLDS
+                        && s.cut_folds
+                        && recover_orientation(s, &done.failing, surface, chart) == Some(true)
+                    {
+                        unfolds += 1;
+                        kept.clear();
+                        continue 'mesh;
+                    }
                     return Err(refinement_error(
                         id,
                         s,
@@ -4904,6 +5199,21 @@ pub(crate) fn refine(
             break;
         }
         let segments = s.segments.clone();
+        let same_candidates = if kept.is_empty()
+            && spline
+            && !s.creases.is_empty()
+            && round == 0
+            && s.uv.len() <= 4096
+            && cap.is_none()
+            && s.shape.is_none()
+            && matches!(surface, Surface::Nurbs(_))
+        {
+            live.as_ref()
+                .filter(|l| l.passed.is_empty())
+                .map(|l| (s.uv.len(), boundary_sides(s), l.fresh.clone()))
+        } else {
+            None
+        };
         kept = live.take().map_or_else(Kept::default, |l| {
             l.passed
                 .into_iter()
@@ -4923,7 +5233,7 @@ pub(crate) fn refine(
                 capped = true;
                 break;
             }
-            Unfold::Repeats => {
+            Unfold::Repeats if unfolds == 0 => {
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
                 }));
@@ -4933,9 +5243,29 @@ pub(crate) fn refine(
                 // A reading is its corners' and the boundary's sides': kept only while those are.
                 if s.segments != segments {
                     kept.clear();
+                    // A crease appears twice. Splitting it preserves
+                    // every boundary flag if the single-use sides are
+                    // unchanged. A longer chart means unfold appended
+                    // points with split, never removed or moved one.
+                    // Keep the exact ordered indices from this round
+                    // only, without even a cyclic reordering of the sum.
+                    if let Some((n, on, readings)) = same_candidates
+                        && n < s.uv.len()
+                        && on == boundary_sides(s)
+                    {
+                        crease_reuse = readings
+                            .into_iter()
+                            .map(|([a, b, c], h)| ((a, b, c), h))
+                            .collect();
+                    }
                 }
             }
-            Unfold::Moved | Unfold::Stuck => {
+            Unfold::Moved | Unfold::Stuck | Unfold::Repeats => {
+                // A midpoint already inserted by an earlier mend can
+                // recur on a sliver still leaning on a boundary chord.
+                // Ask the wire to split only the sides accepted by
+                // shape::cuttable. An unresolved segment elsewhere is
+                // independent. Recheck all folds on the revised wire.
                 // Folded against the boundary: while the edges may be cut, the run is made
                 // again on them halved, this face meshed as it is till then.
                 if !s.cut_folds || s.leaned.is_empty() {
@@ -4955,6 +5285,36 @@ pub(crate) fn refine(
         v.finish(s);
     }
     if let Some(min) = s.shape {
+        // A temporary facet at an angle-constrained boundary may turn
+        // inside its chart even though the retained ones do not. Refining
+        // the transient one can keep inserting points forever. Inspect
+        // the actual triangulation before accepting any of its facets.
+        if rims && matches!(surface, Surface::Nurbs(_)) {
+            let ends = Ends::new(surface);
+            let mut boundary = None;
+            for &t in &tris {
+                stop.check()?;
+                let (c, _) = reader.corners_of(s, t, &mut boundary).ok_or_else(lost)?;
+                let [a, b, d] = c.at;
+                let n = (b - a).cross(d - a);
+                let normal = surface
+                    .normal(middle(c.uv, c.pole), [Approach::Above; 2])
+                    .ok_or_else(lost)?;
+                let up = n.dot(normal.as_vec());
+                if up > 0.0 && leans(up, n) && inside_turn(&ends, &c, n) {
+                    // The same fold decision as for the neighbours above (PF4501).
+                    // Shaping has already checked the chord. A Sample display
+                    // keeps such a face and records it in PlanStats::folds_held.
+                    if keep_folds {
+                        s.folded = true;
+                        continue;
+                    }
+                    return Err(defect(TessDefect::Folded {
+                        face: face_index(id),
+                    }));
+                }
+            }
+        }
         unshaped(s, &tris, min, zone).ok_or_else(lost)?;
     }
     // A capped face's sag shown is the most measured over its triangles, those left failing
@@ -4984,6 +5344,7 @@ pub(crate) fn refine(
     }
     let flip = crate::face::flipped(face);
     // The points before are the boundary's, those from here on the face's own.
+    let normals_reader = std::sync::Mutex::new(crate::fast_jet::Reader::new(surface));
     let inner = mesh.positions.len();
     let from = mesh.triangles.len();
     // Pole corners whose limit the net refused: (triangle, mesh index), averaged at the end.
@@ -5035,7 +5396,7 @@ pub(crate) fn refine(
             // A pole's normal depends on the way it is approached (an apex has none, and a
             // `v` a rounding past it is the other nappe's): there it is the surface's limit
             // along the triangle's way in, else the surface's at the triangle's middle.
-            let on_pole = s.pole.get(l).copied().unwrap_or(false);
+            let on_pole = s.pole.get(l).copied().unwrap_or(false) && !regular_round(surface);
             let normal = if on_pole {
                 match off.map(|o| pole_normal(surface, uv, o, g, zone)) {
                     Some(AtPole::Limit {
@@ -5071,7 +5432,9 @@ pub(crate) fn refine(
                 };
                 let sides = [side(uv.x, g.x), side(uv.y, g.y)];
                 let read = || {
-                    surface
+                    normals_reader
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .normal(uv, sides)
                         .map(scx_num::vector3d::UnitVec3::as_vec)
                 };
@@ -5080,7 +5443,9 @@ pub(crate) fn refine(
                 let k = usize::from(sides[0] == Approach::Below) * 2
                     + usize::from(sides[1] == Approach::Below);
                 let slot = above.get_mut(if s.sided { l * 4 + k } else { l });
-                read_once(slot, || NormalRead(read())).0
+                read_once(slot, || NormalRead(read()))
+                    .0
+                    .or_else(|| corner_limit(surface, uv, g))
             }
             .or_else(|| {
                 surface
@@ -5138,6 +5503,22 @@ pub(crate) fn refine(
                 }
             });
         }
+        // A sampled grid only. Boundary and leaning decisions above
+        // use exactly their old normals. Only the displayed vectors change.
+        if rims && matches!(surface, Surface::Nurbs(_)) {
+            for ((uv, pole), n) in c.uv.into_iter().zip(c.pole).zip(normals.iter_mut()) {
+                if !pole
+                    && ill_conditioned_corner(surface, uv, g)
+                    && let Some(normal) = corner_limit(surface, uv, g).or_else(|| {
+                        surface
+                            .normal(g, [Approach::Above; 2])
+                            .map(scx_num::math::UnitVec3::as_vec)
+                    })
+                {
+                    *n = if flip { -normal } else { normal };
+                }
+            }
+        }
         let [a, b, c] = ids;
         let [na, nb, nc] = normals;
         if flip {
@@ -5164,9 +5545,20 @@ pub(crate) fn refine(
 /// bounds whatever point is put inside it, so that a boundary side there is cut instead.
 pub(crate) type SideFails<'a> = dyn Fn(&Corners, usize, usize) -> bool + 'a;
 
+/// The segments constrained by a crease, sorted as undirected keys.
+fn crease_keys(s: &Points) -> Vec<[u32; 2]> {
+    let mut keys: Vec<_> = s
+        .creases
+        .iter()
+        .map(|&[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
 /// The boundary segments `s` gives once (a crease's are given twice), sorted, each lower
 /// index first.
-fn boundary_sides(s: &Points) -> Vec<[u32; 2]> {
+pub(crate) fn boundary_sides(s: &Points) -> Vec<[u32; 2]> {
     let mut segments: Vec<[u32; 2]> = s
         .segments
         .iter()
@@ -5300,8 +5692,9 @@ fn unfold(
     }
     // A side whose middle is a point already was halved before and kept by the triangulation
     // (a sliver narrower than rounding, beside a tangent cusp): halving it again repeats that
-    // point, and cutting the edges does not part the sliver either, as the cusp narrows as fast
-    // as their chords' sag. Decided here, where the triangulation would refuse the repeated
+    // point. A true tangent cusp narrows as fast as the chords sag,
+    // but a sliver beside a resolvable boundary can instead request a wire
+    // split after a mend. Decide here, before the CDT would refuse the repeated
     // point (the TESS TANGENT CUSP ruling, PF727).
     let mut placed = Placed::of(s, chart);
     for &side in &cut {
@@ -5311,6 +5704,60 @@ fn unfold(
     }
     split(s, &cut, surface)?;
     Some(Unfold::Moved)
+}
+
+/// Rehearse a small, unshaped crease chart's fold repairs. This
+/// only selects potential wire splits. It cannot certify or emit a
+/// triangle. The actual refinement always runs, including its own
+/// fold checks and all surface bounds.
+pub(crate) fn forecast_mend(
+    s: &mut Points,
+    mut tris: Vec<[u32; 3]>,
+    chart: &Chart,
+    surface: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Vec<[u32; 3]>> {
+    if s.creases.is_empty() || !s.guides.is_empty() || s.pole.contains(&true) || s.uv.len() > 512 {
+        return Some(tris);
+    }
+    for i in 0..4 {
+        if s.uv.len() > 512 {
+            return None;
+        }
+        stop.check().ok()?;
+        // Only adjacent triangles with opposed normals can
+        // initiate a mend. Read analytic normals for these alone.
+        let bad = folded_among(s, &tris)?;
+        if bad.is_empty() {
+            break;
+        }
+        let mut leaning = vec![];
+        for &k in &bad {
+            let t = *tris.get(k)?;
+            let n = normal_of(s, t)?;
+            let [i, j, k] = t;
+            let uv = [
+                *s.uv.get(i as usize)?,
+                *s.uv.get(j as usize)?,
+                *s.uv.get(k as usize)?,
+            ];
+            let m = surface.normal(centroid(uv), [Approach::Above; 2])?.as_vec();
+            if leans(n.dot(m), n) {
+                leaning.push(t);
+            }
+        }
+        if leaning.is_empty() || unfold(s, &leaning, i == 0, zone, chart, surface)? != Unfold::Moved
+        {
+            break;
+        }
+        s.xy.clear();
+        s.xy.extend(s.uv.iter().map(|p| chart.xy(*p)));
+        let cdt = s.initial(budget).ok()?;
+        tris = s.chart_triangles(&cdt).ok()?;
+    }
+    Some(tris)
 }
 
 /// Which of a face's `leaning` triangles fold ([`folds`]): back on a neighbour of the face, or
@@ -5698,7 +6145,7 @@ pub(crate) fn is_unresolved(s: &Points, p: Point3, q: Point3) -> bool {
 /// the first point walked out where the strip is at least that wide. Nothing tells which side of
 /// the other edge a point put on one is; the segment reaching the first resolved point is kept
 /// whole too, so the strip's triangles from the vertex end on resolved points.
-fn unresolved(s: &Points) -> Vec<[[u64; 3]; 2]> {
+pub(crate) fn unresolved(s: &Points) -> Vec<[[u64; 3]; 2]> {
     let mut out = Vec::new();
     for st in &s.strips {
         let Some(vertex) = st.vertex else { continue };
@@ -5783,7 +6230,7 @@ fn station(curve: &Curve, t0: f64, t1: f64, x: Point3, d: Vec3) -> f64 {
 /// The cuts still to make on the cusp strips of `s` ([`Strip`]): those whose two pieces are
 /// each longer than [`crate::shape::cuttable`] lets a segment be, the rest already facing a
 /// point within that, and none on a segment of a strip's unresolved part ([`unresolved`]).
-fn stations(s: &Points, zone: f64) -> Vec<Split> {
+pub(crate) fn stations(s: &Points, zone: f64) -> Vec<Split> {
     let shortest = crate::shape::SHORTEST * zone;
     s.strips
         .iter()
@@ -6605,10 +7052,35 @@ fn aligned_lines(s: &Points, q: &Quad, d: usize, (lo, hi): (f64, f64)) -> Option
 
 /// Cross the seam samples and scale each parameter by its own number of intervals.
 /// Only the placement changes. Refinement still checks every triangle and its sides.
-fn ring_lattice(s: &mut Points, surface: &Surface, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
+fn ring_lattice(
+    s: &mut Points,
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    rules: &Rules,
+) -> Option<(f64, f64)> {
     let q = quad(s, lo, hi)?;
     let mut us = aligned_lines(s, &q, 0, (lo.x, hi.x))?;
-    let mut vs = aligned_lines(s, &q, 1, (lo.y, hi.y))?;
+    let mut vs = aligned_lines(s, &q, 1, (lo.y, hi.y)).or_else(|| {
+        let Kind::Round { v, tube, .. } = rules.kind else {
+            return None;
+        };
+        let a = v.angle(lo.y);
+        let b = v.angle(hi.y);
+        // End meridians may have been split into different numbers of
+        // pieces. Use uniform angles inside. A very short terminal
+        // segment then adds no sliver spanning the whole strip.
+        let step = ring_step(tube, 0.5 * rules.chord).min(FRAC_PI_4);
+        let n = ((b - a) / step).ceil();
+        if !(1.0..=f64::from(u16::MAX)).contains(&n) {
+            return None;
+        }
+        Some(
+            (1..n as u16)
+                .map(|k| v.parameter(a + f64::from(k) * (b - a) / n))
+                .collect(),
+        )
+    })?;
     // A very fine grid starts from evenly chosen lines, so that it fits in memory. That is no
     // cap on the mesh: a triangle past the chord is refined as any other, or the budget ends.
     let _ = crate::sampled::thin(&mut us, &mut vs);
@@ -7316,16 +7788,719 @@ fn read_once<T: Copy>(slot: Option<&mut Option<T>>, read: impl FnOnce() -> T) ->
     }
 }
 
-/// Whether triangle `c` faces away from `surface` at its middle.
-fn faces_from(surface: &Surface, c: &Corners) -> bool {
+use scx_num::{expansion::ExactVec3, interval::Ivl};
+
+struct CornerNormal {
+    exact: ExactVec3,
+    bounds: [Ivl; 3],
+    direction: Vec3,
+}
+
+impl CornerNormal {
+    fn orientation(&self, [a, b, c]: [Point3; 3]) -> (Vec3, i32) {
+        use scx_num::expansion::{cross3, difference3, dot3};
+        // Enclose both the rounded input differences and the exact
+        // corner normal. An inconclusive filter uses the exact sign.
+        let delta = |p: Point3| {
+            [
+                Ivl::from(p.x) - Ivl::from(a.x),
+                Ivl::from(p.y) - Ivl::from(a.y),
+                Ivl::from(p.z) - Ivl::from(a.z),
+            ]
+        };
+        let [x, y, z] = delta(b);
+        let [u, v, w] = delta(c);
+        let [i, j, k] = self.bounds;
+        let dot = (y * w - z * v) * i + (z * u - x * w) * j + (x * v - y * u) * k;
+        let sign = if dot.lo > 0. {
+            1
+        } else if dot.hi < 0. {
+            -1
+        } else {
+            let tri = cross3(&difference3(b, a), &difference3(c, a));
+            dot3(&tri, &self.exact).sign()
+        };
+        (self.direction, sign)
+    }
+}
+
+/// All triangles in a fan see the same limiting normal from a
+/// given side. Bind the small table to one immutable surface, and
+/// recompute the orientation for each triangle, including after flips.
+type VertexNormalRecord = ([u64; 2], [Approach; 2], CornerNormal);
+pub(crate) struct Ends<'s> {
+    split: OnceLock<crate::sampled::Jets<'s>>,
+    surface: &'s Surface,
+    reads: std::sync::Mutex<Vec<VertexNormalRecord>>,
+}
+impl<'s> Ends<'s> {
+    pub(crate) fn new(surface: &'s Surface) -> Self {
+        Self {
+            surface,
+            reads: std::sync::Mutex::default(),
+            split: OnceLock::default(),
+        }
+    }
+
+    /// Keep a reader tied to the exact same immutable support. Reuse
+    /// basis functions, never a triangle decision after a split.
+    fn split_jets(&self) -> Option<&crate::sampled::Jets<'s>> {
+        matches!(self.surface, Surface::Nurbs(_)).then(|| {
+            self.split
+                .get_or_init(|| std::sync::Mutex::new(crate::fast_jet::Reader::new(self.surface)))
+        })
+    }
+
+    fn orientation(
+        &self,
+        uv: Point2,
+        side: [Approach; 2],
+        tri: [Point3; 3],
+    ) -> Option<(Vec3, i32)> {
+        let key = [uv.x.to_bits(), uv.y.to_bits()];
+        let mut reads = self
+            .reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, _, normal)) = reads.iter().find(|(k, s, _)| *k == key && *s == side) {
+            return Some(normal.orientation(tri));
+        }
+        let normal = endpoint_normal(self.surface, uv, side)?;
+        let value = normal.orientation(tri);
+        if reads.len() == 8 {
+            reads.swap_remove(0);
+        }
+        reads.push((key, side, normal));
+        Some(value)
+    }
+}
+
+#[cfg(test)]
+fn endpoint_orientation(
+    surface: &Surface,
+    uv: Point2,
+    sides: [Approach; 2],
+    at: [Point3; 3],
+) -> Option<(Vec3, i32)> {
+    Ends::new(surface).orientation(uv, sides, at)
+}
+
+/// Normal and orientation at a corner interpolated by its tensor patch.
+/// A side with multiplicity at least its degree starts at its first
+/// control and has a positive multiple of its first difference as
+/// tangent (negate the difference at the opposite end). For rational
+/// coordinates H/w the numerator of that difference is w H1 - w1 H.
+/// Every scalar dropped before testing the sign is strictly positive.
+fn endpoint_normal(surface: &Surface, uv: Point2, sides: [Approach; 2]) -> Option<CornerNormal> {
+    use scx_num::expansion::{Expansion, cross3, scale3, sub3};
+    let Surface::Nurbs(net) = surface else {
+        return None;
+    };
+    if !std::ptr::eq(net.as_ref(), net.formula()) {
+        return None;
+    }
+    let endpoint = |axis, t, side| {
+        let (l, r) = net.knot_vector(axis).ends();
+        if t < l || t > r {
+            return None;
+        }
+        let (t, side) = net.home(axis, t, side);
+        let p = net.degree(axis);
+        let s = net.knot_vector(axis).span(t, side).ok()?;
+        let knots = net.knots(axis);
+        if p == 0 || p > s {
+            return None;
+        }
+        if knots.get(s + 1 - p..=s)?.iter().all(|&x| x == t) {
+            Some((s - p, s - p + 1, false))
+        } else if knots.get(s + 1..=s + p)?.iter().all(|&x| x == t) {
+            Some((s, s - 1, true))
+        } else {
+            None
+        }
+    };
+    let (u, u1, rev_u) = endpoint(ParamAxis::U, uv.x, sides[0])?;
+    let (v, v1, rev_v) = endpoint(ParamAxis::V, uv.y, sides[1])?;
+    let ctrl = net.weighted_points().unwrap_or_else(|| net.points());
+    let read = |r: usize, c: usize| {
+        if c >= ctrl.ncols() {
+            return None;
+        }
+        let k = r.checked_mul(ctrl.ncols())?.checked_add(c)?;
+        let p = ctrl.points().get(k).copied()?.map(Expansion::of);
+        let w = Expansion::of(match net.weights() {
+            Some(w) => *w.points().get(k)?,
+            None => 1.,
+        });
+        Some((p, w))
+    };
+    let (x, w) = read(u, v)?;
+    let delta = |r, c| {
+        let (y, z) = read(r, c)?;
+        Some(sub3(&scale3(&y, &w), &scale3(&x, &z)))
+    };
+    let mut normal = cross3(&delta(u1, v)?, &delta(u, v1)?);
+    if rev_u != rev_v {
+        normal = normal.map(|x| x.neg());
+    }
+    // Use a scaled copy for the variation test only. Even a very
+    // small normal whose squared norm underflows still has a sign.
+    let mut scale = Expansion::of(0.);
+    for n in &normal {
+        let x = if n.sign() < 0 { n.neg() } else { n.clone() };
+        if x.sub(&scale).sign() > 0 {
+            scale = x;
+        }
+    }
+    if scale.sign() == 0 {
+        return None;
+    }
+    let [x, y, z] = normal.each_ref().map(|n| n.quotient(&scale));
+    Some(CornerNormal {
+        bounds: normal.each_ref().map(Expansion::enclosure),
+        exact: normal,
+        direction: Vec3::new(x, y, z).normalized()?.as_vec(),
+    })
+}
+/// Rehearse a terminal strip against the true one-sided normal.
+/// A very short terminal chord can lie outside the tangent cone.
+/// If the near triangle turns back but the other wire is visible,
+/// bisect the already proposed half nearest the cone. Otherwise
+/// seek the first dyadic sample on the far chord that is visible.
+/// This proposes an extra station only. The wire cutter evaluates
+/// the actual edge and all ordinary triangle tests remain active.
+pub(crate) fn biased_tip(
+    s: &Points,
+    surface: &Surface,
+    corner: [usize; 3],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Split>, TessError> {
+    // A geometric dead end is optional. Exhaustion and cancellation are
+    // sticky and have to escape even when no station was found.
+    let proposal = predict_tip(s, surface, corner, zone, || {
+        stop.check().ok()?;
+        budget.charge(1).ok()
+    });
+    budget.charge(0)?;
+    stop.check()?;
+    Ok(proposal)
+}
+
+fn predict_tip(
+    s: &Points,
+    surface: &Surface,
+    [v, near, cut]: [usize; 3],
+    zone: f64,
+    mut visit: impl FnMut() -> Option<()>,
+) -> Option<Split> {
+    // Bound speculative work on long chains of short boundary sides.
+    if s.segments.len() > 512 {
+        return None;
+    }
+    crate::shape::cuttable(s, v as u32, cut as u32, zone)?;
+    let a = s.uv.get(v).copied()?;
+    let b = s.uv.get(near).copied()?;
+    let c = s.uv.get(cut).copied()?;
+    let shortest = zone * crate::shape::SHORTEST;
+    // The target chord error is not a minimum edge length. A shorter
+    // station may be necessary for orientation at a narrow corner.
+    // Keep only the wire cutter's actual minimum spacing.
+    if (s.at.get(cut).copied()? - s.at.get(v).copied()?).length() <= 4. * shortest {
+        return None;
+    }
+    visit()?;
+    if !ill_conditioned_jet(surface, a, b.midpoint(c)) {
+        return None;
+    }
+    visit()?;
+    if !sags_past(
+        s,
+        surface,
+        [v as u32, cut as u32],
+        Some(s.at.get(near).copied()?),
+    )? {
+        return None;
+    }
+    let side = |x, y| {
+        if y < x {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    let d = b.midpoint(c);
+    let toward = [side(a.x, d.x), side(a.y, d.y)];
+    let direction = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if !direction.is_finite() || direction == 0. {
+        return None;
+    }
+    visit()?;
+    let normal = endpoint_normal(surface, a, toward)?;
+    let faced = |d: Point2, at: Point3| {
+        let sign = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+        if !sign.is_finite() || sign * direction <= 0. {
+            return None;
+        }
+        let tri = if sign > 0. {
+            [s.at.get(v).copied()?, s.at.get(near).copied()?, at]
+        } else {
+            [s.at.get(v).copied()?, at, s.at.get(near).copied()?]
+        };
+        Some(normal.orientation(tri).1 > 0)
+    };
+    // A coordinate at a repeated knot can interpolate the corner of
+    // a span without being at the boundary of the whole surface.
+    // Test the adjacent chord first. Its other end may lie beyond a
+    // short interpolating side. In that case refining the opposite
+    // chord can never straighten this particular corner triangle.
+    let upright = |uv: Point2, at: Point3| {
+        let tri = if direction > 0. {
+            [s.at.get(v).copied()?, s.at.get(near).copied()?, at]
+        } else {
+            [s.at.get(v).copied()?, at, s.at.get(near).copied()?]
+        };
+        let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+        Some(faced(uv, at)? && !leans(normal.direction.dot(n), n))
+    };
+    if upright(c, s.at.get(cut).copied()?)? {
+        return None;
+    }
+    let mut uv = c;
+    let mut at = 1.;
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let next = uv.midpoint(a);
+        if next == uv || next == a {
+            break;
+        }
+        uv = next;
+        at *= 0.5;
+        visit()?;
+        let p = surface.point(uv);
+        if (p - s.at.get(v).copied()?).length() <= shortest
+            || (p - s.at.get(cut).copied()?).length() <= shortest
+        {
+            break;
+        }
+        if upright(uv, p)? {
+            return Some(Split {
+                ends: [s.mesh.get(v).copied()??, s.mesh.get(cut).copied()??],
+                at,
+            });
+        }
+    }
+    if faced(s.uv.get(cut).copied()?, s.at.get(cut).copied()?)? {
+        return None;
+    }
+    let (mut prev, mut i) = (v, near);
+    for _ in 0..8 {
+        visit()?;
+        let mut next = s.segments.iter().filter_map(|&[x, y]| {
+            let (x, y) = (x as usize, y as usize);
+            if i == x && prev != y {
+                Some(y)
+            } else if i == y && prev != x {
+                Some(x)
+            } else {
+                None
+            }
+        });
+        let (Some(k), None) = (next.next(), next.next()) else {
+            return None;
+        };
+        if (s.at.get(k).copied()? - s.at.get(i).copied()?).length() > shortest {
+            if !faced(s.uv.get(k).copied()?, s.at.get(k).copied()?)? {
+                crate::shape::cuttable(s, i as u32, k as u32, zone)?;
+                // The UV chord is only a predictor. A curved trim may
+                // put the actual edge sample at a different parameter.
+                let mut uv = s.uv.get(k).copied()?;
+                let mut at = 1.;
+                let steps = f64::MANTISSA_DIGITS;
+                for _ in 0..steps {
+                    let next = uv.midpoint(s.uv.get(i).copied()?);
+                    if next == uv || next == s.uv.get(i).copied()? {
+                        return None;
+                    }
+                    uv = next;
+                    at *= 0.5;
+                    visit()?;
+                    let p = surface.point(uv);
+                    if (p - s.at.get(i).copied()?).length() <= shortest
+                        || (p - s.at.get(k).copied()?).length() <= shortest
+                    {
+                        return None;
+                    }
+                    if faced(uv, p)? {
+                        return Some(Split {
+                            ends: [s.mesh.get(i).copied()??, s.mesh.get(k).copied()??],
+                            at,
+                        });
+                    }
+                }
+                return None;
+            }
+            return Some(Split {
+                ends: [s.mesh.get(v).copied()??, s.mesh.get(cut).copied()??],
+                at: 0.25,
+            });
+        }
+        if k == v {
+            return None;
+        }
+        prev = i;
+        i = k;
+    }
+    None
+}
+
+/// Look for a reversal very close to a nearly singular corner. This
+/// is an additional rejection test. An unsuccessful search supplies
+/// no evidence of positive orientation.
+///
+/// On a clamped Bezier span measured inwards let H = (P,w), after
+/// translating its first point to zero. Up to positive factors the
+/// projected Jacobian is
+///     w (Pu x Pv) - wu (P x Pv) - wv (Pu x P).
+/// In its derivative at P=0 all first derivatives of w cancel.
+/// Thus six homogeneous nodes give both first derivatives of the
+/// projection. Use the resulting slope to select a probe, never to
+/// decide its sign. The probe lies on a segment of the UV triangle.
+fn corner_reversal(s: &Surface, origin: Point2, c: &Corners) -> Option<bool> {
+    let Surface::Nurbs(net) = s else { return None };
+    if !std::ptr::eq(net.as_ref(), net.formula()) {
+        return None;
+    }
+    let ctrl = net.weighted_points().unwrap_or_else(|| net.points());
+    let axis = |dir, t, n: usize| {
+        let p = net.degree(dir);
+        if p < 2 || n <= p {
+            return None;
+        }
+        let knots = net.knots(dir);
+        if knots.len() != n + p + 1 {
+            return None;
+        }
+        let rev = t == *knots.last()?;
+        let get = |i: usize| {
+            knots
+                .get(if rev { knots.len() - 1 - i } else { i })
+                .copied()
+        };
+        let end = get(p + 1)?;
+        if !((0..=p).all(|i| get(i) == Some(t)) && (p + 1..=2 * p).all(|i| get(i) == Some(end)))
+            || end == t
+        {
+            return None;
+        }
+        Some((p, rev, end))
+    };
+    let (p, r, u) = axis(ParamAxis::U, origin.x, ctrl.nrows())?;
+    let (q, s, v) = axis(ParamAxis::V, origin.y, ctrl.ncols())?;
+    let index = |i: usize, j: usize| {
+        let i = if r { ctrl.nrows() - 1 - i } else { i };
+        let j = if s { ctrl.ncols() - 1 - j } else { j };
+        i * ctrl.ncols() + j
+    };
+    let off = *net.points().points().get(index(0, 0))?;
+    let read = |i, j| -> Option<[Ivl; 4]> {
+        let k = index(i, j);
+        let x = *ctrl.points().get(k)?;
+        let w = match net.weights() {
+            None => 1.,
+            Some(w) => *w.points().get(k)?,
+        };
+        if !(w > 0. && w.is_finite()) {
+            return None;
+        }
+        let delta = |a, b| scx_nurbs::numerator_off(a, w, b).unwrap_or_else(|| Ivl::from(0.));
+        Some([
+            delta(x[0], off[0]),
+            delta(x[1], off[1]),
+            delta(x[2], off[2]),
+            Ivl::from(w),
+        ])
+    };
+    let sub = |a: [Ivl; 4], b: [Ivl; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
     let [a, b, d] = c.at;
-    surface
-        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
-        .is_some_and(|n| n.as_vec().dot((b - a).cross(d - a)) <= 0.0)
+    let coords = |p: Point3| {
+        [
+            Ivl::from(p.x),
+            Ivl::from(p.y),
+            Ivl::from(p.z),
+            Ivl::from(1.),
+        ]
+    };
+    let cross = |[a, b, c, _]: [Ivl; 4], [x, y, z, _]: [Ivl; 4]| {
+        [b * z - c * y, c * x - a * z, a * y - b * x]
+    };
+    let tri = cross(sub(coords(b), coords(a)), sub(coords(d), coords(a)));
+    let proj = |x, y| {
+        let k = cross(x, y);
+        let val = k[0] * tri[0] + k[1] * tri[1] + k[2] * tri[2];
+        if r == s { val } else { Ivl::from(0.) - val }
+    };
+    let o = read(0, 0)?;
+    let delta = |i, j| -> Option<[Ivl; 4]> {
+        let z = read(i, j)?;
+        Some([
+            o[3] * z[0] - z[3] * o[0],
+            o[3] * z[1] - z[3] * o[1],
+            o[3] * z[2] - z[3] * o[2],
+            o[3] * z[3] - z[3] * o[3],
+        ])
+    };
+    let a = delta(1, 0)?;
+    let b = delta(0, 1)?;
+    let h = proj(a, b);
+    let mix = sub(sub(delta(1, 1)?, a), b);
+    let du = proj(sub(sub(delta(2, 0)?, a), a), b) * Ivl::from((p - 1) as f64)
+        + proj(a, mix) * Ivl::from(p as f64);
+    let dv = proj(mix, b) * Ivl::from(q as f64)
+        + proj(a, sub(sub(delta(0, 2)?, b), b)) * Ivl::from((q - 1) as f64);
+    if !h.is_finite() || h.mid() <= 0. {
+        return None;
+    }
+    // Evaluate the point and the penultimate difference using the
+    // same work array. The omitted degree factors are positive.
+    let eval = |row: &mut [[Ivl; 4]], t: Ivl| {
+        for n in (2..=row.len()).rev() {
+            for j in 0..n - 1 {
+                let x = *row.get(j)?;
+                let d = sub(*row.get(j + 1)?, x);
+                *row.get_mut(j)? = [
+                    x[0] + t * d[0],
+                    x[1] + t * d[1],
+                    x[2] + t * d[2],
+                    x[3] + t * d[3],
+                ];
+                if n == 2 {
+                    return Some((*row.first()?, d));
+                }
+            }
+        }
+        Some((*row.first()?, [Ivl::from(0.); 4]))
+    };
+    for pt in c.uv {
+        if pt == origin {
+            continue;
+        }
+        // A displacement along a chart edge has an exact zero
+        // component. Outward rounding around zero would straddle
+        // the domain and suppress the one-sided test on that edge.
+        let fraction = |a: f64, b: f64, e: f64| {
+            if a == b {
+                Ivl::from(0.)
+            } else {
+                (Ivl::from(a) - Ivl::from(b)) / (Ivl::from(e) - Ivl::from(b))
+            }
+        };
+        let x = fraction(pt.x, origin.x, u);
+        let y = fraction(pt.y, origin.y, v);
+        let slope = (du * x + dv * y).mid();
+        if slope >= 0. || !slope.is_finite() {
+            continue;
+        }
+        let t = -2. * h.mid() / slope;
+        if !(t > 0. && t <= 1.) {
+            continue;
+        }
+        let scale = |a: Ivl| {
+            if a.lo == 0. && a.hi == 0. {
+                a
+            } else {
+                a * Ivl::from(t)
+            }
+        };
+        let (x, y) = (scale(x), scale(y));
+        if x.lo < 0. || y.lo < 0. || x.hi > 1. || y.hi > 1. {
+            continue;
+        }
+        let mut points = Vec::with_capacity(p + 1);
+        let mut across = Vec::with_capacity(p + 1);
+        let mut row = Vec::with_capacity(q + 1);
+        for i in 0..=p {
+            row.clear();
+            for j in 0..=q {
+                row.push(read(i, j)?);
+            }
+            let (h, b) = eval(&mut row, y)?;
+            points.push(h);
+            across.push(b);
+        }
+        let (h, a) = eval(&mut points, x)?;
+        let (b, _) = eval(&mut across, x)?;
+        let sign = h[3] * proj(a, b) - a[3] * proj(h, b) - b[3] * proj(a, h);
+        if sign.is_finite() && sign.hi < 0. {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Sample a leaning triangle from the interior of its chart. At a
+/// tapered end the normal can turn back between the centre and a
+/// corner. Follow that median while its normal changes by as much
+/// as the distance to the plane perpendicular to the triangle.
+pub(crate) fn inside_turn(ends: &Ends<'_>, c: &Corners, n: Vec3) -> bool {
+    let surface = ends.surface;
+    if c.pole.iter().any(|&p| p) {
+        return false;
+    }
+    let g = middle(c.uv, c.pole);
+    let Some(face) = n.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return true;
+    };
+    c.uv.iter().any(|&v| {
+        let side = |x, y| {
+            if y < x {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let toward = [side(v.x, g.x), side(v.y, g.y)];
+        let at = if let Some((at, sign)) = ends.orientation(v, toward, c.at) {
+            if sign <= 0 {
+                return true;
+            }
+            if ill_conditioned_corner(surface, v, g) && corner_reversal(surface, v, c) == Some(true)
+            {
+                return true;
+            }
+            at
+        } else {
+            let Some(at) = surface
+                .normal(v, toward)
+                .map(scx_num::math::UnitVec3::as_vec)
+            else {
+                return false;
+            };
+            if face.dot(at) <= 0. {
+                return true;
+            }
+            at
+        };
+        let mut p = g;
+        for _ in 0..6 {
+            p = v.midpoint(p);
+            if p == v {
+                break;
+            }
+            let Some(here) = surface
+                .normal(p, toward)
+                .map(scx_num::math::UnitVec3::as_vec)
+            else {
+                break;
+            };
+            let margin = face.dot(here);
+            if margin <= 0. {
+                return true;
+            }
+            if (here - at).length_squared() < margin * margin {
+                break;
+            }
+        }
+        false
+    })
+}
+
+/// Whether the triangle faces away at the middle or a sampled
+/// limiting normal along a narrow spline triangle.
+fn faces_from(ends: &Ends<'_>, c: &Corners) -> bool {
+    let surface = ends.surface;
+    let [a, b, d] = c.at;
+    let normal = (b - a).cross(d - a);
+    let center = middle(c.uv, c.pole);
+    let side = [Approach::Above; 2];
+    let at = match ends.split_jets() {
+        Some(j) => j
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .normal(center, side),
+        None => surface.normal(center, side),
+    };
+    at.is_some_and(|v| {
+        let up = v.as_vec().dot(normal);
+        up <= 0.
+            || (leans(up, normal)
+                && matches!(surface, Surface::Nurbs(_))
+                && inside_turn(ends, c, normal))
+    })
 }
 
 /// The triangles on each side of a triangulation.
-type Sides = HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>;
+// Most sides have one or two incident triangles. Keep those IDs in
+// the table. The other cases retain every incident triangle in order.
+enum Incident {
+    Inline([u32; 2], usize),
+    Spill(Vec<u32>),
+}
+impl Default for Incident {
+    fn default() -> Self {
+        Self::Inline([0; 2], 0)
+    }
+}
+impl Incident {
+    fn remove(&mut self, o: u32) {
+        match self {
+            Self::Inline(ids, count) => {
+                if let Some([a, b]) = ids.get(..*count) {
+                    if *a == o {
+                        let other = *b;
+                        *ids = [other, 0];
+                        *count = usize::from(other != o);
+                    } else if *b == o {
+                        *count = 1;
+                    }
+                } else if *count == 1 && ids[0] == o {
+                    *count = 0;
+                }
+            }
+            Self::Spill(ids) => ids.retain(|id| *id != o),
+        }
+    }
+
+    fn push(&mut self, id: u32) {
+        match self {
+            Self::Inline(a, n) if *n < 2 => {
+                if *n == 0 {
+                    a[0] = id;
+                } else {
+                    a[1] = id;
+                }
+                *n += 1;
+            }
+            Self::Inline([a, b], _) => *self = Self::Spill(vec![*a, *b, id]),
+            Self::Spill(ids) => ids.push(id),
+        }
+    }
+    fn as_slice(&self) -> &[u32] {
+        self
+    }
+}
+impl std::ops::Deref for Incident {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Inline(a, 0) => &a[..0],
+            Self::Inline(a, 1) => &a[..1],
+            Self::Inline(a, _) => a,
+            Self::Spill(a) => a,
+        }
+    }
+}
+impl std::ops::DerefMut for Incident {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self {
+            Self::Inline(a, 0) => &mut a[..0],
+            Self::Inline(a, 1) => &mut a[..1],
+            Self::Inline(a, _) => a,
+            Self::Spill(a) => a,
+        }
+    }
+}
+type Sides = HashMap<(u32, u32), Incident, BuildHasherDefault<crate::shape::SideHasher>>;
 
 /// Two triangles on one side, joined the other way ([`flip_for`]).
 struct Flip {
@@ -7354,18 +8529,9 @@ impl Flip {
                 *x = to;
             }
         }
-        sides.insert(self.new, vec![ti, self.across]);
+        sides.insert(self.new, Incident::Inline([ti, self.across], 2));
         Some(())
     }
-}
-
-/// Whether triangle `c` faces away from `surface` at its middle or [`leans`] there.
-fn stands(surface: &Surface, c: &Corners) -> bool {
-    let [a, b, d] = c.at;
-    let n = (b - a).cross(d - a);
-    surface
-        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
-        .is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
 }
 
 /// Lays down the triangles of `tris` that stand on `surface` on boundary points alone: each is
@@ -7388,10 +8554,29 @@ fn lay_ears(
     stop: &Stop,
     lost: &dyn Fn() -> TessError,
 ) -> Result<usize, TessError> {
-    let ear = |t: [u32; 3]| {
+    // Evaluate the very same first derivatives as Surface::normal.
+    // Allocate the face-local reader lazily: most triangles have an
+    // interior vertex and never need this early orientation check.
+    let mut reader = None;
+    let cache = tris.len() >= 64 && matches!(surface, Surface::Nurbs(_));
+    let mut stands = |c: &Corners| {
+        let [a, b, d] = c.at;
+        let n = (b - a).cross(d - a);
+        let q = middle(c.uv, c.pole);
+        let side = [Approach::Above; 2];
+        let normal = if cache {
+            reader
+                .get_or_insert_with(|| crate::fast_jet::Reader::new(surface))
+                .normal(q, side)
+        } else {
+            surface.normal(q, side)
+        };
+        normal.is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
+    };
+    let mut ear = |t: [u32; 3]| {
         t.iter()
             .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
-            && corners(s, t).is_some_and(|c| stands(surface, &c))
+            && corners(s, t).is_some_and(|c| stands(&c))
     };
     // The ears to try: by index, then as the flips free them.
     let mut queue = VecDeque::new();
@@ -7404,7 +8589,10 @@ fn lay_ears(
         return Ok(0);
     }
     let mut standing: BTreeSet<u32> = queue.iter().copied().collect();
-    let mut sides = Sides::default();
+    let mut sides = Sides::with_capacity_and_hasher(
+        tris.len().saturating_mul(2),
+        BuildHasherDefault::default(),
+    );
     for (i, t) in tris.iter().enumerate() {
         let i = u32::try_from(i).map_err(|_| lost())?;
         for [a, b] in turns(*t) {
@@ -7414,7 +8602,7 @@ fn lay_ears(
     let mut kept: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
     kept.sort_unstable();
     let free = |e| kept.binary_search(&e).is_err();
-    let laid = |c: &Corners| !stands(surface, c);
+    let mut laid = |c: &Corners| !stands(c);
     let mut tried = 0;
     while let Some(i) = queue.pop_front() {
         // Laid down with the ear across it.
@@ -7426,7 +8614,7 @@ fn lay_ears(
         let t = *tris.get(i as usize).ok_or_else(lost)?;
         let [a, b, c] = corners(s, t).ok_or_else(lost)?.at;
         let len = [a.distance(b), b.distance(c), c.distance(a)];
-        let Some(f) = flip_for(s, &laid, tris, &sides, &free, i, len) else {
+        let Some(f) = flip_for(s, &mut laid, tris, &sides, &free, i, len) else {
             continue;
         };
         let (made, across) = (f.tris, f.across);
@@ -7434,7 +8622,7 @@ fn lay_ears(
         standing.remove(&i);
         standing.remove(&across);
         for [a, b] in made.into_iter().flat_map(turns) {
-            let on = sides.get(&side_of(a, b)).into_iter().flatten();
+            let on = sides.get(&side_of(a, b)).into_iter().flat_map(|x| x.iter());
             queue.extend(on.filter(|o| standing.contains(o)));
         }
     }
@@ -7524,7 +8712,7 @@ fn turn_right(
             }
             let from = held.len();
             let mut hole = None;
-            let mut ends = Ends {
+            let mut ends = SplitEnds {
                 budget: &mut *budget,
                 stop,
                 room: &mut room,
@@ -7547,7 +8735,7 @@ fn turn_right(
                 stop.check()?;
                 for [a, b] in turns(*tris.get(o as usize).ok_or_else(lost)?) {
                     if let Some(on) = sides.get_mut(&side_of(a, b)) {
-                        on.retain(|x| *x != o);
+                        on.remove(o);
                     }
                 }
             }
@@ -7581,7 +8769,7 @@ type Hole = Vec<(u32, [u32; 3])>;
 
 /// What ends the walk of [`hole_at`]: the work paid for, the caller's stop, and how many more
 /// triangles the call may take out.
-struct Ends<'a> {
+struct SplitEnds<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     room: &'a mut usize,
@@ -7608,7 +8796,7 @@ fn hole_at(
     kept: &[(u32, u32)],
     (i, k): (usize, usize),
     right: &dyn Fn(&Corners) -> bool,
-    ends: &mut Ends<'_>,
+    ends: &mut SplitEnds<'_>,
     held: &mut Vec<[u32; 3]>,
     lost: &dyn Fn() -> TessError,
 ) -> Result<Option<Hole>, TessError> {
@@ -7632,7 +8820,10 @@ fn hole_at(
             held.push(new);
             return Ok(None);
         }
-        let over = sides.get(&side).into_iter().flatten().copied();
+        let over = sides
+            .get(&side)
+            .into_iter()
+            .flat_map(|ids| ids.iter().copied());
         let Some(o) = over.into_iter().find(|o| !gone.contains(o)) else {
             return Ok(None);
         };
@@ -7663,7 +8854,7 @@ fn hole_at(
 /// read as any other.
 fn flip_for(
     s: &Points,
-    laid: &dyn Fn(&Corners) -> bool,
+    mut laid: impl FnMut(&Corners) -> bool,
     tris: &[[u32; 3]],
     sides: &Sides,
     free: &dyn Fn((u32, u32)) -> bool,
@@ -7785,6 +8976,9 @@ fn split_sides(
     tris: &mut Vec<[u32; 3]>,
     reader: &Reader<'_>,
     known: &Passed,
+    ordered: Option<&[([u32; 3], Held)]>,
+    tests: Option<&Comparisons>,
+    mut memo: Option<&mut history::Pass>,
     chord: f64,
     mut work: SplitWork<'_>,
 ) -> Result<SplitSides, TessError> {
@@ -7795,6 +8989,7 @@ fn split_sides(
             face: face_index(id),
         })
     };
+    let mut basis = None;
     let surface = reader.surface;
     // A length limit may be shorter than the sampled chord floor.
     // The proved reader treats sides within the document zone as points.
@@ -7831,26 +9026,56 @@ fn split_sides(
                     .filter(|e| !free.contains(e)),
             )
             .collect();
-    let mut sides = Sides::default();
+    let mut sides = Sides::with_capacity_and_hasher(
+        tris.len().saturating_mul(2),
+        BuildHasherDefault::default(),
+    );
     // Each triangle's reading while it stands, `None` till read.
     let mut read: Vec<Option<Option<Held>>> = Vec::with_capacity(tris.len());
+    let mut order = ordered.map(|rows| rows.iter().peekable());
     for (ti, t) in tris.iter().enumerate() {
         work.step()?;
-        read.push(known.get(&turned(*t)).map(|h| Some(*h)));
+        read.push(if let Some(hits) = &mut order {
+            // Holds were appended in sequence. Cuts leave the initial
+            // walk before this function is reached. All others failed.
+            Some(hits.next_if(|(at, _)| at == t).map(|(_, h)| *h))
+        } else {
+            known.get(&turned(*t)).map(|h| Some(*h))
+        });
         let ti = u32::try_from(ti).map_err(|_| lost())?;
         for [a, b] in turns(*t) {
             sides.entry(side_of(a, b)).or_default().push(ti);
         }
     }
-    let inner = |sides: &HashMap<(u32, u32), Vec<u32>, _>, e: (u32, u32)| {
-        !fans.contains(&e) && sides.get(&e).is_some_and(|v: &Vec<u32>| v.len() == 2)
+    let inner = |sides: &HashMap<(u32, u32), Incident, _>, e: (u32, u32)| {
+        !fans.contains(&e) && sides.get(&e).is_some_and(|v: &Incident| v.len() == 2)
     };
     let limit = room.map(|n| s.uv.len().saturating_add(n));
     let mut queue: Vec<u32> = (0..u32::try_from(tris.len()).map_err(|_| lost())?)
         .rev()
         .collect();
     let mut boundary = None;
+    let probe = |s: &Points,
+                 t: [u32; 3],
+                 boundary: &mut Option<Vec<[u32; 2]>>,
+                 memo: &mut Option<&mut history::Pass>| {
+        let Some(v) = memo.as_deref_mut() else {
+            return reader.read(s, t, boundary);
+        };
+        let (read, limits) = if let Some(hit) = v.get(t) {
+            hit
+        } else {
+            if let Some(tests) = tests {
+                tests.reset();
+            }
+            let r = reader.read(s, t, boundary)?;
+            (r, tests.map_or_default(Comparisons::limits))
+        };
+        v.keep(t, &read, limits);
+        Some(read)
+    };
     let mut capped = false;
+    let ends = Ends::new(surface);
     // The triangles facing away that no flip turned, and whether any triangle changed since.
     let mut stuck: Vec<u32> = Vec::new();
     let mut changed = false;
@@ -7875,7 +9100,7 @@ fn split_sides(
         let held = if let Some(h) = *read.get(ti as usize).ok_or_else(lost)? {
             h
         } else {
-            let h = match reader.read(s, t, &mut boundary).ok_or_else(lost)? {
+            let h = match probe(s, t, &mut boundary, &mut memo).ok_or_else(lost)? {
                 Read::Holds(h) => Some(h),
                 // A boundary segment failing alone is not cut here: no point inside mends
                 // it, and the triangle is kept as it is, as the pin keeps it.
@@ -7899,11 +9124,11 @@ fn split_sides(
         // sampled sag can pass where the proved bound still fails (a
         // rung across the thread in a bore). Bisect the longest inner
         // side in that case, as in the other longest-side refinement.
-        let split = if work.flips && faces_from(surface, &c) {
-            let asked = crate::sampled::pin_split(surface, &c, chord, len);
+        let split = if work.flips && faces_from(&ends, &c) {
+            let asked = crate::sampled::pin_split(surface, ends.split_jets(), &c, chord, len);
             if asked.is_none() {
                 let free = |e| inner(&sides, e) && !segments.contains(&e);
-                let laid = |c: &Corners| !faces_from(surface, c);
+                let laid = |c: &Corners| !faces_from(&ends, c);
                 if let Some(f) = flip_for(s, &laid, tris, &sides, &free, ti, len) {
                     let across = f.across;
                     f.join(ti, tris, &mut sides).ok_or_else(lost)?;
@@ -7920,7 +9145,7 @@ fn split_sides(
         } else if room.is_none() {
             longest_inner(&c).filter(|&k| len.get(k).is_some_and(|&l| l > shortest))
         } else {
-            crate::sampled::pin_split(surface, &c, chord, len)
+            crate::sampled::pin_split(surface, ends.split_jets(), &c, chord, len)
         }
         .and_then(|k| ts.get(k))
         .map(|&[a, b]| side_of(a, b));
@@ -7965,9 +9190,15 @@ fn split_sides(
         }
         // Nor where a triangle it makes would have no area in space: the middle on the line of
         // its side's other two points (a side from a pole along an edge that runs through it).
-        let at_m = surface.point(m);
+        // The UV belongs to this same surface. Only unconstrained,
+        // non-pole and non-wire chart points can be replayed.
+        let at_m = memo.as_deref().and_then(|v| v.point(m)).unwrap_or_else(|| {
+            basis
+                .get_or_insert_with(|| crate::fast_jet::Reader::new(surface))
+                .point(m)
+        });
         let mut flat = false;
-        for &o in sides.get(&split).map_or(&[][..], Vec::as_slice) {
+        for &o in sides.get(&split).map_or(&[][..], Incident::as_slice) {
             let ot = *tris.get(o as usize).ok_or_else(lost)?;
             let c = ot
                 .into_iter()
@@ -7994,6 +9225,9 @@ fn split_sides(
         let mi = u32::try_from(s.uv.len()).map_err(|_| lost())?;
         changed = true;
         s.push(m, at_m, None, false);
+        if segments.contains(&split) || memo.as_deref_mut().is_some_and(|v| v.extend(s).is_none()) {
+            memo = None;
+        }
         if segments.remove(&split) {
             cut_at(s, [p, q], mi);
             // The boundary's sides, as read, are cut too.
@@ -8011,7 +9245,7 @@ fn split_sides(
             segments.insert(side_of(mi, q));
         }
         // Each triangle on the side becomes two, in its own winding.
-        for o in sides.remove(&split).unwrap_or_default() {
+        for &o in sides.remove(&split).unwrap_or_default().iter() {
             let ot = *tris.get(o as usize).ok_or_else(lost)?;
             let [a, b, c] = (0..3)
                 .map(|k| rotated(ot, k))
@@ -8030,7 +9264,8 @@ fn split_sides(
             sides.entry(side_of(a, mi)).or_default().push(o);
             sides.entry(side_of(mi, b)).or_default().push(new);
             let across = sides.entry(side_of(mi, c)).or_default();
-            across.extend([o, new]);
+            across.push(o);
+            across.push(new);
             queue.extend([o, new]);
         }
     }
@@ -8042,7 +9277,7 @@ fn split_sides(
         work.step()?;
         let held = match r {
             Some(h) => *h,
-            None => match reader.read(s, *t, &mut boundary).ok_or_else(lost)? {
+            None => match probe(s, *t, &mut boundary, &mut memo).ok_or_else(lost)? {
                 Read::Holds(h) => Some(h),
                 Read::Cut(_) | Read::Fails => None,
             },
@@ -8064,6 +9299,46 @@ fn split_sides(
         failing,
         capped,
     })
+}
+
+fn recover_orientation(
+    s: &mut Points,
+    failed: &[[u32; 3]],
+    surface: &Surface,
+    chart: &Chart,
+) -> Option<bool> {
+    let mut locked: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+    locked.sort_unstable();
+    let mut cuts = Vec::new();
+    let ends = Ends::new(surface);
+    for &t in failed {
+        let c = corners(s, t)?;
+        if !faces_from(&ends, &c) {
+            return Some(false);
+        }
+        let mut best = None;
+        for [a, b] in turns(t) {
+            let side = side_of(a, b);
+            if locked.binary_search(&side).is_ok() {
+                continue;
+            }
+            let length = (*s.at.get(a as usize)? - *s.at.get(b as usize)?).length_squared();
+            if best.is_none_or(|(w, _)| length > w) {
+                best = Some((length, [side.0, side.1]));
+            }
+        }
+        cuts.push(best?.1);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut placed = Placed::of(s, chart);
+    for &side in &cuts {
+        if !placed.add(side_middle(s, side)?, chart) {
+            return Some(false);
+        }
+    }
+    split(s, &cuts, surface)?;
+    Some(true)
 }
 
 /// Triangle `t` turned to start at its corner `k`.
@@ -8095,7 +9370,7 @@ fn turns([a, b, c]: [u32; 3]) -> [[u32; 2]; 3] {
 /// `shortest` (the pin's `mesher::sag::flat_long_side`).
 fn flat_long_side<H: std::hash::BuildHasher>(
     s: &Points,
-    sides: &HashMap<(u32, u32), Vec<u32>, H>,
+    sides: &HashMap<(u32, u32), Incident, H>,
     fans: &std::collections::HashSet<(u32, u32), H>,
     t: [u32; 3],
     degrees: f64,
@@ -8137,6 +9412,283 @@ mod tests {
 
     use super::sections::MOST_WORK;
     use super::*;
+
+    /// S(u,v) = (v + d u, e u, e u - (1-v)^2), a regular patch.
+    /// The z component of the surface normal is constantly -e. A chord
+    /// from (0,1) to (u,1-h), together with the short side to (1,1),
+    /// projects onto the limiting normal as h e (2 e - d h). Its sign
+    /// becomes positive only below h=1/4096. Neither eight bisections
+    /// from h=1/4 nor a minimum step based on chord error can find it.
+    #[test]
+    fn short_side_needs_a_visible_sample_below_the_chord_error() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let (d, e) = (1. / 65536., 1. / 536870912.);
+        let u = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let v = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let xyz = vec![
+            [0., 0., -1.],
+            [0.5, 0., 0.],
+            [1., 0., 0.],
+            [d, e, e - 1.],
+            [0.5 + d, e, e],
+            [1. + d, e, e],
+        ];
+        let net = Net::new(2, 3, xyz).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let uv = vec![
+            Point2::new(0., 1.),
+            Point2::new(1., 1.),
+            Point2::new(1., 0.75),
+            Point2::new(0., 0.75),
+        ];
+        let s = Points {
+            tol: 0.1,
+            at: uv.iter().map(|&q| surface.point(q)).collect(),
+            uv,
+            pole: vec![false; 4],
+            mesh: [0, 1, 2, 3].map(Some).to_vec(),
+            segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+            ..Points::default()
+        };
+        let probe = |zone, budget: &mut Budget, stop: &Stop| {
+            biased_tip(&s, &surface, [0, 1, 3], zone, budget, stop)
+        };
+        let stop = Stop::new();
+        let mut charge = Budget::unlimited();
+        let split = probe(1e-5, &mut charge, &stop).unwrap().unwrap();
+        assert!(split.ends == [0, 3] || split.ends == [1, 2]);
+        let h = split.at / 4.;
+        assert!(h > 4e-5 && 2. * e > d * h);
+        assert!(charge.used() > 3);
+        for (zone, expected) in [(1e-5, Some(split)), (1e-4, None)] {
+            let mut work = Budget::unlimited();
+            assert_eq!(probe(zone, &mut work, &stop), Ok(expected));
+            assert!(work.used() > 0);
+            let mut exact = Budget::new(work.used());
+            assert_eq!(probe(zone, &mut exact, &stop), Ok(expected));
+            for limit in 0..work.used() {
+                let mut short = Budget::new(limit);
+                assert_eq!(
+                    probe(zone, &mut short, &stop),
+                    Err(TessError::Exhausted { limit })
+                );
+                assert_eq!(short.used(), limit + 1);
+            }
+        }
+        stop.set();
+        let mut fresh = Budget::unlimited();
+        assert_eq!(probe(1e-5, &mut fresh, &stop), Err(TessError::Cancelled));
+        assert_eq!(fresh.used(), 0);
+    }
+
+    /// A regular cubic graph x=3u, y=v, z=9u^3+9u(1-u)(4v-u).
+    /// The projected normal on the triangle (0,0),(1,0),(1,1) has
+    /// the sign of `1+z_u`. On v=u/2 it is 1+18u^2 everywhere.
+    /// On v=0 it is 1-18u+54u^2, negative at u=1/9. Even infinitely
+    /// many samples along the median cannot see that reversal.
+    #[test]
+    fn corner_with_an_interior_reversal_off_the_median() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        for xyz in [[0., 0., 0.], [524288., -131072., 65536.]] {
+            for reverse in [false, true] {
+                for bent in [false, true] {
+                    let ku = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+                    let kv = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+                    let mut points = Vec::new();
+                    for i in 0..4 {
+                        for j in 0..3 {
+                            let a = if reverse { 3 - i } else { i };
+                            let b = if reverse { 2 - j } else { j };
+                            let v = f64::from(b) * 0.5;
+                            let z = if bent {
+                                match a {
+                                    0 => 0.,
+                                    1 => 12. * v,
+                                    2 => 12. * v - 3.,
+                                    _ => 9.,
+                                }
+                            } else {
+                                f64::from(a) * 3.
+                            };
+                            points.push([f64::from(a) + xyz[0], v + xyz[1], z + xyz[2]]);
+                        }
+                    }
+                    let patch =
+                        NurbsSurface::new(ku, kv, Net::new(4, 3, points).unwrap(), None).unwrap();
+                    let s = Surface::Nurbs(Arc::new(patch));
+                    let uv = [[0., 0.], [1., 0.], [1., 1.]].map(|[x, y]| {
+                        if reverse {
+                            Point2::new(1. - x, 1. - y)
+                        } else {
+                            Point2::new(x, y)
+                        }
+                    });
+                    let c = Corners {
+                        uv,
+                        at: uv.map(|q| s.point(q)),
+                        pole: [false; 3],
+                        rim: [false; 3],
+                        on: None,
+                    };
+                    assert_eq!(
+                        corner_reversal(&s, uv[0], &c),
+                        Some(bent),
+                        "{xyz:?} {reverse} {bent}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// S(u, v) = (u², v, uv). The two sides have positive lengths,
+    /// but Su vanishes at (0,0). Into (a,b), the limit normal is
+    /// proportional to (-b, 0, 2a), not the normal at the centroid.
+    #[test]
+    fn singular_corner_takes_the_limit_into_its_own_triangle() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let u = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 0.],
+            [0., 1., 0.5],
+            [1., 0., 0.],
+            [1., 1., 1.],
+        ];
+        let net = Net::new(3, 2, pts).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let uv = Point2::new(0., 0.);
+        assert!(surface.normal(uv, [Approach::Above; 2]).is_none());
+        for (a, b) in [(0.25, 0.5), (0.5, 0.25)] {
+            let g = Point2::new(a, b);
+            let want = Vec3::new(-b, 0., 2. * a).normalized().unwrap().as_vec();
+            let got = corner_limit(&surface, uv, g).unwrap();
+            assert!((got - want).length() < 1e-12);
+        }
+        assert!(corner_limit(&surface, uv, uv).is_none());
+    }
+
+    /// A pole is not needed to lose the derivative direction at one
+    /// corner. A regular point of the same patch keeps the ordinary path.
+    #[test]
+    fn conditioning_dispatches_only_the_flattened_corner() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let k = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let p = vec![
+            [1000., 0., 0.],
+            [1000., 1., 0.],
+            [1000., 1e-8, 1e-13],
+            [1001., 1., 1.],
+        ];
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(2, 2, p).unwrap(), None).unwrap(),
+        ));
+        let g = Point2::new(0.25, 0.25);
+        assert!(ill_conditioned_corner(&s, Point2::new(0., 0.), g));
+        assert!(!ill_conditioned_corner(&s, Point2::new(1., 1.), g));
+        assert!(!ill_conditioned_corner(&s, g, g));
+    }
+
+    /// Two rational spans meeting on a knot with opposite tangent
+    /// directions. The normal must be read from the requested span.
+    #[test]
+    fn exact_corner_test_uses_the_requested_side_and_triangle_order() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let u = KnotVector::new(1, vec![0., 0., 0.5, 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0.25, 0., 0.],
+            [0.25, 1., 0.],
+        ];
+        let weights = Net::new(3, 2, vec![1., 0.75, 1.125, 1.5, 2., 0.75]).unwrap();
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), Some(weights)).unwrap(),
+        ));
+        let a = Point3::new(0., 0., 0.);
+        let b = Point3::new(1., 0., 0.);
+        let c = Point3::new(0., 1., 0.);
+        let p = Point2::new(0.5, 1.);
+        let ends = Ends::new(&s);
+        for (dir, sign) in [(Approach::Below, 1), (Approach::Above, -1)] {
+            let at = [dir, Approach::Below];
+            let (n, got) = ends.orientation(p, at, [a, b, c]).unwrap();
+            assert_eq!(got, sign);
+            assert_eq!(n, Vec3::Z * f64::from(sign));
+            let (same, reverse) = ends.orientation(p, at, [a, c, b]).unwrap();
+            assert_eq!(reverse, -sign);
+            assert_eq!(same, n);
+            assert!(endpoint_orientation(&s, Point2::new(0.25, 1.), at, [a, b, c]).is_none());
+        }
+    }
+
+    #[test]
+    fn corner_filter_matches_expansions_for_skinny_triangles() {
+        use scx_num::expansion::{Expansion, cross3, difference3, dot3};
+        for power in [-540, -280, -30, 0, 60, 300, 490] {
+            let k = scx_num::fmath::powi(2., power);
+            for z in [0., f64::MIN_POSITIVE, k, -k] {
+                let exact = cross3(
+                    &[k, 0., z].map(Expansion::of),
+                    &[0., k, -z].map(Expansion::of),
+                );
+                let normal = CornerNormal {
+                    bounds: exact.each_ref().map(Expansion::enclosure),
+                    exact,
+                    direction: Vec3::Z,
+                };
+                for base in [0., -k, k, 1e-105, 630000.] {
+                    let a = Point3::new(base, base, -base);
+                    let b = Point3::new(base + k, base + k, z - base);
+                    let d = base + 2. * k;
+                    for y in [d, d.next_up(), d.next_down(), base - k] {
+                        let c = Point3::new(d, y, 2. * z - base);
+                        for [p, q, r] in [[a, b, c], [c, b, a], [a, c, b]] {
+                            let tri = cross3(&difference3(q, p), &difference3(r, p));
+                            assert_eq!(
+                                normal.orientation([p, q, r]).1,
+                                dot3(&tri, &normal.exact).sign()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The cross product here is nonzero but smaller than any
+    /// representable positive double. Its direction is still defined.
+    #[test]
+    fn tiny_corner_retains_its_direction_and_sign() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let k = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let p = vec![
+            [0., 0., 0.],
+            [0., 1e-180, 0.],
+            [1e-160, 0., 0.],
+            [1., 1., 0.],
+        ];
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(2, 2, p).unwrap(), None).unwrap(),
+        ));
+        let a = Point3::new(0., 0., 0.);
+        let b = Point3::new(1., 0., 0.);
+        let c = Point3::new(0., 1., 0.);
+        let p = Point2::new(0., 0.);
+        let (normal, sign) = endpoint_orientation(&s, p, [Approach::Above; 2], [a, b, c]).unwrap();
+        assert_eq!(normal, Vec3::Z);
+        assert_eq!(sign, 1);
+    }
 
     /// The ring of radius 0.1 and tube 0.0035 about z at `o`, or its mirror image in the plane
     /// through `o` square to z, whose torus has the other sense on the same frame.
@@ -9587,6 +11139,213 @@ mod tests {
             s.rings.push((at, s.order.len()));
         }
         s
+    }
+
+    fn ladder_ring(count: usize, skip: usize, dx: f64, scale: f64, teeth: bool) -> Points {
+        let at = |u: f64, v: f64| [dx + u * scale, dx + v * scale];
+        let h = count as f64;
+        let mut p = vec![at(0., 0.)];
+        if teeth {
+            p.push(at(0.37, 0.02));
+        }
+        p.extend((0..count).map(|k| at(1., k as f64 + 0.125)));
+        p.push(at(1., h));
+        if teeth {
+            p.push(at(0.53, h + 0.15));
+        }
+        p.extend((1..=count).rev().map(|k| at(0., k as f64)));
+        let n = p.len();
+        p.rotate_left(skip % n);
+        let mut s = gathered(&[p]);
+        s.xy.clone_from(&s.uv);
+        s
+    }
+    #[test]
+    fn monotone_strip_preserves_boundaries_and_local_delaunay() {
+        use scx_num::predicates::{incircle, orient2d};
+        for n in [24, 51, 127, 204] {
+            for shift in [0, 1, 7, n - 1, n + 1] {
+                for (offset, scale) in [(0., 1.), (-16., 0.125), (1e6, 16.)] {
+                    for teeth in [false, true] {
+                        for interior in [false, true] {
+                            let mut s = ladder_ring(n, shift, offset, scale, teeth);
+                            let trim = s.uv.len();
+                            if interior {
+                                let p = Point2::new(offset + 0.61 * scale, offset + 5.33 * scale);
+                                s.uv.push(p);
+                                s.xy.push(p);
+                            }
+                            // Also exercise both horizontal directions and reversed runs.
+                            for _ in 0..4 {
+                                let mut budget = Budget::unlimited();
+                                let tris = ladder(&s, &mut budget).unwrap();
+                                assert_eq!(tris.len(), 2 * s.uv.len() - trim - 2);
+                                let mut sides = std::collections::BTreeMap::new();
+                                let mut seen = vec![false; s.uv.len()];
+                                for &t in &tris {
+                                    let [a, b, c] = t.map(|x| s.xy[x as usize]);
+                                    assert!(orient2d(a, b, c).is_gt());
+                                    for (i, [u, v]) in turns(t).into_iter().enumerate() {
+                                        seen[u as usize] = true;
+                                        let z = t[(i + 2) % 3];
+                                        if let Some(q) = sides.remove(&(v, u)) {
+                                            assert!(!incircle(a, b, c, s.xy[q as usize]).is_gt());
+                                        } else {
+                                            assert_eq!(sides.insert((u, v), z), None);
+                                        }
+                                    }
+                                }
+                                assert!(seen.into_iter().all(|v| v));
+                                assert_eq!(sides.len(), trim);
+                                for [u, v] in s.segments.iter().copied() {
+                                    assert!(sides.contains_key(&(u, v)));
+                                }
+                                let mut exact = Budget::new(budget.used());
+                                assert_eq!(ladder(&s, &mut exact), Some(tris));
+                                let mut short = Budget::new(budget.used() - 1);
+                                assert!(ladder(&s, &mut short).is_none());
+                                assert!(short.used() > short.limit());
+                                for p in s.xy.iter_mut().chain(&mut s.uv) {
+                                    *p = Point2::new(-p.y, p.x);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monotone_strip_rejects_ambiguous_charts_and_folds() {
+        for mutation in 0..7 {
+            let mut s = ladder_ring(100, 0, 0., 1., true);
+            match mutation {
+                0 => s.uv[8] = s.uv[7],
+                1 => s.uv[10].x = -0.1,
+                2 => s.xy[1].y = 5.,
+                3 => s.pole[50] = true,
+                4 => s.segments[0] = [0, 2],
+                5 => s.uv[0].y = f64::NAN,
+                _ => {
+                    s.xy.push(s.xy[1]);
+                    s.uv.push(s.uv[1]);
+                }
+            }
+            // Also exercise both horizontal directions and reversed runs.
+            for _ in 0..4 {
+                let mut budget = Budget::unlimited();
+                assert!(ladder(&s, &mut budget).is_none());
+                assert_eq!(budget.used(), 0);
+                for p in s.xy.iter_mut().chain(&mut s.uv) {
+                    *p = Point2::new(-p.y, p.x);
+                }
+            }
+        }
+    }
+
+    fn panel_points(size: usize, crop: bool, shift: f64, scale: f64) -> Points {
+        let edge = (size + 1) as f64;
+        let point = |u: f64, v: f64| [shift + scale * u, shift + 0.5 * scale * v];
+        let mut s = gathered(&[vec![
+            point(0., 0.),
+            point(edge, 0.),
+            point(edge, edge),
+            point(0., edge),
+        ]]);
+        for y in 1..=size {
+            let start = if crop && (y == 1 || y == size) { 3 } else { 1 };
+            for x in start..=size {
+                let [u, v] = point(x as f64, y as f64);
+                s.uv.push(Point2::new(u, v));
+            }
+        }
+        s.xy.clone_from(&s.uv);
+        s
+    }
+    #[test]
+    fn a_short_budget_does_not_select_another_panel() {
+        for s in [
+            ladder_ring(51, 1, 0., 1., true),
+            panel_points(25, true, 0., 1.),
+        ] {
+            let mut unlimited = Budget::unlimited();
+            let chosen = display_panel(&s, &mut unlimited).unwrap().unwrap();
+            let mut exact = Budget::new(unlimited.used());
+            assert_eq!(display_panel(&s, &mut exact), Ok(Some(chosen)));
+            for limit in [0, unlimited.used() / 2, unlimited.used() - 1] {
+                let mut short = Budget::new(limit);
+                assert_eq!(
+                    display_panel(&s, &mut short),
+                    Err(TessError::Exhausted { limit })
+                );
+                assert!(short.used() > short.limit());
+            }
+        }
+    }
+
+    #[test]
+    fn tilted_grid_keeps_the_boundary_and_covers_the_rectangle_once() {
+        for size in [25usize, 41, 64] {
+            for (shift, scale) in [(0., 1.), (-16., 0.125), (1e6, 16.)] {
+                for crop in [false, true] {
+                    let s = panel_points(size, crop, shift, scale);
+                    let mut cost = Budget::unlimited();
+                    let tris = tiled_core(&s, &mut cost).unwrap();
+                    assert_eq!(tris.len(), 2 * s.xy.len() - 6);
+                    let mut counts = std::collections::BTreeMap::new();
+                    let mut seen = vec![false; s.xy.len()];
+                    let mut area = 0.;
+                    for &t in &tris {
+                        let [p, q, r] = t.map(|i| s.xy[i as usize]);
+                        let twice = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+                        assert!(twice > 0.);
+                        area += 0.5 * twice;
+                        for [u, v] in turns(t) {
+                            seen[u as usize] = true;
+                            let count =
+                                counts.entry([u.min(v), u.max(v)]).or_insert((0usize, 0i32));
+                            count.0 += 1;
+                            count.1 += if u < v { 1 } else { -1 };
+                        }
+                    }
+                    let length = scale * (size + 1) as f64;
+                    assert_eq!(area, 0.5 * length * length);
+                    assert!(seen.into_iter().all(|v| v));
+                    for &[u, v] in &s.segments {
+                        assert_eq!(
+                            counts.remove(&[u.min(v), u.max(v)]),
+                            Some((1, if u < v { 1 } else { -1 }))
+                        );
+                    }
+                    assert!(counts.values().all(|c| *c == (2, 0)));
+                    let mut tight = Budget::new(cost.used());
+                    assert_eq!(tiled_core(&s, &mut tight), Some(tris));
+                    let mut short = Budget::new(cost.used() - 1);
+                    assert!(tiled_core(&s, &mut short).is_none());
+                    assert!(short.used() > short.limit());
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_constrained_or_scrambled_grid_uses_the_general_walk() {
+        for case in 0..8 {
+            let mut s = panel_points(28, true, 1., 1.);
+            match case {
+                0 => s.guides.push(vec![1, 2]),
+                1 => s.creases.push([1, 2]),
+                2 => s.point_loops.push(1),
+                3 => s.rings.push((0, 4)),
+                4 => s.segments.push([0, 2]),
+                5 => s.xy.swap(20, 21),
+                6 => s.uv.swap(88, 89),
+                _ => s.xy[1] = s.xy[120],
+            }
+            let mut cost = Budget::unlimited();
+            assert!(tiled_core(&s, &mut cost).is_none());
+            assert_eq!(cost.used(), 0);
+        }
     }
 
     #[test]
@@ -11890,5 +13649,597 @@ mod tests {
             reader.read(&s, [0, 1, 2], &mut None),
             Some(Read::Fails)
         ));
+    }
+}
+
+/// A failed applicability test leaves the general triangulator available.
+/// A failed charge ends the request. Never switch triangulations on an
+/// insufficient budget, even if the other triangulation would be cheaper.
+fn display_panel(s: &Points, budget: &mut Budget) -> Result<Option<Vec<[u32; 3]>>, TessError> {
+    let mut work = Budget::new(budget.remaining());
+    let mut choice = ladder(s, &mut work);
+    if choice.is_none() && work.used() <= work.limit() {
+        choice = tiled_core(s, &mut work);
+    }
+    budget.charge(work.used())?;
+    Ok(choice)
+}
+
+/// A complete interior rectangle of grid points, separated from every
+/// existing trim. The perimeter is a hole in the temporary CDT of the
+/// fringe only. The original constraint list used for all subsequent
+/// geometric checks and refinement stays unchanged.
+fn tiled_core(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
+    if s.xy.len() < 512
+        || !s.creases.is_empty()
+        || !s.fans.is_empty()
+        || !s.apart.is_empty()
+        || !s.point_loops.is_empty()
+        || !s.guides.is_empty()
+        || s.rings.len() != 1
+    {
+        return None;
+    }
+    let first = 1 + *s.segments.iter().flatten().max()? as usize;
+    let interior = s.xy.get(first..)?;
+    if interior.len() < 256 || s.xy.iter().any(|q| !(q.x.is_finite() && q.y.is_finite())) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut at = first;
+    for row in interior.chunk_by(|a, b| a.y == b.y) {
+        let start = row.first()?;
+        if row.array_windows::<2>().any(|[a, b]| a.x >= b.x)
+            || at > first && s.xy.get(at - 1)?.y >= start.y
+        {
+            return None;
+        }
+        rows.push((at, row));
+        at += row.len();
+    }
+    // Clipped rows can be much shorter at a moving trim. Leave them
+    // to the fringe instead of letting one clipped row dictate the width.
+    let core = rows
+        .chunk_by(|(_, a), (_, b)| a.len() == b.len() && a.iter().zip(*b).all(|(p, q)| p.x == q.x))
+        .filter(|chunk| chunk.len() >= 4 && chunk.first().is_some_and(|x| x.1.len() >= 4))
+        .max_by_key(|chunk| chunk.first().map(|x| (chunk.len() - 2) * (x.1.len() - 2)))?;
+    let reference = core.first()?.1;
+    let nx = reference.len();
+    let ny = core.len();
+    if (nx - 2) * (ny - 2) < interior.len() / 2 {
+        return None;
+    }
+    let left = reference.first()?.x;
+    let right = reference.last()?.x;
+    let bottom = reference.first()?.y;
+    let top = core.last()?.1.first()?.y;
+    let starts: Vec<_> = core.iter().map(|(i, _)| *i).collect();
+    // The entire closed box is off every boundary and vertex. Opposite
+    // limits exclude even exact tangencies. A horizontal ray from a box
+    // corner must therefore have odd crossing parity.
+    if s.xy
+        .get(..first)?
+        .iter()
+        .any(|p| p.x >= left && p.x <= right && p.y >= bottom && p.y <= top)
+    {
+        return None;
+    }
+    let mut inside = false;
+    for &[a, b] in &s.segments {
+        let p = s.xy.get(a as usize)?;
+        let q = s.xy.get(b as usize)?;
+        if p.x.min(q.x) <= right
+            && p.x.max(q.x) >= left
+            && p.y.min(q.y) <= top
+            && p.y.max(q.y) >= bottom
+        {
+            return None;
+        }
+        if (p.y > bottom) != (q.y > bottom) && p.x.min(q.x) > right {
+            inside = !inside;
+        }
+    }
+    if !inside {
+        return None;
+    }
+    let mut map = vec![u32::MAX; s.xy.len()];
+    let mut fringe = Vec::new();
+    let mut old = Vec::new();
+    let mut j = 0;
+    for (k, &p) in s.xy.iter().enumerate() {
+        while j + 1 < ny && k >= *starts.get(j + 1)? {
+            j += 1;
+        }
+        if j > 0 && j + 1 < ny && k > *starts.get(j)? && k < *starts.get(j)? + nx - 1 {
+            continue;
+        }
+        *map.get_mut(k)? = u32::try_from(fringe.len()).ok()?;
+        fringe.push(p);
+        old.push(u32::try_from(k).ok()?);
+    }
+    let mut sides = s.segments.clone();
+    for x in 1..nx {
+        for y in [0, ny - 1] {
+            sides.push([
+                *map.get(*starts.get(y)? + x - 1)?,
+                *map.get(*starts.get(y)? + x)?,
+            ]);
+        }
+    }
+    for y in 1..ny {
+        for x in [0, nx - 1] {
+            sides.push([
+                *map.get(*starts.get(y - 1)? + x)?,
+                *map.get(*starts.get(y)? + x)?,
+            ]);
+        }
+    }
+    // Also require a regular chart in the original coordinates and
+    // no orientation reversal in its constrained fringe.
+    let uv = s.uv.get(*starts.first()?..*starts.first()? + nx)?;
+    if uv.array_windows::<2>().any(|[a, b]| a.x >= b.x) {
+        return None;
+    }
+    for (j, &i) in starts.iter().enumerate() {
+        let row = s.uv.get(i..i + nx)?;
+        let y = row.first()?.y;
+        if j > 0 && s.uv.get(*starts.get(j - 1)?)?.y >= y {
+            return None;
+        }
+        if row.iter().zip(uv).any(|(a, b)| a.x != b.x || a.y != y) {
+            return None;
+        }
+    }
+    let mut tris = Triangulation::new(&fringe, &sides, Lenient::No, budget)
+        .ok()?
+        .triangles()
+        .ok()?;
+    for t in &mut tris {
+        for k in t {
+            *k = *old.get(*k as usize)?;
+        }
+    }
+    for &[a, b, c] in &tris {
+        if scx_num::predicates::orient2d(
+            *s.uv.get(a as usize)?,
+            *s.uv.get(b as usize)?,
+            *s.uv.get(c as usize)?,
+        ) != std::cmp::Ordering::Greater
+        {
+            return None;
+        }
+    }
+    let count = 2 * (nx - 1) * (ny - 1);
+    budget.charge(u64::try_from(count).ok()?).ok()?;
+    tris.reserve(count);
+    for y in 1..ny {
+        for x in 1..nx {
+            let a = (*starts.get(y - 1)? + x - 1) as u32;
+            let c = (*starts.get(y)? + x - 1) as u32;
+            tris.extend([[a, a + 1, c + 1], [a, c + 1, c]]);
+        }
+    }
+    Some(tris)
+}
+
+/// A single ring with long monotone runs on opposite sides in chart
+/// coordinates. A positive triangulation in both charts preserves every
+/// boundary sample. Ambiguous rings and interior contacts stay on CDT.
+fn ladder(s: &Points, budget: &mut Budget) -> Option<Vec<[u32; 3]>> {
+    let [(0, n)] = s.rings.as_slice() else {
+        return None;
+    };
+    let n = *n;
+    if !(32..=16384).contains(&n)
+        || n > s.xy.len()
+        || s.xy.len() - n > (n / 32).min(8)
+        || s.uv.len() != s.xy.len()
+        || s.pole.contains(&true)
+        || s.order.len() != n
+        || s.segments.len() != n
+        || !s.guides.is_empty()
+        || !s.apart.is_empty()
+        || !s.creases.is_empty()
+        || !s.across.is_empty()
+        || !s.strips.is_empty()
+        || s.shape.is_some()
+        || !s.fans.is_empty()
+        || !s.point_loops.is_empty()
+        || s.order.iter().enumerate().any(|(i, &p)| p as usize != i)
+        || s.segments
+            .iter()
+            .enumerate()
+            .any(|(i, &[a, b])| a as usize != i || b as usize != (i + 1) % n)
+    {
+        return None;
+    }
+    if s.xy
+        .iter()
+        .chain(&s.uv)
+        .any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return None;
+    }
+    let first = ladder_along(s, n, budget, false);
+    if first.is_some() || budget.used() > budget.limit() {
+        return first;
+    }
+    ladder_along(s, n, budget, true)
+}
+
+/// Candidate generation can use either pair of coordinate directions.
+/// Turning by a proper quarter turn preserves ring and endpoint order.
+/// The final orientation and in-circle predicates use original points.
+fn ladder_along(s: &Points, n: usize, budget: &mut Budget, across: bool) -> Option<Vec<[u32; 3]>> {
+    use scx_num::predicates::{incircle, orient2d};
+    let project = |p: Point2| if across { Point2::new(-p.y, p.x) } else { p };
+    // The tolerant end-run detector is a candidate generator only.
+    let at = |i: usize| s.xy.get(i % n).copied().map(project);
+    let (a, na) = end_run(n, &at, false)?;
+    let (b, nb) = end_run(n, &at, true)?;
+    let l = |i: usize| (a + na - i) % n;
+    let r = |i: usize| (b + i) % n;
+    if na < 4 || nb < 4 || na + nb < n * 3 / 4 || na + nb >= n {
+        return None;
+    }
+    let lower = (r(0) + n - l(0)) % n;
+    let upper = (l(na) + n - r(nb)) % n;
+    if lower == 0 || upper == 0 || lower + upper + na + nb != n {
+        return None;
+    }
+    // Certify simplicity independently in XY and UV. Each end occupies
+    // a separate band. The two rising runs have disjoint x projections;
+    // only their first and last segments may touch an end. The strict
+    // orientation test below rules out an overlap at a common vertex.
+    for data in [&s.xy, &s.uv] {
+        let p = |i: usize| data.get(i).copied().map(project);
+        let mut x0 = f64::NEG_INFINITY;
+        let mut x1 = f64::INFINITY;
+        for i in 0..=na {
+            x0 = x0.max(p(l(i))?.x);
+            if i > 0 && p(l(i - 1))?.y >= p(l(i))?.y {
+                return None;
+            }
+        }
+        for i in 0..=nb {
+            x1 = x1.min(p(r(i))?.x);
+            if i > 0 && p(r(i - 1))?.y >= p(r(i))?.y {
+                return None;
+            }
+        }
+        if x0 >= x1 {
+            return None;
+        }
+        for (start, count, base) in [(l(0), lower, true), (r(nb), upper, false)] {
+            let at = |i: usize| p((start + i) % n);
+            if !orient2d(p((start + n - 1) % n)?, at(0)?, at(1)?).is_gt()
+                || !orient2d(at(count - 1)?, at(count)?, at(count + 1)?).is_gt()
+            {
+                return None;
+            }
+            let y = if base {
+                p(l(1))?.y.min(p(r(1))?.y)
+            } else {
+                p(l(na - 1))?.y.max(p(r(nb - 1))?.y)
+            };
+            for i in 0..=count {
+                let u = at(i)?;
+                if (if base { u.y >= y } else { u.y <= y })
+                    || (i > 0
+                        && if base {
+                            at(i - 1)?.x >= u.x
+                        } else {
+                            at(i - 1)?.x <= u.x
+                        })
+                    || (i > 0 && i < count && (u.x <= x0 || u.x >= x1))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut tris = Vec::with_capacity(n + 2 * (s.xy.len() - n));
+    let positive = |[i, j, k]: [u32; 3]| {
+        [&s.xy, &s.uv]
+            .into_iter()
+.all(|pts|matches!((pts.get(i as usize),pts.get(j as usize),pts.get(k as usize)),(Some(&a),Some(&b),Some(&c)) if orient2d(a,b,c).is_gt()))
+    };
+    let mut add = |i, j, k| {
+        let t = [i as u32, j as u32, k as u32];
+        if !positive(t) {
+            return None;
+        }
+        tris.push(t);
+        Some(())
+    };
+    for (a, m, x, y) in [
+        (l(0), lower, l(1), r(1)),
+        (r(nb), upper, r(nb - 1), l(na - 1)),
+    ] {
+        let v = |i| (a + i) % n;
+        let mid = m / 2;
+        for i in 0..m {
+            add(v(i), v(i + 1), if i < mid { x } else { y })?;
+        }
+        add(v(mid), y, x)?;
+    }
+    let (mut i, mut j) = (1, 1);
+    while i < na - 1 || j < nb - 1 {
+        let (u, v) = (l(i), r(j));
+        let next = if j == nb - 1 {
+            true
+        } else if i == na - 1 {
+            false
+        } else {
+            let p = &s.xy;
+            !incircle(*p.get(u)?, *p.get(v)?, *p.get(l(i + 1))?, *p.get(r(j + 1))?).is_gt()
+        };
+        if next {
+            i += 1;
+            add(u, v, l(i))?;
+        } else {
+            j += 1;
+            add(u, v, r(j))?;
+        }
+    }
+    if tris.len() != n - 2 {
+        return None;
+    }
+    for k in n..s.xy.len() {
+        let k = k as u32;
+        let h = tris.iter().position(|&[a, b, c]| {
+            positive([a, b, k]) && positive([b, c, k]) && positive([c, a, k])
+        })?;
+        let [a, b, c] = *tris.get(h)?;
+        *tris.get_mut(h)? = [a, b, k];
+        tris.extend([[b, c, k], [c, a, k]]);
+    }
+    // Restore the constrained Delaunay property exactly, including
+    // the small fans at the ends. A tie may choose either diagonal.
+    // The local work list has a linear cutoff; expensive cases retain
+    // the normal CDT path.
+    let mut sides = Sides::with_capacity_and_hasher(
+        tris.len().saturating_mul(2),
+        BuildHasherDefault::default(),
+    );
+    let mut pending = Vec::with_capacity(tris.len());
+    for (i, t) in tris.iter().enumerate() {
+        let i = u32::try_from(i).ok()?;
+        for [a, b] in turns(*t) {
+            let edge = side_of(a, b);
+            let row = sides.entry(edge).or_default();
+            if !row.is_empty() {
+                pending.push(edge);
+            }
+            row.push(i);
+        }
+    }
+    let mut cost = 0;
+    while let Some(edge) = pending.pop() {
+        cost += 1;
+        if cost > 4 * tris.len() {
+            return None;
+        }
+        let Some(row) = sides.get(&edge) else {
+            continue;
+        };
+        let [a, b] = **row else {
+            continue;
+        };
+        let ta = *tris.get(a as usize)?;
+        let tb = *tris.get(b as usize)?;
+        let i = ta.iter().position(|&x| x != edge.0 && x != edge.1)?;
+        let (u, v, k) = (*ta.get((i + 1) % 3)?, *ta.get((i + 2) % 3)?, *ta.get(i)?);
+        let m = *tb.iter().find(|&&x| x != u && x != v)?;
+        let (p, q, r, t) = (
+            *s.xy.get(u as usize)?,
+            *s.xy.get(v as usize)?,
+            *s.xy.get(k as usize)?,
+            *s.xy.get(m as usize)?,
+        );
+        if incircle(p, q, r, t).is_gt() {
+            let pair = [[k, u, m], [m, v, k]];
+            if !pair.into_iter().all(positive) {
+                return None;
+            }
+            let flip = Flip {
+                across: b,
+                tris: pair,
+                old: edge,
+                new: side_of(k, m),
+                taken: side_of(u, m),
+                given: side_of(v, k),
+            };
+            if sides.contains_key(&flip.new) {
+                return None;
+            }
+            flip.join(a, &mut tris, &mut sides)?;
+            pending.extend([side_of(u, m), side_of(v, k), side_of(u, k), side_of(v, m)]);
+        }
+    }
+    budget.charge((tris.len() + cost) as u64).ok()?;
+    Some(tris)
+}
+
+/// A one-shot description of a face's initial sampled triangles. The owning
+/// worker retains the entire refinement walk and consumes readings in its
+/// original order. Other workers may supply individual tests, including their recorded bounds.
+#[derive(Default)]
+pub(crate) struct Assist {
+    progress: std::sync::atomic::AtomicUsize,
+    pending: std::sync::Mutex<bool>,
+    ready: std::sync::Condvar,
+    batch: OnceLock<ReadBatch>,
+    cursor: std::sync::atomic::AtomicUsize,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+struct ReadBatch {
+    chart: Box<Points>,
+    boundary: Vec<[u32; 2]>,
+    triangles: Vec<[u32; 3]>,
+    holds: Vec<OnceLock<(Option<Held>, crate::sampled::Limits)>>,
+}
+
+pub(crate) struct Preparing<'a>(&'a Assist);
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.0.publish();
+    }
+}
+impl Assist {
+    pub(crate) fn begin(&self) -> Preparing<'_> {
+        if let Ok(mut waiting) = self.pending.lock() {
+            *waiting = true;
+        }
+        Preparing(self)
+    }
+    fn publish(&self) {
+        if let Ok(mut waiting) = self.pending.lock() {
+            *waiting = false;
+        }
+        self.ready.notify_all();
+    }
+    pub(crate) fn await_job(&self) -> bool {
+        let Ok(waiting) = self.pending.lock() else {
+            return false;
+        };
+        if !*waiting {
+            return false;
+        }
+        self.ready.wait_while(waiting, |v| *v).is_ok()
+    }
+
+    fn start(&self, s: &Points, tris: &[[u32; 3]], regular_ring: bool) {
+        // A collapsed trim may share a mesh index without a surface
+        // pole. The owner has already removed all pole pairs. On a
+        // regular ring corners_of clears the remaining pole markers in
+        // both readers, so along_ruling does not consult the face size.
+        if tris.len() < 640
+            || tris.len() > 16384
+            || s.uv.len() > 8192
+            || (!regular_ring && s.pole.contains(&true))
+        {
+            self.publish();
+            return;
+        }
+        let mut chart = Box::new(Points::default());
+        chart.uv.clone_from(&s.uv);
+        chart.at.clone_from(&s.at);
+        chart.mesh.clone_from(&s.mesh);
+        chart.pole.clone_from(&s.pole);
+        chart.unresolved.clone_from(&s.unresolved);
+        chart.surface.clone_from(&s.surface);
+        chart.keep_surface_points();
+        drop(self.batch.set(ReadBatch {
+            chart,
+            boundary: boundary_sides(s),
+            triangles: tris.to_vec(),
+            holds: (0..tris.len()).map(|_| OnceLock::new()).collect(),
+        }));
+        self.publish();
+    }
+
+    fn lookup(&self, i: usize, t: [u32; 3]) -> Option<(Read, crate::sampled::Limits)> {
+        let batch = self.batch.get()?;
+        if i.is_multiple_of(64) {
+            self.progress.store(i, Ordering::Relaxed);
+        }
+        if batch.triangles.get(i)? != &t {
+            return None;
+        }
+        let &(h, limits) = batch.holds.get(i)?.get()?;
+        Some((h.map_or(Read::Fails, Read::Holds), limits))
+    }
+
+    pub(crate) fn help_round(&self, surface: &Surface, rules: &Rules) -> bool {
+        let Surface::Torus(torus) = surface else {
+            return false;
+        };
+        let Some((batch, begin, end)) = self.claim() else {
+            return false;
+        };
+        let stored = Stored { rules, torus };
+        // Only positive proofs are transferable. A cut or failure
+        // remains for the owner, with its normal boundary checks.
+        let reader = Reader {
+            bound: &|c| {
+                rules
+                    .bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK))
+                    .ok()
+            },
+            side: &|_, _, _| false,
+            rims: false,
+            size: 0.,
+            zone: rules.zone,
+            surface,
+            stored: Some(&stored),
+        };
+        let mut boundary = Some(batch.boundary.clone());
+        for i in begin..end {
+            if self.closed.load(Ordering::Relaxed) {
+                break;
+            }
+            let (Some(&triangle), Some(slot)) = (batch.triangles.get(i), batch.holds.get(i)) else {
+                break;
+            };
+            if let Some(Read::Holds(h)) = reader.read(&batch.chart, triangle, &mut boundary) {
+                let _already_written = slot.set((Some(h), crate::sampled::Limits::default()));
+            }
+        }
+        true
+    }
+
+    fn claim(&self) -> Option<(&ReadBatch, usize, usize)> {
+        const CHUNK: usize = 144;
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let batch = self.batch.get()?;
+        let n = batch.triangles.len();
+        let claimed = self.cursor.fetch_add(CHUNK, Ordering::Relaxed);
+        let lower = self.progress.load(Ordering::Relaxed).max(n / 8);
+        let end = n.saturating_sub(claimed);
+        if end <= lower {
+            return None;
+        }
+        let begin = end.saturating_sub(CHUNK).max(lower);
+        Some((batch, begin, end))
+    }
+
+    pub(crate) fn help(&self, surface: &Surface, grid: &crate::grid::Grid) -> bool {
+        let Some((batch, begin, end)) = self.claim() else {
+            return false;
+        };
+        let on = grid.on_face(surface);
+        on.prepare_sides(end - begin);
+        let reader = Reader {
+            bound: &|c| on.check(c).ok(),
+            side: &|c, i, j| side_folds(surface, c, i, j),
+            rims: true,
+            size: 0.,
+            zone: grid.zone,
+            surface,
+            stored: None,
+        };
+        let mut boundary = Some(batch.boundary.clone());
+        for i in begin..end {
+            if self.closed.load(Ordering::Relaxed) {
+                break;
+            }
+            let (Some(&triangle), Some(slot)) = (batch.triangles.get(i), batch.holds.get(i)) else {
+                break;
+            };
+            on.tests.reset();
+            if let Some(read) = reader.read(&batch.chart, triangle, &mut boundary) {
+                let h = match read {
+                    Read::Holds(h) => Some(h),
+                    Read::Fails => None,
+                    Read::Cut(_) => continue,
+                };
+                let _already_written = slot.set((h, on.tests.limits()));
+            }
+        }
+        true
     }
 }
