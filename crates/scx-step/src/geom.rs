@@ -1537,6 +1537,7 @@ mod tests {
 
     // ---- SP2b: quadrics written as other kinds (74 §38)
 
+    use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_num::fmath::hypot;
     use scx_num::vector2d::Point2;
@@ -1616,8 +1617,7 @@ mod tests {
         let apex = -radius / fmath::tan(a);
         let rim = |r: f64, z: f64| {
             Curve::Circle(
-                scx_curve::Circle::new(up.offset(z).unwrap(), Length::from_mm(r), Sense::Forward)
-                    .unwrap(),
+                Circle::new(up.offset(z).unwrap(), Length::from_mm(r), Sense::Forward).unwrap(),
             )
         };
         let (low, high) = (rim(radius, 2.0 * apex), rim(radius, 2.0 * apex + 1.0));
