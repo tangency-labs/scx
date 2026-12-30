@@ -98,6 +98,7 @@ mod walk;
 
 pub use section::{SectionCurve, SectionMemo};
 pub use spine::{JoinError, Piece, Spine, takes_a_fold};
+pub use station::radius::RadiusBand;
 
 /// Which side of a support's surface the ball lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

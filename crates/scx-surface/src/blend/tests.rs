@@ -1349,3 +1349,170 @@ fn rails_that_share_no_run_leave_a_stand_in_read_on_its_own() {
     };
     assert!((k.radius().mm() - r).abs() < 1e-12, "{k:?}");
 }
+
+/// The same cylinder and plane have two stations for every positive r.
+/// A radius change must continue the root picked by the seed, in either
+/// direction and on the rational representation as well as the cylinder.
+#[test]
+fn radius_band_keeps_the_selected_root() {
+    let (big, anchor) = (3.0_f64, 0.75_f64);
+    let axis = Point3::new(0.0, 0.0, big);
+    let cyl = Cylinder::new(
+        Frame::new(axis, Vec3::X, -Vec3::Z).unwrap(),
+        mm(big),
+        Sense::Forward,
+    )
+    .unwrap();
+    let floor = plane(Point3::ORIGIN, Vec3::Z);
+    let seed_rail = rail(Point2::ORIGIN, Vec2::new(1.0, 0.0));
+    for sign in [1.0, -1.0] {
+        let centre = |r: f64| Point3::new(0.0, sign * 2.0 * (big * r).sqrt(), r);
+        let point = |r: f64| axis + (centre(r) - axis) * (big / (big + r));
+        let uv = cyl.invert(point(anchor), None).into_foot().at;
+        let over = Extent2d::from_bounds(uv.x - 1.0, -5.0, uv.x + 1.0, 5.0).unwrap();
+        let net = Surface::Nurbs(Arc::new(cyl.to_nurbs(&over).unwrap()));
+        let seed = [Point2::new(0.0, centre(anchor).y), uv];
+        for wall in [Surface::Cylinder(cyl), net] {
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(floor.clone()), Side::Front, seed_rail.clone()),
+                    Support::new(Arc::new(wall), Side::Front, seed_rail.clone()),
+                ],
+                x_line(Point3::ORIGIN),
+                Size::Constant(mm(anchor)),
+                Section::Circle,
+            )
+            .unwrap();
+            let band = b.radius_band(0.0, seed, Ivl::new(0.72, 0.78)).unwrap();
+            let run = b
+                .radius_band_over(Ivl::new(-0.002, 0.002), seed, Ivl::new(0.749, 0.751))
+                .unwrap();
+            for (t, r) in [(-0.002, 0.751), (0.002, 0.749), (0.0004, 0.7501)] {
+                let s = run.at_parameter(t, mm(r)).unwrap();
+                assert!(s.bound() < 1e-10);
+                assert!(s.centre().distance(centre(r) + Vec3::X * t) <= s.bound());
+                assert!(s.feet()[1].distance(point(r) + Vec3::X * t) <= s.bound());
+            }
+            for r in [0.72, 0.75, 0.78, 0.73, 0.77, 0.72] {
+                let s = band.at(mm(r)).unwrap();
+                assert!(s.bound() < 1e-10);
+                assert!(s.centre().distance(centre(r)) <= s.bound());
+                assert!(s.feet()[1].distance(point(r)) <= s.bound());
+            }
+            for r in [
+                0.72_f64.next_down(),
+                0.78_f64.next_up(),
+                f64::NAN,
+                f64::INFINITY,
+            ] {
+                assert!(band.at(mm(r)).is_none());
+            }
+            for outside in [Ivl::new(0.0, 0.8), Ivl::new(0.1, 0.2), Ivl::whole()] {
+                assert!(b.radius_band(0.0, seed, outside).is_none());
+            }
+        }
+    }
+}
+
+/// Keep a single span. The knot is inside a plane's net, so merely
+/// checking the values at either end would find no discrepancy.
+#[test]
+fn radius_band_stops_at_an_interior_knot() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let points = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|x| [0.0, 0.5, 1.0].map(|y| [x, y, 0.0]))
+        .collect();
+    let net = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(2, 3, points).unwrap(), None).unwrap(),
+    ));
+    let seed_rail = rail(Point2::ORIGIN, Vec2::new(1.0, 0.0));
+    let b = Blend::new(
+        [
+            Support::new(Arc::new(net), Side::Front, seed_rail.clone()),
+            Support::new(
+                Arc::new(plane(Point3::ORIGIN, -Vec3::Y)),
+                Side::Back,
+                seed_rail,
+            ),
+        ],
+        x_line(Point3::ORIGIN),
+        Size::Constant(mm(0.4)),
+        Section::Circle,
+    )
+    .unwrap();
+    let seed = [Point2::new(0.5, 0.4); 2];
+    let band = b.radius_band(0.5, seed, Ivl::new(0.39, 0.41)).unwrap();
+    let s = band.at(mm(0.41)).unwrap();
+    assert!(s.centre().distance(Point3::new(0.5, 0.41, 0.41)) <= s.bound());
+    assert!(b.radius_band(0.5, seed, Ivl::new(0.39, 0.51)).is_none());
+}
+
+#[test]
+fn radius_band_holds_between_stations_and_stops_before_a_spine_knot() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let rail = rail(Point2::ORIGIN, Vec2::new(1.0, 0.0));
+    let make = |curve| {
+        Blend::new(
+            [
+                Support::new(
+                    Arc::new(plane(Point3::ORIGIN, Vec3::Z)),
+                    Side::Front,
+                    rail.clone(),
+                ),
+                Support::new(
+                    Arc::new(plane(Point3::ORIGIN, -Vec3::Y)),
+                    Side::Back,
+                    rail.clone(),
+                ),
+            ],
+            curve,
+            Size::Constant(mm(0.4)),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let net = NurbsCurve::new(
+        knots,
+        vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let seed = [Point2::new(0.25, 0.4); 2];
+    let radii = Ivl::new(0.37, 0.43);
+    let branch = make(Curve::Nurbs(Arc::new(net)));
+    for b in [&branch, &make(x_line(Point3::ORIGIN))] {
+        let path = b
+            .radius_band_over(Ivl::new(0.24, 0.26), seed, radii)
+            .unwrap();
+        for t in [0.24, 0.26, 0.251, 0.25, 0.243] {
+            for r in [0.37, 0.43, 0.405, 0.39] {
+                let s = path.at_parameter(t, mm(r)).unwrap();
+                assert!(s.bound() < 1e-10);
+                assert!(s.centre().distance(Point3::new(t, r, r)) <= s.bound());
+                for (p, exact) in s
+                    .feet()
+                    .iter()
+                    .zip([Point3::new(t, r, 0.0), Point3::new(t, 0.0, r)])
+                {
+                    assert!(p.distance(exact) <= s.bound());
+                }
+            }
+        }
+        for t in [0.24_f64.next_down(), 0.26_f64.next_up(), f64::NAN] {
+            assert!(path.at_parameter(t, mm(0.4)).is_none());
+        }
+        assert!(b.radius_band_over(Ivl::whole(), seed, radii).is_none());
+    }
+    for ts in [
+        Ivl::new(0.49, 0.51),
+        Ivl::new(0.49, 0.5),
+        Ivl::new(0.5, 0.51),
+    ] {
+        assert!(branch.radius_band_over(ts, seed, radii).is_none());
+    }
+}
