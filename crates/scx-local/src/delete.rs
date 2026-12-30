@@ -5644,10 +5644,17 @@ fn close(
             match banded(work, faces, cycles, reach, plan, e.into()) {
                 Err(LocalError::Unsupported(LocalCause::Delete(
                     DeleteUnsupported::NeighbourCount { faces: f, count },
-                ))) => match extended::close(work, faces, c, limits, plan, cx)? {
-                    Some(reach) => Ok(reach),
-                    None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
-                },
+                ))) => {
+                    // Rounds that meet in corners and end on third faces (the three rounds of a
+                    // tray's inside corner, with their ball): each a sharp edge again ([`rebuild`]).
+                    if let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)? {
+                        return Ok(reach);
+                    }
+                    match extended::close(work, faces, c, limits, plan, cx)? {
+                        Some(reach) => Ok(reach),
+                        None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
+                    }
+                }
                 r => r,
             }
         }

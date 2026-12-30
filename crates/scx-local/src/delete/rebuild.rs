@@ -6,12 +6,21 @@
 //! edges (an L block's inside round between its two inner sides), whose loops keep those
 //! edges and take new edges for their runs.
 //!
+//! A round may also **end** on a third face (a block's upright round on the block's bottom, the three
+//! rounds of a tray's inside corner on its rim): that face gets its corner back.
+//!
 //! **The closure.** Each cycle is read the way out as runs, each of one neighbour `n` along one
 //! deleted face `g` (consecutive uses on one face are one run). Each such `g` must carry runs of
 //! exactly two neighbours, `n` and `m` (an edge round between them); `n` and `m` then meet on
 //! one new edge, and consecutive runs with the same `n` and `m` are one. A deleted face that
-//! carries no run (a ball corner between three rounds) only goes. Each junction of two runs
-//! becomes a vertex, named by its three faces:
+//! carries no run (a ball corner between three rounds) only goes. Two kinds of run go before that is
+//! read, by the order of the runs alone:
+//! - an **end**: a run of `c` along `g` between a run of `n` and a run of `m`, both along `g` too, and
+//!   neither of them an end. `n` and `m` run on until they meet on `c`;
+//! - a **patch**: a run of `n` along a face that no other neighbour borders, between two other runs of
+//!   `n` (the ring piece where a top's round turns an upright round of another radius).
+//!
+//! Each junction of two runs becomes a vertex, named by its three faces:
 //! - two runs of one neighbour `n`, with `m_1` and `m_2` across them: a new vertex, the point
 //!   of the three planes, solved in closed form and refused where they are near parallel; where
 //!   one of the three is an analytic surface, the point where the other two planes' line
@@ -21,7 +30,10 @@
 //!   old junction (a lens of two cylinders rounded all round: its top and its two sides);
 //! - runs of two neighbours `n_1` and `n_2` joined by a kept edge (the spoke), the same
 //!   neighbour `m` across both: the spoke's end, moved to where the spoke's curve crosses `m`,
-//!   the spoke run on to it.
+//!   the spoke run on to it;
+//! - runs of `n` and `m` with an end on `c` between them: the two kept edges `n` and `m` have with
+//!   `c` there, each run on (or cut back) to where it crosses the third face. The two points are
+//!   one within the tolerance or the gap is refused, and the end's two vertices are one from then on.
 //!
 //! A new edge between two planes is the line between its ends. Any other pair meets on the
 //! piece of their section through both ends, the arc of it whose middle is nearest the old
@@ -76,6 +88,15 @@ struct Run {
     to: VertexId,
     pos: Vec<usize>,
     edge: EdgeId,
+    /// The face the run ends on, where an end follows it.
+    end: Option<FaceId>,
+}
+
+/// An end taken out of a cycle: `n`'s run on its loop, from the one neighbour's spoke to the other's.
+struct End {
+    run: Run,
+    /// The kept edges at the run's two ends, and the neighbour each is run on to.
+    spokes: [(EdgeId, FaceId); 2],
 }
 
 /// A junction's three faces, sorted.
@@ -114,6 +135,11 @@ pub(super) fn close(
     let Some(shape) = shape(work, faces, cycles, plan)? else {
         return Ok(None);
     };
+    // One gap no neighbour of which holds it whole, and no round of which ends on a third face, is
+    // another closure's (the caller's order).
+    if let ([(false, _)], true) = (&shape.rings[..], shape.ends.is_empty()) {
+        return Ok(None);
+    }
     let cover = build(work, faces, cycles, &shape, limits, plan)?;
     // perf: every face is read against each piece, where it was against one box: the cube with its
     // twelve edges cut back deletes for 2.53 M instructions, 2.04 M over the one box; with one edge
@@ -134,7 +160,7 @@ struct Cover {
     /// Each junction's old vertices, with the point the junction becomes and the new edges
     /// that end there.
     at: BTreeMap<VertexId, (Point3, BTreeSet<usize>)>,
-    /// Whether some old vertex became two points.
+    /// Whether some old vertex became two points, or a round ended on a curved face.
     torn: bool,
 }
 
@@ -319,6 +345,60 @@ struct Shape {
     rings: Vec<(bool, Vec<Run>)>,
     planes: BTreeMap<FaceId, (Vec3, f64)>,
     spokes: BTreeMap<Triple, SpokeEnd>,
+    ends: BTreeMap<Triple, End>,
+}
+
+impl Shape {
+    /// The old vertex that a junction keeps, where it keeps one.
+    fn kept(&self, t: &Triple) -> Option<VertexId> {
+        let end = self.ends.get(t).map(|e| e.run.from);
+        end.or_else(|| self.spokes.get(t).map(|s| s.0))
+    }
+}
+
+/// The ends among a cycle's runs, by place: a run on one deleted face with a run of another
+/// neighbour on the same face before and after it, neither of the two an end itself (a round alone in
+/// its gap has four such runs: the collapse's).
+fn ends_of(runs: &[(Run, FaceId)]) -> Result<Vec<usize>, LocalError> {
+    let k = runs.len();
+    let like = |i: usize| -> Result<bool, LocalError> {
+        let ((a, ga), (b, gb), (c, gc)) = (
+            nth(runs, (i + k - 1) % k)?,
+            nth(runs, i % k)?,
+            nth(runs, (i + 1) % k)?,
+        );
+        Ok(ga == gb && gb == gc && a.n != b.n && b.n != c.n && a.n != c.n)
+    };
+    let mut out = Vec::new();
+    for i in 0..k {
+        if like(i)? && !like(i + k - 1)? && !like(i + 1)? {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
+/// The one kept edge at `v`, where it lies between `a` and `b` and is a curve.
+fn spoke_at(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    v: VertexId,
+    (a, b): (FaceId, FaceId),
+) -> Result<Option<EdgeId>, LocalError> {
+    let body = work.body;
+    let vertex = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+    let off: Vec<EdgeId> = vertex
+        .edges()
+        .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let [s] = off[..] else {
+        return Ok(None);
+    };
+    let fins = work.fins(s)?;
+    let e = body.edge(s).ok_or_else(|| absent(s.into()))?;
+    let curve = matches!(e.geometry().shape, EdgeShape::Curve { .. });
+    Ok((curve && (fins == [a, b] || fins == [b, a])).then_some(s))
 }
 
 /// The shape test: topology and surface kinds only, no geometry built.
@@ -400,6 +480,7 @@ fn shape(
                         to: b.to,
                         pos: vec![b.pos],
                         edge,
+                        end: None,
                     },
                     g,
                 )),
@@ -407,6 +488,43 @@ fn shape(
         }
         wrap(&mut runs, |a, b| a.0.n == b.0.n && a.1 == b.1);
         by_gap.push((whole, runs));
+    }
+    // The ends out of their cycles.
+    let mut ended: Vec<Run> = Vec::new();
+    for (whole, runs) in &mut by_gap {
+        let at = if *whole { Vec::new() } else { ends_of(runs)? };
+        for &i in at.iter().rev() {
+            let k = runs.len();
+            let c = nth(runs, i)?.0.n;
+            if let Some(before) = runs.get_mut((i + k - 1) % k) {
+                before.0.end = Some(c);
+            }
+            ended.push(runs.remove(i).0);
+        }
+    }
+    // The patches: a deleted face one neighbour alone borders, between two runs of that neighbour.
+    let mut beside: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    for (r, g) in by_gap.iter().flat_map(|(_, runs)| runs) {
+        beside.entry(*g).or_default().insert(r.n);
+    }
+    for (_, runs) in &mut by_gap {
+        let mut i = 0;
+        while i < runs.len() && runs.len() > 2 {
+            let k = runs.len();
+            let (r, g) = nth(runs, i)?.clone();
+            let (before, after) = (nth(runs, (i + k - 1) % k)?, nth(runs, (i + 1) % k)?);
+            let alone = beside.get(&g).is_some_and(|s| s.len() == 1);
+            let between = before.0.n == r.n && after.0.n == r.n && before.0.lp == r.lp;
+            if !(alone && between && r.end.is_none() && before.0.end.is_none()) {
+                i += 1;
+                continue;
+            }
+            if let Some((b, _)) = runs.get_mut((i + k - 1) % k) {
+                b.to = r.to;
+                b.pos.extend(r.pos);
+            }
+            runs.remove(i);
+        }
     }
     // Each deleted face's neighbours: exactly two.
     let mut on: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
@@ -429,6 +547,7 @@ fn shape(
                 .ok_or(LocalDefect::Boundary)?;
             match out.last_mut() {
                 Some(o) if o.n == r.n && o.m == r.m => {
+                    o.end = r.end;
                     o.to = r.to;
                     o.pos.extend(r.pos);
                 }
@@ -446,13 +565,38 @@ fn shape(
         }
         rings.push((whole, out));
     }
-    // The junctions: three planes, or a spoke's end with one face across both runs.
+    // The junctions: three planes, or a spoke's end with one face across both runs, or a round's end.
     let mut spokes: BTreeMap<Triple, SpokeEnd> = BTreeMap::new();
+    let mut last: BTreeMap<Triple, End> = BTreeMap::new();
     let mut ends: BTreeSet<VertexId> = BTreeSet::new();
     for (_, runs) in &rings {
         let k = runs.len();
         for i in 0..k {
             let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
+            if let Some(c) = a.end {
+                let Some(at) = ended.iter().position(|r| r.from == a.to && r.n == c) else {
+                    return Err(LocalDefect::Boundary.into());
+                };
+                let run = ended.swap_remove(at);
+                if a.m != b.n || b.m != a.n || run.to != b.from || run.from == run.to {
+                    return Ok(None);
+                }
+                let s0 = spoke_at(work, &gone, run.from, (a.n, c))?;
+                let s1 = spoke_at(work, &gone, run.to, (b.n, c))?;
+                let (Some(s0), Some(s1)) = (s0, s1) else {
+                    return Ok(None);
+                };
+                let new = ends.insert(run.from) && ends.insert(run.to);
+                let t = triple(a.n, b.n, c);
+                let end = End {
+                    run,
+                    spokes: [(s0, b.n), (s1, a.n)],
+                };
+                if !new || last.insert(t, end).is_some() {
+                    return Ok(None);
+                }
+                continue;
+            }
             if a.n == b.n {
                 if a.m == b.m {
                     return Ok(None);
@@ -462,21 +606,10 @@ fn shape(
             if a.m != b.m || a.to != b.from {
                 return Ok(None);
             }
-            let v = body.vertex(a.to).ok_or_else(|| absent(a.to.into()))?;
-            let off: Vec<EdgeId> = v
-                .edges()
-                .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
-                .map(scx_brep::Edge::id)
-                .collect();
-            let [s] = off[..] else {
+            let Some(s) = spoke_at(work, &gone, a.to, (a.n, b.n))? else {
                 return Ok(None);
             };
-            let fins = work.fins(s)?;
-            if !(fins == [a.n, b.n] || fins == [b.n, a.n]) || !ends.insert(a.to) {
-                return Ok(None);
-            }
-            let e = body.edge(s).ok_or_else(|| absent(s.into()))?;
-            if !matches!(e.geometry().shape, EdgeShape::Curve { .. }) {
+            if !ends.insert(a.to) {
                 return Ok(None);
             }
             if spokes
@@ -484,6 +617,20 @@ fn shape(
                 .is_some()
             {
                 return Ok(None);
+            }
+        }
+    }
+    // A junction is one of the three kinds by its faces alone: the same three meeting twice, at an
+    // end and elsewhere, is not told apart here.
+    if !last.is_empty() {
+        for (_, runs) in &rings {
+            let k = runs.len();
+            for i in 0..k {
+                let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
+                let other = a.end.is_none() && last.contains_key(&triple(a.n, a.m, b.m));
+                if other || last.keys().any(|t| spokes.contains_key(t)) {
+                    return Ok(None);
+                }
             }
         }
     }
@@ -495,6 +642,7 @@ fn shape(
         rings,
         planes,
         spokes,
+        ends: last,
     }))
 }
 
@@ -573,6 +721,28 @@ fn build(
             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
         moved.insert(v, p);
     }
+    // An end's two spokes, each to where it crosses the third face: one point.
+    for End { run, spokes } in shape.ends.values() {
+        let mut met = Vec::with_capacity(2);
+        for (v, (s, m)) in [run.from, run.to].into_iter().zip(*spokes) {
+            let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+            let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                return Err(absent(s.into()));
+            };
+            let surf = work.surface_of(m)?.exact().into_owned();
+            let p = work
+                .hit(curve, &surf, point(v)?, &corners)?
+                .ok_or_else(|| refuse(NoClosure::NoMeet))?;
+            met.push(p);
+        }
+        let (p, q) = (*nth(&met, 0)?, *nth(&met, 1)?);
+        if p.distance(q) > tol {
+            return Err(refuse(NoClosure::NoMeet));
+        }
+        moved.insert(run.from, p);
+        moved.insert(run.to, p);
+        plan.merges.insert(run.to, run.from);
+    }
     let plane = |f: FaceId| shape.planes.get(&f).copied().ok_or(LocalDefect::Boundary);
     // Each junction's point and key. Three planes meet in one point, solved in closed form; a
     // spoke's end is where it was moved to; two planes and an analytic face meet where the
@@ -588,13 +758,15 @@ fn build(
         let mut ring = Vec::with_capacity(k);
         for i in 0..k {
             let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
-            let t = if a.n == b.n {
+            let t = if let Some(c) = a.end {
+                triple(a.n, a.m, c)
+            } else if a.n == b.n {
                 triple(a.n, a.m, b.m)
             } else {
                 triple(a.n, b.n, a.m)
             };
-            let p = if let Some((v, ..)) = shape.spokes.get(&t) {
-                moved.get(v).copied().ok_or(LocalDefect::Boundary)?
+            let p = if let Some(v) = shape.kept(&t) {
+                moved.get(&v).copied().ok_or(LocalDefect::Boundary)?
             } else if t.iter().filter(|f| shape.planes.contains_key(f)).count() < 2 {
                 // Fewer than two planes: the run's own meet (`n` with the face across it),
                 // the piece through the old junction, where it crosses the next run's face.
@@ -696,8 +868,8 @@ fn build(
                     };
                     let mut ends = [first, first];
                     for (slot, (t, p)) in [(t0, p0), (t1, p1)].into_iter().enumerate() {
-                        match shape.spokes.get(&t.0) {
-                            Some(&(v, ..)) => {
+                        match shape.kept(&t.0) {
+                            Some(v) => {
                                 if let Some(e) = ends.get_mut(slot) {
                                     *e = v;
                                 }
@@ -767,7 +939,14 @@ fn build(
     }
     // Each spoke run on to its moved ends.
     let mut spoked: BTreeSet<EdgeId> = BTreeSet::new();
-    for &(_, s, _) in shape.spokes.values() {
+    let run_on = || {
+        let ends = shape.ends.values().flat_map(|e| {
+            let [(s0, _), (s1, _)] = e.spokes;
+            [(e.run.from, s0), (e.run.to, s1)]
+        });
+        shape.spokes.values().map(|x| (x.0, x.1)).chain(ends)
+    };
+    for (_, s) in run_on() {
         if !spoked.insert(s) {
             continue;
         }
@@ -784,7 +963,7 @@ fn build(
         if let Some(extra) = super::spoke_growth(body, work.held, s, curve, ivl, None)? {
             whole = whole.union(extra);
         }
-        for &(v, ..) in shape.spokes.values().filter(|x| x.1 == s) {
+        for (v, _) in run_on().filter(|x| x.1 == s) {
             let (Some((_, on)), Some(b)) = (goes.get(&v), spoke_change(work, (s, v), curve, ivl)?)
             else {
                 continue;
@@ -805,10 +984,21 @@ fn build(
     for (i, s) in strips.iter().enumerate() {
         grown.extend(s.between.map(|n| (vec![n], vec![base + i])));
     }
+    // A face a round ended on grows (or loses) over its two spokes' change alone.
+    for End { run, .. } in shape.ends.values() {
+        grown.push((vec![run.n], Vec::new()));
+        plan.touched.insert(run.n);
+        if shape.planes.contains_key(&run.n) {
+            plan.apart.insert(run.n, None);
+        }
+        let ed = plan.edits.entry((run.n, run.lp)).or_default();
+        ed.out.extend(run.pos.iter().copied());
+    }
     planned_reach(work, faces, (&grown, &spoked), limits, plan)?;
     for (_, (p, ends)) in fresh {
         plan.fresh.push((p, ends));
     }
+    moved.retain(|v, _| !plan.merges.contains_key(v));
     plan.points.extend(moved);
     for ((whole, runs), ring) in shape.rings.iter().zip(uses) {
         if *whole {
@@ -847,7 +1037,12 @@ fn build(
         whole,
         strips,
         at: goes,
-        torn,
+        // An end's strip lies in its round's box where it is flat.
+        torn: torn
+            || shape
+                .ends
+                .values()
+                .any(|e| !shape.planes.contains_key(&e.run.n)),
     })
 }
 

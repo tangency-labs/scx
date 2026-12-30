@@ -177,6 +177,7 @@ mod delete_corner_round;
 mod delete_inside_corner;
 mod delete_later_round;
 mod delete_picked_rounds;
+mod delete_rounds_to_corners;
 mod delete_tilted_rim;
 mod dimple_notch;
 mod dimple_notch_nurbs;

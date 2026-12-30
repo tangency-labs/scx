@@ -41,6 +41,7 @@ mod corner_under_foot;
 mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;
+mod crown_past_its_rounds;
 mod crown_sizes;
 mod curved_corners;
 mod cut_on_body_edge;
