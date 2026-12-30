@@ -97,6 +97,7 @@ use scx_surface::{Aim, Bracket, Definition, Motion, PastSteps, RadialLaw, Short,
 use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
+use crate::range_along::round_range_along;
 use crate::reads::{class_material, outward_normal};
 use trim::{Rim, Trim};
 
@@ -3443,7 +3444,9 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
                 .uv_box()
                 .and_then(|uv| hull_reach(s, uv, n))
                 .unwrap_or(f64::INFINITY),
-            _ => f64::INFINITY,
+            // a cylinder's or a cone's by its axis: along it the range over the uv box is loose
+            // where the body lies at an angle to the coordinates
+            _ => round_range_along(face, n).map_or(f64::INFINITY, |r| r.hi),
         };
         Ok(hi.min(round))
     };

@@ -23,7 +23,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
+use scx_offset::{Join, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -41,13 +41,12 @@ fn run<T>(proofs: Proofs, promote: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T 
 /// A block 40 x 40 x 20, a boss 10 x 10 x 8 on its wall x = 40 from y 15 to 25, and the side y = 40 moved in by `d`: the
 /// block loses `800 d`, and the boss stays whole while the wall still holds a part of it.
 #[test]
-fn a_side_cut_back_past_a_boss_is_right_or_refused_on_nets() {
+fn a_side_cut_back_past_a_boss_is_right_on_nets() {
     let b = union(
         &block([0.; 3], [40., 40., 20.]),
         &block([40., 15., 8.], [10., 10., 8.]),
     );
     let side = face_at(&b, [20., 40., 10.]);
-    let wall = face_at(&b, [40., 35., 10.]);
     let nets: Brep = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for d in [5., 14.99, 15., 15.01, 17., 20., 24.] {
@@ -60,27 +59,15 @@ fn a_side_cut_back_past_a_boss_is_right_or_refused_on_nets() {
                 let made = run(proofs, promote, |cx| {
                     offset_faces(b, &[(side, mm(-d))], Join::Extend, cx)
                 });
-                // on nets kept as they are nothing cuts the loops where they cross
-                if !promote && d >= 15. {
-                    let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                        faces,
-                        cause,
-                    })) = made
-                    else {
-                        panic!("{name}: {:?}", made.map(|m| vol(&m.body)));
-                    };
-                    assert_eq!(faces, [wall], "{name}");
-                    // past the foot's middle the foot lies outside the wall
-                    let crossed = Some(TopologyCause::LoopCrossesItself { face: wall });
-                    assert_eq!(cause, crossed.filter(|_| d <= 20.), "{name}");
-                    continue;
-                }
                 let made = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).body;
                 let want = 32800. - 800. * d;
                 let v = vol(&made);
                 assert!((v - want).abs() < 1e-8 * want, "{name}: {v} for {want}");
                 let found = run(proofs, true, |cx| scx_check::check(&made, cx, Scope::Full));
                 assert!(found.unwrap().list.is_empty(), "{name}");
+                // with promotion off no plane is handed back for a net (issue #1252)
+                let nets = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+                assert!(promote || made.faces().all(nets), "{name}");
             }
         }
     }

@@ -334,6 +334,16 @@ pub enum TraceError {
         /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
         off: f64,
     },
+    /// Past an open end of its edge, the curve a held chamfer's sections are measured from
+    /// crosses the smooth seam its foot rolled over too (row `PF11737`), and where it crosses, or the
+    /// curve the next walls meet in from there, is not found. Measured on from the wall it has left, the
+    /// chamfer would be another one.
+    SeamCrossing {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter of the crossing, as near as it is known.
+        t: f64,
+    },
     /// The curve the faces of an edge a chamfer is held from meet in is not solved, or is
     /// further from the edge than the edge's accuracy (row `PF5548`).
     Rim {
@@ -558,6 +568,7 @@ impl TraceError {
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
         | Self::SpineOffWall { edge, .. }
+        | Self::SeamCrossing { edge, .. }
         | Self::Rim { edge, .. }
         | Self::WedgeUnbounded { edge, .. }
         | Self::Station { edge, .. }
@@ -634,6 +645,7 @@ impl TraceError {
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
             | Self::SpineOffWall { .. }
+            | Self::SeamCrossing { .. }
             | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
@@ -714,6 +726,7 @@ impl TraceError {
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
             Self::SpineOffWall { .. } => "trace_spine_off_wall",
+            Self::SeamCrossing { .. } => "trace_seam_crossing",
             Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
@@ -953,6 +966,11 @@ impl fmt::Display for TraceError {
                 "along the edge the held setbacks cannot be proved to stay in the wedge \
                  over t = {}..{}",
                 t[0], t[1]
+            ),
+            Self::SeamCrossing { t, .. } => write!(
+                f,
+                "past the edge's end the curve the chamfer's distances are measured from crosses a \
+                 smooth edge near t = {t}, and the walls' curve from there on is not found"
             ),
             Self::SpineOffWall { t, off, .. } => write!(
                 f,
@@ -1321,6 +1339,7 @@ impl scx_brep::Located for TraceError {
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
             | Self::SpineOffWall { edge, .. }
+            | Self::SeamCrossing { edge, .. }
             | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }

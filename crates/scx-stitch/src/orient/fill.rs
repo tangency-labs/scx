@@ -20,7 +20,8 @@
 //!    sides one; a partition the body came with stays.
 //! 4. **Crossings.** The faces the stitch brings together, those of one connected set and those
 //!    due to go among them, are proved not to cross ([`crossed`](super::crossed)): crossing, or
-//!    not settled, they leave every space unfilled.
+//!    not settled, they leave every space unfilled. A sheet that ends flat on a face due to go
+//!    crosses nothing ([`standing`](super::standing)).
 //!
 //! The signs settle one connected set of faces. Between sets, a closed space is made material
 //! only where every other set, one with a space of its own to fill among them, is proved
@@ -28,7 +29,8 @@
 //! ([`skin`](super::skin)), and one point then stands for the set: a vertex past the space's
 //! box, or one classified against the space. A set inside is
 //! [`NestingPending::Buried`], and so is a lone vertex or a wire; one that may touch or cross
-//! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)). A set or a loose
+//! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)), but for one that
+//! only stands against the filled solid ([`standing`](super::standing)). A set or a loose
 //! piece of another void, such as a closed sheet's beside the solid, is looked at like one of the
 //! outside, and that void stays as it was. An answer that cannot be proved is refused by its own name.
 //!
@@ -51,8 +53,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
+use super::crossed::How;
 use super::loose::Loose;
 use super::skin::Skins;
+use super::standing::Lumps;
 use super::{Plan, Unit, finish_defect, lost, not_solid, past, pay, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
@@ -69,6 +73,13 @@ pub(crate) enum Fill {
 
 /// A face side: the face and which side.
 type Side = (FaceId, FaceSide);
+
+/// A face of a set with a space to fill, and one of another set that is not proved clear of the
+/// space's.
+type Against = (FaceId, FaceId);
+
+/// The trial body, the classes that bound a space closed off, and what may touch or cross one.
+type Closed = (Brep, Vec<Vec<Side>>, Vec<Against>);
 
 /// The sides of one connected set of faces that look into the outside, in their classes.
 struct Parted {
@@ -164,12 +175,12 @@ pub(super) fn connected(
     Ok(parent)
 }
 
-fn region_of(d: &Draft, (f, side): Side) -> Result<RegionId, StitchError> {
+pub(super) fn region_of(d: &Draft, (f, side): Side) -> Result<RegionId, StitchError> {
     let shell = d.face(f).ok_or_else(lost)?.record().side(side);
     Ok(d.shell(shell).ok_or_else(lost)?.record().region)
 }
 
-fn is_solid(d: &Draft, r: RegionId) -> Result<bool, StitchError> {
+pub(super) fn is_solid(d: &Draft, r: RegionId) -> Result<bool, StitchError> {
     Ok(d.region(r).ok_or_else(lost)?.record().solid)
 }
 
@@ -212,7 +223,7 @@ impl Build<'_> {
         if parted.is_empty() {
             return Ok(Fill::Nothing(None));
         }
-        let (body, closed) = match self.closed_spaces(&parted, cx, budget) {
+        let (body, closed, against) = match self.closed_spaces(&parted, cx, budget) {
             Err(e @ StitchError::Unsupported(_)) => return Ok(Fill::Nothing(Some(e))),
             r => r?,
         };
@@ -220,14 +231,32 @@ impl Build<'_> {
             return Ok(Fill::Nothing(None));
         }
         let made = self.filled(&closed)?;
-        if matches!(made, Fill::Made(..)) {
+        // What may touch or cross a space: a solid that only stands against the filled one stays
+        // beside it.
+        let mut lumps = match &made {
+            Fill::Made(made, gone) => {
+                let set = connected(&self.draft, budget, cx.stop)?;
+                Some(Lumps::new(&body, (self, made), gone, set))
+            }
+            Fill::Nothing(_) => None,
+        };
+        for &(of, f) in &against {
+            let only_stands = match &mut lumps {
+                Some(lumps) => lumps.stand_apart(of, f, cx, budget)?,
+                None => false,
+            };
+            if !only_stands {
+                return Ok(Fill::Nothing(Some(self.at_fault(f, How::Touch))));
+            }
+        }
+        if let Some(lumps) = &mut lumps {
             let of: BTreeSet<FaceId> = closed.iter().flatten().map(|s| s.0).collect();
             let sets = parted
                 .iter()
                 .filter(|p| p.faces.iter().any(|f| of.contains(f)))
                 .flat_map(|p| p.faces.iter().copied())
                 .collect();
-            if let Some(why) = self.crossed(&body, &sets, cx, budget)? {
+            if let Some(why) = self.crossed(&body, &sets, lumps, cx, budget)? {
                 return Ok(Fill::Nothing(Some(why)));
             }
         }
@@ -290,7 +319,7 @@ impl Build<'_> {
         parted: &[Parted],
         cx: &mut Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<(Brep, Vec<Vec<Side>>), StitchError> {
+    ) -> Result<Closed, StitchError> {
         let (doc, stop) = (*cx.doc, cx.stop);
         let zone = doc.resolution().zone().mm();
         // The trial: every class but its set's first has a region of its own.
@@ -369,8 +398,8 @@ impl Build<'_> {
                 spaces.push(class.clone());
             }
         }
-        self.nothing_held(&body, closed, cx, budget)?;
-        Ok((body, spaces))
+        let against = self.nothing_held(&body, closed, cx, budget)?;
+        Ok((body, spaces, against))
     }
 
     /// Refuses where another connected set of faces lies in a space of `closed`: made
@@ -379,7 +408,9 @@ impl Build<'_> {
     /// proved clear of the space's faces first, and classified by a vertex, but one with a vertex
     /// past the space's box: a box is only an enclosure, so one that reaches past the space's
     /// does not put its set outside. A lone vertex or a wire is no set of faces: each is
-    /// put outside on its own. A set or a loose piece counts whatever region it is in, for the
+    /// put outside on its own. A set not proved clear is not refused here but given back, the
+    /// space's set first: whether it only stands against the filled solid is asked of that solid. A
+    /// set or a loose piece counts whatever region it is in, for the
     /// regions of bodies stitched together say nothing of where one lies against another.
     fn nothing_held(
         &self,
@@ -387,9 +418,10 @@ impl Build<'_> {
         closed: Vec<Space>,
         cx: &Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<(), StitchError> {
+    ) -> Result<Vec<Against>, StitchError> {
+        let mut against = Vec::new();
         if closed.is_empty() {
-            return Ok(());
+            return Ok(against);
         }
         let d = &self.draft;
         // Each connected set of faces, whatever regions it parts: one of another void may be in
@@ -408,14 +440,14 @@ impl Build<'_> {
         }
         let loose = Loose::of(body);
         if sets.len() < 2 && loose.is_empty() {
-            return Ok(());
+            return Ok(against);
         }
         let res = cx.doc.resolution();
         let others = sets.len();
         let (roots, mut units): (Vec<usize>, Vec<Unit>) = sets.into_iter().unzip();
         let mut own = Vec::with_capacity(closed.len());
         for s in closed {
-            own.push(union_find::root(&mut set, s.set.index()));
+            own.push((union_find::root(&mut set, s.set.index()), s.set));
             units.push(s.unit);
         }
         let skins = units
@@ -439,7 +471,7 @@ impl Build<'_> {
             let mut alone = None;
             for j in tree.overlapping(outer, 0.0) {
                 budget.charge(1)?;
-                if roots.get(j) == Some(&own) {
+                if roots.get(j) == Some(&own.0) {
                     continue;
                 }
                 cx.stop.check()?;
@@ -450,12 +482,8 @@ impl Build<'_> {
                 match set.not_clear(space, walls, body, budget, cx.stop) {
                     Ok(None) => {}
                     Ok(Some(f)) => {
-                        let (operand, face) = self.name_face(f);
-                        return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                            operand,
-                            at: Entity::Face(face),
-                            why: NestingPending::Touching,
-                        }));
+                        against.push((own.1, f));
+                        continue;
                     }
                     Err(BodyqError::Exhausted { limit }) => {
                         return Err(StitchError::Exhausted { limit });
@@ -494,7 +522,7 @@ impl Build<'_> {
                 self.keeps_out(space, *region, body, x, budget, cx.stop)?;
             }
         }
-        Ok(())
+        Ok(against)
     }
 
     /// A copy of the stitched draft with the spaces `closed` made material and the faces left

@@ -277,6 +277,31 @@ pub(crate) fn spread(n: Vec3, m: Vec3, r: Vec3) -> Option<f64> {
     wide.is_finite().then_some(wide)
 }
 
+/// The largest `|x|`, `|y|` and `|z|` of the vertices of `body`, each vertex charged.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+pub(crate) fn farthest_out(
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[f64; 3], OffsetError> {
+    let mut at = [0.0_f64; 3];
+    let mut vertices = body.vertices();
+    while vertices.len() > 0 {
+        let some = vertices.by_ref().take(VERTICES);
+        read(budget, some.len(), stop)?;
+        for v in some {
+            let p = v.point();
+            for (a, c) in at.iter_mut().zip([p.x, p.y, p.z]) {
+                *a = a.max(c.abs());
+            }
+        }
+    }
+    Ok(at)
+}
+
 /// The end of the move of `asks` on `body`, asked of one face after another.
 pub(crate) struct End<'a> {
     pub(crate) body: &'a Brep,
@@ -308,19 +333,7 @@ impl<'a> End<'a> {
         if let Some(thin) = self.thin {
             return Ok(thin);
         }
-        let mut at = [0.0_f64; 3];
-        let mut vertices = self.body.vertices();
-        while vertices.len() > 0 {
-            let some = vertices.by_ref().take(VERTICES);
-            read(budget, some.len(), stop)?;
-            for v in some {
-                let p = v.point();
-                for (a, c) in at.iter_mut().zip([p.x, p.y, p.z]) {
-                    *a = a.max(c.abs());
-                }
-            }
-        }
-        let at @ [x, y, z] = at.map(|a| a + self.far);
+        let at @ [x, y, z] = farthest_out(self.body, budget, stop)?.map(|a| a + self.far);
         let res = self.body.resolution();
         let thin = least_apart_along(res, Vec3::new(x, y, z), at).unwrap_or_else(|| res.zone());
         Ok(*self.thin.insert(thin.mm()))

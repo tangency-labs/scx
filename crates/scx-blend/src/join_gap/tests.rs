@@ -592,3 +592,166 @@ fn a_spline_s_bend_is_never_below_its_curvature() {
         }
     }
 }
+
+/// A plate 2 thick whose top outline runs along `first` into the corner at the origin and leaves it on
+/// an arc of radius 40, turned `k` rad further towards the plate (away for less than 0): `first` an
+/// arc of radius 50, or a line. The two top edges, the side edge and the top's vertex there.
+fn corner(arc: bool, k: f64) -> (Brep, [EdgeId; 2], EdgeId, VertexId) {
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_planar::{Region, Segment};
+    use std::f64::consts::PI;
+
+    let p = Point2::new;
+    let v = p(0.0, 0.0);
+    let (c1, c2) = (p(0.0, 50.0), p(-40.0 * fmath::sin(k), 40.0 * fmath::cos(k)));
+    let e = c2 + (v - c2).rotate(PI / 3.0);
+    let (a, into, mid) = if arc {
+        let a = c1 + (v - c1).rotate(-PI / 3.0);
+        let m = c1 + (v - c1).rotate(-PI / 6.0);
+        (a, Segment::arc(c1, a, v, Sense::Forward), m)
+    } else {
+        (
+            p(-40.0, 0.0),
+            Segment::line(p(-40.0, 0.0), v),
+            p(-20.0, 0.0),
+        )
+    };
+    let doc = scx_brep::Document::default();
+    let segs = vec![
+        into,
+        Segment::arc(c2, v, e, Sense::Forward),
+        Segment::line(e, p(0.0, 60.0)),
+        Segment::line(p(0.0, 60.0), a),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let near = |q: Point3| {
+        body.edges()
+            .find(|x| match x.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - q).length() < 1e-6
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let out = c2 + (v - c2).rotate(PI / 6.0);
+    let edges = [mid, out].map(|m| near(Point3::new(m.x, m.y, 2.0)));
+    let side = near(Point3::new(0.0, 0.0, 1.0));
+    let top = body
+        .vertices()
+        .find(|x| (x.point() - Point3::new(0.0, 0.0, 2.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    (body, edges, side, top)
+}
+
+/// Row `PF12270`: how two equal chamfers 1 meet, by the turn and its sense, whichever comes first.
+/// Their own sections part at 5e-6 rad, the first-order angle is 2e-5. Two cones join over at a corner
+/// of any of these turns, on their common conic, and behind at a dent only below the first; a plane
+/// and a cone join below it alone.
+#[test]
+fn chamfers_join_or_turn_by_their_faces_and_the_turn_s_sense() {
+    use crate::size::Chamfer;
+    use scx_num::units::Length;
+    use scx_surface::blend::Section;
+
+    let joins = |arc: bool, k: f64| {
+        let (body, edges, side, v) = corner(arc, k);
+        let asks = [BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+            section: Section::Chord,
+        }];
+        let ask_of: BTreeMap<EdgeId, usize> = edges.iter().map(|&x| (x, 0)).collect();
+        let [fore, back] = [[0, 1], [1, 0]].map(|order| {
+            let mut spans = Spans::new(&asks, &ask_of);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let blended = order.map(|i: usize| (edges[i], &asks[0]));
+            joins_across(&body, v, blended, side, &mut spans, &mut budget, &stop).unwrap()
+        });
+        assert_eq!(fore, back, "arc {arc}, {k}: the order of the links");
+        fore
+    };
+    let (over, behind) = (Some(Across::Over), Some(Across::Behind));
+    for (k, cones, plane) in [
+        (2e-6, over, over),
+        (1e-5, over, None),
+        (6e-5, over, None),
+        (-2e-6, behind, behind),
+        (-1e-5, None, None),
+        (-6e-5, None, None),
+    ] {
+        assert_eq!(joins(true, k), cones, "two cones, {k}");
+        assert_eq!(joins(false, k), plane, "a plane and a cone, {k}");
+    }
+}
+
+/// A net beside the side edge is told from an exact wall by its kind: however many rungs it has, and
+/// though only the last leans, none is read.
+#[test]
+fn a_net_wall_is_passed_without_reading_its_rungs() {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Cylinder, Plane};
+    use std::sync::Arc;
+
+    let up = Vec3::Z;
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(scx_num::vector3d::Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+    ));
+    let round = Surface::Cylinder(
+        Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap(),
+    );
+    let read = AtomicU32::new(0);
+    let square = |s: &Surface| {
+        read.fetch_add(1, Ordering::Relaxed);
+        ruling_tilt(s, up).is_some()
+    };
+    for rows in [64_u32, 10_000] {
+        let points: Vec<[f64; 3]> = (0..rows)
+            .flat_map(|i| {
+                let (x, lean) = (f64::from(i), if i + 1 == rows { 0.5 } else { 0.0 });
+                [[x, 0.0, 0.0], [x, lean, 1.0]]
+            })
+            .collect();
+        let last = f64::from(rows - 1);
+        let mut knots = vec![0.0];
+        knots.extend((0..rows).map(f64::from));
+        knots.push(last);
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows as usize, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let net = Surface::Nurbs(Arc::new(net));
+        assert_eq!(ruling_tilt(&net, up), None, "the last rung leans");
+        for walls in [[&net, &flat], [&flat, &net], [&net, &round], [&round, &net]] {
+            assert_eq!(pair_of(walls, square), None, "{rows}");
+        }
+        assert_eq!(read.load(Ordering::Relaxed), 0, "{rows}");
+    }
+    assert_eq!(
+        pair_of([&flat, &round], square),
+        Some(ExactPair::PlaneAndCone)
+    );
+    assert_eq!(pair_of([&round, &round], square), Some(ExactPair::TwoCones));
+    assert_eq!(read.load(Ordering::Relaxed), 4);
+}

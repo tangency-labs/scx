@@ -485,6 +485,8 @@ pub fn setback_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
+    let asks = &*crate::touching::as_balls(asks, budget, stop)
+        .map_err(|e| FillError::Hole(HoleError::Setback(e.into())))?;
     match fill_bending(body, plan, asks, corner, opts, Bend::Ball, budget, stop) {
         // Retry, declared (row PF8521; scx's own, [`Owed::ScxRetry`] on the fill): whether the
         // ball's point leaves room for a fill that bends one way, its certificate alone tells

@@ -637,7 +637,7 @@ impl Corner<'_> {
 /// `ha`, `hb` (the centre's and the axes' components along `d`): the angles where
 /// `hc + ha cos phi + hb sin phi` is zero, in closed form. Unsorted; a tangency gives its
 /// double root twice.
-fn conic_crossings(hc: f64, ha: f64, hb: f64, p0: f64, sweep: f64) -> Vec<f64> {
+pub(super) fn conic_crossings(hc: f64, ha: f64, hb: f64, p0: f64, sweep: f64) -> Vec<f64> {
     let rho = fmath::hypot(ha, hb);
     if sweep == 0.0 || rho <= 0.0 {
         return Vec::new();

@@ -19,11 +19,20 @@ fn key(stop: &Stop) -> usize {
     core::ptr::from_ref(stop).addr()
 }
 
-pub(in crate::trace) fn sets_the_stop(stop: &Stop, used: u64) {
+pub(crate) fn sets_the_stop(stop: &Stop, used: u64) {
     let at = STOPS.lock().unwrap().get(&key(stop)).copied();
     if at.is_some_and(|at| used >= at) {
         stop.set();
     }
+}
+
+/// What `run` gives on a stop that is set once `at` units are spent.
+pub(crate) fn stops_after<T>(at: u64, run: impl FnOnce(&Stop) -> T) -> T {
+    let stop = Stop::new();
+    STOPS.lock().unwrap().insert(key(&stop), at);
+    let got = run(&stop);
+    STOPS.lock().unwrap().remove(&key(&stop));
+    got
 }
 
 fn mm(x: f64) -> Length {

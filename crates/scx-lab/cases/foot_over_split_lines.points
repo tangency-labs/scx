@@ -72,6 +72,30 @@ point ellipse_over_outer
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
 
+point ellipse_over_edge
+  note The round runs past the cube's edges (from r 4.365) and is cut off by its sides; no lines drawn. True volume 8714.548446, two integrals outside the kernels that agree to 1e-8.
+  row PF10786
+  mode sample
+  param boss ellipse
+  param lines none
+  param nurbs off
+  param outer 16.0
+  param r 6.5
+  pin {"area":2594.8158658406064,"edges":38,"faces":16,"outcome":"valid","rank":4,"vertices":24,"volume":8714.54844461871}
+  expect match
+
+point ellipse_over_outer_and_edge
+  note The reported size: over both rectangles, 15.1 the outer one, and past the cube's edges. The solid is that of the unsplit cube, 8714.548446; solidcore refuses (docs/12 foot-round-over-lines-drawn-on-its-floor-refused).
+  row PF10786
+  mode sample
+  param boss ellipse
+  param lines both
+  param nurbs off
+  param outer 15.1
+  param r 6.5
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
 point triangle_over_inner
   note The inner square touches the triangle's one corner, so lines end at that corner too. True volume 8350.307177.
   mode sample

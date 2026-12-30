@@ -61,6 +61,7 @@ pub(super) const UP: Placement = Placement {
 
 pub(super) fn laid(b: &Brep) -> PlyShape<'_> {
     PlyShape {
+        key: None,
         kind: ShapeKind::Laid,
         manufacturing: false,
         bodies: vec![b],
@@ -90,6 +91,7 @@ pub(super) fn four(sheets: &[Brep]) -> Composite<'_> {
         })
         .collect();
     Composite {
+        no_splice_areas: Vec::new(),
         materials: vec![Stock {
             id: "M1",
             name: "carbon tape",
@@ -485,6 +487,7 @@ fn a_composite_assembly_with_everything() {
         shapes: vec![
             laid(&ply_sheet),
             PlyShape {
+                key: None,
                 kind: ShapeKind::OuterEdge,
                 manufacturing: false,
                 bodies: Vec::new(),
@@ -509,6 +512,7 @@ fn a_composite_assembly_with_everything() {
         table(0, TableKind::Thickness, name, q)
     };
     let mut c = Composite {
+        no_splice_areas: Vec::new(),
         materials: vec![
             Stock {
                 name: "tape",
@@ -1082,6 +1086,7 @@ fn again(ex: &Exchange) -> Exchange {
     // The assembly's part, and the skin.
     let part_of = |table: u64| usize::from(c.table(table).unwrap().kind == TableKind::Ply);
     let made = Composite {
+        no_splice_areas: Vec::new(),
         materials: c
             .materials
             .iter()
@@ -1120,6 +1125,7 @@ fn again(ex: &Exchange) -> Exchange {
                     Vec::new()
                 } else {
                     vec![PlyShape {
+                        key: None,
                         kind: ShapeKind::Laid,
                         manufacturing: false,
                         bodies: bodies.iter().collect(),
@@ -1353,6 +1359,7 @@ fn every_ply_in_every_table_comes_back_or_is_left_out() {
                         plies.push(ply(piece, "piece"));
                     }
                     let c = Composite {
+                        no_splice_areas: Vec::new(),
                         materials: vec![Stock {
                             id: "M",
                             name: "tape",
@@ -1481,6 +1488,7 @@ fn geometry_with_no_form_leaves_the_table_out() {
         assert_eq!(kept_come_back(&c), (0, Some(cause)), "{curve:?}");
         let mut c = four(&sheets);
         c.plies[1].shapes.push(PlyShape {
+            key: None,
             kind: ShapeKind::OuterEdge,
             manufacturing: false,
             bodies: Vec::new(),
@@ -1673,6 +1681,7 @@ fn a_laminate_loses_nothing_it_is_given() {
         &|p| p.material = Some(0),
         &|p| {
             p.shapes = vec![PlyShape {
+                key: None,
                 kind: ShapeKind::Laid,
                 manufacturing: false,
                 bodies: Vec::new(),

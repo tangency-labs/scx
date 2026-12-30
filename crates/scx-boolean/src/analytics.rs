@@ -39,18 +39,25 @@
 
 use scx_brep::op::{Proofs, carry_debts};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
-use scx_curve::Curve;
+use scx_brep::{
+    Brep, Document, Draft, EdgeId, EdgeShape, Face, FaceId, FitCause, FittedUse, PcurveWriteError,
+};
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::parameter_line::homogeneous_net;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
+    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
 };
 
 use crate::error::BooleanError;
@@ -97,7 +104,7 @@ fn write(
     let Some(acc) = Accuracy::new(doc.resolution().zone()) else {
         return Ok(());
     };
-    let faces: Vec<FaceId> = (draft.faces().map(scx_brep::Face::id))
+    let faces: Vec<FaceId> = (draft.faces().map(Face::id))
         .filter(|&f| takes_part(f))
         .collect();
     for f in faces {
@@ -122,44 +129,19 @@ fn write(
         } else {
             continue;
         };
-        let found = read.surface;
-        let loops: Vec<Vec<(EdgeId, Sense)>> = view
-            .record()
-            .loops
-            .iter()
-            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
-            .collect();
-        let (mut written, fitted) =
-            match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
-                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
-                Err(PcurveWriteError::Fit {
-                    cause: FitCause::Exhausted(x),
-                    ..
-                }) => return Err(BooleanError::of_budget(x)),
-                Err(PcurveWriteError::Fit {
-                    cause: FitCause::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Ok(_) | Err(_) => continue,
-            };
-        crate::imprint::record_left_off(
+        if put(
             draft,
-            written.iter().flat_map(|l| &l.uses),
-            &fitted,
-            &found,
-            doc.resolution().zone().mm(),
+            f,
+            read.surface,
+            Gaps::Told,
+            (doc, proofs),
             budget,
             stop,
-        )?;
-        draft.edit_face(f, |r| {
-            let uses = r.loops.iter().flat_map(|l| &l.uses);
-            let was: Vec<_> = uses
-                .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
-                .collect();
-            carry_debts(&was, &mut written);
-            r.surface = found;
-            r.loops = written;
-        });
+        )?
+        .is_none()
+        {
+            continue;
+        }
         if let (Some(repairs), Some(repair)) = (repairs.as_mut(), repair) {
             repairs.1.push((f, repair));
         }
@@ -167,10 +149,88 @@ fn write(
     Ok(())
 }
 
+/// What [`put`] does with an edge that stands farther off the surface than its record, or the zone, says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gaps {
+    /// Its use, or the edge, says how far.
+    Told,
+    /// The face is left as it was, and no gap is recorded.
+    Refused,
+}
+
+/// The face `f` of `draft` put on `found`, its loops written again there: exactly, or by a proved fit
+/// that raises no edge. The farthest a fitted loop stands off its edge comes back, or `None`, and the face as
+/// it was, where they are not, or where `gaps` allows none and one is farther off than its edge says.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn put(
+    draft: &mut Draft,
+    f: FaceId,
+    found: Surface,
+    gaps: Gaps,
+    (doc, proofs): (Document, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let Some(view) = draft.face(f) else {
+        return Ok(None);
+    };
+    let loops: Vec<Vec<(EdgeId, Sense)>> = view
+        .record()
+        .loops
+        .iter()
+        .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+        .collect();
+    let (mut written, fitted) =
+        match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Exhausted(x),
+                ..
+            }) => return Err(BooleanError::of_budget(x)),
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Stopped,
+                ..
+            }) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => return Ok(None),
+        };
+    let zone = doc.resolution().zone().mm();
+    let within = |u: &FittedUse| {
+        let edge = draft.edge(u.edge).map(scx_brep::Edge::geometry);
+        let own = edge.and_then(|g| crate::geom::recorded(g.accuracy.as_deref()));
+        u.bound <= own.map_or(zone, |a| a.length().mm().max(zone))
+    };
+    if gaps == Gaps::Refused && !fitted.iter().all(within) {
+        return Ok(None);
+    }
+    crate::imprint::record_left_off(
+        draft,
+        written.iter().flat_map(|l| &l.uses),
+        &fitted,
+        &found,
+        doc.resolution().zone().mm(),
+        budget,
+        stop,
+    )?;
+    let off = fitted.iter().map(|u| u.bound).fold(0.0, f64::max);
+    draft.edit_face(f, |r| {
+        let uses = r.loops.iter().flat_map(|l| &l.uses);
+        let was: Vec<_> = uses
+            .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
+            .collect();
+        carry_debts(&was, &mut written);
+        r.surface = found;
+        r.loops = written;
+    });
+    Ok(Some(off))
+}
+
 /// The repair that puts `f` on the sphere `read` though a pole it reaches is one by rounding alone
 /// ([`repaired`] over what the face covers of its net); `None` where there is none.
 fn made_points(
-    f: scx_brep::Face<'_>,
+    f: Face<'_>,
     read: &Recognized,
     acc: Accuracy,
     budget: &mut Budget,
@@ -275,11 +335,18 @@ fn written(
         budget,
         stop,
     )?;
+    lined(draft, body, doc)
+}
+
+/// `draft`, some of whose faces were nets in `body` and are analytic now, finished with the straight
+/// edges between analytic faces written as lines ([`with_analytics`]); `None` where no face was written
+/// again.
+fn lined(mut draft: Draft, body: &Brep, doc: Document) -> Result<Option<Brep>, BooleanError> {
     let written: BTreeSet<FaceId> = body
         .faces()
         .filter(|f| is_nurbs(f.surface()))
         .filter(|f| draft.face(f.id()).is_some_and(|g| !is_nurbs(g.surface())))
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .collect();
     if written.is_empty() {
         return Ok(None);
@@ -310,6 +377,358 @@ fn written(
         .map_err(|_| crate::trim::defect())
 }
 
+/// `body` with each of `faces`, on nets of any degree and any number of points, written as the plane its
+/// net is proved to be over its whole domain within the approximation tolerance, every id kept; `None`
+/// where none is. [`with_analytics`] leaves a flat net without a plane's structure as it is, and a body
+/// a Boolean makes keeps it: this reading is for an operation that puts the nets back
+/// ([`with_nets`]).
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+// perf: one certificate for each face, and its loops written again.
+pub fn with_flat_nets(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
+        return Ok(None);
+    };
+    let mut draft = body.edit();
+    for &f in faces {
+        stop.check()?;
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        let surface @ Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        let (domain, plane) = (net.domain(), RecognizeKinds::Plane);
+        let read = match recognize_kinds(surface, &domain, acc, plane, budget, stop) {
+            Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r,
+            Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => continue,
+        };
+        if read.side_holds(domain, || face.uv_enclosure()) {
+            put(
+                &mut draft,
+                f,
+                read.surface,
+                Gaps::Told,
+                (*doc, proofs),
+                budget,
+                stop,
+            )?;
+        }
+    }
+    lined(draft, body, *doc)
+}
+
+/// `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept:
+/// the way back from [`with_analytics`] and [`with_flat_nets`]. A net that ends short of its face is
+/// continued by its own end pieces as far as the face goes. `None` where one does not go back: its loops
+/// are not written there by a proof, or a net continued for a plane leaves it.
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+// perf: each face's loops written once, and twice more where its net is continued.
+pub fn with_nets(
+    body: &Brep,
+    nets: Vec<(FaceId, Surface)>,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    let mut draft = body.edit();
+    for (f, net) in nets {
+        stop.check()?;
+        let Surface::Nurbs(n) = &net else {
+            return Ok(None);
+        };
+        let own = n.domain();
+        let with = (*doc, proofs);
+        pay_net(n, 1, budget)?;
+        // The writer takes a loop that runs off a net by a little more than the zone too, past its end or held
+        // at it: the net is continued under it.
+        if put(
+            &mut draft,
+            f,
+            net.clone(),
+            Gaps::Refused,
+            with,
+            budget,
+            stop,
+        )?
+        .is_some()
+            && on_net(&draft, f, with.0, budget, stop)?
+        {
+            continue;
+        }
+        stop.check()?;
+        pay_net(n, 3, budget)?;
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
+        if region(face, budget, stop)?.is_none() {
+            return Ok(None);
+        }
+        let ends = [own.min(), own.max(), Point2::new(own.min().x, own.max().y)];
+        let far = face.bounding_box().map(|b| {
+            let reach = ends.map(|uv| b.max_distance_to_point(net.point(uv)));
+            reach.into_iter().fold(0.0, f64::max)
+        });
+        let grown = far.map(|far| scx_surface::grown_by(&net, own, far));
+        let Some(Ok(long)) = grown.map(|to| scx_surface::extend(&net, to)) else {
+            return Ok(None);
+        };
+        let Some(off) = put(&mut draft, f, long.surface, Gaps::Told, with, budget, stop)? else {
+            return Ok(None);
+        };
+        // The same parameters over no more than the face takes.
+        let uv = match draft.face(f) {
+            Some(on) => region(on, budget, stop)?,
+            None => None,
+        };
+        let held = uv
+            .and_then(|uv| past(own, uv))
+            .map(|to| scx_surface::extend(&net, to));
+        let Some(Ok(held)) = held else {
+            return Ok(None);
+        };
+        // A net of one bilinear span stays one, as a Boolean's merge leaves it.
+        let held = crate::build::one_span(&net, &held.surface).unwrap_or(held.surface);
+        if let Surface::Plane(p) = face.surface()
+            && !stays_on(&held, p, doc.resolution().zone().mm())
+        {
+            return Ok(None);
+        }
+        // Written once more on the net that stays, so that what is recorded is of that one: no edge stands
+        // farther off it than off the long one, but within the zone.
+        let most = off.max(doc.resolution().zone().mm());
+        match put(&mut draft, f, held, Gaps::Told, with, budget, stop)? {
+            Some(off) if off <= most && on_net(&draft, f, with.0, budget, stop)? => {}
+            _ => return Ok(None),
+        }
+    }
+    draft
+        .finish_sides_carried(doc, &[body])
+        .map(|(b, _)| Some(b))
+        .map_err(|_| crate::trim::defect())
+}
+
+/// The least share of a net's length that a side of it is continued by ([`past`]): a face that ends at the
+/// net's own side comes a rounding past it, and a span as short as that is a point to the check. It places
+/// a side no face reaches, and decides nothing.
+const LEAST_SPAN: f64 = 1.0 / 64.0;
+
+/// The share of the zone that a face may run off its net by and count as ending on the net's own side: the
+/// rounding of a loop written there.
+const HAIR: f64 = 1e-3;
+
+/// `times` units for each point of `net`: it is read, continued or held to a plane so often.
+///
+/// # Errors
+///
+/// The budget's exhaustion.
+fn pay_net(net: &NurbsSurface<3>, times: u64, budget: &mut Budget) -> Result<(), BooleanError> {
+    let points = net.points().points().len() as u64;
+    budget
+        .charge(points.saturating_mul(times))
+        .map_err(BooleanError::of_budget)
+}
+
+/// The box of the region of `f` in uv, paid for before it is read.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn region<S: scx_brep::Stage>(
+    f: Face<'_, S>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, BooleanError> {
+    match f.read_region_within(budget, stop) {
+        Ok(()) => Ok(f.uv_box()),
+        Err(CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+        Err(CurveError::Stopped) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether the loops of `f`, just written on its net, end on the net: they run off its domain by no more than
+/// a rounding ([`HAIR`]), proved.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn on_net(
+    draft: &Draft,
+    f: FaceId,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(face) = draft.face(f) else {
+        return Ok(false);
+    };
+    let (Some(uv), Surface::Nurbs(net)) = (region(face, budget, stop)?, face.surface()) else {
+        return Ok(false);
+    };
+    let past = runs_off(net, uv, budget)?;
+    Ok(past.is_some_and(|past| past <= HAIR * doc.resolution().zone().mm()))
+}
+
+/// A bound on how far the region `uv` runs off `net` on its continuation: at each side it passes, what it
+/// passes it by times the greatest speed of the continuation there ([`speed`]). Round a direction that repeats
+/// nothing is run off. `None` where the continuation gives no bound.
+///
+/// # Errors
+///
+/// The budget's exhaustion.
+// perf: nothing but a comparison for a region inside; else the net continued, and cut at each side passed.
+fn runs_off(
+    net: &Arc<NurbsSurface<3>>,
+    uv: Extent2d,
+    budget: &mut Budget,
+) -> Result<Option<f64>, BooleanError> {
+    let own = net.domain();
+    let kept = |axis, own: Extent1d, uv: Extent1d| {
+        if net.period(axis).is_some() { own } else { uv }
+    };
+    let uv = [
+        kept(ParamAxis::U, own.x_interval(), uv.x_interval()),
+        kept(ParamAxis::V, own.y_interval(), uv.y_interval()),
+    ];
+    let own = [own.x_interval(), own.y_interval()];
+    let inside = |(own, uv): (&Extent1d, &Extent1d)| own.min() <= uv.min() && uv.max() <= own.max();
+    if own.iter().zip(&uv).all(inside) {
+        return Ok(Some(0.0));
+    }
+    pay_net(net, 3, budget)?;
+    let [own_u, own_v] = own;
+    let [uv_u, uv_v] = uv;
+    let to = past(
+        Extent2d::from_intervals(own_u, own_v),
+        Extent2d::from_intervals(uv_u, uv_v),
+    );
+    let long = to.and_then(|to| scx_surface::extend(&Surface::Nurbs(net.clone()), to).ok());
+    let Some(Surface::Nurbs(long)) = long.map(|l| l.surface) else {
+        return Ok(None);
+    };
+    let all = [long.domain().x_interval(), long.domain().y_interval()];
+    let mut sum = 0.0;
+    for (axis, own, uv, long_side, across) in [
+        (ParamAxis::U, own_u, uv_u, all[0], all[1]),
+        (ParamAxis::V, own_v, uv_v, all[1], all[0]),
+    ] {
+        let strips = [
+            (own.min() - uv.min(), (long_side.min(), own.min())),
+            (uv.max() - own.max(), (own.max(), long_side.max())),
+        ];
+        for (out, (from, to)) in strips {
+            if out <= 0.0 {
+                continue;
+            }
+            let fast = Extent1d::new(from, to).and_then(|strip| {
+                let over = match axis {
+                    ParamAxis::U => Extent2d::from_intervals(strip, across),
+                    ParamAxis::V => Extent2d::from_intervals(across, strip),
+                };
+                speed(&long, axis, over)
+            });
+            let Some(fast) = fast else {
+                return Ok(None);
+            };
+            sum += out * fast;
+        }
+    }
+    Ok(Some(sum))
+}
+
+/// A bound on the length of the derivative of `net` along `axis` over the box `over`, where the net is one
+/// piece that way: with the points `P` weighted `w` and read from `c`, a place `S` moves by
+/// `(A' - (S - c) w') / w`, `A` the sum of `w (P - c)`, and each of those is within its control points.
+/// `None` where the net has joints there, or a weight not above zero.
+fn speed(net: &NurbsSurface<3>, axis: ParamAxis, over: Extent2d) -> Option<f64> {
+    let cut = net.restrict(&over).ok()?;
+    let (rows, cols) = (cut.points().nrows(), cut.points().ncols());
+    let degree = cut.degree(axis);
+    let (count, step, long) = match axis {
+        ParamAxis::U => (rows, cols, over.x_interval().length()),
+        ParamAxis::V => (cols, 1, over.y_interval().length()),
+    };
+    if count != degree + 1 || long <= 0.0 {
+        return None;
+    }
+    let all = homogeneous_net(&cut);
+    let &[x, y, z, w] = all.first()?;
+    let c = Vec3::new(x / w, y / w, z / w);
+    let read: Vec<(Vec3, f64)> = all
+        .iter()
+        .map(|&[x, y, z, w]| (Vec3::new(x, y, z) - c * w, w))
+        .collect();
+    let least = read.iter().map(|q| q.1).fold(f64::INFINITY, f64::min);
+    if least <= 0.0 || least.is_nan() {
+        return None;
+    }
+    let wide = read.iter().map(|q| q.0.length() / q.1).fold(0.0, f64::max);
+    let (mut a, mut b) = (0.0_f64, 0.0_f64);
+    for (i, p) in read.iter().enumerate() {
+        let last = match axis {
+            ParamAxis::U => i + step >= read.len(),
+            ParamAxis::V => (i + 1) % cols == 0,
+        };
+        if last {
+            continue;
+        }
+        let q = read.get(i + step)?;
+        a = a.max((q.0 - p.0).length());
+        b = b.max((q.1 - p.1).abs());
+    }
+    let fast = f64::from(u32::try_from(degree).ok()?) / long * (a + wide * b) / least;
+    fast.is_finite().then_some(fast)
+}
+
+/// The domain `own` of a net, continued past each side that the region `uv` passes.
+fn past(own: Extent2d, uv: Extent2d) -> Option<Extent2d> {
+    let side = |own: Extent1d, uv: Extent1d| {
+        let least = LEAST_SPAN * own.length();
+        let lo = if uv.min() < own.min() {
+            uv.min().min(own.min() - least)
+        } else {
+            own.min()
+        };
+        let hi = if uv.max() > own.max() {
+            uv.max().max(own.max() + least)
+        } else {
+            own.max()
+        };
+        Extent1d::new(lo, hi)
+    };
+    let u = side(own.x_interval(), uv.x_interval())?;
+    let v = side(own.y_interval(), uv.y_interval())?;
+    Some(Extent2d::from_intervals(u, v))
+}
+
+/// Whether `net` lies within `tol` of `plane` over its whole domain, by its control points, its weights
+/// above zero.
+fn stays_on(net: &Surface, plane: &Plane, tol: f64) -> bool {
+    let Surface::Nurbs(net) = net else {
+        return false;
+    };
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    homogeneous_net(net)
+        .into_iter()
+        .all(|[x, y, z, w]| w > 0.0 && (Point3::new(x / w, y / w, z / w) - o).dot(n).abs() <= tol)
+}
+
 /// The line of a degree-1 NURBS `curve` ([`Curve::as_line`]) where it is that curve over
 /// `interval` to the rounding of the curve's own points: both are affine in the parameter, so
 /// they part most at an end, and the line's points there (with the rounding of evaluating it
@@ -317,7 +736,7 @@ fn written(
 /// `64 eps` of the largest coordinate of the curve's points from the curve's own. `None`
 /// otherwise: far from the origin (a knot of `1e12`) the line's origin, read back to the
 /// parameter's zero, loses the ends' digits, and the edge keeps its curve.
-fn same_line(curve: &Curve, interval: scx_num::extent1d::Extent1d) -> Option<scx_curve::Line> {
+fn same_line(curve: &Curve, interval: Extent1d) -> Option<scx_curve::Line> {
     let line = curve.as_line()?;
     let Curve::Nurbs(n) = curve else {
         return None;
@@ -492,5 +911,121 @@ const fn kind_kept(kinds: RecognizeKinds, found: &Surface) -> bool {
         RecognizeKinds::All => matches!(found, Surface::Cone(_) | Surface::Cylinder(_)),
         RecognizeKinds::UpToCylinder => matches!(found, Surface::Sphere(_)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod nets_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    use scx_testkit::bodies::net_lid;
+
+    use super::*;
+
+    /// How far the lid of [`lid`] runs past its net in `u`.
+    const PAST: f64 = 9e-9;
+
+    /// The flat net `x = u (1 + 4 (m - 1) v (1 - v))`, `y = v` over the unit square: its corners stand 1 apart, and
+    /// half way up it runs `m` times as fast in `u`.
+    fn bulged(m: f64) -> Arc<NurbsSurface<3>> {
+        let knots =
+            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+        let row = |x: [f64; 3]| [[x[0], 0.0, 0.0], [x[1], 0.5, 0.0], [x[2], 1.0, 0.0]];
+        let points = [row([0.0; 3]), row([1.0, 2.0 * m - 1.0, 1.0])].concat();
+        let net = Net::new(2, 3, points).unwrap();
+        Arc::new(NurbsSurface::new(knots(1), knots(2), net, None).unwrap())
+    }
+
+    /// The sheet over the unit square of [`bulged`] and [`PAST`] more in `u`, on the net continued so far.
+    fn lid(m: f64) -> (Brep, FaceId) {
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.25, 1.0).unwrap();
+        let Surface::Nurbs(long) = scx_surface::extend(&Surface::Nurbs(bulged(m)), over)
+            .unwrap()
+            .surface
+        else {
+            unreachable!("a net is continued as a net");
+        };
+        let u = 1.0 + PAST;
+        let corners = [[0.0, 0.0], [u, 0.0], [u, 1.0], [0.0, 1.0]];
+        let (draft, f) = net_lid(&long, &corners, None, &Document::default()).unwrap();
+        (draft.finish(&Document::default()).unwrap().0, f)
+    }
+
+    /// The bound is no less than what the middle of the net runs past, `m` times what its corners do.
+    #[test]
+    fn the_run_past_a_net_is_bounded_between_its_corners_too() {
+        for (m, most) in [(1.0, 1.1 * PAST), (500.0, 1e-5), (2000.0, 4e-5)] {
+            let net = bulged(m);
+            let over = Extent2d::from_bounds(0.0, 0.0, 1.0 + PAST, 1.0).unwrap();
+            let far = runs_off(&net, over, &mut Budget::unlimited())
+                .unwrap()
+                .unwrap();
+            assert!((m * PAST * (1.0 - 1e-6)..most).contains(&far), "{m}: {far}");
+            let within = runs_off(&net, net.domain(), &mut Budget::new(0));
+            assert_eq!(within.unwrap(), Some(0.0));
+        }
+    }
+
+    /// A lid that runs off its net by [`PAST`] at the corners, and `m` times as far between them. The writer holds its
+    /// edge at the net's end. Up to the zone that is proved to hold it, and the net stays as it is; farther off the
+    /// net is continued under it. No edge is said to stand farther off than the zone, and none does.
+    #[test]
+    fn a_net_is_put_under_what_runs_past_between_its_corners() {
+        for (m, kept) in [(1.0, true), (500.0, true), (2000.0, false)] {
+            let (b, f) = lid(m);
+            let nets = || vec![(f, Surface::Nurbs(bulged(m)))];
+            let doc = Document::default();
+            let put = |budget: &mut Budget, stop: &Stop| {
+                with_nets(&b, nets(), &doc, Proofs::Prove, budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            let made = put(&mut all, &Stop::new()).unwrap().unwrap();
+            let face = made.face(f).unwrap();
+            let Surface::Nurbs(net) = face.surface() else {
+                unreachable!("the face is on a net");
+            };
+            let to = net.domain().max().x;
+            assert_eq!(to.to_bits() == 1.0_f64.to_bits(), kept, "{m}: to {to}");
+            let past = runs_off(net, face.uv_box().unwrap(), &mut Budget::unlimited());
+            assert!(past.unwrap().is_some_and(|past| past <= 1e-8), "{m}");
+            let zone = doc.resolution().zone().mm();
+            for u in face.uses() {
+                let own = crate::geom::recorded(u.edge().accuracy());
+                let said = own.map_or(0.0, |a| a.length().mm());
+                assert!(said <= zone, "{m}: {said}");
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    continue;
+                };
+                for k in 0..=64 {
+                    let t = interval.min() + interval.length() * f64::from(k) / 64.0;
+                    let on = net_point(net, curve.point(t));
+                    assert!(on <= zone, "{m}: {on} at {t}");
+                }
+            }
+            // One unit short, and stopped.
+            let used = all.used();
+            assert!(put(&mut Budget::new(used), &Stop::new()).is_ok(), "{m}");
+            let short = put(&mut Budget::new(used - 1), &Stop::new());
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })), "{m}");
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(
+                put(&mut Budget::unlimited(), &stop),
+                Err(BooleanError::Cancelled)
+            ));
+        }
+    }
+
+    /// How far `p` is from the net of [`bulged`] or its continuation, `net`, over the domain of `net`.
+    fn net_point(net: &NurbsSurface<3>, p: Point3) -> f64 {
+        let over = net.domain();
+        let v = p.y.clamp(over.min().y, over.max().y);
+        let on = |u: f64| Surface::Nurbs(Arc::new(net.clone())).point(Point2::new(u, v));
+        let u = |u: f64| on(u).x;
+        let (from, to) = (over.min().x, over.max().x);
+        let at = from + (p.x - u(from)) / (u(to) - u(from)) * (to - from);
+        on(at.clamp(from, to)).distance(p)
     }
 }

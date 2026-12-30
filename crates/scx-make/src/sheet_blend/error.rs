@@ -41,6 +41,22 @@ pub enum SheetBlendRefusal {
         /// How many were asked for or given.
         count: usize,
     },
+    /// Too few stations round a closed edge: the last is the first again, and fewer than three
+    /// others lie on one line, which goes round nothing.
+    RingStations {
+        /// How many.
+        count: usize,
+    },
+    /// Two closed edges whose blend can as well run either way round the second: along it the two
+    /// ways agree with the first as well, and they are as near, to within the resolution.
+    BothWays,
+    /// Closed edge `section` with two faces beside it that the blend can as well leave by: they lead
+    /// as far towards the other edge and stand as square to the edge's plane, to within the
+    /// resolution.
+    BothFaces {
+        /// The operand, 0 or 1.
+        section: usize,
+    },
     /// A point or direction that is not finite, or a polyline of no length.
     NotFinite,
     /// A body with a solid region: the operation takes sheets.
@@ -107,9 +123,15 @@ pub enum SheetBlendUnsupported {
     /// Trimming or splitting a sheet that is not a plane: the sheet round's cut is not yet
     /// carried by the uv route of `scx_boolean::imprint_curves` (`PF105`).
     CurvedImprint,
-    /// Section `section`'s ends are one point within the resolution: matching a closed
-    /// section's winding and seam to the one before is not a turn, and is not built.
+    /// Section `section`'s ends are one point within the resolution where an open one is asked: a
+    /// closed section has no end to pair with an open one's, and blends to a closed one alone.
     ClosedSection {
+        /// The section.
+        section: usize,
+    },
+    /// Section `section` is one closed edge that turns a corner at its vertex: a blend round it
+    /// in one face would round the corner off, and one that breaks there is not built.
+    ClosedCorner {
         /// The section.
         section: usize,
     },
@@ -194,6 +216,9 @@ impl SheetBlendError {
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
                 SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
+                SheetBlendRefusal::RingStations { .. } => "sheet_blend_ring_stations",
+                SheetBlendRefusal::BothWays => "sheet_blend_both_ways",
+                SheetBlendRefusal::BothFaces { .. } => "sheet_blend_both_faces",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
                 SheetBlendRefusal::OtherDocument { .. } => "sheet_blend_other_document",
@@ -212,6 +237,7 @@ impl SheetBlendError {
                 SheetBlendUnsupported::SpindleTorus => "sheet_blend_spindle_torus",
                 SheetBlendUnsupported::CurvedImprint => "sheet_blend_curved_imprint",
                 SheetBlendUnsupported::ClosedSection { .. } => "sheet_blend_closed_section",
+                SheetBlendUnsupported::ClosedCorner { .. } => "sheet_blend_closed_corner",
             },
             Self::Blend(e) => e.name(),
             Self::Net(e) => e.name(),
@@ -243,6 +269,17 @@ impl fmt::Display for SheetBlendRefusal {
                 "the way an edge of the chain runs is not determined on a knot of its face's surface",
             ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
+            Self::RingStations { count } => write!(
+                f,
+                "{count} stations round a closed edge; at least 4, the last the first again"
+            ),
+            Self::BothWays => f.write_str(
+                "the closed edges say nothing about which way round the second goes with the first",
+            ),
+            Self::BothFaces { section } => write!(
+                f,
+                "two faces beside closed edge {section} lead as well to the other edge"
+            ),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
             Self::OtherDocument { operand } => {
@@ -271,14 +308,26 @@ impl fmt::Display for SheetBlendRefusal {
 
 impl fmt::Display for SheetBlendUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::ClosedSection { section } = self {
-            return write!(
-                f,
-                "section {section} is closed: its winding is not matched yet"
-            );
+        match self {
+            Self::ClosedSection { section } => {
+                return write!(
+                    f,
+                    "section {section} is closed where an open one is asked: a closed section \
+                     blends to a closed one alone"
+                );
+            }
+            Self::ClosedCorner { section } => {
+                return write!(
+                    f,
+                    "section {section} is closed and turns a corner where it ends: no one face \
+                     blends round it"
+                );
+            }
+            _ => {}
         }
         f.write_str(match self {
             Self::ClosedSection { .. } => "a closed section",
+            Self::ClosedCorner { .. } => "a closed section with a corner",
             Self::NurbsSheet => {
                 "a round on a NURBS sheet needs the NURBS surface-surface intersection (SM9)"
             }
@@ -382,6 +431,9 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NoSupport
             | Self::NoWay
             | Self::Stations { .. }
+            | Self::RingStations { .. }
+            | Self::BothWays
+            | Self::BothFaces { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }
             | Self::OtherDocument { .. }

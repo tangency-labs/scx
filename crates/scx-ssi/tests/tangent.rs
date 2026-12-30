@@ -518,9 +518,19 @@ fn a_contact_line_is_refitted() {
     for (name, o, r, z) in [("plane", &pl, 3.0, 1.0), ("cylinder", &c, 4.0, 0.0)] {
         let (tn, on) = (nurbs(&t), nurbs(o));
         for f in forms(&t, &tn, o, &on) {
-            let Ok(Answer::Traced(tr)) = ask(&f).0 else {
-                panic!("{name} {}: not traced", f.0)
-            };
+            // The trace itself: the ring's net and the cylinder on its axis have a closed form.
+            let tr = scx_ssi::general::intersect(
+                f.1.0,
+                &f.1.1,
+                f.2.0,
+                &f.2.1,
+                acc(),
+                res(),
+                scx_num::units::coincident(res(), acc()[0], acc()[1]),
+                &mut Budget::new(2_000_000),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{name} {}: {e}", f.0));
             assert!(!tr.branches.is_empty(), "{name} {}", f.0);
             for b in &tr.branches {
                 let out = scx_ssi::general::refit(

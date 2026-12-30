@@ -315,14 +315,16 @@ fn a_cancelled_search_names_nothing() {
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
 /// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
-/// At 1,500 to 3,000 units the work ends while the patch's distance from an edge is measured
+/// At 1,600 to 3,000 units the work ends while the patch's distance from an edge is measured
 /// (row `PF9063`): that is no patch off its edges.
 #[test]
 fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 16_000][..]),
-        (2.3, ErrorKind::Refused, &[1_500, 3_000]),
+        // 1,502 at least: the look for an ask with no edge takes one an ask, the look for a ledge the rest of
+        // the five that this took less before
+        (2.3, ErrorKind::Refused, &[1_600, 3_000]),
         (2.2, ErrorKind::Refused, &[4_000, 80_000]),
     ] {
         for &limit in limits {

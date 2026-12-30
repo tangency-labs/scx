@@ -21,7 +21,9 @@
 //! the two are within the sum. A reach is the recorded accuracy, or the resolution's zone
 //! where none is recorded (`None` means within the resolution, 01 §4.1).
 
+use core::cmp::Ordering;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
@@ -428,7 +430,15 @@ fn face_check(
         }
     };
     let mut rings: Vec<Vec<Point2>> = Vec::with_capacity(face.loops.len());
+    let has_pole = poles(surface).iter().any(Option::is_some);
     for (lp, l) in face.loops.iter().enumerate() {
+        // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
+        // asked about that pole ([`use_check`]).
+        // perf: a box of the surface for each loop an edit kept, in place of a search along each of
+        // its uses; none on a surface with no pole (#2478).
+        let around = has_pole
+            .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
+            .flatten();
         let mut joints: Vec<Joint> = Vec::with_capacity(l.uses.len());
         // The loop's samples in its own direction, each use's last left to the next.
         let mut ring: Vec<Point2> = Vec::with_capacity(l.uses.len() * SEGMENTS);
@@ -437,7 +447,7 @@ fn face_check(
             let Some(edge) = t.edges.get(u.edge) else {
                 continue;
             };
-            let joint = use_check(t, res, id, face, u, edge, &mut ring)?;
+            let joint = use_check(t, res, id, face, u, edge, around, &mut ring)?;
             has_area |= matches!(edge.shape, EdgeShape::Curve { .. });
             grow(joint.start);
             joints.push(joint);
@@ -1487,14 +1497,16 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
     };
     let mut every: Vec<Twice> = Vec::new();
     let mut left = CROSSINGS;
-    for w in rows.windows(2) {
+    let mut sweep = Sweep::new(&rows, sides.iter().map(|((_, pb), (_, qb))| [*pb, *qb]));
+    for (gap, w) in rows.windows(2).enumerate() {
         let &[lo, hi] = w else { continue };
-        let mid = lo + 0.5 * (hi - lo);
         // The sides across the gap, at its ends, and whether the face starts there.
-        let across: Vec<Side> = sides
-            .iter()
-            .filter(|((_, pb), (_, qb))| (*pb <= mid) != (*qb <= mid))
+        let across: Vec<Side> = sweep
+            .across(gap)
+            .filter_map(|i| sides.get(i))
             .map(|&((pa, pb), (qa, qb))| {
+                #[cfg(test)]
+                tests::look();
                 let at = |c: f64| pa + (c - pb) / (qb - pb) * (qa - pa);
                 Side {
                     at: [at(lo), at(hi)],
@@ -1504,10 +1516,7 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
             .collect();
         let mut reads = vec![0.0, 1.0];
         let read = across.iter().flat_map(|s| s.at).all(f64::is_finite)
-            && across.iter().enumerate().all(|(i, a)| {
-                let mut rest = across.iter().skip(i + 1);
-                rest.all(|b| crossings(a, b, period, &mut reads, &mut left))
-            });
+            && all_crossings(&across, period, &mut reads, &mut left);
         if !read {
             return Overlaps {
                 widest: Twice {
@@ -1538,6 +1547,130 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
     }
 }
 
+/// The sides across each gap between two rows, the gaps asked in order.
+/// perf: each side is taken up at the first gap it is across and put down past the last, so a gap
+/// costs what is across it. A face of many holes was read whole for each of its rows (#2478).
+struct Sweep {
+    /// By gap, the sides first across it, and those no longer across it, the last first.
+    up: Vec<(usize, usize)>,
+    down: Vec<(usize, usize)>,
+    across: BTreeSet<usize>,
+}
+
+impl Sweep {
+    /// Of the sides between the rows `ends`, against the gaps of `rows`, which are in order. A side
+    /// is across a gap where one of its ends alone is at or below the gap's middle.
+    fn new(rows: &[f64], ends: impl Iterator<Item = [f64; 2]>) -> Self {
+        let mids: Vec<f64> = rows
+            .windows(2)
+            .filter_map(|w| match w {
+                [lo, hi] => Some(lo + 0.5 * (hi - lo)),
+                _ => None,
+            })
+            .collect();
+        // Nothing is across a gap with no middle: rows not finite, first and last of all.
+        let first = mids.iter().take_while(|m| m.is_nan()).count();
+        let told = mids.get(first..).unwrap_or_default();
+        let told = told.split(|m| m.is_nan()).next().unwrap_or_default();
+        // The first gap whose middle `row` is at or below; past the last for a NaN.
+        let from = |row: f64| {
+            let below =
+                |m: &f64| !matches!(row.partial_cmp(m), Some(Ordering::Less | Ordering::Equal));
+            first + told.partition_point(below)
+        };
+        let (mut up, mut down) = (Vec::new(), Vec::new());
+        for (i, [p, q]) in ends.enumerate() {
+            let (p, q) = (from(p), from(q));
+            if p != q {
+                up.push((p.min(q), i));
+                down.push((p.max(q), i));
+            }
+        }
+        for by_gap in [&mut up, &mut down] {
+            by_gap.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        Self {
+            up,
+            down,
+            across: BTreeSet::new(),
+        }
+    }
+
+    /// The sides across `gap`, in their own order.
+    fn across(&mut self, gap: usize) -> impl Iterator<Item = usize> + '_ {
+        while let Some((_, i)) = self.up.pop_if(|(at, _)| *at <= gap) {
+            self.across.insert(i);
+        }
+        while let Some((_, i)) = self.down.pop_if(|(at, _)| *at <= gap) {
+            self.across.remove(&i);
+        }
+        self.across.iter().copied()
+    }
+}
+
+/// [`crossings`] of every two of `sides`, in order; `false` at the first that is.
+/// perf: only the pairs of [`may_cross`] are asked, or every two where those are too many to hold.
+fn all_crossings(sides: &[Side], period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+    let mut near = Vec::new();
+    if !may_cross(sides, period, PAIRS, &mut near) {
+        return sides.iter().enumerate().all(|(i, a)| {
+            let mut rest = sides.iter().skip(i + 1);
+            rest.all(|b| crossings(a, b, period, out, left))
+        });
+    }
+    near.into_iter()
+        .filter_map(|(i, j)| sides.get(i).zip(sides.get(j)))
+        .all(|(a, b)| crossings(a, b, period, out, left))
+}
+
+/// The most pairs [`may_cross`] holds: 16 MiB of them, and as they grow into that the 8 MiB they
+/// grow out of. Sides that each run most of the way round the period all meet, and a row through
+/// thousands has too many to list.
+const PAIRS: usize = 1 << 20;
+
+/// The pairs of `sides` that may stand at one place in the gap, whole periods apart, in order, into
+/// `out`, which is empty: all for which [`crossings`] does anything. `false` where they pass `most`,
+/// one found from both of its sides counted twice: `out` never holds more.
+/// perf: a side stays between its places at the gap's two rows, so two whose spans round the period
+/// are apart cross nowhere. A row through many holes asked each of its sides about every other
+/// (#2478).
+fn may_cross(sides: &[Side], period: f64, most: usize, out: &mut Vec<(usize, usize)>) -> bool {
+    // Each span as its start in the period and its length, grown by far more than the rounding of
+    // the places and of the turns between them.
+    let mut spans: Vec<(f64, f64, usize)> = sides
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let [a, b] = s.at;
+            let grain = (a.abs().max(b.abs()) + period) * SPAN_GRAIN;
+            let (lo, hi) = (a.min(b) - grain, a.max(b) + grain);
+            (lo.rem_euclid(period), hi - lo, i)
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (k, &(start, length, i)) in spans.iter().enumerate() {
+        let (before, after) = spans.split_at(k);
+        let ahead = after.iter().skip(1).map(|x| (x.0, x.2));
+        let round = before.iter().map(|x| (x.0 + period, x.2));
+        // A span that is no number is asked about every other.
+        let near = (ahead.chain(round))
+            .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater));
+        for (_, j) in near {
+            if out.len() == most {
+                return false;
+            }
+            out.push((i.min(j), i.max(j)));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    true
+}
+
+/// How much a span of [`may_cross`] is grown by, as a share of its place and the period: 2^-40,
+/// 4,096 roundings.
+const SPAN_GRAIN: f64 = f64::EPSILON * 4096.0;
+
 /// A loop's side across the gap between two rows.
 struct Side {
     /// Where it stands at the gap's first and last row.
@@ -1564,6 +1697,8 @@ const CROSSINGS: usize = 1 << 18;
 /// many periods apart that one turn more is no longer another number, or nowhere finite.
 #[must_use]
 fn crossings(a: &Side, b: &Side, period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+    #[cfg(test)]
+    tests::look();
     let (d0, d1) = (a.at[0] - b.at[0], a.at[1] - b.at[1]);
     // Asked first: `min` and `max` pass over a NaN.
     if !(d0.is_finite() && d1.is_finite()) {
@@ -1740,10 +1875,12 @@ pub(crate) fn one_use(
     edge: &EdgeGeom,
 ) -> Result<(), GeometryCause> {
     let mut ring = Vec::with_capacity(SEGMENTS);
-    use_check(t, res, id, face, u, edge, &mut ring).map(|_| ())
+    use_check(t, res, id, face, u, edge, None, &mut ring).map(|_| ())
 }
 
-/// One use's checks; pushes its samples onto `ring` and gives its joint.
+/// One use's checks; pushes its samples onto `ring` and gives its joint. `around` is a box that holds
+/// the use's lift, where one is known ([`pole_checks`]).
+#[allow(clippy::too_many_arguments)]
 fn use_check(
     t: &Tables,
     res: Resolution,
@@ -1751,6 +1888,7 @@ fn use_check(
     face: &FaceRecord,
     u: &EdgeUse,
     edge: &EdgeGeom,
+    around: Option<Extent3d>,
     ring: &mut Vec<Point2>,
 ) -> Result<Joint, GeometryCause> {
     let surface = &face.surface;
@@ -1875,21 +2013,8 @@ fn use_check(
         });
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
-        // One whole-arcs box of the use, for every pole it is asked against (PF4907).
-        let whole = OnceCell::new();
-        for p in poles(surface).into_iter().flatten() {
-            pole_check(
-                surface,
-                p,
-                rb + re,
-                res.zone().mm(),
-                curve,
-                &ts,
-                &uvs,
-                &whole,
-                cause,
-            )?;
-        }
+        let within = (rb + re, res.zone().mm());
+        pole_checks(surface, around, within, curve, &ts, &uvs, cause)?;
     }
     match u.sense {
         Sense::Forward => ring.extend(uvs.iter().take(SEGMENTS)),
@@ -1939,6 +2064,29 @@ pub(crate) fn dog_legs(
         );
         matches!(r, Err(GeometryCause::DogLeg { .. }))
     })
+}
+
+/// [`pole_check`] of a use at each pole of `surface`, but one farther from `around`, a box that holds
+/// the use's lift, than either tolerance: no sample is at that pole and the use passes it nowhere,
+/// so the rules hold.
+fn pole_checks(
+    surface: &Surface,
+    around: Option<Extent3d>,
+    (tol, zone): (f64, f64),
+    curve: &Curve2,
+    ts: &[f64; SEGMENTS + 1],
+    uvs: &[Point2; SEGMENTS + 1],
+    cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),
+) -> Result<(), GeometryCause> {
+    // One whole-arcs box of the use, for every pole it is asked against (PF4907).
+    let whole = OnceCell::new();
+    for p in poles(surface).into_iter().flatten() {
+        if around.is_some_and(|b| clear_of(&b, p.point, tol.max(zone))) {
+            continue;
+        }
+        pole_check(surface, p, tol, zone, curve, ts, uvs, &whole, &cause)?;
+    }
+    Ok(())
 }
 
 /// The pole rules for one pcurve of an edge with a curve. A sample is at the pole when it
@@ -2045,6 +2193,24 @@ fn pole_check(
     Ok(())
 }
 
+/// Whether all of `bx` is farther than `by` from `p`: the squared distance rounded down, against
+/// the square of `by` rounded up.
+fn clear_of(bx: &Extent3d, p: Point3, by: f64) -> bool {
+    let gap = |lo: f64, hi: f64, x: f64| {
+        let below = Ivl::from(lo) - Ivl::from(x);
+        let above = Ivl::from(x) - Ivl::from(hi);
+        Ivl::from(below.lo.max(above.lo).max(0.0))
+    };
+    let (lo, hi) = (bx.min(), bx.max());
+    let [dx, dy, dz] = [
+        gap(lo.x, hi.x, p.x),
+        gap(lo.y, hi.y, p.y),
+        gap(lo.z, hi.z, p.z),
+    ];
+    let by = Ivl::from(by);
+    (dx * dx + dy * dy + dz * dz).lo > (by * by).hi
+}
+
 /// Where the lift of `curve` over `[a, b]` comes within `zone` of the pole at `pole`, or
 /// `None` where it is proved not to: a piece of the parameter range is clear where the box
 /// holding the surface over the pcurve's enclosure there ([`Surface::box_over`] of
@@ -2088,24 +2254,10 @@ fn pole_pass(
     b: f64,
     whole: &OnceCell<Option<Extent3d>>,
 ) -> Option<f64> {
+    #[cfg(test)]
+    tests::search();
     let near = |t: f64| dist(surface.point(curve.point(t)), pole) <= zone;
-    // The squared distance from the pole to `bx`, rounded down, against `zone`'s squared,
-    // rounded up.
-    let clear = |bx: &Extent3d| {
-        let gap = |lo: f64, hi: f64, x: f64| {
-            let below = Ivl::from(lo) - Ivl::from(x);
-            let above = Ivl::from(x) - Ivl::from(hi);
-            Ivl::from(below.lo.max(above.lo).max(0.0))
-        };
-        let (lo, hi) = (bx.min(), bx.max());
-        let [dx, dy, dz] = [
-            gap(lo.x, hi.x, pole.x),
-            gap(lo.y, hi.y, pole.y),
-            gap(lo.z, hi.z, pole.z),
-        ];
-        let z = Ivl::from(zone);
-        (dx * dx + dy * dy + dz * dz).lo > (z * z).hi
-    };
+    let clear = |bx: &Extent3d| clear_of(bx, pole, zone);
     // The surface's box over the centred form's uv on `[lo, hi]` about `mid`: the uv at
     // `mid` plus the derivative's enclosure over the piece times `[lo - mid, hi - mid]`,
     // every step rounded outward.
@@ -2199,6 +2351,87 @@ mod tests {
 
     fn sphere() -> Surface {
         Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap())
+    }
+
+    /// The threads that asked [`pole_pass`], once for each time.
+    static SEARCHED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one search.
+    pub(super) fn search() {
+        SEARCHED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many searches this thread has made.
+    fn searched() -> usize {
+        let me = std::thread::current().id();
+        SEARCHED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == me)
+            .count()
+    }
+
+    /// The rectangle in the chart from `lo` to `hi`, clockwise: a hole.
+    fn rectangle((x, y): (f64, f64), (right, top): (f64, f64)) -> LoopRecord {
+        let corners = [(x, y), (x, top), (right, top), (right, y)];
+        let ways = [
+            (0.0, top - y),
+            (right - x, 0.0),
+            (0.0, y - top),
+            (x - right, 0.0),
+        ];
+        let uses = corners.into_iter().zip(ways).zip(0..).map(|((o, d), id)| {
+            let geom = UseGeom::Pcurve {
+                curve: uv_line(o, d),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(id), Sense::Forward, geom)
+        });
+        LoopRecord::new(uses.collect())
+    }
+
+    /// A hole an edit of the face left as it was has its box from the face before, with nothing
+    /// evaluated. Off both poles of a ball, that box answers for each of its uses, and no search is
+    /// made; with no box, or one that reaches a pole, the searches are made, and say the same (#2478).
+    #[test]
+    fn the_uses_of_a_kept_hole_off_the_poles_are_not_searched() {
+        let s = sphere();
+        let sides = [crate::ShellId::from_raw(0); 2];
+        let [mid, high] = [
+            rectangle((1.0, 0.1), (1.2, 0.3)),
+            rectangle((0.5, 1.3), (4.5, 1.5706)),
+        ];
+        let outline = |x: f64| rectangle((x, 0.0), (x + 0.1, 0.1));
+        let was = FaceRecord::new(
+            s.clone(),
+            sides,
+            vec![outline(4.8), mid.clone(), high.clone()],
+        );
+        assert!(was.cells.loop_box(1).is_none(), "nothing has been read");
+        let _ = was.is_bounded_region();
+        let mut now = FaceRecord::new(s.clone(), sides, vec![outline(5.0), mid, high]);
+        now.cells = crate::cells::FaceCells::seeded(&was, &now);
+        assert!(now.cells.loop_box(0).is_none(), "a loop the edit made");
+        let searches = |lp: usize, around: Option<Extent3d>| {
+            let before = searched();
+            for u in &now.loops[lp].uses {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    unreachable!()
+                };
+                let ts = params(*interval);
+                let uvs = ts.map(|t| curve.point(t));
+                let cause = |at| (FaceId::from_raw(0), u.edge, u.sense, at);
+                pole_checks(&s, around, (2e-5, 1e-5), curve, &ts, &uvs, cause).unwrap();
+            }
+            searched() - before
+        };
+        let around = |lp| s.box_over_whole_arcs(now.cells.loop_box(lp).unwrap());
+        // four uses, two poles; a parallel is told by its height
+        assert_eq!((searches(1, None), searches(1, around(1))), (4, 0));
+        // the box of the hole most of the way round the north pole holds it, and is clear of the south one
+        assert_eq!((searches(2, None), searches(2, around(2))), (4, 2));
+        assert!(!now.cells.has_boundary(), "nothing was filled");
     }
 
     fn uv_line(o: (f64, f64), d: (f64, f64)) -> Curve2 {
@@ -2661,6 +2894,222 @@ mod tests {
 
     fn p(u: f64, v: f64) -> Point2 {
         Point2::new(u, v)
+    }
+
+    /// The threads that took a side across a gap of rows or asked two of them where they cross, once
+    /// for each.
+    static LOOKED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one look.
+    pub(super) fn look() {
+        LOOKED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many looks this thread has made.
+    fn looks() -> usize {
+        let me = std::thread::current().id();
+        LOOKED.lock().unwrap().iter().filter(|t| **t == me).count()
+    }
+
+    /// [`overlaps`] as it reads with every side asked at every gap, and every two of them.
+    fn overlaps_of_all(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
+        let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
+        let mut rows: Vec<f64> = rings.iter().flatten().map(|p| split(p).1).collect();
+        rows.sort_by(f64::total_cmp);
+        let tol = (rows[rows.len() - 1] - rows[0]) * 1e-9;
+        rows.dedup_by(|b, a| *b - *a <= tol);
+        let twice = |width, from, row| Twice { width, from, row };
+        let (mut widest, mut every) = (twice(0.0, 0.0, rows[0]), Vec::new());
+        let mut left = CROSSINGS;
+        for w in rows.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            let mid = lo + 0.5 * (hi - lo);
+            let mut across = Vec::new();
+            for ring in rings {
+                for (i, p) in ring.iter().enumerate() {
+                    let ((pa, pb), (qa, qb)) = (split(p), split(&ring[(i + 1) % ring.len()]));
+                    if (pb <= mid) != (qb <= mid) {
+                        let at = |c: f64| pa + (c - pb) / (qb - pb) * (qa - pa);
+                        let (at, start) = ([at(lo), at(hi)], qb < pb);
+                        across.push(Side { at, start });
+                    }
+                }
+            }
+            let mut reads = vec![0.0, 1.0];
+            let mut read = across.iter().flat_map(|s| s.at).all(f64::is_finite);
+            for (i, a) in across.iter().enumerate() {
+                for b in &across[i + 1..] {
+                    read = read && crossings(a, b, period, &mut reads, &mut left);
+                }
+            }
+            if !read {
+                let (widest, reads) = (twice(f64::INFINITY, 0.0, lo), Vec::new());
+                return Overlaps { widest, reads, tol };
+            }
+            for s in reads {
+                let row = lo + s * (hi - lo);
+                for (width, from) in overlap_at(&across, s, period) {
+                    if width > widest.width {
+                        widest = twice(width, from, row);
+                    }
+                    every.push(twice(width, from, row));
+                }
+            }
+        }
+        every.sort_by(|a, b| a.row.total_cmp(&b.row));
+        let reads = every;
+        Overlaps { widest, reads, tol }
+    }
+
+    /// A round hole of 16 sides about `(x, y)`, clockwise.
+    fn round_hole(x: f64, y: f64, r: f64) -> Vec<Point2> {
+        (0..16)
+            .map(|i| scx_num::fmath::sin_cos(-core::f64::consts::TAU * f64::from(i) / 16.0))
+            .map(|(s, c)| p(x + r * c, y + r * s))
+            .collect()
+    }
+
+    /// The sides taken by gap, and only those near one another asked where they cross, give what
+    /// every side and every two of them do, bit for bit: over random rings that cross themselves, one
+    /// another and the period many times, along either parameter, over the sheared strips and holes
+    /// drawn turns away, and where a sample is no number.
+    #[test]
+    fn the_stretches_covered_twice_are_those_every_pair_of_sides_gives() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let (mut covered, mut crossed) = (0, 0);
+        for case in 0..600 {
+            let period = [1.0, core::f64::consts::TAU, 1e-3][case % 3];
+            // Places on a coarse grid meet in ties; others anywhere.
+            let grid = case % 2 == 0;
+            let wide = [0.6, 2.5, 40.0][case / 3 % 3] * period;
+            let far = [0.0, 1e6][case / 9 % 2] * period;
+            let mut rings: Vec<Vec<Point2>> = (0..=case % 5)
+                .map(|_| {
+                    (0..3 + case % 7)
+                        .map(|_| {
+                            let (a, b) = (next(), next());
+                            let snap = |x: f64| if grid { (x * 8.0).round() / 8.0 } else { x };
+                            p(far + wide * snap(a), 3.0 * snap(b))
+                        })
+                        .collect()
+                })
+                .collect();
+            for i in 0..case % 4 {
+                let x = far + period * (next() + f64::from(i as u32) - 1.0);
+                rings.push(round_hole(x, 3.0 * next(), 0.1 * period));
+            }
+            if case % 50 == 49 {
+                let bad = [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+                let bad = bad[case / 50 % 4];
+                rings[0][1] = if case % 100 == 99 {
+                    p(bad, 1.0)
+                } else {
+                    p(0.0, bad)
+                };
+            }
+            let turned: Vec<Vec<Point2>> = rings
+                .iter()
+                .map(|r| r.iter().map(|q| p(q.y, q.x)).collect())
+                .collect();
+            for (k, rings) in [(0, &rings), (1, &turned)] {
+                let got = overlaps(rings, k, period);
+                let want = overlaps_of_all(rings, k, period);
+                assert_eq!(format!("{got:?}"), format!("{want:?}"), "{case} {k}");
+                covered += usize::from(got.widest.width > 0.0);
+                crossed += got.reads.len();
+            }
+        }
+        assert!(covered > 600 && crossed > 10_000, "{covered} {crossed}");
+    }
+
+    /// Sides that each run most of the way round the period all meet. Their pairs are not listed past
+    /// the most that may be held, and asked one by one they cross where the listed ones do.
+    #[test]
+    fn sides_with_too_many_pairs_to_list_are_asked_one_by_one() {
+        let sides: Vec<Side> = (0..60)
+            .map(|i| {
+                let x = f64::from(i) / 60.0;
+                let lean = if i % 7 == 0 { -0.8 } else { 0.8 };
+                Side {
+                    at: [x, x + lean],
+                    start: i % 2 == 0,
+                }
+            })
+            .collect();
+        let mut listed = vec![];
+        assert!(may_cross(&sides, 1.0, PAIRS, &mut listed));
+        assert!(listed.len() > 1000, "{}", listed.len());
+        listed.clear();
+        assert!(!may_cross(&sides, 1.0, 1000, &mut listed));
+        assert_eq!(listed.len(), 1000);
+        let (mut near, mut every) = (vec![], vec![]);
+        let (mut a, mut b) = (CROSSINGS, CROSSINGS);
+        assert!(all_crossings(&sides, 1.0, &mut near, &mut a));
+        for (i, x) in sides.iter().enumerate() {
+            for y in &sides[i + 1..] {
+                assert!(crossings(x, y, 1.0, &mut every, &mut b));
+            }
+        }
+        assert_eq!((near, a), (every, b));
+        // 1,500 sides have over a million pairs: none are listed, and the caps hold as before
+        let many: Vec<Side> = (0..1500)
+            .map(|i| {
+                let x = f64::from(i) / 1500.0;
+                let (at, start) = ([x, x + 0.9], i % 2 == 0);
+                Side { at, start }
+            })
+            .collect();
+        // (the list is full when it is given up, and no larger: 16 MiB)
+        let mut full = vec![];
+        assert!(!may_cross(&many, 1.0, PAIRS, &mut full));
+        assert_eq!((full.len(), full.capacity()), (PAIRS, PAIRS));
+        assert_eq!(size_of_val(full.as_slice()), 16 << 20);
+        let (mut out, mut left) = (vec![], CROSSINGS);
+        assert!(all_crossings(&many, 1.0, &mut out, &mut left));
+        assert_eq!(
+            (out.len(), left),
+            (0, CROSSINGS),
+            "side by side they cross nowhere"
+        );
+    }
+
+    /// A wall a period wide with a grid of holes, some drawn a turn away: twice the rows of holes, and
+    /// holes at twice as many heights, take twice the looks, not four times (#2478).
+    #[test]
+    fn a_wall_of_many_holes_is_read_by_what_crosses_each_row() {
+        let looked = |rows: u32, columns: u32, step: f64| {
+            let height = f64::from(rows);
+            let mut rings = vec![vec![
+                p(0.0, 0.0),
+                p(1.0, 0.0),
+                p(1.0, height),
+                p(0.0, height),
+            ]];
+            for (r, c) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
+                let x = (f64::from(c) + 0.5) / f64::from(columns);
+                let y = f64::from(r) + 0.2 + step * f64::from(c) / f64::from(columns);
+                let turn = if c % 3 == 0 { -1.0 } else { 0.0 };
+                rings.push(round_hole(x + turn, y, 0.3 / f64::from(columns)));
+            }
+            let before = looks();
+            let w = overlaps(&rings, 0, 1.0).widest.width;
+            assert!(w < 1e-12, "{w}");
+            looks() - before
+        };
+        // Holes in line, and each at its own height.
+        for step in [0.0, 0.6] {
+            let (few, tall) = (looked(8, 20, step), looked(16, 20, step));
+            assert!(tall < 2 * few + few / 4, "{step}: {few} {tall}");
+        }
+        // In line, a row through twice the holes.
+        let (few, wide) = (looked(8, 20, 0.0), looked(8, 40, 0.0));
+        assert!(wide < 2 * few + few / 4, "{few} {wide}");
     }
 
     #[test]

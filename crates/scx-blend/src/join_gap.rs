@@ -10,6 +10,9 @@
 //! which the shared section stands within the body's intersection tolerance of the second
 //! blend: [`behind_deg`] (#16627, first order) unless the over-side model below holds, where
 //! it is the tangency tolerance (the gap is of second order there, [`overlap_gap`]).
+//! Two planar walls never join ([`planar_walls`]). Past the turn at which their sections part, a plane
+//! chamfer and a cone one never do either, and two cone ones only over ([`exact_pair`], row
+//! `PF12270`): each has an exact mitre.
 //!
 //! **The gap.** A Join ends both blends on the first blend's section, in the plane through
 //! the vertex `v` square to its edge. On the face the two blends share, that section's foot is
@@ -939,11 +942,26 @@ pub(crate) fn joins_across(
         .iter()
         .map(|(_, a)| a.size.scale().mm())
         .fold(0.0_f64, f64::max);
+    // chamfers in closed form meet in an exact curve (row `PF12270`): they are parted past the angle
+    // at which one's section stands off the other's by the approximation tolerance
+    let own = behind(size, body.resolution().approx().mm(), TANGENCY_TOL);
+    let parted = if tangent_within(&at_v, own) {
+        None
+    } else {
+        exact_pair(body, blended, side)
+    };
+    if parted == Some(ExactPair::PlaneAndCone) {
+        return Ok(None);
+    }
     let xsect_tol = 2.0 * body.resolution().zone().mm();
     // the join angle: the tangency tolerance where the over-side model proves the gap, else
     // #16627's first-order bound (the pin's `join_tolerance_deg`, the model tried first)
     if over_side(body, v, blended, side, xsect_tol, spans, budget, stop)? {
         return Ok(Some(Across::Over));
+    }
+    // two cones' common conic lies past both rails' ends there: a turn runs them on to it
+    if parted.is_some() {
+        return Ok(None);
     }
     let angle = behind(size, xsect_tol, TANGENCY_TOL);
     if !tangent_within(&at_v, angle) {
@@ -1020,6 +1038,63 @@ fn feet_within(
         }
     }
     Ok(true)
+}
+
+/// Two chamfers whose faces are exact, and meet in a conic exact on both ([`exact_pair`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExactPair {
+    /// One's section is no curve of the other's face: a ruling of the cone is no line of the plane,
+    /// nor the other way round. They never share it.
+    PlaneAndCone,
+    /// They join on their common conic ([`crate::cone_join`], row `PF1982`) where it lies over both.
+    TwoCones,
+}
+
+/// Which exact chamfers the blends of `blended` make, by their supports (row `PF12270`): the face
+/// they share a plane, and the walls either side of `side` planes or cylinders square to it. `None`
+/// for any others. Decided up front from the faces' surfaces, as [`planar_walls`]. It chooses the
+/// route, and certifies nothing: the walls are square within [`MAX_TILT`], and the turn's curve is
+/// held to both faces where it is made.
+fn exact_pair(body: &Brep, blended: [(EdgeId, &BlendAsk); 2], side: EdgeId) -> Option<ExactPair> {
+    let chamfers = blended
+        .iter()
+        .all(|(_, a)| matches!(a.size, Size::Chamfer(_)));
+    let faces = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect())
+    };
+    let [(a, _), (b, _)] = blended;
+    let (walls, on_a, on_b) = (faces(side), faces(a), faces(b));
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let shared = on_a
+        .iter()
+        .find(|f| on_b.contains(f) && !walls.contains(f))?;
+    let Surface::Plane(top) = surface(*shared)? else {
+        return None;
+    };
+    let &[a, b] = walls.as_slice() else {
+        return None;
+    };
+    if !chamfers {
+        return None;
+    }
+    let up = top.frame().z().as_vec();
+    pair_of([surface(a)?, surface(b)?], |wall| {
+        ruling_tilt(wall, up).is_some()
+    })
+}
+
+/// Which exact chamfers stand off a shared plane on `walls`, each `square` to it: by the walls' kinds
+/// first, so that a net is told from them without its rungs being read.
+fn pair_of(walls: [&Surface; 2], square: impl Fn(&Surface) -> bool) -> Option<ExactPair> {
+    let pair = match walls {
+        [Surface::Plane(_), Surface::Cylinder(_)] | [Surface::Cylinder(_), Surface::Plane(_)] => {
+            ExactPair::PlaneAndCone
+        }
+        [Surface::Cylinder(_), Surface::Cylinder(_)] => ExactPair::TwoCones,
+        _ => return None,
+    };
+    walls.into_iter().all(square).then_some(pair)
 }
 
 /// Whether the two faces of `side` are both planes, so the blends turn on their exact planar

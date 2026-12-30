@@ -52,6 +52,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin
 use scx_make::cone;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -59,6 +60,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Cone, Surface};
 
+use crate::balance::Share;
 use crate::corner::BlendOptions;
 use crate::crease::{CreaseError, keep_side, unit};
 use crate::insert::{blend_past_touching, reported};
@@ -346,13 +348,13 @@ fn plan(
 }
 
 /// What a round takes off, and its round face.
-struct Region {
-    body: Brep,
-    round: FaceId,
-    blend: MadeBlend,
+pub(crate) struct Region {
+    pub(crate) body: Brep,
+    pub(crate) round: FaceId,
+    pub(crate) blend: MadeBlend,
     /// Whether a contact stated for the round rests on its net's sampled distance.
     estimated: bool,
-    work: u64,
+    pub(crate) work: u64,
 }
 
 /// The piece of `rim`'s cone from the height `lo` to `hi` along the axis, both from the top.
@@ -365,12 +367,14 @@ fn piece(rim: &Rim, [lo, hi]: [f64; 2], cx: &mut Cx<'_>) -> Result<Brep, CreaseE
         .body)
 }
 
-/// `whole` less itself with its edges `edges` rounded `round`: what that round takes off.
-fn taken_off(
+/// `whole` less itself with its edges `edges` rounded `round`: what that round takes off. Its steps
+/// share `on`, the caller's budget, or each has the context's own.
+pub(crate) fn taken_off(
     whole: &Brep,
     edges: Vec<EdgeId>,
     round: f64,
     chain: usize,
+    (share, budget): (Share, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Region, InsertError> {
     let ask = BlendAsk {
@@ -378,26 +382,42 @@ fn taken_off(
         size: Size::Radius(Length::from_mm(round)),
         section: Section::Circle,
     };
-    let rounded = blend_past_touching(
-        whole,
-        &[ask],
-        &BlendOptions::default(),
-        crate::plan::Earlier::default(),
+    let rounded = share.run(
+        budget,
         cx,
-    )?;
+        |cx| {
+            blend_past_touching(
+                whole,
+                &[ask],
+                &BlendOptions::default(),
+                crate::plan::Earlier::default(),
+                cx,
+            )
+        },
+        |made| made.as_ref().map_or(0, |made| made.done.report.work),
+    )??;
     let [made] = &rounded.made[..] else {
         return Err(InsertError::Crease {
             chain,
             cause: CreaseError::NoRound,
         });
     };
-    let (facts, estimated) = contacts(&rounded.done.body, made.face, whole, cx)?;
-    let cut =
-        boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx).map_err(|e| {
-            InsertError::Crease {
-                chain,
-                cause: CreaseError::Boolean(e),
-            }
+    let (facts, estimated) = share.run(
+        budget,
+        cx,
+        |cx| contacts(&rounded.done.body, made.face, whole, cx),
+        |_| 0,
+    )??;
+    let cut = share
+        .run(
+            budget,
+            cx,
+            |cx| boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx),
+            |cut| cut.as_ref().map_or(0, |cut| cut.report.work),
+        )?
+        .map_err(|e| InsertError::Crease {
+            chain,
+            cause: CreaseError::Boolean(e),
         })?;
     let of = Origin::Operand(Operand::from_raw(1), Entity::Face(made.face));
     let mut round = cut
@@ -486,7 +506,15 @@ fn rim_region(rim: &Rim, chain: usize, cx: &mut Cx<'_>) -> Result<Region, Insert
     let edges = between(&whole, |s, n| {
         matches!(s, Surface::Plane(_)) && n.dot(rim.axis) > 0.5
     });
-    taken_off(&whole, edges, rim.round, chain, cx)
+    let mut own = cx.budget();
+    taken_off(
+        &whole,
+        edges,
+        rim.round,
+        chain,
+        (Share::Apart, &mut *own),
+        cx,
+    )
 }
 
 /// What the round of `flat`'s outline takes off, the outline turning at the height `turn`.
@@ -518,7 +546,15 @@ fn outline_region(
     let edges = between(&cut, |s, n| {
         matches!(s, Surface::Plane(_)) && angle(n, flat.out) < 1e-6
     });
-    taken_off(&cut, edges, flat.round, chain, cx)
+    let mut own = cx.budget();
+    taken_off(
+        &cut,
+        edges,
+        flat.round,
+        chain,
+        (Share::Apart, &mut *own),
+        cx,
+    )
 }
 
 /// The edges of `body` between its cone and the plane face `is` names by its outward normal.
@@ -686,8 +722,12 @@ fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
     ) else {
         return false;
     };
-    // more than the point two pieces of one outline share
-    let zone = body.resolution().zone().mm();
+    boxes_run_beside(&e, &f, body.resolution().zone().mm())
+}
+
+/// Whether the box `e` of an edge and `f` of a face meet along the edge, by more than the point two
+/// pieces of one outline share.
+pub(crate) fn boxes_run_beside(e: &Extent3d, f: &Extent3d, zone: f64) -> bool {
     let over = |a: [f64; 2], b: [f64; 2]| a[1].min(b[1]) - a[0].max(b[0]);
     let (el, eh, fl, fh) = (e.min(), e.max(), f.min(), f.max());
     let along = [

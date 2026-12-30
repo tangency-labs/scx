@@ -91,6 +91,21 @@ fn face_sheet(
     edges: Vec<(Curve, [f64; 2], [usize; 2])>,
     lp: &[(usize, Sense)],
 ) -> Brep {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    face_sheet_on(Plane::new(frame.unwrap()), points, edges, lp)
+}
+
+/// [`face_sheet`] on the plane given.
+fn face_sheet_on(
+    plane: Plane,
+    points: &[Point3],
+    edges: Vec<(Curve, [f64; 2], [usize; 2])>,
+    lp: &[(usize, Sense)],
+) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -113,14 +128,7 @@ fn face_sheet(
         .iter()
         .map(|&(e, sense)| EdgeUse::new(es[e], sense, UseGeom::Point(Point2::ORIGIN)))
         .collect();
-    let plane = Surface::Plane(Plane::new(
-        Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-        .unwrap(),
-    ));
+    let plane = Surface::Plane(plane);
     let f = d
         .add_face(FaceRecord::new(
             plane,
@@ -1280,6 +1288,384 @@ fn faces_with_area_are_not_slivers() {
     let out = run(&[&a]).unwrap();
     assert!(out.report.removed.is_empty());
     assert_eq!(out.done.body.faces().count(), 1);
+}
+
+/// Two unit squares side by side but for `g` = 2^-8, some 390 zones, the upper one half a side
+/// further along. The gap asked for decides alone: at twice `g` each square's corner cuts the
+/// other's edge, and the halves that face each other are one edge, so of 4 + 4 edges and 2 more by
+/// the cuts 9 are left. At half of `g` both squares stay whole. What was closed is told with its gap,
+/// whichever square comes first.
+#[test]
+fn a_corner_across_a_wide_gap_cuts_the_edge_it_faces() {
+    let g = 1.0 / 256.0;
+    let (low, up) = (sheet(Vec3::ZERO), sheet(Vec3::new(0.5, 1.0 + g, 0.0)));
+    for sheets in [[&low, &up], [&up, &low]] {
+        for (within, closed) in [(2.0 * g, true), (g / 2.0, false)] {
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let asked = Length::from_mm(within);
+            let out = stitch_within(&sheets, asked, Want::Sheets, &mut cx).unwrap();
+            let (body, report) = (&out.done.body, &out.report);
+            let counts = [report.split.len(), report.joined.len(), body.edges().len()];
+            assert_eq!(counts, if closed { [2, 1, 9] } else { [0, 0, 8] });
+            assert_eq!((body.vertices().len(), report.left.len()), (8, 0));
+            let (cut, met) = (&report.split, &report.joined);
+            for gap in cut.iter().map(|c| c.gap).chain(met.iter().map(|j| j.gap)) {
+                assert!((gap.mm() / g - 1.0).abs() < 1e-6, "{gap:?}");
+            }
+            for j in met {
+                // over [0.5, 1], a face on each side
+                let e = body.edge(j.edge).unwrap();
+                let mut xs = e.ends().map(|v| body.vertex(v).unwrap().point().x);
+                xs.sort_by(f64::total_cmp);
+                assert_eq!((xs, e.fins().len()), ([0.5, 1.0], 2));
+            }
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_proved(), "{within}: {found:?}");
+        }
+    }
+}
+
+/// The gap is `g` = 2^-8 and what is asked for `2 g`. A corner whose foot is within that of an end of
+/// the edge it faces cuts nothing, for the piece left over would be shorter than the gap. One body's
+/// pieces are sewn as the sheets are.
+#[test]
+fn a_cut_across_a_gap_leaves_no_piece_shorter_than_it() {
+    let g = 1.0 / 256.0;
+    let doc = Document::default();
+    for (off, cuts) in [(1.9, 0), (3.0, 2), (128.0, 2)] {
+        // the corners' feet are `off` gaps from the ends, the corners farther apart than asked
+        let (low, up) = (
+            sheet(Vec3::ZERO),
+            sheet(Vec3::new(1.0 - off * g, 1.0 + g, 0.0)),
+        );
+        for sheets in [[&low, &up], [&up, &low]] {
+            for sewn in [false, true] {
+                let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let asked = Length::from_mm(2.0 * g);
+                let (body, report) = if sewn {
+                    let all = scx_stitch::gather(&sheets, &mut cx).unwrap().body;
+                    let s = scx_stitch::sew_within(&all, asked, Want::Sheets, &mut cx).unwrap();
+                    (s.done.body, s.report)
+                } else {
+                    let s = stitch_within(&sheets, asked, Want::Sheets, &mut cx).unwrap();
+                    (s.done.body, s.report)
+                };
+                assert_eq!(report.split.len(), cuts, "{off} {sewn}");
+                assert_eq!(report.joined.len(), cuts / 2, "{off} {sewn}");
+                assert_eq!(body.edges().len(), 8 + cuts / 2, "{off} {sewn}");
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.is_proved(), "{off} {sewn}: {found:?}");
+            }
+        }
+    }
+}
+
+/// A flat four-sided sheet.
+fn quad(c: [Point3; 4]) -> Brep {
+    let edges = (0..4).map(|i| {
+        let (a, b) = (c[i], c[(i + 1) % 4]);
+        let side = Curve::Line(Line::new(a, b - a).unwrap());
+        (side, [0.0, 1.0], [i, (i + 1) % 4])
+    });
+    let normal = (c[1] - c[0]).cross(c[3] - c[0]);
+    let plane = Plane::new(Frame::new(c[0], normal, c[1] - c[0]).unwrap());
+    let lp: Vec<_> = (0..4).map(|i| (i, Sense::Forward)).collect();
+    face_sheet_on(plane, &c, edges.collect(), &lp)
+}
+
+/// The sheets stitched within `asked` mm on `limit`, or gathered into one body and sewn within it.
+fn within(
+    sheets: &[&Brep],
+    asked: f64,
+    sewn: bool,
+    limit: u64,
+) -> Result<(Brep, scx_stitch::StitchReport), StitchError> {
+    let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+    let (settings, doc) = (settings.with_budget(limit), Document::default());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asked = Length::from_mm(asked);
+    if sewn {
+        let all = scx_stitch::gather(sheets, &mut cx)?.body;
+        let s = scx_stitch::sew_within(&all, asked, Want::Sheets, &mut cx)?;
+        return Ok((s.done.body, s.report));
+    }
+    let s = stitch_within(sheets, asked, Want::Sheets, &mut cx)?;
+    Ok((s.done.body, s.report))
+}
+
+/// Two squares stand below and above a third's plane, each before the outer half of one side of it,
+/// `3 g` apart, and `2 g` is asked for. As near as each other, whatever their feet, neither is sewn
+/// and the side is told with both their edges; nearer by a tenth of `g`, that one is sewn. So in
+/// every order, by both calls, with the squares exchanged and with the whole turned.
+#[test]
+fn of_two_sheets_as_near_neither_is_sewn_and_of_two_the_nearer() {
+    let g = 1.0 / 256.0;
+    let turn = Frame::new(
+        Point3::new(3.0, -2.0, 5.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(3.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let placed = |p: Point3, turned: bool| if turned { turn.to_world(p) } else { p };
+    // the squares' heights and how far each is moved along the side, in `g`; the one sewn
+    for (z, along, sewn_to) in [
+        ([-1.5, 1.5], [0.0, 0.0], None),
+        ([-1.5, 1.5], [0.0, 0.1], None),
+        ([-1.5, 1.5], [0.1, 0.0], None),
+        ([-1.4, 1.6], [0.0, 0.0], Some(0)),
+        ([-1.6, 1.4], [0.0, 0.0], Some(1)),
+        ([-1.4, 1.6], [0.1, 0.0], Some(0)),
+        ([-1.6, 1.4], [0.1, 0.0], Some(1)),
+    ] {
+        for turned in [false, true] {
+            let square = |x: f64, y: f64, z: f64| {
+                let c = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+                quad(c.map(|[u, v]| placed(Point3::new(x + u, y + v, z), turned)))
+            };
+            let flat = square(0.0, 0.0, 0.0);
+            let near = [0, 1].map(|i| square(0.5 + along[i] * g, 1.0, z[i] * g));
+            let corner = |i: usize| placed(Point3::new(0.5 + along[i] * g, 1.0, z[i] * g), turned);
+            let (m, p) = (&near[0], &near[1]);
+            for sheets in [[&flat, m, p], [&flat, p, m], [m, p, &flat], [p, m, &flat]] {
+                for sewn in [false, true] {
+                    let case = format!("{z:?} {along:?} turned {turned} sewn {sewn}");
+                    let (body, report) = within(&sheets, 2.0 * g, sewn, u64::MAX).unwrap();
+                    let ends = |e: EdgeId, q: Point3| {
+                        let mut at = body.edge(e).unwrap().ends().into_iter();
+                        at.any(|v| body.vertex(v).unwrap().point().distance(q) < 1e-9)
+                    };
+                    let shared: Vec<EdgeId> = body
+                        .edges()
+                        .filter(|e| e.fins().len() == 2)
+                        .map(scx_brep::Edge::id)
+                        .collect();
+                    if let Some(i) = sewn_to {
+                        assert_eq!((report.split.len(), shared.len()), (2, 1), "{case}");
+                        assert!(ends(shared[0], corner(i)), "{case}");
+                        assert!(report.left.is_empty(), "{case}: {:?}", report.left);
+                        continue;
+                    }
+                    assert_eq!((report.split.len(), shared.len()), (0, 0), "{case}");
+                    let [Left::Ambiguous { edge, partners }] = &report.left[..] else {
+                        panic!("{case}: {:?}", report.left)
+                    };
+                    let far = placed(Point3::new(0.0, 1.0, 0.0), turned);
+                    assert!(ends(*edge, far) && partners.len() == 2, "{case}");
+                    for i in [0, 1] {
+                        let told = partners.iter().filter(|&&e| ends(e, corner(i))).count();
+                        assert_eq!(told, 1, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Budgets from a few units to millions, each a third more than the last.
+fn limits() -> impl Iterator<Item = u64> {
+    std::iter::successors(Some(3_u64), |n| Some(n + n.div_ceil(3))).take_while(|&n| n < 8_000_000)
+}
+
+/// Two sheets meet along arcs all but the gap asked for apart, which takes work to decide, and a
+/// third's corner is as near the first arc's middle: cut there, the first two could not be joined
+/// whole. On enough work they are joined and the corner cuts nothing. On less the stitch runs out,
+/// or tells what it left open; it never cuts, with a row of other cuts taking shares or without.
+#[test]
+fn an_open_whole_partner_is_no_leave_to_cut() {
+    let g = 1.0 / 256.0;
+    let (half, over) = discs(0.9 * g);
+    // from the arc's top to its end at -1, both `g / 2` below
+    let (top, end) = (
+        Point3::new(0.0, 1.0, -g / 2.0),
+        Point3::new(-1.0, 0.0, -g / 2.0),
+    );
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let hung = quad([top, end, end + down, top + down]);
+    let row: Vec<Brep> = (0..8)
+        .flat_map(|i| {
+            let at = Vec3::new(5.0 + 3.0 * f64::from(i), 0.0, 0.0);
+            [sheet(at), sheet(at + Vec3::new(0.5, 1.0 + g / 2.0, 0.0))]
+        })
+        .collect();
+    for others in [0, row.len()] {
+        let (mut open, mut decided) = (0, 0);
+        let sheets: Vec<&Brep> = [&half, &over, &hung]
+            .into_iter()
+            .chain(&row[..others])
+            .collect();
+        for limit in limits() {
+            match within(&sheets, g, false, limit) {
+                Ok((_, report)) => {
+                    let arcs = report.split.iter().filter(|s| s.from.0.raw() < 3).count();
+                    assert_eq!(arcs, 0, "{others} {limit}");
+                    if report.undecided() > 0 {
+                        open += 1;
+                    } else {
+                        assert_eq!(report.joined.len(), 1 + others / 2, "{others} {limit}");
+                        decided += 1;
+                    }
+                }
+                Err(StitchError::Exhausted { .. }) => {}
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        assert!(open > 0 && decided > 0, "{others}: {open} {decided}");
+    }
+}
+
+/// An edge on a trimmed rational cubic with uneven weights, and a sheet beyond it on the same curve
+/// `g` further, from a corner inside the edge to its end: `2 g` asked for, the corner cuts the edge
+/// and the rest is joined. A corner within `2 g` of the edge's start cuts nothing. On less work the
+/// stitch runs out or tells what is open, and never refuses the foot.
+#[test]
+fn a_corner_across_a_gap_cuts_a_trimmed_rational_spline() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let g = 1.0 / 256.0;
+    let spline = |up: f64| {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0];
+        let points = [[0.0, 0.0], [1.0, 1.0], [2.0, 1.5], [3.0, 0.8], [4.0, 1.0]];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(3, knots).unwrap(),
+                points.map(|[x, y]| [x, y + up, 0.0]).to_vec(),
+                Some(vec![1.0, 3.0, 0.5, 2.0, 1.0]),
+            )
+            .unwrap(),
+        ))
+    };
+    let (low, high) = (spline(0.0), spline(g));
+    let [t0, t1] = [0.1, 0.9];
+    // closed by lines at the height `y`
+    let along = |c: &Curve, t: f64, y: f64| {
+        let (p, q) = (c.point(t), c.point(t1));
+        let (a, b) = (Point3::new(q.x, y, 0.0), Point3::new(p.x, y, 0.0));
+        let edges = vec![
+            (c.clone(), [t, t1], [0, 1]),
+            (line(q, a), [0.0, 1.0], [1, 2]),
+            (line(a, b), [0.0, 1.0], [2, 3]),
+            (line(b, p), [0.0, 1.0], [3, 0]),
+        ];
+        let lp: Vec<_> = (0..4).map(|i| (i, Sense::Forward)).collect();
+        face_sheet(&[p, q, a, b], edges, &lp)
+    };
+    let under = along(&low, t0, -1.0);
+    // where the corner's foot is some 1.9 g along from the start, the corner itself over 2 g off
+    let speed = (low.point(t0 + 1e-6) - low.point(t0)) * 1e6;
+    let foot = 1.9 * g - g * speed.y / speed.length();
+    for (t, cuts) in [(0.5, 1), (t0 + foot / speed.length(), 0)] {
+        let beyond = along(&high, t, 3.0);
+        for sheets in [[&under, &beyond], [&beyond, &under]] {
+            for sewn in [false, true] {
+                let (body, report) = within(&sheets, 2.0 * g, sewn, u64::MAX).unwrap();
+                let got = (report.split.len(), report.joined.len(), body.edges().len());
+                assert_eq!(got, (cuts, cuts, 8), "{t} {sewn}");
+                for s in &report.split {
+                    let p = body.vertex(s.vertex).unwrap().point();
+                    assert!(p.distance(high.point(t)) < 1e-9, "{p:?}");
+                }
+            }
+            let (mut short, mut whole) = (0, 0);
+            for limit in limits() {
+                match within(&sheets, 2.0 * g, false, limit) {
+                    Ok((_, r)) if r.undecided() == 0 => {
+                        assert_eq!(r.split.len(), cuts, "{limit}");
+                        whole += 1;
+                    }
+                    Ok(_) | Err(StitchError::Exhausted { .. }) => short += 1,
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            assert!(short > 0 && whole > 0, "{short} {whole}");
+        }
+    }
+}
+
+/// Within `2 g` a cut is made only for a piece to join. Two unit cubes of six sheets each stand
+/// `g` apart, one moved along by a quarter, so that the edges of each lie beside the other's: all are
+/// joined within their own cube, and none is cut. Nor is a side where one corner of a square turned
+/// by 45 degrees stands before it.
+#[test]
+fn a_gap_wide_enough_ties_no_bodies_together() {
+    let g = 1.0 / 256.0;
+    let cube = |o: Vec3| {
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let side = |i: usize, far: f64| {
+            let (u, v) = (axes[(i + 1) % 3], axes[(i + 2) % 3]);
+            let c = Point3::ORIGIN + o + axes[i] * far;
+            quad([c, c + u, c + u + v, c + v])
+        };
+        (0..3)
+            .flat_map(|i| [side(i, 0.0), side(i, 1.0)])
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (cube(Vec3::ZERO), cube(Vec3::new(1.0 + g, 0.25, 0.0)));
+    let tip = Point3::new(0.5, 1.0 + g, 0.0);
+    let (l, r) = (Vec3::new(-0.5, 0.5, 0.0), Vec3::new(0.5, 0.5, 0.0));
+    let (flat, turned) = (
+        sheet(Vec3::ZERO),
+        quad([tip, tip + r, tip + l + r, tip + l]),
+    );
+    let boxes: Vec<&Brep> = a.iter().chain(&b).collect();
+    for (mut sheets, want, joined, solids) in [
+        (boxes, Want::Solid, 24, 2),
+        (vec![&flat, &turned], Want::Sheets, 0, 0),
+    ] {
+        for _ in 0..2 {
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let asked = Length::from_mm(2.0 * g);
+            let out = stitch_within(&sheets, asked, want, &mut cx).unwrap();
+            assert_eq!(
+                (out.report.split.len(), out.report.joined.len()),
+                (0, joined)
+            );
+            let body = &out.done.body;
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), solids);
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_proved(), "{found:?}");
+            sheets.reverse();
+        }
+    }
+}
+
+/// Within `2 g` a corner is near both long sides of a spike, `5 g` from its tip: it cuts the nearer
+/// one alone, for a cut in each would pinch the spike there. And of two corners `1.3 g` and `1.6 g`
+/// from one edge, too far from each other to be one, whose feet are `g / 10` apart, the nearer cuts it, for the piece
+/// between them would be shorter than the gap.
+#[test]
+fn a_corner_across_a_gap_cuts_one_edge_of_a_sheet_and_not_beside_another_cut() {
+    let g = 1.0 / 256.0;
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.1]].map(|[x, y]| Point3::new(x, y, 0.0));
+    let side = |i: usize| {
+        let (a, b) = (corners[i], corners[(i + 1) % 3]);
+        let line = Curve::Line(Line::new(a, b - a).unwrap());
+        (line, [0.0, 1.0], [i, (i + 1) % 3])
+    };
+    let lp: Vec<_> = (0..3).map(|i| (i, Sense::Forward)).collect();
+    let spike = face_sheet(&corners, (0..3).map(side).collect(), &lp);
+    let below = sheet(Vec3::new(5.0 * g - 1.0, -1.0 - g / 2.0, 0.0));
+    let flat = sheet(Vec3::ZERO);
+    let ahead = sheet(Vec3::new(0.5, 1.0 + 1.3 * g, 0.0));
+    let above = sheet(Vec3::new(0.5 + 0.1 * g, 1.0, 1.6 * g));
+    for (mut sheets, want) in [
+        (vec![&spike, &below], [2, 1, 8]),
+        (vec![&flat, &ahead, &above], [2, 1, 13]),
+    ] {
+        for _ in 0..2 {
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let asked = Length::from_mm(2.0 * g);
+            let out = stitch_within(&sheets, asked, Want::Sheets, &mut cx).unwrap();
+            let (split, joined) = (out.report.split.len(), out.report.joined.len());
+            assert_eq!([split, joined, out.done.body.edges().len()], want);
+            sheets.reverse();
+        }
+    }
 }
 
 /// #2386: facing sides of two edges each, 2^-13 apart at the middle and the top and half that at

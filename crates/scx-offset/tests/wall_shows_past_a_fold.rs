@@ -8,8 +8,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document};
+use scx_local::{LocalError, LocalRefusal, MoveRefusal};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -29,12 +30,17 @@ const BOTH: Folds = &[(-1.5, 0.2), (0.0, 0.4)];
 /// Folds a thousandth and a ten-thousandth of a millimetre before the corner.
 const NEAR: Folds = &[(-0.001, 0.2), (0.0, 0.4)];
 const NEARER: Folds = &[(-0.0001, 0.2), (0.0, 0.4)];
-/// A short ramp down, and level again.
+/// A short ramp up, or down, and level again.
+const RAMP: Folds = &[(-2.0, 0.5), (-1.0, 0.0)];
 const DIP: Folds = &[(-2.0, -0.5), (-1.0, 0.0)];
 /// Two folds close together: steeper up, and down and up.
 const STEEPER: Folds = &[(-1.5, 0.2), (-1.49, 0.4)];
 const NOTCH: Folds = &[(-1.5, -0.2), (-1.49, 0.3)];
 /// The second fold at the corner of the two walls.
+/// Two folds up, the second less steep: the first run of the roof lies above the last one gone on.
+const LESS: Folds = &[(-2.0, 0.5), (-1.0, 0.25)];
+/// Down from the corner of the two walls on, and up again.
+const GUTTER: Folds = &[(0.0, -0.2), (2.0, 0.3)];
 const CROWN: Folds = &[(-1.0, 0.2), (0.0, -0.2)];
 const SHORT_CROWN: Folds = &[(-0.01, 0.2), (0.0, -0.2)];
 const SHORT: Folds = &[(-0.01, 0.2), (0.0, 0.4)];
@@ -169,7 +175,7 @@ fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
 #[track_caller]
 fn moved(it: Move, at: f64) -> Option<f64> {
     let ways = [Way::PlanFirst, Way::SideFirst, Way::Wedge];
-    let made = ways.map(|way| moved_from(&body(it, way), it, at));
+    let made = ways.map(|way| moved_from(&body(it, way), it, at, 0.0));
     let same = |b: Option<f64>| match (made[0], b) {
         (Some(a), Some(b)) => (a - b).abs() < 1e-4,
         (a, b) => a.is_none() && b.is_none(),
@@ -178,36 +184,56 @@ fn moved(it: Move, at: f64) -> Option<f64> {
     made[0]
 }
 
+/// The same of one body. Where `end` is not 0 the end wall goes along x by it in the same move.
 #[track_caller]
-fn moved_from(body: &Brep, it: Move, at: f64) -> Option<f64> {
+fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
+    told_from(body, it, at, end).map(|told| told.0)
+}
+
+/// The same, and whether a face is said to run on past an end.
+#[track_caller]
+fn told_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<(f64, bool)> {
     let doc = Document::default();
     let mut draft = body.clone().edit();
     let there = Affine::translation(Vec3::new(at, at, at));
     draft.transform(&there, &doc).unwrap();
     let given = draft.finish(&doc).unwrap().0;
-    let out = if it.0 { -Vec3::Y } else { Vec3::Y };
-    let mut walls = given.faces().filter(|f| {
-        f.outward_flat()
-            .is_some_and(|(p, n)| (n - out).length() < 1e-9 && (p.y - at - 8.0).abs() < 1e-9)
-    });
-    let wall = walls.next().unwrap().id();
-    assert!(walls.next().is_none());
-    let by = Length::from_mm(if it.0 { -it.4 } else { it.4 });
-    let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let made = run(proofs, |cx| {
-            offset_faces(&given, &[(wall, by)], Join::Extend, cx)
+    let into = if it.0 { -1.0 } else { 1.0 };
+    let wall = |out: Vec3, stands: Vec3| {
+        let mut walls = given.faces().filter(|f| {
+            f.outward_flat().is_some_and(|(p, n)| {
+                let off = p.to_vec() - stands - Vec3::new(at, at, at);
+                (n - out * into).length() < 1e-9 && off.dot(out).abs() < 1e-9
+            })
         });
+        let wall = walls.next().unwrap().id();
+        assert!(walls.next().is_none());
+        wall
+    };
+    let by = |d: f64| Length::from_mm(d * into);
+    let mut asks = vec![(wall(Vec3::Y, Vec3::Y * 8.0), by(it.4))];
+    if end != 0.0 {
+        asks.push((wall(-Vec3::X, Vec3::X * it.1), by(-end)));
+    }
+    let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
+        let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
         let made = match made {
-            Ok(made) => made.body,
-            Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
+            Ok(made) => made,
+            Err(
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                | OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                    MoveRefusal::PassesEnd { .. },
+                ))),
+            ) => {
                 return None;
             }
             Err(e) => panic!("{it:?}: {e:?}"),
         };
         let to = RelAccuracy::new(1e-12).unwrap();
         let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
-        let size = volume(&made, to, scratch, budget, &Stop::new());
-        Some(size.unwrap().value)
+        let size = volume(&made.body, to, scratch, budget, &Stop::new());
+        let on = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
+        Some((size.unwrap().value, made.report.warnings.iter().any(on)))
     });
     assert_eq!(made[0].is_some(), made[1].is_some(), "{it:?}");
     made[1]
@@ -240,26 +266,33 @@ fn right_or_refused(it: Move, at: f64, off: f64) {
     }
 }
 
+#[track_caller]
+fn right(it: Move, at: f64, off: f64) {
+    assert!(moved(it, at).is_some(), "{it:?} is refused");
+    right_or_refused(it, at, off);
+}
+
+/// The edge that turns gives way to the one of the two faces that ended it (row PF12210).
 #[test]
-fn a_piece_that_shows_past_the_fold_is_right_or_refused() {
+fn a_wall_past_the_fold_where_a_piece_would_show_is_right() {
     for it in SHOWN {
-        right_or_refused(it, 0.0, 1e-6);
+        right(it, 0.0, 1e-6);
     }
 }
 
 #[test]
-fn a_piece_that_shows_is_seen_a_hundred_metres_out() {
+fn a_wall_goes_past_the_fold_a_hundred_metres_out() {
     for (fall, by) in [(0.12, 1.0), (0.3, 2.5)] {
-        right_or_refused((true, -12.0, fall, BOTH, by), 100_000.0, 1e-4);
+        right((true, -12.0, fall, BOTH, by), 100_000.0, 1e-4);
     }
 }
 
 #[test]
-fn a_piece_that_shows_is_seen_past_two_folds_close_together() {
-    for roof in [NEAR, NEARER] {
-        for by in [0.3, 2.5] {
-            right_or_refused((true, -12.0, 0.3, roof, by), 0.0, 1e-6);
-        }
+fn a_wall_goes_past_two_folds_close_together() {
+    for by in [0.3, 2.5] {
+        right((true, -12.0, 0.3, NEAR, by), 0.0, 1e-6);
+        // Here two corners lie nearly together.
+        right_or_refused((true, -12.0, 0.3, NEARER, by), 0.0, 1e-6);
     }
 }
 
@@ -280,16 +313,32 @@ fn a_wall_with_no_piece_that_shows_moves() {
     }
 }
 
+/// The edge turns back past the ramp's other end too. Its piece, taken with the ramp's plane alone, reaches
+/// under the level roof, where the ramp is not: nothing is wrong there, and the move is made.
 #[test]
-fn a_wall_past_a_short_dip_is_right_or_refused() {
+fn a_wall_moves_past_a_short_ramp() {
     for pocket in [false, true] {
-        right_or_refused((pocket, -12.0, 0.25, DIP, 0.9), 0.0, 1e-6);
+        for by in [0.15, 0.4, 0.9] {
+            for at in [0.0, 100.0] {
+                let it = (pocket, -12.0, 0.25, RAMP, by);
+                let (got, want) = (moved(it, at).unwrap(), by_hand(it));
+                assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// The other way round the piece at the same edge shows.
+#[test]
+fn a_wall_moves_past_a_short_dip() {
+    for pocket in [false, true] {
+        right((pocket, -12.0, 0.25, DIP, 0.9), 0.0, 1e-6);
     }
 }
 
 /// Past the second of two close folds the first run of the roof takes over from the short one between them.
 #[test]
-fn a_wall_past_two_close_folds_is_right_or_refused() {
+fn a_wall_moves_past_two_close_folds() {
     for pocket in [false, true] {
         for (fall, by) in [
             (0.12, 1.0),
@@ -299,7 +348,7 @@ fn a_wall_past_two_close_folds_is_right_or_refused() {
             (-0.3, -1.0),
         ] {
             for roof in [STEEPER, NOTCH] {
-                right_or_refused((pocket, -12.0, fall, roof, by), 0.0, 1e-6);
+                right((pocket, -12.0, fall, roof, by), 0.0, 1e-6);
             }
         }
     }
@@ -325,10 +374,388 @@ fn a_wall_past_a_fold_at_its_corner_is_right_or_refused() {
 
 /// Whichever way the pocket's tool is made: it came back 1.58 mm3 too small.
 #[test]
-fn a_pockets_wall_past_a_fold_at_its_corner_is_refused() {
+fn a_pockets_wall_goes_past_a_fold_at_its_corner() {
     for pocket in [false, true] {
         for by in [0.3, 1.0] {
-            assert!(moved((pocket, -12.0, 0.12, AT_CORNER, by), 0.0).is_none());
+            right((pocket, -12.0, 0.12, AT_CORNER, by), 0.0, 1e-6);
         }
     }
+}
+
+/// What is wrong past the second fold lies over the last run of the roof gone on, not under it.
+#[test]
+fn a_wall_goes_past_a_roof_that_levels_off() {
+    for pocket in [false, true] {
+        for (fall, by) in [(0.25, 0.9), (-0.25, -2.4)] {
+            right((pocket, -12.0, fall, LESS, by), 0.0, 1e-6);
+        }
+    }
+}
+
+/// One wall out and another in: there the body as given says nothing of what may be there.
+#[test]
+fn a_wall_moves_past_a_short_ramp_as_the_end_wall_moves_in() {
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            for roof in [RAMP, DIP, LESS] {
+                let it = (pocket, -12.0, 0.25, roof, 0.9);
+                let want = by_hand((pocket, -11.5, 0.25, roof, 0.9));
+                let got = moved_from(&body(it, way), it, 0.0, 0.5);
+                let right = got.is_some_and(|got| (got - want).abs() < 1e-6);
+                assert!(right, "{it:?}, {way:?}: {got:?} for {want}");
+            }
+        }
+    }
+}
+
+/// The wall moves in along the next one, past the fold at 2: the edge that turns is the next wall's with the
+/// roof, and a wedge of roof was left standing over the bar, of up to 112 mm3.
+#[test]
+fn a_wall_moves_in_past_a_fold_beside_the_next_wall() {
+    for pocket in [false, true] {
+        for by in [-7.9, -7.0, -6.5, -6.0, -2.0, -1.0, -0.2, -0.1, 0.3] {
+            let it = (pocket, -15.0, 0.12, GUTTER, by);
+            let (got, want) = (moved(it, 0.0).unwrap(), by_hand(it));
+            assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+        }
+    }
+}
+
+/// The same where the next wall leans out and the wall moves out.
+#[test]
+fn a_wall_moves_out_past_a_fold_beside_the_next_wall() {
+    const UP: Folds = &[(1.0, 1.2), (2.0, 0.0)];
+    const HAIR: Folds = &[(0.0, -0.2), (0.003, 0.3)];
+    for pocket in [false, true] {
+        for (fall, roof, by) in [(-0.25, UP, 0.675), (-0.3, HAIR, 2.5)] {
+            right((pocket, -12.0, fall, roof, by), 0.0, 1e-6);
+        }
+    }
+}
+
+/// What is left past the fold is as thick as the wall's way less the next wall's fall up to there. Thinner
+/// than the resolution it is no piece of the body; thicker, the edge there gives way to the next.
+#[test]
+fn a_piece_thinner_than_the_resolution_refuses_no_move() {
+    const LATE: Folds = &[(0.0, -0.2), (4.0, 0.5)];
+    const SOON: Folds = &[(0.0, -0.2), (1.0, 0.3)];
+    for pocket in [false, true] {
+        // Side view first, walls that lean so little are refused for another reason.
+        for (fall, by) in [(1e-6, -1.2e-5), (2e-6, -1.2e-5), (2e-6, -1.6e-5)] {
+            let it = (pocket, -15.0, fall, LATE, by);
+            let got = moved_from(&body(it, Way::PlanFirst), it, 0.0, 0.0).unwrap();
+            let want = by_hand(it);
+            assert!((got - want).abs() < 1e-4, "{it:?}: {got} for {want}");
+        }
+        for by in [-2e-5, -3e-5, -4e-5] {
+            right((pocket, -15.0, 5e-6, SOON, by), 0.0, 1e-6);
+        }
+    }
+}
+
+/// A dip and a ramp a few hundredths of a micron high, from -2 to -1. The wall passes both ends: over the dip
+/// a strip of it would be left, `h` high, and the bar 2.165 `h` too heavy.
+#[test]
+fn a_wall_past_a_dip_as_shallow_as_the_resolution_is_right_or_refused() {
+    for h in [1.1e-5, 2e-5, 3.9e-5, 8.1e-5] {
+        for (h, pocket) in [(h, false), (-h, false), (h, true), (-h, true)] {
+            let roof: Folds = Box::leak(Box::new([(-2.0, -h), (-1.0, 0.0)]));
+            // Out along a wall that leans in, and in along one that leans out.
+            for (fall, by) in [(0.12, 0.9), (-0.12, -0.9)] {
+                let it = (pocket, -15.0, fall, roof, by);
+                right_or_refused(it, 0.0, 2e-6);
+                assert!(by < 0.0 || moved(it, 0.0).is_some(), "{h}");
+            }
+        }
+    }
+}
+
+/// A bar 25 x 8 x 10 whose roof falls by 0.2 from the corner of its walls and rises by 0.3 from x = 2 on. The next
+/// wall leans by 0.12, so the moved one comes to that fold at 0.24: short of it, at it, past it, and far past it, where
+/// a bar 1.5 wide is left under the whole roof.
+#[test]
+fn a_wall_goes_in_up_to_a_fold_and_past_it() {
+    let far = (false, -15.0, 0.12, FALLS_AND_RISES, -6.5);
+    assert!((by_hand(far) - 384.0).abs() < 1e-9);
+    for pocket in [false, true] {
+        for by in [-0.2, -0.24, -0.3, -6.5] {
+            right((pocket, -15.0, 0.12, FALLS_AND_RISES, by), 0.0, 1e-6);
+        }
+    }
+}
+
+const FALLS_AND_RISES: Folds = &[(0.0, -0.2), (2.0, 0.3)];
+
+/// The wall trims the whole roof, also what rises again behind the fold (D201). Under that part a lip would
+/// stay, bounded by the falling slope run on. It goes, with the fold on either side of the corner; in the
+/// pocket past a move of 2.4 too, where the corner of the walls leaves the block. A fold a ten-thousandth of a
+/// millimetre short of the corner is refused: two corners lie nearly together there.
+#[test]
+fn a_wall_that_goes_in_under_a_roof_that_rises_again_leaves_no_lip() {
+    for x in [-0.1, -0.001, -2e-5, 2e-5, 1e-4, 0.001, 0.1] {
+        let roof: Folds = Box::leak(Box::new([(x, -0.2), (2.0, 0.3)]));
+        for pocket in [false, true] {
+            for by in [-1.3, -2.0, -2.3, -2.41, -6.0, -6.5, -7.9] {
+                let it = (pocket, -15.0, 0.12, roof, by);
+                if (0.0..=1e-4).contains(&x) {
+                    assert!(moved(it, 0.0).is_none(), "{it:?}");
+                } else {
+                    right(it, 0.0, 1e-6);
+                }
+            }
+            for by in [-0.2, 0.3] {
+                let it = (pocket, -15.0, 0.12, roof, by);
+                let (got, want) = (moved(it, 0.0).unwrap(), by_hand(it));
+                assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// The wall goes in past all of the next wall, whose corner with it leaves the block at the side from 2.4 on, or
+/// past a roof so steep that its plane run on leaves the block at the top. Behind both faces the wall's plane
+/// came out of the block again and bounded a piece of stock out there, of 540 mm3 at 6 and 700 at 6.5.
+#[test]
+fn a_wall_that_goes_in_past_the_next_one_builds_nothing_outside_the_block() {
+    const STEEP: Folds = &[(2e-5, -3.0), (2.0, 0.5)];
+    const LATER: Folds = &[(0.1, -3.0), (2.0, 0.5)];
+    const LEVEL: Folds = &[(2e-5, -3.0), (2.0, 0.0)];
+    const HIGH: Folds = &[(-0.5, 6.0), (2.0, 1.0)];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        for roof in [STEEP, LATER, LEVEL] {
+            for by in [-1.0, -2.0, -2.3, -2.6, -6.0, -6.5] {
+                let it = (true, -15.0, 0.12, roof, by);
+                let (got, want) = (moved_from(&body(it, way), it, 0.0, 0.0), by_hand(it));
+                let right = got.map(|got| (got - want).abs() < 1e-6);
+                // With the fold two zones from the corner it may be refused past the block's side.
+                let may = roof[0].0 < 1e-4 && by < -2.4;
+                assert!(
+                    right == Some(true) || may && right.is_none(),
+                    "{way:?} {it:?}: {got:?} for {want}"
+                );
+            }
+        }
+        for by in [-1.0_f64, -2.6, -6.5] {
+            let it = (true, -15.0, 0.12, HIGH, by);
+            // From x = 7 on that roof lies over the block's top, at 30.
+            let over = |x: f64| (x - 7.0) * (8.0 + by).min(8.0 - 0.12 * x);
+            let part =
+                |a: f64, b: f64| (b - a) / 6.0 * (4.0 * over(0.5 * (a + b)) + over(a) + over(b));
+            let bend = (-by / 0.12_f64).min(10.0);
+            let out = part(7.0, bend) + part(bend, 10.0);
+            let (got, want) = (moved_from(&body(it, way), it, 0.0, 0.0), by_hand(it) + out);
+            assert!(
+                got.is_some_and(|got| (got - want).abs() < 1e-6),
+                "{way:?} {it:?}: {got:?} for {want}"
+            );
+        }
+    }
+}
+
+/// The wall goes out over a step down in the roof, 7.6 deep, along a wall that leans out: the level roof runs on
+/// over it (D188), and that is said, whichever way the body is made.
+#[test]
+fn a_wall_that_goes_out_over_a_step_runs_on_and_says_so() {
+    const STEP: Folds = &[(0.1, -4.0), (2.0, 0.5)];
+    // The lip over x from 0.1 on is 0.5 - 0.12 x wide and as high as the roof has come down.
+    let lip = |x: f64| (0.5 - 0.12 * x) * (10.0 - height(STEP, x));
+    let part = |a: f64, b: f64| (b - a) / 6.0 * (lip(a) + 4.0 * lip(0.5 * (a + b)) + lip(b));
+    let lip = part(0.1, 2.0) + part(2.0, 0.5 / 0.12);
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            let it = (pocket, -15.0, -0.12, STEP, 0.5);
+            let (got, said) = told_from(&body(it, way), it, 0.0, 0.0).unwrap();
+            let want = by_hand(it) + if pocket { -lip } else { lip };
+            assert!(
+                (got - want).abs() < 1e-6 && said,
+                "{way:?} {it:?}: {got} for {want}, {said}"
+            );
+        }
+    }
+}
+
+/// The wall goes out past all of the next wall, 25 mm on for a wall that ends at 10, under a roof that rises
+/// past its fold. The wall ran on there to the back of the next one, a fin of 480 mm3, without a warning.
+#[test]
+fn a_wall_that_goes_out_past_all_of_the_next_one_leaves_no_fin() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            for by in [1.0, 1.5, 3.0] {
+                let it = (pocket, -15.0, -0.12, RISES, by);
+                let (got, want) = (moved_from(&body(it, way), it, 0.0, 0.0), by_hand(it));
+                assert!(
+                    got.is_some_and(|got| (got - want).abs() < 1e-6),
+                    "{way:?} {it:?}: {got:?} for {want}"
+                );
+            }
+        }
+    }
+}
+
+/// `body` less the outline from `span[0]` to `span[1]` high.
+fn less(body: &Brep, outline: &[[f64; 2]], span: [f64; 2]) -> Brep {
+    both(body, &prism(outline, Vec3::Z, span), BooleanOp::Subtract)
+}
+
+/// A second cavity above the pocket, one side of it on the plane of the pocket's next wall. It has no part in
+/// the move, on that plane or .01 off it: no fin is left, as without it.
+#[test]
+fn a_cavity_on_the_next_walls_plane_lets_no_fin_through() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    for [a, b] in [[-11.0, -8.0], [7.0, 10.0]] {
+        for off in [0.0, 0.01] {
+            let high = |x: f64| 8.0 + 0.12 * x + off;
+            let outline = [[a, 4.0], [b, 4.0], [b, high(b)], [a, high(a)]];
+            let size = 3.0 * (b - a) * (0.5 * (high(a) + high(b)) - 4.0);
+            for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+                for by in [1.0, 1.5, 3.0] {
+                    let it = (true, -15.0, -0.12, RISES, by);
+                    let given = less(&body(it, way), &outline, [23.0, 26.0]);
+                    let got = moved_from(&given, it, 0.0, 0.0);
+                    let (got, want) = (got.unwrap(), by_hand(it) - size);
+                    assert!(
+                        (got - want).abs() < 1e-6,
+                        "{way:?} {a} {off}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two bays in one block, their roofs and their next walls each on one plane. The wall of the first one moves:
+/// the second one, which starts at 12, stays as it is. Moved in by 2 the wall ran on to 16.7 and left 12.6 mm3 of
+/// stock standing in that bay.
+#[test]
+fn a_bay_on_the_same_planes_as_the_one_moved_stays_as_it_is() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    const STEEP: Folds = &[(2e-5, -3.0), (2.0, 0.5)];
+    const LATER: Folds = &[(0.1, -3.0), (2.0, 0.5)];
+    let moves = [
+        (-0.12, RISES, 0.5),
+        (-0.12, RISES, 1.0),
+        (0.12, STEEP, -1.0),
+        (0.12, STEEP, -1.4),
+        (-0.12, RISES, 1.5),
+        (-0.12, RISES, 3.0),
+        (0.12, STEEP, -2.0),
+        (0.12, STEEP, -6.0),
+        (0.12, STEEP, -6.5),
+        (0.12, LATER, -1.4),
+        (0.12, LATER, -2.0),
+        (0.12, LATER, -6.0),
+        (0.12, LATER, -6.5),
+    ];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        for (fall, roof, by) in moves {
+            let it = (true, -15.0, fall, roof, by);
+            let (a, b) = (12.0, 18.0);
+            let next = |x: f64| 8.0 - fall * x;
+            let plan = [[a, 3.0], [b, 3.0], [b, next(b)], [a, next(a)]];
+            let side = [
+                [a, 0.0],
+                [b, 0.0],
+                [b, height(roof, b)],
+                [a, height(roof, a)],
+            ];
+            let bay = both(
+                &prism(&plan, Vec3::Z, [-5.0, 60.0]),
+                &prism(&side, -Vec3::Y, [-60.0, 20.0]),
+                BooleanOp::Intersect,
+            );
+            let area = |x: f64| (next(x) - 3.0) * height(roof, x);
+            let size = (b - a) / 6.0 * (area(a) + 4.0 * area(0.5 * (a + b)) + area(b));
+            let given = both(&body(it, way), &bay, BooleanOp::Subtract);
+            let got = moved_from(&given, it, 0.0, 0.0);
+            let want = by_hand(it) - size;
+            let right = got.map(|got| (got - want).abs() < 1e-6);
+            // The fold two zones from the corner of the walls.
+            let may = roof[0].0.abs() < 1e-4 && by < -1.4;
+            assert!(
+                right == Some(true) || may && right.is_none(),
+                "{way:?} {it:?}: {got:?} for {want}"
+            );
+        }
+    }
+}
+
+/// Beside the edges that close, features that have no part in it: a cavity with one side on the next wall's plane, a
+/// block of its own, and a second bar, whose edges do not close. The move is right as without them.
+#[test]
+fn a_wall_goes_past_the_folds_beside_what_does_not_move() {
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        for by in [-0.3, -1.0, -6.5] {
+            let it = (true, -15.0, 0.12, FALLS_AND_RISES, by);
+            let outline = [[-11., 4.], [-8., 4.], [-8., 8.96], [-11., 9.32]];
+            let given = less(&body(it, way), &outline, [20.0, 23.0]);
+            let got = moved_from(&given, it, 0.0, 0.0).unwrap();
+            assert!((got - by_hand(it) + 46.26).abs() < 1e-6, "{it:?}: {got}");
+            let it = (false, -15.0, 0.12, FALLS_AND_RISES, by);
+            let apart = prism(&[[-3., 20.], [4., 20.], [4., 25.]], Vec3::Z, [2.0, 8.0]);
+            let given = both(&body(it, way), &apart, BooleanOp::Union);
+            let got = moved_from(&given, it, 0.0, 0.0).unwrap();
+            assert!((got - by_hand(it) - 105.0).abs() < 1e-6, "{it:?}: {got}");
+        }
+    }
+}
+
+/// The roof rises to x = 2, falls to 3 and rises again. The falling run goes up and closes where the first and the third
+/// meet, at x = 8, as the wall comes to that place: two edges that close at one corner, at the same part of the
+/// move or one a little before the other.
+#[test]
+fn two_edges_close_at_one_corner_in_either_order() {
+    const RIDGE: Folds = &[(0.0, 0.3), (2.0, -0.2), (3.0, 0.4)];
+    for pocket in [false, true] {
+        let into = if pocket { -1.0 } else { 1.0 };
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            let given = body((pocket, -15.0, 0.12, RIDGE, 0.0), way);
+            let find = |out: Vec3, stands: Vec3| {
+                let mut on = given.faces().filter(|f| {
+                    f.outward_flat().is_some_and(|(p, n)| {
+                        let off = (p.to_vec() - stands).dot(out);
+                        (n - out * into).length() < 1e-9 && off.abs() < 1e-9
+                    })
+                });
+                on.next().unwrap().id()
+            };
+            let long = 1.04_f64.sqrt();
+            let up = Vec3::new(0.2, 0.0, 1.0) / long;
+            let wall = find(Vec3::Y, Vec3::Y * 8.0);
+            let run = find(up, Vec3::new(2.0, 0.0, 10.6));
+            // At .6 of the move, and the run a part `late` of that later or sooner.
+            for late in [0.0, 1e-12, -1e-12, 1e-6, -1e-6, 1e-3, -1e-3] {
+                let lift = 3.0 / 0.6 * (1.0 - late);
+                let by = |d: f64| Length::from_mm(d * into);
+                let mut asks = [(wall, by(-0.96 / 0.6)), (run, by(lift / long))];
+                // The first run up to 8, the third from there on.
+                let it = (
+                    pocket,
+                    -15.0,
+                    0.12,
+                    &[(0.0, 0.3), (8.0, 0.4)][..],
+                    -0.96 / 0.6,
+                );
+                for _ in 0..2 {
+                    asks.reverse();
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let made = run_offset(&given, &asks, proofs);
+                        assert!(
+                            (made - by_hand(it)).abs() < 1e-6,
+                            "{way:?} {it:?} {late}: {made}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) -> f64 {
+    let made = run(proofs, |cx| offset_faces(body, asks, Join::Extend, cx)).unwrap();
+    let to = RelAccuracy::new(1e-12).unwrap();
+    let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
+    volume(&made.body, to, scratch, budget, &Stop::new())
+        .unwrap()
+        .value
 }

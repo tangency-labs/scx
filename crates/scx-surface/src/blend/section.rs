@@ -10,7 +10,8 @@
 //! - [`Section::Smooth`]: the Gⁿ section of the pin's generator (`super::section::form`), of
 //!   degree `3n + 1`, from the feet's jets to order `n` (`super::section::feet`), so that it
 //!   meets each support with contact of order `n + 1`. Its weight is the equal-area root
-//!   (`super::section::area`), proved, or the one giving the middle radius asked for.
+//!   (`super::section::area`), proved, or the one giving the middle radius asked for, or a
+//!   lead-in's closed form (`super::section::lead_in`).
 //!
 //! The weight is solved per (order, half angle) with no table and no cache in the
 //! definition; a [`SectionMemo`] the caller owns keeps one call's answers (R15).
@@ -32,6 +33,7 @@ mod area;
 mod cells;
 mod feet;
 pub(super) mod form;
+pub(super) mod lead_in;
 pub(crate) mod tay;
 #[cfg(test)]
 mod tests;
@@ -59,7 +61,8 @@ impl SectionCurve {
         self.weight
     }
 
-    /// For an equal-area section, the interval proved to hold the exact equal-area weight
+    /// For a section whose weight follows from its wedge ([`Fullness::EqualArea`],
+    /// [`Fullness::Unimodal`], [`Fullness::LeadIn`]), the interval proved to hold the exact weight
     /// (R16); [`SectionCurve::weight`] lies in it.
     #[must_use]
     pub const fn proved_weight(&self) -> Option<Ivl> {
@@ -111,6 +114,7 @@ impl SectionMemo {
     ) -> Option<[Ivl; cells::SERIES]> {
         match fullness {
             Fullness::Unimodal => return unimodal::weight_series(n, x),
+            Fullness::LeadIn(l) => return lead_in::weight_series(l.get(), x),
             Fullness::EqualArea => {}
             Fullness::MiddleRadius(_) => return None,
         }
@@ -157,6 +161,16 @@ impl SectionMemo {
         let w = area::equal_area_weight(n, u)?;
         self.roots.insert(key, (w.w, w.proved));
         Ok((w.w, w.proved))
+    }
+}
+
+/// How a Gⁿ section of `fullness` crosses between its supports.
+pub(crate) fn crossing_of(fullness: Fullness) -> form::Crossing {
+    match fullness {
+        Fullness::LeadIn(l) => lead_in::crossing(l.get()),
+        Fullness::EqualArea | Fullness::Unimodal | Fullness::MiddleRadius(_) => {
+            form::Crossing::Plain
+        }
     }
 }
 
@@ -327,13 +341,14 @@ fn circle(wedge: &Wedge) -> Result<NurbsCurve<3>, SectionError> {
     curve(2, knots, &points, Some(vec![1.0, h1, 1.0, h2, 1.0]))
 }
 
-/// The Gⁿ section of order `n` at weight `w` from the feet's jets.
+/// The Gⁿ section of order `n` and `crossing` at weight `w` from the feet's jets.
 fn smooth_curve(
     n: usize,
+    crossing: form::Crossing,
     w: f64,
     jets: &[[Vec3; feet::JETS]; 2],
 ) -> Result<NurbsCurve<3>, SectionError> {
-    let form = form::form(n, w);
+    let form = form::form_in(n, crossing, w);
     let [c1, c2] = jets;
     let [g1, g2] = &form.g;
     let points: Vec<Vec3> = form
@@ -401,6 +416,7 @@ fn smooth(
     let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
     onto_normal(n, &mut jets, normals);
+    let crossing = crossing_of(fullness);
     match fullness {
         Fullness::EqualArea => {
             let u = 0.5 * acos_clamped(x);
@@ -412,7 +428,7 @@ fn smooth(
                 },
             })?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: Some(proved),
             })
@@ -426,7 +442,21 @@ fn smooth(
                 },
             })?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
+                weight: Some(w),
+                proved: Some(proved),
+            })
+        }
+        Fullness::LeadIn(l) => {
+            let (w, proved) = lead_in::lead_in_weight(l.get(), x).map_err(|f| match f {
+                area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
+                area::WeightFailure::Undecided => SectionError::WeightUndecided {
+                    order,
+                    half_angle: 0.5 * acos_clamped(x),
+                },
+            })?;
+            Ok(SectionCurve {
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: Some(proved),
             })
@@ -434,7 +464,7 @@ fn smooth(
         Fullness::MiddleRadius(radius) => {
             let w = middle_weight(n, radius, &jets)?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: None,
             })
@@ -458,7 +488,8 @@ fn middle_weight(
     }
     // the radius less the one asked for, at w
     let gap = |w: f64| -> Result<f64, SectionError> {
-        let r = middle_radius(&smooth_curve(n, w, jets)?).ok_or(unreachable)?;
+        let curve = smooth_curve(n, form::Crossing::Plain, w, jets)?;
+        let r = middle_radius(&curve).ok_or(unreachable)?;
         Ok(r - want)
     };
     let mut hi = MIDDLE_TOP;

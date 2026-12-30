@@ -192,6 +192,75 @@ fn a_flat_corner_off_a_fading_sharp_edge_is_still_flagged() {
     }
 }
 
+/// Put both cuts of a periodic net through the middle of a quadrilateral.
+/// The face runs across the cuts. Its four sides stay straight, but moving
+/// the shared centre onto the line through its two lower neighbours makes
+/// the derivatives from below parallel at the net's upper corner.
+#[test]
+fn a_flat_corner_inside_a_sheet_is_still_found() {
+    use scx_brep::UvSide;
+    use scx_num::vector2d::Point2;
+
+    let sheet = finish(generate(Kind::QuadSheet, 0, 1).unwrap().draft);
+    let face = sheet.faces().next().unwrap();
+    let id = face.id();
+    let bounds = face.uv_box().unwrap();
+    let (a, m, b) = (bounds.min(), bounds.mid(), bounds.max());
+    let knots = |lo: f64, mid: f64, hi: f64| {
+        let period = 2.0 * (hi - lo);
+        let end = mid + period;
+        KnotVector::new(1, vec![mid, mid, hi, lo + period, end, end]).unwrap()
+    };
+    let mut points = Vec::new();
+    for x in [m.x, b.x, a.x, m.x] {
+        for y in [m.y, b.y, a.y, m.y] {
+            let uv = if x == m.x && y == m.y {
+                Point2::new(f64::midpoint(a.x, m.x), f64::midpoint(a.y, m.y))
+            } else {
+                Point2::new(x, y)
+            };
+            points.push(face.surface().point(uv).to_array());
+        }
+    }
+    let s = NurbsSurface::new(
+        knots(a.x, m.x, b.x),
+        knots(a.y, m.y, b.y),
+        Net::new(4, 4, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap()
+    .with_period(ParamAxis::V)
+    .unwrap();
+    let high = s.domain().max();
+    let mut draft = sheet.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(s));
+    let body = finish(draft);
+    let f = body.face(id).unwrap();
+    assert_eq!(scx_surface::flat_corner_params(f.surface()), [high]);
+    assert_eq!(f.contains_uv(high), Some(UvSide::Inside));
+    for scope in [Scope::Import, Scope::Full] {
+        let got: Vec<_> = flaws(&found(&body, scope))
+            .into_iter()
+            .filter(|(_, flaw, _)| matches!(flaw, Flaw::FlatCorner { .. }))
+            .collect();
+        assert_eq!(
+            got,
+            [(
+                id,
+                Flaw::FlatCorner {
+                    u_max: true,
+                    v_max: true
+                },
+                Basis::Sampled {
+                    owed: Owed::SurfaceHealth
+                }
+            )]
+        );
+    }
+}
+
 /// `b` checked under `scope` and `proofs` with `budget` units, in `scratch`.
 fn checked_in(
     b: &Brep,

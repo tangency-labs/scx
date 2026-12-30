@@ -240,7 +240,13 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
         let one = step(&body, 0, cx);
         let two = step(&one.body, 2, cx);
         let made = one.then(two);
-        let stop = Stop::new();
+        let (stop, doc) = (Stop::new(), cx.doc);
+        // The entry looks for a notched bevel as well.
+        let cuts = |asks: &[(FaceId, Goes)], m: &mut Meter<'_>| {
+            let (settings, mut scratch) = (Settings::new(), Scratch::new());
+            let cx = &mut Cx::new(doc, &settings, &mut scratch, m.stop, &NoTrace);
+            crate::notched_bevel::plain_cuts(&body, asks, m.budget, cx)
+        };
         for order in [
             [0, 1, 2],
             [0, 2, 1],
@@ -255,7 +261,7 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
                     &made,
                     &body,
                     &asks,
-                    Proofs::Prove,
+                    (Proofs::Prove, &mut |m| cuts(&asks, m)),
                     &mut Meter::new(budget, stop),
                 )
             };
@@ -317,7 +323,7 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
             &made,
             &body,
             &asks,
-            Proofs::Prove,
+            (Proofs::Prove, &mut |m| cuts(&asks, m)),
             &mut Meter::new(&mut all, &stop),
         )
         .unwrap();
@@ -421,7 +427,7 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
                 &made,
                 &body,
                 &asks,
-                Proofs::Prove,
+                (Proofs::Prove, &mut |_| Ok(BTreeSet::new())),
                 &mut Meter::new(budget, stop),
             )
         };

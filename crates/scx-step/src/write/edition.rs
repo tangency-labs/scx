@@ -117,6 +117,11 @@ pub enum Element {
         /// Which of those handed in.
         at: NetPlace,
     },
+    /// A no-splice area of a composite ply.
+    NoSpliceArea {
+        /// Its index in the supplied list of no-splice areas.
+        area: usize,
+    },
     /// A laminate table of the composite parts, with its layers
     /// ([`Composite::tables`](super::composite::Composite::tables)).
     Table {

@@ -17,7 +17,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{AskSize, Carried, Moves, Route, analytic};
+use super::{AskSize, Carried, Links, Moves, Route, analytic};
 use crate::error::OffsetError;
 use crate::margin::outward_sign;
 use crate::thin::outward_plane;
@@ -46,7 +46,7 @@ pub(super) fn passed(
     let mut out: Vec<Carried> = Vec::new();
     for c in carried
         .iter()
-        .filter(|c| !matches!(c.route, Route::Moved(_)))
+        .filter(|c| !matches!(c.route, Route::Moved(_) | Route::Stays(_)))
     {
         let Some((corners, ends)) = corners(body, c, asked) else {
             continue;
@@ -70,21 +70,28 @@ pub(super) fn passed(
             let Some(Surface::Cylinder(round)) = body.face(f).map(scx_brep::Face::surface) else {
                 continue;
             };
-            let mut linked = BTreeSet::new();
+            let (mut linked, mut split) = (Links::default(), BTreeSet::new());
             let read = analytic(
                 body,
                 f,
                 round.radius(),
-                (asked, Moves::Offset, &mut linked, (true, true)),
+                (
+                    asked,
+                    Moves::Offset,
+                    (&mut linked, &mut split),
+                    (true, true),
+                ),
                 cx,
             );
-            // (a face the read refuses, or one of a chain, is no clean round alone)
+            // (a face the read refuses, one of a chain or one beside a face in pieces is no clean round
+            // alone)
             let read = match read {
                 Err(e) if e.spent() => return Err(e),
                 read => read.ok().flatten(),
             };
             if let Some((supports, size @ AskSize::Radius(_), Section::Circle)) = read
                 && linked.is_empty()
+                && split.is_empty()
             {
                 out.push(Carried {
                     face: f,

@@ -114,6 +114,15 @@ impl FaceCells {
         self.seed.as_deref()
     }
 
+    /// A box holding every pcurve of loop `lp`, where a read or an edit has left one
+    /// ([`Boundary::loop_box`]): nothing is evaluated for it.
+    pub(crate) fn loop_box(&self, lp: usize) -> Option<Extent2d> {
+        match self.boundary.get() {
+            Some(b) => b.loop_box(lp),
+            None => self.seed()?.loop_box(lp),
+        }
+    }
+
     /// Whether an edit left a seed.
     #[cfg(test)]
     pub(crate) const fn is_seeded(&self) -> bool {

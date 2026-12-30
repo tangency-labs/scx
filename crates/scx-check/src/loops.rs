@@ -2285,7 +2285,12 @@ fn two<'a>(
         }
         return Ok(());
     }
-    if matches!(lies, Lies::Off) && (nested(a.curve, b.curve) || planes_part(a.curve, b.curve)) {
+    if matches!(lies, Lies::Off)
+        && (nested(a.curve, b.curve)
+            || planes_part(a.curve, b.curve)
+            || crosses_no_deeper((a.curve, [a.lo, a.hi]), b.curve, allowed)
+            || crosses_no_deeper((b.curve, [b.lo, b.hi]), a.curve, allowed))
+    {
         return Ok(());
     }
     if budget.charge(2).is_err() {
@@ -2663,6 +2668,53 @@ fn nested(a: &Curve, b: &Curve) -> bool {
     };
     let apart = (a.radius().mm() - b.radius().mm()).abs();
     apart > a.frame().origin().distance(b.frame().origin()) + written(a, b)
+}
+
+/// The farthest parameter [`crosses_no_deeper`] takes an arc's whole turns off at: the rounding of that is
+/// some ulps of the parameter, 1e-12 here, far below the 1e-9 the arc is asked wider by.
+const FAR_OUT: f64 = 1e3;
+
+/// Whether the arc `a` stays, on one side at least, within `allowed` of the whole circle `b` in its plane, so
+/// that no crossing of the two is deeper than that (the module's **Clear**). How far a point of
+/// `a` stands outside `b` runs one way between the two places where the centres' line meets `a`'s circle,
+/// so it is widest at one of those or at an end. Two rims that part by the resolution over a quarter turn
+/// of 1500 mm (PF12533) are told so at once, and by no number of boxes this search takes. Not asked of an
+/// arc more than [`FAR_OUT`] along its parameter.
+// perf: one closed form per pair of circles not nested nor in planes apart, two arcs' ends each.
+fn crosses_no_deeper((a, [lo, hi]): (&Curve, [f64; 2]), b: &Curve, allowed: f64) -> bool {
+    let (Curve::Circle(ca), Curve::Circle(cb)) = (a, b) else {
+        return false;
+    };
+    // Written so that a NaN declines.
+    if !(lo.abs() <= FAR_OUT && hi.abs() <= FAR_OUT) {
+        return false;
+    }
+    let (fa, fb) = (ca.frame(), cb.frame());
+    let (ra, rb) = (ca.radius().mm(), cb.radius().mm());
+    let (z, d) = (fa.z().as_vec(), fa.origin() - fb.origin());
+    // What the reading in one plane leaves out: the rounding, the planes' offset and their lean.
+    let lean = z.cross(fb.z().as_vec()).length() + 8.0 * f64::EPSILON;
+    let slack = 4.0 * written(ca, cb) + d.dot(z).abs() + 2.0 * lean * (ra + rb);
+    let past = |arm: Vec3| {
+        let rise = d.dot(d) + 2.0 * d.dot(arm);
+        rise / ((d + arm).length() + ra) + (ra - rb)
+    };
+    let [from, to] = [lo, hi].map(|t| past(a.point(t) - fa.origin()));
+    let (mut least, mut most) = (from.min(to), from.max(to));
+    let out = fmath::atan2(
+        ca.sense().sign() * d.dot(fa.y().as_vec()),
+        d.dot(fa.x().as_vec()),
+    );
+    let turn = 2.0 * core::f64::consts::PI;
+    // Asked a hair wider than the arc: one place too many only leaves the pair to the search.
+    let holds = |at: f64| at + turn * ((lo - 1e-9 - at) / turn).ceil() <= hi + 1e-9;
+    if holds(out) {
+        most = most.max(d.length() + (ra - rb));
+    }
+    if holds(out + core::f64::consts::PI) {
+        least = least.min((ra - d.length()).abs() - rb);
+    }
+    most + slack <= allowed || least - slack >= -allowed
 }
 
 /// How far a point of either circle may be from where its centre's coordinates and radius put it:

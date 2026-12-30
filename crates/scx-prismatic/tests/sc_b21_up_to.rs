@@ -31,7 +31,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
-use scx_prismatic::{FeatureError, Next, UpTo, UpToCause, extrude_to_next};
+use scx_prismatic::{FeatureError, MixedStart, Next, UpTo, UpToCause, extrude_to_next};
 
 fn doc() -> Document {
     Document::default()
@@ -121,6 +121,7 @@ fn up_to(profile: &Region, plane: Frame, stops: &[&Brep]) -> Result<Next, Featur
         profile,
         plane,
         reach: 200.0,
+        mixed: MixedStart::Refuse,
     };
     extrude_to_next(&up, stops, &mut cx)
 }

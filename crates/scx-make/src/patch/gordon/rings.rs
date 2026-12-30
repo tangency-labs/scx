@@ -604,10 +604,6 @@ fn seamed_within(
     if n > 0 {
         let along = |k: usize| get(k, 0).map_or(0.0, |x| x.1);
         ring_order.sort_by(|a, b| along(*a).total_cmp(&along(*b)));
-        // the first ring given stays first: the tube runs from it, or towards it
-        if ring_order.last() == Some(&0) {
-            ring_order.reverse();
-        }
         if let Some(&first) = ring_order.iter().find(|k| !is_point(**k)) {
             across_order.sort_by(|a, b| round(first, *a).total_cmp(&round(first, *b)));
         }

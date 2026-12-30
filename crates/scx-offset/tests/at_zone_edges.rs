@@ -13,10 +13,12 @@ use scx_brep::Brep;
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
 use scx_num::fmath::atan;
 use scx_num::vector3d::{UnitVec3, Vec3};
-use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces};
 use scx_surface::Plane;
 
-use crate::sc_b11::{extrude_in, extrude_xy, face_at, frame, mm, polygon, with_cx};
+use crate::sc_b11::{
+    block, cut, cylinder, extrude_in, extrude_xy, face_at, frame, mm, polygon, union, vol, with_cx,
+};
 
 /// The full check of a body built at the knife: a solid with nothing found and nothing left
 /// undecided (before PF3449 the riser's and the column's edges left `DegenerateEdge`
@@ -92,6 +94,332 @@ fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
             "move {name}"
         );
         assert_eq!(mv.report.warnings.is_empty(), stands, "move {name}");
+    }
+}
+
+/// A ridge one millimetre wide and high on a 20 by 10 bar, 10 deep (#2683).
+/// Moving both flanks at x = 10 used to lose the ridge with `FeatureRemoved`
+/// even at the resolution. Moving just one could lose it with `FaceUsedUp`.
+#[test]
+fn a_ridge_left_exactly_the_resolution_wide_stays() {
+    use scx_brep::op::{Removal, WarningKind};
+    use scx_brep::{Document, Entity};
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+
+    let bar = extrude_xy(
+        polygon(&[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ]),
+        0.,
+        10.,
+    );
+    let left = face_at(&bar, [10., 10.5, 5.]);
+    let right = face_at(&bar, [11., 10.5, 5.]);
+    let zone = bar.resolution().zone().mm();
+    let turn = Affine::rotation(Point3::new(0., 0., 0.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let shift = |x| Affine::translation(Vec3::new(x, 0., 0.));
+    for (name, map, share) in [
+        ("both", Affine::IDENTITY, 0.5),
+        ("right at zero", shift(-10.), 0.),
+        ("left turned far out", turn * shift(810.), 1.),
+        ("both turned", turn, 0.25),
+    ] {
+        let doc = Document::default();
+        let mut edit = bar.edit();
+        edit.transform(&map, &doc).unwrap();
+        let b = edit.finish(&doc).unwrap().0;
+        for k in [0.99, 1., 1.01] {
+            let case = format!("{name} at {k} zones");
+            let width = k * zone;
+            let (a, b_move) = (share * (1. - width), (1. - share) * (1. - width));
+            let asks: Vec<_> = [(left, mm(-a)), (right, mm(-b_move))]
+                .into_iter()
+                .filter(|(_, d)| d.mm() != 0.)
+                .collect();
+            let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let out = &made.body;
+            decided(&case, out);
+            let want = 2000. + if k < 1. { 0. } else { 10. * width };
+            let got = vol(out);
+            assert!((got - want).abs() < 1e-9, "{case}: {got} vs {want}");
+            if k < 1. {
+                assert_eq!(out.faces().len(), 6, "{case}");
+                for wall in [left, right] {
+                    assert!(
+                        made.report.warnings.iter().any(|w| {
+                            w.entity == Entity::Face(wall)
+                                && w.kind
+                                    == WarningKind::FeatureRemoved {
+                                        how: Removal::Collapsed,
+                                    }
+                        }),
+                        "{case}: {:?}",
+                        made.report.warnings
+                    );
+                }
+                let [loss] = out.removed() else {
+                    panic!("{case}: {:?}", out.removed())
+                };
+                assert_eq!(loss.how, Removal::Collapsed);
+                assert!(loss.bound >= 10. * width, "{case}: {loss:?}");
+            } else {
+                assert_eq!(out.faces().len(), 10, "{case}");
+                assert!(
+                    made.report.warnings.is_empty(),
+                    "{case}: {:?}",
+                    made.report.warnings
+                );
+                assert!(out.removed().is_empty(), "{case}");
+                // Each end of the crest has its own edge, in the requested place.
+                for z in [0., 10.] {
+                    let p = map.apply(Point3::new(10. + a, 11., z));
+                    let q = map.apply(Point3::new(11. - b_move, 11., z));
+                    let spans =
+                        |u: Point3, v: Point3| (u - p).length() < 1e-11 && (v - q).length() < 1e-11;
+                    assert!(
+                        out.edges().any(|e| {
+                            let (u, v) = (e.start().point(), e.end().point());
+                            (spans(u, v) || spans(v, u)) && ((u - v).length() - width).abs() < 1e-11
+                        }),
+                        "{case} at z = {z}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The ridge of [`a_ridge_left_exactly_the_resolution_wide_stays`] does not hang on what else is asked or how the bar
+/// was drawn: beside a round hole, with the bar's end moved too or named and left where it is, and with
+/// every plane made from corners of its own, turned. Just thinner it goes in each.
+#[test]
+fn a_ridge_stays_beside_a_hole_another_move_or_drawn_turned() {
+    let bar = |turn: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let place = move |[x, y]: [f64; 2]| [c * x - s * y, s * x + c * y];
+        let outline = [
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let body = extrude_xy(polygon(&outline.map(place)), 0., 10.);
+        let faces = [[10., 10.5], [11., 10.5], [20., 5.]].map(|p| {
+            let [x, y] = place(p);
+            face_at(&body, [x, y, 5.])
+        });
+        (body, faces)
+    };
+    let (plain, picks) = bar(0.);
+    let drill = cylinder([4., 5., -1.], [0., 0., 1.], 2., 12.);
+    let holed = cut(&plain, &drill);
+    let of_holed = [[10., 10.5, 5.], [11., 10.5, 5.], [20., 5., 5.]].map(|p| face_at(&holed, p));
+    let (turned, of_turned) = bar(0.7);
+    let round = 40. * core::f64::consts::PI;
+    for (name, body, [left, right, end], hole, moved) in [
+        ("hole", &holed, of_holed, round, None),
+        ("end still", &plain, picks, 0., Some(0.)),
+        ("end moved", &plain, picks, 0., Some(-3.)),
+        ("drawn turned", &turned, of_turned, 0., None),
+    ] {
+        let zone = body.resolution().zone().mm();
+        for k in [0.99, 1., 1.01] {
+            let case = format!("{name} at {k} zones");
+            let go = 0.5 * (1. - k * zone);
+            let mut asks = vec![(left, mm(-go)), (right, mm(-go))];
+            asks.extend(moved.map(|d| (end, mm(d))));
+            let made = with_cx(|cx| offset_faces(body, &asks, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            decided(&case, &made.body);
+            let stands = k >= 1.;
+            let lost = if stands { 0 } else { 4 };
+            let faces = body.faces().len() - lost;
+            assert_eq!(made.body.faces().len(), faces, "{case}");
+            assert_eq!(made.report.warnings.is_empty(), stands, "{case}");
+            let ridge = if stands { 10. * k * zone } else { 0. };
+            let want = 2000. + 100. * moved.unwrap_or(0.) - hole + ridge;
+            let got = vol(&made.body);
+            assert!((got - want).abs() < 1e-8, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+/// Two ridges narrowed by one call, in either order of the asks: both stay from the resolution up, and both go below.
+#[test]
+fn two_ridges_narrowed_at_once_stay_at_the_resolution() {
+    let bar = extrude_xy(
+        polygon(&[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [15., 10.],
+            [15., 11.],
+            [14., 11.],
+            [14., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ]),
+        0.,
+        10.,
+    );
+    let flanks = [10., 11., 14., 15.].map(|x| face_at(&bar, [x, 10.5, 5.]));
+    let zone = bar.resolution().zone().mm();
+    for widths in [[1., 1.], [1., 1.01], [5., 1.], [0.5, 0.5]] {
+        for back in [false, true] {
+            let case = format!("{widths:?} zones, backwards {back}");
+            let go = widths.map(|k| mm(-0.5 * (1. - k * zone)));
+            let mut asks: Vec<_> = flanks
+                .into_iter()
+                .zip([go[0], go[0], go[1], go[1]])
+                .collect();
+            if back {
+                asks.reverse();
+            }
+            let made = with_cx(|cx| offset_faces(&bar, &asks, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            decided(&case, &made.body);
+            let gone = widths.iter().filter(|&&k| k < 1.).count();
+            assert_eq!(made.body.faces().len(), 14 - 4 * gone, "{case}");
+            assert_eq!(made.report.warnings.is_empty(), gone == 0, "{case}");
+            let ridges: f64 = widths
+                .iter()
+                .filter(|&&k| k >= 1.)
+                .map(|k| 10. * k * zone)
+                .sum();
+            let got = vol(&made.body);
+            assert!((got - 2000. - ridges).abs() < 1e-8, "{case}: {got}");
+        }
+    }
+}
+
+/// A flank picked twice is refused by its name, whichever distance comes first, also
+/// where one is nothing or both are the same, and never moved by one of the two.
+#[test]
+fn a_flank_of_a_ridge_picked_twice_is_refused() {
+    let bar = extrude_xy(
+        polygon(&[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [15., 10.],
+            [15., 11.],
+            [14., 11.],
+            [14., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ]),
+        0.,
+        10.,
+    );
+    let [flank, other] = [10., 11.].map(|x| face_at(&bar, [x, 10.5, 5.]));
+    let zone = bar.resolution().zone().mm();
+    // Half the resolution is left, and all of it.
+    for d in [0.5 * zone - 1., zone - 1.] {
+        for [a, b] in [[-0.2, d], [d, -0.2], [d, d], [0., d], [d, 0.], [0., 0.]] {
+            let twice = [(flank, mm(a)), (flank, mm(b))];
+            let between = [twice[0], (other, mm(-0.)), twice[1]];
+            for asks in [&twice[..], &between] {
+                let made = with_cx(|cx| offset_faces(&bar, asks, Join::Extend, cx));
+                assert!(
+                    matches!(
+                        made,
+                        Err(OffsetError::Faces(OffsetFacesError::Repeated { face })) if face == flank
+                    ),
+                    "{asks:?}: {made:?}"
+                );
+            }
+        }
+    }
+}
+
+/// One flank shared by two ridges, both left exactly the resolution wide, with a taller block between them. The flank goes
+/// by the fraction of the ridge that asks for the larger correction, and the other ridge's own flank by its own, so
+/// that ridge is wider than either correction makes it: by less than twice the larger one.
+#[test]
+fn two_ridges_on_one_flank_are_a_rounding_wider_at_most() {
+    let floor = block([0., 0., 0.], [40., 10., 20.]);
+    let low = block([10., 10., 0.], [1., 1., 5.]);
+    let tall = block([10., 10., 5.], [25., 2., 10.]);
+    let high = block([10., 10., 15.], [10., 1., 5.]);
+    let b = [low, tall, high].iter().fold(floor, |b, t| union(&b, t));
+    let [flank, near, far] =
+        [[10., 11., 10.], [11., 10.5, 2.5], [20., 10.5, 17.5]].map(|p| face_at(&b, p));
+    let res = b.resolution();
+    let zone = res.zone().mm();
+    let off = zone
+        - scx_num::tol::least_apart_along(res, Vec3::X, [40., 12., 20.])
+            .unwrap()
+            .mm();
+    let mut asks = [(flank, -0.9), (near, zone - 0.1), (far, zone - 9.1)].map(|(f, d)| (f, mm(d)));
+    for _ in 0..2 {
+        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        decided("one flank", &made.body);
+        assert!(
+            made.report.warnings.is_empty(),
+            "{:?}",
+            made.report.warnings
+        );
+        assert_eq!(made.body.faces().len(), b.faces().len());
+        let got = vol(&made.body);
+        assert!((got - 8482. - 10. * zone).abs() < 1e-8, "{got}");
+        let widths = [0., 20.].map(|z| {
+            let on =
+                |p: &scx_num::vector3d::Point3| (p.z - z).abs() < 1e-9 && (p.y - 11.).abs() < 1e-9;
+            let xs = made
+                .body
+                .vertices()
+                .map(scx_brep::Vertex::point)
+                .filter(on)
+                .map(|p| p.x);
+            let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            hi - lo
+        });
+        // A correction is twice `off` at most, and here `off`; the rest is the rounding of these places.
+        for w in widths {
+            assert!(w >= zone && w < zone + 2. * off + 1e-14, "{widths:?} {off}");
+        }
+        assert!(widths[1] > zone + 1.5 * off, "{widths:?} {off}");
+        asks.reverse();
+    }
+}
+
+/// A known limit, as before #2683: where one move leaves two ridges on a shared flank exactly the resolution wide and
+/// uses up the step between their other flanks, both are lost, with warnings. By hand 4800.0002 is left.
+#[test]
+fn two_ridges_on_one_flank_go_with_the_step_between_them() {
+    let floor = block([0., 0., 0.], [24., 10., 20.]);
+    let low = block([10., 10., 0.], [1., 1., 20.]);
+    let high = block([11., 10., 10.], [2., 1., 10.]);
+    let b = union(&union(&floor, &low), &high);
+    let zone = b.resolution().zone().mm();
+    let flank = (face_at(&b, [10., 10.5, 5.]), mm(zone - 1.));
+    let upper = (face_at(&b, [13., 10.5, 15.]), mm(-2.));
+    for asks in [[flank, upper], [upper, flank]] {
+        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        decided("a step between", &made.body);
+        assert_eq!(made.body.faces().len(), 6);
+        assert!(!made.report.warnings.is_empty());
+        let got = vol(&made.body);
+        assert!((got - 4800.).abs() < 1e-9, "{got}");
     }
 }
 

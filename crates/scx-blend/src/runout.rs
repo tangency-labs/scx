@@ -58,6 +58,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Support;
 use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
+use crate::crease_end::EndSolid;
 use crate::end_sheet::{Sheet, SheetExit};
 use crate::flat::Halt;
 use crate::own_turn::OwnTurn;
@@ -717,7 +718,7 @@ struct Window {
     stop: f64,
     /// How far in the rail may be read where the scan finds nothing: its other end.
     inner: f64,
-    /// Row `PF7421`: the end's branch of the cylinder carried on past the vertex, where it is
+    /// Row `PF7421`: the end's branch of its round face carried on past the vertex, where it is
     /// certain ([`near_branch`]). The window then holds that crossing and no other.
     branch: Option<Branch>,
 }
@@ -1910,18 +1911,18 @@ pub(crate) fn end_surface_nearest(
 }
 
 /// Row `PF7421` (the pin's #34329): where leave `l` of `run`, at its end vertex `v`, crosses the
-/// far side of a cylinder whose arc turned back ([`near_branch`]), the run-out the rail has
+/// far side of a round end face whose arc turned back ([`near_branch`]), the run-out the rail has
 /// instead, as the end face and the side edge that turned back, whose end is carried on past the
 /// vertex; `None` for any other leave.
 ///
 /// The end face's edge on the rail's support leaves `v` away from the rail (the plate whose left
 /// side is an arc of more than half a turn, its bottom edge blended), so the rail met on that edge
-/// further on is met behind a lobe of the support that is no part of the end. The end is the
-/// cylinder carried on past `v` the other way. A trace too short to reach the far side runs out
+/// further on is met behind a lobe of the support that is no part of the end. The end is that
+/// face carried on past `v` the other way. A trace too short to reach the far side runs out
 /// there and ends so ([`crossing`]); this reads one that reached it the same way, so the end does
 /// not hang on how far the trace runs. The rail runs out where it left, and [`crossing`] reads its
 /// end about the near crossing alone. Where the run holds no point of the near side (a plate
-/// shorter than the cylinder is wide), the end is refused by name ([`crate::GeomError::RunOut`]),
+/// shorter than the round face is wide), the end is refused by name ([`crate::GeomError::RunOut`]),
 /// not cut behind the lobe.
 ///
 /// A leave past the chord's middle onto any other face is the same (row `PF7728`): a rail that
@@ -1976,7 +1977,7 @@ pub(crate) fn turned_away(
     Ok((!near).then_some((f, side)))
 }
 
-/// How the rail of [`near_branch`]'s family meets the end's cylinder.
+/// How the rail of [`near_branch`]'s family meets the end's cylinder, cone or ball.
 #[derive(Debug, Clone, Copy)]
 enum Meets {
     /// It passes through it.
@@ -1991,7 +1992,7 @@ enum Meets {
     },
 }
 
-/// The two points where a straight rail meets the cylinder an end face carries on
+/// The two points where a straight rail meets the round surface an end face carries on
 /// ([`near_branch`]), as distances along the blended edge from its end vertex.
 #[derive(Debug, Clone, Copy)]
 struct Branch {
@@ -2047,20 +2048,23 @@ impl Branch {
     }
 }
 
-/// Row `PF7421`: where rail `k` of `run` meets end face `f`'s cylinder carried on past `v`, for the
-/// one family in which that crossing is certain; `None` for every other end.
+/// Row `PF7421`: where rail `k` of `run` meets end face `f`'s cylinder, cone or ball carried on past
+/// `v` (a cone since issue 3389), for the one family in which that crossing is certain; `None` for
+/// every other end.
 ///
 /// The family: a straight edge between two planes, blended at one size all along, ending at `v` on
-/// a cylinder, whose edge `x` with the rail's support is curved and leaves `v` away from the rail.
-/// A net counts as the plane or the cylinder it is proved to be, the cylinder over its surface
-/// carried on as well ([`carried_cylinder`]), which is where the end is read.
+/// such a face, whose edge `x` with the rail's support is curved and leaves `v` away from the rail.
+/// A net counts as the plane or the round face it is proved to be, the round one over its surface
+/// carried on as well ([`carried_solid`]), which is where the end is read.
 ///
 /// Why the crossing is certain there: at a size growing from nothing to the asked one the rail is a
-/// line moving parallel to itself, from the edge to where it is. The inside of a cylinder is
+/// line moving parallel to itself, from the edge to where it is. The inside of a cylinder, a ball
+/// or one nappe of a cone is
 /// convex, so if the first and the last of these lines pass through it, all between do, and none
-/// touches the cylinder: each meets it once going in and once coming out, and the two
-/// never change places. The vertex is one of the two on the first line, so the end is the same one
-/// on the last. The first line is held to pass through the cylinder thinner by the body's accuracy,
+/// touches its wall: each meets it once going in and once coming out, and the two
+/// never change places. A line that goes into a cone and never comes out (steeper than its sides) is
+/// left out. The vertex is one of the two on the first line, so the end is the same one
+/// on the last. The first line is held to pass through the solid thinner by the body's accuracy,
 /// and for a net the last too, so neither the net's deviation nor the vertex's place can change which
 /// one it is. Where the first
 /// does and the last does not, the end is refused by name ([`Meets::Misses`]). For another
@@ -2084,7 +2088,7 @@ fn near_branch(
         || run.blend().supports().iter().any(|s| s.lead().is_some())
         || !matches!(
             body.face(f).map(scx_brep::Face::surface),
-            Some(Surface::Cylinder(_) | Surface::Nurbs(_))
+            Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Nurbs(_))
         )
     {
         return Ok(None);
@@ -2129,49 +2133,45 @@ fn near_branch(
             return Ok(None);
         }
     }
-    let Some(c) = carried_cylinder(body, f, budget, stop)? else {
+    let Some(solid) = carried_solid(body, f, budget, stop)? else {
         return Ok(None);
     };
-    // how far the cylinder may stand from the end face, and the vertex from it
+    // how far the solid's wall may stand from the end face, and the vertex from it
     let slack = 2.0 * approx.mm() + crate::chain::accuracy(body, side);
-    let (o, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
-    let across = |w: Vec3| w - axis * w.dot(axis);
-    let u = across(way);
-    let a = u.dot(u);
-    // half the way through the cylinder of radius `r` and its middle, along the edge from the
-    // vertex's own station, of the line through `p`
-    let chord = |p: Point3, r: f64| {
-        let w = across(p - o);
-        let b = w.dot(u);
-        let disc = b * b - a * (w.dot(w) - r * r);
-        (a > 0.0 && r > 0.0 && disc > 0.0).then(|| (-b / a, disc.sqrt() / a))
+    // half the way through the solid and its middle, along the edge from the vertex's own station,
+    // of the line through `p`
+    let chord = |p: Point3, solid: Option<EndSolid>| {
+        let [lo, hi] = solid?.chord(p, way)?;
+        (lo.is_finite() && hi.is_finite()).then_some((0.5 * (lo + hi), 0.5 * (hi - lo)))
     };
-    let r = c.radius().mm();
-    let off = across(vertex.point() - o).length() - r;
-    let Some((mid, _)) = chord(vertex.point(), r - slack) else {
+    let Some((mid, _)) = chord(vertex.point(), solid.thinner(slack)) else {
         return Ok(None);
     };
-    if off.is_nan() || off.abs() > slack || mid == 0.0 {
+    let off = solid.off(vertex.point());
+    if !off.is_some_and(|off| off.abs() <= slack) || mid == 0.0 {
         return Ok(None);
     }
-    // the rail's own line meets the end face's own cylinder or does not; a net is told from it only
+    // the rail's own line meets the end face's own surface or does not; a net is told from it only
     // as near as it is proved (a chamfer 1e-5 short of the limit builds on the cylinder itself)
     let own = body
         .face(f)
-        .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)));
-    let thinner = if own { 0.0 } else { slack };
-    let (Some(_), Some((m, half))) = (chord(beside, r - thinner), chord(beside, r)) else {
-        // `a > 0`: the vertex's own line, along the same way, passes through
-        let middle = (beside - vertex.point()).dot(way) - across(beside - o).dot(u) / a;
-        return Ok(Some(Meets::Misses {
+        .is_some_and(|x| !matches!(x.surface(), Surface::Nurbs(_)));
+    let thinner = if own {
+        Some(solid)
+    } else {
+        solid.thinner(slack)
+    };
+    let from = (beside - vertex.point()).dot(way);
+    let (Some(_), Some((m, half))) = (chord(beside, thinner), chord(beside, Some(solid))) else {
+        // the vertex's own line, along the same way, passes through, so there is such a place
+        return Ok(solid.deepest(beside, way).map(|t| Meets::Misses {
             vertex: vertex.point(),
             way,
-            middle,
+            middle: from + t,
         }));
     };
     // the vertex is where its line comes out (its middle behind it) or goes in
     let out = if mid < 0.0 { half } else { -half };
-    let from = (beside - vertex.point()).dot(way);
     Ok(Some(Meets::At(Branch {
         vertex: vertex.point(),
         way,
@@ -2405,20 +2405,25 @@ fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
     Some((e.surface, to))
 }
 
-/// The cylinder end face `f` is, carried on past the face: its own, or the one its net carried on
-/// ([`carried_on`]) is proved within the approximation tolerance of over the whole grown box.
+/// The solid of the cylinder, cone or ball end face `f` is, carried on past the face: its own, or
+/// the one its net carried on ([`carried_on`]) is proved within the approximation tolerance of over
+/// the whole grown box.
 /// `None` for any other face.
-fn carried_cylinder(
+fn carried_solid(
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<scx_surface::Cylinder>, Halt> {
+) -> Result<Option<EndSolid>, Halt> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    if let Surface::Cylinder(c) = face.surface() {
-        return Ok(Some(*c));
+    let round = |s: &Surface| match s {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => EndSolid::of(s),
+        _ => None,
+    };
+    if let Some(solid) = round(face.surface()) {
+        return Ok(Some(solid));
     }
     let (Some((net @ Surface::Nurbs(_), to)), Some(acc)) =
         (carried_on(face), Accuracy::new(body.resolution().approx()))
@@ -2427,10 +2432,8 @@ fn carried_cylinder(
     };
     match recognize(&net, &to, acc, budget, stop) {
         Ok(Some(Recognized {
-            surface: Surface::Cylinder(c),
-            deviation,
-            ..
-        })) if deviation <= acc.length() => Ok(Some(c)),
+            surface, deviation, ..
+        })) if deviation <= acc.length() => Ok(round(&surface)),
         Err(SurfaceError::Exhausted(x)) => Err(Halt::Exhausted(x)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),

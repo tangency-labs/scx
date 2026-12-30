@@ -42,7 +42,7 @@ use scx_nurbs::Approach;
 
 use crate::error::{LocalDefect, LocalError};
 use crate::fans::FanRefusal;
-use crate::part::{Ring, across, fans, split_ends, write_ends};
+use crate::part::{Ring, fans, split_ends, write_ends};
 use crate::remove::NoItems;
 use crate::runs_on::Meter;
 
@@ -174,7 +174,7 @@ fn parted(
     // read below: their sectors, the shells beside a pair, and their ways off the edge
     pay(3 * e.fins().len())?;
     let fins: Vec<Fin> = e.fins().collect();
-    let Some(pairs) = across(body, &fins, side == TouchSide::Material) else {
+    let Some(pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
         return Ok(None);
     };
     if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(body, e, &pairs, pay)? {

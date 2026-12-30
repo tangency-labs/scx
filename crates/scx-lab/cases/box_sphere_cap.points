@@ -597,7 +597,7 @@ point touch_round
   expect truth 7712.815612454 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_nurbs
-  note NURBS twin of touch_round: R = a sqrt 2, round 1: the rounds are cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs). The pin rolls the ball over each touch instead (74 faces, 7700.942482).
+  note NURBS twin of touch_round: R = a sqrt 2, round 1: the rounds are cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs). The pin refuses this form.
   row PF6451
   mode sample
   param R 14.142135623730951
@@ -609,11 +609,10 @@ point touch_round_nurbs
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
-  twin scx PF6451 verdict right=analytic
-  twin pin PF6451 verdict right=analytic
-  equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round), so a refusal is no answer; the pin's body there is wrong
+  expect truth 7712.815612454 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
+  twin scx PF6451 patches right=both
+  twin pin pin-round-at-the-arcs-touch-refused verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from both (issue 1086), each rim's round one torus there and a net for each of its four arcs here: 20 faces and 38; the pin's body from the analytic faces is wrong
 
 point touch_round_0_25
   note R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin rolls the ball over each touch instead (74 faces, 7719.685183); it refused until bce254529d.
@@ -631,7 +630,7 @@ point touch_round_0_25
   expect truth 7720.063541951 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_0_25_nurbs
-  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin refuses this form. scx refuses the twin (PF6451): its faces are no longer read as planes and a ball.
+  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin refuses this form.
   row PF6451
   mode sample
   param R 14.142135623730951
@@ -643,11 +642,10 @@ point touch_round_0_25_nurbs
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
-  twin scx PF6451 verdict right=analytic
+  expect truth 7720.063541951 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
+  twin scx PF6451 patches right=both
   twin pin pin-round-at-the-arcs-touch-refused verdict right=undecided
-  equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round_0_25), so a refusal is no answer
+  equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from both (issue 1086), each rim's round one torus there and a net for each of its four arcs here: 20 faces and 38
 
 point ball_12
   note R 12: 6 whole circles (closed form 6383.716272).

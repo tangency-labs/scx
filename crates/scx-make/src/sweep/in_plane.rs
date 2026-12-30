@@ -53,7 +53,7 @@ pub(super) fn named(
 /// profile (the pin's `path_starts_in` counts a start near the outline as in).
 #[must_use]
 pub(super) fn in_path_plane(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
-    let Some(start) = path.joints().next().map(|(p, ..)| piece_start(p)) else {
+    let Some(start) = path.joints().next().map(|(p, ..)| p.start()) else {
         return false;
     };
     let n = plane.z().as_vec();
@@ -103,12 +103,4 @@ pub(super) fn in_path_plane(profile: &Region, plane: &Frame, path: &Path, zone: 
             Ok(Place::Outside)
         );
     !starts_in
-}
-
-/// Where `piece` starts.
-fn piece_start(piece: &Piece) -> Point3 {
-    match *piece {
-        Piece::Line { from, .. } => from,
-        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
-    }
 }

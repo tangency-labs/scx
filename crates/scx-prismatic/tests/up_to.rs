@@ -25,7 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_prismatic::{Caused, FeatureError, Next, UpTo, UpToCause, extrude_to_next};
+use scx_prismatic::{Caused, FeatureError, MixedStart, Next, UpTo, UpToCause, extrude_to_next};
 use scx_testkit::bodies::made::{block, cylinder};
 
 type Out = Result<Next, FeatureError<UpToCause>>;
@@ -110,6 +110,7 @@ fn go_with(profile: &Region, reach: f64, stops: &[&Brep]) -> Out {
         profile,
         plane: plane(),
         reach,
+        mixed: MixedStart::Refuse,
     };
     let before: Vec<Brep> = stops.iter().map(|b| (*b).clone()).collect();
     let a = run(|cx| extrude_to_next(&up, stops, cx));

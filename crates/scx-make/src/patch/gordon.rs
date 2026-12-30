@@ -8,6 +8,15 @@
 //! NURBS form, as a patch side does, and may run either way: it is turned so its crossings
 //! rise.
 //!
+//! **Its side** (the pin's `build`). The surface's normal is `u x v`, with `v` the way the
+//! first v-curve given is drawn and `u` the way the u-curve it starts on is drawn. So the
+//! u-curves are placed in the order that v-curve meets them, and the v-curves in the order
+//! that u-curve does ([`placed`]); the other curves' directions, and the order they are listed
+//! in, change nothing. A curve collapsed to a point has no direction: the next one stands for
+//! it. With one curve in a direction, the other direction counts as `u` (the pin exchanges the
+//! families there), whichever list it was given in. The surface's `u` and `v` therefore follow
+//! the drawing, not the lists.
+//!
 //! **The crossings** are found here by subdividing both curves' parameters under interval
 //! enclosures of their points (`point_over` on [`Ivl`]): a pair of pieces whose boxes are
 //! further apart than the zone holds no crossing and is dropped. A pair over which the
@@ -171,9 +180,11 @@ pub struct GordonFaces {
 /// crossings are the curves, and for each curve the proved bound of its distance from the
 /// surface.
 ///
-/// The surface's `v = 0` side is `us[0]` and its `v = 1` side the last u-curve; its `u = 0`
-/// side is `vs[0]`, its `u = 1` side the last v-curve. Each curve runs whichever way its
-/// crossings rise.
+/// The surface's `v` runs as `vs[0]` is drawn and its `u` as the u-curve `vs[0]` starts on is
+/// drawn, and so its normal is `u x v` of those two (module docs, "Its side"): its `v = 0` side is
+/// that u-curve. Each other curve runs whichever way its crossings rise. With one curve in a
+/// direction, the other direction counts as `u`: given one u-curve, the surface's `u` runs along
+/// the v-curves and its `v` along the u-curve.
 ///
 /// # Errors
 ///
@@ -274,7 +285,8 @@ fn crossed_once(
 
 /// The Gordon surface of a family of one curve `one` across `sections` (two or more), the
 /// pin's network with one crossing curve (`network_params` with one crossing; module docs,
-/// "One curve across"). `swapped`: the sections are the v-curves and `one` the only u-curve.
+/// "One curve across"). `swapped`: the sections are the v-curves and `one` the only u-curve; the
+/// surface runs along the sections in `u` and along `one` in `v` either way ("Its side").
 fn lone(
     sections: &[PatchSide],
     one: &PatchSide,
@@ -292,22 +304,13 @@ fn lone(
     let one_id = if swapped { 0 } else { m };
     let pair = |k: usize| if swapped { (0, k) } else { (k, 0) };
     let across = form_of(one_id, one, zone, false, ArcForm::Exact)?;
-    // Each section turned to run as the one before (`loft_strands`' rule): one crossing gives
-    // no direction.
-    let mut forms: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
-    for (k, side) in sections.iter().enumerate() {
-        let mut form = form_of(id(k), side, zone, false, ArcForm::Exact)?;
-        if let Some(before) = forms.last() {
-            let [a0, a1] = super::ends(before)?;
-            let [b0, b1] = super::ends(&form)?;
-            if b0.distance(a0) + b1.distance(a1) > b1.distance(a0) + b0.distance(a1) {
-                form = form.reversed();
-            }
-        }
-        forms.push(form);
-    }
+    let given = sections
+        .iter()
+        .enumerate()
+        .map(|(k, side)| form_of(id(k), side, zone, false, ArcForm::Exact))
+        .collect::<Result<Vec<_>, PatchError>>()?;
     let (mut own, mut along) = (Vec::with_capacity(m), Vec::with_capacity(m));
-    for (k, c) in forms.iter().enumerate() {
+    for (k, c) in given.iter().enumerate() {
         let (u, v) = pair(k);
         let found = crossings(c, &across, zone, budget, stop)?
             .ok_or(PatchError::Refused(PatchRefusal::Touching { u, v }))?;
@@ -321,8 +324,22 @@ fn lone(
         own.push(unit_of(c, s));
         along.push(unit_of(&across, t));
     }
-    let order = order_along(&along);
-    let (forms, mut own) = (reordered(&forms, &order), reordered(&own, &order));
+    let order = rising(&along);
+    let mut own = reordered(&own, &order);
+    // The first section as it is drawn, each next one turned to run as the one before
+    // (`loft_strands`' rule): one crossing gives no direction.
+    let mut forms: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
+    for (mut form, s) in reordered(&given, &order).into_iter().zip(&mut own) {
+        if let Some(before) = forms.last() {
+            let [a0, a1] = super::ends(before)?;
+            let [b0, b1] = super::ends(&form)?;
+            if b0.distance(a0) + b1.distance(a1) > b1.distance(a0) + b0.distance(a1) {
+                form = form.reversed();
+                *s = 1.0 - *s;
+            }
+        }
+        forms.push(form);
+    }
     let u0 = crossed_once(&forms, &mut own, one_id, zone)?;
     let across = strand(across, reordered(&along, &order), one_id, zone)?;
     let v_at = across.own.clone();
@@ -437,7 +454,6 @@ fn lone(
         .ok_or(defect("the one curve's bound"))?;
     let section_bounds = bounds.get(..m).ok_or(defect("the sections' bounds"))?;
     let section_bounds = as_given(section_bounds, &order);
-    let surface = if swapped { surface.swapped() } else { surface };
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
     let (us, vs) = if swapped {
@@ -579,21 +595,205 @@ fn gordon_across_within(
         }
     }
     let (net, accuracy) = network_of(us, vs, [1, 1], *doc, budget, stop)?;
-    // A held curve is the first or last of its family as the curves are placed, too (the pin's
-    // `ConditionInside`).
-    for (family, order) in net.order.iter().enumerate() {
+    // Each face goes with its curve to the end the curve is placed at.
+    let across = placed_across(&net, across)?;
+    let (made, fit) = held_face(&net, accuracy, across, held, cx, budget, stop)
+        .map_err(|e| as_numbered(e, &net.order))?;
+    Ok(Made {
+        body: made.body,
+        faces: HeldGordonFaces {
+            face: made.faces.0,
+            us: made.faces.1,
+            vs: made.faces.2,
+            fit,
+            basis: held.then_some(Basis::Sampled {
+                owed: Owed::BoundaryContinuity,
+            }),
+        },
+    })
+}
+
+/// The faces `across` holds the first and last curves given of each family against, at the
+/// ends `net` places those curves: a held curve is the first or last of its family there too (the
+/// pin's `ConditionInside`), refused as [`PatchRefusal::Order`] otherwise.
+fn placed_across<'a>(
+    net: &Network,
+    across: [[Option<AcrossFace<'a>>; 2]; 2],
+) -> Result<[[Option<AcrossFace<'a>>; 2]; 2], PatchError> {
+    let mut out = [[None, None], [None, None]];
+    let (m, n) = (net.us.len(), net.vs.len());
+    for (family, ((ends, order), slots)) in
+        across.into_iter().zip(&net.order).zip(&mut out).enumerate()
+    {
         let last = order.len().saturating_sub(1);
-        for (e, i) in [0, last].into_iter().enumerate() {
-            let held = across
-                .get(family)
-                .and_then(|f| f.get(e))
-                .is_some_and(Option::is_some);
-            if held && order.get(i) != Some(&i) {
-                let id = held_curve(family, e, m, n);
-                return Err(PatchError::Refused(PatchRefusal::Order(id)));
-            }
+        for (e, (a, i)) in ends.into_iter().zip([0, last]).enumerate() {
+            let Some(a) = a else { continue };
+            let slot = if order.first() == Some(&i) {
+                slots.first_mut()
+            } else if order.last() == Some(&i) {
+                slots.last_mut()
+            } else {
+                None
+            };
+            let refused = || PatchError::Refused(PatchRefusal::Order(held_curve(family, e, m, n)));
+            *slot.ok_or_else(refused)? = Some(a);
         }
     }
+    Ok(out)
+}
+
+/// `e`, raised on a network's curves numbered as they are placed, naming them as they were
+/// given (`order` of each family; the u-curves counted first).
+fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
+    let [us, vs] = order;
+    let given = |i: usize| match i.checked_sub(us.len()) {
+        None => us.get(i).copied().unwrap_or(i),
+        Some(l) => us.len() + vs.get(l).copied().unwrap_or(l),
+    };
+    match e {
+        PatchError::Refused(r) => PatchError::Refused(match r {
+            PatchRefusal::PointHeld(i) => PatchRefusal::PointHeld(given(i)),
+            PatchRefusal::NotEdge { curve } => PatchRefusal::NotEdge {
+                curve: given(curve),
+            },
+            PatchRefusal::NotOpen { curve } => PatchRefusal::NotOpen {
+                curve: given(curve),
+            },
+            PatchRefusal::OffFace { curve } => PatchRefusal::OffFace {
+                curve: given(curve),
+            },
+            PatchRefusal::NoSide { curve } => PatchRefusal::NoSide {
+                curve: given(curve),
+            },
+            PatchRefusal::TurnsBack { curve } => PatchRefusal::TurnsBack {
+                curve: given(curve),
+            },
+            PatchRefusal::CrossNotTangent { curve } => PatchRefusal::CrossNotTangent {
+                curve: given(curve),
+            },
+            PatchRefusal::CrossCurvature { curve } => PatchRefusal::CrossCurvature {
+                curve: given(curve),
+            },
+            PatchRefusal::CreasedCorner { u, v, degrees } => PatchRefusal::CreasedCorner {
+                u: given(u),
+                v: given(v),
+                degrees,
+            },
+            PatchRefusal::StrengthFolds {
+                curve,
+                strength,
+                largest,
+            } => PatchRefusal::StrengthFolds {
+                curve: given(curve),
+                strength,
+                largest,
+            },
+            // Listed one by one, so that a new refusal with a number is looked at here. These
+            // name no curve, or are found before the curves are placed and name them as given,
+            // or are never raised on a network held against faces.
+            r @ (PatchRefusal::Gap { .. }
+            | PatchRefusal::Interval(_)
+            | PatchRefusal::Closed(_)
+            | PatchRefusal::Open(_)
+            | PatchRefusal::Count { .. }
+            | PatchRefusal::Curves { .. }
+            | PatchRefusal::Crossings { .. }
+            | PatchRefusal::Touching { .. }
+            | PatchRefusal::Order(_)
+            | PatchRefusal::CrossEndAndPartway
+            | PatchRefusal::CrossOppositeEnds { .. }
+            | PatchRefusal::MustStartOn { .. }
+            | PatchRefusal::PointMisplaced
+            | PatchRefusal::PointInside(_)
+            | PatchRefusal::Neighbours { .. }
+            | PatchRefusal::Neighbour(_)
+            | PatchRefusal::StrengthOutOfRange { .. }
+            | PatchRefusal::PastTolerance { .. }
+            | PatchRefusal::Domain(_)
+            | PatchRefusal::CornerDerivative { .. }
+            | PatchRefusal::Twist { .. }
+            | PatchRefusal::NoTangent { .. }
+            | PatchRefusal::ZeroAcross { .. }
+            | PatchRefusal::EndKnot { .. }
+            | PatchRefusal::AcrossAngle
+            | PatchRefusal::MatchSpec
+            | PatchRefusal::MatchPoints { .. }
+            | PatchRefusal::PointOutside(_)
+            | PatchRefusal::CrownMissesPoints { .. }) => r,
+        }),
+        PatchError::Unsupported(r) => PatchError::Unsupported(match r {
+            PatchUnsupported::AcrossFit { curve } => PatchUnsupported::AcrossFit {
+                curve: given(curve),
+            },
+            PatchUnsupported::CornerFit { u, v } => PatchUnsupported::CornerFit {
+                u: given(u),
+                v: given(v),
+            },
+            PatchUnsupported::StrengthNotProved {
+                curve,
+                strength,
+                largest,
+            } => PatchUnsupported::StrengthNotProved {
+                curve: given(curve),
+                strength,
+                largest,
+            },
+            // as above
+            r @ (PatchUnsupported::Weights
+            | PatchUnsupported::Centre
+            | PatchUnsupported::CentrePlane
+            | PatchUnsupported::Lead(_)
+            | PatchUnsupported::CurvedNeighbour(_)
+            | PatchUnsupported::CurvedSide(_)
+            | PatchUnsupported::BallSide(_)
+            | PatchUnsupported::ConeApex(_)
+            | PatchUnsupported::AcrossOrder
+            | PatchUnsupported::CurvatureBothWays
+            | PatchUnsupported::Rational(_)
+            | PatchUnsupported::RationalAcross
+            | PatchUnsupported::Kinked
+            | PatchUnsupported::NotHeightField
+            | PatchUnsupported::StandsAlong
+            | PatchUnsupported::MatchShort { .. }
+            | PatchUnsupported::PointsOff { .. }
+            | PatchUnsupported::IsoShort { .. }
+            | PatchUnsupported::IsoRimCorner { .. }
+            | PatchUnsupported::IsoStrays { .. }
+            | PatchUnsupported::IsoSingular
+            | PatchUnsupported::IsoLayout { .. }
+            | PatchUnsupported::CrownRoom
+            | PatchUnsupported::CrownLoop { .. }
+            | PatchUnsupported::Creased { .. }) => r,
+        }),
+        e @ (PatchError::Compatible(_)
+        | PatchError::Surface(_)
+        | PatchError::Fit(_)
+        | PatchError::Certificate(_)
+        | PatchError::Exhausted(_)
+        | PatchError::Stopped
+        | PatchError::Make(_)
+        | PatchError::Defect { .. }) => e,
+    }
+}
+
+/// The face of the network held against `across` (each family's faces at the ends its curves are
+/// placed at), as [`surface_face`] makes it; its refusals number the curves as placed.
+#[allow(clippy::type_complexity)]
+fn held_face(
+    net: &Network,
+    accuracy: Accuracy,
+    across: [[Option<AcrossFace<'_>>; 2]; 2],
+    held: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<
+    (
+        Made<(scx_brep::FaceId, Vec<SpanBound>, Vec<SpanBound>)>,
+        GordonFit,
+    ),
+    PatchError,
+> {
     // A point has no edge to hold against (the pin's `PointConditioned`).
     for (family, (strands, first)) in [(&net.us, 0), (&net.vs, net.us.len())]
         .into_iter()
@@ -611,24 +811,12 @@ fn gordon_across_within(
         }
     }
     let holds = Holds {
-        places: places(&net, &across)?,
+        places: places(net, &across)?,
         across,
         size: net.size()?,
         zone: accuracy.length().mm(),
     };
-    let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), cx, budget, stop)?;
-    Ok(Made {
-        body: made.body,
-        faces: HeldGordonFaces {
-            face: made.faces.0,
-            us: made.faces.1,
-            vs: made.faces.2,
-            fit,
-            basis: held.then_some(Basis::Sampled {
-                owed: Owed::BoundaryContinuity,
-            }),
-        },
-    })
+    surface_face(net, accuracy, held.then_some(&holds), cx, budget, stop)
 }
 
 /// What a held network holds: the faces beside the first and last curve of each family
@@ -1313,17 +1501,7 @@ fn network(
             *slot = pair;
         }
     }
-    // Each family in its order along the first curve of the other that is no point; at a point
-    // the curves across have no order.
-    let first = |points: &[bool]| points.iter().position(|p| !p);
-    let u_order = order_along(&first(&pv).map_or_else(Vec::new, |l| {
-        pairs.iter().filter_map(|r| r.get(l).map(|p| p.1)).collect()
-    }));
-    let v_order = order_along(
-        &first(&pu)
-            .and_then(|k| pairs.get(k))
-            .map_or_else(Vec::new, |r| r.iter().map(|p| p.0).collect()),
-    );
+    let [u_order, v_order] = placed(&pairs, &pu, &pv);
     let (cu, dv) = (reordered(cu, &u_order), reordered(dv, &v_order));
     let (pu, pv) = (reordered(&pu, &u_order), reordered(&pv, &v_order));
     let pairs: Vec<Vec<(f64, f64)>> = reordered(&pairs, &u_order)
@@ -1451,22 +1629,30 @@ fn network(
     })
 }
 
-/// The curves of a family in their order along a curve that crosses them at `along` (the pin's
-/// `build`, which orders each family along the first curve of the other): as given where they
-/// already rise or fall, else rising, or falling where that keeps the first given before the
-/// last.
-fn order_along(along: &[f64]) -> Vec<usize> {
+/// The order each family is placed in (module docs, "Its side"; the pin's `build`): the u-curves
+/// rising along the first v-curve given, as it is drawn, then the v-curves rising along the
+/// first of the u-curves so placed, as that is drawn. `pairs[k][l]` holds where u-curve `k` and
+/// v-curve `l` cross, on each; a curve collapsed to a point (`pu`, `pv`) has no order along it
+/// and is passed over.
+fn placed(pairs: &[Vec<(f64, f64)>], pu: &[bool], pv: &[bool]) -> [Vec<usize>; 2] {
+    let along_v = pv.iter().position(|p| !p).map_or_else(Vec::new, |l| {
+        pairs.iter().filter_map(|r| r.get(l).map(|p| p.1)).collect()
+    });
+    let u_order = rising(&along_v);
+    let along_u = u_order
+        .iter()
+        .find(|k| pu.get(**k) == Some(&false))
+        .and_then(|k| pairs.get(*k))
+        .map_or_else(Vec::new, |r| r.iter().map(|p| p.0).collect());
+    let v_order = rising(&along_u);
+    [u_order, v_order]
+}
+
+/// The curves that cross another at `along` in their order along it.
+fn rising(along: &[f64]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..along.len()).collect();
-    let runs =
-        |by: fn(&f64, &f64) -> bool| along.windows(2).all(|w| matches!(w, [a, b] if by(a, b)));
-    if runs(f64::lt) || runs(f64::gt) {
-        return order;
-    }
     let at = |k: &usize| along.get(*k).copied().unwrap_or(0.0);
     order.sort_by(|a, b| at(a).total_cmp(&at(b)));
-    if at(&0) > at(&along.len().saturating_sub(1)) {
-        order.reverse();
-    }
     order
 }
 

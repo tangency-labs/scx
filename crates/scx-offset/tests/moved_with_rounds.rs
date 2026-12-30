@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_local::{LocalError, Motion, move_faces};
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
@@ -253,10 +253,14 @@ fn a_round_on_an_outside_edge_stays_beside_one_that_goes() {
     assert!(sound(&done.body, want), "{} not {want}", vol(&done.body));
 }
 
+const fn on_net(f: &scx_brep::Face<'_>) -> bool {
+    matches!(f.surface(), Surface::Nurbs(_))
+}
+
 /// t2 1381D: a pocket's floor goes out through the back, and what is left of its rounds is a ledge about
-/// the hole. With nets and promotion off no plane is handed back for one: the move is refused as passing
-/// a net. The floor of a round bore, whose round no space is swept beside, is refused as on main; on
-/// nets and with either setting it is no other body.
+/// the hole. With nets and promotion off no plane is handed back for one: each is on its net again (issue
+/// #1252); the walls of the way out are new faces, on planes. The floor of a round bore, whose round no
+/// space is swept beside, is refused as on main; on nets and with either setting it is no other body.
 #[test]
 fn a_floor_out_through_the_back_hands_back_no_plane_for_a_net() {
     let floors = [
@@ -277,16 +281,15 @@ fn a_floor_out_through_the_back_hands_back_no_plane_for_a_net() {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let by = Motion::Translate(Vec3::new(0.0, 0.0, -d));
                 match (move_faces(was, &[floor], by, &mut cx), less) {
-                    (Ok(done), Some(less)) if !(nets && kept) => {
+                    (Ok(done), Some(less)) => {
                         let want = vol(&plain) - less;
                         assert!(sound(&done.body, want), "{name}: {}", vol(&done.body));
+                        for f in was.faces().filter(|f| kept && on_net(f)) {
+                            let left = done.changes.faces.kept(f.id());
+                            let mut left = left.iter().filter_map(|g| done.body.face(*g));
+                            assert!(left.all(|g| on_net(&g)), "{name}: {:?}", f.id());
+                        }
                     }
-                    (
-                        Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesAsNet {
-                            faces,
-                        }))),
-                        Some(_),
-                    ) if nets && kept => assert_eq!(faces, [floor], "{name}"),
                     (Err(LocalError::Refused(_)), None) => {}
                     (made, _) => panic!("{name}: {:?}", made.map(|d| vol(&d.body))),
                 }

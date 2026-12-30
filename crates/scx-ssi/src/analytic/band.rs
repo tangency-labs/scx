@@ -24,6 +24,11 @@
 //! and carried as the curve's `near` with their rounding. The coincident piece is the band
 //! between the two ends' angles on each wall, by the heights both extents share, split at
 //! each wall's own seam.
+//!
+//! Two bars end to end share one height and no wall: there is no strip for a band to be one place
+//! over, only the two rims, which cross at the crossing itself (PF12533). So a band needs a shared
+//! height no thinner than the tolerance ([`shared_heights`]); with less the crossings stay plain,
+//! at any distance of the axes.
 
 use std::f64::consts::{PI, TAU};
 
@@ -292,9 +297,28 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
     (x0.min(x1), x0.max(x1))
 }
 
+/// The heights both extents share, on each wall; `None` where that is undecided. A wall's
+/// strip thinner than the tolerance is no band: two bars end to end, or past each other's ends by
+/// less than the tolerance, meet in their rims alone.
+fn shared_heights(ra: &Revolution, rb: &Revolution, tol: f64, delta: f64) -> Option<Vec<Span1>> {
+    let (shift, _) = on_axis(&ra.axes, rb.axes.o);
+    let height = Map1 {
+        s: rb.axes.z.dot(ra.axes.z).signum(),
+        shift,
+        turns: false,
+    };
+    spans(ra.along, rb.along, height, tol, tol + delta)
+}
+
+/// Whether one of the `heights` two walls share ([`shared_heights`]) is a strip of them, no
+/// thinner than the tolerance.
+fn a_strip(heights: &[Span1], tol: f64) -> bool {
+    heights.iter().any(|s| s.width() >= tol)
+}
+
 /// Whether `p`, a point of `a`'s cross-section (in `a`'s axes) on both walls, lies in a band
-/// [`bands`] makes of the same crossings: the pair is not [`resolved`], and `p`'s angle on
-/// `a` is within the band about a crossing under the bar. An edge of either wall crossing the
+/// [`bands`] makes of the same crossings: the pair shares [a strip](a_strip) of its walls and is not
+/// [`resolved`], and `p`'s angle on `a` is within the band about a crossing under the bar. An edge of either wall crossing the
 /// other wall there meets it at no determined place: the walls are one surface over the band
 /// (PF670 edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2).
 pub(super) fn holds(
@@ -306,6 +330,9 @@ pub(super) fn holds(
     delta: f64,
     p: Point2,
 ) -> bool {
+    if !shared_heights(ra, rb, tol, delta).is_some_and(|h| a_strip(&h, tol)) {
+        return false;
+    }
     if resolved(
         r1,
         r2,
@@ -347,13 +374,6 @@ pub(super) fn bands(
         curves: Vec::new(),
         plain: Vec::new(),
     };
-    let dir = rb.axes.z.dot(ra.axes.z).signum();
-    let (h, _) = on_axis(&ra.axes, rb.axes.o);
-    let height = Map1 {
-        s: dir,
-        shift: h,
-        turns: false,
-    };
     let mut vs: Option<Vec<Span1>> = None;
     let za = ra.axes.z;
     let angle_a = |p: Point2| fmath::atan2(p.y, p.x);
@@ -391,11 +411,15 @@ pub(super) fn bands(
             continue;
         };
         if vs.is_none() {
-            vs = Some(spans(ra.along, rb.along, height, tol, tol + delta)?);
+            vs = Some(shared_heights(ra, rb, tol, delta)?);
         }
         let heights = vs.as_deref().unwrap_or(&[]);
         if heights.is_empty() {
             // The extents share no heights: nothing of the pair meets here.
+            continue;
+        }
+        if !a_strip(heights, tol) {
+            out.plain.push(i);
             continue;
         }
         // `a`'s band, cut where either wall's seam falls in it; each cut's angle on `b` is
@@ -469,6 +493,11 @@ pub(super) fn bands(
 
 #[cfg(test)]
 mod tests {
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Cylinder;
+
     use super::*;
 
     #[test]
@@ -598,5 +627,34 @@ mod tests {
         let near = Point2::new(0.0, 1.5e-7);
         assert!(!resolved(1.0, 1.0, near, tol, 0.0, None));
         assert!(!resolved(1.0, 1.0, near, tol, 0.0, Some(&[[1.0, 2.0]])));
+    }
+
+    #[test]
+    fn a_band_needs_a_strip_of_both_walls() {
+        // Two bars of radius 12, their axes 1.5 tolerances apart (PF12533): the crossing at a
+        // quarter turn is in a band where they share the walls' height, and is the rims' own where
+        // they stand end to end, or run past each other's ends by less than the tolerance.
+        let (r, d, tol) = (12.0, 1.5e-5, 1e-5);
+        let c = Point2::new(d, 0.0);
+        let q = Point2::new(0.5 * d, r);
+        let bar = |x: f64, lo: f64, hi: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, lo), Vec3::Z, Vec3::X).unwrap();
+            let s =
+                Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+            let e = Extent2d::from_bounds(0.0, 0.0, TAU * r, hi - lo).unwrap();
+            Revolution::of(&s, &e).unwrap()
+        };
+        let a = bar(0.0, 0.0, 30.0);
+        for (lo, banded) in [
+            (30.0, false),
+            (30.0 - 0.5 * tol, false),
+            (30.0 + 0.5 * tol, false),
+            (30.0 - 2.0 * tol, true),
+            (0.0, true),
+        ] {
+            let b = bar(d, lo, 60.0);
+            let at = holds((&a, r), (&b, r), c, &[q], tol, 0.0, q);
+            assert_eq!(at, banded, "from {lo}");
+        }
     }
 }

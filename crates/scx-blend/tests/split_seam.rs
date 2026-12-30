@@ -564,15 +564,13 @@ fn a_rail_that_touches_a_torus_s_equator_is_joined_to_it() {
 }
 
 /// A rail that crosses both of a torus's seams with their corner just outside it: the wall
-/// between the corner and the rail hangs on the rest only across the seams, so no cut along
-/// them leaves one face, and the round is refused by name, never returned uncut.
+/// between the corner and the rail hangs on the rest only across the seams. Three of the four
+/// stretches from the corner stay and one goes, so the face is one (row PF12387; refused before).
 #[test]
-fn a_rail_that_cuts_a_torus_s_corner_off_is_refused() {
+fn a_rail_beside_a_torus_s_corner_leaves_one_face() {
     let (case, b) = torus_case(4.5, (12.0, 1.5), &[]);
-    let refused = case
-        .blended(&b, Size::Radius(mm(1.0)), Section::Circle)
-        .expect_err("refused");
-    assert!(refused.starts_with("SeamUndecided"), "{refused}");
+    let out = case.round(&b, 1.0);
+    case.assert_right(&out, case.truth(1.0));
 }
 
 /// The split seam at 2000 times the size.

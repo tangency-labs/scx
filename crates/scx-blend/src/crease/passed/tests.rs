@@ -92,7 +92,11 @@ fn passed_at(
     let body = wall(pieces);
     let rounded = edge(&body, 0.0, 0.0);
     let face = between(&body, rounded, edge(&body, 0.0, -pieces[0].0));
-    let from = Rounded { rounded, left: &[] };
+    let from = Rounded {
+        edge: rounded,
+        left: &[],
+        beside: &[],
+    };
     let x = passed(&body, face, from, &reached(far), TOL, budget, stop)?;
     Ok(x.map(|x| body.edge(x).unwrap().start().point().y))
 }
@@ -151,7 +155,11 @@ fn no_halt_clears_the_named_face_at_its_last_candidate() {
         let [top, split, foot] = [0.0, -10.0, -20.0].map(|y| edge(&body, 0.0, y));
         let rounded = if turned { foot } else { top };
         let face = between(&body, rounded, split);
-        let from = Rounded { rounded, left: &[] };
+        let from = Rounded {
+            edge: rounded,
+            left: &[],
+            beside: &[],
+        };
         let (hit, used) = halts(|b, s| first(&body, face, from, b, s));
         assert_eq!(hit, Some(split));
         // nothing is read past it: a use each, then up to three for each edge up to the hit
@@ -169,7 +177,11 @@ fn no_halt_clears_the_named_face_at_its_last_candidate() {
     assert!(last > 0, "the smooth edge is never the last asked");
     let body = wall(&[(20.0, 0.0)]);
     let [rounded, foot] = [0.0, -20.0].map(|y| edge(&body, 0.0, y));
-    let from = Rounded { rounded, left: &[] };
+    let from = Rounded {
+        edge: rounded,
+        left: &[],
+        beside: &[],
+    };
     let face = between(&body, rounded, foot);
     assert_eq!(halts(|b, s| first(&body, face, from, b, s)).0, None);
 }
@@ -329,6 +341,7 @@ fn no_halt_clears_a_plans_round() {
         note: None,
         arcs: Vec::new(),
         across: Vec::new(),
+        beside: Vec::new(),
     };
     let asks = [BlendAsk {
         edges: vec![rounded],

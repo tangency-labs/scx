@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{AskSize, Carried, Moves, Route, analytic, feet};
+use super::{AskSize, Carried, Links, Moves, Route, analytic, feet};
 use crate::error::OffsetError;
 use crate::thin::outward_plane;
 
@@ -59,7 +59,7 @@ fn feet_on(
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
     for c in carried
         .iter()
-        .filter(|c| !matches!(c.route, Route::Moved(_)))
+        .filter(|c| !matches!(c.route, Route::Moved(_) | Route::Stays(_)))
     {
         let beside = feet::beside(body, c.face, (&mut *balance, cx.stop))?;
         near.extend(beside.into_iter().filter(|g| !c.supports.contains(g)));
@@ -93,14 +93,15 @@ fn feet_on(
         };
         let read = match surface {
             Surface::Torus(t) => {
-                let mut linked = BTreeSet::new();
-                let how = (asked, Moves::Offset, &mut linked, (true, true));
+                let (mut linked, mut split) = (Links::default(), BTreeSet::new());
+                let marks = (&mut linked, &mut split);
+                let how = (asked, Moves::Offset, marks, (true, true));
                 match analytic(body, g, t.minor(), how, cx) {
                     Err(e) if e.spent() => return Err(e),
-                    Ok(Some((on, size, section))) if linked.is_empty() => {
+                    Ok(Some((on, size, section))) if linked.is_empty() && split.is_empty() => {
                         stands(body, on).then_some((on, size, section))
                     }
-                    // (a face the read refuses, or one of a chain, is no clean foot alone)
+                    // (a face the read refuses, one of a chain or one beside a face in pieces is no clean foot alone)
                     _ => None,
                 }
             }

@@ -61,6 +61,7 @@ mod outline_cuts;
 mod pencil;
 mod pick;
 mod pick_at;
+mod pick_beside;
 mod pick_by_points;
 mod pick_first;
 mod pick_kinds;

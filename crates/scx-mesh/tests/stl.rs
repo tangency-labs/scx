@@ -13,11 +13,16 @@
     clippy::panic
 )]
 
+use scx_algo::geom::triangle;
 use scx_brep::Document;
 use scx_mesh::stl::{self, Format, StlError, Word};
 use scx_mesh::{Weld, weld};
-use scx_num::units::Resolution;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
+use scx_tess::{TessSpec, tessellate};
+use scx_testkit::bodies::made;
 
 const fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3 { x, y, z }
@@ -186,6 +191,52 @@ fn read_facets_weld_to_the_closed_box() {
     .unwrap();
     assert_eq!((m.positions().len(), m.triangles().len()), (8, 12));
     assert!(m.check_closed().is_ok());
+}
+
+/// #1343: two chords on a ball, including the pole fans. Check the file before
+/// welding so a collapsed triangle cannot disappear into the weld.
+#[test]
+fn a_ball_stays_closed_to_the_poles_in_stl() {
+    let doc = Document::default();
+    let radius = 10.0;
+    let ball = made::sphere(&Frame::WORLD, Length::from_mm(radius), &doc)
+        .unwrap()
+        .body;
+    let area = 4.0 * std::f64::consts::PI * radius * radius;
+    for chord in [0.1, 0.01] {
+        let spec = TessSpec::new(Length::from_mm(chord), doc.resolution()).unwrap();
+        let mesh = tessellate(&ball, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let facets: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.map(|i| mesh.positions[i as usize]))
+            .collect();
+        for format in [Format::Binary, Format::Ascii] {
+            let bytes = stl::write(&facets, format).unwrap();
+            let read = stl::read(&bytes).unwrap().facets;
+            assert_eq!(read.len(), facets.len());
+            for (i, &[a, b, c]) in read.iter().enumerate() {
+                let n = (b - a).cross(c - a);
+                let what = || format!("{format:?}, chord {chord}, facet {i}");
+                assert!(
+                    n.dot(a - Point3::ORIGIN) > 0.0,
+                    "flat or reversed: {}",
+                    what()
+                );
+                // The furthest point is a vertex. The nearest may be on an edge
+                // or inside the triangle, even when all vertices are on the ball.
+                let near = triangle::distance(Point3::ORIGIN, [a, b, c]).bounds.lo;
+                assert!(near >= radius - chord, "{}: radius {near}", what());
+                for p in [a, b, c] {
+                    assert!(Point3::ORIGIN.distance(p) <= radius + chord, "{}", what());
+                }
+            }
+            let closed = weld(&read, Weld::Exact, &doc).unwrap();
+            closed.check_closed().unwrap();
+            let gap = (volume(&read) - area * radius / 3.0).abs();
+            assert!(gap <= area * chord, "{format:?}, chord {chord}: gap {gap}");
+        }
+    }
 }
 
 #[test]

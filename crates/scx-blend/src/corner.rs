@@ -721,6 +721,34 @@ pub struct BlendOptions {
     /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
     /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
     pub end_at: Vec<crate::EndAt>,
+    /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
+    /// callers.
+    #[doc(hidden)]
+    pub net_goal: NetGoal,
+}
+
+/// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The
+/// blend sets it; not for callers.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetGoal {
+    /// Within the approximation tolerance.
+    #[default]
+    Approx,
+    /// Within a tenth of it: a face another blend's face is cut with where the two cross at a
+    /// small angle, which moves the crossing by many times what the nets are off.
+    Tenth,
+}
+
+impl NetGoal {
+    /// The goal where the approximation tolerance is `approx`.
+    pub(crate) fn within(self, approx: Length) -> Length {
+        match self {
+            Self::Approx => approx,
+            Self::Tenth => approx * 0.1,
+        }
+    }
 }
 
 impl BlendOptions {
@@ -1600,6 +1628,8 @@ pub fn classify(
     opts: &BlendOptions,
 ) -> CornerRoute {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let read = crate::touching::as_balls(asks, &mut budget, &stop);
+    let asks = read.as_deref().unwrap_or(asks);
     classify_within(body, plan, asks, corner, opts, &mut budget, &stop).unwrap_or(
         // not reached: no budget to run out, and nothing stops it
         CornerRoute::Unsupported {
@@ -7523,6 +7553,15 @@ pub enum SetbackError {
     Stopped,
 }
 
+impl From<Halt> for SetbackError {
+    fn from(e: Halt) -> Self {
+        match e {
+            Halt::Exhausted(e) => Self::Exhausted(e),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
 /// Why the rails beside a face were not found crossing on it ([`SetbackError::NoCrossing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -7753,6 +7792,7 @@ pub fn setbacks(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<EdgeSetback>, SetbackError> {
+    let asks = &*crate::touching::as_balls(asks, budget, stop)?;
     // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
     // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
     // `least_setback` chooses
@@ -7881,6 +7921,7 @@ pub fn least_setback(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<LeastSetback, SetbackError> {
+    let asks = &*crate::touching::as_balls(asks, budget, stop)?;
     let largest = |least: Vec<f64>| Length::from_mm(least.into_iter().fold(0.0, f64::max));
     // on faces no closed form takes (a NURBS face, a torus, a quadric beside a sharp edge):
     // solved on the faces themselves (row PF6266), chosen from the faces' surfaces
@@ -9040,9 +9081,9 @@ pub(crate) fn trim_rail_at(
 }
 
 /// Moves end `k` of `rail` to spine parameter `t` and rebuilds its closed-form pcurves on
-/// the blend's `surface` and its support there; a pcurve that is not a closed form (on a
-/// net, or a traced rail on the support) is kept, by the same parameter, and the run of a
-/// NURBS rail may then only shorten (row `PF1717`).
+/// the blend's `surface` (on the rail's own turn, [`crate::turn::on_own_turn`]) and its support
+/// there; a pcurve that is not a closed form (on a net, or a traced rail on the support) is
+/// kept, by the same parameter, and the run of a NURBS rail may then only shorten (row `PF1717`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn retrim(
     body: &Brep,
@@ -9071,7 +9112,10 @@ pub(crate) fn retrim(
         return Err(bad);
     }
     if !(nurbs && net) {
-        rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+        // on the turn the face's other rail is on (row PF12246): with the top of a slot rounded too,
+        // its upright's rail came back a turn away, and the mitre at the upright's foot was looked
+        // for in a box round the other way
+        rail.on_blend = crate::turn::on_own_turn(rail, surface, over, res)?;
     }
     if !nurbs || rail.closed_form {
         rail.on_support = pcurve_of(&rail.curve, support, over, res)
