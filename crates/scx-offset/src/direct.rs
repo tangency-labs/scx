@@ -1598,6 +1598,106 @@ fn translated_walls(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Vec3> {
     ))
 }
 
+/// A normal offset knows the image of a shared edge when both
+/// normals agree. Two independently made nets may instead cross in a
+/// thin lens there, or miss. Use the offset join for a net with
+/// planar neighbours or adjacent picked nets. In
+/// particular we must not require the *previous offset's* two nets to
+/// be exactly tangent. The join checks the images on both new faces.
+///
+/// One curved wall between parallel tangent planes (a slot end, not
+/// an edge round) can part from them or cut them. The join can build
+/// the steps in the first case, and sections in the second.
+fn offset_joint(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<bool, OffsetError> {
+    if !matches!(request, Request::Motion(Motion::Offset(d)) if d.mm() != 0.) {
+        return Ok(false);
+    }
+    let mut selected = None;
+    for face in faces.iter().filter_map(|&f| body.face(f)) {
+        let net = matches!(face.surface(), Surface::Nurbs(_));
+        if !net && !matches!(face.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        let mut side: Option<Vec3> = None;
+        let mut bounded_by_planes_or_picks = true;
+        let mut meets_pick = false;
+        for u in face.uses() {
+            tick(cx, budget)?;
+            let e = u.edge().id();
+            let Some([a, b]) = body.edge_face_pair(e) else {
+                bounded_by_planes_or_picks = false;
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            let other = if a == face.id() { b } else { a };
+            let Some(next) = body.face(other) else {
+                continue;
+            };
+            let picked = faces.len() > 1
+                && selected
+                    .get_or_insert_with(|| faces.iter().copied().collect::<BTreeSet<_>>())
+                    .contains(&other);
+            if net {
+                // A step or a section built in the last move need no
+                // longer be tangent. Use the bounded offset on a net
+                // trimmed by planes or other picked nets. A stationary
+                // curved neighbour needs the local parting tests.
+                bounded_by_planes_or_picks &= matches!(next.surface(), Surface::Plane(_))
+                    || (picked && matches!(next.surface(), Surface::Nurbs(_)));
+                meets_pick |= picked;
+                if !bounded_by_planes_or_picks {
+                    break;
+                }
+                continue;
+            }
+            if faces.len() > 1 {
+                // A split cylinder has no transverse section either.
+                if picked
+                    && matches!(next.surface(), Surface::Cylinder(_))
+                    && crate::blends::charged(cx, budget, |b, stop| {
+                        crate::standing::tangent_within(body, e, b, stop)
+                    })?
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if !matches!(next.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let Some((_, n)) = next.outward_flat() else {
+                continue;
+            };
+            if crate::blends::charged(cx, budget, |b, stop| {
+                crate::standing::tangent_within(body, e, b, stop)
+            })? {
+                if let Some(axis) = side {
+                    if axis.cross(n).length() > scx_local::TANGENT_ANGLE {
+                        return Ok(false);
+                    }
+                    if axis.dot(n) < 0. {
+                        return Ok(true);
+                    }
+                } else {
+                    side = Some(n);
+                }
+            }
+        }
+        if net && bounded_by_planes_or_picks && (faces.len() == 1 || meets_pick) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn bare(
     body: &Brep,
     faces: &[FaceId],
@@ -1924,7 +2024,7 @@ fn without_corners(
     // One whose walls lean runs them on into the stock, as the face
     // offset does.
     if let Some(asks) = levels(body, faces, request)
-        && pull::leans(body, &asks)
+        && (pull::leans(body, &asks) || offset_joint(body, faces, request, cx, remaining)?)
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(

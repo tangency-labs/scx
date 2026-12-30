@@ -244,7 +244,21 @@ fn squeezed_as_read<K>(
         if beside_others(cur, &closing, &other_faces) {
             return Ok(None);
         }
-        let cut = deleted(cur, &closing, &moved.asked, cx)?;
+        let cut = match deleted(cur, &closing, &moved.asked, cx) {
+            Err(error @ PassError::DoesNotClose { .. })
+                if done.is_none()
+                    && others.is_empty()
+                    && steps.is_empty()
+                    && (after - distance.abs()).abs() <= tol / 8. =>
+            {
+                let Some(mut cut) = radial_landing(cur, &closing, &levels, distance, cx)? else {
+                    return Err(error);
+                };
+                cut.report.closed = closures(cur, &closing, &steps, &moved, after);
+                return Ok(Some(Squeezed::Landed(cut)));
+            }
+            result => result?,
+        };
         // A face that closes past the distance, under the tolerance, is gone with a warning
         // and a record (row PF3486): the moved plane, at its own height here, gains its place.
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
@@ -377,6 +391,65 @@ impl Moving {
             .binary_search(&face)
             .is_ok()
     }
+}
+
+// Deleting a riser before a radial move requires the *old* cylinder
+// to meet the far wall. At an exact landing they can first meet on
+// the *new* cylinder. Close both ends in the same replacement and
+// require it to consume precisely the faces the level sweep named.
+fn radial_landing<K>(
+    body: &Brep,
+    closing: &[FaceId],
+    levels: &[(FaceId, Level)],
+    distance: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, PassError> {
+    let &[(face, Level::Cylinder { radius, sign, .. })] = levels else {
+        return Ok(None);
+    };
+    let Some(Surface::Cylinder(c)) = body.face(face).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    if !closing.iter().all(|&id| {
+        body.face(id).is_some_and(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.loops().len() == 1
+                && f.uses().count() == 4
+        })
+    }) {
+        return Ok(None);
+    }
+    let Ok(next) = scx_surface::Cylinder::new(
+        *c.frame(),
+        Length::from_mm(radius + sign * distance),
+        c.sense(),
+    ) else {
+        return Ok(None);
+    };
+    let along = BTreeMap::from([(face, sign * c.sense().sign() * distance)]);
+    let result = crate::replace_faces_opened(
+        body,
+        &[(face, Surface::Cylinder(next))],
+        Default::default(),
+        (BTreeMap::new(), Vec::new(), BTreeMap::new(), along),
+        BTreeMap::new(),
+        crate::Offsetting::Faces,
+        cx,
+    );
+    let cut = match result {
+        Ok(cut) => cut,
+        Err(LocalError::Stopped) => return Err(PassError::Stopped),
+        Err(LocalError::Refused(_) | LocalError::Unsupported(_)) => return Ok(None),
+        Err(error) => return Err(PassError::Local(error)),
+    };
+    let removed = &cut.changes.faces.removed;
+    if removed.len() != closing.len()
+        || !closing.iter().all(|id| removed.contains(id))
+        || cut.body.faces().len() + removed.len() != body.faces().len()
+    {
+        return Ok(None);
+    }
+    Ok(Some(cut.kind()))
 }
 
 /// The asks as [`squeezed`] reads them: the asked faces that are levels, moved by their one

@@ -127,6 +127,118 @@ fn slot() -> Brep {
     )
 }
 
+#[test]
+fn tangent_walls_offset_together_after_stretch_and_reload() {
+    use scx_local::Motion;
+    use scx_num::math::Affine;
+    use scx_offset::direct;
+
+    let mut draft = slot().edit();
+    let map = Affine::from_axes(Vec3::X * 2., Vec3::Y * 3., Vec3::Z, Point3::ORIGIN);
+    draft.transform(&map, &doc()).unwrap();
+    let b = draft.finish_checking_all(&doc()).unwrap().0;
+    let mut walls: Vec<_> = b
+        .faces()
+        .filter(|f| f.outward_flat().is_none_or(|(_, n)| n.z.abs() < 0.5))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(walls.len(), 4);
+    let extent = |b: &Brep| {
+        b.vertices()
+            .map(scx_brep::Vertex::point)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap()
+            .y
+    };
+    let old = extent(&b);
+    let offset = |d| Motion::Offset(mm(d));
+    let out = with_cx(|cx| direct::move_faces(&b, &walls, offset(0.1), cx)).unwrap();
+    assert_eq!(out.body.faces().len(), b.faces().len());
+    assert!(walls.iter().all(|&id| out.changes.faces.kept(id) == [id]));
+    let delta = extent(&out.body) - old;
+    let tol = doc().resolution().zone().mm();
+    assert!((delta - 0.1).abs() < tol, "{delta:?}");
+    let saved = scx_record::write_text(&out.body).unwrap();
+    let read = scx_record::read_text(&saved, &doc(), scx_record::Limits::default()).unwrap();
+    walls.reverse();
+    let prep = with_cx(|cx| direct::prepare(&read, &walls, cx)).unwrap();
+    let back = with_cx(|cx| prep.apply(offset(-0.1), cx)).unwrap();
+    assert_eq!(back.body.faces().len(), b.faces().len());
+    assert!((extent(&back.body) - old).abs() < tol);
+}
+
+#[test]
+fn one_end_of_a_smooth_prism_steps_only_when_it_parts() {
+    use scx_local::Motion;
+    use scx_num::math::Affine;
+    use scx_offset::direct;
+
+    for scale in [None, Some((2., 3.)), Some((-2., 3.)), Some((2., 2.))] {
+        let mut b = slot();
+        if let Some((x, y)) = scale {
+            let map = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z, Point3::ORIGIN);
+            let mut draft = b.edit();
+            draft.transform(&map, &doc()).unwrap();
+            b = draft.finish_checking_all(&doc()).unwrap().0;
+        }
+        let end = b.faces().find(|f| f.outward_flat().is_none()).unwrap().id();
+        for d in [-0.1, 0.1] {
+            let out = with_cx(|cx| direct::move_faces(&b, &[end], Motion::Offset(mm(d)), cx))
+                .unwrap_or_else(|e| panic!("{scale:?} {d} {e:?}"));
+            assert_eq!(out.changes.faces.kept(end), [end]);
+            let c = out.body;
+            // A second drag sees the new sections, not the original
+            // tangent edges. No second pair of steps should be made.
+            if scale.is_some() {
+                let saved = scx_record::write_text(&c).unwrap();
+                let again =
+                    scx_record::read_text(&saved, &doc(), scx_record::Limits::default()).unwrap();
+                let prep = with_cx(|cx| direct::prepare(&again, &[end], cx)).unwrap();
+                let more = with_cx(|cx| prep.apply(Motion::Offset(mm(d)), cx)).unwrap();
+                assert_eq!(more.body.faces().len(), c.faces().len());
+                assert!(
+                    with_cx(|cx| scx_check::check(&more.body, cx, scx_check::Scope::Full))
+                        .unwrap()
+                        .is_clean()
+                );
+            }
+            if d < 0. {
+                // Both sides of each riser disappear in a single move.
+                // The two remaining rails must become the same edge.
+                let saved = scx_record::write_text(&c).unwrap();
+                let again =
+                    scx_record::read_text(&saved, &doc(), scx_record::Limits::default()).unwrap();
+                let back =
+                    with_cx(|cx| direct::move_faces(&again, &[end], Motion::Offset(mm(-d)), cx))
+                        .unwrap_or_else(|e| panic!("landing {scale:?} {d} {e:?}"));
+                assert_eq!(back.body.faces().len(), b.faces().len());
+                assert_eq!(back.body.edges().len(), b.edges().len());
+                assert_eq!(back.body.vertices().len(), b.vertices().len());
+                assert_eq!(back.changes.faces.kept(end), [end]);
+                assert_eq!(back.changes.faces.removed.len(), 2);
+                assert_eq!(back.changes.edges.merged.len(), 2);
+                assert!(
+                    with_cx(|cx| scx_check::check(&back.body, cx, scx_check::Scope::Full))
+                        .unwrap()
+                        .is_clean()
+                );
+            }
+            let steps = if d < 0. { 2 } else { 0 };
+            assert_eq!(c.faces().len(), b.faces().len() + steps);
+            assert_eq!(c.vertices().len(), b.vertices().len() + 2 * steps);
+            assert_eq!(c.edges().len(), b.edges().len() + 3 * steps);
+            assert!(
+                with_cx(|cx| scx_check::check(&c, cx, scx_check::Scope::Full))
+                    .unwrap()
+                    .is_clean()
+            );
+            assert!(
+                with_cx(|cx| scx_check::contract(&c, cx, scx_check::Contacts::Manifold)).is_ok()
+            );
+        }
+    }
+}
+
 fn plate() -> Brep {
     let region = Region::new(
         polygon(&[[0.0, 0.0], [12.0, 0.0], [12.0, 8.0], [0.0, 8.0]]),

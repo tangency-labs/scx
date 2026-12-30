@@ -843,6 +843,125 @@ fn ring_support(
 }
 
 impl Work<'_, '_> {
+    // A straight contact on a net offset clear of a plane. The
+    // old common normal gives the new rail. Require separation over
+    // the whole new net, not just at the edge. A net crossing the
+    // plane must be sectioned instead.
+    fn net_step(&mut self, e: EdgeId) -> Result<Option<Straight>, LocalError> {
+        use scx_num::interval::Ivl;
+        let Some([a, b]) = self.body.edge_face_pair(e) else {
+            return Ok(None);
+        };
+        let (f, flat) = if self.new.contains_key(&a) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if self.new.contains_key(&flat) {
+            return Ok(None);
+        }
+        let Some(&d) = self.moves.along.get(&f) else {
+            return Ok(None);
+        };
+        let Some(new @ Surface::Nurbs(n)) = self.new.get(&f) else {
+            return Ok(None);
+        };
+        let Some(face) = self.body.face(f) else {
+            return Ok(None);
+        };
+        if !matches!(face.surface(), Surface::Nurbs(_)) {
+            return Ok(None);
+        }
+        let Some(p) = self.body.face(flat) else {
+            return Ok(None);
+        };
+        let Some(wall) = plane(p.surface()) else {
+            return Ok(None);
+        };
+        let Some((o, axis)) = p.outward_flat() else {
+            return Ok(None);
+        };
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        if curve.as_line().is_none() {
+            return Ok(None);
+        }
+        let at = [curve.point(interval.min()), curve.point(interval.max())];
+        let solid = |side| face.shell(side).region().is_solid();
+        let normal = match (
+            solid(scx_brep::FaceSide::Front),
+            solid(scx_brep::FaceSide::Back),
+        ) {
+            (true, false) => -axis,
+            (false, true) => axis,
+            _ => return Ok(None),
+        };
+        if d.abs() <= self.tol {
+            return Ok(None);
+        }
+        let old = (at[0], normal);
+        let rail = (at[0] + normal * d, normal);
+        if !self.one_plane(old, wall, at) || !self.apart(rail, wall, at) {
+            return Ok(None);
+        }
+        match tangent_all_along(self.body, e, crate::TANGENT_ANGLE, self.budget, self.stop) {
+            Ok(Tangency::Tangent { bound }) if bound * d.abs() <= self.tol => {}
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(BodyqError::Exhausted { limit }) => {
+                return Err(CurveError::Exhausted(Exhausted { limit }).into());
+            }
+            _ => return Ok(None),
+        }
+        let direction = normal * d.signum();
+        let h = o.to_vec().map(Ivl::from).dot(direction.map(Ivl::from));
+        // A rational hull may straddle the plane despite a real gap.
+        // Subdivide where the directional variation is largest. The
+        // limit only bounds work: every box must prove separation.
+        let mut pending = vec![n.domain()];
+        let mut left = 256;
+        while let Some(uv) = pending.pop() {
+            if left == 0 {
+                return Ok(None);
+            }
+            left -= 1;
+            self.stop.check().map_err(|_| LocalError::Stopped)?;
+            self.budget.charge(1).map_err(CurveError::Exhausted)?;
+            let Some(b) = new.along(direction, uv) else {
+                return Ok(None);
+            };
+            let gap = b.range - h;
+            if gap.lo > self.tol {
+                continue;
+            }
+            if gap.hi <= self.tol {
+                return Ok(None);
+            }
+            let (u, v) = (uv.x_interval(), uv.y_interval());
+            let across = b.du.mag() * u.length() >= b.dv.mag() * v.length();
+            let line = if across { u } else { v };
+            let m = line.mid();
+            if !(line.min() < m && m < line.max()) {
+                return Ok(None);
+            }
+            for part in [Extent1d::new(line.min(), m), Extent1d::new(m, line.max())] {
+                let Some(part) = part else { return Ok(None) };
+                pending.push(if across {
+                    uv.with_x_interval(part)
+                } else {
+                    uv.with_y_interval(part)
+                });
+            }
+        }
+        Ok(Some(Straight {
+            faces: [f, flat],
+            at,
+            planes: [rail, wall],
+            arc: None,
+        }))
+    }
+
     /// The steps among the changed edges (module docs).
     pub(super) fn steps(&mut self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
         let body = self.body;
@@ -863,7 +982,11 @@ impl Work<'_, '_> {
                 }
                 continue;
             }
-            let Some(mut st) = self.straight(e)? else {
+            let candidate = match self.straight(e)? {
+                None => self.net_step(e)?,
+                other => other,
+            };
+            let Some(mut st) = candidate else {
                 // An arc between pieces of one cylinder (PF2019).
                 if let Some(step) = self.rev_arc_step(e)? {
                     out.push(step);

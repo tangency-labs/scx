@@ -105,6 +105,86 @@ pub(super) struct Reshape {
     /// to flip ([`Work::at_ring`]). They are built as they were, and are what a loop that no
     /// longer winds is refused by ([`Self::passed`]).
     unproved: Vec<EdgeId>,
+    folds: BTreeMap<FaceId, Fold>,
+}
+
+// A planar strip can close to one straight ridge. Its two short
+// edges must disappear together. A single squeeze would fold the
+// other two edges onto each other without joining their faces.
+struct Fold {
+    ends: [EdgeId; 2],
+    stay: EdgeId,
+    away: EdgeId,
+    moved: FaceId,
+}
+
+impl Work<'_, '_> {
+    fn closing_strip(&self, face: FaceId, lost: &BTreeSet<EdgeId>, out: &Reshape) -> Option<Fold> {
+        let f = self.body.face(face)?;
+        if lost.len() != 2
+            || self.new.contains_key(&face)
+            || f.loops().len() != 1
+            || f.uses().count() != 4
+            || !matches!(f.surface(), Surface::Plane(_))
+        {
+            return None;
+        }
+        let mut stay = None;
+        let mut away = None;
+        let mut corners = BTreeSet::new();
+        for u in f.uses() {
+            let edge = u.edge();
+            let id = edge.id();
+            if !matches!(
+                edge.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            ) {
+                return None;
+            }
+            let [a, b] = self.body.edge_face_pair(id)?;
+            if a == b {
+                return None;
+            }
+            let other = if a == face { b } else { a };
+            if lost.contains(&id) {
+                if !out.squeezed.iter().any(|s| s.0 == id) || self.new.contains_key(&other) {
+                    return None;
+                }
+                corners.extend(edge.ends());
+            } else if self.moves.along.contains_key(&other)
+                && matches!(
+                    self.new.get(&other),
+                    Some(Surface::Cylinder(_) | Surface::Nurbs(_))
+                )
+                && matches!(
+                    self.body.face(other)?.surface(),
+                    Surface::Cylinder(_) | Surface::Nurbs(_)
+                )
+            {
+                // A flat tread near the landing still has a finite
+                // step. Keep it on the planar pass and its own
+                // clearance check against other moving faces.
+                away = Some((id, other));
+            } else if !self.new.contains_key(&other)
+                && matches!(self.body.face(other)?.surface(), Surface::Plane(_))
+            {
+                stay = Some(id);
+            }
+        }
+        if corners.len() != 4 {
+            return None;
+        }
+        let (away, moved) = away?;
+        Some(Fold {
+            ends: [*lost.first()?, *lost.last()?],
+            stay: stay?,
+            away,
+            moved,
+        })
+    }
 }
 
 impl Reshape {
@@ -1104,6 +1184,10 @@ impl Work<'_, '_> {
         }
         let mut blocked = BTreeSet::new();
         for (f, removed) in lost {
+            if let Some(fold) = self.closing_strip(f, &removed, &out) {
+                out.folds.insert(f, fold);
+                continue;
+            }
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             for lp in face.loops() {
                 if lp.len() >= 3 + removed.len() {
@@ -1141,6 +1225,13 @@ impl Work<'_, '_> {
                 }
             }
         }
+        for fold in out.folds.values() {
+            if fold.ends.iter().any(|e| blocked.contains(e)) {
+                blocked.extend(fold.ends);
+            }
+        }
+        out.folds
+            .retain(|_, fold| fold.ends.iter().all(|e| !blocked.contains(e)));
         out.squeezed.retain(|s| !blocked.contains(&s.0));
         flips.retain(|f| !blocked.contains(&f.edge));
         // Only a retained squeeze can fold its rails. Opposite short
@@ -1163,6 +1254,9 @@ impl Work<'_, '_> {
             // this short side would be folded onto one another by
             // the squeeze. The end of a thin strip is not an apex.
             for face in edge.fins().map(|fin| fin.face) {
+                if out.folds.contains_key(&face) {
+                    continue;
+                }
                 let ray = |v, p| {
                     let mut edges = body
                         .vertex(v)?
@@ -1562,6 +1656,87 @@ pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Opt
     }
     let p = o + d * ((q - o).dot(n) / across);
     (p.is_finite() && (p - q).dot(n).abs() <= tol * n.length()).then_some(p)
+}
+
+/// Remove a strip only after the two end squeezes have identified
+/// its vertices and the new rails have been written. The surviving
+/// faces get their pcurves rewritten by the usual replacement path.
+pub(super) fn fold_strips(
+    draft: &mut Draft,
+    reshape: &Reshape,
+    faces: &mut BTreeSet<FaceId>,
+    zone: f64,
+) -> Result<(), LocalError> {
+    for (&face, fold) in &reshape.folds {
+        let Fold {
+            stay, away, moved, ..
+        } = *fold;
+        let fail = || super::gap(vec![face], super::GapCause::EdgeVanishes { edge: away });
+        // A straight run is its own chord. Its difference from
+        // another line is affine, so the endpoint bound covers
+        // both segments. For a spline charge the certified deviation
+        // from the chord as well. Limit the sum to a quarter zone.
+        let rail = |id| {
+            let e = draft.edge(id)?;
+            let EdgeShape::Curve { curve, interval } = e.shape()? else {
+                return None;
+            };
+            let straight = matches!(curve, Curve::Line(_));
+            let at = |t| curve.point_over(Ivl::from(t));
+            Some((
+                e.ends(),
+                [at(interval.min()), at(interval.max())],
+                straight,
+                curve,
+                *interval,
+            ))
+        };
+        let ([a, b], kept, true, _, _) = rail(stay).ok_or_else(fail)? else {
+            return Err(fail().into());
+        };
+        let (ends, mut gone, straight, curve, over) = rail(away).ok_or_else(fail)?;
+        let limit = if straight {
+            zone / 4.
+        } else {
+            curve.line_within(over, zone / 8.).ok_or_else(fail)?;
+            zone / 8.
+        };
+        if a == b || (ends != [a, b] && ends != [b, a]) {
+            return Err(fail().into());
+        }
+        if ends != [a, b] {
+            gone.reverse();
+        }
+        if !kept.into_iter().zip(gone).all(|(p, q)| {
+            let d = p - q;
+            d.dot(d).hi <= (Ivl::from(limit) * Ivl::from(limit)).lo
+        }) {
+            return Err(fail().into());
+        }
+        draft.remove_face(face).ok_or_else(fail)?;
+        faces.remove(&face);
+        draft
+            .edit_face(moved, |f| {
+                let u = f
+                    .loops
+                    .iter_mut()
+                    .flat_map(|lp| &mut lp.uses)
+                    .find(|u| u.edge == away)?;
+                u.edge = stay;
+                if ends != [a, b] {
+                    u.sense = if u.sense == Sense::Forward {
+                        Sense::Reversed
+                    } else {
+                        Sense::Forward
+                    };
+                }
+                Some(())
+            })
+            .flatten()
+            .ok_or_else(fail)?;
+        draft.merge_edge(away, stay).ok_or_else(fail)?;
+    }
+    Ok(())
 }
 
 /// Writes the reshape into `draft`: each squeezed edge's vertices merged, and each flip's
