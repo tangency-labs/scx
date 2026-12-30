@@ -44,8 +44,8 @@ pub enum ShellRole {
 /// One face of a shell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacePlan {
-    /// The `ADVANCED_FACE` or `FACE_SURFACE` (the face an `ORIENTED_FACE` in the shell
-    /// wraps); what the shell lists itself where that does not read ([`Self::reads`]).
+    /// The `ADVANCED_FACE`, `FACE_SURFACE` or `FACE` of polygons (the face an `ORIENTED_FACE` in
+    /// the shell wraps); what the shell lists itself where that does not read ([`Self::reads`]).
     pub entity: u64,
     /// Whether the face's own records read. What a shell lists may not be in the file, or be no
     /// face, or a face without a surface, a sense or a list of bounds. Such a face is planned by
@@ -53,7 +53,8 @@ pub struct FacePlan {
     /// build refuses the body at it, or leaves it out of a body kept as surfaces, with what is
     /// wrong.
     pub reads: bool,
-    /// Its surface entity.
+    /// Its surface entity. A `FACE` of polygons (`POLY_LOOP`s) has none: it lies on the plane
+    /// they span, and this is the face itself.
     pub surface: u64,
     /// The surface's entity type, as the file names it (the finite pending list of 04 is made
     /// of these); empty where the file has no such entity.
@@ -291,7 +292,8 @@ fn listed_face(
     }
 }
 
-/// A face's plan: an `ADVANCED_FACE` or `FACE_SURFACE`, or an `ORIENTED_FACE` of one.
+/// A face's plan: an `ADVANCED_FACE`, a `FACE_SURFACE` or a `FACE` of polygons, or an
+/// `ORIENTED_FACE` of one.
 fn face(ex: &Exchange, id: u64, faults: &mut Faults, each: Each<'_>) -> Result<FacePlan> {
     let e = get(ex, id)?;
     if let Some(p) = e.record("ORIENTED_FACE") {
@@ -308,10 +310,36 @@ fn face(ex: &Exchange, id: u64, faults: &mut Faults, each: Each<'_>) -> Result<F
 }
 
 /// The attributes of a face with a surface, which the build makes a face of: an `ADVANCED_FACE`
-/// or `FACE_SURFACE`.
-fn face_params(e: &Instance) -> Option<&[Param]> {
+/// or `FACE_SURFACE`. Also those of a [`flat`] `FACE`, which gives its plane by its corners.
+fn face_params<'a>(
+    e: &'a Instance,
+    all: impl Fn(u64) -> Option<&'a Instance>,
+) -> Option<&'a [Param]> {
     e.record("ADVANCED_FACE")
         .or_else(|| e.record("FACE_SURFACE"))
+        .or_else(|| flat(e, all))
+}
+
+/// Whether the build makes a face of `e`: one with a surface, or a [`flat`] one.
+pub(crate) fn is_face(ex: &Exchange, e: &Instance) -> bool {
+    face_params(e, |i| ex.get(i)).is_some()
+}
+
+/// The attributes of a `FACE` of polygons: it names no surface, and none is missing, as a
+/// `POLY_LOOP` lies in a plane (ISO 10303-42), so its corners say which. Decided by its first
+/// bound; the build refuses one with a bound of another kind beside it. `None` for any other
+/// face: one with a surface, or a `FACE` whose edges leave the surface open.
+pub(crate) fn flat<'a>(
+    e: &'a Instance,
+    all: impl Fn(u64) -> Option<&'a Instance>,
+) -> Option<&'a [Param]> {
+    let p = e.record("FACE").filter(|_| !e.is_complex())?;
+    let b = all(p.get(1)?.as_list()?.first()?.as_ref_id()?)?;
+    let bound = b
+        .record("FACE_OUTER_BOUND")
+        .or_else(|| b.record("FACE_BOUND"))?;
+    let l = all(bound.get(1)?.as_ref_id()?)?;
+    matches!(Loop::of(l), Some(Loop::Poly(_))).then_some(p)
 }
 
 /// The face the build makes of `e`, `#id`, by the id it lists it under ([`FacePlan::entity`]): its
@@ -323,7 +351,7 @@ pub(crate) fn face_entity(all: &InIdOrder<'_>, id: u64, e: &Instance) -> Option<
         Some(p) => p.get(wraps)?.as_ref_id()?,
         None => id,
     };
-    face_params(all.get(id)?).map(|_| id)
+    face_params(all.get(id)?, |i| all.get(i)).map(|_| id)
 }
 
 /// The edge the build makes of `e`, `#id`, by the id it lists it under: an `EDGE_CURVE`'s own, or
@@ -338,11 +366,22 @@ pub(crate) fn edge_entity(all: &InIdOrder<'_>, id: u64, e: &Instance) -> Option<
     all.get(id)?.has("EDGE_CURVE").then_some(id)
 }
 
-/// An `ADVANCED_FACE` or `FACE_SURFACE`.
+/// An `ADVANCED_FACE`, a `FACE_SURFACE` or a `FACE` of polygons.
 fn plain_face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
     let e = get(ex, id)?;
-    let p = face_params(e).ok_or_else(|| wrong(e, id, "a face with a surface"))?;
+    let p = face_params(e, |i| ex.get(i)).ok_or_else(|| wrong(e, id, "a face with a surface"))?;
     let bounds = refs_while(id, p, 1, each)?.len();
+    if flat(e, |i| ex.get(i)).is_some() {
+        return Ok(FacePlan {
+            entity: id,
+            reads: true,
+            surface: id,
+            surface_kind: e.name().to_owned(),
+            same_sense: true,
+            bounds,
+            reversed: false,
+        });
+    }
     let surface = reference(id, p, 2)?;
     let same_sense = param(id, p, 3, "a boolean")?.as_bool().ok_or_else(|| {
         fail(
@@ -437,7 +476,7 @@ pub(crate) fn bounds_listed(ex: &Exchange, id: u64) -> Option<(u64, usize)> {
         Some(p) => p.get(2)?.as_ref_id()?,
         None => id,
     };
-    let bounds = face_params(ex.get(id)?)?.get(1)?.as_list()?;
+    let bounds = face_params(ex.get(id)?, |i| ex.get(i))?.get(1)?.as_list()?;
     Some((id, bounds.len()))
 }
 

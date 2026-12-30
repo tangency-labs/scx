@@ -2401,6 +2401,317 @@ fn a_faceted_brep_of_poly_loops_is_a_closed_solid() {
     near(vol(&b), 1000.0 / 6.0);
 }
 
+/// A solid of `FACE`s, which name no surface: each of `faces` lists its bounds, the points of
+/// each and whether its bound keeps their way round (`FACE_OUTER_BOUND` for the first where
+/// `outer`). `wrapped` lists each face through an `ORIENTED_FACE` that turns it, its bounds
+/// written the other way round.
+fn solid_of_faces(
+    points: &[V],
+    faces: &[Vec<(Vec<usize>, bool)>],
+    outer: bool,
+    wrapped: bool,
+) -> Exchange {
+    solid_and_faces(points, faces, outer, wrapped).0
+}
+
+/// [`solid_of_faces`], its second face red, and each `FACE`.
+fn solid_and_faces(
+    points: &[V],
+    faces: &[Vec<(Vec<usize>, bool)>],
+    outer: bool,
+    wrapped: bool,
+) -> (Exchange, Vec<u64>) {
+    let mut w = W::default();
+    let mut own = Vec::new();
+    let p: Vec<u64> = points.iter().map(|&q| w.pt(q)).collect();
+    let faces: Vec<u64> = faces
+        .iter()
+        .map(|bounds| {
+            let bounds: Vec<u64> = (bounds.iter().enumerate())
+                .map(|(k, (ids, way))| {
+                    let ids: Vec<u64> = ids.iter().map(|&i| p[i]).collect();
+                    let l = w.add(format!("POLY_LOOP('',({}))", list(&ids)));
+                    let kind = if outer && k == 0 {
+                        "FACE_OUTER_BOUND"
+                    } else {
+                        "FACE_BOUND"
+                    };
+                    w.add(format!("{kind}('',#{l},{})", b(*way != wrapped)))
+                })
+                .collect();
+            let f = w.add(format!("FACE('',({}))", list(&bounds)));
+            own.push(f);
+            if wrapped {
+                w.add(format!("ORIENTED_FACE('',*,#{f},.F.)"))
+            } else {
+                f
+            }
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('',#{shell})"));
+    let red = w.add("COLOUR_RGB('',1.,0.,0.)");
+    let fill = w.add(format!("FILL_AREA_STYLE_COLOUR('',#{red})"));
+    let area = w.add(format!("FILL_AREA_STYLE('',(#{fill}))"));
+    let paint = w.add(format!("SURFACE_STYLE_FILL_AREA(#{area})"));
+    let side = w.add(format!("SURFACE_SIDE_STYLE('',(#{paint}))"));
+    let usage = w.add(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+    let style = w.add(format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+    w.add(format!("STYLED_ITEM('',(#{style}),#{})", own[1]));
+    (w.file(&[solid]), own)
+}
+
+/// `points` turned about two axes and moved far off, so that no face is square to an axis.
+fn askew(points: &[V]) -> Vec<V> {
+    let ((s, c), (t, d)) = (fmath::sin_cos(0.7), fmath::sin_cos(-1.1));
+    points
+        .iter()
+        .map(|&[x, y, z]| {
+            let (x, y) = (c * x - s * y, s * x + c * y);
+            let (y, z) = (d * y - t * z, t * y + d * z);
+            [x + 1234.5, y - 987.25, z + 456.75]
+        })
+        .collect()
+}
+
+/// A `FACETED_BREP` of `FACE`s, which state no plane, only their polygons: each lies on the
+/// plane of its corners, its normal the way they turn. A block of 10 by 20 by 30 with a square
+/// hole of 4 through it, one bottom loop wound the other way under a turned bound: 5520 mm^3,
+/// in place and askew, with the outline marked or not and listed before or after the hole, and
+/// each face listed as it is or through an `ORIENTED_FACE`.
+#[test]
+fn faces_without_a_surface_lie_on_the_plane_of_their_polygons() {
+    let ring = |lo: f64, hi: [f64; 2], z: f64| {
+        [
+            [lo, lo, z],
+            [hi[0], lo, z],
+            [hi[0], hi[1], z],
+            [lo, hi[1], z],
+        ]
+    };
+    let points: Vec<V> = [
+        ring(0.0, [10.0, 20.0], 0.0),
+        ring(0.0, [10.0, 20.0], 30.0),
+        ring(3.0, [7.0, 7.0], 0.0),
+        ring(3.0, [7.0, 7.0], 30.0),
+    ]
+    .concat();
+    let mut faces: Vec<Vec<(Vec<usize>, bool)>> = vec![
+        vec![(vec![0, 1, 2, 3], false), (vec![8, 9, 10, 11], true)],
+        vec![(vec![4, 5, 6, 7], true), (vec![15, 14, 13, 12], true)],
+    ];
+    for k in 0..4 {
+        let next = (k + 1) % 4;
+        faces.push(vec![(vec![k, next, 4 + next, 4 + k], true)]);
+        faces.push(vec![(vec![8 + next, 8 + k, 12 + k, 12 + next], true)]);
+    }
+    for points in [points.clone(), askew(&points)] {
+        for hole_first in [false, true] {
+            for (outer, wrapped) in [(true, false), (false, false), (true, true)] {
+                if hole_first && outer {
+                    continue;
+                }
+                let mut faces = faces.clone();
+                if hole_first {
+                    faces[0].reverse();
+                    faces[1].reverse();
+                }
+                let s = built(&solid_of_faces(&points, &faces, outer, wrapped));
+                assert_eq!(s.findings.class, scx_check::Class::Solid);
+                assert_eq!(
+                    counts(&s)[2..],
+                    [10, 24, 16],
+                    "{hole_first} {outer} {wrapped}"
+                );
+                near(vol(&s), 10.0 * 20.0 * 30.0 - 4.0 * 4.0 * 30.0);
+            }
+        }
+    }
+}
+
+/// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
+/// 10 by 10 less 6 by 6, started at its inner corner, 5 high: 320 mm^3.
+#[test]
+fn a_face_without_a_surface_may_have_an_inner_corner() {
+    let l: [[f64; 2]; 6] = [
+        [4.0, 4.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+    ];
+    let points: Vec<V> = [0.0, 5.0]
+        .iter()
+        .flat_map(|&z| l.map(|[x, y]| [x, y, z]))
+        .collect();
+    let mut faces = vec![
+        vec![((0..6).rev().collect(), true)],
+        vec![((6..12).collect(), true)],
+    ];
+    faces.extend((0..6).map(|k| {
+        let next = (k + 1) % 6;
+        vec![(vec![k, next, 6 + next, 6 + k], true)]
+    }));
+    for points in [points.clone(), askew(&points)] {
+        let s = built(&solid_of_faces(&points, &faces, true, false));
+        assert_eq!(counts(&s)[2..], [8, 18, 12]);
+        near(vol(&s), (100.0 - 36.0) * 5.0);
+    }
+}
+
+/// The box from the origin to (10, 20, 30) with the corner (10, 20, 30) raised by `off`, its six
+/// faces each one polygon.
+fn box_of_polygons(off: f64) -> (Vec<V>, Vec<Vec<(Vec<usize>, bool)>>) {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points[7][2] += off;
+    let faces: [[usize; 4]; 6] = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    (
+        points,
+        faces.iter().map(|f| vec![(f.to_vec(), true)]).collect(),
+    )
+}
+
+/// A colour of such a face is found under the number the body lists the face by, also where the
+/// shell lists it turned.
+#[test]
+fn a_face_of_polygons_keeps_its_colour() {
+    let (points, faces) = box_of_polygons(0.0);
+    for wrapped in [false, true] {
+        let (ex, own) = solid_and_faces(&points, &faces, true, wrapped);
+        let s = built(&ex);
+        assert_eq!(s.faces.iter().map(|f| f.0).collect::<Vec<_>>(), own);
+        let shown = scx_step::presentation::presentation(&ex);
+        let coloured: Vec<(u64, [f64; 3])> = (shown.styles.iter())
+            .map(|(id, s)| (*id, s.colour))
+            .collect();
+        assert_eq!(coloured, [(own[1], [1.0, 0.0, 0.0])]);
+    }
+}
+
+/// A polygon that is not flat lies on the plane through the mean of its corners, each a quarter
+/// of `off` from it for one of four corners off by that. Within the allowance (1e-5 mm) nothing
+/// is said; past it the import says of every side of it how far it lies from the face
+/// (`Note::Projected`). The box is 200 mm^2 by the mean of its four heights.
+#[test]
+fn a_polygon_that_is_not_flat_is_said_to_be_off_its_plane() {
+    for (off, said) in [(1e-7, 0), (1e-5, 0), (1e-4, 4), (0.05, 4)] {
+        let (points, faces) = box_of_polygons(off);
+        for points in [points.clone(), askew(&points)] {
+            let s = built(&solid_of_faces(&points, &faces, true, false));
+            let far: Vec<f64> = (s.notes.iter())
+                .filter_map(|n| match n {
+                    Note::Projected { bound, .. } => Some(*bound),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(far.len(), said, "{off}: {:?}", s.notes);
+            for bound in far {
+                assert!((bound - 0.25 * off).abs() <= 1e-3 * off, "{off}: {bound}");
+            }
+            assert_eq!(counts(&s)[2..], [6, 12, 8], "{off}");
+            near(vol(&s), 200.0 * (30.0 + 0.25 * off));
+        }
+    }
+}
+
+/// A triangle that is nearly a line, `high` on a side of 10 mm, between the top and a side of
+/// the box: the plane is through its three corners whichever way rounding turns it, so the
+/// box is the box. Where it is narrower than the allowance the check names its long side. One so
+/// thin that its way is only rounding, its corners off its own plane, is refused as degenerate.
+#[test]
+fn a_needle_of_a_polygon_leaves_the_body_right() {
+    let needle = |high: f64| {
+        let (mut points, mut faces) = box_of_polygons(0.0);
+        points.push([5.0, high, 30.0]);
+        faces[1] = vec![(vec![4, 8, 5, 7, 6], true)];
+        faces.push(vec![(vec![4, 5, 8], true)]);
+        (points, faces)
+    };
+    let (points, faces) = needle(1e-12);
+    let (ex, own) = solid_and_faces(&askew(&points), &faces, true, false);
+    let e = try_built(&ex).err();
+    assert!(
+        matches!(e, Some(BuildError::Degenerate { edge }) if edge == own[6]),
+        "{e:?}"
+    );
+    for (high, found) in [(1e-9, 1), (1e-7, 1), (1e-4, 0), (1e-2, 0)] {
+        let (points, faces) = needle(high);
+        for points in [points.clone(), askew(&points)] {
+            let ex = solid_of_faces(&points, &faces, true, false);
+            let s = try_built(&ex).unwrap();
+            let along = |f: &&scx_check::Finding| matches!(f, scx_check::Finding::EdgeAlongChain { chain, .. } if chain.len() == 2);
+            assert_eq!(
+                s.findings.list.iter().filter(along).count(),
+                found,
+                "{high}"
+            );
+            assert_eq!(s.findings.list.len(), found, "{high}");
+            assert_eq!(counts(&s)[2..], [7, 14, 9], "{high}");
+            near(vol(&s), 6000.0);
+        }
+    }
+}
+
+/// What gives no plane is no face: a `FACE` bounded by edges, whose surface the file leaves
+/// open, is refused as before, also where its first bound is a polygon, and one whose polygons
+/// have no area as degenerate.
+#[test]
+fn a_face_without_a_surface_or_a_plane_is_refused() {
+    let tail = |f: &str| {
+        let mut w = W::default();
+        let q = [
+            [0.0, 0.0, 0.0],
+            [9.0, 0.0, 0.0],
+            [0.0, 7.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        let v: Vec<(u64, V)> = q.iter().map(|&q| (w.vertex(q), q)).collect();
+        let edges: Vec<u64> = (0..3)
+            .map(|k| w.line_edge(v[k], v[(k + 1) % 3], true))
+            .collect();
+        let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+        let run = w.bound(&oes, true, true);
+        let p: Vec<u64> = q.iter().map(|&q| w.pt(q)).collect();
+        let mut poly = |ids: &[usize]| {
+            let ids: Vec<u64> = ids.iter().map(|&i| p[i]).collect();
+            let l = w.add(format!("POLY_LOOP('',({}))", list(&ids)));
+            w.add(format!("FACE_BOUND('',#{l},.T.)"))
+        };
+        let (flat, line) = (poly(&[0, 1, 2]), poly(&[0, 3, 1]));
+        let bounds = match f {
+            "edges" => vec![run],
+            "both" => vec![flat, run],
+            "line" => vec![line],
+            _ => vec![flat],
+        };
+        let id = w.add(format!("FACE('',({}))", list(&bounds)));
+        let shell = w.add(format!("OPEN_SHELL('',(#{id}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        (w.file(&[model]), id)
+    };
+    let (ex, _) = tail("flat");
+    near(sheet_area(&built(&ex)), 31.5);
+    for f in ["edges", "both"] {
+        let e = try_built_with(&tail(f).0, &ReadOptions::default()).err();
+        let e = format!("{e:?}");
+        assert!(e.contains("a face with a surface"), "{f}: {e}");
+    }
+    let (ex, id) = tail("line");
+    let e = try_built_with(&ex, &ReadOptions::default()).err();
+    assert!(
+        matches!(e, Some(BuildError::Degenerate { edge }) if edge == id),
+        "{e:?}"
+    );
+}
+
 /// A `FACETED_BREP` cube whose square `POLY_LOOP`s are written as files write them: one with
 /// its first point again at its end, one with a point twice in a row, and one wound the other
 /// way under a bound of `orientation` `.F.` (the pin's `Builder::poly_loop`, which drops the

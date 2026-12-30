@@ -45,7 +45,7 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
+use crate::skeleton::{Faults, Loop, boolean, flat, get, reference, refs, wrong};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -2022,6 +2022,76 @@ impl Reading<'_> {
         self.asm.add_vertex(id, Point3::new(q[0], q[1], q[2]))
     }
 
+    /// The plane of the `FACE` `id`, which names no surface ([`flat`]), from the polygons of its
+    /// `bounds`: through the mean of their corners, its normal the way they turn, each as its
+    /// bound's orientation has it. Their areas are added up: a hole turns the other way and is
+    /// smaller than the outline round it, so which bound is the outline need not be known.
+    ///
+    /// # Errors
+    ///
+    /// The face's where a bound is no polygon, as of a face without a surface;
+    /// [`BuildError::Degenerate`] naming it where its polygons have no area, or so little that its
+    /// direction is rounding.
+    fn plane_of(&self, id: u64, bounds: &[u64]) -> Result<file::Surface> {
+        let mut twice = Vec3::ZERO;
+        let mut corners = Vec::new();
+        for &bid in bounds {
+            let be = get(self.ex, bid)?;
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))
+                .ok_or_else(|| wrong(be, bid, "a face bound").within(id))?;
+            let lid = reference(bid, bp, 1)?;
+            let Some(Loop::Poly(pp)) = Loop::of(get(self.ex, lid)?) else {
+                let e = get(self.ex, id)?;
+                return Err(wrong(e, id, "a face with a surface").into());
+            };
+            let from = corners.len();
+            for q in refs(lid, pp, 1)? {
+                let [x, y, z] = self.reader.point(q)?;
+                corners.push(Point3::new(x, y, z));
+            }
+            let own = corners.get(from..).unwrap_or_default();
+            let Some(&first) = own.first() else {
+                continue;
+            };
+            // From one of its corners, so that a face far from the origin keeps its digits.
+            let area = own
+                .windows(2)
+                .filter_map(|w| Some((*w.first()? - first).cross(*w.get(1)? - first)))
+                .fold(Vec3::ZERO, |a, b| a + b);
+            twice = if boolean(bid, bp, 2)? {
+                twice + area
+            } else {
+                twice - area
+            };
+        }
+        let none = BuildError::Degenerate { edge: id };
+        let &first = corners.first().ok_or_else(|| none.clone())?;
+        let (size, normal) = twice.length_and_unit().ok_or_else(|| none.clone())?;
+        let share = 1.0 / corners.len() as f64;
+        let mean = corners
+            .iter()
+            .fold(Vec3::ZERO, |sum, &p| sum + (p - first) * share);
+        // All but a line: narrower than the allowance on its longest reach from a corner. Its
+        // corners are on a plane through that line whichever way it is turned about it; where they
+        // are not, the area is rounding and so is the normal.
+        let long = corners.iter().map(|&p| (p - first).length());
+        let long = long.fold(0.0_f64, f64::max);
+        let off = |p: &Point3| (*p - first - mean).dot(normal.as_vec()).abs();
+        let allowed = self.asm.allowance();
+        if size <= allowed * long && corners.iter().any(|p| off(p) > allowed) {
+            return Err(none);
+        }
+        Ok(file::Surface::Plane {
+            position: file::Placement {
+                origin: (first + mean).to_array(),
+                axis: Some(normal.as_vec().to_array()),
+                ref_direction: None,
+            },
+        })
+    }
+
     /// A `POLY_LOOP` (ISO 10303-42: a closed polygon of points, `params` its record) as edge
     /// uses: a line from each point to the next and from the last back to the first, a point
     /// written twice in a row once, and a last point that is the first left out (the pin's
@@ -2137,6 +2207,7 @@ impl Reading<'_> {
         let p = e
             .record("ADVANCED_FACE")
             .or_else(|| e.record("FACE_SURFACE"))
+            .or_else(|| flat(e, |i| self.ex.get(i)))
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
         // A face listing more bounds than any face needs is refused before any is read: one
@@ -2146,9 +2217,15 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let (trimmed, given) = self
-            .locals
-            .on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        let (trimmed, given) = if surface == id {
+            (
+                std::sync::Arc::new(self.plane_of(id, &bounds)?),
+                geom::refined::Given::default(),
+            )
+        } else {
+            self.locals
+                .on_face(self.ex, &mut self.reader, id, surface, rec)?
+        };
         if let Some(note) = given.note {
             self.asm.note(note);
         }
@@ -2916,7 +2993,7 @@ struct Part {
     /// Its surface entity.
     surface: u64,
     /// Its surface as the file writes it.
-    trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    trimmed: std::sync::Arc<file::Surface>,
     /// Error of the conversion from a local basis, before recognition.
     rounding: f64,
     shell: usize,

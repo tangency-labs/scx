@@ -251,9 +251,10 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length.
+    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
+    /// area to give it a plane, or next to none.
     Degenerate {
-        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
     },
     /// A gap the search did not decide: the body is not built rather than built on a

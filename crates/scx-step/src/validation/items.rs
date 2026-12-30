@@ -25,6 +25,7 @@ use scx_p21::product::{body_kind, representation_params};
 use super::outcome::Why;
 use super::{NAME, Walk, properties};
 use crate::Built;
+use crate::skeleton::is_face;
 use crate::tessellated::{is_item, is_scan};
 
 /// Whether `#id` is an aspect of a part's shape.
@@ -73,9 +74,6 @@ fn faces(e: &Instance, id: u64) -> Option<Result<&[Param], Why>> {
     Some(list.and_then(Param::as_list).ok_or(why))
 }
 
-/// The kinds of item that are a face.
-const FACES: [&str; 2] = ["ADVANCED_FACE", "FACE_SURFACE"];
-
 /// The face `item` of shell `#shell` is, or that the oriented face it is turns. `Err`: it is
 /// something else, whose size would be no area.
 fn face(ex: &Exchange, shell: u64, item: &Param) -> Result<u64, Why> {
@@ -87,8 +85,8 @@ fn face(ex: &Exchange, shell: u64, item: &Param) -> Result<u64, Why> {
             .as_ref_id()
     };
     let id = ex.get(id).and_then(turned).unwrap_or(id);
-    let is_face = (ex.get(id)).is_some_and(|e| FACES.iter().any(|kind| e.has(kind)));
-    is_face.then_some(id).ok_or(Why::Item { item: id })
+    let made = ex.get(id).is_some_and(|e| is_face(ex, e));
+    made.then_some(id).ok_or(Why::Item { item: id })
 }
 
 /// What an aspect names, all of one kind.
@@ -188,7 +186,7 @@ impl<'e> Aspects<'e> {
                 let any = |kinds: &[&str]| kinds.iter().any(|k| e.has(k));
                 if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
                     bodies.insert(id);
-                } else if any(&FACES) {
+                } else if is_face(ex, e) {
                     faces.insert(id);
                 } else if any(&["EDGE_CURVE"]) {
                     edges.insert(id);
