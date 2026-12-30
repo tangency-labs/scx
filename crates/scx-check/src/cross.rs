@@ -3405,6 +3405,23 @@ fn pair<'n, 'b: 'n>(
             Err(reason) => return halt(reason, open, out),
         }
     }
+    if !check_contact
+        && tied.is_none()
+        && apart
+        && let &[id] = shared.as_slice()
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Cone(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Cone(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::transverse::prove(a, b, id, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     let by_distance = check_contact && corners_of().is_empty();
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
