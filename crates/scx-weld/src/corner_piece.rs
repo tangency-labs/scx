@@ -20,6 +20,8 @@ use std::borrow::Cow;
 
 use scx_brep::op::{Cx, Done, Outcome, Report, Warning};
 use scx_brep::{Brep, Changes, FaceId};
+use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
@@ -111,6 +113,11 @@ pub enum CornerError {
         /// What failed (boxed: a boolean's error is large).
         cause: Box<CornerBuild>,
     },
+    /// The caller's budget of work ran out.
+    Exhausted {
+        /// The budget.
+        limit: u64,
+    },
     /// The caller stopped the work.
     Stopped,
 }
@@ -127,6 +134,7 @@ impl CornerError {
             Self::Bead { .. } => "bead",
             Self::Corner { .. } => "corner",
             Self::Build { .. } => "build",
+            Self::Exhausted { .. } => "exhausted",
             Self::Stopped => "stopped",
         }
     }
@@ -158,6 +166,7 @@ impl core::fmt::Display for CornerError {
                 "the corner at ({}, {}, {}) did not build: {cause}",
                 at.x, at.y, at.z
             ),
+            Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -172,7 +181,9 @@ impl scx_brep::Located for CornerError {
             Self::Bead { error, .. } => error.loci(),
             Self::Corner { at, .. } => at.loci(),
             Self::Build { at, cause } => [at.loci(), cause.loci()].concat(),
-            Self::NoPart { .. } | Self::Ends { .. } | Self::Stopped => Vec::new(),
+            Self::NoPart { .. } | Self::Ends { .. } | Self::Exhausted { .. } | Self::Stopped => {
+                Vec::new()
+            }
         }
     }
 }
@@ -181,7 +192,9 @@ impl scx_brep::Located for CornerError {
 /// legs and its own crown (the module docs). `round` names the face that rounds the corner
 /// off, a cylinder, by its part's index and its id; without it the corner is sharp.
 ///
-/// It is always the wrap-around ([`OutsideCorner::Wrap`]), never a mitre.
+/// It is always the wrap-around ([`OutsideCorner::Wrap`]), never a mitre. **Not looked at:**
+/// whether the piece's toe stays on the floor all round. Only the two beads' own toes are, so
+/// at the plate's edge a piece can reach out past it.
 ///
 /// # Errors
 ///
@@ -195,13 +208,35 @@ impl scx_brep::Located for CornerError {
 /// - [`CornerError::Bead`] where a bead is refused at that end: its legs, its crown (two
 ///   halves are not made at a corner) or a toe off its face.
 /// - [`CornerError::Build`] where the piece is not turned or cut.
-/// - [`CornerError::Stopped`] when `cx.stop` is set.
+/// - [`CornerError::Exhausted`] when the settings' budget runs out, [`CornerError::Stopped`]
+///   when `cx.stop` is set.
 pub fn corner_between(
     parts: &[&Brep],
     beads: [(&BeadJoint, Crown); 2],
     round: Option<(usize, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<CornerPiece, CornerError> {
+    cx.counted(|cx| {
+        let made = cx.own_budget(|budget, cx| {
+            let piece = piece(parts, beads, round, budget, cx)?;
+            Ok((piece, budget.used()))
+        });
+        match made {
+            Ok((piece, work)) => (Ok(piece), work),
+            Err(e) => (Err(e), 0),
+        }
+    })
+}
+
+/// [`corner_between`], all its work charged to `budget`.
+fn piece(
+    parts: &[&Brep],
+    beads: [(&BeadJoint, Crown); 2],
+    round: Option<(usize, FaceId)>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<CornerPiece, CornerError> {
+    let limit = budget.limit();
     if cx.stop.check().is_err() {
         return Err(CornerError::Stopped);
     }
@@ -221,16 +256,13 @@ pub fn corner_between(
     let (starts, at) = meeting(parts, beads.map(|b| b.0), rod.as_ref())?;
     let read = |bead: usize,
                 (joint, crown): (&BeadJoint, Crown),
-                at_start: bool|
+                at_start: bool,
+                budget: &mut Budget|
      -> Result<CornerEnd, CornerError> {
-        let refused = |error| match error {
-            BeadError::Stopped => CornerError::Stopped,
-            error => CornerError::Bead { bead, error },
-        };
         let chain = own_edge(joint);
         let end = joint
-            .end(parts, &chain, crown, at_start, cx)
-            .map_err(refused)?;
+            .end(parts, &chain, crown, at_start, budget, cx)
+            .map_err(|e| of_bead(bead, e, limit))?;
         let legs = joint.distances().ok_or(CornerError::Corner {
             at,
             why: CornerWhy::Legs,
@@ -245,7 +277,10 @@ pub fn corner_between(
         })
     };
     let ([first, second], [start_a, start_b]) = (beads, starts);
-    let ends = [read(0, first, start_a)?, read(1, second, start_b)?];
+    let ends = [
+        read(0, first, start_a, budget)?,
+        read(1, second, start_b, budget)?,
+    ];
     let sagitta = beads
         .iter()
         .map(|(_, crown)| match crown {
@@ -254,34 +289,25 @@ pub fn corner_between(
         })
         .fold(0.0, f64::max);
     let refused = |why| CornerError::Corner { at, why };
-    let failed = |fault| CornerError::Build {
-        at,
-        cause: Box::new(match fault {
-            PieceFault::Frame => CornerBuild::Frame,
-            PieceFault::Profile(e) => CornerBuild::Profile(e),
-            PieceFault::Make(e) => CornerBuild::Wrap(e),
-            PieceFault::Boolean(e) => CornerBuild::Boolean(e),
-        }),
-    };
-    let holds = |cx: &Cx<'_>| -> Result<(), CornerError> {
+    let failed = |fault| of_piece(at, fault, limit);
+    let holds = |budget: &mut Budget, cx: &Cx<'_>| -> Result<(), CornerError> {
         for (bead, ((joint, crown), at_start)) in beads.into_iter().zip(starts).enumerate() {
             joint
-                .end_holds(parts, crown, at_start, cx)
-                .map_err(|error| match error {
-                    BeadError::Stopped => CornerError::Stopped,
-                    error => CornerError::Bead { bead, error },
-                })?;
+                .end_holds(parts, crown, at_start, budget, cx)
+                .map_err(|e| of_bead(bead, e, limit))?;
         }
         Ok(())
     };
-    let (body, work, angle, lean) = if let Some(rod) = rod {
+    let (body, angle, lean) = if let Some(rod) = rod {
         let turn = about_round(&ends, &rod, sagitta).map_err(refused)?;
-        holds(cx)?;
+        holds(budget, cx)?;
         let [a, b] = &ends;
         let sides = [(a, turn.floors[0]), (b, turn.floors[1])];
         let out = rod.off_axis(a.end.root);
-        let body = turned_piece(sides, out, turn.spin, cx).map_err(failed)?;
-        (body, 0, turn.spin.angle, None)
+        let body = cx
+            .metered(budget, |cx| turned_piece(sides, out, turn.spin, cx))
+            .map_err(failed)?;
+        (body, turn.spin.angle, None)
     } else {
         let plan = corner::plan(at, &ends, sagitta, OutsideCorner::Wrap).map_err(refused)?;
         let ([w], [], [], []) = (
@@ -292,19 +318,55 @@ pub fn corner_between(
         ) else {
             return Err(refused(CornerWhy::NotOutside));
         };
-        holds(cx)?;
+        holds(budget, cx)?;
         let (Some(from), Some(to)) = (ends.get(w.end), ends.get(w.other)) else {
             return Err(failed(PieceFault::Frame));
         };
-        let (body, work) = corner::wrap(from, to, w, cx).map_err(failed)?;
-        (body, work, w.angle, w.lean)
+        let (body, work) = cx
+            .metered(budget, |cx| corner::wrap(from, to, w, cx))
+            .map_err(failed)?;
+        // the cut's work, which it reports and does not note in the scratch
+        budget.record(work);
+        (body, w.angle, w.lean)
     };
     Ok(CornerPiece {
-        done: Done::new(body, Changes::default(), Report::empty(work)),
+        done: Done::new(body, Changes::default(), Report::empty(budget.used())),
         at,
         angle,
         lean,
     })
+}
+
+/// A bead's error at the corner: the budget and the stop are the call's own.
+fn of_bead(bead: usize, error: BeadError, limit: u64) -> CornerError {
+    match error {
+        BeadError::Exhausted(_) => CornerError::Exhausted { limit },
+        BeadError::Stopped => CornerError::Stopped,
+        error => CornerError::Bead { bead, error },
+    }
+}
+
+/// Why the piece at `at` did not build, as [`of_bead`].
+fn of_piece(at: Point3, fault: PieceFault, limit: u64) -> CornerError {
+    let kind = match &fault {
+        PieceFault::Frame => ErrorKind::Defect,
+        PieceFault::Profile(e) => e.kind(),
+        PieceFault::Make(e) => e.kind(),
+        PieceFault::Boolean(e) => e.kind(),
+    };
+    match kind {
+        ErrorKind::Exhausted => CornerError::Exhausted { limit },
+        ErrorKind::Cancelled => CornerError::Stopped,
+        _ => CornerError::Build {
+            at,
+            cause: Box::new(match fault {
+                PieceFault::Frame => CornerBuild::Frame,
+                PieceFault::Profile(e) => CornerBuild::Profile(e),
+                PieceFault::Make(e) => CornerBuild::Wrap(e),
+                PieceFault::Boolean(e) => CornerBuild::Boolean(e),
+            }),
+        },
+    }
 }
 
 /// The one end of each joint at the corner, whether it is the joint's start, and the corner's

@@ -15,6 +15,7 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -441,43 +442,154 @@ fn a_round_that_does_not_carry_the_walls_on_is_refused() {
     );
 }
 
+/// The post of [`post`] at 90 degrees, its second wall leaning `lean` degrees out over its bead.
+fn leaning(lean: f64) -> Post {
+    let shift = 20.0 * fmath::tan(lean.to_radians());
+    let region = Region::new(
+        polygon(&[[-30.0, 0.0], [0.0, 0.0], [shift, 20.0], [-30.0, 20.0]]),
+        Vec::new(),
+        Document::default().resolution(),
+    )
+    .unwrap();
+    let side = Frame::new(Point3::new(-30.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let span = Span::new(Length::ZERO, mm(30.0));
+    let body = with_cx(|cx| extrude(&region, &side, span, cx).unwrap().body);
+    let part = union(&plate(), &body);
+    let feet = [[-15.0, 0.0], [0.0, -15.0]].map(|q| foot_at(&part, q));
+    Post {
+        part,
+        feet,
+        round: None,
+    }
+}
+
 /// One wall leaning 10 degrees out over its bead, or back from it. Out, the piece is cut
 /// behind both walls and joins the beads to the weld `beads` makes, and tells the lean; back,
 /// its section would reach behind the axis.
 #[test]
 fn a_leaning_wall_is_cut_or_refused() {
-    let at = |lean: f64| {
-        let shift = 20.0 * fmath::tan(lean.to_radians());
-        let region = Region::new(
-            polygon(&[[-30.0, 0.0], [0.0, 0.0], [shift, 20.0], [-30.0, 20.0]]),
-            Vec::new(),
-            Document::default().resolution(),
-        )
-        .unwrap();
-        let side = Frame::new(Point3::new(-30.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-        let span = Span::new(Length::ZERO, mm(30.0));
-        let body = with_cx(|cx| extrude(&region, &side, span, cx).unwrap().body);
-        let part = union(&plate(), &body);
-        let feet = [[-15.0, 0.0], [0.0, -15.0]].map(|q| foot_at(&part, q));
-        Post {
-            part,
-            feet,
-            round: None,
-        }
-    };
-    let (p, legs) = (at(10.0), [[3.0; 2]; 2]);
+    let (p, legs) = (leaning(10.0), [[3.0; 2]; 2]);
     let got = piece(&p, legs, FLAT).unwrap();
     assert!((got.lean.unwrap() - 10.0).abs() < 1e-9, "{:?}", got.lean);
     let both = [0, 1].map(|i| along(&p.part, p.feet[i], legs[i]));
     let weld = with_cx(|cx| beads(&[&p.part], &both, Crown::Flat, &BeadRun::whole(), cx).unwrap());
     joined(&p, legs, FLAT, &got, volume(weld[0].body()));
     assert!(matches!(
-        piece(&at(-10.0), legs, FLAT),
+        piece(&leaning(-10.0), legs, FLAT),
         Err(CornerError::Corner {
             why: CornerWhy::LeansAway,
             ..
         })
     ));
+}
+
+/// The piece and both beads united in each of the six orders, sharp and round a radius of 5,
+/// and the piece asked for with its beads the other way round: always one clean solid of the
+/// two beads and the turned triangle.
+#[test]
+fn it_joins_its_beads_in_every_order() {
+    for (radius, long) in [(0.0, 30.0), (5.0, 25.0)] {
+        let p = post(FRAC_PI_2, radius, 20.0);
+        let [a, b] = [0, 1].map(|i| along(&p.part, p.feet[i], [3.0; 2]));
+        let round = p.round.map(|f| (0, f));
+        let made = [(&a, &b), (&b, &a)].map(|(x, y)| {
+            let asked = [(x, Crown::Flat), (y, Crown::Flat)];
+            with_cx(|cx| corner_between(&[&p.part], asked, round, cx).unwrap())
+        });
+        let own = 4.5 * FRAC_PI_2 * (radius + 1.0);
+        let [one, two] = [a, b].map(|j| {
+            let BeadJoint::Edge { joint, .. } = j else {
+                panic!()
+            };
+            with_cx(|cx| {
+                bead(&p.part, joint, Crown::Flat, &BeadRun::whole(), cx)
+                    .unwrap()
+                    .body()
+                    .clone()
+            })
+        });
+        for piece in &made {
+            close(volume(piece.body()), own);
+            let all = [&one, &two, piece.body()];
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let [x, y, z] = order.map(|i| all[i]);
+                close(volume(&union(&union(x, y), z)), 9.0 * long + own);
+            }
+        }
+    }
+}
+
+/// The part turned and moved off every axis: the piece is as large, and turns by the same
+/// angle at the corner's new place. Equal beads at 90 degrees; a flat bead of legs 3 and a
+/// convex one of 3 and 4 at 60, since a blend's turn changes from one arc to two past 90.
+#[test]
+fn a_turned_part_gets_the_same_piece() {
+    let turn = Affine::translation(Vec3::new(4.0, -7.0, 2.5))
+        * Affine::rotation(Point3::new(1.0, 2.0, -3.0), Vec3::new(0.3, -1.0, 0.8), 0.91).unwrap();
+    let crowns = [Crown::Flat, Crown::Convex(mm(0.4))];
+    for radius in [0.0, 5.0] {
+        for (angle, legs, crowns) in [
+            (FRAC_PI_2, [[3.0; 2]; 2], FLAT),
+            (FRAC_PI_3, [[3.0; 2], [3.0, 4.0]], crowns),
+        ] {
+            let p = post(angle, radius, 20.0);
+            let mut edit = p.part.edit();
+            edit.transform(&turn, &Document::default()).unwrap();
+            let moved = edit.finish(&Document::default()).unwrap().0;
+            let plain = piece(&p, legs, crowns).unwrap();
+            // the moved part keeps its edges' and faces' ids
+            let [a, b] = [0, 1].map(|i| along(&p.part, p.feet[i], legs[i]));
+            let asked = [(&a, crowns[0]), (&b, crowns[1])];
+            let round = p.round.map(|f| (0, f));
+            let got = with_cx(|cx| corner_between(&[&moved], asked, round, cx).unwrap());
+            close(volume(got.body()), volume(plain.body()));
+            assert!((got.angle - angle).abs() < 1e-9, "{}", got.angle);
+            assert!(got.at.distance(turn.apply(plain.at)) < 1e-9);
+        }
+    }
+}
+
+/// The work is charged to the caller's budget: a call reports what it spent, a budget of just
+/// that much makes the same piece, and one less is refused by name. A leaning wall's piece is
+/// also cut, so its work has a boolean's in it.
+#[test]
+fn the_work_is_the_caller_s() {
+    let run = |p: &Post, limit: u64| {
+        let [a, b] = [0, 1].map(|i| along(&p.part, p.feet[i], [3.0; 2]));
+        let asked = [(&a, Crown::Flat), (&b, Crown::Flat)];
+        let mut own = PlainCx::with_budget(limit);
+        let got = corner_between(
+            &[&p.part],
+            asked,
+            p.round.map(|f| (0, f)),
+            &mut own.cx(&Document::default()),
+        );
+        (got, own.charged())
+    };
+    for p in [
+        post(FRAC_PI_2, 0.0, 20.0),
+        post(FRAC_PI_2, 5.0, 20.0),
+        leaning(10.0),
+    ] {
+        let (got, charged) = run(&p, u64::MAX);
+        let work = got.unwrap().done.report.work;
+        assert!(work > 0);
+        assert_eq!(charged, work);
+        assert_eq!(run(&p, work).0.unwrap().done.report.work, work);
+        for limit in [work - 1, 1] {
+            assert_eq!(
+                run(&p, limit).0.err(),
+                Some(CornerError::Exhausted { limit })
+            );
+        }
+    }
 }
 
 #[test]

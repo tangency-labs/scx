@@ -29,6 +29,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_make::MakeError;
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -185,6 +186,7 @@ impl BeadJoint {
         parts: &[&Brep],
         crown: Crown,
         at_start: bool,
+        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), BeadError> {
         let part = |i: usize| {
@@ -193,7 +195,7 @@ impl BeadJoint {
         };
         match self {
             Self::Edge { part: p, joint } => {
-                crate::foot::end_of_edge_holds(part(*p)?, *joint, crown, at_start, cx)
+                crate::foot::end_of_edge_holds(part(*p)?, *joint, crown, at_start, budget, cx)
             }
             Self::Faces {
                 parts: [a, b],
@@ -208,6 +210,7 @@ impl BeadJoint {
                 (curve, *interval),
                 crown,
                 at_start,
+                budget,
                 cx,
             ),
         }
@@ -220,13 +223,14 @@ impl BeadJoint {
         chain: &[EdgeId],
         crown: Crown,
         at_start: bool,
+        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<crate::foot::EndReading, BeadError> {
         let none = || BeadError::Defect(crate::error::BeadDefect::Frame);
         match self {
             Self::Edge { part, joint } => {
                 let body = parts.get(*part).ok_or_else(none)?;
-                crate::foot::end_of_edge(body, *joint, chain, crown, at_start, cx)
+                crate::foot::end_of_edge(body, *joint, chain, crown, at_start, budget, cx)
             }
             Self::Faces {
                 parts: [a, b],
@@ -247,6 +251,7 @@ impl BeadJoint {
                     *interval,
                     crown,
                     at_start,
+                    budget,
                     cx,
                 )
             }
@@ -731,7 +736,7 @@ fn built(
             if let Some([start, end]) = square.get_mut(j) {
                 *if at_start { start } else { end } = true;
             }
-            match joint.end(parts, &unit.edges, crown, at_start, cx) {
+            match joint.end(parts, &unit.edges, crown, at_start, &mut cx.budget(), cx) {
                 Ok(mut end) => {
                     // the bead's length at the corner: its span there
                     let share = run.reaching(at_start).map_or(1.0, |s| s.to() - s.from());
