@@ -3309,14 +3309,14 @@ fn pair<'n, 'b: 'n>(
     }
     if apart
         && tied.is_none()
-        && let Some(&edge) = shared.first()
+        && !shared.is_empty()
         && matches!(
             (a.surface(), b.surface()),
             (Surface::Torus(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Torus(_))
         )
     {
         match ruling::scan(budget, stop, |share| {
-            ruling::meridian::prove(a, b, edge, allowed, zone, share, stop)
+            ruling::meridian::prove(a, b, allowed, zone, share, stop)
         }) {
             Ok(true) => return Ok(()),
             Ok(false) => {}

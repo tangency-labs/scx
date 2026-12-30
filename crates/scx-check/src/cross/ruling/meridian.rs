@@ -3,7 +3,7 @@
 //! reach towards the torus from its active controls. A monotone projection
 //! along a parallel then bounds the distance back to that meridian, at
 //! any common point. Account for gaps between the physical edges on it.
-use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
+use scx_brep::{EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve2, arcs::Arcs};
 use scx_num::{
     budget::{Budget, Stop},
@@ -154,15 +154,12 @@ fn rail(u: Use<'_>) -> Option<(f64, f64, f64)> {
 pub(in crate::cross) fn prove(
     a: Face<'_>,
     b: Face<'_>,
-    edge: EdgeId,
     allowed: f64,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    limited(budget, |share| {
-        bound(a, b, edge, allowed, zone, share, stop)
-    })
+    limited(budget, |share| bound(a, b, allowed, zone, share, stop))
 }
 
 // A speculative miss must still leave work for the general search.
@@ -182,7 +179,6 @@ fn limited(budget: &mut Budget, proof: impl FnOnce(&mut Budget) -> Option<()>) -
 fn bound(
     a: Face<'_>,
     b: Face<'_>,
-    edge: EdgeId,
     allowed: f64,
     zone: f64,
     budget: &mut Budget,
@@ -200,7 +196,15 @@ fn bound(
         }
     }
     let uv = wall.uv_whole()?;
-    let (u, _, _) = rail(wall.uses().find(|f| f.edge().id() == edge)?)?;
+    // The first shared edge may follow a parallel. Pick the first shared
+    // rail in torus order, paying for the trims and the proof only once.
+    let (u, _, _) = wall.uses().find_map(|r| {
+        let edge = r.edge();
+        if edge.fins().len() != 2 || !edge.fins().any(|fin| fin.face == patch.id()) {
+            return None;
+        }
+        rail(r)
+    })?;
     let [x, y, z] = [t.frame().x(), t.frame().y(), t.frame().z()].map(|v| v.as_vec().map(iv));
 
     if !(-2.0..=2.0).contains(&u) {
@@ -305,8 +309,8 @@ mod tests {
     use core::f64::consts::FRAC_1_SQRT_2 as W;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{
-        Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
-        VertexId, VertexRecord,
+        Brep, Document, Draft, EdgeGeom, EdgeId, EdgeUse, FaceRecord, LoopRecord, RegionId,
+        ShellRecord, VertexId, VertexRecord,
     };
     use scx_curve::Curve;
     use scx_num::{
@@ -459,6 +463,141 @@ mod tests {
         (d.finish(&doc).map_err(|e| e.cause).unwrap().0, shared)
     }
 
+    fn split(sign: f64, cuts: &[f64]) -> (Draft, scx_brep::FaceId, Vec<EdgeId>) {
+        let (body, edge) = sheets(sign);
+        let wall = body.faces().next().unwrap().id();
+        let pieces = cuts
+            .windows(2)
+            .map(|p| {
+                (
+                    Extent1d::new(p[0], p[1]).unwrap(),
+                    scx_curve::ParamShift::NONE,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut d = body.into_draft();
+        let edges = d.split_edge_into(edge, &pieces).unwrap();
+        (d, wall, edges)
+    }
+
+    fn check_both(d: Draft, allowed: f64, expected: bool, sign: f64) {
+        let body = d
+            .finish_checking_all(&Document::default())
+            .map_err(|e| e.cause)
+            .unwrap()
+            .0;
+        let mut faces = body.faces();
+        let a = faces.next().unwrap();
+        let b = faces.next().unwrap();
+        for (w, p) in [(a, b), (b, a)] {
+            let mut work = Budget::new(2 * WORK);
+            assert_eq!(
+                prove(w, p, allowed, 1e-5, &mut work, &Stop::new()).is_some(),
+                expected
+            );
+            assert!(work.used() <= WORK);
+        }
+        check_public(&body, sign);
+    }
+
+    #[test]
+    fn two_rails_meeting_on_the_meridian() {
+        let (d, _, _) = split(-1., &[0., 0.5, 1.]);
+        check_both(d, 1e-5, true, -1.);
+    }
+
+    #[test]
+    fn the_first_shared_use_need_not_be_a_rail() {
+        use scx_num::vector2d::{Point2, Vec2};
+        // The torus walks the split in reverse. Write the first tiny piece
+        // as a line, which rail declines. Charge its uncovered latitude.
+        let (mut d, id, parts) = split(-1., &[0., 1. - 2e-5, 1.]);
+        d.edit_face(id, |face| {
+            let r = face.loops[0]
+                .uses
+                .iter_mut()
+                .find(|r| parts.contains(&r.edge))
+                .unwrap();
+            assert_eq!(r.edge, parts[1]);
+            let UseGeom::Pcurve { curve, .. } = &mut r.geom else {
+                panic!()
+            };
+            *curve = Curve2::Line(
+                scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(0., 0.125)).unwrap(),
+            );
+        })
+        .unwrap();
+        // About 1.66e-5 mm long, above the 1e-5 model resolution.
+        check_both(d, 1e-4, true, -1.);
+    }
+
+    fn notch(sign: f64) -> Draft {
+        use scx_num::vector2d::Point2;
+        let (mut d, id, parts) = split(sign, &[0., 0.25, 0.75, 1.]);
+        let [a, b] = d.edge(parts[1]).unwrap().ends();
+        let surface = d.face(id).unwrap().surface().clone();
+        let (lo, hi, u) = (0.25 / 8., 0.75 / 8., 1. / 32.);
+        let [p, q] = [lo, hi].map(|v| {
+            d.add_vertex(VertexRecord::new(surface.point(Point2::new(u, v))))
+                .unwrap()
+        });
+        // Remove the middle piece from the torus only. Follow three
+        // isocurves around a rectangular cutout instead.
+        let net = surface
+            .to_nurbs(&scx_num::extent2d::Extent2d::from_bounds(0., 0., 0.125, 0.125).unwrap())
+            .unwrap();
+        let mut side = |axis, at, x, y, ends, sense| {
+            let interval = Extent1d::new(x, y).unwrap();
+            let curve = Curve::Nurbs(
+                net.iso(axis, at)
+                    .unwrap()
+                    .trimmed_direct(interval)
+                    .unwrap()
+                    .into(),
+            );
+            let edge = d
+                .add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                .unwrap();
+            let knots = KnotVector::new(1, vec![x, x, y, y]).unwrap();
+            let pts = if axis == U {
+                vec![[at, x], [at, y]]
+            } else {
+                vec![[x, at], [y, at]]
+            };
+            let line = NurbsCurve::new(knots, pts, None).unwrap();
+            EdgeUse::new(
+                edge,
+                sense,
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(line.into()),
+                    interval,
+                },
+            )
+        };
+        let notch = [
+            side(V, hi, 0., u, [b, q], Sense::Forward),
+            side(U, u, lo, hi, [p, q], Sense::Reversed),
+            side(V, lo, 0., u, [a, p], Sense::Reversed),
+        ];
+        d.edit_face(id, |face| {
+            let uses = &mut face.loops[0].uses;
+            let i = uses.iter().position(|r| r.edge == parts[1]).unwrap();
+            uses.splice(i..=i, notch);
+        })
+        .unwrap();
+        d
+    }
+
+    #[test]
+    fn two_rails_with_a_notch_across_the_middle_latitude() {
+        // With the spline going away the gap alone blocks this proof.
+        // On the returning sheet the public check must still find a
+        // crossing at mid-latitude, beyond the back of the notch.
+        for sign in [-1., 1.] {
+            check_both(notch(sign), 1e-5, false, sign);
+        }
+    }
+
     #[test]
     fn a_refused_batch_does_not_spend_the_other_share() {
         let mut budget = Budget::new(2 * WORK);
@@ -478,14 +617,13 @@ mod tests {
     #[test]
     fn a_meridian_may_be_followed_by_a_real_crossing() {
         for sign in [-1., 1.] {
-            let (body, edge) = sheets(sign);
+            let (body, _) = sheets(sign);
             let mut faces = body.faces();
             let a = faces.next().unwrap();
             let b = faces.next().unwrap();
             let stop = Stop::new();
             for (a, b) in [(a, b), (b, a)] {
-                let test =
-                    |budget: &mut Budget, stop: &Stop| prove(a, b, edge, 1e-5, 1e-5, budget, stop);
+                let test = |budget: &mut Budget, stop: &Stop| prove(a, b, 1e-5, 1e-5, budget, stop);
                 let mut used = Budget::unlimited();
                 assert_eq!(test(&mut used, &stop).is_some(), sign < 0.);
                 if sign < 0. {
@@ -497,32 +635,37 @@ mod tests {
                 cancel.set();
                 assert!(test(&mut Budget::unlimited(), &cancel).is_none());
             }
-            let doc = Document::with_resolution(body.resolution());
-            let found = crate::faces_cross(
-                &body,
-                &mut Cx::new(
-                    &doc,
-                    &Settings::new(),
-                    &mut Scratch::default(),
-                    &stop,
-                    &NoTrace,
-                ),
-            )
-            .unwrap();
-            if sign > 0. {
-                assert!(
-                    found
-                        .list
-                        .iter()
-                        .any(|e| matches!(e, crate::Finding::FacesCross { .. })),
-                    "{found:?}"
-                );
-            } else {
-                assert!(
-                    found.list.is_empty() && found.undecided.is_empty(),
-                    "{found:?}"
-                );
-            }
+            check_public(&body, sign);
+        }
+    }
+
+    fn check_public(body: &Brep, sign: f64) {
+        let stop = Stop::new();
+        let doc = Document::with_resolution(body.resolution());
+        let found = crate::faces_cross(
+            body,
+            &mut Cx::new(
+                &doc,
+                &Settings::new(),
+                &mut Scratch::default(),
+                &stop,
+                &NoTrace,
+            ),
+        )
+        .unwrap();
+        if sign > 0. {
+            assert!(
+                found
+                    .list
+                    .iter()
+                    .any(|e| matches!(e, crate::Finding::FacesCross { .. })),
+                "{found:?}"
+            );
+        } else {
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{found:?}"
+            );
         }
     }
 }
