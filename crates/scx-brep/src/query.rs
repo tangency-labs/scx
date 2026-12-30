@@ -895,6 +895,12 @@ impl<S: Stage> Face<'_, S> {
     /// enclosures once more where one is not proved to stay; nothing for any other face.
     #[must_use]
     pub fn uv_whole(self) -> Option<Extent2d> {
+        *Boundary::of(self.rec)
+            .cover
+            .get_or_init(|| self.measure_whole())
+    }
+
+    fn measure_whole(self) -> Option<Extent2d> {
         let over = self.uv_cover()?;
         let domain = self.rec.surface.domain();
         let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
@@ -1421,6 +1427,170 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_whole_face_read_caches_the_cover_past_open_ends() {
+        for high in [16_f64.next_down(), 16., 16_f64.next_up(), 18.] {
+            let ring = [(0., 0.), (high, 0.), (high, 1.), (0., 1.)].map(|(x, y)| Point2::new(x, y));
+            let (body, id) = face_on(flat_net(0., 16.), &ring);
+            let f = body.face(id).unwrap();
+            let expected = f.measure_whole();
+            let cover = &Boundary::of(f.record()).cover;
+            assert!(cover.get().is_none());
+            assert!(expected.is_some_and(|b| b.x_max() >= high));
+            assert_eq!(f.uv_whole(), expected);
+            assert_eq!(cover.get(), Some(&expected));
+            assert_eq!(f.uv_whole(), expected);
+        }
+    }
+
+    // Boundary-only fixture, like face_on. Alternate stored directions
+    // and weights, with joins inside and across worker ranges.
+    fn many_uses(per_side: u32, mixed: bool) -> (crate::Brep, crate::FaceId) {
+        use scx_nurbs::NurbsCurve;
+        let mut d = crate::Draft::new();
+        let solid = d.add_region(true).unwrap();
+        let sides = [crate::RegionId::OUTSIDE, solid]
+            .map(|r| d.add_shell(crate::ShellRecord::new(r)).unwrap());
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::new(0., 0., 0.)))
+            .unwrap();
+        let at = |i: u32| {
+            let t = f64::from(i % per_side) / f64::from(per_side);
+            match (i / per_side) % 4 {
+                0 => Point2::new(16. * t, 0.),
+                1 => Point2::new(16., t),
+                2 => Point2::new(16. * (1. - t), 1.),
+                _ => Point2::new(0., 1. - t),
+            }
+        };
+        let mut uses = Vec::new();
+        for i in 0..4 * per_side {
+            let edge = d
+                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .unwrap();
+            // Use 5 stops short. The first block must close the gap to the
+            // start of use 6, a line read from the next block.
+            let mut end = at(i + 1);
+            if mixed && i == 5 {
+                end.x -= 0.5;
+                end.y += 0.25;
+            }
+            let (a, b, sense) = if i % 2 == 0 {
+                (at(i), end, Sense::Forward)
+            } else {
+                (end, at(i), Sense::Reversed)
+            };
+            let curve = if mixed && i % 4 == 2 {
+                Curve2::Line(scx_curve::Line2::new(a, b - a).unwrap())
+            } else {
+                let ctrl = (0..=7)
+                    .map(|j| {
+                        let p = a + (b - a) * (f64::from(j) / 7.);
+                        [p.x, p.y]
+                    })
+                    .collect();
+                let weights = (i % 3 == 0).then(|| vec![1., 1., 0.9, 1., 1., 1., 1., 1.]);
+                let knots = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
+                Curve2::Nurbs(std::sync::Arc::new(
+                    NurbsCurve::new(knots, ctrl, weights).unwrap(),
+                ))
+            };
+            uses.push(crate::EdgeUse::new(
+                edge,
+                sense,
+                UseGeom::Pcurve {
+                    curve,
+                    interval: Extent1d::new(0., 1.).unwrap(),
+                },
+            ));
+        }
+        let id = d
+            .add_face(FaceRecord::new(
+                flat_net(0., 16.).into(),
+                sides,
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        (
+            d.finish_references_only(crate::Document::default())
+                .unwrap()
+                .0,
+            id,
+        )
+    }
+
+    #[test]
+    fn block_order_and_omissions_leave_the_same_boundary_and_charge() {
+        let read = |face: Face<'_>| {
+            let mut work = 0;
+            let uv = face
+                .uv_box_by(|n| {
+                    work += n;
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            let mut budget = Budget::unlimited();
+            face.read_region_within(&mut budget, &Stop::new()).unwrap();
+            let sides = [(0., 0.), (0.5, 0.5), (9., 0.2), (40., 0.5)]
+                .map(|(x, y)| face.contains_uv(Point2::new(x, y)));
+            (
+                work,
+                budget.used(),
+                uv,
+                face.uv_whole(),
+                face.bounding_box(),
+                sides,
+            )
+        };
+        for (size, mixed) in [(1, false), (7, false), (10, false), (8, true)] {
+            let (plain, id) = many_uses(size, mixed);
+            let f = plain.face(id).unwrap();
+            let want = read(f);
+            assert!(want.0 > 0 && want.2.is_some() && want.3.is_some());
+            assert_eq!(want, read(f));
+            // At x = 11.75 the gap from (11.5, 0.25) to (12, 0)
+            // crosses y = 0.125. Test the gap itself and both sides.
+            let across_gap = |face: Face<'_>| {
+                [0.0625, 0.125, 0.1875].map(|y| face.contains_uv(Point2::new(11.75, y)))
+            };
+            let expected_gap = across_gap(f);
+            if mixed {
+                assert_eq!(
+                    expected_gap,
+                    [UvSide::Outside, UvSide::Near, UvSide::Inside].map(Some)
+                );
+            }
+            for omit in [false, true] {
+                let (body, id) = many_uses(size, mixed);
+                let f = body.face(id).unwrap();
+                assert!(!f.uv_box_is_read());
+                crate::prepare_face_boxes(&[f], &|n, job| {
+                    assert_eq!(n > 1, size >= 7);
+                    for i in (0..n).rev() {
+                        if !omit || i != n / 2 {
+                            job(i);
+                            job(i);
+                        }
+                    }
+                });
+                assert_eq!(f.uv_box_is_read(), size >= 7 || !omit);
+                assert_eq!(read(f), want);
+                assert_eq!(across_gap(f), expected_gap);
+                let stop = Stop::new();
+                let mut short = Budget::new(want.1 - 1);
+                assert!(f.read_region_within(&mut short, &stop).is_err());
+                let mut exact = Budget::new(want.1);
+                f.read_region_within(&mut exact, &stop).unwrap();
+                assert_eq!(exact.remaining(), 0);
+                stop.set();
+                assert!(
+                    f.read_region_within(&mut Budget::unlimited(), &stop)
+                        .is_err()
+                );
+            }
+        }
     }
 
     /// An eighth of the span past either end, over the widest span whose length is a number and
