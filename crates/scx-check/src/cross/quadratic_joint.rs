@@ -259,7 +259,33 @@ fn gap(p: [H; 3], q: [H; 3]) -> Option<f64> {
     }
     Some(worst)
 }
-pub(super) fn prove(
+
+/// Leave every caller-limited grant to the ordinary walk. With a full
+/// grant both orders together may use at most 1/256 of what is left
+/// (at most 65,536 units). A failed charge ends only this proof.
+pub(super) fn separate(
+    a: Face<'_>,
+    b: Face<'_>,
+    edge: scx_brep::EdgeId,
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    if budget.limit() < super::PAIR_WORK {
+        return None;
+    }
+    let mut trial = Budget::new(budget.remaining() / 256);
+    let result = prove(a, b, edge, limit, &mut trial, stop).or_else(|| {
+        if trial.remaining() == 0 {
+            return None;
+        }
+        prove(b, a, edge, limit, &mut trial, stop)
+    });
+    budget.record(trial.used().min(trial.limit()));
+    result.map(|_| ())
+}
+
+fn prove(
     w: Face<'_>,
     f: Face<'_>,
     shared: scx_brep::EdgeId,
@@ -661,6 +687,240 @@ mod tests {
                     found.list.is_empty() && found.undecided.is_empty(),
                     "{found:?}"
                 );
+            }
+        }
+    }
+    // The first patch has x=u, y=1/2+a*u-v, z=y(1-y). Keep
+    // 0 <= v <= q(u) = 1/2-u(1-u)/4, so it only shares 0 <= y <= 1/2
+    // with the second. Its other side is the graph y=a*u+u(1-u)/4.
+    // The second has y=v and extra height u*(5/8-v). In the turning
+    // case it crosses at y=5/8 for x>1/4, beyond the shared endpoint.
+    fn trimmed_sheets(turn: bool) -> (Brep, EdgeId) {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let vertex = |d: &mut Draft, p| {
+            d.add_vertex(VertexRecord::new(Point3::from_array(p)))
+                .unwrap()
+        };
+        let range = Extent1d::new(0., 1.).unwrap();
+        let edge = |d: &mut Draft, points, ends| {
+            d.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve(points),
+                    interval: range,
+                },
+                ends,
+            ))
+            .unwrap()
+        };
+        let arc = |lo: f64, hi: f64| {
+            vec![
+                [0., lo, lo * (1. - lo)],
+                [0., (lo + hi) / 2., (lo + hi) / 2. - lo * hi],
+                [0., hi, hi * (1. - hi)],
+            ]
+        };
+        let start = vertex(&mut d, [0., 0., 0.]);
+        let middle = vertex(&mut d, [0., 0.5, 0.25]);
+        let shared = edge(&mut d, arc(0., 0.5), [start, middle]);
+        let a = if turn { 0.5 } else { 0. };
+        for first in [true, false] {
+            let at = |i: usize| {
+                let u = i as f64 / 7.;
+                let square = u * (i as f64 - 1.) / 6.;
+                if first {
+                    let y = 0.5 + a * u;
+                    let z = 0.25 - a * a * square;
+                    [
+                        [u, y, z],
+                        [u, y - 0.5, z + y - 0.5],
+                        [u, y - 1., z + 2. * y - 2.],
+                    ]
+                } else {
+                    let x = if turn { 2. * square - u } else { -u };
+                    [
+                        [x, 0., 0.625 * u],
+                        [x, 0.5, 0.5 + 0.125 * u],
+                        [x, 1., -0.375 * u],
+                    ]
+                }
+            };
+            let surface = Surface::Nurbs(
+                NurbsSurface::new(
+                    knots(7),
+                    knots(2),
+                    Net::new(8, 3, (0..8).flat_map(at).collect()).unwrap(),
+                    Some(Net::new(8, 3, vec![1.; 24]).unwrap()),
+                )
+                .unwrap()
+                .into(),
+            );
+            let (left, right) = if first {
+                (middle, start)
+            } else {
+                (start, vertex(&mut d, [0., 1., 0.]))
+            };
+            let [p, m, q] = at(7);
+            let end_curve = if first {
+                let mid = std::array::from_fn(|i| (p[i] + m[i]) * 0.5);
+                let last = std::array::from_fn(|i| (p[i] + 2. * m[i] + q[i]) * 0.25);
+                [p, mid, last]
+            } else {
+                [p, m, q]
+            };
+            let bottom_right = vertex(&mut d, p);
+            let top_right = vertex(&mut d, end_curve[2]);
+            let bottom = edge(
+                &mut d,
+                (0..8).map(|i| at(i)[0]).collect(),
+                [left, bottom_right],
+            );
+            let end = edge(&mut d, end_curve.to_vec(), [bottom_right, top_right]);
+            // Degree-four Bernstein coefficients of the graph along q.
+            let (top_curve, trim) = if first {
+                let c = a + 0.25;
+                let path = (0..=4)
+                    .map(|k| {
+                        let i = f64::from(k);
+                        let u = i / 4.;
+                        let u2 = u * (i - 1.) / 3.;
+                        let u3 = u2 * (i - 2.) / 2.;
+                        let u4 = u3 * (i - 3.);
+                        let y = c * u - 0.25 * u2;
+                        [u, y, y - c * c * u2 + 0.5 * c * u3 - u4 / 16.]
+                    })
+                    .collect();
+                (path, vec![[0., 0.5], [0.5, 0.375], [1., 0.5]])
+            } else {
+                ((0..8).map(|i| at(i)[2]).collect(), vec![[0., 1.], [1., 1.]])
+            };
+            let top = edge(&mut d, top_curve, [right, top_right]);
+            let mut uses = vec![];
+            let mut add = |id, sense, path: Vec<[f64; 2]>| {
+                let p = NurbsCurve::new(knots(path.len() - 1), path, None).unwrap();
+                uses.push(EdgeUse::new(
+                    id,
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(p.into()),
+                        interval: range,
+                    },
+                ));
+            };
+            add(bottom, Sense::Forward, vec![[0., 0.], [1., 0.]]);
+            add(
+                end,
+                Sense::Forward,
+                vec![[1., 0.], [1., if first { 0.5 } else { 1. }]],
+            );
+            add(top, Sense::Reversed, trim);
+            if first {
+                add(shared, Sense::Forward, vec![[0., 0.5], [0., 0.]]);
+            } else {
+                let rest = edge(&mut d, arc(0.5, 1.), [middle, right]);
+                add(rest, Sense::Reversed, vec![[0., 0.5], [0., 1.]]);
+                add(shared, Sense::Reversed, vec![[0., 0.], [0., 0.5]]);
+            }
+            d.add_face(FaceRecord::new(
+                surface,
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        }
+        (d.finish(&doc).map_err(|e| e.cause).unwrap().0, shared)
+    }
+
+    #[test]
+    fn a_quadratic_trim_and_a_crossing_beyond_the_short_edge() {
+        for turn in [false, true] {
+            let (body, edge) = trimmed_sheets(turn);
+            let mut faces = body.faces();
+            let w = faces.next().unwrap();
+            let f = faces.next().unwrap();
+            let (rows, trim) = lifted(w, vec([0.; 3])).unwrap();
+            assert_eq!(rows.len(), 12);
+            assert_eq!(trim, [0.5, 0.375, 0.5]);
+            for u in [0., 0.25, 0.5, 0.75, 1.] {
+                for s in [0., 0.25, 0.5, 1.] {
+                    let mut p: Vec<_> = rows.iter().map(|&r| clip(r, iv(s))[2]).collect();
+                    while p.len() > 1 {
+                        p = p.windows(2).map(|r| r[0].at(r[1], iv(u))).collect();
+                    }
+                    let v = s * (0.5 - 0.25 * u * (1. - u));
+                    let y = 0.5 + if turn { 0.5 * u } else { 0. } - v;
+                    let point = p[0].q();
+                    for (actual, expected) in
+                        [point.x, point.y, point.z]
+                            .into_iter()
+                            .zip([u, y, y * (1. - y)])
+                    {
+                        assert!(
+                            actual.lo <= expected && expected <= actual.hi,
+                            "{u} {s} {actual:?} {expected}"
+                        );
+                    }
+                }
+            }
+            let stop = Stop::new();
+            assert_eq!(
+                prove(w, f, edge, 1e-5, &mut Budget::unlimited(), &stop).is_some(),
+                !turn
+            );
+            let doc = Document::with_resolution(body.resolution());
+            let found = crate::faces_cross(
+                &body,
+                &mut Cx::new(
+                    &doc,
+                    &Settings::new(),
+                    &mut Scratch::default(),
+                    &stop,
+                    &NoTrace,
+                ),
+            )
+            .unwrap();
+            if turn {
+                assert!(
+                    found.list.iter().any(
+                        |e| matches!(e,crate::Finding::FacesCross{witness,..} if witness.y>0.5)
+                    ),
+                    "{found:?}"
+                );
+            } else {
+                assert!(
+                    found.list.is_empty() && found.undecided.is_empty(),
+                    "{found:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_orders_share_one_grant_and_leave_tight_walks_alone() {
+        let stop = Stop::new();
+        let cap = super::super::PAIR_WORK;
+        for turn in [false, true] {
+            let (body, edge) = trimmed_sheets(turn);
+            let mut faces = body.faces();
+            let a = faces.next().unwrap();
+            let b = faces.next().unwrap();
+            for (x, y) in [(a, b), (b, a)] {
+                let attempt = |budget: &mut Budget| separate(x, y, edge, 1e-5, budget, &stop);
+                let mut short = Budget::new(cap - 1);
+                assert!(attempt(&mut short).is_none());
+                assert_eq!(short.used(), 0);
+
+                // Both nets have 24 controls. Even a single order
+                // cannot finish with a joint share of 40 units.
+                let mut busy = Budget::new(cap);
+                busy.record(cap - 40 * 256);
+                assert!(attempt(&mut busy).is_none());
+                assert_eq!(busy.remaining(), 40 * 255);
+
+                let mut full = Budget::new(cap);
+                assert_eq!(attempt(&mut full).is_some(), !turn);
+                assert!((1..=cap / 256).contains(&full.used()));
             }
         }
     }

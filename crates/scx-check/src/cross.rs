@@ -3318,9 +3318,7 @@ fn pair<'n, 'b: 'n>(
         )
     {
         match ruling::scan(budget, stop, |share| {
-            quadratic_joint::prove(a, b, *edge, allowed, share, stop)
-                .or_else(|| quadratic_joint::prove(b, a, *edge, allowed, share, stop))
-                .map(|_| ())
+            quadratic_joint::separate(a, b, *edge, allowed, share, stop)
         }) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
