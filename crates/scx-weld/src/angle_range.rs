@@ -23,6 +23,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -55,7 +56,10 @@ pub enum AngleProof {
         within: f64,
     },
     /// Read at stations and refined, no proof: a narrow rise between two stations is not seen.
-    Sampled,
+    Sampled {
+        /// The proof it owes, [`Owed::JointAngleSampled`].
+        owed: Owed,
+    },
 }
 
 /// The least and the greatest angle along a joint.
@@ -407,7 +411,9 @@ impl<'a> Along<'a> {
             proof: if proved {
                 AngleProof::Enclosed { within }
             } else {
-                AngleProof::Sampled
+                AngleProof::Sampled {
+                    owed: Owed::JointAngleSampled,
+                }
             },
         })
     }

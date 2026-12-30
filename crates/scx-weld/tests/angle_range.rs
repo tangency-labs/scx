@@ -12,6 +12,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_make::{Span, extrude};
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -122,7 +123,7 @@ fn over(body: &Brep, edges: &[EdgeId]) -> (AngleRange, f64) {
 fn within(r: &AngleRange) -> f64 {
     match r.proof {
         AngleProof::Enclosed { within } => within,
-        AngleProof::Sampled => panic!("{r:?}"),
+        AngleProof::Sampled { .. } => panic!("{r:?}"),
     }
 }
 
@@ -291,24 +292,22 @@ fn round_parts_standing_square_have_one_angle() {
     assert!(off < 1e-5, "{off:e}");
 }
 
-/// A post whose front is a spline, leaning 20 degrees forward on a plate. The front's normal
-/// turns from one side through straight ahead to the other, and the cosine is `sin 20` times the
-/// cosine of that turn: 70 degrees in the middle of the front, and widest at both its ends. The
-/// front's normal has no formula, so the range is read at stations and says so.
-#[test]
-fn a_spline_wall_is_sampled_and_says_so() {
+/// A post whose front is the spline of `ctrl`, leaning 20 degrees forward on a plate: the
+/// range along the front's foot, and the foot's interval.
+fn leaning_front(ctrl: [[f64; 2]; 4]) -> (AngleRange, Extent1d) {
     let lean = 20.0_f64.to_radians();
     let axis = Vec3::new(fmath::sin(lean), 0.0, fmath::cos(lean));
     let across = Vec3::new(fmath::cos(lean), 0.0, -fmath::sin(lean));
     let start = Point3::new(0.0, 0.0, 0.0) - axis * 8.0;
+    let [start_at, c1, c2, end] = ctrl.map(|[x, y]| Point2::new(x, y));
     let front = Segment::Cubic {
-        start: Point2::new(0.0, -10.0),
-        c1: Point2::new(12.0, -7.0),
-        c2: Point2::new(12.0, 7.0),
-        end: Point2::new(0.0, 10.0),
+        start: start_at,
+        c1,
+        c2,
+        end,
     };
     let post = prism(
-        vec![front, line([0.0, 10.0], [0.0, -10.0])],
+        vec![front, line(ctrl[3], ctrl[0])],
         &frame([start.x, start.y, start.z], axis, across),
         50.0,
     );
@@ -317,18 +316,60 @@ fn a_spline_wall_is_sampled_and_says_so() {
         p.z.abs() < 1e-7 && p.x > 4.0 && p.x < 30.0 && p.y.abs() < 9.0
     });
     assert_eq!(foot.len(), 1);
+    let EdgeShape::Curve { interval, .. } = part.edge(foot[0]).unwrap().shape() else {
+        panic!()
+    };
+    let interval = *interval;
     let r = with_cx(|cx| pair_angle_range(&part, foot[0], None, cx).unwrap());
+    (r, interval)
+}
+
+/// The front's normal turns from one side through straight ahead to the other, and the cosine
+/// is `sin 20` times the cosine of that turn: 70 degrees where the front runs straight across,
+/// and widest at both its ends. The front's normal has no formula, so the range is read at
+/// stations and says so.
+#[test]
+fn a_spline_wall_is_sampled_and_says_so() {
+    let (r, _) = leaning_front([[0.0, -10.0], [12.0, -7.0], [12.0, 7.0], [0.0, 10.0]]);
     println!("spline wall: {r:?}");
-    assert_eq!(r.proof, AngleProof::Sampled);
+    let owed = Owed::JointAngleSampled;
+    assert_eq!(r.proof, AngleProof::Sampled { owed });
     assert!(
         (r.least.angle - 70.0_f64.to_radians()).abs() < 1e-7,
         "{r:?}"
     );
     assert!(r.least.point.y.abs() < 1e-2, "{r:?}");
-    // at an end the front runs along (12, 3): its normal is off straight ahead by a cosine of 3 / |(12, 3)|
+    // at an end the front runs along (12, 3): its normal is off straight ahead by a cosine of
+    // 3 / |(12, 3)|
+    let lean = 20.0_f64.to_radians();
     let end = fmath::acos(fmath::sin(lean) * 3.0 / 153.0_f64.sqrt());
     assert!((r.greatest.angle - end).abs() < 1e-7, "{r:?}");
     assert!((r.greatest.point.y.abs() - 10.0).abs() < 1e-4, "{r:?}");
+}
+
+/// The same with a lopsided front, which runs straight across where `x' = 0`, that is
+/// `3 t^2 - 8 t + 3 = 0`: `t = (4 - sqrt 7) / 3` = 0.451416, station 115.56 of 256. Read at the
+/// stations alone the least angle is about 1e-6 too large; narrowed, it is 70 degrees there.
+#[test]
+fn an_extreme_between_two_stations_is_narrowed() {
+    let ctrl = [[0.0, -10.0], [12.0, -7.0], [8.0, 7.0], [0.0, 10.0]];
+    let (r, foot) = leaning_front(ctrl);
+    println!("lopsided front: {r:?} over {foot:?}");
+    assert!(matches!(r.proof, AngleProof::Sampled { .. }));
+    let share = (r.least.at - foot.min()) / (foot.max() - foot.min());
+    let off = (share * 256.0 - (share * 256.0).round()).abs();
+    assert!(off > 0.3, "{share} is a station");
+    let want = 70.0_f64.to_radians();
+    assert!(
+        (r.least.angle - want).abs() < 1e-11,
+        "{:e}",
+        r.least.angle - want
+    );
+    // the front's y at that t, unchanged by the lean
+    let t = (4.0 - 7.0_f64.sqrt()) / 3.0;
+    let u = 1.0 - t;
+    let y = -10.0 * u * u * u - 21.0 * u * u * t + 21.0 * u * t * t + 10.0 * t * t * t;
+    assert!((r.least.point.y - y).abs() < 1e-4, "{r:?} {y}");
 }
 
 /// The refusals of the calls beside them, and the caller's stop.
