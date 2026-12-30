@@ -1382,11 +1382,14 @@ pub enum Note {
     },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
-    /// within the zone of each other, made one edge, so the faces either side of it meet.
+    /// within the zone of each other, made one edge, so the faces either side of it meet. Where
+    /// one of its long edges runs along all the others, one after another, that edge is left out
+    /// and they stand for it.
     SliverDropped {
         /// The face.
         face: u64,
-        /// The pairs of long edges made one (none for a face of short edges alone).
+        /// The pairs of long edges made one (none for a face of short edges alone), or the
+        /// edges that stand for the one they run along.
         pairs: usize,
     },
     /// The face is two edges between the same two vertices that run alongside each other

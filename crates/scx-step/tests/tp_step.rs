@@ -8573,6 +8573,299 @@ fn box_with_an_l_sliver_at(d: f64, unc: f64) -> Exchange {
     planar_solid(&points, &faces, unc)
 }
 
+/// The box with the bottom face's edge from corner 0 to 1 whole, the same line in the y = 0 face
+/// in as many edges as `between` leaves it, raised by `width` between them, and a face between
+/// the two: one edge out and the others back. `turned` starts that face's loop at its second
+/// edge, and `back` writes the one edge from corner 1 to 0.
+fn box_with_a_chained_sliver(between: &[f64], width: f64, turned: bool, back: bool) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend(between.iter().map(|&x| [x, 0.0, width]));
+    if back {
+        // An edge is written from the lower index to the higher.
+        points.swap(0, 1);
+    }
+    let (a, b) = if back { (1, 0) } else { (0, 1) };
+    let mids: Vec<usize> = (8..points.len()).collect();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let side = [&[a][..], &mids, &[b, 5, 4]].concat();
+    let mut sliver: Vec<usize> = [a, b].into_iter().chain(mids.into_iter().rev()).collect();
+    if turned {
+        sliver.rotate_left(1);
+    }
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![a, 2, 3, b], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (side, x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![a, 4, 6, 2], z, y),
+        (vec![b, 3, 7, 5], y, z),
+        (sliver, x, z),
+    ];
+    planar_solid(&points, &faces, 1e-6)
+}
+
+/// A face between one edge and a chain of others along it, no wider than the zone (1e-5 mm), is
+/// left out, and the chain stands for the edge in the face beside it: the box is the box, its
+/// line in as many edges as the chain has. At 1e-4 mm the face is one and is kept.
+#[test]
+fn a_face_between_one_edge_and_a_chain_of_others_is_left_out() {
+    let chains: [&[f64]; 3] = [&[4.0], &[1.0, 9.5], &[2.0, 3.0, 5.0, 8.0]];
+    for between in chains {
+        for (turned, back) in [(false, false), (true, false), (false, true), (true, true)] {
+            for width in [0.0, 1e-7] {
+                let s = built(&box_with_a_chained_sliver(between, width, turned, back));
+                let edges = between.len() + 1;
+                let which = format!("{between:?} {turned} {back} {width}");
+                assert_eq!(slivers_dropped(&s), [edges], "{which}");
+                assert_eq!(counts(&s)[2..], [6, 11 + edges, 7 + edges], "{which}");
+                near(vol(&s), 6000.0);
+            }
+            let s = built(&box_with_a_chained_sliver(between, 1e-4, turned, back));
+            assert!(
+                slivers_dropped(&s).is_empty(),
+                "{between:?} {turned} {back}"
+            );
+            assert_eq!(counts(&s)[2], 7, "{between:?} {turned} {back}");
+        }
+    }
+}
+
+/// An upright prism over the segment of a circle of radius 7.3 that `angle` cuts off, 10 high, its
+/// foot's arc one edge. Its top's arc is one edge where the top has it, and in the round side
+/// the pieces that `cuts` (fractions of it) leave, with a face of the top's plane between them.
+/// `against` writes the top's one arc, and `turned` the pieces, against their circle, which
+/// starts `start` round from the segment's own.
+fn segment_with_a_chained_sliver(
+    angle: f64,
+    cuts: &[f64],
+    against: bool,
+    turned: bool,
+    start: f64,
+) -> Exchange {
+    let (r, h) = (7.3, 10.0);
+    let mut w = W::default();
+    let at = |t: f64, z: f64| [r * fmath::cos(t * angle), r * fmath::sin(t * angle), z];
+    let (x, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let vertex = |w: &mut W, t: f64, z: f64| (w.vertex(at(t, z)), at(t, z));
+    let low = [0.0, 1.0].map(|t| vertex(&mut w, t, 0.0));
+    let steps: Vec<f64> = [&[0.0][..], cuts, &[1.0]].concat();
+    let high: Vec<(u64, V)> = steps.iter().map(|&t| vertex(&mut w, t, h)).collect();
+    let (first, last) = (high[0], high[high.len() - 1]);
+    let arc = |w: &mut W, a: u64, z: u64, height: f64, against: bool| {
+        let zero = [fmath::cos(start), fmath::sin(start), 0.0];
+        let c = w.circle([0.0, 0.0, height], up, zero, r);
+        let (from, to, same) = if against {
+            (z, a, ".F.")
+        } else {
+            (a, z, ".T.")
+        };
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{c},{same})"))
+    };
+    let foot = arc(&mut w, low[0].0, low[1].0, 0.0, false);
+    let whole = arc(&mut w, first.0, last.0, h, against);
+    let pieces: Vec<u64> = high
+        .windows(2)
+        .map(|p| arc(&mut w, p[0].0, p[1].0, h, turned))
+        .collect();
+    let chords = [(low[1], low[0]), (last, first)].map(|(a, z)| w.line_edge(a, z, true));
+    let rises = [(low[0], first), (low[1], last)].map(|(a, z)| w.line_edge(a, z, true));
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let uses: Vec<u64> = uses.iter().map(|&(e, f)| w.oe(e, f)).collect();
+        let bound = w.bound(&uses, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let top = w.plane([0.0, 0.0, h], up, x);
+    let bottom = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
+    let a = w.axis([0.0; 3], up, x);
+    let round = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let across = [at(1.0, 0.0)[0] - at(0.0, 0.0)[0], at(1.0, 0.0)[1], 0.0];
+    let flat = w.plane(at(0.0, 0.0), cross3(up, across), up);
+    let back: Vec<(u64, bool)> = pieces.iter().rev().map(|&e| (e, turned)).collect();
+    let faces = [
+        face(&mut w, &[(whole, !against), (chords[1], true)], top),
+        face(&mut w, &[(foot, false), (chords[0], false)], bottom),
+        face(
+            &mut w,
+            &[
+                &[(foot, true), (rises[1], true)][..],
+                &back,
+                &[(rises[0], false)],
+            ]
+            .concat(),
+            round,
+        ),
+        face(
+            &mut w,
+            &[
+                (chords[0], true),
+                (rises[0], true),
+                (chords[1], false),
+                (rises[1], false),
+            ],
+            flat,
+        ),
+        face(
+            &mut w,
+            &[
+                &pieces.iter().map(|&e| (e, !turned)).collect::<Vec<_>>()[..],
+                &[(whole, against)],
+            ]
+            .concat(),
+            top,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('segment',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The same with arcs, on a top whose arc the round side has in pieces: `r^2 (a - sin a) / 2`
+/// times the height, 254.113342 for an angle of 1.9.
+#[test]
+fn a_face_between_one_arc_and_its_pieces_is_left_out() {
+    for angle in [1.9, 0.3, 4.5] {
+        let cuts: [&[f64]; 3] = [&[0.4], &[0.1, 0.8], &[0.25, 0.5, 0.75]];
+        for cuts in cuts {
+            // Where the circle's angle starts: with the arc, between two of the chain's
+            // vertices, on one of them, and outside the arc.
+            let inside = 0.5 * cuts[0] * angle;
+            for start in [0.0, inside, cuts[0] * angle, -0.5] {
+                for way in 0..4 {
+                    let (against, turned) = (way & 1 != 0, way & 2 != 0);
+                    let which = format!("{angle} {cuts:?} {against} {turned} {start}");
+                    let s = built(&segment_with_a_chained_sliver(
+                        angle, cuts, against, turned, start,
+                    ));
+                    assert_eq!(slivers_dropped(&s), [cuts.len() + 1], "{which}");
+                    assert_eq!(counts(&s)[2], 4, "{which}");
+                    near(
+                        vol(&s),
+                        0.5 * 7.3 * 7.3 * (angle - fmath::sin(angle)) * 10.0,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The face asks about 64 vertices for each edge of its loop at most. An arc of nearly a whole turn
+/// has its ends closer together than each of its 40 pieces, so it is asked last, and found; past
+/// 64 pieces the question ends before it, and the face stays as it was read before.
+#[test]
+fn a_long_chain_along_an_arc_is_asked_about_so_far_only() {
+    for (parts, gone) in [(40, true), (200, false)] {
+        let cuts: Vec<f64> = (1..parts)
+            .map(|k| f64::from(k) / f64::from(parts))
+            .collect();
+        // The gap between the arc's ends, a tenth of a piece.
+        let angle = TAU * (1.0 - 0.1 / f64::from(parts));
+        let s = built(&segment_with_a_chained_sliver(
+            angle, &cuts, false, false, 0.0,
+        ));
+        assert_eq!(slivers_dropped(&s).len(), usize::from(gone), "{parts}");
+        assert_eq!(counts(&s)[2], if gone { 4 } else { 5 }, "{parts}");
+    }
+}
+
+/// A flat face with `n` edges on one straight side and its other three sides whole costs work in
+/// proportion to its edges: each of the `n` lies on one line with all the others.
+#[test]
+fn many_edges_on_one_line_cost_work_in_proportion() {
+    let work = |n: u32| {
+        let mut w = W::default();
+        let side = (0..=n).map(|k| [100.0 * f64::from(k) / f64::from(n), 0.0, 0.0]);
+        let points: Vec<V> = side.chain([[100.0, 5.0, 0.0], [0.0, 5.0, 0.0]]).collect();
+        let v: Vec<(u64, V)> = points.iter().map(|&q| (w.vertex(q), q)).collect();
+        let next = v.iter().cycle().skip(1);
+        let edges: Vec<u64> = (v.iter().zip(next))
+            .map(|(&a, &z)| w.line_edge(a, z, true))
+            .collect();
+        let uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+        let bound = w.bound(&uses, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let face = w.face(&[bound], plane, true);
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let ex = w.file(&[model]);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let s = build(&ex, &r.bodies[0], &mut cx).unwrap();
+        near(sheet_area(&s), 500.0);
+        assert_eq!(counts(&s)[3], edges.len());
+        scratch.charged()
+    };
+    let (few, many) = (work(1000), work(4000));
+    assert!(many <= 5 * few, "{few} {many}");
+}
+
+/// A loop whose edges lie on one circle but go round it bounds a disc: the ends of a can, each in
+/// `parts` arcs and its side in as many faces, stay.
+#[test]
+fn a_disc_in_several_arcs_is_no_sliver() {
+    for parts in [3, 4, 7] {
+        let (r, h) = (7.3, 10.0);
+        let mut w = W::default();
+        let (x, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let mut rims = Vec::new();
+        for z in [0.0, h] {
+            let ends: Vec<(u64, V)> = (0..parts)
+                .map(|k| {
+                    let t = TAU * f64::from(k) / f64::from(parts);
+                    let p = [r * fmath::cos(t), r * fmath::sin(t), z];
+                    (w.vertex(p), p)
+                })
+                .collect();
+            let c = w.circle([0.0, 0.0, z], up, x, r);
+            let next = ends.iter().cycle().skip(1);
+            let arcs: Vec<u64> = (ends.iter().zip(next))
+                .map(|(a, b)| w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", a.0, b.0)))
+                .collect();
+            rims.push((ends, arcs));
+        }
+        let (low, high) = (&rims[0], &rims[1]);
+        let rises: Vec<u64> = (low.0.iter().zip(&high.0))
+            .map(|(&a, &b)| w.line_edge(a, b, true))
+            .collect();
+        let a = w.axis([0.0; 3], up, x);
+        let round = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+        let ends = [
+            w.plane([0.0; 3], [0.0, 0.0, -1.0], x),
+            w.plane([0.0, 0.0, h], up, x),
+        ];
+        let n = low.1.len();
+        let mut loops: Vec<(Vec<(u64, bool)>, u64)> = vec![
+            (low.1.iter().rev().map(|&e| (e, false)).collect(), ends[0]),
+            (high.1.iter().map(|&e| (e, true)).collect(), ends[1]),
+        ];
+        loops.extend((0..n).map(|k| {
+            let uses = vec![
+                (low.1[k], true),
+                (rises[(k + 1) % n], true),
+                (high.1[k], false),
+                (rises[k], false),
+            ];
+            (uses, round)
+        }));
+        let faces: Vec<u64> = loops
+            .into_iter()
+            .map(|(uses, surface)| {
+                let uses: Vec<u64> = uses.into_iter().map(|(e, f)| w.oe(e, f)).collect();
+                let bound = w.bound(&uses, true, true);
+                w.face(&[bound], surface, true)
+            })
+            .collect();
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('can',#{shell})"));
+        let s = built(&w.file_in(&[solid], 1e-6, false));
+        assert!(slivers_dropped(&s).is_empty(), "{parts}");
+        assert_eq!(counts(&s)[2], n + 2, "{parts}");
+        near(vol(&s), PI * r * r * h);
+    }
+}
+
 fn slivers_dropped(b: &Built) -> Vec<usize> {
     b.notes
         .iter()

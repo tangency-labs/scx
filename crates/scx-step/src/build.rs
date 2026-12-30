@@ -1637,6 +1637,10 @@ struct Joins {
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
     /// it runs against it ([`Reading::slivers`]).
     merged: BTreeMap<u64, (u64, bool)>,
+    /// Each `EDGE_CURVE` left out with the face between it and a chain of others
+    /// ([`Reading::chained_slivers`]): those, from its start to its end, each with whether it
+    /// runs against it. None of them is a key here or in [`Self::merged`].
+    chained: BTreeMap<u64, Vec<(u64, bool)>>,
     /// The closed `EDGE_CURVE`s at the ends of walls left out ([`Reading::hairpins`]): left
     /// out of every loop, except an outer bound of nothing else, which stays whole.
     cut: BTreeSet<u64>,
@@ -1745,6 +1749,7 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(&faces, allowance, zone, budget, stop);
         self.hairpins(&faces, allowance, budget, stop);
+        self.chained_slivers(&faces, zone, budget, stop);
         self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
@@ -2245,11 +2250,20 @@ impl Reading<'_> {
                     continue;
                 }
                 let forward = boolean(oid, op, 4)? != against;
-                // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
-                // runs against the entity.
-                let (edge, way) = self.edge(ec, rec)?;
-                uses.push((edge, along(forward == (way == Sense::Forward))));
-                keys.push(ec);
+                // An edge left out with the face between it and others is those
+                // ([`Reading::chained_slivers`]), the last first where the loop runs back.
+                let mut stands = self.joins.chained.get(&ec).cloned();
+                if let (false, Some(chain)) = (forward, &mut stands) {
+                    chain.reverse();
+                }
+                for (ec, against) in stands.unwrap_or_else(|| vec![(ec, false)]) {
+                    let forward = forward != against;
+                    // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
+                    // runs against the entity.
+                    let (edge, way) = self.edge(ec, rec)?;
+                    uses.push((edge, along(forward == (way == Sense::Forward))));
+                    keys.push(ec);
+                }
             }
             if let (true, Some(edge)) = (uses.is_empty(), dropped) {
                 // A loop of nothing but edges shorter than the allowance bounds no face.
