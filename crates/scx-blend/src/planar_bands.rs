@@ -507,6 +507,65 @@ fn curved_boxes_need_all_four_half_pairs_to_be_clear() {
     ));
 }
 
+#[test]
+#[allow(clippy::unwrap_used)]
+fn planar_band_clearance_includes_both_widths_tolerance_and_rounding() {
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Extrusion, Procedural};
+    use std::sync::Arc;
+
+    // The first half runs along y = 0 from x = 0 to 1. Its second half bends
+    // upwards, far enough for the *whole* box to cover the shorter trim.
+    // The closest feet are (0.25, 0) and (0.25, 0.375).
+    let long = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 0.5, 1., 1., 1.]).unwrap(),
+            vec![[0., 0., 0.], [0.5, 0., 0.], [1.5, 0., 0.], [1e6, 1., 0.]],
+            None,
+        )
+        .unwrap(),
+    ));
+    let short = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            vec![[0.25, 0.375, 0.], [0.3125, 0.375, 0.], [0.375, 0.5, 0.]],
+            Some(vec![1., 0.75, 1.]),
+        )
+        .unwrap(),
+    ));
+    let unit = Extent1d::new(0., 1.).unwrap();
+    let wall = |curve| {
+        let extrusion = Extrusion::new(curve, unit, Vec3::Z, unit).unwrap();
+        Surface::from(Arc::new(Procedural::new(extrusion).unwrap()))
+    };
+    let (a_wall, b_wall) = (wall(&long), wall(&short));
+    let tol = 1e-5;
+    let strip = |id: u32, curve, other, width, side| Band {
+        edge: EdgeId::from_raw(id),
+        ends: [2 * id, 2 * id + 1].map(VertexId::from_raw),
+        face: FaceId::from_raw(0),
+        other_face: FaceId::from_raw(id + 1),
+        curve,
+        interval: [0., 1.],
+        plane_normal: Vec3::Z,
+        other,
+        side,
+        width,
+        offsets: [width; 2],
+        tol,
+    };
+    let a = strip(0, &long, &a_wall, 0.125, Side::Back);
+    let clear = |width| apart(&a, &strip(1, &short, &b_wall, width, Side::Front), tol);
+    assert!(clear(0.25 - 2. * tol));
+    // The whole-pair scale is at least 1e6, so even an extra 1e-10 beyond
+    // tolerance is inside the feet's rounding margin.
+    assert!(!clear(0.25 - tol - 1e-10));
+    assert!(!clear(0.25 - 0.5 * tol));
+    assert!(!clear(0.25));
+    assert!(!clear(0.25 + tol));
+}
+
 /// Whether a witness foot of band `b` is kept (the pin's `kept_witness`): at an end of the
 /// edge, only where that end is a fixed cap; inside, only outside every neighbour's strip.
 /// A closed edge (a hole's rim) has no end: its vertex is a seam the band runs on through,
