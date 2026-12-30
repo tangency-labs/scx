@@ -4819,43 +4819,79 @@ fn pair<'n, 'b: 'n>(
                 .iter()
                 .all(|face| matches!(face.surface(), Surface::Nurbs(_)))
             {
+                let mut shallow_open = false;
                 for c in curves
                     .iter()
                     .filter(|c| c.contact == Contact::Tangent && matches!(c.curve, Curve::Line(_)))
                 {
-                    let p = c.curve.point(c.span.mid());
-                    let radius = shallow::witness([a, b], p, allowed, budget, stop);
-                    if stop.check().is_err() {
-                        return Err(CheckError::Cancelled);
-                    }
-                    if budget.used() > budget.limit() {
-                        return halt(Halt::Exhausted, open, out);
-                    }
-                    let Some(shallow::Witness { radius, resolved }) = radius else {
-                        continue;
-                    };
-                    let mut lo = f64::INFINITY;
-                    for k in [0, 1] {
-                        match pair.signed(k, p, Some(UvSide::Inside), budget, stop) {
-                            Ok((v, ..)) => lo = lo.min((Ivl::from(v.lo) - Ivl::from(radius)).lo),
-                            Err(h) => return halt(h, open, out),
+                    let mut pending = vec![c.span];
+                    while let Some(span) = pending.pop() {
+                        let mid = span.mid();
+                        let p = c.curve.point(mid);
+                        let radius = shallow::witness([a, b], p, allowed, budget, stop);
+                        if stop.check().is_err() {
+                            return Err(CheckError::Cancelled);
                         }
-                    }
-                    if lo > allowed
-                        && let Some(depth) = Bracket::new(lo, f64::INFINITY)
-                    {
-                        if resolved {
-                            out.list.push(Finding::FacesCross {
-                                a: ia,
-                                b: ib,
-                                witness: p,
-                                depth,
-                                allowed: Length::from_mm(allowed),
-                            });
-                        } else {
-                            out.undecided.push(open(Why::Enclosure));
+                        if budget.used() > budget.limit() {
+                            return halt(Halt::Exhausted, open, out);
                         }
-                        return Ok(());
+                        let Some(shallow::Witness { radius, resolved }) = radius else {
+                            continue;
+                        };
+                        // A shared vertex owns the whole witness ball. If its
+                        // record ends along the ruling, try the exposed halves
+                        // independently. Convexity holds a straight half with
+                        // both ends in the same record. Every new candidate
+                        // must still pass the full interior root proof.
+                        if let Some(k) = pair.corners.iter().find(|k| k.holds_point(p, radius)) {
+                            if span.min() < mid && mid < span.max() {
+                                for end in [span.max(), span.min()] {
+                                    if !k.holds_point(c.curve.point(end), 0.)
+                                        && let Some(part) =
+                                            Extent1d::new(end.min(mid), end.max(mid))
+                                    {
+                                        pending.push(part);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let mut lo = f64::INFINITY;
+                        for k in [0, 1] {
+                            match pair.signed(k, p, Some(UvSide::Inside), budget, stop) {
+                                Ok((v, ..)) => {
+                                    lo = lo.min((Ivl::from(v.lo) - Ivl::from(radius)).lo);
+                                }
+                                Err(h) => return halt(h, open, out),
+                            }
+                        }
+                        if lo > allowed
+                            && let Some(depth) = Bracket::new(lo, f64::INFINITY)
+                        {
+                            if resolved
+                                && pair.corners.iter().all(|k| {
+                                    k.holds().is_none_or(|r| {
+                                        (p - k.at).length()
+                                            > (r + radius) * (1. + 4. * f64::EPSILON)
+                                    })
+                                })
+                            {
+                                out.list.push(Finding::FacesCross {
+                                    a: ia,
+                                    b: ib,
+                                    witness: p,
+                                    depth,
+                                    allowed: Length::from_mm(allowed),
+                                });
+                                return Ok(());
+                            }
+                            // A narrow root does not settle the other rulings
+                            // or the branches still to be scored below.
+                            if !shallow_open {
+                                out.undecided.push(open(Why::Enclosure));
+                                shallow_open = true;
+                            }
+                        }
                     }
                 }
             }
@@ -6200,6 +6236,13 @@ struct Corner {
 }
 
 impl Corner {
+    /// The point and its error ball belong to the same shared vertex.
+    /// Use the record, never the zone floor on the vertex's reach.
+    fn holds_point(&self, p: Point3, radius: f64) -> bool {
+        self.holds()
+            .is_some_and(|r| ((p - self.at).length() + radius) * (1.0 + 4.0 * f64::EPSILON) <= r)
+    }
+
     /// The radius a crossing piece is the vertex's within: its record or the pair's own run.
     fn holds(&self) -> Option<f64> {
         match (self.recorded, self.run) {
@@ -8787,10 +8830,7 @@ impl Pair<'_> {
                 && self
                     .corners
                     .iter()
-                    .filter_map(|k| Some((k.at, k.holds()?)))
-                    .any(|(at, r)| {
-                        ((p - at).length() + witness_claim / 3.0) * (1.0 + 4.0 * f64::EPSILON) <= r
-                    })
+                    .any(|k| k.holds_point(p, witness_claim / 3.0))
             {
                 lower = f64::NEG_INFINITY;
             }
