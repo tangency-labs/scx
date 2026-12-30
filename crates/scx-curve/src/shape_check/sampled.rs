@@ -347,8 +347,7 @@ fn opened(
         return Ok(None);
     };
     let d = check.curve.domain();
-    let at = if end == 0 { d.min() } else { d.max() };
-    let past = ShapeCheck::cleared(&local, end, from, (at, d.length()), tol, budget, stop)?;
+    let past = ShapeCheck::cleared(&local, end, from, d.length(), tol, budget, stop)?;
     Ok(Some(Opened { from, past, local }))
 }
 
