@@ -31,12 +31,62 @@ impl<const D: usize> NurbsSurface<D> {
     /// ([`NurbsSurfaceError::Basis`]), and when the point is not finite
     /// ([`NurbsSurfaceError::Degenerate`]: a value overflows).
     pub fn point(&self, uv: [f64; 2], side: [Approach; 2]) -> Result<[f64; D]> {
+        let fast = match (self.degree(ParamAxis::U), self.degree(ParamAxis::V)) {
+            (1, 3) => self.short_point::<2, 4>(uv, side),
+            (3, 1) => self.short_point::<4, 2>(uv, side),
+            (3, 3) => self.short_point::<4, 4>(uv, side),
+            (2, 2) => self.short_point::<3, 3>(uv, side),
+            (7, 1) => self.short_point::<8, 2>(uv, side),
+            (7, 2) => self.short_point::<8, 3>(uv, side),
+            (11, 2) => self.short_point::<12, 3>(uv, side),
+            _ => None,
+        };
+        if let Some(p) = fast {
+            return Ok(p);
+        }
         let [u, v] = uv;
         let bu = self.basis_at(ParamAxis::U, u, side[0])?;
         let bv = self.basis_at(ParamAxis::V, v, side[1])?;
         self.point_with(uv, &bu, &bv)
     }
 
+    /// Keep both dimensions visible to the compiler when the orders are known.
+    /// Each point still reads the stored homogeneous coordinates and the
+    /// same basis and gains the same sequence of multiply-add terms.
+    fn short_point<const U: usize, const V: usize>(
+        &self,
+        uv: [f64; 2],
+        side: [Approach; 2],
+    ) -> Option<[f64; D]> {
+        let (u, us) = self.home(ParamAxis::U, uv[0], side[0]);
+        let (v, vs) = self.home(ParamAxis::V, uv[1], side[1]);
+        let (i, a, _) = self.knot_vector(ParamAxis::U).first_rows::<U>(u, us)?;
+        let (j, b, _) = self.knot_vector(ParamAxis::V).first_rows::<V>(v, vs)?;
+        let p = self.weighted_points().unwrap_or_else(|| self.points());
+        let weights = self.weights();
+        let mut s = [0.; D];
+        let mut sum = 0.;
+        for (k, x) in a.into_iter().enumerate() {
+            let row: &[[f64; D]; V] = p.row(i + k)?.get(j..j + V)?.try_into().ok()?;
+            let mut t = [0.; D];
+            for (&y, &q) in b.iter().zip(row) {
+                t = t.axpy(y, q);
+            }
+            s = s.axpy(x, t);
+            if let Some(wt) = weights {
+                let w: &[f64; V] = wt.row(i + k)?.get(j..j + V)?.try_into().ok()?;
+                let mut z = 0.;
+                for (&y, &q) in b.iter().zip(w) {
+                    z += y * q;
+                }
+                sum += x * z;
+            }
+        }
+        if weights.is_some() {
+            s = s.div(sum);
+        }
+        s.iter().all(|v| v.is_finite()).then_some(s)
+    }
     /// The weight at `uv`, the denominator of `S(u, v)`, on the pieces `side` picks; 1 on a
     /// polynomial surface. Errors as [`NurbsSurface::point`] where a basis cannot be evaluated.
     pub fn weight(&self, uv: [f64; 2], side: [Approach; 2]) -> Result<f64> {
@@ -90,6 +140,9 @@ impl<const D: usize> NurbsSurface<D> {
                 (3, 1) => self.first::<4, 2, N>(uv, side, hint),
                 (3, 3) => self.first::<4, 4, N>(uv, side, hint),
                 (2, 2) => self.first::<3, 3, N>(uv, side, hint),
+                (7, 1) => self.first::<8, 2, N>(uv, side, hint),
+                (7, 2) => self.first::<8, 3, N>(uv, side, hint),
+                (11, 2) => self.first::<12, 3, N>(uv, side, hint),
                 _ => None,
             };
             if let Some(j) = pair {
@@ -614,31 +667,40 @@ mod tests {
 
     #[test]
     fn short_first_jets_match_the_basis_tables_bit_for_bit() {
-        let knots = |p: usize| [vec![0.; p + 1], vec![0.5], vec![1.; p + 1]].concat();
-        for (p, q) in [(1, 3), (3, 1), (3, 3), (2, 2)] {
-            for rational in [false, true] {
-                let mut d = data(rational);
-                d.degrees = (p, q);
-                d.knots_u = knots(p);
-                d.knots_v = knots(q);
-                d.points.resize((p + 2) * (q + 2), [-0., 2., -3.]);
-                if let Some(w) = &mut d.weights {
-                    w.resize(d.points.len(), 1.25);
-                }
-                let s = build(&d);
-                let mut hint = [usize::MAX; 2];
-                for uv in [[0., 1.], [0.5, 0.5], [-0.01, 1.01], [0.33, 0.27]] {
-                    for side in [Approach::Below, Approach::Above] {
-                        let fast = s.jet::<1>(uv, [side; 2]).unwrap();
-                        let near = s.jet_near::<1>(uv, [side; 2], &mut hint).unwrap();
-                        for ((_, x), (_, y)) in near.iter().zip(fast.iter()) {
-                            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
-                        }
-                        let u = s.basis_jet_at::<1>(ParamAxis::U, uv[0], side).unwrap();
-                        let v = s.basis_jet_at::<1>(ParamAxis::V, uv[1], side).unwrap();
-                        let full = s.jet_with(uv, &u, &v).unwrap();
-                        for ((_, x), (_, y)) in fast.iter().zip(full.iter()) {
-                            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+        for extra in [0, 1] {
+            let knots = |p: usize| [vec![0.; p + 1], vec![0.5; extra], vec![1.; p + 1]].concat();
+            for (p, q) in [(1, 3), (3, 1), (3, 3), (2, 2), (7, 1), (7, 2), (11, 2)] {
+                for rational in [false, true] {
+                    let mut d = data(rational);
+                    d.degrees = (p, q);
+                    d.knots_u = knots(p);
+                    d.knots_v = knots(q);
+                    d.points
+                        .resize((p + 1 + extra) * (q + 1 + extra), [-0., 2., -3.]);
+                    if let Some(w) = &mut d.weights {
+                        w.resize(d.points.len(), 1.25);
+                    }
+                    let s = build(&d);
+                    let mut hint = [usize::MAX; 2];
+                    for uv in [[0., 1.], [0.5, 0.5], [-0.01, 1.01], [0.33, 0.27]] {
+                        for side in [Approach::Below, Approach::Above] {
+                            let bu = s.basis_at(ParamAxis::U, uv[0], side).unwrap();
+                            let bv = s.basis_at(ParamAxis::V, uv[1], side).unwrap();
+                            assert_eq!(
+                                s.point(uv, [side; 2]).unwrap().map(f64::to_bits),
+                                s.point_with(uv, &bu, &bv).unwrap().map(f64::to_bits)
+                            );
+                            let fast = s.jet::<1>(uv, [side; 2]).unwrap();
+                            let near = s.jet_near::<1>(uv, [side; 2], &mut hint).unwrap();
+                            for ((_, x), (_, y)) in near.iter().zip(fast.iter()) {
+                                assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+                            }
+                            let u = s.basis_jet_at::<1>(ParamAxis::U, uv[0], side).unwrap();
+                            let v = s.basis_jet_at::<1>(ParamAxis::V, uv[1], side).unwrap();
+                            let full = s.jet_with(uv, &u, &v).unwrap();
+                            for ((_, x), (_, y)) in fast.iter().zip(full.iter()) {
+                                assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits));
+                            }
                         }
                     }
                 }

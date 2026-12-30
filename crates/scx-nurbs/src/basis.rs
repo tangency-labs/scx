@@ -128,6 +128,39 @@ fn first_column<const P: usize>(
 ) -> Option<()> {
     let below: &[f64; P] = below.try_into().ok()?;
     let above: &[f64; P] = above.try_into().ok()?;
+    // Every column on a Bezier span uses the same two rounded
+    // factors and their last divided differences. Preserve both
+    // factors and the order, including addition of the signed zeros.
+    if P >= 4
+        && let (Some(&l), Some(&r)) = (below.first(), above.first())
+        && below.iter().all(|v| v.to_bits() == l.to_bits())
+        && above.iter().all(|v| v.to_bits() == r.to_bits())
+    {
+        let (left, right) = (u - l, r - u);
+        let den = right + left;
+        let (a, b) = (right / den, left / den);
+        let mut prev = [0.; P];
+        *prev.first_mut()? = 1.;
+        for j in 1..P {
+            let mut saved = 0.;
+            for x in prev.iter_mut().take(j) {
+                let old = *x;
+                *x = saved + old * a;
+                saved = old * b;
+            }
+            *prev.get_mut(j)? = saved;
+        }
+        let (mut saved, mut incoming) = (0., 0.);
+        for (i, x) in prev.into_iter().enumerate() {
+            *values.get_mut(i)? = saved + x * a;
+            saved = x * b;
+            *row.get_mut(i)? = (incoming + (-1. / den) * x) * (P as f64);
+            incoming = (1. / den) * x;
+        }
+        *values.get_mut(P)? = saved;
+        *row.get_mut(P)? = incoming * (P as f64);
+        return Some(());
+    }
     let mut prev = [0.; P];
     // Double knots on each side of a cubic span give the same
     // left and right distances in both leading columns of A2.3.
@@ -555,6 +588,8 @@ impl KnotVector {
             2 => first_column::<1>(window, u, &mut v, &mut d),
             3 => first_column::<2>(window, u, &mut v, &mut d),
             4 => first_column::<3>(window, u, &mut v, &mut d),
+            8 => first_column::<7>(window, u, &mut v, &mut d),
+            12 => first_column::<11>(window, u, &mut v, &mut d),
             _ => derivs_into(window, u, &mut v, core::slice::from_mut(&mut d)),
         }?;
         v.iter()
