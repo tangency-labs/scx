@@ -32,6 +32,7 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1319,5 +1320,36 @@ fn flat_beads_all_round_a_d_post_wrap_at_every_size() {
             (got - want).abs() < 1e-5 * want,
             "throat {throat}: {got} against {want}"
         );
+    }
+}
+
+/// Beads of legs 5 and 4 round a square outside corner, on the part as it lies and turned to 24
+/// other places: always the same weld. Read off a turned part the corner is 90 degrees or a
+/// rounding past it, and the blend between the two beads does not take another shape for that.
+#[test]
+fn beads_of_different_legs_wrap_alike_however_the_part_lies() {
+    let part = outside(90.0);
+    let e = joints(&part, 90.0, false);
+    let js = [(e[0], L), (e[1], 4.0)];
+    let size = |part: &Brep| {
+        let ws = try_welds(part, &js, 0.0).unwrap();
+        let [w] = &ws[..] else {
+            panic!("{} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid);
+        volume(w.body())
+    };
+    let want = size(&part);
+    for n in 1..=24 {
+        let turn = Affine::rotation(
+            Point3::new(1.0, 2.0, -3.0),
+            Vec3::new(0.3, -1.0, 0.8),
+            0.12 * f64::from(n),
+        )
+        .unwrap();
+        let mut edit = part.edit();
+        edit.transform(&turn, &doc()).unwrap();
+        // the turned part keeps its edges' ids
+        near(size(&edit.finish(&doc()).unwrap().0), want);
     }
 }
