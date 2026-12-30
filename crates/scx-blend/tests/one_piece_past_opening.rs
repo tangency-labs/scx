@@ -1427,6 +1427,16 @@ const H: f64 = core::f64::consts::FRAC_1_SQRT_2;
 impl Turned {
     /// The part with the opening cut, the opening's seam `seam` round from the side toward the edge.
     fn body(&self, seam: f64) -> Brep {
+        self.cut_by(&self.tool(seam))
+    }
+
+    /// The part less `tool`.
+    fn cut_by(&self, tool: &Brep) -> Brep {
+        cut(&if self.foot { foot() } else { plain() }, tool)
+    }
+
+    /// The opening alone.
+    fn tool(&self, seam: f64) -> Brep {
         let [axis, off] = [self.axis, [30.0, 0.0, 20.0]].map(Vec3::from);
         let off = off - Vec3::from(self.from);
         let u = Vec3::from((off - axis * off.dot(axis)).normalized().unwrap());
@@ -1434,8 +1444,7 @@ impl Turned {
         // the outline's x is the radius, its y the way along the axis
         let f = Frame::new(self.from.into(), x.cross(axis), x).unwrap();
         let outline: Vec<[f64; 2]> = self.outline.iter().map(|[t, r]| [*r, *t]).collect();
-        let tool = crate::sc::revolve_in(&f, crate::sc::polygon(&outline));
-        cut(&if self.foot { foot() } else { plain() }, &tool)
+        crate::sc::revolve_in(&f, crate::sc::polygon(&outline))
     }
 
     /// Where the line along the edge through (`y`, `z`) ends, coming from the left (`way` 1) or the
@@ -1632,6 +1641,91 @@ fn a_cone_that_ends_within_the_blend_is_refused_with_the_size_that_fits() {
             );
             let on = usize::from(pick == RIGHT);
             groove.is_right(what, 1.0, (on, pick), (round, 0.99 * most));
+        }
+    }
+}
+
+/// The cone's narrow end is a bore it goes over into, or a flat face across its axis, 1.2 wide instead of
+/// its tip. A foot's blend goes toward the axis, a root of two off: one that comes to that end is refused
+/// with the size that stays on the cone.
+#[test]
+fn a_foot_blend_stays_on_a_cone_that_ends_in_a_bore_or_a_flat() {
+    let most = 2.0 - 1.2 / H;
+    let cone = [[-6.8, 1.2], [0.0, 8.0], [6.8, 1.2]];
+    for (what, end) in [("bore", 12.0), ("flat", 6.8)] {
+        let mut outline = vec![[-end, 0.0]];
+        if end > 6.8 {
+            outline.push([-end, 1.2]);
+        }
+        let on = outline.len();
+        outline.extend(cone);
+        if end > 6.8 {
+            outline.push([end, 1.2]);
+        }
+        outline.push([end, 0.0]);
+        let tool = Turned {
+            outline,
+            ..groove(true, 1.0, 8.0, 1.0)
+        };
+        let body = tool.body(1.0);
+        for (on, round, pick) in [(on, false, LEFT), (on + 1, true, RIGHT)] {
+            let BesideWhy::WallEnds { fits } = refused(what, &body, pick, round, 1.5) else {
+                panic!("{what}: not refused with a size");
+            };
+            assert!(
+                (fits.mm() - most).abs() < 5e-5,
+                "{what}: {fits:?}, not {most}"
+            );
+            tool.is_right(what, 1.0, (on, pick), (round, 0.99 * most));
+        }
+    }
+}
+
+/// The groove's narrow end is cut off by a plane that leans to its axis, so its rim is no circle about it.
+/// A blend that stays clear of all that rim is right, one that comes to it is refused with the size that
+/// does. Where the rim lies both short of the edge's end and past it, a blend is right or refused by name.
+#[test]
+fn a_blend_stays_on_a_cone_whose_narrow_end_is_cut_off_aslant() {
+    // the plane goes through 23.2 along the edge, short of its end at 23.41, and `slope` further on
+    // for each mm down. Under the axis the foot's rim is at 1 + d = 1.2 + 0.2 d from it, or 1.25;
+    // down the block's side it is at (1.2 + 1.5 d)^2 = 1 + (1 + d)^2
+    let down = (5.36_f64.sqrt() - 1.6) / 2.5;
+    for (foot, slope, most) in [
+        (true, 0.2_f64, Some(2.0 - 1.25 / H)),
+        (false, 1.5, Some(down)),
+        (true, 0.9, None),
+        (true, -0.2, None),
+    ] {
+        let whole = groove(foot, 1.0, 8.0, 1.0);
+        let c = 1.0 / (1.0 + slope * slope).sqrt();
+        let s = c * slope;
+        let corner = [23.2 + 30.0 * s, -30.0, 20.0 - 30.0 * c];
+        let past = with_cx(|cx| {
+            let f = frame(corner, [c, 0.0, s], [0.0, 1.0, 0.0]);
+            scx_make::block(&f, [mm(60.0); 3], cx).unwrap().body
+        });
+        let body = whole.cut_by(&common(&whole.tool(1.0), &past));
+        for round in [false, true] {
+            let case = format!("cut at a slope of {slope}, foot {foot}");
+            let right = |size: f64| {
+                let truth = whole.truth(0, LEFT, round, size);
+                ends_right(&case, &body, LEFT, round, size, truth);
+            };
+            if let Some(most) = most {
+                let BesideWhy::WallEnds { fits } = refused(&case, &body, LEFT, round, 0.9) else {
+                    panic!("{case}: not refused with a size");
+                };
+                assert!(
+                    (fits.mm() - most).abs() < 5e-5,
+                    "{case}: {fits:?}, not {most}"
+                );
+                right(0.99 * most);
+            } else {
+                match blended(&body, &[LEFT], round, 0.2, Proofs::Prove) {
+                    Ok(_) => right(0.2),
+                    Err(e) => assert!(matches!(e, InsertError::BesideOpening { .. }), "{e:?}"),
+                }
+            }
         }
     }
 }
