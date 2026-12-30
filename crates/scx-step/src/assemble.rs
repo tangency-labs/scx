@@ -714,9 +714,10 @@ impl<'a> Assembler<'a> {
     ///
     /// Under Sample a solid's shell, with or without such a face, also keeps the sides it was given
     /// on an estimate of its volume, and where the sign of the volume stays undecided (row PF4357);
-    /// under Defer and Prove that sign is certified. The context owes [`Owed::SolidFacesOut`] for
-    /// it. A caller who does not know which way its faces point, or asks it of
-    /// [`Note::TurnedShell`], assembles under Prove.
+    /// under Prove that sign is certified. The context owes [`Owed::SolidFacesOut`] for it. Under
+    /// Defer it is certified too, unless the context given to [`finish`](Self::finish) is itself
+    /// under Sample: give the context's own proofs here, or Prove. A caller who does not know which
+    /// way its faces point, or asks it of [`Note::TurnedShell`], assembles under Prove.
     #[must_use]
     pub const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
