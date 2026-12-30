@@ -772,6 +772,70 @@ fn a_cross_is_hollowed_where_no_wall_is_settled_in_closed_form() {
     }
 }
 
+/// A block of the size `size` with its lowest corner at `corner`.
+fn block_at(corner: [f64; 3], size: [f64; 3]) -> Brep {
+    let at = Frame::new(
+        Point3::from_array(corner),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    block(&at, size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// A shaft end with a flat: a cylinder of radius 10 and height 40, cut away past x = 6 down to
+/// z = 25. Its top is a D, and below the flat the round wall goes further round than its arc at the
+/// top, so that wall is not settled by its edge, and the cap is tangent to it. The cut takes the
+/// segment `100 acos(0.6) - 48` off the disc. The depth 18 is deeper than the flat.
+#[test]
+fn a_shaft_end_with_a_flat_is_hollowed() {
+    let shaft = cylinder(&plain(), mm(10.0), mm(40.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let past = block_at([6.0, -20.0, 25.0], [20.0, 40.0, 30.0]);
+    let (b, top) = cut(&shaft.body, &past, 40.0);
+    let segment = 100.0 * 0.6_f64.acos() - 48.0;
+    let area = 100.0 * PI - segment;
+    for h in [5.0, 14.0, 18.0] {
+        hollow_is(
+            &b,
+            top,
+            h,
+            Profile::Elliptical,
+            4000.0 * PI - 15.0 * segment - 2.0 * area * h / 3.0,
+        );
+    }
+}
+
+/// A saucer: a flat top of radius 10, a cone out to the radius 30 and 2 down, and a cone back to a
+/// point 1 lower. Its volume is `2 pi (100 + 300 + 900) / 3 + 300 pi = 3500 pi / 3`. A hollow of the
+/// depth 30 would take `2000 pi` off, more than there is. It goes out through the lower cone near
+/// the axis, and the points the cones are asked by are far out, so what is found is that the
+/// body made would be inside out.
+#[test]
+fn a_hollow_larger_than_the_body_is_refused_by_name() {
+    let saucer = scx_make::revolve(
+        &region(polygon(&[[0.0, 0.0], [30.0, 1.0], [10.0, 3.0], [0.0, 3.0]])),
+        &plain(),
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    volume_is(&saucer, 3500.0 * PI / 3.0);
+    let top = saucer
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let at = |h: f64| run(&saucer, top, h, DomeShape::Inward(Profile::Elliptical)).err();
+    let is = |refusal| Some(LocalError::Refused(LocalRefusal::Dome(refusal)));
+    assert_eq!(at(30.0), is(DomeRefusal::HollowLeaves));
+    // through the lower cone, with more left than is taken: by the face
+    let through = reached(&saucer, top, 5.0, Profile::Elliptical);
+    assert!(through != top);
+}
+
 /// At the depth 19 of 20 the cap is not told from the walls beside it: the body is made, right by
 /// its volume, and owes the question, on itself and in the report.
 #[test]

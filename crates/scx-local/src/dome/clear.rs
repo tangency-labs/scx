@@ -22,8 +22,10 @@
 //! **Upright walls.** Every section of an elliptical hollow, and of a spherical one no deeper than
 //! its radius, is the outline made smaller about its centroid. Where the outline is convex it lies
 //! inside the outline, clear of it at every depth but none, so a wall square to the face that goes
-//! straight down from an edge of the outline is met there alone. That settles most bodies with no
-//! search ([`Hollow::keeps_inside`]), and the walls the cap is tangent to, where a search is slow.
+//! straight down from an edge of the outline is met there alone. A round wall whose circle holds the
+//! whole outline is met there alone however far round it goes: a shaft end with a flat has one. That
+//! settles most bodies with no search ([`Hollow::keeps_inside`]), and the walls the cap is tangent
+//! to, where a search is slow.
 //!
 //! **The strip.** At the depth `t h` an elliptical cap is `a t^2 / 2` from an upright line, `a` the
 //! outline's distance from its centroid. The strip ends where that is [`CLEAR`] resolutions: for a
@@ -50,7 +52,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Short, Surface};
+use scx_surface::{Aim, Cylinder, Short, Surface};
 
 use super::outline::Outline;
 use super::{DomeRefusal, Profile};
@@ -154,18 +156,31 @@ impl Hollow<'_> {
                 let m = p.normal(Point2::new(0.0, 0.0)).as_vec();
                 on.next().is_some() && m.dot(n).abs() <= small
             }
-            // and no wider round than the edge it goes down from: its u is the arc's length
             Surface::Cylinder(c) => {
-                let (Some(piece), None) = (on.next(), on.next()) else {
+                if c.frame().z().as_vec().cross(n).length() > small {
                     return false;
-                };
-                c.frame().z().as_vec().cross(n).length() <= small
-                    && wall
+                }
+                // no wider round than the edge it goes down from: its u is the arc's length
+                let straight = matches!((on.next(), on.next()), (Some(piece), None)
+                    if wall
                         .uv_box()
-                        .is_some_and(|b| b.x_interval().length() <= piece.length + ROUND)
+                        .is_some_and(|b| b.x_interval().length() <= piece.length + ROUND));
+                straight || self.in_circle(wall, c)
             }
             _ => false,
         }
+    }
+
+    /// Whether the whole outline is in the circle of `wall`, a cylinder on `c` square to the face:
+    /// its edges on the wall lie on that circle, and the others' control polygons are in it.
+    fn in_circle(&self, wall: Face<'_>, c: &Cylinder) -> bool {
+        (self.outline.pieces.iter())
+            .filter(|p| !wall.uses().any(|u| u.edge().id() == p.edge))
+            .flat_map(|p| p.run.points())
+            .all(|p| {
+                let at = c.frame().to_local(Point3::from_array(*p));
+                at.x.hypot(at.y) <= c.radius().mm() + ROUND
+            })
     }
 
     /// Whether the outline is convex, by its control polygon: it goes round the centroid once (the

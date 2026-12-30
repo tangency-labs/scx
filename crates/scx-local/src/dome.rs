@@ -35,10 +35,10 @@
 //!
 //! **Inward** (scx issue 3411). The hollow is the same cap mirrored in the face, `y(s)` for
 //! `-y(s)`: its volume is the outward one's, taken off. Its cap has a face per edge of the outline,
-//! also where the outline is smooth: the cap leaves the face square to it, so along an upright wall
-//! the two are tangent, and a cap face that runs on past a wall's end was left undecided against
-//! that wall by the full check. The hollow must stay in the material: a face of the body in it,
-//! crossing it or nearer to it than the resolution refuses by name
+//! also where the outline is smooth; the outward dome's has one per smooth run of it. Inward the
+//! cap leaves the face square to it, so along an upright wall the two are tangent, and a cap face
+//! that runs on past a wall's end was left undecided against that wall by the full check. The
+//! hollow must stay in the material: a face of the body in it, crossing it or nearer to it than the resolution refuses by name
 //! ([`DomeRefusal::HollowReaches`]; the proof is [`clear`]'s). Under a wall that leans in below the
 //! face an elliptical hollow, square to the face at its rim, is outside the material from the
 //! start, so it is refused at every depth.
