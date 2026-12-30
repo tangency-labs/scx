@@ -1,6 +1,128 @@
 // Written for solidcorex. Apache-2.0.
 //! A planar shared trim can separate a cylindrical round from a
 //! spline corner, even at a pole where the spline collapses.
+//! A monotone radial coordinate also covers nonplanar trims.
+
+pub(super) mod ballrim;
+mod ballwall;
+mod flatt;
+mod lathe;
+pub(super) mod lip;
+mod merit;
+pub(super) mod outside;
+pub(super) mod projected;
+mod run;
+pub(super) mod sectorplane;
+mod tap;
+mod wincone;
+pub(super) mod wincorner;
+mod winmeet;
+pub(super) mod winrail;
+mod wintrim;
+
+// Fill a fixed Bernstein stencil, abandoning the proof on the first
+// unavailable control. All callers request a nonempty array.
+fn stencil<T: Copy, const N: usize>(mut get: impl FnMut(usize) -> Option<T>) -> Option<[T; N]> {
+    let mut row = [get(0)?; N];
+    for (i, p) in row.iter_mut().enumerate().skip(1) {
+        *p = get(i)?;
+    }
+    Some(row)
+}
+fn reduce<T>(
+    mut indices: impl Iterator<Item = usize>,
+    mut get: impl FnMut(usize) -> Option<T>,
+    combine: impl Fn(T, T) -> T,
+) -> Option<T> {
+    let value = get(indices.next()?)?;
+    indices.try_fold(value, |a, i| Some(combine(a, get(i)?)))
+}
+
+/// Exclude only crossings with one common non-seam edge or its exact subdivisions.
+pub(super) fn ruled(
+    a: Face<'_>,
+    b: Face<'_>,
+    shared: &[EdgeId],
+    allowed: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    if matches!(a.surface(), Surface::Torus(_)) || matches!(b.surface(), Surface::Torus(_)) {
+        let (t, f) = if matches!(a.surface(), Surface::Torus(_)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if t.uses().any(|u| {
+            shared.contains(&u.edge().id())
+                && (super::seam(u.edge(), t) || super::seam(u.edge(), f))
+        }) {
+            return None;
+        }
+        let run = if shared.len() > 1 {
+            run::Run::common(a, b, shared, budget, stop)
+        } else {
+            None
+        };
+        return merit::prove(t, f, allowed, zone, budget, stop)
+            .or_else(|| lathe::prove(t, f, allowed, zone, budget, stop))
+            .or_else(|| tap::prove(t, f, allowed, zone, budget, stop, run.as_ref()))
+            .map(|_| ());
+    }
+    if shared.len() > 1 {
+        let run = run::Run::common(a, b, shared, budget, stop)?;
+        let (c, f) = if matches!(a.surface(), Surface::Cylinder(_)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if matches!(c.surface(), Surface::Cylinder(_)) {
+            return ballrim::prove(c, f, allowed, budget, stop, Some(&run))
+                .or_else(|| wintrim::prove(c, f, allowed, budget, stop, Some(&run)))
+                .map(|_| ());
+        }
+        return flatt::prove(a, b, allowed, budget, stop, Some(&run))
+            .or_else(|| flatt::prove(b, a, allowed, budget, stop, Some(&run)))
+            .or_else(|| ballwall::prove(a, b, allowed, zone, budget, stop, Some(&run)))
+            .or_else(|| ballwall::prove(b, a, allowed, zone, budget, stop, Some(&run)))
+            .map(|_| ());
+    }
+    let &[id] = shared else { return None };
+    let (c, f) = if matches!(a.surface(), Surface::Cylinder(_) | Surface::Cone(_)) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if !matches!(c.surface(), Surface::Cylinder(_) | Surface::Cone(_))
+        && (c.surface().exact_net().is_none() || f.surface().exact_net().is_none())
+    {
+        return None;
+    }
+    let edge = f
+        .uses()
+        .find(|u| c.uses().any(|v| u.edge().id() == v.edge().id()))?
+        .edge();
+    if edge.id() != id || super::seam(edge, f) || super::seam(edge, c) {
+        return None;
+    }
+    if c.surface().exact_net().is_some() && f.surface().exact_net().is_some() {
+        return projected::prove(c, f, allowed, zone, budget, stop)
+            .or_else(|| projected::prove(f, c, allowed, zone, budget, stop))
+            .or_else(|| flatt::prove(c, f, allowed, budget, stop, None))
+            .or_else(|| flatt::prove(f, c, allowed, budget, stop, None))
+            .or_else(|| ballwall::prove(c, f, allowed, zone, budget, stop, None))
+            .or_else(|| ballwall::prove(f, c, allowed, zone, budget, stop, None))
+            .or_else(|| winmeet::prove(c, f, allowed, budget, stop))
+            .or_else(|| winmeet::prove(f, c, allowed, budget, stop))
+            .map(|_| ());
+    }
+    ballrim::prove(c, f, allowed, budget, stop, None)
+        .or_else(|| winrail::prove(c, f, allowed, budget, stop))
+        .or_else(|| wintrim::prove(c, f, allowed, budget, stop, None))
+        .or_else(|| wincone::prove(c, f, allowed, budget, stop))
+        .map(|_| ())
+}
 
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -697,6 +819,34 @@ pub(super) fn near_trim(
     None
 }
 
+/// Squared length of the rational trigonometric pair, enclosing
+/// all four rounded rotations of the cylinder's unit quarter.
+pub(super) fn arc_scale(c: &scx_surface::Cylinder) -> Option<Ivl> {
+    let arcs = c.arcs();
+    let mut r = None;
+    for k in 0..4 {
+        let t = (f64::from(k) + 0.5) * arcs.span();
+        let (p, q) = arcs.cos_sin(Ivl::from(t), arcs.piece(t, scx_nurbs::Approach::Above));
+        let m = p.square() + q.square();
+        r = Some(r.map_or(m, |v: Ivl| v.hull(m)));
+    }
+    r
+}
+
+/// Width of |(P-O) x Z| on the cylinder. Do not assume the stored frame
+/// is orthonormal. Each rational quarter rotates a unit pair by its
+/// rounded midpoint pair, whose squared length is constant on the arc.
+fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
+    let f = c.frame();
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
+    let (a, b) = (x.cross(z), y.cross(z));
+    let one = Ivl::from(1.);
+    let err = Ivl::from((a.dot(a) - one).mag()) + Ivl::from((b.dot(b) - one).mag());
+    let delta = err + Ivl::from(2.) * Ivl::from(a.dot(b).mag());
+    let rho = arc_scale(c)?;
+    let bound = (rho * (one + Ivl::new(-delta.hi, delta.hi))).sqrt() * Ivl::from(c.radius().mm());
+    (bound.is_finite() && bound.lo > 0.).then_some(bound)
+}
 #[cfg(test)]
 mod exits;
 

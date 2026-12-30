@@ -3395,9 +3395,112 @@ fn pair<'n, 'b: 'n>(
     // Still ask all edge, shell, fold and overlap questions.
     let same_net =
         !check_contact && matches!(a.surface(), Surface::Nurbs(_)) && a.surface() == b.surface();
+    if !check_contact
+        && tied.is_none()
+        && (matches!(a.surface(), Surface::Cylinder(_))
+            || matches!(b.surface(), Surface::Cylinder(_)))
+    {
+        let (c, f) = if matches!(a.surface(), Surface::Cylinder(_)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        match ruling::scan(budget, stop, |share| {
+            if shared.is_empty() {
+                ruling::sectorplane::prove(c, f, allowed, share, stop)
+                    .or_else(|| ruling::outside::prove(c, f, allowed, share, stop))
+                    .or_else(|| ruling::ballrim::disjoint(c, f, share, stop))
+                    .or_else(|| ruling::winrail::disjoint(c, f, share, stop))
+            } else if apart {
+                ruling::wincorner::cap(c, f, allowed, share)
+            } else {
+                None
+            }
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
+    if !check_contact
+        && tied.is_none()
+        && (shared.is_empty() || apart)
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Plane(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Plane(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::wincorner::planar_hull(a, b, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
+    if !same_net
+        && !check_contact
+        && shared.is_empty()
+        && tied.is_none()
+        && a.surface().exact_net().is_some()
+        && b.surface().exact_net().is_some()
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::lip::prove(a, b, allowed, share, stop)
+                .or_else(|| ruling::lip::prove(b, a, allowed, share, stop))
+                .map(|_| ())
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
+    if !check_contact
+        && shared.is_empty()
+        && tied.is_none()
+        && (a.surface().exact_net().is_some() || b.surface().exact_net().is_some())
+        && !corners_of().is_empty()
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::wincorner::corner(a, b, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
+    if !same_net
+        && !check_contact
+        && shared.is_empty()
+        && tied.is_none()
+        && a.surface().exact_net().is_some()
+        && b.surface().exact_net().is_some()
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::projected::apart(a, b, allowed, zone, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
+    if !check_contact
+        && shared.is_empty()
+        && tied.is_none()
+        && (matches!(a.surface(), Surface::Torus(_)) || matches!(b.surface(), Surface::Torus(_)))
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::ruled(a, b, &shared, allowed, zone, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     if !same_net && !check_contact && !shared.is_empty() && tied.is_none() && apart {
         match ruling::scan(budget, stop, |share| {
-            cone::decide(body, a, b, allowed, share, stop, bands)
+            ruling::ruled(a, b, &shared, allowed, zone, share, stop)
+                .or_else(|| cone::decide(body, a, b, allowed, share, stop, bands))
                 .or_else(|| cone::decide(body, b, a, allowed, share, stop, bands))
         }) {
             Ok(true) => return Ok(()),
