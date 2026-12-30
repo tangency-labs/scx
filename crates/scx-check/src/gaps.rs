@@ -665,6 +665,65 @@ pub(crate) fn run_on(
     Ok(out)
 }
 
+/// Join full checks of contiguous edge groups. Each group called
+/// `run_on`, so the ratio test is still due, exactly once and first.
+pub(crate) fn join(
+    body: &Brep,
+    reports: Vec<Found>,
+    cost: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    let n = body.edges().len();
+    // Shares in each walk can only grow: the preceding edge was
+    // charged at most its own share. Use the smallest original share
+    // as a lower bound for every edge in both walks. A truncated group
+    // would already have cost at least that much.
+    let first = budget.remaining() / n.max(1) as u64;
+    let chart = body
+        .edges()
+        .filter_map(|edge| match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => Some((c.knots().len() as u64).saturating_add(c.points().len() as u64)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or_default();
+    // Check *all* limit-sensitive choices, including probes that can
+    // decline without spending. The chart may ask for a control plus
+    // a span per knot. The lift grant is capped by LIFT_WORK even when
+    // reserving fifteen parts in sixteen. A surface search beginning
+    // at b cuts itself off by b + 2 * max(work so far, WITNESS), with
+    // WITNESS <= LIFT_WORK. Require that cap strictly inside the share.
+    // If these conditions are inconclusive, use the original walk.
+    let need = cost
+        .saturating_mul(3)
+        .saturating_add(chart.max(16 * LIFT_WORK));
+    if need >= first {
+        return run(
+            body,
+            Scope::Full,
+            &[],
+            None,
+            DeferredRecords::Prove,
+            OpenGaps::Undecided,
+            budget,
+            stop,
+        );
+    }
+    let mut out = Found::default();
+    wide(body, body.resolution(), &mut out);
+    for report in reports {
+        out.list.extend(report.list);
+        out.undecided.extend(report.undecided);
+        out.unchecked.extend(report.unchecked);
+    }
+    budget.record(cost);
+    Ok(out)
+}
+
 /// `edges`' questions in order, each getting an equal share of what is left of `budget`.
 #[allow(clippy::too_many_arguments)]
 fn each_edge(
@@ -2066,6 +2125,39 @@ mod trim_tests {
 
     fn zone() -> f64 {
         Document::default().resolution().zone().mm()
+    }
+
+    #[test]
+    fn joining_gap_groups_keeps_short_shares_and_total_work() {
+        let body = fin(generate(Kind::Cylinder, 0, 8).unwrap().draft);
+        let ids: Vec<_> = body.edges().map(Edge::id).collect();
+        let stop = Stop::new();
+        for limit in [0, 1, 100, 1 << 33, u64::MAX] {
+            let mut work = Budget::unlimited();
+            let parts = ids
+                .chunks(3)
+                .map(|edges| run_on(&body, edges, &mut work, &stop).unwrap())
+                .collect();
+            let mut grouped = Budget::new(limit);
+            let mut serial = Budget::new(limit);
+            let got = join(&body, parts, work.used(), &mut grouped, &stop).unwrap();
+            let want = run(
+                &body,
+                Scope::Full,
+                &[],
+                None,
+                DeferredRecords::Prove,
+                OpenGaps::Undecided,
+                &mut serial,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(got.list, want.list);
+            assert_eq!(got.undecided, want.undecided);
+            assert_eq!(got.unchecked, want.unchecked);
+            assert_eq!(got.short, want.short);
+            assert_eq!(grouped.used(), serial.used());
+        }
     }
 
     /// The gaps pass, at every scope's strictest.

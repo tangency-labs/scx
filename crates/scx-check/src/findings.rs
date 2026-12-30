@@ -2458,10 +2458,16 @@ fn checked(
             Pass::Twins => clearance::edges(body, work, stop),
             Pass::Chains => clearance::chains(body, work, stop),
             Pass::Tubes => tube::run(body, scope, work, stop),
+            Pass::Nesting => nest_loops::run(body, work, stop).map(only_list),
+            Pass::Pinches => pinched_walls::run(body, work, stop).map(only_list),
+            Pass::Slits => slits::run(body, work, stop).map(only_list),
         };
-        let mut completed = match executor {
-            Some(exec) => Some(session::prepare(body, exec, stop, budget, &pass)?),
-            None => None,
+        let (mut completed, surfaces, shapes) = match executor {
+            Some(exec) => {
+                let ready = session::prepare(body, exec, cx, budget, &pass)?;
+                (Some(ready.passes), Some(ready.folds), Some(ready.shapes))
+            }
+            None => (None, None, None),
         };
         let mut read = |what, work: &mut Budget| match &mut completed {
             Some(done) => done.remove(&what).ok_or(CheckError::Cancelled),
@@ -2494,13 +2500,16 @@ fn checked(
         );
         unchecked.sort();
         unchecked.dedup();
-        let mut flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        let (mut flaws, shapes) = match shapes {
+            Some((health, shapes)) => (health, Some(shapes)),
+            None => (health::run(body, cx.scratch, proofs, budget, stop)?, None),
+        };
         if let (Some(e), Some((base, _))) = (edit, &since)
             && !e.every_fold
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
-        let unnested = nest_loops::run(body, budget, cx.stop)?;
+        let unnested = read(Pass::Nesting, budget)?.list;
         list.extend(found.list);
         list.extend(clear.list);
         list.extend(twins.list);
@@ -2585,12 +2594,15 @@ fn checked(
                 .as_ref()
                 .filter(|_| edit.is_some_and(|e| !e.every_fold))
                 .map(|(_, records)| crate::touched_faces(body, records));
-            let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
+            let folds = match surfaces {
+                Some(folds) => folds,
+                None => fold::run(body, moved.as_deref(), budget, stop)?,
+            };
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
-            list.extend(pinched_walls::run(body, budget, cx.stop)?);
-            list.extend(slits::run(body, budget, cx.stop)?);
+            list.extend(read(Pass::Pinches, budget)?.list);
+            list.extend(read(Pass::Slits, budget)?.list);
             let looped = read(Pass::Loops, budget)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
@@ -2613,25 +2625,14 @@ fn checked(
                 .settle_with(|_| ());
             unchecked.extend(owed);
             undecided.extend(rest);
-            let mut sections = curves::section::Sections::new(body);
-            list.extend(trims::run(
-                body,
-                &mut sections,
-                &mut undecided,
-                cx.scratch,
-                &mut knees,
-                budget,
-                cx.stop,
-            )?);
-            let shaped = curves::run(
-                body,
-                cx.scratch,
-                &mut sections,
-                cx.settings.proofs,
-                &mut knees,
-                budget,
-                cx.stop,
-            )?;
+            let shape = match shapes {
+                Some(shape) => shape,
+                None => shapes_of(body, cx.scratch, proofs, budget, stop)?,
+            };
+            knees = shape.knees;
+            list.extend(shape.trims);
+            undecided.extend(shape.open);
+            let shaped = shape.curves;
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
             // the edges whose tests 12 and 14 the pin's sampled minimiser read (row PF4439)
@@ -2670,6 +2671,59 @@ fn checked(
             unchecked,
             short,
         })
+    })
+}
+
+fn only_list(list: Vec<Finding>) -> Found {
+    Found {
+        list,
+        ..Found::default()
+    }
+}
+
+// The trim and curve checks ask the same section reader. Keep them on
+// one task so a second request for a section uses the same answer and
+// pays exactly what the original serial walk paid.
+struct Shapes {
+    knees: Vec<Knee>,
+    trims: Vec<Finding>,
+    open: Vec<Undecided>,
+    curves: Found,
+}
+
+fn shapes_of(
+    body: &Brep,
+    scratch: &mut scx_brep::op::Scratch,
+    proofs: scx_brep::op::Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Shapes, CheckError> {
+    let mut sections = curves::section::Sections::new(body);
+    let mut open = Vec::new();
+    let mut knees = Vec::new();
+    let trims = trims::run(
+        body,
+        &mut sections,
+        &mut open,
+        scratch,
+        &mut knees,
+        budget,
+        stop,
+    )?;
+    let curves = curves::run(
+        body,
+        scratch,
+        &mut sections,
+        proofs,
+        &mut knees,
+        budget,
+        stop,
+    )?;
+    Ok(Shapes {
+        knees,
+        trims,
+        open,
+        curves,
     })
 }
 

@@ -1881,27 +1881,103 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let zone = body.resolution().zone().mm();
-    let contact = body.resolution().contact();
-    let mut out = Found::default();
-    let edges: Vec<Edge<'_>> = body
-        .edges()
-        .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
-        .collect();
-    let n = edges.len();
-    stop.check().map_err(|_| CheckError::Cancelled)?;
-    let turns = Turns::new(&edges);
-    for (i, edge) in edges.into_iter().enumerate() {
+    let order = Order::new(body, scope, proofs, stop)?;
+    order.read(&order.edges, budget, stop)
+}
+
+/// All groups share precisely the prefix index chosen for this body.
+/// Keep edge order for concatenation, including adjacent equal reports.
+pub(crate) struct Order<'a> {
+    edges: Vec<Edge<'a>>,
+    turns: Turns<'a>,
+    zone: f64,
+    contact: Length,
+    scope: Scope,
+    proofs: Proofs,
+}
+
+impl<'a> Order<'a> {
+    pub(crate) fn new(
+        body: &'a Brep,
+        scope: Scope,
+        proofs: Proofs,
+        stop: &Stop,
+    ) -> Result<Self, CheckError> {
+        let edges: Vec<_> = body
+            .edges()
+            .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
+            .collect();
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let share = budget.remaining() / (n - i) as u64;
-        let mut sub = Budget::new(share);
-        one(
-            edge, zone, contact, scope, proofs, &mut sub, stop, &mut out, &turns,
-        );
-        out.short |= sub.used() > share;
-        hand_back(budget, &sub, stop)?;
+        Ok(Self {
+            turns: Turns::new(&edges),
+            edges,
+            zone: body.resolution().zone().mm(),
+            contact: body.resolution().contact(),
+            scope,
+            proofs,
+        })
     }
-    Ok(out)
+
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &[Edge<'a>]> {
+        // Bound the number of reports, even on a body with millions of edges.
+        self.edges.chunks(self.edges.len().div_ceil(16).max(1))
+    }
+
+    pub(crate) fn read(
+        &self,
+        edges: &[Edge<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Found, CheckError> {
+        let mut out = Found::default();
+        for (i, &edge) in edges.iter().enumerate() {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            let share = budget.remaining() / (edges.len() - i) as u64;
+            let mut sub = Budget::new(share);
+            one(
+                edge,
+                self.zone,
+                self.contact,
+                self.scope,
+                self.proofs,
+                &mut sub,
+                stop,
+                &mut out,
+                &self.turns,
+            );
+            out.short |= sub.used() > share;
+            hand_back(budget, &sub, stop)?;
+        }
+        Ok(out)
+    }
+
+    // Starting at floor(limit / edge count) the serial shares never
+    // decrease: a preceding edge can spend at most its own share. If
+    // even the total spend fits with room for ordered_intervals' two
+    // unit lookahead, no edge could notice the wider group allowance.
+    // Otherwise keep the original sequential allocation.
+    pub(crate) fn finish(
+        &self,
+        reports: Vec<Found>,
+        cost: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Found, CheckError> {
+        let first = budget.remaining() / self.edges.len().max(1) as u64;
+        if cost.checked_add(2).is_none_or(|needed| needed > first)
+            || reports.iter().any(|r| r.short)
+        {
+            return self.read(&self.edges, budget, stop);
+        }
+        let mut out = Found::default();
+        for report in reports {
+            out.list.extend(report.list);
+            out.undecided.extend(report.undecided);
+            out.unchecked.extend(report.unchecked);
+        }
+        budget.record(cost);
+        Ok(out)
+    }
 }
 
 /// Charges `budget` with what an edge's certificate spent of its share `sub`, then asks `stop`:
@@ -2133,6 +2209,33 @@ mod tests {
 
     use super::kinked::{self, Cfg};
     use super::{Edgewise, ball_normal_about_axis, bends, crossed, kinks, smooth_normal};
+
+    #[test]
+    fn combine_only_within_the_original_read_allowance() {
+        use super::{Order, Proofs, Scope};
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let stop = Stop::new();
+        let order = Order::new(&body, Scope::Full, Proofs::Prove, &stop).unwrap();
+        let mut work = Budget::unlimited();
+        let reports: Vec<_> = order
+            .blocks()
+            .map(|edges| order.read(edges, &mut work, &stop).unwrap())
+            .collect();
+        assert!(reports.len() > 1);
+        assert!(work.used() > 0);
+        let mut serial = Budget::new(0);
+        let short = super::run(&body, Scope::Full, Proofs::Prove, &mut serial, &stop).unwrap();
+        assert!(short.short);
+        let mut grouped = Budget::new(0);
+        let combined = order
+            .finish(reports, work.used(), &mut grouped, &stop)
+            .unwrap();
+        assert_eq!(combined.short, short.short);
+        assert_eq!(combined.undecided, short.undecided);
+        assert_eq!(combined.unchecked, short.unchecked);
+        assert_eq!(combined.list, short.list);
+        assert_eq!(grouped.used(), serial.used());
+    }
 
     /// Row PF6831: a sheet that leaves an edge a thousandth of a radian behind a plane and bends past
     /// it, listed before the plane: a ring out of order by the bends alone. On a cylinder that is
