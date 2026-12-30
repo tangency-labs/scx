@@ -820,6 +820,8 @@ fn plan_all(
                         .iter()
                         .zip(probe.segments.iter().cycle().skip(1))
                     {
+                        stop.check()?;
+                        budget.charge(1)?;
                         if b != d {
                             continue;
                         }
@@ -862,11 +864,11 @@ fn plan_all(
                             let station = crate::curved::biased_tip(
                                 &probe,
                                 f.surface(),
-                                v,
-                                far,
-                                other,
+                                [v, far, other],
                                 grid.zone,
-                            );
+                                budget,
+                                stop,
+                            )?;
                             if !repair {
                                 chords.push(TipChord {
                                     near: far,

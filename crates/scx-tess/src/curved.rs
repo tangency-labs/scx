@@ -7965,10 +7965,28 @@ fn endpoint_normal(surface: &Surface, uv: Point2, sides: [Approach; 2]) -> Optio
 pub(crate) fn biased_tip(
     s: &Points,
     surface: &Surface,
-    v: usize,
-    near: usize,
-    cut: usize,
+    corner: [usize; 3],
     zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Split>, TessError> {
+    // A geometric dead end is optional. Exhaustion and cancellation are
+    // sticky and have to escape even when no station was found.
+    let proposal = predict_tip(s, surface, corner, zone, || {
+        stop.check().ok()?;
+        budget.charge(1).ok()
+    });
+    budget.charge(0)?;
+    stop.check()?;
+    Ok(proposal)
+}
+
+fn predict_tip(
+    s: &Points,
+    surface: &Surface,
+    [v, near, cut]: [usize; 3],
+    zone: f64,
+    mut visit: impl FnMut() -> Option<()>,
 ) -> Option<Split> {
     // Bound speculative work on long chains of short boundary sides.
     if s.segments.len() > 512 {
@@ -7982,15 +8000,20 @@ pub(crate) fn biased_tip(
     // The target chord error is not a minimum edge length. A shorter
     // station may be necessary for orientation at a narrow corner.
     // Keep only the wire cutter's actual minimum spacing.
-    if (s.at.get(cut).copied()? - s.at.get(v).copied()?).length() <= 4. * shortest
-        || !ill_conditioned_jet(surface, a, b.midpoint(c))
-        || !sags_past(
-            s,
-            surface,
-            [v as u32, cut as u32],
-            Some(s.at.get(near).copied()?),
-        )?
-    {
+    if (s.at.get(cut).copied()? - s.at.get(v).copied()?).length() <= 4. * shortest {
+        return None;
+    }
+    visit()?;
+    if !ill_conditioned_jet(surface, a, b.midpoint(c)) {
+        return None;
+    }
+    visit()?;
+    if !sags_past(
+        s,
+        surface,
+        [v as u32, cut as u32],
+        Some(s.at.get(near).copied()?),
+    )? {
         return None;
     }
     let side = |x, y| {
@@ -8006,6 +8029,7 @@ pub(crate) fn biased_tip(
     if !direction.is_finite() || direction == 0. {
         return None;
     }
+    visit()?;
     let normal = endpoint_normal(surface, a, toward)?;
     let faced = |d: Point2, at: Point3| {
         let sign = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
@@ -8045,6 +8069,7 @@ pub(crate) fn biased_tip(
         }
         uv = next;
         at *= 0.5;
+        visit()?;
         let p = surface.point(uv);
         if (p - s.at.get(v).copied()?).length() <= shortest
             || (p - s.at.get(cut).copied()?).length() <= shortest
@@ -8063,6 +8088,7 @@ pub(crate) fn biased_tip(
     }
     let (mut prev, mut i) = (v, near);
     for _ in 0..8 {
+        visit()?;
         let mut next = s.segments.iter().filter_map(|&[x, y]| {
             let (x, y) = (x as usize, y as usize);
             if i == x && prev != y {
@@ -8091,6 +8117,7 @@ pub(crate) fn biased_tip(
                     }
                     uv = next;
                     at *= 0.5;
+                    visit()?;
                     let p = surface.point(uv);
                     if (p - s.at.get(i).copied()?).length() <= shortest
                         || (p - s.at.get(k).copied()?).length() <= shortest
@@ -9417,11 +9444,35 @@ mod tests {
             segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
             ..Points::default()
         };
-        let split = biased_tip(&s, &surface, 0, 1, 3, 1e-5).unwrap();
+        let probe = |zone, budget: &mut Budget, stop: &Stop| {
+            biased_tip(&s, &surface, [0, 1, 3], zone, budget, stop)
+        };
+        let stop = Stop::new();
+        let mut charge = Budget::unlimited();
+        let split = probe(1e-5, &mut charge, &stop).unwrap().unwrap();
         assert!(split.ends == [0, 3] || split.ends == [1, 2]);
         let h = split.at / 4.;
         assert!(h > 4e-5 && 2. * e > d * h);
-        assert!(biased_tip(&s, &surface, 0, 1, 3, 1e-4).is_none());
+        assert!(charge.used() > 3);
+        for (zone, expected) in [(1e-5, Some(split)), (1e-4, None)] {
+            let mut work = Budget::unlimited();
+            assert_eq!(probe(zone, &mut work, &stop), Ok(expected));
+            assert!(work.used() > 0);
+            let mut exact = Budget::new(work.used());
+            assert_eq!(probe(zone, &mut exact, &stop), Ok(expected));
+            for limit in 0..work.used() {
+                let mut short = Budget::new(limit);
+                assert_eq!(
+                    probe(zone, &mut short, &stop),
+                    Err(TessError::Exhausted { limit })
+                );
+                assert_eq!(short.used(), limit + 1);
+            }
+        }
+        stop.set();
+        let mut fresh = Budget::unlimited();
+        assert_eq!(probe(1e-5, &mut fresh, &stop), Err(TessError::Cancelled));
+        assert_eq!(fresh.used(), 0);
     }
 
     /// A regular cubic graph x=3u, y=v, z=9u^3+9u(1-u)(4v-u).
