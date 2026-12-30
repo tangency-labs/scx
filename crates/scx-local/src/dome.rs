@@ -233,7 +233,14 @@ pub fn dome(
         profile,
         depth: height.mm(),
     };
-    let told = !inward || clear::swallowed(body, &hollow, cx)?;
+    let (told, looked) = if inward {
+        cx.own_budget(|budget, cx| {
+            let told = clear::swallowed(body, &hollow, budget, cx)?;
+            Ok::<_, LocalError>((told, budget.used()))
+        })?
+    } else {
+        (true, 0)
+    };
     let mut draft = body.edit();
     let built = cap::build(&mut draft, face, &outline, &meridian, (h, runs), *cx.doc)?;
     let (made, changes) = draft.finish(cx.doc).map_err(|un| match un.cause {
@@ -248,6 +255,8 @@ pub fn dome(
         return Ok(Done::new(made, changes, Report::empty(work)));
     }
     let (clear, asked) = cx.own_budget(|budget, cx| {
+        // one budget for both questions
+        budget.record(looked);
         let clear = clear::reached([body, &made], &built.faces, &hollow, budget, cx)?;
         Ok::<_, LocalError>((clear, budget.used()))
     })?;

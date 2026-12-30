@@ -41,12 +41,13 @@ use std::collections::BTreeSet;
 use scx_bodyq::{BodyqError, BoundaryGap, ContactError, faces_contact};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity, Face, FaceId, UvSide, VertexId};
-use scx_check::{CheckError, Finding, Undecided};
+use scx_check::{CheckError, Finding};
 use scx_curve::CurveError;
 use scx_make::Bound;
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Short, Surface};
@@ -107,6 +108,26 @@ impl Hollow<'_> {
             UvSide::Inside => Some(true),
             UvSide::Outside => Some(false),
             UvSide::Near => None,
+        }
+    }
+
+    /// A box the hollow is in; `None` where the numbers give none.
+    fn space(&self) -> Option<Extent3d> {
+        let n = Vec3::from_array(self.outline.normal);
+        let rim = (self.outline.pieces.iter())
+            .flat_map(|p| p.run.points())
+            .map(|p| Point3::from_array(*p));
+        match self.profile {
+            // every section is the outline made smaller about its centroid, moved down
+            Profile::Elliptical => Extent3d::hull(rim.flat_map(|p| [p, p - n * self.depth])),
+            // in its ball, whose lowest point is the apex
+            Profile::Spherical => {
+                let r = self.outline.circle_radius?;
+                let big = (r * r + self.depth * self.depth) / (2.0 * self.depth);
+                let mid = Point3::from_array(self.outline.centre) - n * (self.depth - big);
+                let out = Vec3::new(big, big, big);
+                Extent3d::hull([mid - out, mid + out])
+            }
         }
     }
 
@@ -212,16 +233,34 @@ impl Hollow<'_> {
 }
 
 /// The faces of `body` but the domed one, each asked by a point of it whether it lies in the
-/// hollow. Answers whether every one was decided.
+/// hollow; one whose box is clear of the hollow's is not. Answers whether every one was decided.
 ///
 /// # Errors
 ///
-/// [`DomeRefusal::HollowReaches`] for a face with a point in the hollow, and the stop.
-pub(super) fn swallowed(body: &Brep, hollow: &Hollow<'_>, cx: &Cx<'_>) -> Result<bool, LocalError> {
+/// [`DomeRefusal::HollowReaches`] for a face with a point in the hollow, a spent budget and the
+/// stop.
+pub(super) fn swallowed(
+    body: &Brep,
+    hollow: &Hollow<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let space = hollow.space();
     let mut decided = true;
     for f in body.faces().filter(|f| f.id() != hollow.face) {
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        match f.inner_point().and_then(|p| hollow.holds(body, p)) {
+        let look = |work: u64| -> Result<(), LocalError> {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            Ok(budget.charge(work).map_err(CurveError::Exhausted)?)
+        };
+        let own = f.bounding_box();
+        if let (Some(space), Some(own)) = (&space, &own)
+            && space.are_disjoint(own, zone)
+        {
+            continue;
+        }
+        let point = f.inner_point_by(look)?;
+        match point.and_then(|p| hollow.holds(body, p)) {
             Some(true) => return Err(DomeRefusal::HollowReaches { face: f.id() }.into()),
             Some(false) => {}
             None => decided = false,
@@ -255,7 +294,7 @@ pub(super) fn reached(
     let mut others = Vec::new();
     for f in made.faces().filter(|f| !caps.contains(&f.id())) {
         let own = f.bounding_box();
-        let near = |cap: &Option<scx_num::extent3d::Extent3d>| match (cap, &own) {
+        let near = |cap: &Option<Extent3d>| match (cap, &own) {
             (Some(cap), Some(own)) => !cap.are_disjoint(own, zone),
             _ => true,
         };
@@ -464,14 +503,10 @@ fn uncrossed(
     if found.ran_short() || budget.used() > limit {
         return Err(spent());
     }
-    Ok(!found.undecided.iter().any(|u| {
-        matches!(
-            u,
-            Undecided::FacesCross { .. }
-                | Undecided::SsiRefused { .. }
-                | Undecided::FacesTangent { .. }
-        )
-    }))
+    // Any open answer is owed, of whatever kind, and a pair taken on samples too. An open touch
+    // (`ShellsTouch`) isn't given here, as `faces_cross_of` doesn't ask for touches; were it
+    // given, it would be what `returns` is to rule out.
+    Ok(found.is_proved())
 }
 
 /// A body query's error as the operation's.

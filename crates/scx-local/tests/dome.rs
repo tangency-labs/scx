@@ -739,6 +739,39 @@ fn a_rounded_block_is_hollowed_with_a_face_per_edge() {
     assert_eq!(raised.faces().len(), 9 + 1);
 }
 
+/// A cross of two bars 30 x 10, which its centre sees round but which is not convex: there no wall is
+/// settled in closed form, so the search meets all twelve alone. Its area is 300 + 300 - 100.
+#[test]
+fn a_cross_is_hollowed_where_no_wall_is_settled_in_closed_form() {
+    let (b, top) = prism(
+        polygon(&[
+            [5.0, 5.0],
+            [5.0, 15.0],
+            [-5.0, 15.0],
+            [-5.0, 5.0],
+            [-15.0, 5.0],
+            [-15.0, -5.0],
+            [-5.0, -5.0],
+            [-5.0, -15.0],
+            [5.0, -15.0],
+            [5.0, -5.0],
+            [15.0, -5.0],
+            [15.0, 5.0],
+        ]),
+        20.0,
+    );
+    for h in [2.0, 15.0] {
+        let made = hollow_is(
+            &b,
+            top,
+            h,
+            Profile::Elliptical,
+            500.0 * (20.0 - 2.0 * h / 3.0),
+        );
+        assert_eq!(made.faces().len(), 13 + 12);
+    }
+}
+
 /// At the depth 19 of 20 the cap is not told from the walls beside it: the body is made, right by
 /// its volume, and owes the question, on itself and in the report.
 #[test]
