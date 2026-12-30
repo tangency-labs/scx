@@ -373,3 +373,43 @@ fn no_commit_on_overflow_or_cancelled_selection() {
     assert!(blend_with(&b, &ask, &BlendOptions::default(), &mut cx).is_err());
     assert_eq!(rings(&b), select);
 }
+
+#[test]
+fn sub_resolution_setbacks_keep_the_chord_diagnostic_and_the_last_edit() {
+    use crate::{
+        BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, SizeError, TraceError,
+        blend_with,
+    };
+    use scx_surface::blend::Section;
+    let doc = Document::default();
+    let b = specimen(false, doc);
+    let select = rings(&b);
+    let mut plain = PlainCx::new();
+    let zone = b.resolution().zone();
+    let small = Length::from_mm(7.99 * zone.mm());
+    assert!(super::resolved(Length::from_mm(8. * zone.mm()), zone.mm()));
+    let ask = BlendAsk {
+        edges: select[0].clone(),
+        size: Size::Chamfer(Chamfer::Equal(small)),
+        section: Section::Chord,
+    };
+    let err = blend_with(&b, &[ask], &BlendOptions::default(), &mut plain.cx(&doc)).unwrap_err();
+    assert!(
+        matches!(err, InsertError::Plan(PlanError::Trace {
+        cause: TraceError::Size {cause: SizeError::BelowResolution{size, zone: z}, ..}, ..
+    }) if size == small && z == zone),
+        "{err:?}"
+    );
+
+    let mut prepared = RimChamfer::new(&b, &select, &mut plain.cx(&doc)).unwrap();
+    let valid = Length::from_mm(0.7);
+    prepared
+        .apply(&[valid; 2], &Serial, &mut plain.cx(&doc))
+        .unwrap();
+    let before = scx_record::encode(prepared.current()).unwrap();
+    assert!(matches!(
+        prepared.apply(&[valid, small], &Serial, &mut plain.cx(&doc)),
+        Err(RimChamferError::InvalidSelection)
+    ));
+    assert_eq!(scx_record::encode(prepared.current()).unwrap(), before);
+}

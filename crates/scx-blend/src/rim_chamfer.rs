@@ -30,7 +30,7 @@ mod wire;
 pub enum RimChamferError {
     /// The stock and context have different resolutions.
     OtherDocument,
-    /// A complete, disjoint chain and a positive width per end are required.
+    /// A complete, disjoint chain and a resolved width per end are required.
     InvalidSelection,
     /// No change from the last successful operation.
     Unchanged,
@@ -63,7 +63,7 @@ impl std::fmt::Display for RimChamferError {
         match self {
             Self::OtherDocument => f.write_str("different document resolution"),
             Self::InvalidSelection => {
-                f.write_str("select disjoint complete rims and one positive width per rim")
+                f.write_str("select disjoint complete rims and one resolved width per rim")
             }
             Self::Unchanged => f.write_str("unchanged widths"),
             Self::Unsupported(why) => f.write_str(why),
@@ -205,9 +205,8 @@ impl RimChamfer {
         if !cx.proves() {
             return Err(Error::Unsupported("proof mode required".into()));
         }
-        if widths.len() != self.plans.len()
-            || !widths.iter().all(|x| x.mm().is_finite() && x.mm() > 0.)
-        {
+        let zone = self.stock.resolution().zone().mm();
+        if widths.len() != self.plans.len() || !widths.iter().all(|&x| resolved(x, zone)) {
             return Err(Error::InvalidSelection);
         }
         charged(cx, |budget, cx| {
@@ -318,6 +317,13 @@ impl From<wire::Rails> for Rails {
     }
 }
 
+// Equal distances are the two setbacks of a chord section. Use the same
+// resolution test as the ordinary trace, even on a prepared edit.
+fn resolved(width: Length, zone: f64) -> bool {
+    width.mm().is_finite()
+        && crate::too_small::setback_below_resolution([width.mm(); 2], zone).is_none()
+}
+
 // Closed smooth loops have no end placements or corner records. Keep
 // the chain in the order of its first selected edge. Every edge refers
 // to the same face on that loop, as reflected by the draft's lineage.
@@ -336,6 +342,7 @@ pub(crate) fn closed(
         return None;
     };
     if ask.edges.len() < 2
+        || !resolved(*distance, body.resolution().zone().mm())
         || opts != &crate::BlendOptions::default()
         || *cx.settings != scx_brep::op::Settings::new()
         || cx.stop.is_set()
