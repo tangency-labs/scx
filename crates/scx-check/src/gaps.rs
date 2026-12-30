@@ -366,7 +366,9 @@ pub(crate) fn trim_within(
     }
     let aim = Aim::Decide {
         allowance: limit,
-        width: JOINT_WIDTH * zone,
+        // A contact proof can require a smaller gap than the face allowance.
+        // Resolve that request before stopping on the bracket width.
+        width: JOINT_WIDTH * zone.min(limit),
     };
     let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
     let surface = u.face().surface();
@@ -2217,6 +2219,33 @@ mod trim_tests {
         let u = e.uses().find(|x| x.face().id() == f).unwrap();
         let b = lift(u, z).unwrap() / z;
         assert!((0.3599..=0.3601 + JOINT_WIDTH).contains(&b), "{b}");
+    }
+
+    /// One cubic control point displaced by `off` gives a maximum
+    /// displacement of 4/9 of `off`. Both questions are finer than
+    /// the width used when measuring a trim against the entire zone.
+    #[test]
+    fn a_small_joint_gap_is_decided_against_its_own_limit() {
+        let z = zone();
+        let off = 0.02 * z;
+        let (body, f, id) = with_bump(off, None, None, |l, a, b, side| {
+            let h = (b - a) / 3.0;
+            let pts = [
+                l.point(a),
+                l.point(a + h) + side,
+                l.point(a + 2.0 * h),
+                l.point(b),
+            ]
+            .map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+            NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let fits =
+            |limit| trim_within(u, limit, z, &mut Budget::new(1 << 14), &Stop::new()).unwrap();
+        assert!(!fits(0.4 * off));
+        assert!(fits(0.5 * off));
     }
 
     /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge
