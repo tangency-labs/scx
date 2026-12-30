@@ -140,8 +140,9 @@ pub struct PlanStats {
     /// none was.
     pub side_middle_basis: Option<Basis>,
     /// A display plan's faces that keep a triangle facing away from their surface (its normal
-    /// against the surface's at its middle), held by its sag alone as the pin's
-    /// `mesher::sag::refine` holds every triangle: only under
+    /// against the surface's at its middle or, after minimum-angle shaping on a
+    /// spline, at a corner or along a median). The display holds it by its sag
+    /// alone as the pin's `mesher::sag::refine` holds every triangle: only under
     /// [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`, the display fold's
     /// decision site [`scx_num::cert::Owed::SampledDisplayFold`], row PF4501, its mark in
     /// [`PlanStats::folds_basis`]). Under [`scx_num::cert::Proofs::Prove`] and

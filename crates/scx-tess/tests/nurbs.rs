@@ -105,6 +105,34 @@ fn spec(chord: f64) -> TessSpec {
     TessSpec::new(Length::from_mm(chord), Resolution::default()).unwrap()
 }
 
+/// A narrow spline bump turns a normal past a shaped facet near its corner.
+/// Only Sample may keep the facet by its chord, and it must name the face.
+#[test]
+fn a_turn_after_shaping_is_recorded_under_sample_only() {
+    let knots = [0., 0., 0., 0.475, 0.5, 0.525, 1., 1., 1.];
+    let (b, top) = bumped_by((&knots, &[0., 0., 2., 0., 0., 0.]), (&U, &CU));
+    let shaped = spec(0.16).with_min_angle(scx_tess::MESH_MIN_ANGLE).unwrap();
+    for mode in [Proofs::Sample, Proofs::Defer, Proofs::Prove] {
+        let (plan, stats) =
+            scx_tess::display_plan(&b, &shaped, mode, &mut Budget::new(1_000_000), &Stop::new())
+                .unwrap();
+        if mode == Proofs::Sample {
+            assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+            assert_eq!(stats.folds_held, [scx_tess::face_index(top)]);
+            assert_eq!(stats.folds_owe(), Some(Owed::SampledDisplayFold));
+            for (_, sag) in &plan.mesh.chord_bound {
+                assert!(sag.mm() <= 0.16);
+            }
+        } else {
+            assert!(stats.folds_held.is_empty(), "{mode:?}");
+            assert_eq!(stats.folds_basis, None, "{mode:?}");
+            if mode == Proofs::Prove {
+                assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+            }
+        }
+    }
+}
+
 fn mesh_of(body: &Brep, spec: &TessSpec) -> Result<Mesh, TessError> {
     tessellate(body, spec, &mut Budget::unlimited(), &Stop::new())
 }

@@ -5302,6 +5302,13 @@ pub(crate) fn refine(
                     .ok_or_else(lost)?;
                 let up = n.dot(normal.as_vec());
                 if up > 0.0 && leans(up, n) && inside_turn(&ends, &c, n) {
+                    // The same fold decision as for the neighbours above (PF4501).
+                    // Shaping has already checked the chord. A Sample display
+                    // keeps such a face and records it in PlanStats::folds_held.
+                    if keep_folds {
+                        s.folded = true;
+                        continue;
+                    }
                     return Err(defect(TessDefect::Folded {
                         face: face_index(id),
                     }));
