@@ -36,8 +36,10 @@ pub(super) fn scan(
 }
 
 pub(super) mod linear;
+pub(super) mod surface_joint;
 mod trace_strip;
 pub(super) mod transverse;
+mod wall_strip;
 
 /// A blend beyond the end of a cylinder (#798). Read the cylinder's
 /// axial extent on the trim itself: pulling a space arc's box through
