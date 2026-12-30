@@ -1395,7 +1395,14 @@ fn a_twisted_run_requires_measurable_departure_in_either_direction() {
                                 );
                             } else {
                                 let opens = matches!(
-                                    pair.changes(aa, bb, range, paired, true),
+                                    pair.changes(
+                                        aa,
+                                        bb,
+                                        range,
+                                        paired,
+                                        true,
+                                        &mut Budget::unlimited()
+                                    ),
                                     Change::Opens
                                 );
                                 if value[1] == 1e-6 {
@@ -1488,5 +1495,42 @@ fn the_dip_follows_both_arms_on_a_curved_sheet() {
                 clear
             );
         }
+    }
+}
+
+#[test]
+fn the_sheet_proof_pays_for_the_knot_cells_it_reads() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let axis = |n: u32| {
+        let knots = [0.]
+            .into_iter()
+            .chain((0..=n).map(f64::from))
+            .chain([f64::from(n)]);
+        KnotVector::new(1, knots.collect()).unwrap()
+    };
+    let poles = (0..=16)
+        .flat_map(|x| (0..=8).map(move |y| [f64::from(x), f64::from(y), 0.]))
+        .collect();
+    let net = Net::new(17, 9, poles).unwrap();
+    let surface = Surface::Nurbs(
+        NurbsSurface::new(axis(16), axis(8), net, None)
+            .unwrap()
+            .into(),
+    );
+    let f = Frame {
+        o: Point3::ORIGIN,
+        t: Vec3::X,
+        n: Vec3::Y,
+        up: Vec3::Z,
+    };
+    // Read part of one cell, part of six, and the whole wall.
+    for (x, y, work) in [(0.75, 0.5, 1), (2.5, 1.5, 6), (16., 8., 128)] {
+        let uv = Extent2d::from_bounds(0.25, 0.25, x, y).unwrap();
+        let mut short = Budget::new(work - 1);
+        assert!(!one_sheet(&surface, uv, &f, &mut short));
+        assert!(short.used() > short.limit());
+        let mut exact = Budget::new(work);
+        assert!(one_sheet(&surface, uv, &f, &mut exact));
+        assert_eq!(exact.used(), work);
     }
 }

@@ -870,7 +870,29 @@ fn patch(surface: &Surface, a: (&Curve2, f64, f64), b: (&Curve2, f64, f64)) -> O
 }
 
 /// Whether the surface over `uv` is one sheet over the frame's plane (module doc).
-fn one_sheet(surface: &Surface, uv: Extent2d, f: &Frame) -> bool {
+fn one_sheet(surface: &Surface, uv: Extent2d, f: &Frame, budget: &mut Budget) -> bool {
+    if let Surface::Nurbs(net) = surface {
+        // Count before building the tensor product of knot intervals.
+        // Include each copy of a period. Limit even the knot search
+        // to what this pair has left. An untold count is no proof.
+        let left = budget.remaining();
+        let most = usize::try_from(left).unwrap_or(usize::MAX);
+        let Some(parts) = surface.jet_parts(uv, most) else {
+            // An unlocatable periodic copy also has no count. It
+            // prevents this proof but need not exhaust the pair.
+            use scx_nurbs_surface::ParamAxis::{U, V};
+            let known = |axis, lo, hi| {
+                net.read_in_place(axis, lo, hi) || net.parts_read(axis, Ivl::new(lo, hi)).is_some()
+            };
+            if known(U, uv.min().x, uv.max().x) && known(V, uv.min().y, uv.max().y) {
+                budget.record(left.saturating_add(1));
+            }
+            return false;
+        };
+        if budget.charge(parts as u64).is_err() {
+            return false;
+        }
+    }
     let Some(j) = surface.jet1_over(uv) else {
         return false;
     };
@@ -1096,11 +1118,18 @@ struct Pair<'a, 'b> {
 }
 
 impl<'a, 'b> Pair<'a, 'b> {
-    fn one_patch(&self, a: &Graph<'_>, b: &Graph<'_>, ea: &Bound<'_>, eb: &Bound<'_>) -> bool {
+    fn one_patch(
+        &self,
+        a: &Graph<'_>,
+        b: &Graph<'_>,
+        ea: &Bound<'_>,
+        eb: &Bound<'_>,
+        budget: &mut Budget,
+    ) -> bool {
         ea.uv.iter().any(|(_, ca)| {
             eb.uv.iter().any(|(_, cb)| {
                 patch(self.surface, (ca, a.lo, a.hi), (cb, b.lo, b.hi))
-                    .is_some_and(|uv| one_sheet(self.surface, uv, &a.frame))
+                    .is_some_and(|uv| one_sheet(self.surface, uv, &a.frame, budget))
             })
         })
     }
@@ -1159,9 +1188,12 @@ impl<'a, 'b> Pair<'a, 'b> {
             }
             let depth = w.apart(l).min(w.apart(r));
             if depth > self.allowed && clear(l) && clear(r) && best.is_none_or(|(d, _)| depth > d) {
-                if self.one_patch(&ga, &gb, a, b) {
+                if self.one_patch(&ga, &gb, a, b, budget) {
                     best = Some((depth, [(ia.0, ia.1), (ib.0, ib.1)]));
                 } else {
+                    if budget.used() > budget.limit() {
+                        return Settled::Open(Why::Exhausted);
+                    }
                     why = Why::Enclosure;
                 }
             }
@@ -1646,8 +1678,13 @@ impl<'a, 'b> Pair<'a, 'b> {
                     continue;
                 };
                 match look(&w, &ga, &gb, self.allowed, self.end, [a, b], || {
-                    matches!(self.surface, Surface::Plane(_)) || self.one_patch(&ga, &gb, a, b)
+                    matches!(self.surface, Surface::Plane(_))
+                        || self.one_patch(&ga, &gb, a, b, budget)
                 }) {
+                    _ if budget.used() > budget.limit() => {
+                        open = open.or_else(|| Some((a.curve.point(s), Why::Exhausted)));
+                        break;
+                    }
                     Look::Clear => continue,
                     Look::Once => {
                         let x = w.root(&ga, &gb);
@@ -1826,7 +1863,11 @@ impl<'a, 'b> Pair<'a, 'b> {
             }
         }
         let last = if last.2 { first.0 } else { last.0 };
-        match (parts, self.changes(on, other, run, over, parts.is_some())) {
+        let change = self.changes(on, other, run, over, parts.is_some(), budget);
+        if budget.used() > budget.limit() {
+            return Past::Open(last, Why::Exhausted);
+        }
+        match (parts, change) {
             (Some(_), Change::Opens) => Past::Contact,
             (Some(w), _) => Past::Open(w, Why::Precision),
             (None, Change::None) => Past::Stays,
@@ -1848,6 +1889,7 @@ impl<'a, 'b> Pair<'a, 'b> {
         run: [f64; 2],
         over: [f64; 2],
         parted: bool,
+        budget: &mut Budget,
     ) -> Change {
         // One curve over one range (the second's is a foot, right to a rounding): no gap, however
         // it bends, where no single window could be read.
@@ -1856,11 +1898,11 @@ impl<'a, 'b> Pair<'a, 'b> {
         if on.curve == other.curve && run.iter().zip(&over).all(abreast) {
             return Change::None;
         }
-        let at = |u, v| {
+        let mut at = |u, v| {
             let Some(f) = Frame::new(self.surface, on, u, other, v) else {
                 return Change::Unsure;
             };
-            self.change_in_frame(on, other, run, over, parted, f)
+            self.change_in_frame([on, other], run, over, parted, f, budget)
         };
         let ([x, y], [p, q]) = (run, over);
         let start = at(x, p);
@@ -1879,13 +1921,16 @@ impl<'a, 'b> Pair<'a, 'b> {
 
     fn change_in_frame(
         &self,
-        on: &Bound<'_>,
-        other: &Bound<'_>,
+        [on, other]: [&Bound<'_>; 2],
         run: [f64; 2],
         over: [f64; 2],
         parted: bool,
         f: Frame,
+        budget: &mut Budget,
     ) -> Change {
+        if budget.used() > budget.limit() {
+            return Change::Unsure;
+        }
         let (Some(ga), Some(gb)) = (piece(on, run, f), piece(other, over, f)) else {
             return Change::Unsure;
         };
@@ -1898,9 +1943,11 @@ impl<'a, 'b> Pair<'a, 'b> {
         let most = round_up(2.0 * round_up(x + y));
         let width = |d: Ivl| round_up(d.hi - d.lo);
         let read = round_up(width(w.left.0) + width(w.right.0));
-        let sheet =
-            || matches!(self.surface, Surface::Plane(_)) || self.one_patch(&ga, &gb, on, other);
-        let no_crossing = || {
+        let mut no_crossing = || {
+            let sheet = || {
+                matches!(self.surface, Surface::Plane(_))
+                    || self.one_patch(&ga, &gb, on, other, budget)
+            };
             matches!(
                 look(&w, &ga, &gb, self.allowed, self.end, [on, other], sheet),
                 Look::Clear
