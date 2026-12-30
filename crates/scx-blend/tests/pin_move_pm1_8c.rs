@@ -1033,27 +1033,23 @@ fn a_concave_end_across_a_rising_step_is_capped_on_the_cheek_s_side() {
     }
 }
 
-/// Two adjacent rounds on either side of the step corner (16, 0, 0), where four edges meet,
-/// are refused by name at that corner, not built open.
+/// Two adjacent rounds on either side of the step corner (16, 0, 0), where four edges meet, each
+/// end on the cheek's side there (row `PF11986`; refused before): the slope's section along its 16
+/// and the web's square one along its 4.
 #[test]
-fn adjacent_rounds_at_a_four_edge_step_corner_are_refused_at_it() {
-    let part = sloped_step_part(false);
-    let e1 = edge_at(&part, [8.0, 0.0, 0.0]);
-    let e2 = edge_at(&part, [18.0, 0.0, 0.0]);
-    for r in [3.0, 5.0, 15.0] {
-        let got = round(&part, vec![e1, e2], r);
-        let err = got.expect_err(&format!("r {r}: built"));
-        let vertex = match &err {
-            InsertError::Corner { vertex, .. }
-            | InsertError::Crowded { vertex }
-            | InsertError::ViaSetback { vertex, .. } => *vertex,
-            other => panic!("r {r}: {other:?}"),
-        };
-        let at = part.vertex(vertex).unwrap().point();
-        assert!(
-            (at - Point3::new(16.0, 0.0, 0.0)).length() < 1e-6,
-            "r {r}: at {at:?}"
-        );
+fn adjacent_rounds_at_a_four_edge_step_corner_end_on_the_step() {
+    for mirror_x in [false, true] {
+        let part = sloped_step_part(mirror_x);
+        let [over, past] = if mirror_x { [12.0, 2.0] } else { [8.0, 18.0] };
+        let [e1, e2] = [over, past].map(|x| edge_at(&part, [x, 0.0, 0.0]));
+        for r in [3.0, 5.0, 15.0] {
+            let case = format!("mirror_x {mirror_x} r {r}");
+            let made = round(&part, vec![e1, e2], r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            let took = vol(&part) - vol(&made);
+            let truth = step_spandrel(r) + 4.0 * r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+            assert!((took - truth).abs() <= 1e-6, "{case}: {took}, not {truth}");
+        }
     }
 }
 

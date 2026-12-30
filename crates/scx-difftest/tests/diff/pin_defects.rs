@@ -7,6 +7,7 @@
 
 use crate::harness::{Applies, PinDefect};
 use scx_num::certified::Verdict;
+use std::f64::consts::PI;
 
 type M = [[f64; 4]; 4];
 
@@ -1316,28 +1317,12 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
     }
 }
 
-/// A line through a point or along a direction that is not finite is no line, so no clip is
-/// defined: scx refuses it (`InvalidInput`). The pin clips on, its parameters `inf - inf`, and
-/// answers a miss, a touch or a crossing. (A box with an end that is not finite is no box on
-/// either side: the facade builds none.)
-fn nan_line(a: &[f64; 6], p: &V, d: &V) -> bool {
-    let undefined = !p.iter().chain(d).all(|x| x.is_finite());
-    let boxed = crate::facade::plain_ends(a) && (0..3).all(|i| a[i] <= a[i + 3]);
-    undefined && boxed
-}
+/// A line through a point or along a direction that is not finite is no line: scx refuses it
+/// (`InvalidInput`).
 fn refused_line<T: std::fmt::Debug>(r: &Option<scx_num::Result<T>>) -> Result<(), String> {
     match r {
         Some(Err(scx_num::NumError::InvalidInput { .. })) => Ok(()),
         _ => Err(format!("an undefined box or line is refused, not {r:?}")),
-    }
-}
-/// `bug:non-finite-input-answered`.
-pub fn e3_intersect_line()
--> PinDefect<([f64; 6], V, V), Option<scx_num::Result<scx_num::extent3d::LineHit>>> {
-    PinDefect {
-        reason: "the pin clips an undefined line or box",
-        applies: Applies::Inputs(|(a, p, d)| nan_line(a, p, d)),
-        check: |_, r| refused_line(r),
     }
 }
 type Span = (V, bool, f64, f64, bool);
@@ -1437,15 +1422,6 @@ pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
                 Err(format!("{result:?} and {got:?} are not {want:?}"))
             }
         },
-    }
-}
-
-/// `bug:non-finite-input-answered`.
-pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
-    PinDefect {
-        reason: "the pin clips an undefined line or box",
-        applies: Applies::Inputs(|(a, p, d)| nan_line(a, p, d)),
-        check: |_, r| refused_line(r),
     }
 }
 
@@ -2779,16 +2755,64 @@ fn judge<X: std::fmt::Debug, T>(
     }
 }
 
-/// The true line parameter of `q` on the line `(p, v)` and the size its rounding is bounded
-/// by (`|q - p| / |v|`); `None` for no direction or no finite answer.
-fn gu_line_param(p: V, v: V, q: V) -> Option<(f64, f64)> {
+/// The parameter, its rounding scale `|q - p| / |v|`, and the distance (which
+/// can overflow even with a finite parameter).
+fn gu_line_projection(p: V, v: V, q: V) -> Three {
     if !(finite(&p) && finite(&v) && finite(&q)) {
         return None;
     }
     let u = dir3(v)?;
     let dh = half_gap(q, p);
-    let t = over_len(2.0 * far_dot3(dh, u), v);
-    t.is_finite().then_some((t, over_len(2.0 * len3(dh), v)))
+    let along = far_dot3(dh, u);
+    let t = over_len(2.0 * along, v);
+    let s = over_len(2.0 * len3(dh), v);
+    let dist = 2.0 * len3(sub3(dh, scale3(u, along)));
+    if t.is_finite() && s.is_finite() && dist.is_finite() {
+        return Some((t, s, dist));
+    }
+
+    // Doubling the projection before dividing can overflow for a finite
+    // parameter. Decide the range in integers, as in true_circle. With d = q - p,
+    // t = (d.v)/(v.v) and distance² = (d.d (v.v) - (d.v)²)/(v.v).
+    use scx_testkit::exact::{Int, ldexp, ratio, sqrt_ratio};
+    let ([px, py, pz, vx, vy, vz, qx, qy, qz], e) =
+        Int::of_doubles([p[0], p[1], p[2], v[0], v[1], v[2], q[0], q[1], q[2]]);
+    let (x, y, z) = (qx.sub(&px), qy.sub(&py), qz.sub(&pz));
+    let sq = |x: &Int, y: &Int, z: &Int| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    let (dd, vv) = (sq(&x, &y, &z), sq(&vx, &vy, &vz));
+    let dv = x.mul(&vx).add(&y.mul(&vy)).add(&z.mul(&vz));
+    // Halfway from the largest finite double to 2^1024.
+    let ([max, half], w) = Int::of_doubles([f64::MAX, ldexp(1.0, 970)]);
+    let top = max.add(&half);
+    if !dv.cmp_scaled(0, &top.mul(&vv), w).is_lt() {
+        return None;
+    }
+    let t = ratio(&dv, &vv, 0).clamp(-f64::MAX, f64::MAX);
+    let s = sqrt_ratio(&dd, &vv, 0).min(f64::MAX);
+    let gap = dd.mul(&vv).sub(&dv.mul(&dv));
+    let dist = if gap
+        .cmp_scaled(2 * e, &top.mul(&top).mul(&vv), 2 * w)
+        .is_lt()
+    {
+        sqrt_ratio(&gap, &vv, 2 * e).min(f64::MAX)
+    } else {
+        f64::INFINITY
+    };
+    Some((t, s, dist))
+}
+
+fn gu_line_param(p: V, v: V, q: V) -> Option<(f64, f64)> {
+    gu_line_projection(p, v, q).map(|(t, s, _)| (t, s))
+}
+
+/// Keep the relative tolerance finite even when the sum of the sizes overflows.
+fn gu_line_close(what: &str, x: f64, t: f64, scale: f64) -> Result<(), String> {
+    let scale = scale.min(f64::MAX);
+    if (t.abs() + scale).is_finite() {
+        gu_close(what, x, t, scale)
+    } else {
+        gu_close(what, 0.5 * x, 0.5 * t, 0.5 * scale)
+    }
 }
 /// What scx may refuse for the line `(p, v)` and point `q`, past the true refusals.
 fn gu_line_may_refuse(p: V, v: V, q: V) -> bool {
@@ -2818,7 +2842,7 @@ pub fn gu_line_closest_point() -> PinDefect<(V, V, V), Option<f64>> {
                 r,
                 gu_line_may_refuse(p, v, q),
                 gu_line_param(p, v, q),
-                |x, &(t, s)| gu_close("the parameter", *x, t, s),
+                |x, &(t, s)| gu_line_close("the parameter", *x, t, s),
             )
         },
     }
@@ -2835,25 +2859,39 @@ pub fn gu_line_point_distance() -> PinDefect<(V, V, V), Option<(f64, f64)>> {
                  overflowing one",
         applies: Applies::Disagreeing,
         check: |&(p, v, q), r| {
-            let truth = gu_line_param(p, v, q).and_then(|(t, s)| {
-                let u = dir3(v)?;
-                let dh = half_gap(q, p);
-                let dist = 2.0 * len3(sub3(dh, scale3(u, far_dot3(dh, u))));
-                dist.is_finite().then_some((t, s, dist))
-            });
+            let truth = gu_line_projection(p, v, q).filter(|&(_, _, d)| d.is_finite());
             judge(
                 r,
                 gu_line_may_refuse(p, v, q),
                 truth,
                 |&(xd, xt), &(t, s, d)| {
-                    gu_close("the parameter", xt, t, s)?;
+                    gu_line_close("the parameter", xt, t, s)?;
                     // the foot is `p + v t` for an `f64` `t`, rounded at `2^-1074` when subnormal
-                    let foot = 8.0 * (biggest(&p) + biggest(&q)) + len3(v) * 5e-324 / GU_REL;
-                    gu_close("the distance", xd, d, foot)
+                    // Half the length fits even for [MAX; 3].
+                    let foot = 8.0 * (biggest(&p) + biggest(&q)) + len3(half(v)) * 1e-323 / GU_REL;
+                    gu_line_close("the distance", xd, d, foot)
                 },
             )
         },
     }
+}
+
+#[test]
+fn line_checks_distinguish_an_overflowing_projection_from_an_overflowing_answer() {
+    let parameter = gu_line_closest_point().check;
+    let distance = gu_line_point_distance().check;
+    let max = f64::MAX;
+    let diagonal = ([0.0; 3], [2.0; 3], [-max; 3]);
+    assert!(parameter(&diagonal, &Some(-max / 2.0)).is_ok());
+    assert!(parameter(&diagonal, &Some(0.0)).is_err());
+    let on_line = ([0.0; 3], [-max; 3], [-max; 3]);
+    assert!(distance(&on_line, &Some((0.0, 1.0))).is_ok());
+    assert!(distance(&on_line, &Some((max, 1.0))).is_err());
+    let too_far = ([0.0; 3], [0.5; 3], [max; 3]);
+    assert!(parameter(&too_far, &Some(max)).is_err());
+    let across = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, max, max]);
+    assert!(parameter(&across, &Some(0.0)).is_ok());
+    assert!(distance(&across, &Some((max, 0.0))).is_err());
 }
 
 /// `point_project_to_plane` with a normal of no length, an overflowing one, or a projection
@@ -6427,14 +6465,11 @@ pub fn e3_pair() -> crate::harness::RecBetter<([f64; 6], [f64; 6]), E3Pair> {
                 return Err("both or neither give a cone".into());
             };
             // The pin: the same distances, and the overlap cone with the axis `+z`.
-            let pin_is = want(Some((
-                x.0,
-                Some(([0.0_f64, 0.0, 1.0], std::f64::consts::PI)),
-            )));
+            let pin_is = want(Some((x.0, Some(([0.0_f64, 0.0, 1.0], PI)))));
             if *pin != pin_is {
                 return Err(format!("not the overlap case: scx {xt}, pin {pin:?}"));
             }
-            if xt != std::f64::consts::PI {
+            if xt != PI {
                 return Err(format!("not the overlap case: scx {xt}"));
             }
             let d: [f64; 3] =
@@ -6933,5 +6968,486 @@ fn a_gap_far_out_is_no_part_of_the_circle() {
                 assert!(got.is_empty(), "{got:?}");
             }
         }
+    }
+}
+
+/// How far a rounded angle may be from the true one: a few units of `π`'s last place.
+const ANGLE_SLACK: f64 = 1e-14;
+/// The true angle between `a` and `b`, from their directions, whatever their lengths: `None`
+/// where one has none.
+fn true_angle(a: V, b: V) -> Option<f64> {
+    let (u, w) = (dir3(a)?, dir3(b)?);
+    Some(scx_num::fmath::atan2(len3(cross3(u, w)), dot3(u, w)))
+}
+/// One of the lengths is in the band where the rounded zero test may fall either way.
+fn near_no_lengths(vs: &[V]) -> bool {
+    vs.iter().any(|v| finite(v) && near_no_length(len3(*v)))
+}
+type AngleR = scx_num::Result<f64>;
+/// `r` against the true angle `t`, `turn` apart being the same answer.
+fn angle_close(r: &AngleR, t: Option<f64>, slack: f64, turn: f64) -> Result<(), String> {
+    match (r, t) {
+        (Err(scx_num::NumError::InvalidInput { .. }), None) => Ok(()),
+        (Ok(x), Some(t)) => {
+            let off = (x - t).abs();
+            if off <= slack || (turn - off).abs() <= slack {
+                Ok(())
+            } else {
+                Err(format!("the angle {x:e} is not the true {t:e}"))
+            }
+        }
+        _ => Err(format!("the true angle is {t:?}, not {r:?}")),
+    }
+}
+/// `Vec3::angle_between`, and the plane's, where the pin's squares or products leave the range
+/// or a component is not finite: it answers 0, π/2 or NaN. The check: the angle of the two
+/// directions, and an error exactly where one has none.
+/// `bug:angle-of-extreme-vector`.
+pub fn v3_angle_between() -> PinDefect<(V, V), AngleR> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b), r| {
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            angle_close(r, true_angle(a, b), ANGLE_SLACK, f64::INFINITY)
+        },
+    }
+}
+const fn flat(a: [f64; 2]) -> V {
+    [a[0], a[1], 0.0]
+}
+/// [`v3_angle_between`] in the plane. `bug:angle-of-extreme-vector`.
+pub fn v2_angle_between() -> PinDefect<([f64; 2], [f64; 2]), AngleR> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b), r| (v3_angle_between().check)(&(flat(a), flat(b)), r),
+    }
+}
+/// `Vec2::ccw_angle_between` as [`v2_angle_between`], in `[0, 2π)`: a clockwise turn whose cross
+/// product is within the scaled zero is 0 or π, here and in the pin.
+/// `bug:angle-of-extreme-vector`.
+pub fn v2_ccw_angle_between() -> PinDefect<([f64; 2], [f64; 2]), AngleR> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b), r| {
+            let (a, b) = (flat(a), flat(b));
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            let t = true_angle(a, b).map(|t| {
+                let (u, w) = (direction(a), direction(b));
+                let sine = u[0] * w[1] - u[1] * w[0];
+                let zero = 3.0 * NO_LENGTH * (1.0 + biggest(&a).max(biggest(&b)));
+                let small = len3(a) * sine.abs() * len3(b) <= zero;
+                let snapped = r.as_ref().ok().filter(|&&x| x == 0.0 || x == PI);
+                if sine >= 0.0 {
+                    t
+                } else if let Some(&x) = snapped
+                    && small
+                {
+                    x
+                } else {
+                    2.0 * PI - t
+                }
+            });
+            angle_close(r, t, ANGLE_SLACK, 2.0 * PI)
+        },
+    }
+}
+/// The part of `s` across the unit vector `u`, over `s`'s length.
+fn across(u: V, s: V) -> V {
+    let d = direction(s);
+    cross3(cross3(u, d), u)
+}
+/// The true turn about `n` from `s` to `e`, and the slack of its rounding: 0 where one of them runs
+/// along `n`, as the pin's rule is. `None` where that is not told, or there is no turn.
+fn true_turn(n: V, s: V, e: V) -> Option<(f64, f64)> {
+    if !(finite(&n) && finite(&s) && finite(&e)) {
+        return None;
+    }
+    let ln = len3(n);
+    if ln == 0.0 || len3(s) == 0.0 || len3(e) == 0.0 {
+        return Some((0.0, 0.0));
+    }
+    let u = direction(n);
+    let (p, q) = (across(u, s), across(u, e));
+    let (lp, lq) = (len3(p), len3(q));
+    // |n|² |s| sin, in an order that leaves the range only where it is large
+    let sizes = [ln * lp * len3(s) * ln, ln * lq * len3(e) * ln];
+    if sizes.iter().any(|x| (x - 1e-11).abs() <= 1e-13) {
+        return None;
+    }
+    if sizes.iter().any(|x| *x < 1e-11) {
+        return Some((0.0, 0.0));
+    }
+    let turn = scx_num::fmath::atan2(dot3(cross3(p, q), u), dot3(p, q));
+    Some((turn, ANGLE_SLACK * (1.0 + 1.0 / lp + 1.0 / lq)))
+}
+/// `Vec3::ccw_angle_between(start, end)` about an axis, as [`v3_angle_between`]. The check: the
+/// signed turn between the parts across the axis; an error exactly for a vector not finite.
+/// `bug:angle-of-extreme-vector`.
+pub fn v3_ccw_angle_between() -> PinDefect<(V, V, V), AngleR> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(n, s, e), r| match r {
+            Err(scx_num::NumError::InvalidInput { .. })
+                if !(finite(&n) && finite(&s) && finite(&e)) =>
+            {
+                Ok(())
+            }
+            _ if !(finite(&n) && finite(&s) && finite(&e)) => Err(format!("no turn, not {r:?}")),
+            _ => match true_turn(n, s, e) {
+                Some((t, slack)) => angle_close(r, Some(t), slack, 2.0 * PI),
+                None => Ok(()),
+            },
+        },
+    }
+}
+/// `Vec3::square_turn(normal, line)`: the turn about the vector from `normal` to its cross product
+/// with `line`, taken to a half turn, as [`v3_ccw_angle_between`]. `bug:angle-of-extreme-vector`.
+pub fn v3_square_turn() -> PinDefect<(V, V, V), AngleR> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(n, a, l), r| {
+            let all = finite(&n) && finite(&a) && finite(&l);
+            if !all || biggest(&n) == 0.0 || biggest(&a) == 0.0 || biggest(&l) == 0.0 {
+                return angle_close(r, None, 0.0, 0.0);
+            }
+            let u = direction(n);
+            let target = cross3(u, direction(l));
+            let sines = [len3(across(u, a)), len3(target)];
+            if let Err(scx_num::NumError::InvalidInput { .. }) = r {
+                let along = sines.iter().any(|s| s * len3(n) <= 2e-11);
+                return if along {
+                    Ok(())
+                } else {
+                    Err(format!("the turn is told, not {r:?}"))
+                };
+            }
+            let (p, q) = (across(u, a), across(u, target));
+            let turn = scx_num::fmath::atan2(dot3(cross3(p, q), u), dot3(p, q));
+            let slack = ANGLE_SLACK * (1.0 + sines.iter().map(|s| 1.0 / s).sum::<f64>());
+            angle_close(r, Some(turn), slack, PI)
+        },
+    }
+}
+/// Whether an angle test's answer `got` is right: `off` is the true distance from what it asks
+/// for, `None` where a vector has no direction, and `max` its limit in radians.
+fn angle_test(what: &str, got: bool, off: Option<f64>, max: f64) -> Result<(), String> {
+    let want = off.is_some_and(|off| off < max);
+    if got == want || off.is_some_and(|off| (off - max).abs() <= 2.0 * ANGLE_SLACK) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: {got}, but {off:?} from it with the limit {max:e}"
+        ))
+    }
+}
+/// How far two vectors are from one line, and from square.
+fn off_line(a: V, b: V) -> Option<f64> {
+    true_angle(a, b).map(|t| t.min(PI - t))
+}
+fn off_square(a: V, b: V) -> Option<f64> {
+    true_angle(a, b).map(|t| (t - PI / 2.0).abs())
+}
+/// `Vec3::is_parallel_to`, as [`v3_angle_between`]. `bug:angle-of-extreme-vector`.
+pub fn v3_is_parallel_to() -> PinDefect<(V, V, f64), bool> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b, t), &r| {
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            angle_test("parallel", r, off_line(a, b), t.to_radians())
+        },
+    }
+}
+/// `Vec3::is_perpendicular_to`, as [`v3_angle_between`]. `bug:angle-of-extreme-vector`.
+pub fn v3_is_perpendicular_to() -> PinDefect<(V, V, f64), bool> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b, t), &r| {
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            angle_test("square", r, off_square(a, b), t.to_radians())
+        },
+    }
+}
+/// `Vec3::alignment` (0 neither, 1 the same way, 2 opposite), as [`v3_angle_between`].
+/// `bug:angle-of-extreme-vector`.
+pub fn v3_alignment() -> PinDefect<(V, V, f64), u32> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b, t), &r| {
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            angle_test("aligned", r != 0, off_line(a, b), t.to_radians())?;
+            let opposite = true_angle(a, b).is_some_and(|t| t > PI / 2.0);
+            if r == 0 || (r == 2) == opposite || off_square(a, b).is_some_and(|x| x <= ANGLE_SLACK)
+            {
+                Ok(())
+            } else {
+                Err(format!("sense {r}, opposite: {opposite}"))
+            }
+        },
+    }
+}
+/// `tol::are_parallel` and `are_perpendicular`, as [`v3_angle_between`].
+/// `bug:angle-of-extreme-vector`.
+pub fn are_parallel_perpendicular() -> PinDefect<(V, V, Option<f64>), (bool, bool)> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(a, b, t), &(parallel, square)| {
+            if near_no_lengths(&[a, b]) {
+                return Ok(());
+            }
+            let t = t.unwrap_or(scx_num::consts::PARALLEL_ANGLE_RAD);
+            angle_test("parallel", parallel, off_line(a, b), t)?;
+            angle_test("square", square, off_square(a, b), t)
+        },
+    }
+}
+/// `Vec3::is_inside_sector(bound1, binormal1, bound2)`, as [`v3_ccw_angle_between`]: false for a
+/// vector not finite, else whether the turn from `bound1` to the vector is within the sector's.
+/// `bug:angle-of-extreme-vector`.
+pub fn v3_is_inside_sector() -> PinDefect<(V, V, V, V), bool> {
+    PinDefect {
+        reason: "the pin's products of an extreme vector leave the range",
+        applies: Applies::Disagreeing,
+        check: |&(v, b1, bn, b2), &r| {
+            if ![v, b1, bn, b2].iter().all(|x| finite(x)) {
+                return if r {
+                    Err("a vector not finite is in no sector".to_owned())
+                } else {
+                    Ok(())
+                };
+            }
+            let up = [0.0, 0.0, 1.0];
+            let n = if biggest(&b1) == 0.0 || biggest(&bn) == 0.0 {
+                up
+            } else {
+                let c = cross3(direction(b1), direction(bn));
+                let l = len3(b1) * len3(c) * len3(bn);
+                if near_no_length(l) {
+                    return Ok(());
+                }
+                if l < NO_LENGTH { up } else { direction(c) }
+            };
+            let (Some((sector, s1)), Some((turn, s2))) =
+                (true_turn(n, b1, b2), true_turn(n, b1, v))
+            else {
+                return Ok(());
+            };
+            let slack = 2e-12 + s1 + s2;
+            let near = |x: f64, to: f64| (x - to).abs() <= slack;
+            // at a boundary the rounding decides, and between no sector and a whole turn
+            if near(turn, 0.0)
+                || near(sector, 0.0)
+                || near(turn, sector)
+                || near((turn - sector).abs(), 2.0 * PI)
+            {
+                return Ok(());
+            }
+            let up = |x: f64| if x < 0.0 { x + 2.0 * PI } else { x };
+            if near(turn.abs(), PI) && near(sector.abs(), PI) {
+                return Ok(());
+            }
+            let want = up(turn) < up(sector);
+            if r == want {
+                Ok(())
+            } else {
+                Err(format!("turn {turn:e} in {sector:e}: {r}"))
+            }
+        },
+    }
+}
+
+/// The parameters where the line `p + t d` is in the box `a` with each face moved out by `by` of
+/// it (in for a negative one), exactly. `None` where it misses.
+fn exact_clip(a: &[f64; 6], p: &V, d: &V, by: [f64; 3]) -> Result<Option<(Rat, Rat)>, String> {
+    let mut at: Option<(Rat, Rat)> = None;
+    for i in 0..3 {
+        let (p, d, by) = (exact(p[i])?, exact(d[i])?, exact(by[i])?);
+        let (lo, hi) = (&exact(a[i])? - &by, &exact(a[i + 3])? + &by);
+        if lo > hi {
+            return Ok(None);
+        }
+        if d == Rat::zero() {
+            if p < lo || p > hi {
+                return Ok(None);
+            }
+            continue;
+        }
+        let cut = |end: &Rat| {
+            (end - &p)
+                .checked_div(&d)
+                .ok_or_else(|| "no direction".to_owned())
+        };
+        let (x, y) = (cut(&lo)?, cut(&hi)?);
+        let (x, y) = if x <= y { (x, y) } else { (y, x) };
+        at = Some(match at {
+            None => (x, y),
+            Some((s, e)) => (if x > s { x } else { s }, if y < e { y } else { e }),
+        });
+    }
+    Ok(at.filter(|(s, e)| s <= e))
+}
+/// What a clip's faces may be off by: the zero at the box's own size, and the rounding of the
+/// line's coordinates.
+fn clip_slack(a: &[f64; 6], p: &V) -> [f64; 3] {
+    [0, 1, 2].map(|i| {
+        let side = a[i].abs().max(a[i + 3].abs());
+        3.0 * NO_LENGTH * (1.0 + side) + 16.0 * GU_U * (p[i].abs() + side)
+    })
+}
+/// A line's clip by a box, `(count, parameters)`, against the exact one: a hit only of the box
+/// grown by [`clip_slack`], a miss only of the box shrunk by it, a passage's ends between the
+/// two, a touch only where the shrunk box is passed in a point; an error only for an undefined
+/// line or a parameter past the range.
+fn clip_close(a: &[f64; 6], p: &V, d: &V, got: Option<(u32, &[f64])>) -> Result<(), String> {
+    if !finite(p) || !finite(d) || len3(*d) < NO_LENGTH || near_no_length(len3(*d)) {
+        return if got.is_none() || near_no_length(len3(*d)) {
+            Ok(())
+        } else {
+            Err(format!("an undefined line is refused, not {got:?}"))
+        };
+    }
+    let by = clip_slack(a, p);
+    let (wide, tight) = (
+        exact_clip(a, p, d, by)?,
+        exact_clip(a, p, d, by.map(|x| -x))?,
+    );
+    let within = |t: f64| -> Result<bool, String> {
+        let t = exact(t)?;
+        Ok(wide.as_ref().is_some_and(|(s, e)| *s <= t && t <= *e))
+    };
+    let Some((count, at)) = got else {
+        let far = exact(0.999 * f64::MAX)?;
+        let past = |c: &Option<(Rat, Rat)>| {
+            c.as_ref()
+                .is_some_and(|(s, e)| s.abs() > far || e.abs() > far)
+        };
+        return if past(&wide) {
+            Ok(())
+        } else {
+            Err("a clip in range is not refused".to_owned())
+        };
+    };
+    let ok = match (count, at) {
+        (0, _) => tight.is_none(),
+        (1, ts) => {
+            let long = tight
+                .as_ref()
+                .is_some_and(|(s, e)| exact(NO_LENGTH / biggest(d)).is_ok_and(|zero| e - s > zero));
+            let on = ts.first().map_or(Ok(true), |&t| within(t))?;
+            wide.is_some() && !long && on
+        }
+        (_, &[enter, exit]) => {
+            let (s, e) = (exact(enter)?, exact(exit)?);
+            let holds = tight.as_ref().is_none_or(|(x, y)| s <= *x && *y <= e);
+            within(enter)? && within(exit)? && holds
+        }
+        _ => wide.is_some(),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{count} at {at:?}: the exact clip differs"))
+    }
+}
+/// `Extent3d::intersect_line`. The pin clips an undefined line (`bug:non-finite-input-answered`),
+/// and tests a parallel line and a graze in the direction's units with the longest coordinate's
+/// zero: it misses boxes that the line meets, and meets some that it passes.
+/// `bug:line-clip-in-direction-units`.
+pub fn e3_intersect_line()
+-> PinDefect<([f64; 6], V, V), Option<scx_num::Result<scx_num::extent3d::LineHit>>> {
+    use scx_num::extent3d::LineHit;
+    PinDefect {
+        reason: "the pin clips an undefined line, and measures a graze in the direction's units",
+        applies: Applies::Disagreeing,
+        check: |(a, p, d), r| match r {
+            None => Ok(()),
+            Some(Err(_)) => clip_close(a, p, d, None),
+            Some(Ok(LineHit::Miss)) => clip_close(a, p, d, Some((0, &[]))),
+            Some(Ok(LineHit::Touch { t })) => clip_close(a, p, d, Some((1, &[*t]))),
+            Some(Ok(LineHit::Through { enter, exit })) => {
+                clip_close(a, p, d, Some((2, &[*enter, *exit])))
+            }
+        },
+    }
+}
+
+/// The count of [`e3_intersect_line`]. `bug:line-clip-in-direction-units`.
+pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
+    PinDefect {
+        reason: "the pin clips an undefined line, and measures a graze in the direction's units",
+        applies: Applies::Disagreeing,
+        check: |(a, p, d), r| match r {
+            None => Ok(()),
+            Some(r) => clip_close(a, p, d, r.as_ref().ok().map(|&n| (n, [].as_slice()))),
+        },
+    }
+}
+
+/// A box, a point, a direction and a tolerance.
+type BoxLineTol = ([f64; 6], V, V, f64);
+/// `Extent3d::contains_line_seg` and `meets_ray`. The pin's ray against the padded box rounds its
+/// crossings to nearest, so that a ray through the box is told to miss it, and its subtraction of
+/// opposite coordinates overflows. The check: true for a ray that meets the box itself, false for
+/// one that misses the box grown by twice the padding, unless a distance to the box or
+/// its place on the ray leaves the range. `bug:line-clip-in-direction-units`.
+pub fn e3_line_tol() -> PinDefect<BoxLineTol, Option<(bool, bool)>> {
+    PinDefect {
+        reason: "the pin's ray test rounds to nearest and overflows",
+        applies: Applies::Disagreeing,
+        check: |(a, p, d, tol), r| {
+            let Some((held, met)) = *r else { return Ok(()) };
+            let on = |q: &V| (0..3).all(|i| q[i] >= a[i] - tol && q[i] <= a[i + 3] + tol);
+            if held != (on(p) || on(d)) {
+                return Err(format!("an end of the segment is in the box: {held}"));
+            }
+            if !finite(p) || !finite(d) {
+                return if met {
+                    Ok(())
+                } else {
+                    Err("not told is met".to_owned())
+                };
+            }
+            // (a line of no direction is a point: it meets the box or not by its slabs)
+            if biggest(d) == 0.0 {
+                return Ok(());
+            }
+            let diagonal = len3([a[3] - a[0], a[4] - a[1], a[5] - a[2]]);
+            let grown = if tol.is_finite() { 10.0 * tol } else { 0.0 };
+            let pad = 2.0 * (diagonal * 1e-6).max(grown).max(1e-4);
+            let ahead = |by: [f64; 3]| -> Result<bool, String> {
+                Ok(exact_clip(a, p, d, by)?.is_some_and(|(_, e)| e >= Rat::zero()))
+            };
+            if !met && ahead([0.0; 3])? {
+                return Err("the ray meets the box".to_owned());
+            }
+            let by =
+                [0, 1, 2].map(|i| pad + 16.0 * GU_U * (p[i].abs() + a[i].abs() + a[i + 3].abs()));
+            let told = (0..3).all(|i| {
+                let reach = (p[i].abs() + a[i].abs().max(a[i + 3].abs()) + pad).next_up();
+                reach.is_finite() && (d[i] == 0.0 || (reach / d[i]).is_finite())
+            });
+            if met && told && finite(&by) && !ahead(by)? {
+                return Err("the ray misses the padded box".to_owned());
+            }
+            Ok(())
+        },
     }
 }

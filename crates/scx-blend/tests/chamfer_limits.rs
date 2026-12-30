@@ -429,14 +429,25 @@ fn a_third_pick_beside_the_earlier_flat_is_built_with_the_two() {
 /// The work of taking the flat out, 4 units, is in the result's: no less than the same three chamfers
 /// in one call, which also read the finished body beside the third, 4 units not spent here, but for the
 /// unit of the third pick among the floors' outlines (`PF10768`). Left out, the result would say 4 less.
+/// The search for touches is taken off first: a call pays it for the picks it is given, and the third
+/// comes in later.
 #[test]
 fn the_deletion_s_work_is_counted() {
+    let rest = |b: &Brep, at: &[[f64; 3]]| {
+        // one for a pick, and one for each edge at its ends
+        let search = |&p: &[f64; 3]| {
+            let ends = b.edge(edge_at(b, p)).unwrap().ends();
+            let at_ends = ends
+                .into_iter()
+                .flat_map(|v| b.vertex(v).unwrap().edges())
+                .count();
+            1 + at_ends as u64
+        };
+        made(b, at, equal(2.0)).done.report.work - at.iter().map(search).sum::<u64>()
+    };
     let one = chamfer(&stepped(), &[edge_at(&stepped(), UPRIGHT)], 2.0).unwrap();
-    let after = made(&one, &[FOOT, FRONT], equal(2.0)).done.report.work;
-    let together = made(&stepped(), &[FOOT, FRONT, UPRIGHT], equal(2.0))
-        .done
-        .report
-        .work;
+    let after = rest(&one, &[FOOT, FRONT]);
+    let together = rest(&stepped(), &[FOOT, FRONT, UPRIGHT]);
     assert!(after + 1 >= together, "{after} after {together}");
 }
 

@@ -306,8 +306,15 @@ impl Model {
         let pull = UnitVec3::Z;
         let b = self
             .with_cx(|cx| {
-                draft_faces(self.part(i)?, &faces, &plane, pull, deg * DEG, cx)
-                    .map_err(|e| ename(&e))
+                draft_faces(
+                    self.part(i)?,
+                    &faces,
+                    &plane,
+                    pull,
+                    scx_local::DraftAngle::FromFace(deg * DEG),
+                    cx,
+                )
+                .map_err(|e| ename(&e))
             })
             .map_err(|e| format!("draft: {e}"))?;
         self.parts[i] = b.body;

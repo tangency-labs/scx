@@ -20,7 +20,7 @@ use super::{
     Counted, MAX_CLOUD_POINTS, MAX_COORDINATE, Malformed, TessellatedError, cloud, unsupported,
 };
 use crate::presentation::Style;
-use crate::turned::{Made, Turned};
+use crate::turned::{Made, Through, Turn, Turned, Written};
 
 type Result<T> = core::result::Result<T, TessellatedError>;
 
@@ -205,6 +205,8 @@ pub(super) struct Pieces {
     pub(super) placements: Vec<Affine>,
     /// For each, how many it is composed of and how far these may be off.
     pub(super) carried: Vec<(f64, Turned)>,
+    /// For each, how far the digits it is written with leave open where a piece is.
+    pub(super) through: Vec<Through>,
 }
 
 /// An item met and not looked at yet.
@@ -224,6 +226,7 @@ impl Reader<'_> {
             skipped_edges: Vec::new(),
             placements: vec![Affine::IDENTITY],
             carried: vec![(0.0, Turned::NONE)],
+            through: vec![Through::default()],
         };
         let mut todo = vec![Met {
             id: root,
@@ -270,7 +273,8 @@ impl Reader<'_> {
                         .and_then(|id| self.placement(id, mm))
                         .ok_or_else(|| bad(met.id, Malformed::Placement))?;
                     let above = found.placements.get(met.placement as usize);
-                    let placed = *above.unwrap_or(&Affine::IDENTITY) * *own.map();
+                    let out = above.copied().unwrap_or(Affine::IDENTITY);
+                    let placed = out * *own.map();
                     let at = placed.translation_part();
                     if ![at.x, at.y, at.z].iter().all(|c| c.abs() < MAX_COORDINATE) {
                         return Err(bad(met.id, Malformed::Placement));
@@ -280,6 +284,12 @@ impl Reader<'_> {
                     let turned = turned
                         .then(&own, None)
                         .ok_or_else(|| bad(met.id, Malformed::Placement))?;
+                    let turn = Turn::of(Written::of(&own, None), *own.map());
+                    let above = found.through.get(met.placement as usize);
+                    let above = above.cloned().unwrap_or_default();
+                    found
+                        .through
+                        .push(above.and(&turn, found.placements.len(), out));
                     found.carried.push((levels + 1.0, turned));
                     found.placements.push(placed);
                     // Within `u32`: one for each item met at most.

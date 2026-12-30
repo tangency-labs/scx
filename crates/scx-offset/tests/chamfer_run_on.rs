@@ -55,9 +55,16 @@ fn chamfered(deg: f64, c: f64, settings: &Settings) -> Brep {
             .body;
         let side = face_at(&b, middle);
         let floor = Plane::new(at([0.0; 3]));
-        let b = draft_faces(&b, &[side], &floor, UnitVec3::Z, deg.to_radians(), cx)
-            .unwrap()
-            .body;
+        let b = draft_faces(
+            &b,
+            &[side],
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(deg.to_radians()),
+            cx,
+        )
+        .unwrap()
+        .body;
         let top = face_at(&b, [10.0, 5.0, 10.0]);
         let rim: Vec<_> = b.face(top).unwrap().uses().map(|u| u.edge().id()).collect();
         assert_eq!(rim.len(), 4);

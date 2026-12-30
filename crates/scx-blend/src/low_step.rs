@@ -26,6 +26,13 @@
 //! built without the law, the foot's ball resting on the flat's far edge and the top's round on
 //! it, and says so ([`WarningKind::StepFootKeptItsPlace`]; the owner's D165).
 //!
+//! **A foot on a narrow ledge** (row `PF10632`): a concave pick on planes wider than the flat before it, whose
+//! far edge is sharp and convex, rests on that edge ([`crate::on_edge`]), alone. Asked together with
+//! other picks it was cut flat at the ledge's edge, or refused, as that roll takes a blend of such feet only. Such feet are built
+//! first and the other picks after them ([`Steps::ledges`]), so that together is as one after the other. That is the shape a foot
+//! that keeps its place has too, and the notice stays. Not where another pick meets the foot, or is the ledge's
+//! edge itself, nor beside a step the law builds: those are answered as before.
+//!
 //! **Not at a corner.** A step whose picks, or what runs on smoothly from them, end where another
 //! pick meets them at an angle (a boss's loops with its uprights) is answered as without the law
 //! ([`cornered`]): the corner is made of all its rounds at once, and a turn holds only some.
@@ -44,6 +51,7 @@ use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind, marked};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
@@ -51,9 +59,11 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::carry_on::concave_edge;
-use crate::flat_corner::{line, two_faces};
+use crate::flat::{Halt, trims_paid};
+use crate::flat_corner::two_faces;
 use crate::insert::{pieces_of, reported};
 use crate::keep_features::carry_made;
+use crate::on_edge::walk;
 use crate::{BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, MadeFace, Size};
 
 /// A picked straight edge asked as a constant circular round.
@@ -68,23 +78,46 @@ struct Pick {
     span: [f64; 2],
 }
 
+/// Edge `e` as a line, a point of it and its unit direction, within `tol`; `pay` is asked before each pole of
+/// a spline is read, so one that leaves its line at its last pole is paid for to there.
+fn line<E>(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(None);
+    };
+    curve.line_within_paid(*interval, tol, pay)
+}
+
 impl Pick {
-    fn read(body: &Brep, ask: &BlendAsk, edge: EdgeId, tol: f64) -> Option<Self> {
+    fn read<E>(
+        body: &Brep,
+        ask: &BlendAsk,
+        edge: EdgeId,
+        tol: f64,
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
         let (Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
-            return None;
+            return Ok(None);
         };
-        let faces = two_faces(body, edge)?;
-        let (at, along, _) = line(body, edge, tol)?;
-        let e = body.edge(edge)?;
+        let (Some(faces), Some(e)) = (two_faces(body, edge), body.edge(edge)) else {
+            return Ok(None);
+        };
+        let Some((at, along)) = line(body, edge, tol, pay)? else {
+            return Ok(None);
+        };
         let s = [e.start(), e.end()].map(|v| (v.point() - at).dot(along));
-        Some(Self {
+        Ok(Some(Self {
             edge,
             faces,
             r: r.mm(),
             at,
             along,
             span: [s[0].min(s[1]), s[0].max(s[1])],
-        })
+        }))
     }
 
     /// The face across the edge from `face`.
@@ -100,18 +133,25 @@ impl Pick {
 
     /// From this line square to that of `edge`, where the two are parallel and stand beside each
     /// other along a length.
-    fn to(&self, body: &Brep, edge: EdgeId, tol: f64) -> Option<Vec3> {
-        let (_, along, _) = line(body, edge, tol)?;
-        let e = body.edge(edge)?;
+    fn to<E>(
+        &self,
+        body: &Brep,
+        edge: EdgeId,
+        tol: f64,
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Vec3>, E> {
+        let (Some((_, along)), Some(e)) = (line(body, edge, tol, pay)?, body.edge(edge)) else {
+            return Ok(None);
+        };
         let ends = [e.start(), e.end()].map(|v| v.point() - self.at);
         let s = ends.map(|v| v.dot(self.along));
         let from = s[0].min(s[1]).max(self.span[0]);
         let to = s[0].max(s[1]).min(self.span[1]);
         let [a, b] = ends.map(|v| self.square(v));
-        (along.cross(self.along).length() * (self.span[1] - self.span[0]) <= tol
+        let beside = along.cross(self.along).length() * (self.span[1] - self.span[0]) <= tol
             && (a - b).length() <= tol
-            && to - from > tol)
-            .then_some(a)
+            && to - from > tol;
+        Ok(beside.then_some(a))
     }
 }
 
@@ -150,13 +190,17 @@ pub(crate) struct Steps {
     pairs: Vec<Step>,
     /// The feet the law leaves where they are.
     kept: Vec<Kept>,
-    /// The picks of the second turn: the feet and the concave picks that run on from them.
+    /// The feet on a narrow ledge, built in the first turn; none beside a pair.
+    ledges: BTreeSet<EdgeId>,
+    /// The picks of the second turn: the feet and the concave picks that run on from them, or every
+    /// pick but the `ledges`.
     later: BTreeSet<EdgeId>,
     /// What finding them charged.
     work: u64,
 }
 
-/// The unit normal out of the material of the plane `face`, a net proved one included.
+/// The unit normal out of the material of the plane `face`, a net proved one included, the stored trims
+/// the proof reads paid for before.
 fn plane_of(
     body: &Brep,
     face: FaceId,
@@ -164,6 +208,7 @@ fn plane_of(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec3>, InsertError> {
+    trims_paid(body, face, budget, cx.stop)?;
     crate::touching_faces::outward(body, face, acc, budget, cx.stop)
         .map(|p| p.map(|(_, out)| out))
         .map_err(InsertError::Plan)
@@ -220,7 +265,8 @@ fn place(
     reach_top: f64,
     up: Vec3,
     tol: f64,
-) -> Place {
+    pay: &mut impl FnMut() -> Result<(), Halt>,
+) -> Result<Place, Halt> {
     let Step {
         top, foot, floor, ..
     } = step;
@@ -229,18 +275,20 @@ fn place(
     let middle = up * ((height - reach_top) / height) - riser * top.r;
     let apart = top.r + foot.r;
     let Some(face) = body.face(*floor) else {
-        return Place::Nowhere;
+        return Ok(Place::Nowhere);
     };
     // the lower face's other sides along the foot, from the foot's line
-    let sides = || {
-        face.loops()
-            .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-            .filter(|&e| e != foot.edge)
-            .filter_map(|e| foot.to(body, e, tol))
-    };
+    let mut sides = Vec::new();
+    for u in face.uses() {
+        let e = u.record().edge;
+        if e != foot.edge {
+            sides.extend(foot.to(body, e, tol, pay)?);
+        }
+    }
     let nearest = |across: &dyn Fn(Vec3) -> f64| {
-        sides()
-            .map(across)
+        sides
+            .iter()
+            .map(|&v| across(v))
             .filter(|&d| d > tol)
             .fold(f64::INFINITY, f64::min)
     };
@@ -251,18 +299,18 @@ fn place(
         let rise = foot.r - middle.dot(low);
         let square = apart * apart - rise * rise;
         if square <= 0.0 {
-            return Place::Nowhere;
+            return Ok(Place::Nowhere);
         }
         let needs = middle.dot(out) + square.sqrt();
         (needs, nearest(&|v| v.dot(out)))
     } else {
         let Surface::Cylinder(c) = face.surface() else {
-            return Place::Nowhere;
+            return Ok(Place::Nowhere);
         };
         // the foot's line and the top's middle from the axis
         let line = foot.square(foot.at - c.frame().origin());
         let Some(m) = crate::cliff::outward_at(body, *floor, foot.at) else {
-            return Place::Nowhere;
+            return Ok(Place::Nowhere);
         };
         let high = line + middle;
         // the foot's middle is `far` from the axis and `apart` from the top's: of the two such
@@ -272,7 +320,7 @@ fn place(
         let k = (d2 + far * far - apart * apart) / (2.0 * d2);
         let square = far * far / d2 - k * k;
         if far <= 0.0 || square <= 0.0 {
-            return Place::Nowhere;
+            return Ok(Place::Nowhere);
         }
         let side = foot.along.cross(high) * square.sqrt();
         let side = if side.dot(riser) < 0.0 { -side } else { side };
@@ -286,11 +334,11 @@ fn place(
         let has = nearest(&|v| r * turn(line + v).rem_euclid(TAU));
         (r * turn(at), has)
     };
-    if needs <= has {
+    Ok(if needs <= has {
         Place::Fits
     } else {
         Place::Narrow { needs, has }
-    }
+    })
 }
 
 /// The low steps among the picks (module docs).
@@ -312,23 +360,39 @@ pub(crate) fn find(
     }
     let mut budget = cx.budget();
     let found = steps_of(body, asks, &mut budget, cx).and_then(|(pairs, kept)| {
-        let later = later(body, asks, &pairs, &mut budget, cx)?;
+        let mut later = later(body, asks, &pairs, &mut budget, cx)?;
+        let mut feet = BTreeSet::new();
+        if pairs.is_empty() {
+            feet = ledges(body, asks, &mut budget, cx)?;
+            if !feet.is_empty() {
+                for e in asks.iter().flat_map(|a| a.edges.iter().copied()) {
+                    walk(1, &mut budget, cx.stop)?;
+                    if !feet.contains(&e) {
+                        later.insert(e);
+                    }
+                }
+            }
+        }
         Ok(Steps {
             pairs,
             kept,
+            ledges: feet,
             later,
             work: 0,
         })
     });
     let work = budget.used();
     match found {
-        Ok(steps) if !steps.pairs.is_empty() => {
-            cx.scratch.note_charged(work);
+        Ok(steps) => {
+            // where there is none, the blend that follows has it in its report
+            if !steps.is_empty() {
+                cx.scratch.note_charged(work);
+            }
             Ok(Steps { work, ..steps })
         }
-        other => {
+        Err(e) => {
             cx.scratch.note_unreported(work);
-            other
+            Err(e)
         }
     }
 }
@@ -344,11 +408,15 @@ fn steps_of(
     let Some(acc) = Accuracy::new(resolution) else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let picks: Vec<Pick> = asks
+    let mut picks: Vec<Pick> = Vec::new();
+    for (a, e) in asks
         .iter()
         .flat_map(|a| a.edges.iter().map(move |&e| (a, e)))
-        .filter_map(|(a, e)| Pick::read(body, a, e, tol))
-        .collect();
+    {
+        picks.extend(Pick::read(body, a, e, tol, &mut || {
+            walk(1, budget, cx.stop)
+        })?);
+    }
     let (mut steps, mut kept) = (Vec::new(), Vec::new());
     for (i, a) in picks.iter().enumerate() {
         for b in picks.iter().skip(i + 1) {
@@ -356,15 +424,14 @@ fn steps_of(
                 continue;
             };
             // `Pick::read` may have read a line of either already; no step is found from it
-            if !cx.promotes()
-                && a.faces
-                    .iter()
-                    .chain(&b.faces)
-                    .any(|&f| read_as_other(body, f))
-            {
+            let mut other = false;
+            for &f in a.faces.iter().chain(&b.faces).filter(|_| !cx.promotes()) {
+                other = other || read_as_other(body, f, &mut || walk(1, budget, cx.stop))?;
+            }
+            if other {
                 continue;
             }
-            let Some(gap) = a.to(body, b.edge, tol) else {
+            let Some(gap) = a.to(body, b.edge, tol, &mut || walk(1, budget, cx.stop))? else {
                 continue;
             };
             let Some(n) = plane_of(body, riser, acc, budget, cx)? else {
@@ -406,7 +473,8 @@ fn steps_of(
             if cornered(body, asks, &step) {
                 continue;
             }
-            match place(body, &step, (n, low), t, up, tol) {
+            let mut pay = || walk(1, budget, cx.stop);
+            match place(body, &step, (n, low), t, up, tol, &mut pay)? {
                 Place::Fits => steps.push(step),
                 Place::Narrow { needs, has } => kept.push(Kept {
                     foot: foot.edge,
@@ -423,21 +491,161 @@ fn steps_of(
     Ok((steps, kept))
 }
 
+/// The picked feet that rest on the far edge of a narrow ledge, where other picks are asked with them (module docs);
+/// none where every pick is one, which one blend builds.
+// perf: PF10632: on two picks or more, at each concave round one between planes the lines of its two faces;
+// where one is nearer than the round is wide, its bend
+fn ledges(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let resolution = cx.doc.resolution().approx();
+    let tol = resolution.mm();
+    let mut feet = BTreeSet::new();
+    let edges = || asks.iter().flat_map(|a| a.edges.iter().copied());
+    let (Some(_), Some(acc)) = (edges().nth(1), Accuracy::new(resolution)) else {
+        return Ok(feet);
+    };
+    let mut all: BTreeSet<EdgeId> = BTreeSet::new();
+    for e in edges() {
+        walk(1, budget, cx.stop)?;
+        all.insert(e);
+    }
+    for ask in asks {
+        for &e in &ask.edges {
+            walk(1, budget, cx.stop)?;
+            let mut pay = || walk(1, budget, cx.stop);
+            let Some(foot) = Pick::read(body, ask, e, tol, &mut pay)? else {
+                continue;
+            };
+            let mut other = false;
+            for f in foot.faces.into_iter().filter(|_| !cx.promotes()) {
+                other = other || read_as_other(body, f, &mut pay)?;
+            }
+            if other {
+                continue;
+            }
+            if on_ledge(body, &foot, &all, acc, budget, cx)? {
+                feet.insert(e);
+            }
+        }
+    }
+    // the one blend of such feet alone has them all
+    if feet.len() == all.len() {
+        feet.clear();
+    }
+    Ok(feet)
+}
+
+/// Whether the round `foot` is wider than one of its two plane faces, whose far edge is convex and, like the foot's own ends,
+/// no other pick's.
+fn on_ledge(
+    body: &Brep,
+    foot: &Pick,
+    all: &BTreeSet<EdgeId>,
+    acc: Accuracy,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    if concave_edge(body, foot.edge, foot.r, budget, cx)? != Some(true) {
+        return Ok(false);
+    }
+    let [f0, f1] = foot.faces;
+    for (floor, riser) in [(f0, f1), (f1, f0)] {
+        let (Some(low), Some(n)) = (
+            plane_of(body, floor, acc, budget, cx)?,
+            plane_of(body, riser, acc, budget, cx)?,
+        ) else {
+            return Ok(false);
+        };
+        // the floor away from the riser, and how far out the ball touches it
+        let Some(out) = (n - low * n.dot(low)).normalized().map(|v| *v) else {
+            return Ok(false);
+        };
+        let Some(wide) = reach(body, foot, (low, out), (riser, Some(n)), true, tol) else {
+            return Ok(false);
+        };
+        let mut nearest: Option<(f64, EdgeId)> = None;
+        for u in body.face(floor).iter().flat_map(|f| f.uses()) {
+            let mut pay = || walk(1, budget, cx.stop);
+            pay()?;
+            let e = u.record().edge;
+            if e == foot.edge {
+                continue;
+            }
+            let Some(far) = foot.to(body, e, tol, &mut pay)? else {
+                continue;
+            };
+            let far = far.dot(out);
+            if far > tol && nearest.is_none_or(|(d, _)| far < d) {
+                nearest = Some((far, e));
+            }
+        }
+        let Some((_, far)) = nearest.filter(|(d, _)| *d < wide - tol) else {
+            continue;
+        };
+        if all.contains(&far) || !sharp_convex(body, far, foot.r, budget, cx)? {
+            continue;
+        }
+        let ends = |e: EdgeId| body.edge(e).map(|e| [e.start().id(), e.end().id()]);
+        let own = ends(foot.edge);
+        let meets =
+            |e: EdgeId| (own.zip(ends(e))).is_none_or(|(a, b)| a.iter().any(|v| b.contains(v)));
+        for &e in all {
+            walk(1, budget, cx.stop)?;
+            if e != foot.edge && meets(e) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Whether `e` is a sharp convex edge; no where its bend is not read.
+fn sharp_convex(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    match crate::plan::character(body, e, size, budget, cx.stop) {
+        Ok(at) => Ok(at == crate::plan::Character::Sharp(crate::Bend::Convex)),
+        Err(cause) if crate::carry_on::stops(cause.kind()) || cause.kind() == ErrorKind::Defect => {
+            Err(InsertError::Plan(cause))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 /// Whether the law would read `face` or an edge of it as another form than the one it is stored in:
-/// a net as a plane, a NURBS curve as a line.
-fn read_as_other(body: &Brep, face: FaceId) -> bool {
-    body.face(face).is_none_or(|f| {
-        matches!(f.surface(), Surface::Nurbs(_))
-            || f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
-                matches!(
-                    u.edge().shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Nurbs(_),
-                        ..
-                    }
-                )
-            })
-    })
+/// a net as a plane, a NURBS curve as a line. `pay` is asked before each use is read.
+fn read_as_other<E>(
+    body: &Brep,
+    face: FaceId,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    let Some(f) = body.face(face) else {
+        return Ok(true);
+    };
+    if matches!(f.surface(), Surface::Nurbs(_)) {
+        return Ok(true);
+    }
+    for u in f.uses() {
+        pay()?;
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(_),
+            ..
+        } = u.edge().shape()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The turn rules `opts` asks of the picks `of` pairs with the edges of `at` they are now, each on
@@ -540,9 +748,14 @@ fn later(
 }
 
 impl Steps {
-    /// Whether no step of the request is built by the law.
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+    /// Whether the request is built in one turn: no step by the law, no foot on a ledge beside other picks.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pairs.is_empty() && self.ledges.is_empty()
+    }
+
+    /// What the look for them read.
+    pub(crate) const fn work(&self) -> u64 {
+        self.work
     }
 
     /// `made`, what the request built, with the notice of each foot that kept its place, on the
@@ -576,6 +789,7 @@ impl Steps {
         body: &Brep,
         cx: &mut Cx<'_>,
     ) -> Result<crate::flat::OnPlanes, InsertError> {
+        // a foot on a ledge is alone in its turn or with others like it: it reads its own nets
         let picks = || self.pairs.iter().flat_map(|s| [s.top, s.foot]);
         let net = |f: FaceId| {
             body.face(f)
@@ -648,7 +862,11 @@ impl Steps {
                 let Some(&other) = on.iter().find(|&&f| !is(f, step.floor)) else {
                     continue;
                 };
-                let along = || foot.to(at, e.id(), tol).is_some_and(|v| v.length() <= tol);
+                let along = || {
+                    let mut free = || Ok::<_, core::convert::Infallible>(());
+                    let Ok(gap) = foot.to(at, e.id(), tol, &mut free);
+                    gap.is_some_and(|v| v.length() <= tol)
+                };
                 if on.iter().any(|&f| is(f, step.floor))
                     && (round(other) || is(other, step.riser) && along())
                 {
@@ -903,6 +1121,210 @@ mod tests {
                 let own = extension_at(opts.surface_extension, ends, *now, v);
                 assert_eq!(own, Some(SurfaceExtension::Follow), "{what}: {ends:?}");
             }
+        }
+    }
+
+    /// A ledge 1 deep before a riser, its lip a spline of many poles, straight or with its last pole but one off the
+    /// line; asked are the foot and the riser's top. Every pole of the lip is paid for before it is read, wherever the
+    /// spline leaves its line: a grant short of them is told as spent, never as no ledge, and a stop ends the read at
+    /// the next pole.
+    #[test]
+    fn a_ledge_s_lip_of_many_poles_is_paid_for_pole_by_pole() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let (plain, off) = {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut block = |y, z, wide, high| {
+                let at = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+                let size = [mm(10.0), mm(wide), mm(high)];
+                scx_make::block(&at, size, cx).unwrap().body
+            };
+            let (low, high) = (block(0.0, 0.0, 9.0, 3.0), block(1.0, 3.0, 8.0, 5.0));
+            let body = boolean(&low, &high, BooleanOp::Union, cx).unwrap().body;
+            (body, Settings::new().with_geometry_promotion_disabled(true))
+        };
+        let along = |y: f64, z: f64| {
+            let on = |p: Point3| (p.y - y).abs() + (p.z - z).abs() < 1e-9;
+            let mut e = plain
+                .edges()
+                .filter(|e| on(e.start().point()) && on(e.end().point()));
+            e.next().unwrap().id()
+        };
+        let (lip, foot, top) = (along(0.0, 3.0), along(1.0, 3.0), along(1.0, 8.0));
+        let asks = [BlendAsk {
+            edges: vec![top, foot],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        }];
+        let (a, b) = {
+            let e = plain.edge(lip).unwrap();
+            (e.start().point(), e.end().point())
+        };
+        for n in [8_u32, 128, 8192] {
+            for late in [false, true] {
+                let what = format!("{n} poles, late miss {late}");
+                let at = |i: u32| f64::from(i) / f64::from(n - 1);
+                let mut knots = vec![0.0];
+                knots.extend((0..n).map(at));
+                knots.push(1.0);
+                let poles = (0..n).map(|i| {
+                    let p = a + (b - a) * at(i);
+                    // each within the resolution of the edge, the late one not of the line of the ends
+                    let off = if i == n - 2 { 0.9e-5 } else { -0.9e-5 };
+                    [p.x, p.y, p.z + if late { off } else { 0.0 }]
+                });
+                let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+                let curve = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+                let mut draft = plain.edit();
+                let side = draft.edge_mut(lip).unwrap();
+                side.shape = EdgeShape::Curve {
+                    curve: Curve::Nurbs(std::sync::Arc::new(curve)),
+                    interval: scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+                let stop = Stop::new();
+                let run = |settings: &Settings, stop: &Stop, budget: &mut Budget| {
+                    let mut scratch = Scratch::new();
+                    let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+                    ledges(&body, &asks, budget, cx)
+                };
+                let on = Settings::new();
+                let mut all = Budget::unlimited();
+                let feet = run(&on, &stop, &mut all).unwrap();
+                assert_eq!(feet.contains(&foot), !late, "{what}");
+                assert!(all.used() >= u64::from(n), "{what}: {}", all.used());
+                for limit in [0, 1, all.used() / 2, all.used() - 1] {
+                    let cut = run(&on, &stop, &mut Budget::new(limit)).unwrap_err();
+                    assert_eq!(cut.kind(), ErrorKind::Exhausted, "{what}: {limit}");
+                }
+                // no net or spline is read as another form: the scan that finds the lip is paid too
+                let mut scan = Budget::unlimited();
+                assert!(run(&off, &stop, &mut scan).unwrap().is_empty(), "{what}");
+                let cut = run(&off, &stop, &mut Budget::new(scan.used() - 1)).unwrap_err();
+                assert_eq!(cut.kind(), ErrorKind::Exhausted, "{what}");
+                // stopped while the fifth pole's turn comes
+                let tol = doc.resolution().approx().mm();
+                let mut free = || Ok::<_, Halt>(());
+                let pick = Pick::read(&body, &asks[0], foot, tol, &mut free).unwrap();
+                let (mut budget, mut seen) = (Budget::unlimited(), 0);
+                let halted = pick.unwrap().to(&body, lip, tol, &mut || {
+                    seen += 1;
+                    if seen == 5 {
+                        stop.set();
+                    }
+                    walk(1, &mut budget, &stop)
+                });
+                assert!(matches!(halted, Err(Halt::Stopped)), "{what}");
+                assert_eq!(seen, 5, "{what}");
+                let halted = run(&on, &stop, &mut Budget::unlimited()).unwrap_err();
+                assert_eq!(halted.kind(), ErrorKind::Cancelled, "{what}");
+            }
+        }
+    }
+
+    /// A ledge that is a net read as its plane, each of its four sides a straight spline of many poles in uv and a line in
+    /// space: the poles are paid for before the plane is read, on a body nothing has read yet. Short of them the budget is
+    /// spent, never no ledge, and a stop is a stop.
+    #[test]
+    fn a_ledge_of_a_net_with_long_trims_is_paid_for_before_its_plane_is_read() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let settings = Settings::new();
+        let plain = {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut block = |y, z, wide, high| {
+                let at = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+                let size = [mm(10.0), mm(wide), mm(high)];
+                scx_make::block(&at, size, cx).unwrap().body
+            };
+            let (low, high) = (block(0.0, 0.0, 9.0, 3.0), block(1.0, 3.0, 8.0, 5.0));
+            boolean(&low, &high, BooleanOp::Union, cx).unwrap().body
+        };
+        let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+        let along = |y: f64, z: f64| {
+            let on = |p: Point3| (p.y - y).abs() + (p.z - z).abs() < 1e-9;
+            let mut e = twin
+                .edges()
+                .filter(|e| on(e.start().point()) && on(e.end().point()));
+            e.next().unwrap().id()
+        };
+        let (lip, foot, top) = (along(0.0, 3.0), along(1.0, 3.0), along(1.0, 8.0));
+        let faces = |e: EdgeId| crate::on_edge::faces_of(&twin, e);
+        let mut floor = faces(foot).into_iter().filter(|f| faces(lip).contains(f));
+        let floor = floor.next().unwrap();
+        let net = twin.face(floor).unwrap();
+        assert!(matches!(net.surface(), Surface::Nurbs(_)));
+        let lines = |u: scx_brep::Use<'_>| {
+            let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+                return false;
+            };
+            matches!(curve, Curve::Line(_))
+        };
+        assert!(net.uses().all(lines));
+        let asks = [BlendAsk {
+            edges: vec![top, foot],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        }];
+        for n in [8_u32, 128, 8192] {
+            let mut draft = twin.edit();
+            draft.edit_face(floor, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    let scx_brep::UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                        panic!()
+                    };
+                    let (lo, long, hi) = (interval.min(), interval.length(), interval.max());
+                    let at = |i: u32| {
+                        if i + 1 == n {
+                            hi
+                        } else {
+                            lo + long * (f64::from(i) / f64::from(n - 1))
+                        }
+                    };
+                    let mut knots = vec![lo];
+                    knots.extend((0..n).map(at));
+                    knots.push(hi);
+                    let poles = (0..n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y]);
+                    let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+                    let spline = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+                    *curve = scx_curve::Curve2::Nurbs(std::sync::Arc::new(spline));
+                }
+            });
+            let run = |stop: &Stop, budget: &mut Budget| {
+                // a body no reader has filled anything of
+                let mut body = draft.clone().finish(&doc).map_err(|u| u.cause).unwrap().0;
+                body.shed_cells();
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                ledges(&body, &asks, budget, cx)
+            };
+            let stop = Stop::new();
+            let mut all = Budget::unlimited();
+            assert!(run(&stop, &mut all).unwrap().contains(&foot), "{n}");
+            assert!(all.used() >= 4 * u64::from(n), "{n}: {}", all.used());
+            for limit in [0, 1, u64::from(n), all.used() / 2, all.used() - 1] {
+                let cut = run(&stop, &mut Budget::new(limit)).unwrap_err();
+                assert_eq!(cut.kind(), ErrorKind::Exhausted, "{n}: {limit}");
+            }
+            // the trims themselves: a grant one short of them, and a stop
+            let body = draft.clone().finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let mut trims = Budget::unlimited();
+            trims_paid(&body, floor, &mut trims, &stop).unwrap();
+            let acc = Accuracy::new(doc.resolution().approx()).unwrap();
+            let plane = |stop: &Stop, grant: u64| {
+                let mut body = body.clone();
+                body.shed_cells();
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                plane_of(&body, floor, acc, &mut Budget::new(grant), &cx)
+            };
+            let cut = plane(&stop, trims.used() - 1).unwrap_err();
+            assert_eq!(cut.kind(), ErrorKind::Exhausted, "{n}");
+            stop.set();
+            let halted = plane(&stop, u64::MAX).unwrap_err();
+            assert_eq!(halted.kind(), ErrorKind::Cancelled, "{n}");
         }
     }
 }

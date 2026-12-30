@@ -12,10 +12,10 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
 # The validated regions a line family is clipped to.
-scx-planar = { path = "../scx-planar", version = "=0.4.0" }
+scx-planar = { path = "../scx-planar", version = "=0.5.0" }
 # The loose strokes a dimension is laid over and the loose segments of a drawn stroke.
-scx-profile = { path = "../scx-profile", version = "=0.4.0" }
-scx-num = { path = "../scx-num", version = "=0.4.0" }
+scx-profile = { path = "../scx-profile", version = "=0.5.0" }
+scx-num = { path = "../scx-num", version = "=0.5.0" }
 
 [lints]
 workspace = true

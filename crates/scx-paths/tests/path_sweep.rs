@@ -4079,15 +4079,16 @@ fn an_open_leaning_profile_s_ends_are_not_one_wall() {
     let report = scx_check::check(&made.body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(made.body.faces().count(), 6);
-    // the proof is the operation's work, and the first of it (4067 units), then the stations (to
-    // 4173, PF6801), then the search of the sheet for a place where it passes through itself
-    // (PF10040), the most of it here: a budget that ends in any of them says so
+    // the proof is the operation's work, and the first of it (it ends between 28,890 and 28,900
+    // units: a pair is charged for each of the 32 parts the path is read in, PF11780), then the
+    // stations (to 29000, PF6801), then the search of the sheet for a place where it passes
+    // through itself (PF10040): a budget that ends in any of them says so
     let all = budget.used();
-    assert!(all > 2 * 4173, "{all}");
+    assert!(all > 29_000 + 4173, "{all}");
     for (limit, name) in [
         (2000, "property_exhausted"),
-        (4100, "exhausted"),
-        (all / 2, "exhausted"),
+        (28_950, "exhausted"),
+        ((29_000 + all) / 2, "exhausted"),
         (all - 1, "exhausted"),
     ] {
         let e = open(&hook(-10.0, -8.5), &mut Budget::new(limit)).unwrap_err();

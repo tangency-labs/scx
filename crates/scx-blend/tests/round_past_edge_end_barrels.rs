@@ -139,8 +139,8 @@ fn a_round_past_its_edge_s_end_between_slanted_ends_has_the_closed_volume() {
 
 /// A floor 6 wide beside the wall that widens past `y = 12`: a round's rail at `x = 10` runs
 /// beside the floor all along the edge and crosses only the wide part, which no side edge of
-/// the foot reaches. That part does not hold the round: it is cut off along the floor's near
-/// edge, 6 of its 10 wide, over the foot's own 10.
+/// the foot reaches. That part does not hold the round: the ball rests on the floor's near edge, 6
+/// from the wall, all along the foot's 10, as on a floor 6 wide throughout (row `PF11898`).
 #[test]
 fn a_far_part_of_the_floor_does_not_hold_the_round() {
     let floor = polygon(&[
@@ -156,9 +156,10 @@ fn a_far_part_of_the_floor_does_not_hold_the_round() {
         &block([-5.0, 0.0, 0.0], [5.0, 10.0, 40.0]),
     );
     let got = round(&b, &[edge_at(&b, [0.0, 5.0, 5.0])], 10.0).unwrap();
-    // the area over the round's quarter circle, from 4 to 10 of its centre
-    let under = |u: f64| 0.5 * (u * (100.0 - u * u).sqrt() + 100.0 * fmath::asin(0.1 * u));
-    let want = 10.0 * (60.0 - (under(10.0) - under(4.0)));
+    // the centre stands 10 off the wall and `h` over the floor, at 10 from its edge: the trapezoid
+    // of the foot, the edge, the centre and the ball's foot on the wall, less the ball's sector
+    let h = 84.0_f64.sqrt();
+    let want = 10.0 * (0.5 * h * 16.0 - 50.0 * fmath::acos(0.4));
     let added = vol(&got) - vol(&b);
     assert!((added - want).abs() < 1e-7 * want, "{added}, want {want}");
     sound("far part", &got);

@@ -9,10 +9,12 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use scx_brep::Brep;
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -20,7 +22,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{
-    self, Found, Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, needed,
+    self, Found, Kind, Limits, Near, On, Outcome, PartItem, Report, Unchecked, Value, Why, needed,
 };
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
 use scx_step::{ClosedModels, ProductTree, Unplaced, UseFault, World};
@@ -2279,5 +2281,386 @@ fn a_notional_centroid_that_the_digits_leave_open_is_not_compared() {
             let as_written = ask(decimals, found.map(|x| x / mm));
             assert_eq!(as_written, Outcome::Matches, "{unit} {decimals}");
         }
+    }
+}
+
+/// How mapped items put the cube of [`through_a_map`] into its part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Maps {
+    /// One, whose target is turned.
+    Target,
+    /// One, whose map has the turned frame.
+    Origin,
+    /// One of these within the other: turned twice.
+    Twice,
+    /// Two beside each other, the second 50 mm further along y.
+    Copies,
+}
+
+/// A cube of 10 mm with its least corner at x = `far`, which mapped items put into the part turned by
+/// [`TURN`], written with `digits`: the outcomes for its centre and its box, both stated `by` from
+/// where they are, and the way out from the origin.
+fn through_a_map(
+    maps: Maps,
+    far: f64,
+    digits: Digits,
+    by: impl Fn([f64; 3]) -> [f64; 3],
+) -> [Outcome; 2] {
+    let items = if maps == Maps::Copies {
+        "#9000,#9100"
+    } else {
+        "#9000"
+    };
+    let turn = frame([0.0; 3], TURN[0], TURN[1]).to_affine();
+    let write = |v: Vec3| {
+        let each = |x: f64| digits.of(x).unwrap_or_else(|| format!("{x:?}"));
+        v.to_array().map(each).join(",")
+    };
+    let (z, x) = (write(turn.z_axis()), write(turn.x_axis()));
+    // The mapped item #`id` of representation #`of`, `y` further on.
+    let item = |id: u32, of: u32, y: f64| {
+        let (to, from) = ("#9005,#9006", "$,$");
+        let (to, from) = if maps == Maps::Origin {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        format!(
+            "#{id}=MAPPED_ITEM('',#{},#{});\n#{}=REPRESENTATION_MAP(#{},#{of});\n\
+             #{}=AXIS2_PLACEMENT_3D('',#{},{to});\n#{}=AXIS2_PLACEMENT_3D('',#9004,{from});\n\
+             #{}=CARTESIAN_POINT('',(0.,{y:?},0.));\n",
+            id + 1,
+            id + 2,
+            id + 1,
+            id + 3,
+            id + 2,
+            id + 7,
+            id + 3,
+            id + 7,
+        )
+    };
+    let mut data = format!(
+        "#9004=CARTESIAN_POINT('',(0.,0.,0.));\n#9005=DIRECTION('',({z}));\n\
+         #9006=DIRECTION('',({x}));\n#9008=SHAPE_REPRESENTATION('',(SOLID),CONTEXT);\n\
+         #9009=SHAPE_REPRESENTATION('',(#9100),CONTEXT);\n"
+    );
+    data += &item(9000, if maps == Maps::Twice { 9009 } else { 9008 }, 0.0);
+    data += &item(9100, 9008, if maps == Maps::Copies { 50.0 } else { 0.0 });
+
+    let places = match maps {
+        Maps::Target => vec![turn],
+        Maps::Origin => vec![turn.inverse().unwrap()],
+        Maps::Twice => vec![turn * turn],
+        Maps::Copies => vec![turn, at([0.0, 50.0, 0.0]).to_affine() * turn],
+    };
+    let truth: Vec<_> = places
+        .iter()
+        .map(|map| move |p: [f64; 3]| map.apply(Point3::from_array(p)).to_array())
+        .collect();
+    put_by_maps([far, 0.0, 0.0], items, &data, &truth, by)
+}
+
+/// A cube of 10 mm with its least corner at `least`, which the mapped items `items` of `data` put into
+/// the part, where SOLID is the cube and CONTEXT its context: the outcomes for the centre and the box
+/// of all copies, where `truth` puts them and `by` from there, and the way out from the origin.
+fn put_by_maps(
+    least: [f64; 3],
+    items: &str,
+    data: &str,
+    truth: &[impl Fn([f64; 3]) -> [f64; 3]],
+    by: impl Fn([f64; 3]) -> [f64; 3],
+) -> [Outcome; 2] {
+    let cube = block_at(least, [10.0; 3]);
+    let part = Part {
+        name: "cube",
+        bodies: vec![Body::new("cube", &cube)],
+        ..Part::default()
+    };
+    let text = file(&[part], &WriteOptions::default());
+    let line = |has: &str| text.lines().find(|l| l.contains(has)).unwrap();
+    let id = |line: &str| line.split_once('=').unwrap().0.to_owned();
+    let (solid, context) = (
+        id(line("=MANIFOLD_SOLID_BREP(")),
+        id(line("GEOMETRIC_REPRESENTATION_CONTEXT")),
+    );
+    let lists = |l: &&str| l.contains("SHAPE_REPRESENTATION(") && l.contains(&solid);
+    let list = text.lines().find(lists).unwrap();
+    let data = data.replace("SOLID", &solid).replace("CONTEXT", &context);
+    let around = |map: &dyn Fn([f64; 3]) -> [f64; 3]| {
+        let [x, y, z] = least;
+        (0..8)
+            .map(|k| {
+                let by = [k & 1, k >> 1 & 1, k >> 2].map(|k| 10.0 * f64::from(k));
+                map([x + by[0], y + by[1], z + by[2]])
+            })
+            .collect::<Vec<_>>()
+    };
+    let box_of = |points: Vec<[f64; 3]>| {
+        let end = |of: fn(f64, f64) -> f64| {
+            points
+                .iter()
+                .copied()
+                .reduce(|a, b| [0, 1, 2].map(|i| of(a[i], b[i])))
+                .unwrap()
+        };
+        [end(f64::min), end(f64::max)]
+    };
+    let all: Vec<[f64; 3]> = truth.iter().flat_map(|map| around(map)).collect();
+    let centre = [0, 1, 2].map(|i| all.iter().map(|p| p[i]).sum::<f64>() / all.len() as f64);
+    let long = centre.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let off = by(centre.map(|x| x / long));
+    let real = |x: f64| {
+        let text = format!("{x:?}");
+        let whole = text.strip_suffix(".0").map(|whole| format!("{whole}."));
+        whole.unwrap_or(text)
+    };
+    let point = |p: [f64; 3]| format!("({})", [0, 1, 2].map(|i| real(p[i] + off[i])).join(","));
+
+    let [low, high] = box_of(all);
+    let mut ends = [low, high].into_iter();
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let [stated] = points(&ex, "centroid")[..] else {
+        panic!("one centre")
+    };
+    let is_stated = |list: &str| {
+        let numbers = list.trim_end_matches([')', ';']).split(',');
+        let at: Vec<f64> = numbers.filter_map(|x| x.parse().ok()).collect();
+        at.len() == 3 && at.iter().zip(stated).all(|(a, b)| (a - b).abs() < 1e-9)
+    };
+    let mut centres = 0;
+    let lines = text.lines().map(|l| {
+        let (head, numbers) = l.split_once(",(").unwrap_or((l, ""));
+        if l == list {
+            l.replacen(&solid, items, 1)
+        } else if l.contains("'bounding box corner point'") {
+            format!("{head},{});", point(ends.next().unwrap()))
+        } else if l.contains("CARTESIAN_POINT('centre point'") && is_stated(numbers) {
+            centres += 1;
+            format!("{head},{});", point(centre))
+        } else {
+            l.to_owned()
+        }
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
+    assert_eq!((centres, ends.next()), (1, None));
+    let end = text.rfind("ENDSEC;").unwrap();
+    let mut read = open(&format!("{}{data}{}", &text[..end], &text[end..]));
+
+    // The caller's side: each copy is a body of its own, measured where it is.
+    let tree = &read.import.read.products;
+    assert_eq!(tree.placed.len(), truth.len());
+    let first = read.import.built.len();
+    let mut own = Vec::new();
+    for (k, p) in tree.placed.iter().enumerate() {
+        let of = read
+            .import
+            .built
+            .iter()
+            .position(|b| b.entity == p.body)
+            .unwrap();
+        let map = p.world.placed().unwrap();
+        let mut m = read.measured[&of];
+        let [x, y, z] = m.centroid;
+        m.centroid = map.apply(Point3::new(x, y, z)).to_array();
+        let [low, high] = box_of(around(&|p| map.apply(Point3::from_array(p)).to_array()))
+            .map(|[x, y, z]| Point3::new(x, y, z));
+        own.push((first + k, m, Extent3d::spanning(low, high).unwrap()));
+        let body = Some(first + k);
+        read.parts[p.instance]
+            .items
+            .push(PartItem { item: p.body, body });
+    }
+    for (k, m, extent) in own {
+        read.measured.insert(k, m);
+        read.boxes.insert(k, extent);
+    }
+    let report = read.compare();
+    [Kind::Centre, Kind::BoundingBox].map(|kind| {
+        let [(_, only)] = of_kind(&report, kind)[..] else {
+            panic!("{kind:?}: {report:#?}")
+        };
+        only
+    })
+}
+
+/// What a chain of mapped items puts a point at that is `p` in the innermost: along X `k` times, turned
+/// to `outer`, along X 1/`k` times, turned to `inner` about (0, 60, 80).
+fn chain_puts(k: f64, [outer, inner]: [[f64; 3]; 2], p: [f64; 3]) -> [f64; 3] {
+    let turn = |origin: [f64; 3], z: [f64; 3]| {
+        let along = Vec3::new(z[0], z[1], z[2]).normalized().unwrap();
+        let x = (Vec3::X - *along * along.x).to_array();
+        frame(origin, z, x).to_affine()
+    };
+    let p = turn([0.0, -60.0, -80.0], inner).apply(Point3::from_array(p));
+    let p = turn([0.0; 3], outer).apply(Point3::new(p.x / k, p.y, p.z));
+    [k * p.x, p.y, p.z]
+}
+
+/// A cube, or two, in mapped items in each other, the outermost and the third of which stretch along X,
+/// `k` times and 1/`k` times, and all ways `h` times and 1/`h` times. The outcomes for the centre and
+/// the box where the exact directions put them, `by` further along y.
+fn between_stretches(k: f64, h: f64, digits: Digits, copies: bool, by: f64) -> [Outcome; 2] {
+    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
+    let exact = [
+        [0.04, 0.6 * v, 0.8 * v],
+        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
+    ];
+    let write = |v: [f64; 3]| {
+        v.map(|x| digits.of(x).unwrap_or_else(|| format!("{x:?}")))
+            .join(",")
+    };
+    let mut data = "#9900=AXIS2_PLACEMENT_3D('',#9901,$,$);\n\
+         #9901=CARTESIAN_POINT('',(0.,0.,0.));\n#9902=DIRECTION('',(1.,0.,0.));\n\
+         #9903=CARTESIAN_POINT('',(0.,-60.,-80.));\n#9904=CARTESIAN_POINT('',(0.,50.,0.));\n"
+        .to_owned();
+    let stretch = |id: u32, at: u32, k: f64, h: f64| {
+        let [k, h] = [k * h, h].map(|x| format!("{x:?}").to_uppercase());
+        format!(
+            "#{id}=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',$,$,#{at},{k},$,{h},{h});\n"
+        )
+    };
+    let turned = |id: u32, at: u32, z: [f64; 3]| {
+        format!(
+            "#{id}=AXIS2_PLACEMENT_3D('',#{at},#{0},#9902);\n#{0}=DIRECTION('',({1}));\n",
+            id + 1,
+            write(z)
+        )
+    };
+    data += &stretch(9910, 9901, k, h);
+    data += &stretch(9912, 9904, k, h);
+    data += &turned(9920, 9901, exact[0]);
+    data += &stretch(9930, 9901, 1.0 / k, 1.0 / h);
+    data += &turned(9940, 9903, exact[1]);
+    // Each level lists the next, the last one the cube; the copy shares all but the first.
+    for (id, target) in [(9000, 9910), (9100, 9920), (9200, 9930), (9300, 9940)] {
+        let next = id + 100;
+        let next = if id == 9300 {
+            "SOLID".to_owned()
+        } else {
+            format!("#{next}")
+        };
+        write!(
+            data,
+            "#{id}=MAPPED_ITEM('',#{0},#{target});\n#{0}=REPRESENTATION_MAP(#9900,#{1});\n\
+             #{1}=SHAPE_REPRESENTATION('',({next}),CONTEXT);\n",
+            id + 1,
+            id + 2
+        )
+        .unwrap();
+    }
+    data += "#9050=MAPPED_ITEM('',#9001,#9912);\n";
+    let truth = |y: f64| {
+        move |p: [f64; 3]| {
+            let [px, py, pz] = chain_puts(k, exact, p);
+            [px, py + y, pz]
+        }
+    };
+    let (items, truth) = if copies {
+        ("#9000,#9050", vec![truth(0.0), truth(50.0)])
+    } else {
+        ("#9000", vec![truth(0.0)])
+    };
+    put_by_maps([-5.0, -5.0, 95.0], items, &data, &truth, |_| [0.0, by, 0.0])
+}
+
+/// Mapped items in each other, the outermost and the third of which stretch along X, `k` times and 1/`k`
+/// times. As the file has them the two undo each other. The exact directions, which are
+/// written so with one decimal, leave a turn between the two, and what is in it is off by 73 mm where
+/// `k` is 1000. The right centre and box are not compared, of a body and of two copies; they
+/// differed. With all digits they match, and what is 3 mm off differs.
+#[test]
+fn stretches_that_cancel_leave_open_what_is_turned_between_them() {
+    let of = |k, digits, copies, by| between_stretches(k, 1.0, digits, copies, by);
+    let why = Why::FewDigits;
+    for copies in [false, true] {
+        for k in [1.0, 100.0, 1000.0, 10_000.0] {
+            let [centre, around] = of(k, Digits::Decimals(1), copies, 0.0);
+            assert_eq!(centre, Outcome::NotChecked { why }, "{k} {copies}");
+            assert_eq!(around, Outcome::NotChecked { why }, "{k} {copies}");
+        }
+        // What no digits allow, with nothing stretched.
+        assert!(differ(of(1.0, Digits::Decimals(1), copies, 200.0)));
+        let all = |by| of(1.0, Digits::All, copies, by);
+        assert_eq!(all(0.0), [Outcome::Matches; 2], "{copies}");
+        assert!(differ(all(3.0)), "{copies}");
+    }
+}
+
+/// Two maps may scale all ways alike as well, as much as they undo of each other: by 2^538 the squares of
+/// the smaller one's numbers are no numbers any more. The digits leave as much open as before, of a body
+/// and of two copies.
+#[test]
+fn a_stretch_that_is_lost_in_its_square_leaves_as_much_open() {
+    let why = Why::FewDigits;
+    for h in [0, 500, 531, 537, 538, 550, 600] {
+        let h = scx_num::fmath::powi(2.0, h);
+        for k in [1.0, 1024.0] {
+            for copies in [false, true] {
+                let said = between_stretches(k, h, Digits::Decimals(1), copies, 0.0);
+                assert_eq!(said, [Outcome::NotChecked { why }; 2], "{h:e} {k} {copies}");
+            }
+        }
+    }
+}
+
+/// `by` mm round the z axis from the way out.
+fn round_out(by: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
+    move |[x, y, _]| {
+        let long = (x * x + y * y).sqrt();
+        [-by * y / long, by * x / long, 0.0]
+    }
+}
+
+/// A mapped item turns what it puts into a part as an occurrence does. 1000000 mm from the frame that is
+/// rounded, seven decimals move a cube by 0.06 mm and five by 1.4 mm: its right centre and box
+/// differed. The centre matches, whichever frame of the map is turned; a box does not say how it was
+/// turned, and is not compared where it is over its limit. 1 mm further out no turn takes the centre. With
+/// all digits, or near the frame, nothing is left open.
+#[test]
+fn a_body_far_out_through_a_map_has_the_digits_of_its_place() {
+    let why = Why::FewDigits;
+    let out = |by: f64| move |way: [f64; 3]| way.map(|x| by * x);
+    for maps in [Maps::Target, Maps::Origin] {
+        for digits in [
+            Digits::Decimals(5),
+            Digits::Decimals(7),
+            Digits::Significant(6),
+        ] {
+            let of = |by: &dyn Fn([f64; 3]) -> [f64; 3]| through_a_map(maps, 1e6, digits, by);
+            let [centre, around] = of(&out(0.0));
+            assert_eq!(centre, Outcome::Matches, "{maps:?}");
+            // The limit for a box is more than what seven decimals leave open.
+            let seven = matches!(digits, Digits::Decimals(7));
+            let open = Outcome::NotChecked { why };
+            assert_eq!(around, if seven { Outcome::Matches } else { open });
+            assert!(matches!(of(&out(1.0))[0], Outcome::Differs { .. }));
+            assert!(differ(of(&round_out(50.0))));
+        }
+        let seven = through_a_map(maps, 1e6, Digits::Decimals(7), round_out(1.0));
+        assert!(differ(seven));
+        let all = through_a_map(maps, 1e6, Digits::All, out(0.0));
+        assert_eq!(all, [Outcome::Matches; 2]);
+        // Within the limit of a box, and past that of a centre.
+        let [centre, _] = through_a_map(maps, 1e6, Digits::All, round_out(0.06));
+        assert!(matches!(centre, Outcome::Differs { .. }));
+        let near = |by| through_a_map(maps, 0.0, Digits::Decimals(5), round_out(by));
+        assert_eq!(near(0.0), [Outcome::Matches; 2]);
+        assert!(differ(near(0.5)));
+    }
+}
+
+/// Behind two mapped items, one in the other, and for two copies beside each other, the digits of both
+/// places count, and no one turn takes what is there: a right centre is not compared. One that is
+/// further off than both allow differs.
+#[test]
+fn the_digits_of_several_maps_leave_a_centre_open() {
+    let why = Why::FewDigits;
+    for maps in [Maps::Twice, Maps::Copies] {
+        let of = |by| through_a_map(maps, 1e6, Digits::Decimals(5), round_out(by));
+        assert_eq!(of(0.0), [Outcome::NotChecked { why }; 2], "{maps:?}");
+        assert!(differ(of(100.0)), "{maps:?}");
+        let all = through_a_map(maps, 1e6, Digits::All, round_out(0.0));
+        assert_eq!(all, [Outcome::Matches; 2], "{maps:?}");
     }
 }

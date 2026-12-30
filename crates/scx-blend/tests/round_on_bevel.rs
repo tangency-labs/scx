@@ -327,9 +327,8 @@ fn a_turned_and_moved_part_gives_the_same() {
     }
 }
 
-/// The faces written as NURBS surfaces, promoted or not: right between square walls; between
-/// leaning ones a round on nets does not find where the chamfers' mitre crosses it, and the
-/// one blend is refused by that name, as the round alone is on the chamfered body.
+/// The faces written as NURBS surfaces, promoted or not: right between square walls, and between
+/// leaning ones, where the chamfers' mitre crosses the round far past its rails' ends.
 #[test]
 fn on_nets_the_one_blend_answers_as_the_two_in_turn() {
     for (draft, d, r) in [(0.0, 4.0, 1.0), (25.0, 8.0, 1.0)] {
@@ -345,15 +344,9 @@ fn on_nets_the_one_blend_answers_as_the_two_in_turn() {
                 .body;
             let turn = blended(&plain, &asks[1..], proofs, promote);
             let got = blended(&nets, &asks, proofs, promote);
-            if draft > 0.0 {
-                for x in [turn, got] {
-                    assert!(matches!(x, Err(InsertError::EndFaces { .. })), "{x:?}");
-                }
-            } else {
-                let truth = off_a_corner(draft, [d, d], r);
-                took("in turn", &plain, &turn.unwrap().done.body, truth);
-                took("on nets", &plain, &got.unwrap().done.body, truth);
-            }
+            let truth = off_a_corner(draft, [d, d], r);
+            took("in turn", &plain, &turn.unwrap().done.body, truth);
+            took("on nets", &plain, &got.unwrap().done.body, truth);
         }
     }
 }

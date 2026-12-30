@@ -63,6 +63,9 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use crate::InsertError;
 use crate::groove_rim::Groove;
 
+mod post;
+pub(crate) use post::Track;
+
 /// The narrowest span, as a share of the run: past it the net is refused.
 const NARROWEST: f64 = 1.0 / 4096.0;
 

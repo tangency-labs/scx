@@ -5,7 +5,7 @@
 
 **Purpose:** Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89).
 
-**Layer:** 12 · **Path:** `scx_surfacing` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 83 (83 with a doc comment)
+**Layer:** 12 · **Path:** `scx_surfacing` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 85 (85 with a doc comment)
 
 ### Entry-point functions
 
@@ -27,6 +27,7 @@
 | `scx_surfacing::patches::patch_sheet` | `fn patch_sheet(patches: &[NurbsSurface<3>], cx: &mut Cx<'_>) -> Result<Stitched, PatchSheetError>` | [patches.rs](../../crates/scx-surfacing/src/patches.rs) | The sheet of `patches`, each over its whole domain, its box in one parameter plane they share: a face per patch, a side cut where another patch's corner lies on it, the faces stitched into one sheet. |
 | `scx_surfacing::ruled::chain` | `fn chain(body: &Brep, edges: &[EdgeId]) -> Result<(Vec<(EdgeId, bool)>, bool), StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The chain the edges make, in order, each with whether it runs along its own direction, and whether it is closed (the pin's `picked_chain`, given edges instead of points). |
 | `scx_surfacing::ruled::far_handles` | `fn far_handles(body: &Brep, edges: &[EdgeId], r: &RuledStrip, cx: &mut Cx<'_>) -> Result<Vec<Option<Vec<Point3>>>, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The interior control points of each strip's far curve, in chain order: `None` for an exact strip (its far edge is its edge's image), else the fitted curve's: the handles a caller may move and give back in `RuledStrip::handles` (the pin's `ruled_far_handles`). |
+| `scx_surfacing::ruled::fold_measured` | `fn fold_measured(body: &Brep, edges: &[EdgeId], r: &RuledStrip, strip: usize, cx: &mut Cx<'_>) -> Result<Option<MeasuredFold>, StripError>` | [room.rs](../../crates/scx-surfacing/src/ruled/room.rs) | Where strip `strip` of the chain (its place, as `StripRefusal::Folds` gives it) folds first as it is made wider, and how wide one fits there: what a caller can say beside that refusal (or `StripRefusal::FarStrays`, as which a strip far past its fold may be refused), or ask before a strip is made. |
 | `scx_surfacing::ruled::ruled_strip` | `fn ruled_strip(body: &Brep, edges: &[EdgeId], r: &RuledStrip, cx: &mut Cx<'_>) -> Result<Ruled, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The ruled surface off the chain of `body`'s `edges` (open or closed, any order), as one sheet (module docs; the pin's `ruled_surface_with`). |
 | `scx_surfacing::ruled::ruled_strip_close` | `fn ruled_strip_close(body: &Brep, edges: &[EdgeId], r: &RuledStrip, tol: f64, cx: &mut Cx<'_>) -> Result<Ruled, StripError>` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | The ruled surface off the chain of `body`'s `edges` whose free strips' far curves pass within `tol` of their rulings' ends (the pin's `ruled_surface_close`, the law extension's strip): `ruled_strip` at a tolerance of the caller's, and without handles. |
 
@@ -62,6 +63,7 @@
 | `scx_surfacing::law::LawRefusal` | `enum LawRefusal` | [law.rs](../../crates/scx-surfacing/src/law.rs) | What a law extension refuses, as data. |
 | `LawRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [law.rs](../../crates/scx-surfacing/src/law.rs) | What the caller can do about it: `ErrorKind::Unsupported` for what this build does not extend yet (a hole's edge, more faces than `MAX_STOP_FACES`), else `ErrorKind::Refused`. |
 | `scx_surfacing::ruled::Corners` | `enum Corners` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | How strips meet at a sharp corner of the chain. |
+| `scx_surfacing::ruled::MeasuredFold` | `struct MeasuredFold` | [room.rs](../../crates/scx-surfacing/src/ruled/room.rs) | Where a strip first folds as it is made wider, and how wide one fits there (`fold_measured`). |
 | `scx_surfacing::ruled::Piece` | `enum Piece` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | What a piece of the sheet stands for: operand `i` of the stitch is piece `i`. |
 | `scx_surfacing::ruled::Ruled` | `struct Ruled` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | A finished ruled strip. |
 | `scx_surfacing::ruled::RuledStrip` | `struct RuledStrip` | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) | A ruled strip's settings. |
@@ -141,5 +143,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surfacing::StepName` | `StepName` | [error.rs](../../crates/scx-surfacing/src/error.rs) | [lib.rs](../../crates/scx-surfacing/src/lib.rs) |
 | `scx_surfacing::exit_since` | `exit_since` | [exit.rs](../../crates/scx-surfacing/src/exit.rs) | [lib.rs](../../crates/scx-surfacing/src/lib.rs) |
 | `scx_surfacing::fair::Hold` | [`scx-nurbs-surface`](scx-nurbs-surface.md) `Hold` | [fair.rs](../../crates/scx-nurbs-surface/src/fair.rs) | [fair.rs](../../crates/scx-surfacing/src/fair.rs) |
+| `scx_surfacing::ruled::MeasuredFold` | `MeasuredFold` | [room.rs](../../crates/scx-surfacing/src/ruled/room.rs) | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) |
+| `scx_surfacing::ruled::fold_measured` | `fold_measured` | [room.rs](../../crates/scx-surfacing/src/ruled/room.rs) | [ruled.rs](../../crates/scx-surfacing/src/ruled.rs) |
 
 <!-- api:end -->

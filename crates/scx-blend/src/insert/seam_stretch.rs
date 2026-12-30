@@ -180,7 +180,7 @@ impl Insert<'_> {
         };
         let (w, near_rail, made_rail) = cut(rail, t)?;
         let (w_seam, near_seam, made_seam) = cut(seam, s)?;
-        self.merge_vertex(w_seam, w)?;
+        self.merge_vertex(w_seam, w, budget)?;
         let mut faces = self.merge_edge(face, near_rail, near_seam, budget)?;
         // the support ran up the stretch and back: the two uses side by side go
         let mut gone = false;

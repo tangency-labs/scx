@@ -140,7 +140,7 @@ use scx_surface::{
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
-    box_corners, nth, out_reversed, planned_reach, runs_of,
+    nth, out_reversed, planned_reach, runs_of,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
@@ -1146,7 +1146,7 @@ fn groups(
             }
             let other = body.face(first).ok_or_else(|| absent(first.into()))?;
             let ob = other.bounding_box().ok_or(LocalDefect::NoBox)?;
-            let over = Extent3d::hull(box_corners(&fb).into_iter().chain(box_corners(&ob)))
+            let over = Extent3d::hull(fb.corners().into_iter().chain(ob.corners()))
                 .ok_or(LocalDefect::NoBox)?;
             if same_surface(face.surface(), other.surface(), &over, body.resolution()) {
                 if !same_uv(face.surface(), other.surface(), &over, zone) {
@@ -2155,7 +2155,16 @@ fn pole_run(
         _ => return Ok(None),
     };
     let (lo, hi) = (vx.min(to.v), vx.max(to.v));
-    let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
+    // The band starts on the face's own seam, which may stand at any angle (a chamfer's cone,
+    // row PF11984); at the surface's base where the seam is there, and on a NURBS surface, whose
+    // seam is its domain's side.
+    let turns = (end.x - base) / period;
+    let from = if matches!(surface, Surface::Nurbs(_)) || turns.fract() == 0.0 {
+        base
+    } else {
+        end.x
+    };
+    let band = Extent2d::from_corners(Point2::new(from, lo), Point2::new(from + period, hi))
         .ok_or(LocalDefect::NoBox)?;
     // A NURBS surface's face goes round its seam only over its whole domain, so the band is made
     // on the surface held to it (in the same uv).

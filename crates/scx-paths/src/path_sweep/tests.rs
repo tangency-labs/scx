@@ -1,12 +1,25 @@
 // Written for solidcorex. Apache-2.0.
 //! The skin's bound on the tangent's projection (PF5873).
 
-use scx_num::vector3d::Vec3;
-
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::loft::LoftError;
+use scx_make::{MakeError, PathFrame, Shape, Spread};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
 use scx_num::rational::scale_by_pow2;
-use scx_num::vector3d::Point3;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_planar::{Region, Segment};
 
-use super::{least_along, span_least_along, span_least_sine};
+use super::{
+    Across, PAID_AT_ONCE, PathSweepCause, Placed, Walk, fit_holds, least_along, span_least_along,
+    span_least_sine, sweep_point_path, used_part,
+};
+use crate::point_path::{PathPiece, PointPath};
 use crate::space_path::{PathSeg, SpaceBezier};
 
 /// t2 zzIC's quadratic: points 1e12 out along x, rising 0.001 and 0.0018 in z, the last of
@@ -284,7 +297,7 @@ fn a_helix_s_margin_holds_on_a_tilted_axis_however_far_its_centre() {
     let n = Vec3::new(1.0, 0.0, 0.25).normalized().unwrap().as_vec();
     let length = core::f64::consts::PI * core::f64::consts::FRAC_1_SQRT_2;
     let r = (2.0 - core::f64::consts::FRAC_1_SQRT_2 + 1e-10) * length / 4.0;
-    let shape = scx_make::Shape {
+    let shape = Shape {
         orientation: scx_make::Orientation::Parallel {
             least_crossing: 0.1,
         },
@@ -299,7 +312,7 @@ fn a_helix_s_margin_holds_on_a_tilted_axis_however_far_its_centre() {
         assert!(
             matches!(
                 lean,
-                Err(scx_make::MakeError::Refused(scx_make::Refusal::Law(
+                Err(MakeError::Refused(scx_make::Refusal::Law(
                     scx_make::LawFault::Crossing { .. }
                 )))
             ),
@@ -318,7 +331,7 @@ fn a_helix_s_margin_holds_on_a_tilted_axis_however_far_its_centre() {
 #[test]
 fn a_helix_s_bound_is_the_same_at_every_size() {
     let n = Vec3::new(1.0, 0.0, 0.25).normalized().unwrap().as_vec();
-    let shape = scx_make::Shape {
+    let shape = Shape {
         orientation: scx_make::Orientation::Parallel {
             least_crossing: 0.1,
         },
@@ -346,4 +359,198 @@ fn a_helix_s_bound_is_the_same_at_every_size() {
         assert!(at.is_ok(), "{s}: {at:?}");
     }
     assert!((small - large).abs() < 1e-12, "{small} vs {large}");
+}
+
+/// `n` cubics end to end on XY, each running on smoothly from the one before, by steps up and down
+/// of three heights: the curvature jumps at the joints.
+fn waves(n: u32) -> Vec<PathSeg> {
+    let mut y = 0.0;
+    (0..n)
+        .map(|i| {
+            let x = 3.0 * f64::from(i);
+            let up = 0.05 * f64::from(1 + i % 3) * if i % 2 == 0 { 1.0 } else { -1.0 };
+            let at = |j: f64, y: f64| Point3::new(x + j, y, 0.0);
+            let c = [at(0.0, y), at(1.0, y), at(2.0, y + up), at(3.0, y + up)];
+            y += up;
+            PathSeg::Bezier(SpaceBezier::cubic(c).unwrap())
+        })
+        .collect()
+}
+
+fn exhausted<T>(r: &Result<T, PathSweepCause>) -> bool {
+    matches!(
+        r,
+        Err(PathSweepCause::Make(MakeError::Loft(LoftError::Exhausted(
+            _
+        ))))
+    )
+}
+
+fn stopped<T>(r: &Result<T, PathSweepCause>) -> bool {
+    matches!(r, Err(PathSweepCause::Make(MakeError::Stopped(_))))
+}
+
+/// The motions of the sections along many smooth cubics are read in one pass over the path: a unit
+/// for each section and for each cubic gone past, on either count. Each is the one a search from
+/// the path's start finds, at a joint both its sides. A grant one short, and a stop that comes on
+/// the way, end it.
+#[test]
+fn the_motions_along_many_cubics_are_one_pass() {
+    let across = Across {
+        normal: Vec3::Z,
+        sides: [0.5, 0.5],
+        spread: Spread {
+            x: Vec3::Y,
+            y: Vec3::Z,
+            lo: [-0.5; 2],
+            hi: [0.5; 2],
+        },
+    };
+    for n in [400_u32, 800] {
+        let segs = waves(n);
+        let walk = Walk::new(&segs, Resolution::DEFAULT, 1.0).unwrap();
+        assert!(walk.corners.is_empty() && !walk.closed);
+        let joints = walk.joints();
+        let mut at = vec![0.0];
+        for &u in joints.iter().chain(&[1.0]) {
+            let from = *at.last().unwrap();
+            at.extend([0.5 * (from + u), u]);
+        }
+        let run: Vec<Placed> = at
+            .iter()
+            .map(|&u| Placed {
+                origin: Point3::ORIGIN,
+                x: Vec3::Y,
+                y: Vec3::Z,
+                u,
+                along: walk.at(u).unwrap().1,
+            })
+            .collect();
+        let mut whole = Budget::unlimited();
+        let made = walk
+            .motions(&run, &across, &mut whole, &Stop::new())
+            .unwrap();
+        assert_eq!(whole.used(), run.len() as u64 + 2 * (u64::from(n) - 1));
+        let mut jumps = 0;
+        for (p, m) in run.iter().zip(&made) {
+            assert_eq!(m.at, p.u);
+            assert!(m.about.distance(walk.at(p.u).unwrap().0) < 1e-9, "{}", p.u);
+            let sides = walk.sides_at(p.u, &joints).unwrap();
+            let turn = sides.map(|(t, bend)| t.cross(bend.k) * walk.total);
+            if m.sides[0] == m.sides[1] {
+                let mean = (turn[0] + turn[1]) * 0.5;
+                assert!((m.sides[0].1 - mean).length() <= 1e-9 * walk.total);
+            } else {
+                jumps += 1;
+                assert_eq!(m.sides.map(|(_, w)| w), turn, "{}", p.u);
+            }
+        }
+        assert!(jumps > run.len() / 4, "{jumps}");
+
+        let mut short = Budget::new(whole.used() - 1);
+        assert!(exhausted(&walk.motions(
+            &run,
+            &across,
+            &mut short,
+            &Stop::new()
+        )));
+        let stop = Stop::new();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(5));
+                stop.set();
+            });
+            // over and over until the stop comes, wherever in the pass that is
+            let ended = loop {
+                let r = walk.motions(&run, &across, &mut Budget::unlimited(), &stop);
+                if r.is_err() {
+                    break r;
+                }
+            };
+            assert!(stopped(&ended));
+        });
+    }
+}
+
+/// A long spline is paid for before the part its edge uses is cut out of it: a grant that ends
+/// before that, and a stop, leave it whole.
+#[test]
+fn a_long_edge_is_paid_for_before_it_is_cut() {
+    let points: Vec<[f64; 3]> = (0..5000).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+    let inner = (1..4997).map(f64::from);
+    let knots = [0.0; 4].into_iter().chain(inner).chain([4997.0; 4]);
+    let c = NurbsCurve::new(KnotVector::new(3, knots.collect()).unwrap(), points, None).unwrap();
+    let cost = 5000 + 5004;
+    let part = Extent1d::new(10.5, 4000.5).unwrap();
+    for limit in [0, 1, 255, 256, 5000, cost - 1] {
+        let mut budget = Budget::new(limit);
+        assert!(
+            exhausted(&used_part(&c, part, &mut budget, &Stop::new())),
+            "{limit}"
+        );
+        assert!(budget.used() <= limit + PAID_AT_ONCE as u64, "{budget:?}");
+    }
+    let mut enough = Budget::new(cost);
+    let used = used_part(&c, part, &mut enough, &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!((used.domain().min(), used.domain().max()), (10.5, 4000.5));
+    assert_eq!(enough.used(), cost);
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::unlimited();
+    assert!(stopped(&used_part(&c, part, &mut budget, &stop)));
+    assert_eq!(budget.used(), 0);
+}
+
+/// The reading of the built walls ends within a block of its grant wherever the grant does: at an
+/// edge, before its curve is cut, at a face, among a wall's knots.
+#[test]
+fn the_reading_of_the_walls_is_paid_as_it_goes() {
+    let corner =
+        [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| Point2::new(x, y));
+    let sides = (0..4).map(|i| Segment::line(corner[i], corner[(i + 1) % 4]));
+    let region = Region::new(sides.collect(), vec![], Resolution::DEFAULT).unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(waves(12))],
+    };
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = PathFrame::Shaped(Shape::PLAIN);
+    let made = sweep_point_path(
+        &region,
+        &plane,
+        &path,
+        &frame,
+        &mut cx,
+        &mut Budget::unlimited(),
+    );
+    let body: Brep = made.unwrap().body;
+    let mut whole = Budget::unlimited();
+    assert!(fit_holds(&body, doc.resolution(), &mut whole, &stop).unwrap());
+    for part in 0..128 {
+        let limit = whole.used() * part / 128;
+        let mut budget = Budget::new(limit);
+        let r = fit_holds(&body, doc.resolution(), &mut budget, &stop);
+        let shape = matches!(
+            r,
+            Err(PathSweepCause::Bend(scx_curve::PropertyError::Exhausted(_)))
+        );
+        assert!(exhausted(&r) || shape, "{limit}");
+        assert!(
+            budget.used() <= limit + PAID_AT_ONCE as u64,
+            "{limit}: {budget:?}"
+        );
+    }
+    stop.set();
+    let mut budget = Budget::unlimited();
+    assert!(stopped(&fit_holds(
+        &body,
+        doc.resolution(),
+        &mut budget,
+        &stop
+    )));
+    assert_eq!(budget.used(), 0);
 }

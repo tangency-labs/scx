@@ -31,11 +31,15 @@ use scx_num::extent1d::Extent1d;
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_nurbs::fit::{Certified, CurveFn, Ended, FitAim, FitError, SpanCertificate, fit_within_by};
+use scx_nurbs::fit::{
+    Certified, CurveFn, Ended, FitAim, FitError, SpanCertificate, fit_within, fit_within_by,
+};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
 use scx_nurbs_surface::parameter_line::{self, MAX_CUTS};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap};
+
+use crate::error::OffsetError;
 
 /// The fit's degree: the pin's `ApproximateCurve` makes cubic rails, as the offset sheets'
 /// fitted rails are (`crate::sheets`).
@@ -137,6 +141,66 @@ pub(crate) fn image(
             basis: Basis::Certified(cert),
         })),
     })
+}
+
+/// `curve` over `over` as a spline on the same parameter, within `within` of it at every
+/// parameter, and that distance's record; `None` where the fit is not proved so.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fitter's.
+pub(super) fn own(
+    curve: &Curve,
+    over: Extent1d,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsCurve<3>, Arc<Recorded>)>, OffsetError> {
+    let want = FitAim {
+        within,
+        degree: DEGREE,
+        start: None,
+        end: None,
+    };
+    let fitted = match fit_within(&OnCurve { curve, over }, &want, budget, stop) {
+        Ok(f) if f.ended == Ended::Within => f,
+        Err(FitError::Stopped(_)) => return Err(OffsetError::Stopped),
+        Err(FitError::Exhausted(_)) => return Err(OffsetError::Exhausted),
+        _ => return Ok(None),
+    };
+    let bound = Length::from_mm(fitted.bound);
+    let cert = Cert {
+        claim: Claim::PcurveOnSurface,
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    let record = Accuracy::new(bound).map(|acc| Recorded {
+        acc,
+        basis: Basis::Certified(cert),
+    });
+    Ok(record.map(|r| (fitted.curve, Arc::new(r))))
+}
+
+/// The curve over its interval, [`own`]'s source.
+struct OnCurve<'a> {
+    curve: &'a Curve,
+    over: Extent1d,
+}
+
+impl CurveFn<3> for OnCurve<'_> {
+    fn domain(&self) -> Extent1d {
+        self.over
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        let p = self.curve.point_over(t);
+        [p.x, p.y, p.z]
+    }
 }
 
 /// The record of an image `curve` fitted within `aim` to one pcurve ([`image`]'s `held`) made to

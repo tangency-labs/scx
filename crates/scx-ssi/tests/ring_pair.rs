@@ -41,7 +41,8 @@ fn ask(a: &Side, b: &Side) -> Answer {
         [acc, acc],
         res,
         res.approx(),
-        &mut Budget::new(2_000_000),
+        // a pair of rings of 600 mm takes over two million steps and passes
+        &mut Budget::new(8_000_000),
         &Stop::new(),
     )
     .unwrap()

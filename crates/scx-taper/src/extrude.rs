@@ -35,6 +35,7 @@
 
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Warning};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -311,7 +312,20 @@ fn drafted(
         let _ = scx_brep::op::record_owed(&mut body, cx.scratch, mark);
         return Ok(Made { body, faces });
     }
-    let stages = plan(region, draft, taper.corner, apart, tol, &place, cx)?;
+    let mut budget = cx.budget();
+    let stages = plan(
+        region,
+        draft,
+        taper.corner,
+        apart,
+        tol,
+        &place,
+        &mut budget,
+        cx,
+    );
+    // No report carries it: a caller on one budget reads it from the scratch.
+    cx.scratch.note_charged(budget.used());
+    let stages = stages?;
     let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
     let faces = b.staged(frame, start, &stages)?;
     Ok(Made {
@@ -382,6 +396,7 @@ struct Stage {
 /// The route, decided from the event heights before anything is written: the region's
 /// stage, and above each event where walls meet a stage for each region of the section
 /// there, in the order they are reached.
+#[allow(clippy::too_many_arguments)]
 fn plan(
     region: &Region,
     draft: Draft,
@@ -389,13 +404,13 @@ fn plan(
     apart: f64,
     tol: f64,
     place: &Place,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<Vec<Stage>, TaperError> {
     type Parent = Option<(usize, Vec<Vec<Vec<PlanRef>>>)>;
     let mut stages: Vec<Stage> = Vec::new();
     let mut queue: VecDeque<(Region, f64, Parent)> = VecDeque::new();
     queue.push_back((region.clone(), 0.0, None));
-    let mut budget = cx.budget();
     while let Some((r, h0, parent)) = queue.pop_front() {
         cx.stop.check()?;
         let me = stages.len();
@@ -425,7 +440,7 @@ fn plan(
                 EventKind::Ridge { from, to } => (e.height, Top::Close(Closing::Ridge(from, to))),
                 EventKind::WallsMeet { at, .. } => {
                     let h = h0 + e.height;
-                    let above = off.past(&mut budget, cx.stop).map_err(|why| {
+                    let above = off.past(budget, cx.stop).map_err(|why| {
                         TaperError::Unsupported(TaperUnsupported::Past {
                             at: Length::from_mm(h),
                             point: place.at(at, h),

@@ -492,17 +492,45 @@ fn two_blends_that_end_on_the_two_sides_of_one_arc_share_its_open_turn() {
 }
 
 /// The pin's `a_blend_past_the_arc_it_ends_on_is_refused_as_too_large`: at 11 the rail passes over
-/// the whole circle, and a chamfer of 10, whose rail is the plate's far side, is refused too. The
-/// round of 10 is tangent there, a body: the integral at 10.
+/// the whole circle. At 10 the rail is the plate's far side, level with the edge across the arc's axis:
+/// a body, the integral at 10, for the round, which is tangent there, and for the chamfer, which the
+/// pin refuses (row PF12130).
 #[test]
 fn a_blend_past_the_arc_it_ends_on_is_refused_as_too_large() {
     let b = plate(35.0);
-    for (ch, d) in [(true, 10.0), (true, 11.0), (false, 11.0)] {
-        let r = blended(&b, &[NEAR], ch, d, Proofs::Prove);
-        too_large(&format!("chamfer {ch} {d}"), r, 9.99);
+    for ch in [true, false] {
+        let r = blended(&b, &[NEAR], ch, 11.0, Proofs::Prove);
+        too_large(&format!("chamfer {ch} 11"), r, 9.99);
+        for proofs in BOTH {
+            let r = blended(&b, &[NEAR], ch, 10.0, proofs);
+            let what = format!("chamfer {ch} 10 {proofs:?}");
+            took(&what, &b, r, taken_beside_the_arc(ch, 10.0), 7);
+        }
     }
-    let r = blended(&b, &[NEAR], false, 10.0, Proofs::Prove);
-    took("round 10", &b, r, taken_beside_the_arc(false, 10.0), 7);
+}
+
+/// The same chamfer of 10 on plates so short that the arc reaches past their far side, `x = 10/3`: what it
+/// would take is in two pieces there, one away from the picked edge, and at 10/3 they only meet along a
+/// line. It is refused (at 2.5 it took 20.863438521, only 19.546302594 of it at the edge). At 3.34 the
+/// arc stops short of the far side, and it takes `50 a - 5 (125/12 + R^2 asin(5 / R))`, `a = 3.34 + 25/12`.
+#[test]
+fn a_chamfer_the_arc_cuts_in_two_is_refused() {
+    for proofs in BOTH {
+        for to in [2.5, 3.3, 10.0 / 3.0] {
+            let r = blended(&plate(to), &[[0.5 * to, 0.0, 0.0]], true, 10.0, proofs);
+            let what = format!("to {to}, {proofs:?}");
+            assert!(
+                matches!(r, Err(InsertError::TooLarge { .. })),
+                "{what}: {r:?}"
+            );
+        }
+        let b = plate(3.34);
+        let r = blended(&b, &[[1.67, 0.0, 0.0]], true, 10.0, proofs);
+        let half = 25.0 / 12.0 * 5.0 + ARC_R * ARC_R * fmath::asin(5.0 / ARC_R);
+        let want = 50.0 * (3.34 - ARC_X) - 5.0 * half;
+        assert!((want - 46.561_736_112).abs() < 1e-8, "{want}");
+        took(&format!("to 3.34, {proofs:?}"), &b, r, want, 7);
+    }
 }
 
 /// The plate a metre long, and short ones whose far side `x = to` cuts the arc's cylinder (its far

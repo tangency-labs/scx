@@ -74,7 +74,7 @@ use super::ball_gap::{self, Closed};
 use super::{
     Cut, DeleteUnsupported, Ins, NewEdge, Plan, Run, arc_near, bound_use, collapse_reach,
     edge_middle, extend, face_curves, gap_edge, grown_reach, growth, nth, on_axis, piece_through,
-    placed, shared_ok, spoke_growth,
+    shared_ok, spoke_growth,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent};
@@ -602,9 +602,8 @@ fn across_seam(
         }
         runs_on.push((s, curve, new, old));
     }
-    let prior = placed(plan);
     let moved = BTreeMap::from([(v, p)]);
-    let Some(extended) = extend(work, &[(seam, line)], &moved, &prior)? else {
+    let Some(extended) = extend(work, &[(seam, line)], &moved, &*plan)? else {
         return Ok(None);
     };
     let mut patch: Option<Extent3d> = None;

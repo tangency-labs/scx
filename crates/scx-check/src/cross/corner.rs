@@ -408,8 +408,13 @@
 //! is the shared edge `E`, the band beside it takes the piece too: both faces' pieces lie
 //! within `dev` of the chord from `V` to `E`'s end `P`, so the band's bound holds over the
 //! chord with `dev` for the trims' distance, and a chord point lies within half the chord, and
-//! `V`'s gap, of `V` or of `P`, both scoring at most that. A piece that leaves the inner disc
-//! beside any other edge, or on one face only, leaves the band undecided.
+//! `V`'s gap, of `V` or of `P`, both scoring at most that. A piece at `E` on one face only leaves
+//! the band undecided. A piece that reaches another edge `F` may leave the inner disc where no
+//! direction of it or of `F` is one of `E`'s, on either face: past the disc a common point's
+//! direction is `E`'s, the two sectors, which hold the piece, sharing no other; and on a circle
+//! about `V` a face begins and ends only at its boundary, there at `E` alone. So the band is as
+//! without the piece, however long it is. One that shares a direction with `E` may lie across it,
+//! and leaves the band undecided.
 //!
 //! **A shared edge decides its own band** (#21215 shelled 2, ruled 12-06). Where the two
 //! faces share an edge `E` from `V`, both are graphs over the plane in the ball, they lie on
@@ -520,6 +525,8 @@ use super::band::{KeptSpeeds, Trims};
 use super::{Bound, box_lower, line_apart};
 use crate::gaps::{allowance, trim_bound};
 
+#[cfg(test)]
+mod gap_piece_tests;
 mod half_space;
 #[cfg(test)]
 mod trim_strip_tests;
@@ -2831,15 +2838,24 @@ fn edge_ball(
     rims: &Rims<'_>,
 ) -> Option<Local> {
     let (edges, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
-    // A gap piece that leaves the inner disc must reach a shared edge's end (module doc, "Each
-    // edge from its own end"): one beside any other edge leaves the band undecided.
+    // A gap piece that leaves the inner disc must reach a shared edge's end, or share no
+    // direction with the shared edges, itself and the edge it reaches (module doc, "Each edge
+    // from its own end"): the arc of that edge holds the piece whole ([`passage_arcs`]).
     let other = |k: usize| if ccw[0] == ccw[1] { 1 - k } else { k };
-    for (i, j) in jumps.into_iter().enumerate() {
-        if let Some(j) = j.filter(|j| j.reach(m.v) >= m.inner)
-            && !edges
-                .iter()
-                .any(|&(_, k)| j.slot == if i == 0 { k } else { other(k) })
+    for (i, (j, arcs)) in jumps.into_iter().zip([arcs_a, arcs_b]).enumerate() {
+        let Some(j) = j.filter(|j| j.reach(m.v) >= m.inner) else {
+            continue;
+        };
+        if edges
+            .iter()
+            .any(|&(_, k)| j.slot == if i == 0 { k } else { other(k) })
         {
+            continue;
+        }
+        let (from, len) = *arcs.get(j.slot)?;
+        let mut beside = Dirs::none();
+        beside.arc(from, len);
+        if beside.meets(&own, &own) {
             return None;
         }
     }

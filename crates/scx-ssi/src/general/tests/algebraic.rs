@@ -616,6 +616,7 @@ fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
             (found.floor(), res.approx().mm()),
             &[],
             Rule::CERTIFIED,
+            None,
             &mut budget,
             &stop,
         );

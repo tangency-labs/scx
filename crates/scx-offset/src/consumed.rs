@@ -41,6 +41,7 @@ use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -50,7 +51,7 @@ use scx_surface::Surface;
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
 use crate::shell::{Outer, Shelled, by_boolean};
-use crate::thin::{net_cover, net_hull, outward_plane};
+use crate::thin::{net_hull, net_part, outward_plane};
 
 /// A face's plane: a point on it and its unit normal pointing away from the material.
 #[derive(Debug, Clone, Copy)]
@@ -138,14 +139,19 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
 /// [`extent`] measured from the point `from`: the bounds of `u · (q - from)`, rounded at the
 /// size of the face and its distance from `from`, not at its distance from the origin.
 pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64, f64)> {
-    extent_by(face, u, false, |p| (u.dot(p - from), 0.0))
+    let height = |p| (u.dot(p - from), 0.0);
+    extent_by(face, face.net_cover_past(), u, false, height)
 }
 
 /// The bounds of [`extent_from`] with the height of a point along `u` as `height` reads it: a value
 /// and how far off it may be. With `enclosed` the arcs are read by [`conic_bound`], and what is added to
 /// a height, a radius or a net's run past its end, is given its rounding too.
+///
+/// `cover` is the face's [`Face::net_cover_past`], which reads all of its trim: a caller on a budget pays for that
+/// ([`Face::net_cover_past_within`]).
 pub(crate) fn extent_by(
     face: Face<'_>,
+    cover: Option<(Extent2d, f64)>,
     u: Vec3,
     enclosed: bool,
     mut height: impl FnMut(Point3) -> (f64, f64),
@@ -198,7 +204,7 @@ pub(crate) fn extent_by(
             if !positive {
                 return None;
             }
-            let (uv, pad) = net_cover(face, s)?;
+            let (uv, pad) = net_part(s, cover?)?;
             for p in net_hull(s, uv, 1)? {
                 take(height(p), pad * u.length());
             }

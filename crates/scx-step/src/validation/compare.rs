@@ -19,12 +19,14 @@ use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 use super::pmi::{self, Records};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
-    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, is_occurrence, judged,
-    judged_box, judged_of_part, properties, properties_that, scalar, shape_of, solid, totals,
+    Totals, Unchecked, Unread, Walk, box_by_digits, corners, diagonal, figure, is_definition,
+    is_occurrence, judged, judged_box, judged_of_part, properties, properties_that, scalar,
+    shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
 use crate::tessellated::ImportedMesh;
+use crate::turned::{Digits, Places};
 
 /// What the caller built from a file, for [`compare`].
 #[derive(Clone, Copy, Debug)]
@@ -135,12 +137,59 @@ struct PartRead<'a> {
     items: BTreeMap<u64, Vec<&'a PartItem>>,
 }
 
+/// How far the digits of the mapped items that place a body leave open where its centre is, and how far
+/// a point of it, mm.
+type Open = (Digits, f64);
+
+/// That of each body, by the definition of its part and the caller's index, where mapped items place
+/// it. The caller does not say which of several places a body is at: no less than the most of them then.
+fn open<'a>(
+    placed: &Placed<'a>,
+    tree: &'a ProductTree,
+    found: &Found<'_>,
+    parts: &BTreeMap<u64, PartRead<'_>>,
+) -> BTreeMap<(u64, usize), Open> {
+    let mut out = BTreeMap::new();
+    let bodies = || tree.placed.iter().chain(&tree.alternatives);
+    if !bodies().any(|b| b.through.any()) {
+        return out;
+    }
+    let mut places: BTreeMap<(usize, u64), Places<'a>> = BTreeMap::new();
+    for b in bodies() {
+        let of = places.entry((b.instance, b.body)).or_default();
+        of.add(&b.through);
+    }
+    let places: BTreeMap<_, _> = places.into_iter().map(|(k, of)| (k, of.around())).collect();
+    for (&definition, part) in parts {
+        let Some((instance, _)) = placed.part(definition) else {
+            continue;
+        };
+        for i in &part.bodies.items {
+            let (Some(k), Some(of)) = (i.body, places.get(&(instance, i.item))) else {
+                continue;
+            };
+            let centre = found.measured.get(&k).map(|m| of.digits(m.centroid, 0.0));
+            let around = found.boxes.and_then(|boxes| boxes.get(&k)).map(|&one| {
+                let [[ax, ay, az], [bx, by, bz]] = corners(one);
+                let middle = [0.5 * (ax + bx), 0.5 * (ay + by), 0.5 * (az + bz)];
+                of.digits(middle, 0.5 * diagonal(one)).open
+            });
+            let open = (centre.unwrap_or(Digits::NONE), around.unwrap_or(0.0));
+            out.insert((definition, k), open);
+        }
+    }
+    out
+}
+
+/// The box about bodies, and how far the digits of their places leave open where these are, mm.
+type Boxed = (Extent3d, f64);
+
 /// What the items an aspect names add up to.
 #[derive(Clone, Copy)]
 #[allow(clippy::large_enum_variant)] // a plain `Copy` value, one for each aspect answered for
 enum Named {
     /// Bodies of a part: their solids, their sheets, and the box about them.
-    Bodies([Totals; 2], Result<Extent3d, Why>),
+    Bodies([Totals; 2], Result<Boxed, Why>),
     /// The area of faces, the first of which is `item`.
     Faces { item: u64, area: Result<f64, Why> },
     /// The length of edges, the first of which is `item`.
@@ -187,6 +236,8 @@ struct Comparison<'a> {
     /// The first of the caller's parts for each definition.
     parts: BTreeMap<u64, PartRead<'a>>,
     placed: Option<Placed<'a>>,
+    /// What the digits of the mapped items leave open.
+    open: BTreeMap<(u64, usize), Open>,
     /// Why the solids (`false`) or sheets of a definition's own shape are not all in the tree,
     /// where they are not.
     lacking: BTreeMap<(u64, bool), Why>,
@@ -205,7 +256,7 @@ struct Comparison<'a> {
     /// What each aspect answered for names.
     named: BTreeMap<u64, Named>,
     /// The box about each definition's own bodies.
-    boxed: BTreeMap<u64, Result<Extent3d, Why>>,
+    boxed: BTreeMap<u64, Result<Boxed, Why>>,
     /// The items the file hides, once a part's box is asked for.
     hidden: Option<BTreeSet<u64>>,
     /// The names of the parts, occurrences and aspects answered for.
@@ -233,11 +284,14 @@ impl<'a> Comparison<'a> {
                 }
             });
         }
+        let placed = found.tree.map(|tree| Placed::new(ex, tree));
+        let of = placed.as_ref().zip(found.tree);
         Self {
             ex,
             found,
+            open: of.map_or_default(|(placed, tree)| open(placed, tree, &found, &parts)),
             parts,
-            placed: found.tree.map(|tree| Placed::new(ex, tree)),
+            placed,
             lacking: found.tree.map_or_default(lacking),
             dangling: found.tree.map_or_default(dangling),
             placing: found.tree.map_or_default(placing),
@@ -299,8 +353,9 @@ impl<'a> Comparison<'a> {
         let (ex, items, measured) = (self.ex, &part.bodies.items, self.found.measured);
         let lacks = self.lacking.get(&(definition, sheets));
         let dangling = self.dangling.get(&definition).copied();
+        let open = |k| self.open.get(&(definition, k)).map(|open| open.0);
         *self.own.entry((definition, sheets)).or_insert_with(|| {
-            match (totals(ex, items, sheets, measured), lacks) {
+            match (totals(ex, items, sheets, measured, open), lacks) {
                 (Totals::Known(_), Some(&why)) => Totals::Unknown(why),
                 (Totals::Known(sum), None) => Totals::Known(Sum { dangling, ..sum }),
                 (own, _) => own,
@@ -346,10 +401,11 @@ impl<'a> Comparison<'a> {
                 length: self.size(&ids),
             },
             Ok(Group::Bodies(ids)) => match self.bodies(aspect, &ids, walk) {
-                Ok(items) => {
+                Ok((definition, items)) => {
                     let of = || items.iter().copied();
-                    let sum = |sheets| totals(self.ex, of(), sheets, self.found.measured);
-                    Named::Bodies([sum(false), sum(true)], self.boxed(of()))
+                    let open = |k| self.open.get(&(definition, k)).map(|open| open.0);
+                    let sum = |sheets| totals(self.ex, of(), sheets, self.found.measured, open);
+                    Named::Bodies([sum(false), sum(true)], self.boxed(definition, of()))
                 }
                 Err(why) => Named::Not(why),
             },
@@ -405,20 +461,19 @@ impl<'a> Comparison<'a> {
         Ok(total)
     }
 
-    /// The body items `ids` of the part whose aspect `#aspect` is: a surface model is its shells
+    /// The part whose aspect `#aspect` is, and the body items `ids` of it: a surface model is its shells
     /// where the caller read those.
     fn bodies(
         &self,
         aspect: u64,
         ids: &BTreeSet<u64>,
         walk: &mut Walk,
-    ) -> Result<Vec<&'a PartItem>, Why> {
+    ) -> Result<(u64, Vec<&'a PartItem>), Why> {
         let shape = items::shape(self.ex, aspect).and_then(|shape| shape_of(self.ex, shape));
-        let part = match shape {
-            Some(On::Part(definition)) => self.parts.get(&definition),
-            _ => return Err(Why::NotOfAPart),
+        let Some(On::Part(definition)) = shape else {
+            return Err(Why::NotOfAPart);
         };
-        let part = part.ok_or(Why::NotRead)?;
+        let part = self.parts.get(&definition).ok_or(Why::NotRead)?;
         let mut out = Vec::new();
         // Many aspects can name one item that became many bodies: each time they are gone through
         // counts.
@@ -450,12 +505,12 @@ impl<'a> Comparison<'a> {
                 return Err(Why::Item { item: id });
             }
         }
-        Ok(out)
+        Ok((definition, out))
     }
 
     /// The box about definition `#definition`'s own `items`: those the file does not hide, as
     /// the practice has it (section 4.11).
-    fn extent(&mut self, definition: u64, items: &'a [PartItem]) -> Result<Extent3d, Why> {
+    fn extent(&mut self, definition: u64, items: &'a [PartItem]) -> Result<Boxed, Why> {
         if let Some(extent) = self.boxed.get(&definition) {
             return *extent;
         }
@@ -468,7 +523,7 @@ impl<'a> Comparison<'a> {
                 .get_or_insert_with(|| presentation(ex).invisible);
             let shown: Vec<&PartItem> =
                 items.iter().filter(|i| !hidden.contains(&i.item)).collect();
-            match (self.boxed(shown), lacks) {
+            match (self.boxed(definition, shown), lacks) {
                 (Ok(_) | Err(Why::NoBodies), Some(why)) => Err(why),
                 (all, _) => all,
             }
@@ -479,15 +534,20 @@ impl<'a> Comparison<'a> {
         extent
     }
 
-    /// The box about `items` of a part.
-    fn boxed(&self, items: impl IntoIterator<Item = &'a PartItem>) -> Result<Extent3d, Why> {
+    /// The box about `items` of the part of definition `#definition`.
+    fn boxed(
+        &self,
+        definition: u64,
+        items: impl IntoIterator<Item = &'a PartItem>,
+    ) -> Result<Boxed, Why> {
         let boxes = self.found.boxes.ok_or(Why::NoBoxes)?;
-        let mut all: Option<Extent3d> = None;
+        let mut all: Option<Boxed> = None;
         for i in items {
             let bodies = |why| Why::Bodies { why, item: i.item };
             let k = i.body.ok_or_else(|| bodies(Unchecked::NotImported))?;
             let one = *boxes.get(&k).ok_or_else(|| bodies(Unchecked::Unmeasured))?;
-            all = Some(all.map_or(one, |all| all.union(one)));
+            let open = self.open.get(&(definition, k)).map_or(0.0, |open| open.1);
+            all = Some(all.map_or((one, open), |(all, most)| (all.union(one), open.max(most))));
         }
         all.ok_or(Why::NoBodies)
     }
@@ -533,12 +593,14 @@ impl<'a> Comparison<'a> {
         let judged = match (kind, value) {
             (Kind::Length, _) => Judged::Skipped(Why::Unsupported),
             (Kind::BoundingBox, Value::Box(stated)) => match extent {
-                Ok(found) => judged_box(stated, found, limits.corner),
+                Ok((found, open)) => {
+                    box_by_digits(judged_box(stated, found, limits.corner), open, 0.0)
+                }
                 Err(why) => Judged::Skipped(why),
             },
             _ => {
                 let size = |sum: &Sum| match extent {
-                    Ok(extent) => diagonal(extent),
+                    Ok((extent, _)) => diagonal(extent),
                     Err(_) if sheets => sum.area.sqrt(),
                     Err(_) => 3.0_f64.sqrt() * cbrt(sum.volume),
                 };
@@ -1001,7 +1063,7 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
                     continue;
                 }
                 if let Ok(Group::Bodies(ids)) = c.group(aspect, &mut walk) {
-                    let items = c.bodies(aspect, &ids, &mut walk).unwrap_or_default();
+                    let (_, items) = c.bodies(aspect, &ids, &mut walk).unwrap_or_default();
                     bodies.extend(items.iter().filter_map(|i| i.body));
                 }
             }

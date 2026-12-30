@@ -8,6 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1995,7 +1996,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
         if shared {
             return Some(b - a);
         }
-        let range = scx_num::extent1d::Extent1d::new(a, b)?;
+        let range = Extent1d::new(a, b)?;
         let bracket = c.length_bracket(range, width).ok()?;
         Some(0.5 * (bracket.lower + bracket.upper))
     };
@@ -2018,7 +2019,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 b - rest
             }
         } else {
-            let range = scx_num::extent1d::Extent1d::new(*a, *b)?;
+            let range = Extent1d::new(*a, *b)?;
             let (start, length) = if link.is_forward() {
                 (*a, rest)
             } else {
@@ -2263,6 +2264,59 @@ pub(crate) fn run_on(
     let mut out = edges.to_vec();
     out.extend(added);
     Ok(Some(out))
+}
+
+/// What a read of all of `curve` is paid with: an enclosure, and a net's points.
+pub(crate) fn read_units(curve: &Curve) -> u64 {
+    let points = match curve {
+        Curve::Nurbs(n) => n.points().len() as u64 / 16,
+        _ => 0,
+    };
+    scx_curve::enclosure_units(curve) + points
+}
+
+/// A share of `interval`, from its start or its `last` end, over which all of `curve` is proved within
+/// `reach` of `at` ([`Curve::stays_within`]), a curve that leaves and comes back too: at least
+/// 63/64 of the longest whose end is, for a curve that only leaves; 0 where none is proved. Each
+/// proof is paid by `pay` before it is tried.
+///
+/// # Errors
+///
+/// `pay`'s, at once.
+pub(crate) fn proved_by<E>(
+    curve: &Curve,
+    interval: Extent1d,
+    last: bool,
+    (at, reach): (Point3, f64),
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<f64, E> {
+    let place = |s: f64| interval.evaluate(if last { 1.0 - s } else { s });
+    let units = read_units(curve);
+    let mut within = |s: f64| {
+        pay(units)?;
+        Ok(curve.point(place(s)).distance(at) <= reach
+            && curve.stays_within(place(0.0), place(s), at, reach))
+    };
+    let mut hi = 1.0;
+    if within(hi)? {
+        return Ok(1.0);
+    }
+    while !within(0.5 * hi)? {
+        hi *= 0.5;
+        if hi <= f64::EPSILON {
+            return Ok(0.0);
+        }
+    }
+    let mut lo = 0.5 * hi;
+    for _ in 0..6 {
+        let mid = 0.5 * (lo + hi);
+        if within(mid)? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 #[cfg(test)]

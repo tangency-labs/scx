@@ -83,19 +83,6 @@ fn valid(row: &[Homogeneous]) -> bool {
     row.iter().all(super::usable)
 }
 
-/// The knots strictly inside the domain with their multiplicities.
-fn interior(space: &KnotVector) -> Vec<(f64, usize)> {
-    let (a, b) = (space.domain().min(), space.domain().max());
-    let mut output: Vec<(f64, usize)> = Vec::new();
-    for &k in space.knots().iter().filter(|k| **k > a && **k < b) {
-        match output.last_mut() {
-            Some((old, count)) if *old == k => *count += 1,
-            _ => output.push((k, 1)),
-        }
-    }
-    output
-}
-
 /// The clamped space of `degree` on `[a, b]` with the interior knots `inside`.
 fn space(
     degree: usize,
@@ -131,7 +118,7 @@ fn compatible(a: &Curve, b: &Curve) -> Result<(KnotVector, [Vec<Homogeneous>; 2]
                 "quad cap opposite sides have incompatible spline degrees",
             ));
         }
-        for (knot, multiplicity) in interior(&row.space) {
+        for (knot, multiplicity) in row.space.interior_breakpoints() {
             if let Some((_, count)) = breaks.iter_mut().find(|(k, _)| *k == knot) {
                 *count = (*count).max(multiplicity);
             } else {

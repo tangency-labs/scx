@@ -4,7 +4,7 @@
 
 use super::{
     Candidate, Curve, EdgeId, EdgeShape, Edges, Extent1d, Extent3d, LocalDefect, LocalError,
-    Point3, Run, VertexId, Work, absent, closure, enclose, extend, nth, pair_places,
+    Placed, Point3, Run, VertexId, Work, absent, closure, enclose, extend, nth, pair_places,
 };
 use crate::replace::restarted;
 use std::collections::BTreeMap;
@@ -47,10 +47,7 @@ pub(super) enum Slide {
 }
 
 /// Where the junctions go, and where earlier closures put theirs.
-pub(super) type Moves<'a> = (
-    &'a BTreeMap<VertexId, Point3>,
-    &'a BTreeMap<VertexId, Point3>,
-);
+pub(super) type Moves<'a> = (&'a BTreeMap<VertexId, Point3>, &'a dyn Placed);
 
 impl Slid {
     /// Whether the two edges are one curve from the junction to its place in `moved`: the
@@ -86,7 +83,7 @@ impl Slid {
         work: &mut Work<'_, '_>,
         runs: &[Run],
         (spokes, riders): (Edges<'_>, Edges<'_>),
-        prior: &BTreeMap<VertexId, Point3>,
+        prior: &dyn Placed,
         corners: &[Point3; 8],
     ) -> Result<Slide, LocalError> {
         let j = nth(runs, self.run)?.junction;

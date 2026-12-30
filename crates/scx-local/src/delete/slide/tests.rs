@@ -39,6 +39,8 @@ pub(in crate::delete) enum Step {
     /// A walk of an interrupted rim, about to pay for its next step with so much work done
     /// ([`super::super::interrupted::pay`]): the caller asks it to stop there.
     Paid(u64),
+    /// [`super::super::pay`] about to charge with so much work done: the caller asks it to stop there.
+    Charged(u64),
 }
 
 /// The errors a call (its stop, by address) is given: the tests beside it read as they are.

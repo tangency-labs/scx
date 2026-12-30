@@ -160,7 +160,14 @@ fn parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms() {
                 let case = format!("{kind} notch {y:?} angle {angle:.4}");
                 let faces = sides(&b);
                 match with_cx(|cx| {
-                    scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx)
+                    scx_offset::draft_faces(
+                        &b,
+                        &faces,
+                        &neutral,
+                        UnitVec3::Z,
+                        scx_local::DraftAngle::FromFace(angle),
+                        cx,
+                    )
                 }) {
                     Err(e) => fails.push(format!("{case}: {e:?}")),
                     Ok(d) => {
@@ -197,9 +204,17 @@ fn parts_drafted_past_a_notch_in_their_rims_build_to_their_closed_forms() {
         let b = less(&part(kind), &notch(10.0));
         let faces = sides(&b);
         for angle in [three, -three] {
-            let d =
-                with_cx(|cx| scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx))
-                    .unwrap_or_else(|e| panic!("{kind} {angle}: {e:?}"));
+            let d = with_cx(|cx| {
+                scx_offset::draft_faces(
+                    &b,
+                    &faces,
+                    &neutral,
+                    UnitVec3::Z,
+                    scx_local::DraftAngle::FromFace(angle),
+                    cx,
+                )
+            })
+            .unwrap_or_else(|e| panic!("{kind} {angle}: {e:?}"));
             assert_eq!(class(&d.body), Class::Solid, "{kind} {angle}");
             let got = vol(&d.body);
             if angle > 0.0 {

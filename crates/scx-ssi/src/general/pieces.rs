@@ -162,6 +162,8 @@ pub(crate) struct SideCells {
     alongs: Vec<OnceLock<Option<AlongPart>>>,
 }
 
+type HullKey = ([SideId; 2], [u64; 4], u64);
+
 /// Each surface's [`SideCells`] over an extent, kept for later pairs (row PF3428): by the
 /// surface's [`SideId`] and the extent's bits.
 #[derive(Debug, Default)]
@@ -191,6 +193,9 @@ pub(crate) struct CellStore {
     /// many pieces of the other face, and whether each is flat was half the cost of those
     /// asks). It depends on the surface and the extent alone, so the bits are those made afresh.
     planes: BTreeMap<(SideId, [u64; 4]), Option<Implicit>>,
+    /// The net's control hull against an analytic form, by both placed
+    /// sides (net first), the net extent and the tolerance, all bitwise.
+    pub(super) hulls: BTreeMap<HullKey, bool>,
 }
 
 impl CellStore {

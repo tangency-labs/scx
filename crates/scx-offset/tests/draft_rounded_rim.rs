@@ -142,9 +142,18 @@ fn drafted_to(b: &Brep, angle: f64, faces: usize) -> Brep {
     let floor = Plane::new(Frame::WORLD);
     let s = side(b);
     let run = || {
-        with_cx(|cx| draft_faces(b, &[s], &floor, UnitVec3::Z, angle, cx))
-            .unwrap()
-            .body
+        with_cx(|cx| {
+            draft_faces(
+                b,
+                &[s],
+                &floor,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromFace(angle),
+                cx,
+            )
+        })
+        .unwrap()
+        .body
     };
     let out = run();
     let again = run();
@@ -201,12 +210,30 @@ fn a_plain_side_still_drafts_as_before() {
         .body;
     let s = side(&b);
     let floor = Plane::new(Frame::WORLD);
-    let ours = with_cx(|cx| draft_faces(&b, &[s], &floor, UnitVec3::Z, 3.0 * DEG, cx))
-        .unwrap()
-        .body;
-    let local = with_cx(|cx| scx_local::draft_faces(&b, &[s], &floor, UnitVec3::Z, 3.0 * DEG, cx))
-        .unwrap()
-        .body;
+    let ours = with_cx(|cx| {
+        draft_faces(
+            &b,
+            &[s],
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(3.0 * DEG),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let local = with_cx(|cx| {
+        scx_local::draft_faces(
+            &b,
+            &[s],
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(3.0 * DEG),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
     assert_eq!(
         scx_record::encode(&ours).unwrap(),
         scx_record::encode(&local).unwrap()
@@ -305,7 +332,16 @@ fn a_radial_hole_in_the_round_is_never_lost() {
         .unwrap()
         .id();
     let floor = Plane::new(Frame::WORLD);
-    let got = with_cx(|cx| draft_faces(&body, &[wall], &floor, UnitVec3::Z, 0.5 * DEG, cx));
+    let got = with_cx(|cx| {
+        draft_faces(
+            &body,
+            &[wall],
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(0.5 * DEG),
+            cx,
+        )
+    });
     if let Ok(got) = got {
         close(
             vol(&got.body),
@@ -348,9 +384,18 @@ fn a_side_drafted_out_under_a_boss_over_its_round_joins_the_boss() {
             .unwrap()
             .id();
         let floor = Plane::new(Frame::WORLD);
-        let out = with_cx(|cx| draft_faces(&b, &[s], &floor, UnitVec3::Z, angle, cx))
-            .unwrap_or_else(|e| panic!("{angle}: {e:?}"))
-            .body;
+        let out = with_cx(|cx| {
+            draft_faces(
+                &b,
+                &[s],
+                &floor,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{angle}: {e:?}"))
+        .body;
         close(vol(&out), rim + boss);
         assert_eq!(out.lumps().count(), lumps, "{angle}");
         let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();

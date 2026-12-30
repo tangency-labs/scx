@@ -52,7 +52,7 @@
 //! Deviations:
 //! - Out-params and `SmStatus` become return values: `angle_between` and
 //!   `ccw_angle_between` return `Result`; `SM_ERR_INVALID_INPUT` is
-//!   [`NumError::InvalidInput`]. `Unitize` is [`Vec2::normalized`], an `Option` of a
+//!   [`crate::error::NumError::InvalidInput`]. `Unitize` is [`Vec2::normalized`], an `Option` of a
 //!   [`UnitVec2`]: `None` where upstream fails (and leaves the vector unchanged), and also
 //!   for a non-finite vector, which upstream "unitizes" to NaN. An overflowing square is
 //!   scaled first.
@@ -75,10 +75,8 @@
 
 use core::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use crate::error::{Invalid, NumError, Result};
+use crate::error::Result;
 use crate::math::{EFF_ZERO, EFF_ZERO_SQ, PI, Vec3};
-use crate::tol;
-use crate::vector3d::{acos as sm_acos, asin as sm_asin, sqrt as sm_sqrt};
 
 /// A 2D displacement or direction (`SmVector2d` in its vector role), such as a step in a
 /// surface's parameters. A position is a [`Point2`].
@@ -420,33 +418,10 @@ impl Vec2 {
     ///
     /// Uses `acos` of the normalised dot product when its square is below `0.81`,
     /// else `asin` of the normalised cross product (more accurate near `0` and `PI`).
-    /// Fails when either vector has squared length within `EFF_ZERO_SQ` of zero.
+    /// Fails for a non-finite component or either squared length within
+    /// `EFF_ZERO_SQ` of zero.
     pub fn angle_between(self, o: Self) -> Result<f64> {
-        let v1_len_sq = self.length_squared();
-        let v2_len_sq = o.length_squared();
-
-        if tol::is_zero_squared(v1_len_sq) || tol::is_zero_squared(v2_len_sq) {
-            return Err(NumError::InvalidInput {
-                operation: "geom::vector2d::Vec2::angle_between",
-                reason: Invalid::ZeroLength,
-            });
-        }
-        let dot_prep = self.dot(o);
-        let dot_sign = if dot_prep < 0.0 { -1.0 } else { 1.0 };
-        let dot_squared = (dot_prep * dot_prep) / v1_len_sq / v2_len_sq;
-        let dot = dot_sign * sm_sqrt(dot_squared);
-
-        if dot_squared < 0.81 {
-            Ok(sm_acos(dot))
-        } else {
-            let cross_prep = self.x * o.y - self.y * o.x;
-            let cross = sm_sqrt((cross_prep * cross_prep) / v1_len_sq / v2_len_sq);
-            Ok(if dot < 0.0 {
-                PI - sm_asin(cross)
-            } else {
-                sm_asin(cross)
-            })
-        }
+        Vec3::from(self).angle_between_for(o.into(), "geom::vector2d::Vec2::angle_between")
     }
 
     /// Counter-clockwise angle from `self` to `o` in radians, in `[0, 2*PI)`
@@ -458,10 +433,20 @@ impl Vec2 {
         let mut ang = self.angle_between(o)?;
         let a = o.max_dimension();
         let b = self.max_dimension();
-        let scaled_zero = EFF_ZERO * (1.0 + if a > b { a } else { b });
-        let cross = self.x * o.y - self.y * o.x;
+        let mut scaled_zero = EFF_ZERO * (1.0 + a.max(b));
+        let mut cross = self.cross(o);
+        if cross.is_nan() || (cross == 0.0 && ang > 0.0 && ang < PI) {
+            // Both products overflowed, or a nonzero sine survived a cross
+            // rounded to zero. Scale the snap threshold with the products.
+            let (s, t) = (crate::dense::unit_scale(b), crate::dense::unit_scale(a));
+            cross = (self * s).cross(o * t);
+            scaled_zero = scaled_zero * s * t;
+        }
         if cross < -2.0 * scaled_zero {
             ang = 2.0 * PI - ang;
+            if ang == 2.0 * PI {
+                return Ok(0.0);
+            }
         } else if cross < 0.0 {
             ang = if ang.abs() < 0.1 { 0.0 } else { PI };
         }
@@ -681,6 +666,7 @@ impl SubAssign<Vec2> for Point2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vector3d::{acos as sm_acos, asin as sm_asin, sqrt as sm_sqrt};
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= EFF_ZERO
@@ -822,6 +808,40 @@ mod tests {
         assert_eq!(x.ccw_angle_between(Vec2::new(-1.0, -1e-13)).unwrap(), PI);
         assert!(x.angle_between(Vec2::ZERO).is_err());
         assert!(Vec2::ZERO.ccw_angle_between(x).is_err());
+    }
+
+    #[test]
+    fn a_clockwise_gap_still_snaps_when_its_cross_rounds_to_zero() {
+        let a = Vec2::new(1e-10, 0.0);
+        let b = Vec2::new(1e-10, -1e-314);
+        assert_eq!(a.cross(b), 0.0);
+        let gap = a.angle_between(b).unwrap();
+        assert!(gap > 0.0);
+        assert_eq!(a.ccw_angle_between(b).unwrap(), 0.0);
+        assert_eq!(b.ccw_angle_between(a).unwrap(), gap);
+    }
+
+    #[test]
+    fn clockwise_turns_wrap_only_when_the_difference_rounds_to_a_full_turn() {
+        let x = Vec2::new(1e4, 0.0);
+        assert_eq!(x.ccw_angle_between(Vec2::new(1e4, -3e-12)).unwrap(), 0.0);
+        // Above the snap threshold, straddle half an ulp of a full turn.
+        let turn = 2.0 * PI;
+        let r = 16384.0;
+        let half = r * (turn - turn.next_down()) / 2.0;
+        let angle = |y: f64| {
+            Vec2::new(r, 0.0)
+                .ccw_angle_between(Vec2::new(r, -y))
+                .unwrap()
+        };
+        assert_eq!(angle(half.next_down()), 0.0);
+        assert_eq!(angle(half), 0.0);
+        assert_eq!(angle(half.next_up()), turn.next_down());
+        // Neither the signed cross nor its two products fit before scaling.
+        let a = Vec2::new(1e200, 1e200);
+        let b = Vec2::new(2e200, 1e200);
+        assert!(a.ccw_angle_between(b).unwrap() > PI);
+        assert!(b.ccw_angle_between(a).unwrap() < PI);
     }
 
     #[test]

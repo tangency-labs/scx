@@ -28,10 +28,11 @@ use scx_surface::Surface;
 
 use super::across_seam::run_on;
 use super::{
-    Bound, Ins, Plan, Run, bound_use, extend, nth, placed, planned_reach, put_run, runs_of,
-    shared_ok, straight,
+    Bound, Ins, Plan, Run, bound_use, extend, nth, planned_reach, put_run, runs_of, shared_ok,
+    straight,
 };
 use crate::error::LocalError;
+use crate::places::Placed;
 use crate::replace::{Work, absent};
 
 /// Plans the closure of cycle `c` where it is one of the two (module docs); `None` for any other.
@@ -194,10 +195,9 @@ fn alone(
     ) else {
         return Ok(None);
     };
-    let prior = placed(plan);
     if top == end.face
         || !matches!(curve, Curve::Circle(_))
-        || [from, to, tip].iter().any(|v| prior.contains_key(v))
+        || [from, to, tip].iter().any(|v| plan.place(*v).is_some())
     {
         return Ok(None);
     }
@@ -330,10 +330,9 @@ fn beside(
     } else {
         return Ok(None);
     };
-    let prior = placed(plan);
     if top == end.face
         || top == other.face
-        || runs.iter().any(|r| prior.contains_key(&r.junction))
+        || runs.iter().any(|r| plan.place(r.junction).is_some())
         || [&sn, &sf, &sc]
             .iter()
             .any(|s| plan.spokes.contains_key(&s.0))
@@ -355,7 +354,7 @@ fn beside(
         return Ok(None);
     };
     let moved: BTreeMap<VertexId, Point3> = [(jf, p), (jc, p)].into();
-    let Some(spokes) = extend(work, &[sf.clone(), sc.clone()], &moved, &prior)? else {
+    let Some(spokes) = extend(work, &[sf.clone(), sc.clone()], &moved, &*plan)? else {
         return Ok(None);
     };
     let mut patch = work.held.curve(&on.curve, on.ivl.min(), on.ivl.max())?;

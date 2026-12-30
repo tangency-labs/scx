@@ -236,11 +236,25 @@ fn a_lumps_sides_close_over_it_beside_another_as_alone() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let what = format!("{name} {angle} {proofs:?}");
                 let offset = with(proofs, |cx| {
-                    scx_offset::draft_faces(&b, &f, &floor, z, angle, cx)
+                    scx_offset::draft_faces(
+                        &b,
+                        &f,
+                        &floor,
+                        z,
+                        scx_local::DraftAngle::FromPull(angle),
+                        cx,
+                    )
                 })
                 .unwrap();
                 let local = with(proofs, |cx| {
-                    scx_local::draft_faces(&b, &f, &floor, z, angle, cx)
+                    scx_local::draft_faces(
+                        &b,
+                        &f,
+                        &floor,
+                        z,
+                        scx_local::DraftAngle::FromPull(angle),
+                        cx,
+                    )
                 })
                 .unwrap();
                 let want = leant(size, angle) + v;
@@ -276,7 +290,7 @@ fn each_lump_drafted_closes_or_keeps_its_top_by_itself() {
         assert_eq!(f.len(), 8);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let done = with(proofs, |cx| {
-                scx_offset::draft_faces(&b, &f, &floor, z, 0.5, cx)
+                scx_offset::draft_faces(&b, &f, &floor, z, scx_local::DraftAngle::FromPull(0.5), cx)
             })
             .unwrap();
             let want = leant(thin, 0.5) + leant(second, 0.5);
@@ -319,7 +333,14 @@ fn a_bars_flat_runs_out_past_its_rim_beside_another_lump_as_alone() {
         assert_eq!(f.len(), 1);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let done = with(proofs, |cx| {
-                scx_offset::draft_faces(&b, &f, &floor, z, -0.3, cx)
+                scx_offset::draft_faces(
+                    &b,
+                    &f,
+                    &floor,
+                    z,
+                    scx_local::DraftAngle::FromPull(-0.3),
+                    cx,
+                )
             })
             .unwrap();
             holds(&done.body, want + v, 4 + n, &format!("{name} {proofs:?}"));
@@ -406,7 +427,14 @@ fn a_draft_keeps_what_lies_loose_in_the_body_or_is_refused() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let draft = |b: &Brep| {
                     with(proofs, |cx| {
-                        scx_local::draft_faces(b, &f, &floor, z, angle, cx)
+                        scx_local::draft_faces(
+                            b,
+                            &f,
+                            &floor,
+                            z,
+                            scx_local::DraftAngle::FromPull(angle),
+                            cx,
+                        )
                     })
                 };
                 let what = format!("{name} {beside} {proofs:?}");
@@ -470,6 +498,9 @@ fn a_bar_drafted_beside_a_lump_lists_an_older_removal_once() {
     let f = sides(&b, 2.9..3.1);
     let floor = Plane::new(at([0.0; 3]));
     let z = Vec3::Z.normalized().unwrap();
-    let done = made(|cx| scx_local::draft_faces(&b, &f, &floor, z, -0.3, cx)).unwrap();
+    let done = made(|cx| {
+        scx_local::draft_faces(&b, &f, &floor, z, scx_local::DraftAngle::FromPull(-0.3), cx)
+    })
+    .unwrap();
     assert_eq!(done.body.removed(), [noted]);
 }

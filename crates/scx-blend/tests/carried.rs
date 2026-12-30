@@ -764,3 +764,208 @@ fn a_turn_that_is_not_known_gives_no_space() {
     };
     assert_eq!(floor.behind_other(10.0), Err(CarryError::Argument));
 }
+
+/// The L of legs 40, 5 thick and 20 wide, 35 of each free beside its inner edge at the origin.
+const WIDE: [[f64; 2]; 6] = [
+    [-5.0, -5.0],
+    [35.0, -5.0],
+    [35.0, 0.0],
+    [0.0, 0.0],
+    [0.0, 35.0],
+    [-5.0, 35.0],
+];
+
+/// Row `PF12316` (#2624): `ask` of the inner edge of `b` as an application makes it that carries
+/// `c`'s face on: the blend on the body with the slab joined on, what it adds cut back to the
+/// face's `free`, joined to `b`. The volume, and whether it shows the warning signs, the carried
+/// face gone and the round rolled off the other one: as `rolled_off_other_face` reads it, and as
+/// the blend's own record says it ([`scx_blend::MadeBlend::OnEdge`]).
+fn carried_on(b: &Brep, c: &CarriedFace, free: f64, ask: &scx_blend::BlendAsk) -> (f64, [bool; 2]) {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let join = |a: &Brep, b: &Brep, op: BooleanOp| {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let merge = scx_brep::op::MergeFaces::AcrossOperandEdges;
+        scx_boolean::boolean_with(a, b, op, merge, &mut cx)
+            .unwrap()
+            .body
+    };
+    let segs = (0..4)
+        .map(|i| {
+            let (p, q) = (c.outline[i], c.outline[(i + 1) % 4]);
+            Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1]))
+        })
+        .collect();
+    let outline = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(c.origin, c.along.cross(c.across), c.along).unwrap();
+    let span = Span::new(mm(c.depth[0]), mm(c.depth[1]));
+    let slab = made::extrude(&outline, &frame, span, &doc).unwrap().body;
+    let on = join(b, &slab, BooleanOp::Union);
+    let edge = edge_at(&on, Point3::new(0.0, 0.0, 10.0));
+    let asks = [scx_blend::BlendAsk {
+        edges: vec![edge],
+        ..ask.clone()
+    }];
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let blended = scx_blend::blend(&on, &asks, &mut cx).unwrap();
+    let rounded = &blended.done.body;
+    let candidates: Vec<_> = blended
+        .made
+        .iter()
+        .flat_map(|m| rounded.face(m.face()).unwrap().uses())
+        .map(|u| (u.face().id(), u.edge().id()))
+        .collect();
+    let other = b
+        .edge(ask.edges[0])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| *f != c.face)
+        .unwrap();
+    let grant = || Budget::new(1_000_000);
+    let rolled = scx_blend::rolled_off_other_face(
+        b,
+        other,
+        rounded,
+        &candidates,
+        c.along,
+        &mut grant(),
+        &stop,
+    )
+    .unwrap();
+    let on_edge =
+        (blended.made.iter()).any(|m| matches!(m.blend(), scx_blend::MadeBlend::OnEdge(_)));
+    let fill = join(rounded, &on, BooleanOp::Subtract);
+    // along the leg: away from the other leg's material
+    let out = c.across * -c.other_side;
+    let kept = cut(&fill, c.origin + out * free, out);
+    let done = join(b, &kept, BooleanOp::Union);
+    let survives =
+        scx_blend::plane_face_survives(&done, c.origin, c.along, c.across, &mut grant(), &stop)
+            .unwrap();
+    let volume = scx_mass::volume(
+        &done,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value;
+    (volume, [rolled && !survives, on_edge && !survives])
+}
+
+/// Row `PF12316` (#2624): the inside of an L whose legs are free for 35 each, blended with either
+/// leg carried on. A round of 35 uses both faces up and is right. At 36 and 40 no ball touches
+/// either face: the blend itself refuses them, and with a leg carried on the ball rolls on the other
+/// leg's far edge, so the body that comes out ends on that edge and stands proud at the other
+/// leg's end. Such a body shows both signs. A chamfer of 36 runs past both ends alike, 1 high at
+/// each, and shows none. At 35.1 the round stands 0.16 degrees off the other leg, less than
+/// the 0.25 `rolled_off_other_face` asks for, and only the blend's record tells it.
+#[test]
+fn a_round_past_both_legs_of_an_l_is_told_after_one_is_carried_on() {
+    use scx_blend::{BlendAsk, Chamfer, Size};
+    use scx_num::fmath;
+    use scx_surface::blend::Section;
+    let b = prism(&WIDE, 20.0);
+    let e = edge_at(&b, Point3::new(0.0, 0.0, 10.0));
+    let round = |r: f64| BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let chamfer = BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(36.0))),
+        section: Section::Chord,
+    };
+    // the area over a leg's 35 under the circle of `r` that touches the leg's plane and passes
+    // through the other leg's far edge
+    let under = |r: f64| {
+        let far = (r * r - (r - 35.0) * (r - 35.0)).sqrt();
+        let g = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+        35.0 * r - (g(far) - g(far - 35.0))
+    };
+    let square = 35.0 * 35.0;
+    for (what, ask, reach, area, signs) in [
+        ("round 35", round(35.0), 35.0, under(35.0), [false; 2]),
+        ("round 35.1", round(35.1), 35.1, under(35.1), [false, true]),
+        ("round 36", round(36.0), 36.0, under(36.0), [true; 2]),
+        ("round 40", round(40.0), 40.0, under(40.0), [true; 2]),
+        // the 36 by 36 triangle less the two of 1 past the legs' ends
+        (
+            "chamfer 36",
+            chamfer,
+            36.0,
+            0.5 * 36.0 * 36.0 - 1.0,
+            [false; 2],
+        ),
+    ] {
+        assert!(area < square, "{what}: {area}");
+        let found = carried(&b, e, reach).unwrap();
+        assert_eq!(found.len(), 2, "{what}");
+        for c in &found {
+            let (volume, told) = carried_on(&b, c, 35.0, &ask);
+            let expected = 7500.0 + 20.0 * area;
+            assert!(
+                (volume - expected).abs() <= 1e-9 * expected,
+                "{what}: {volume} against {expected}"
+            );
+            assert_eq!(told, signs, "{what}, carried along {:?}", c.across);
+        }
+    }
+    for r in [36.0, 40.0] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        assert!(
+            matches!(
+                scx_blend::blend(&b, &[round(r)], &mut cx),
+                Err(scx_blend::InsertError::TooLarge { fits, .. }) if (fits - 35.0).abs() < 1e-9
+            ),
+            "round {r}"
+        );
+    }
+}
+
+/// Row `PF12316` (#2624): the signs alone do not make a body wrong. An L whose legs are free for 35
+/// and `sqrt(1295)`, its inside rounded at 36 with the longer leg carried on: the circle about
+/// `(sqrt(1295), 36)` touches the longer leg exactly at its real end and passes through the shorter
+/// one's far edge. It uses the whole leg and nothing is cut back, so the body is the round asked
+/// for, though the blend itself refuses it and the body shows both signs.
+#[test]
+fn a_round_that_ends_with_the_carried_leg_is_right_and_shows_the_same_signs() {
+    use scx_num::fmath;
+    let w = 1295f64.sqrt();
+    let mut l = WIDE;
+    (l[1][0], l[2][0]) = (w, w);
+    let b = prism(&l, 20.0);
+    let e = edge_at(&b, Point3::new(0.0, 0.0, 10.0));
+    let ask = scx_blend::BlendAsk {
+        edges: vec![e],
+        size: scx_blend::Size::Radius(mm(36.0)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    assert!(matches!(
+        scx_blend::blend(&b, std::slice::from_ref(&ask), &mut cx),
+        Err(scx_blend::InsertError::TooLarge { fits, .. }) if (fits - 35.0).abs() < 1e-9
+    ));
+    let found = carried(&b, e, 36.0).unwrap();
+    let longer = (found.iter())
+        .find(|c| (c.across * -c.other_side).x > 0.5)
+        .unwrap();
+    let (volume, signs) = carried_on(&b, longer, w, &ask);
+    // the legs' section, and the area over the longer leg under the circle
+    let under = 36.0 * w - 0.5 * (w + 1296.0 * fmath::asin(w / 36.0));
+    let expected = 20.0 * (5.0 * (w + 40.0) + under);
+    assert!(
+        (volume - expected).abs() <= 1e-9 * expected,
+        "{volume} against {expected}"
+    );
+    assert_eq!(signs, [true; 2]);
+}

@@ -21,6 +21,7 @@
 //! bounds on each read ([`Face::accuracy`](crate::Face::accuracy)); its edges' and vertices'
 //! own records stay theirs (research 98).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
@@ -28,9 +29,10 @@ use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::cells::{EdgeCells, FaceCells};
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
@@ -361,7 +363,161 @@ pub struct EdgeAdj {
     pub fins: Vec<Fin>,
 }
 
-/// A vertex: its point and accuracy. A write to it resets no cell.
+/// How far the crossing of two cylinder walls runs beside the point where they are also tangent
+/// (#652): the stretch of it that the crossing's node holds lies within [`Self::length`] of
+/// [`Self::at`].
+///
+/// It is a statement of the point and the two walls, and of no body: it is read only where a
+/// vertex still stands at exactly that point and two faces still lie on exactly those walls
+/// ([`Self::is_of`]). So a write that moves the vertex or changes a wall needs to erase nothing,
+/// and a third wall through the vertex never has another pair's run. It is no length the vertex
+/// is off by: [`VertexRecord::accuracy`] says that, and nothing reads a run for it.
+///
+/// That the walls are tangent there is what the op that notes a run found, and no part of the type:
+/// whoever leans on it tests it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrossingRun {
+    at: Point3,
+    walls: [Cylinder; 2],
+    length: Length,
+}
+
+impl CrossingRun {
+    /// The run of `length` beside `at` of the crossing of `walls`. `None` unless the point is
+    /// finite and the length finite and over 0.
+    #[must_use]
+    pub fn new(at: Point3, walls: [Cylinder; 2], length: Length) -> Option<Self> {
+        let holds = at.is_finite() && length.mm().is_finite() && length.mm() > 0.0;
+        holds.then_some(Self { at, walls, length })
+    }
+
+    /// The point the run is beside, as the vertex there has it.
+    #[must_use]
+    pub const fn at(&self) -> Point3 {
+        self.at
+    }
+
+    /// The two walls, in no order that means anything.
+    #[must_use]
+    pub const fn walls(&self) -> [Cylinder; 2] {
+        self.walls
+    }
+
+    /// How far from [`Self::at`] the run reaches.
+    #[must_use]
+    pub const fn length(&self) -> Length {
+        self.length
+    }
+
+    /// Whether the run is of a vertex at `at` and of faces on `walls`, in either order: each
+    /// number equal to the stored one.
+    #[must_use]
+    pub fn is_of(&self, at: Point3, walls: [&Surface; 2]) -> bool {
+        let [Surface::Cylinder(a), Surface::Cylinder(b)] = walls else {
+            return false;
+        };
+        self.at == at && self.of_walls(&[*a, *b])
+    }
+
+    fn of_walls(&self, walls: &[Cylinder; 2]) -> bool {
+        let [a, b] = *walls;
+        self.walls == [a, b] || self.walls == [b, a]
+    }
+}
+
+/// A list of runs, each once for its point and pair of walls: the walls in either order, a zero of
+/// either sign. In the order they were first noted.
+///
+/// A run is looked up by its numbers, so that a list of `n` takes `n log n` comparisons to make.
+#[derive(Debug, Clone, Default)]
+pub struct CrossingRuns {
+    runs: Vec<CrossingRun>,
+    at: BTreeMap<RunKey, usize>,
+}
+
+impl CrossingRuns {
+    /// Notes `run`; where its point and walls have one already that one keeps its place and takes
+    /// the longer of the two lengths. Whether they had none.
+    pub fn note(&mut self, run: CrossingRun) -> bool {
+        use std::collections::btree_map::Entry;
+        match self.at.entry(RunKey::of(&run)) {
+            Entry::Vacant(e) => {
+                e.insert(self.runs.len());
+                self.runs.push(run);
+                true
+            }
+            Entry::Occupied(e) => {
+                if let Some(had) = self.runs.get_mut(*e.get()) {
+                    had.length = had.length.max(run.length);
+                }
+                false
+            }
+        }
+    }
+
+    /// The runs, in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[CrossingRun] {
+        &self.runs
+    }
+}
+
+impl FromIterator<CrossingRun> for CrossingRuns {
+    fn from_iter<I: IntoIterator<Item = CrossingRun>>(runs: I) -> Self {
+        let mut out = Self::default();
+        for r in runs {
+            out.note(r);
+        }
+        out
+    }
+}
+
+/// The numbers two runs share exactly where their points are equal and their walls are, in either
+/// order. All are finite, so equal ones are the same bits but for a zero's sign, which is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunKey([u64; 3], [[u64; 11]; 2]);
+
+impl RunKey {
+    fn of(run: &CrossingRun) -> Self {
+        let word = |x: f64| (x + 0.0).to_bits();
+        let [a, b] = run.walls.map(|c| {
+            let f = c.frame();
+            let (o, x, z) = (f.origin(), f.x().as_vec(), f.z().as_vec());
+            let sense = match c.sense() {
+                Sense::Forward => 0,
+                Sense::Reversed => 1,
+            };
+            let [ox, oy, oz] = [o.x, o.y, o.z].map(word);
+            let [xx, xy, xz] = [x.x, x.y, x.z].map(word);
+            let [zx, zy, zz] = [z.x, z.y, z.z].map(word);
+            let r = word(c.radius().mm());
+            [ox, oy, oz, xx, xy, xz, zx, zy, zz, r, sense]
+        });
+        let at = [run.at.x, run.at.y, run.at.z].map(word);
+        Self(at, if a <= b { [a, b] } else { [b, a] })
+    }
+}
+
+/// How often two keys were compared, for the test of how the work grows.
+#[cfg(test)]
+pub(crate) static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Ord for RunKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        #[cfg(test)]
+        COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (self.0, self.1).cmp(&(other.0, other.1))
+    }
+}
+
+impl PartialOrd for RunKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A vertex: its point and accuracy, and the runs of the crossings tangent there. A write to it
+/// resets no cell.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct VertexRecord {
@@ -369,6 +525,9 @@ pub struct VertexRecord {
     pub point: Point3,
     /// The vertex's recorded accuracy; `None` within the body's resolution.
     pub accuracy: Option<Arc<Recorded>>,
+    /// The runs noted at the vertex, read through [`VertexRecord::crossing_runs`]; `None` for
+    /// nearly every vertex, at 8 bytes.
+    pub(crate) runs: Option<Arc<Vec<CrossingRun>>>,
 }
 
 impl VertexRecord {
@@ -378,7 +537,27 @@ impl VertexRecord {
         Self {
             point,
             accuracy: None,
+            runs: None,
         }
+    }
+
+    /// The runs of the crossings noted at the vertex, in the order they were ([`CrossingRun`]).
+    /// Ask each whether it is of the point and the walls at hand ([`CrossingRun::is_of`]).
+    #[must_use]
+    pub fn crossing_runs(&self) -> &[CrossingRun] {
+        self.runs.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Notes `run` at the vertex beside those it has, as [`CrossingRuns::note`] does. It reads them
+    /// all: for several, make the list and [set](Self::set_crossing_runs) it.
+    pub fn note_crossing_run(&mut self, run: CrossingRun) {
+        let runs = self.crossing_runs().iter().copied().chain([run]);
+        self.set_crossing_runs(runs.collect());
+    }
+
+    /// Makes `runs` the vertex's, in place of those it had.
+    pub fn set_crossing_runs(&mut self, runs: CrossingRuns) {
+        self.runs = (!runs.runs.is_empty()).then(|| Arc::new(runs.runs));
     }
 }
 

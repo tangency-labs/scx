@@ -27,7 +27,7 @@
 //! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
-//! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
+//! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, a line generator's exact root, or the nearest point of a spline generator in a half-plane of the axis) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
 //! | line on a procedural revolution of a line (the generator turned: a hyperboloid's or cone's ruling) | [`Line2`]: `u` fixed, `v` affine in `t` (row PF1135) |
 //! | line on a ruling of a screw wall of a line (an end ruling, or the one between the ends it can lie on) | [`Line2`]: `u` fixed at the net's parameter of the ruling's angle, `v` affine in `t` (row PF1684) |
 //!
@@ -3389,7 +3389,7 @@ fn on_revolution(
             let (o, z) = (r.origin(), r.axis().as_vec());
             let h = (c.frame().origin() - o).dot(z);
             let rho = c.radius().mm();
-            rim_params(r, h, rho).into_iter().find_map(|v| {
+            let held = |v: f64| {
                 // The generator's point at `v` is the surface's at `u = 0`.
                 let w = s.point(Point2::new(0.0, v)) - o;
                 let rg = w - z * w.dot(z);
@@ -3404,7 +3404,11 @@ fn on_revolution(
                     z,
                 };
                 parallel(c, &axes, over, TURN, window, |_, _| v, NEAR)
-            })
+            };
+            let ends = [r.range().min(), r.range().max()];
+            ends.into_iter()
+                .find_map(held)
+                .or_else(|| rim_params(r, h, rho).into_iter().find_map(held))
         }
         Curve::Line(l) => turned_generator(l, r, points, window),
         _ => None,
@@ -3772,19 +3776,21 @@ fn conic_copy(
         .map(Curve2::AngleLine)
 }
 
-/// The generator parameters a rim at height `h` and radius `rho` about the axis may be at:
-/// the range's ends (a revolved sheet's rims), and for a line generator the exact roots
-/// (a rim cut across the face): the height's root for a generator steeper than it is wide,
-/// else the radius's two roots. For a NURBS generator of degree 2 at most (the exact spline
-/// of a parabola or hyperbola profile, `scx_step`'s open conics) the height's roots in
-/// closed form, span by span ([`span_heights`]). For a conic generator `g + a cos t + b sin
+/// The generator parameters inside its range that a rim at height `h` and radius `rho` about the
+/// axis may be at (a rim cut across the face; the range's own ends, a revolved sheet's rims, are
+/// the caller's). For a line generator the exact roots: the height's root for a generator steeper
+/// than it is wide, else the radius's two roots. For a NURBS generator of any degree the nearest
+/// point to the rim's place in the generator's half-plane ([`half_plane_foot`], row PF12005): the
+/// height's root is lost or loose where the rim is at the top or bottom of a section, as where the
+/// tips of an elliptic groove stand on the bar's wall. A generator in no half-plane of the axis (a
+/// skew one) has the height's roots instead, in closed form for degree 2 at most, span by span
+/// ([`span_heights`]). For a conic generator `g + a cos t + b sin
 /// t` (its `v` the turn parameter of `t`) the height's roots, `A cos t + B sin t = C`, each
 /// at the turns that fall in the range (row PF4749: a spindle torus's apple, its rim at the
-/// top of its tube, where the two roots meet). A higher-degree generator's rims inside the
-/// range have no closed root here. The caller checks each candidate's point.
+/// top of its tube, where the two roots meet). The caller checks each candidate's point.
 fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
     let range = r.range();
-    let mut out = vec![range.min(), range.max()];
+    let mut out = Vec::new();
     let (o, z) = (r.origin(), r.axis().as_vec());
     let (g, d) = match r.generator() {
         Generator::Line {
@@ -3792,7 +3798,10 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
             direction: d,
         } => (g, d),
         Generator::Nurbs(n) => {
-            out.extend(span_heights(&n, h + o.to_vec().dot(z), z));
+            match half_plane_foot(r, &n, [rho, h]) {
+                Some(v) => out.push(v),
+                None => out.extend(span_heights(&n, h + o.to_vec().dot(z), z)),
+            }
             return out;
         }
         Generator::Conic { origin, a, b } => {
@@ -3820,6 +3829,24 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
         }
     }
     out
+}
+
+/// The parameter in `r`'s range where its generator `n` comes nearest the place at radius `rho` and
+/// height `h` in its own half-plane of the axis; `None` for a generator that leaves that half-plane
+/// by more than its rounding, and where the search ends without a foot.
+// perf: one certified foot on a curve per rim inside the range, a few microseconds, in place of a
+// fitted pcurve and its gap search.
+fn half_plane_foot(r: &Revolution, n: &Arc<NurbsCurve<3>>, [rho, h]: [f64; 2]) -> Option<f64> {
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    // A stored point rounds by its coordinates' size.
+    let most = |m: f64, x: &f64| m.max(x.abs());
+    let far = n.points().iter().flatten().fold(0.0_f64, most);
+    let g = r.half_plane(n, 64.0 * f64::EPSILON * (far + o.to_vec().length()))?;
+    let (mut budget, stop) = (Budget::new(ISO_BUDGET), Stop::new());
+    Curve::Nurbs(Arc::clone(n))
+        .invert_within(o + z * h + g * rho, Some(&r.range()), &mut budget, &stop)
+        .ok()
+        .map(|found| found.foot().at)
 }
 
 /// The turn parameters in `range` where the conic `w + a cos t + b sin t` (`w` from the

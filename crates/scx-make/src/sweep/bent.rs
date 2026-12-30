@@ -58,7 +58,9 @@ use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
+use super::walls::crossing::Asks;
 use super::walls::{SweepFaces, reach};
+use super::within::{Within, part};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
@@ -2488,7 +2490,7 @@ pub(super) fn plain(
             .iter()
             .map(|(p, _)| *p)
             .collect();
-        let sub = path.alike(&pieces, res)?;
+        let sub = part(path, &pieces, |q| i + q, res)?;
         let f = joints.get(i).map_or(0.0, |(_, f)| *f);
         let st = station(path, f)?;
         let pose = if i == 0 {
@@ -2497,8 +2499,9 @@ pub(super) fn plain(
             Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?
         };
-        let made = super::ends::plain(profile, joins, &pose, &sub, cx)
-            .map_err(|e| super::walls::renamed(e, |k| k + i))?;
+        let stretch = Within::new(path, &sub, i..j);
+        let made =
+            super::ends::plain(profile, joins, &pose, &sub, cx).map_err(|e| stretch.error(e))?;
         groups.push(vec![(
             0,
             Part {
@@ -2524,7 +2527,12 @@ pub(super) fn plain(
                 },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
-                warnings: made.faces.warnings,
+                warnings: made
+                    .faces
+                    .warnings
+                    .into_iter()
+                    .map(|w| stretch.warning(w))
+                    .collect(),
             },
         )]);
         i = j;
@@ -2551,34 +2559,10 @@ pub(super) fn plain(
     // (module `cornered`) meets its own leads. Else, as on an open path, a wall lost is
     // [`Unsupported::CornerWallLost`] (sweep-review-4 (b))
     let bury = |_: usize, _: usize, _: usize| buried;
-    let mut groups = groups
-        .into_iter()
-        .map(|mut group| {
-            group.sort_by_key(|(rank, _)| *rank > 0);
-            let mut acc: Option<Part> = None;
-            for (_, p) in group {
-                acc = Some(match acc {
-                    Some(a) => unite(a, p, &bury, cx)?,
-                    None => p,
-                });
-            }
-            acc.ok_or(MakeError::Defect(Defect::Interval))
-        })
-        .collect::<Result<Vec<Part>, MakeError>>()?;
-    while groups.len() > 1 {
-        let mut next = Vec::with_capacity(groups.len().div_ceil(2));
-        let mut it = groups.into_iter();
-        while let Some(a) = it.next() {
-            match it.next() {
-                Some(b) => next.push(unite(a, b, &bury, cx)?),
-                None => next.push(a),
-            }
-        }
-        groups = next;
-    }
-    let Some(whole) = groups.pop() else {
-        return Err(MakeError::Defect(Defect::Interval));
-    };
+    let mut budget = cx.budget();
+    let whole = in_one(groups, &bury, &mut Asks::new(&mut budget), cx);
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    let whole = whole?;
     let mut walls: Vec<Option<Vec<Vec<Wall>>>> = vec![None; n];
     let lost = |piece| MakeError::Unsupported(Unsupported::CornerWallLost { piece });
     for (i, w) in whole.walls {
@@ -2649,6 +2633,42 @@ pub(super) fn plain(
             warnings,
         },
     })
+}
+
+/// The parts of each group united in turn, a stretch (rank 0) first, and then the groups, neighbours
+/// first. `asks` pays for reading where their faces went.
+fn in_one(
+    groups: Vec<Vec<(u8, Part)>>,
+    bury: &dyn Fn(usize, usize, usize) -> bool,
+    asks: &mut Asks<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Part, MakeError> {
+    let mut groups = groups
+        .into_iter()
+        .map(|mut group| {
+            group.sort_by_key(|(rank, _)| *rank > 0);
+            let mut acc: Option<Part> = None;
+            for (_, p) in group {
+                acc = Some(match acc {
+                    Some(a) => unite(a, p, bury, asks, cx)?,
+                    None => p,
+                });
+            }
+            acc.ok_or(MakeError::Defect(Defect::Interval))
+        })
+        .collect::<Result<Vec<Part>, MakeError>>()?;
+    while groups.len() > 1 {
+        let mut next = Vec::with_capacity(groups.len().div_ceil(2));
+        let mut it = groups.into_iter();
+        while let Some(a) = it.next() {
+            match it.next() {
+                Some(b) => next.push(unite(a, b, bury, asks, cx)?),
+                None => next.push(a),
+            }
+        }
+        groups = next;
+    }
+    groups.pop().ok_or(MakeError::Defect(Defect::Interval))
 }
 
 #[cfg(test)]

@@ -97,8 +97,8 @@ pub use pinch::{Pinch, pinched};
 pub use proof::{Contacts, ContractProof};
 pub use query::CellSides;
 pub use record::{
-    EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, MadeOver,
-    RegionRecord, ShellRecord, UseGeom, VertexRecord,
+    CrossingRun, CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin,
+    LoopRecord, MadeOver, RegionRecord, ShellRecord, UseGeom, VertexRecord,
 };
 pub use since::Since;
 pub use use_proof::{OnSurface, UseProof};

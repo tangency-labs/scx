@@ -337,11 +337,13 @@ pub(crate) fn plan(
 /// at `at`. Each such pair is closed: the two uses leave the wall, the first edge takes the
 /// second's place on its ridge face (an edge `L`/`T` again, the ridge carried on), and the
 /// second edge and its far vertex merge into the first's. `None` where there is no such
-/// pair, or the closed body does not finish.
+/// pair, or the closed body does not finish, or `look` answers `None`: it is asked before each
+/// vertex merged and before each run of a crossing read there.
 pub(crate) fn closed_at_pinch(
     body: &Brep,
     at: Point3,
     doc: scx_brep::Document,
+    look: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Brep, scx_brep::Changes)> {
     let tol = body.resolution().approx().mm();
     let near = |p: Point3, q: Point3| (p - q).length() <= tol;
@@ -425,7 +427,7 @@ pub(crate) fn closed_at_pinch(
             }
         }
         d.merge_edge(eb, ea)?;
-        d.merge_vertex(vb, va)?;
+        (d.merge_vertices(&[vb], va, &mut || look().ok_or(())).ok())??;
     }
     let (out, changes) = d.finish(&doc).ok()?;
     Some((out, changes))

@@ -1226,6 +1226,49 @@ impl Curve {
         _budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        self.path_within(other, from, to, radius, &mut || Ok(stop.check()?))
+    }
+
+    /// [`Self::proved_along`] with its work paid before it is done: the first read of both curves,
+    /// of all their points, weights and knots where they are NURBS, then for every piece one
+    /// enclosure of each ([`enclosure_units`](crate::enclosure_units)). For a caller whose budget
+    /// must end it; the answer is the same.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`] before that read and between pieces.
+    pub fn proved_along_paid(
+        &self,
+        other: &Self,
+        from: [f64; 2],
+        to: [f64; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = enclosure_units(self) + enclosure_units(other);
+        let stored = |c: &Self| match c {
+            Self::Nurbs(n) => (n.points().len() + n.knots().len()) as u64 / 16,
+            _ => 0,
+        };
+        // two curves on one basis are compared whole before the first piece, and may be proved so
+        stop.check()?;
+        budget.charge(units + stored(self) + stored(other))?;
+        self.path_within(other, from, to, radius, &mut || {
+            stop.check()?;
+            Ok(budget.charge(units)?)
+        })
+    }
+
+    /// The proof of [`Self::proved_along`], `each` asked before every piece.
+    fn path_within(
+        &self,
+        other: &Self,
+        from: [f64; 2],
+        to: [f64; 2],
+        radius: f64,
+        each: &mut impl FnMut() -> Result<(), CurveError>,
+    ) -> Result<bool, CurveError> {
         let [s0, s1] = from;
         let [e0, e1] = to;
         if !([s0, s1, e0, e1, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
@@ -1265,7 +1308,7 @@ impl Curve {
         let mut stack = vec![(node(0.0, from), node(1.0, to))];
         let mut pieces = 0_usize;
         while let Some((n0, n1)) = stack.pop() {
-            stop.check()?;
+            each()?;
             if !(n0.below <= radius && n1.below <= radius) {
                 return Ok(false);
             }
@@ -1835,9 +1878,23 @@ impl Curve {
     /// the bound is not finite.
     #[must_use]
     pub fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64> {
-        let (points, rounding) = hull_points(self, a, b)?;
-        let d = farthest(&points, rounding, p, q);
-        d.is_finite().then_some(d)
+        // A clamped span can now have much smaller rounding than its
+        // clipped neighbour. As in near_segment, apply each piece's
+        // rounding only to its own hull, then take the maximum.
+        let cuts = hull_breaks(self, a, b)?;
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        let mut points = Vec::new();
+        let mut bound = 0.0_f64;
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            points.clear();
+            let rounding = append_piece(&mut points, self, x, y)?;
+            let d = farthest(&points, rounding, p, q);
+            if !d.is_finite() {
+                return None;
+            }
+            bound = bound.max(d);
+        }
+        Some(bound)
     }
 
     /// [`Self::farthest_from_segment`] where that is at most `radius`, a piece whose hull reaches

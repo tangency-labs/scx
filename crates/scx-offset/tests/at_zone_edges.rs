@@ -140,7 +140,16 @@ fn a_rib_drafted_to_a_top_the_zone_wide_builds_decided_or_refuses() {
         let angle = base + f64::from(j) * 2.5e-16;
         for sign in [1.0, -1.0] {
             let case = format!("j {j} sign {sign}");
-            match with_cx(|cx| draft_faces(&body, &walls, &floor, UnitVec3::Z, sign * angle, cx)) {
+            match with_cx(|cx| {
+                draft_faces(
+                    &body,
+                    &walls,
+                    &floor,
+                    UnitVec3::Z,
+                    scx_local::DraftAngle::FromPull(sign * angle),
+                    cx,
+                )
+            }) {
                 Ok(done) => {
                     decided(&case, &done.body);
                     assert_eq!(done.body.faces().len(), 10, "{case}");

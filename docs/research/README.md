@@ -136,3 +136,4 @@ names one by its slug, `bug:slug`.
 - [116-idler-density.md](116-idler-density.md) checks a three-load topology optimization fixture and compares its expanded density contour with a metered external grid and min/max pyramid.
 - [117-step-corpus.md](117-step-corpus.md) measures signed-distance coverage, work and time on the STEP test files, sorts the undecided calls by reason and compares the answers with an independent reader.
 - [118-pcurve-writers.md](118-pcurve-writers.md) checks unmarked pcurves on six bodies and locates two gaps on the axis of a screw.
+- [119-comparisons-with-the-resolution.md](119-comparisons-with-the-resolution.md) lists every comparison with the resolution in scx-boolean, what each decides and how it reads a length of exactly the resolution, and where the crates it calls make the comparison.

@@ -12,6 +12,8 @@ use super::{
 };
 use core::f64::consts::{PI, TAU};
 use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::tol::{least_apart_along, rounding_along};
 use std::collections::btree_map::Entry;
 
 /// The closure, or `None` where the gap is not such a rim. A refusal met on the way is `None`
@@ -183,19 +185,7 @@ fn closed(
     let Some((len, along)) = rest else {
         return Ok(None);
     };
-    // Where the closures before this one put the dividers' other ends: those alone, not every
-    // place of the plan, which a body with many such cuts would copy for each.
-    let mut before = BTreeMap::new();
-    for (id, _) in &spokes {
-        let e = body.edge(*id).ok_or_else(|| absent((*id).into()))?;
-        for v in e.geometry().ends {
-            let of = plan.merges.get(&v).filter(|s| plan.points.contains_key(s));
-            if let Some(p) = plan.points.get(of.unwrap_or(&v)) {
-                before.insert(v, *p);
-            }
-        }
-    }
-    let Some(trimmed) = extend(work, &spokes, &moved, &before)? else {
+    let Some(trimmed) = extend(work, &spokes, &moved, &*plan)? else {
         return Ok(None);
     };
     let mut edges: Vec<Option<(Curve, super::Extent1d, [VertexId; 2])>> = Vec::new();
@@ -298,13 +288,9 @@ fn closed(
 fn core(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
-    side: FaceId,
+    axis: Frame,
+    mut lo: f64,
 ) -> Result<Option<super::mouths::Core>, LocalError> {
-    let Surface::Cylinder(c) = work.surface_of(side)? else {
-        return Ok(None);
-    };
-    let axis = *c.frame();
-    let mut lo = c.radius().mm();
     let zone = work.res.zone().mm();
     let apart = |b: &super::Extent3d, o: Point3| {
         let x = (b.x_min() - o.x).max(o.x - b.x_max()).max(0.);
@@ -400,7 +386,7 @@ fn core(
 
 /// Pays a unit for the next edge or use of a walk and asks whether to stop, before it is read: a
 /// spent budget is passed by no more than the unit that ran out.
-fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
+pub(super) fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
     #[cfg(test)]
     {
         use super::slide::tests::{Step, enter};
@@ -431,7 +417,7 @@ fn pay_curve(work: &mut Work<'_, '_>, shape: &EdgeShape) -> Result<(), LocalErro
 
 /// Pays for what a box of the face `f` made for the heal reads: each use, its edge's control
 /// points and those of the face's own surface.
-fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+pub(super) fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
     for u in face.uses() {
         pay(work)?;
@@ -957,9 +943,172 @@ pub(super) fn rim(
         }
     }
     if added.core.is_none() {
-        added.core = core(work, faces, id)?;
+        let wall = match work.surface_of(id)? {
+            Surface::Cylinder(c) => Some((*c.frame(), c.radius().mm())),
+            _ => None,
+        };
+        if let Some((axis, radius)) = wall {
+            added.core = core(work, faces, axis, radius)?;
+        }
     }
     Ok(())
+}
+
+/// The circles of the edges of `cycle`, where they all lie on one: equal radii, and centres no
+/// farther apart than the resolution. `None` for any other loop.
+fn one_circle(
+    work: &Work<'_, '_>,
+    cycle: &[super::Bound],
+) -> Result<Option<Vec<scx_curve::Circle>>, LocalError> {
+    let mut found: Vec<scx_curve::Circle> = Vec::with_capacity(cycle.len());
+    for (c, _) in super::bound_curves(work.body, cycle)? {
+        let Curve::Circle(c) = c else {
+            return Ok(None);
+        };
+        if let Some(first) = found.first()
+            && (first.radius() != c.radius()
+                || first.frame().origin().distance(c.frame().origin()) > work.res.zone().mm())
+        {
+            return Ok(None);
+        }
+        found.push(c);
+    }
+    Ok((!found.is_empty()).then_some(found))
+}
+
+/// Whether the circle `rim` goes round `lip`, both square to `n`, at least the resolution off it
+/// everywhere.
+///
+/// What is wide enough by the numbers is, wherever it stands. Only a ring that comes out a little
+/// under the resolution may be one of exactly that, rounded: by the two radii, and by the places of
+/// the two centres as far as those part in the plane. How far out the ring stands along `n` counts for
+/// neither, nor does how far out it stands at all where the centres are the same.
+fn goes_round(
+    res: super::Resolution,
+    rim: &scx_curve::Circle,
+    lip: &scx_curve::Circle,
+    n: Vec3,
+) -> bool {
+    let (o, m) = (rim.frame().origin(), lip.frame().origin());
+    let place = |p: Point3| super::exact(p - Point3::ORIGIN);
+    let off = super::off_axis(place(m) - place(o), super::exact(n));
+    let width = Ivl::from(rim.radius().mm()) - Ivl::from(lip.radius().mm()) - off;
+    let zone = res.zone().mm();
+    if width.lo >= zone {
+        return true;
+    }
+    let radii = 2.0 * rounding_along(Vec3::X, [rim.radius().mm(), 0., 0.]).mm();
+    // rounding explains no more than the centres part (and none of centres that are the same, whose
+    // direction is no number)
+    let at = [(o.x, m.x), (o.y, m.y), (o.z, m.z)].map(|(s, t)| s.abs().max(t.abs()));
+    let part = m - o;
+    let across = part - n * part.dot(n);
+    let centres = (2.0 * rounding_along(across, at).mm()).min(off.hi);
+    let rounded = radii + centres;
+    rounded < zone / 16.0 && width.lo >= zone - rounded
+}
+
+/// A closed recess can split a flat into a surrounding face and an island.
+/// Replace the surrounding face's hole by the island's outer rim, reversed.
+/// The usual same-support merge then removes that divider, retaining the
+/// island's other loops, their edges and the provenance of both faces.
+pub(super) fn nested(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    hole: &[super::Bound],
+    island: &[super::Bound],
+    plan: &mut Plan,
+) -> Result<Option<Reach>, LocalError> {
+    let a = *nth(hole, 0)?;
+    let b = *nth(island, 0)?;
+    let body = work.body;
+    let (Surface::Plane(p), Surface::Plane(q)) =
+        (work.surface_of(a.face)?, work.surface_of(b.face)?)
+    else {
+        return Ok(None);
+    };
+    // Imported parallel planes may name different points on the same
+    // support. Bound the separation exactly along their common normal.
+    // A step of exactly the resolution is a step and stays; only what
+    // is under it is one plane rounded apart.
+    let n = p.frame().z().as_vec();
+    let gap = super::dot_from(p.frame(), q.frame().origin());
+    if a.face == b.face
+        || p.frame().z() != q.frame().z()
+        || gap.sign() != 0 && {
+            let (o, m) = (p.frame().origin(), q.frame().origin());
+            let at = [(o.x, m.x), (o.y, m.y), (o.z, m.z)].map(|(s, t)| s.abs().max(t.abs()));
+            let Some(least) = least_apart_along(work.res, n, at) else {
+                return Ok(None);
+            };
+            let least = scx_num::expansion::Expansion::of(least.mm());
+            gap.sub(&least).sign() >= 0 || gap.add(&least).sign() <= 0
+        }
+        || super::out_reversed(body, a.face)? != super::out_reversed(body, b.face)?
+    {
+        return Ok(None);
+    }
+    for _ in hole.iter().chain(island) {
+        pay(work)?;
+    }
+    let (Some(rims), Some(lips)) = (one_circle(work, hole)?, one_circle(work, island)?) else {
+        return Ok(None);
+    };
+    // The island's circle keeps inside the hole's. Centres copied apart by a turn or a move
+    // count for what they part, and an island off the hole's middle is one too.
+    let base = nth(&lips, 0)?;
+    let at = |c: &scx_curve::Circle| super::exact(c.frame().origin() - Point3::ORIGIN);
+    // The island's wall and its rim may have rounded apart: the axis is the wall's, which the other
+    // deleted faces are read about, and the radius what of every rim's disc surely goes round it.
+    let edge = bound_use(body, &b)?.edge;
+    let edge = body.edge(edge).ok_or_else(|| absent(edge.into()))?;
+    let mut side = None;
+    for &f in faces {
+        pay(work)?;
+        if edge.fins().any(|x| x.face == f) {
+            side = Some(f);
+            break;
+        }
+    }
+    let axis = match work.surface_of(side.ok_or(super::LocalDefect::Boundary)?)? {
+        Surface::Cylinder(c) => *c.frame(),
+        Surface::Cone(c) => *c.frame(),
+        Surface::Torus(t) => *t.frame(),
+        _ => *base.frame(),
+    };
+    let up = super::exact(axis.z().as_vec());
+    let mut inner = f64::INFINITY;
+    for lip in &lips {
+        let off = super::off_axis(at(lip) - super::exact(axis.origin() - Point3::ORIGIN), up)
+            + super::radial_error(lip.frame(), &axis, lip.radius().mm());
+        inner = inner.min((Ivl::from(lip.radius().mm()) - off).lo);
+        for rim in &rims {
+            pay(work)?;
+            if !goes_round(work.res, rim, lip, n) {
+                return Ok(None);
+            }
+        }
+    }
+    let rec = body
+        .face(a.face)
+        .ok_or_else(|| absent(a.face.into()))?
+        .record();
+    let lp = nth(&rec.loops, a.lp)?;
+    let patch = super::loop_cover(body, work.held, &rec.surface, lp)?;
+    let mut reach = Reach::whole(patch);
+    // What is filled ends at the island's circle on the flats and at the deleted faces below them.
+    reach.core = core(work, faces, axis, inner)?;
+    let edit = plan.edits.entry((a.face, a.lp)).or_default();
+    edit.out.extend(hole.iter().map(|x| x.pos));
+    let back = edit.new.entry(a.pos).or_default();
+    for x in island.iter().rev() {
+        let u = bound_use(body, x)?;
+        back.push((Ins::Old(u.edge), u.sense.reversed()));
+        plan.kept.insert(u.edge);
+    }
+    plan.touched.insert(a.face);
+    plan.fuse.push((a.face, b.face));
+    Ok(Some(reach))
 }
 
 #[cfg(test)]
@@ -1348,6 +1497,60 @@ mod tests {
         for at in [0, 700, 1001] {
             assert!(matches!(run(2000, Some(at)), (Err(LocalError::Stopped), u) if u == at));
         }
+    }
+
+    /// A rim goes round an island's where it is the resolution off it. A place far out hides none of a
+    /// wide ring, and lends none to a narrow one: only the plane counts, and there only what the centres part.
+    #[test]
+    fn a_ring_s_width_is_read_in_its_plane() {
+        let res = Document::default().resolution();
+        let circle = |o: Point3, n: Vec3, r: f64| {
+            let f = Frame::new(o, n, n.any_perp().as_vec()).unwrap();
+            Circle::new(f, mm(r), Sense::Forward).unwrap()
+        };
+        let slant = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+        for n in [Vec3::Z, slant] {
+            let round = |far: Vec3, by: Vec3, width: f64| {
+                let o = Point3::ORIGIN + far;
+                let (rim, lip) = (circle(o, n, 3.0 + width), circle(o + by, n, 3.0));
+                goes_round(res, &rim, &lip, n)
+            };
+            let x = n.any_perp().as_vec();
+            for far in [0.0, 24.0, 26.0, 27.0, 40.0].map(|e: f64| fmath::exp2(e) - 1.0) {
+                for out in [n * far, x * far] {
+                    let none = Vec3::new(0.0, 0.0, 0.0);
+                    for (width, is) in [
+                        (2.0, true),
+                        (1.02e-5, true),
+                        (1e-5, true),
+                        (9.99e-6, false),
+                        (9.8e-6, false),
+                        (0.0, false),
+                    ] {
+                        assert_eq!(round(out, none, width), is, "{width:e} at {out:?}");
+                    }
+                    // an island off the middle: the near side counts
+                    assert!(round(out, x * 0.5, 0.6) && !round(out, x * 0.5, 0.4));
+                }
+            }
+        }
+        // two centres rounded apart in the plane lend what they part, no more than that
+        let far = fmath::exp2(20.0);
+        let up = |x: f64, r: f64| circle(Point3::new(x, 0.0, 0.0), Vec3::Z, r);
+        let next = far.next_up();
+        let lent = next - far;
+        assert!(lent > 1e-10 && lent < 1e-9);
+        let round = |x: f64, w: f64| goes_round(res, &up(far, 3.0 + w), &up(x, 3.0), Vec3::Z);
+        assert!(round(far, 1e-5) && round(next, 1e-5));
+        assert!(!round(far, 1e-5 - lent) && !round(next, 1e-5 - 2.0 * lent));
+        // and none along the axis
+        let high = |z: f64, r: f64| circle(Point3::new(0.0, 0.0, z), Vec3::Z, r);
+        assert!(!goes_round(
+            res,
+            &high(far, 3.0 + 1e-5 - lent),
+            &high(next, 3.0),
+            Vec3::Z
+        ));
     }
 
     /// The star of a corner is read edge by edge, each paid for, and no farther than the second

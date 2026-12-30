@@ -42,10 +42,25 @@
 //! the pieces are read with their copies a period away, `G` stays narrower than a period
 //! (so no copy overlaps another), and the other chains and touches are met with their
 //! copies too (research 74, the seam loops as built 12-01).
+//!
+//! # A lens cut by a rim (PF11532)
+//!
+//! Where one rim of the net side's extent cuts a loop, a chain is left whose two ends lie on
+//! that rim (or chains, joined across the seams, whose two free ends do: [`rim_loops`]). The
+//! chain and the rim's stretch between its ends bound what the extent holds of the lens, `G`
+//! is clipped at the rim, and the proof is the same: inside, every point is within the
+//! coincidence. The touch is then the lens's deepest point on the rim ([`deepest_on`]), where
+//! the rim's own edge touches the field surface: that edge bounds the next face too, whose
+//! part of the lens is cut by the same rim, and the two parts are one touch. Two rods whose
+//! walls part by less than the resolution at one rod's foot are so read as they are read
+//! where they touch half way up. A chain between two rims stays traced.
+//!
+//! Only the caller's operation says that such a lens goes ([`super::RimCrossing::Gone`]): a
+//! subtraction and a common part leave it out, and a union keeps it as the surfaces' crossing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_algo::bernstein::{Bounded, Half};
+use scx_algo::bernstein::{Bernstein2, Bounded, Half};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -54,6 +69,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs_surface::{ParamAxis, closure};
 use scx_surface::Surface;
 
+use super::feet::Meter;
 use super::field::bounds;
 use super::implicit::Implicit;
 use super::net::Net;
@@ -103,7 +119,28 @@ pub(super) struct Around<'a> {
 pub(super) struct SeamLoop {
     verts: Vec<Point2>,
     members: Vec<usize>,
+    /// The rim that closes the loop, where one does ([`rim_loops`]).
+    rim: Option<Rim>,
 }
+
+/// A rim of the net side's extent that is no seam.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rim {
+    /// The parameter fixed along it: 0 for `u`, 1 for `v`.
+    dir: usize,
+    /// Whether it is the upper one.
+    upper: bool,
+    /// The parameter's value on it.
+    at: f64,
+}
+
+/// A chain's end on a seam's rim: the chain, which end, its point, its port's slack, the
+/// seam's direction and whether the rim is the upper one.
+type SeamEnd = (usize, usize, Point2, f64, usize, bool);
+
+/// Each seam end's one partner on the opposite rim, by chain and end: the partner's chain and
+/// end, the seam's direction, and whether the end asked of is on the upper rim.
+type Partners = BTreeMap<(usize, usize), (usize, usize, usize, bool)>;
 
 impl SeamLoop {
     /// The chains the loop joins.
@@ -217,17 +254,20 @@ pub(super) fn seams(ns: &Surface, ne: &Extent2d, tol: f64) -> [Option<f64>; 2] {
 
 /// The loops of open chains that join across seams: each chain's ends lie on a seam's two
 /// rims, each end meets exactly one end on the opposite rim within the larger of their
-/// ports' slack (`reach`, as `link` joins pieces), and walking the joins comes back to the
+/// ports' slack (`ports`, as `link` joins pieces), and walking the joins comes back to the
 /// first chain's start having crossed each seam as often one way as the other (a loop that
 /// winds about the surface encloses no lens). The rest are left as they are.
+///
+/// One unit for each chain, port, end met and vertex copied, paid before it is read.
 pub(super) fn seam_loops(
     chains: &[Chain],
     ne: &Extent2d,
     seams: [Option<f64>; 2],
-    reach: impl Fn(Point2) -> Option<f64>,
-) -> Vec<SeamLoop> {
+    ports: impl Iterator<Item = (Point2, f64)>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<SeamLoop>, SsiError> {
     if seams.iter().all(Option::is_none) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
     // The seam rim an end lies on: (direction, upper), when it is on exactly one.
@@ -247,47 +287,33 @@ pub(super) fn seam_loops(
         }
         found.filter(|_| count == 1)
     };
-    // (chain, end, point, slack, direction, upper) for every end of an eligible chain.
-    let mut ends = Vec::new();
+    let mut eligible = Vec::new();
     for (i, c) in chains.iter().enumerate() {
+        meter.pay(1)?;
         if c.ends != Some([Open::Rim, Open::Rim]) {
             continue;
         }
-        let (Some(&(a, _)), Some(&(b, _))) = (c.verts.first(), c.verts.last()) else {
-            continue;
-        };
-        let got = [a, b].map(|p| side(p).zip(reach(p)).map(|(s, r)| (p, r, s)));
-        if let [Some(x), Some(y)] = got {
-            for (e, (p, r, (d, up))) in [x, y].into_iter().enumerate() {
+        if let (Some(&(a, _)), Some(&(b, _))) = (c.verts.first(), c.verts.last())
+            && let [Some(x), Some(y)] = [a, b].map(|p| side(p).map(|s| (p, s)))
+        {
+            eligible.push((i, [x, y]));
+        }
+    }
+    if eligible.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reach = slacks(ports, meter)?;
+    // (chain, end, point, slack, direction, upper) for every end of an eligible chain.
+    let mut ends = Vec::new();
+    for (i, found) in eligible {
+        if let [Some(r), Some(s)] = found.map(|(p, _)| reach.get(&bits(p)).copied()) {
+            for (e, ((p, (d, up)), r)) in found.into_iter().zip([r, s]).enumerate() {
                 ends.push((i, e, p, r, d, up));
             }
         }
     }
-    // Each end's one partner on the opposite rim.
-    let mut partner: BTreeMap<(usize, usize), (usize, usize, usize, bool)> = BTreeMap::new();
-    for &(i, e, p, r, d, up) in &ends {
-        let across = |q: Point2| {
-            if d == 0 {
-                (p.y - q.y).abs()
-            } else {
-                (p.x - q.x).abs()
-            }
-        };
-        let found: Vec<_> = ends
-            .iter()
-            .filter(|&&(j, f, q, s, dd, uu)| {
-                (j, f) != (i, e) && dd == d && uu != up && across(q) <= r.max(s)
-            })
-            .collect();
-        if let &[&(j, f, ..)] = found.as_slice() {
-            partner.insert((i, e), (j, f, d, up));
-        }
-    }
-    let mutual = |k: (usize, usize)| {
-        partner
-            .get(&k)
-            .is_some_and(|&(j, f, ..)| partner.get(&(j, f)).is_some_and(|&(i, e, ..)| (i, e) == k))
-    };
+    let partner = partners(&ends, meter)?;
+    let mutual = |k| mutual(&partner, k);
     let mut seen = vec![false; chains.len()];
     let mut out = Vec::new();
     for &(i0, e0, ..) in &ends {
@@ -297,15 +323,12 @@ pub(super) fn seam_loops(
         let (mut cur, mut enter) = (i0, 0_usize);
         // Periods crossed along `u` and `v` so far, up positive.
         let mut wound = [0_i32; 2];
-        let (mut verts, mut members) = (Vec::new(), Vec::new());
+        let mut walk = Vec::new();
         let closed = loop {
-            let Some(c) = chains.get(cur) else {
-                break false;
-            };
+            meter.pay(1)?;
             if let Some(s) = seen.get_mut(cur) {
                 *s = true;
             }
-            members.push(cur);
             let [tu, tv] = [0, 1].map(|d| {
                 let w = wound.get(d).copied().unwrap_or(0);
                 seams
@@ -314,12 +337,7 @@ pub(super) fn seam_loops(
                     .flatten()
                     .map_or(0.0, |p| f64::from(w) * p)
             });
-            let shift = |(p, _): &(Point2, f64)| Point2::new(p.x + tu, p.y + tv);
-            if enter == 0 {
-                verts.extend(c.verts.iter().map(shift));
-            } else {
-                verts.extend(c.verts.iter().rev().map(shift));
-            }
+            walk.push((cur, enter, Vec2::new(tu, tv)));
             let leave = (cur, 1 - enter);
             if !mutual(leave) {
                 break false;
@@ -339,15 +357,226 @@ pub(super) fn seam_loops(
             }
             (cur, enter) = (j, f);
         };
-        if closed && members.len() > 1 {
-            out.push(SeamLoop { verts, members });
+        if closed && walk.len() > 1 {
+            out.push(joined(chains, &walk, None, meter)?);
         }
     }
-    out
+    Ok(out)
+}
+
+/// The loop of the chains of `walk`, each entered by the end named there and moved by its shift, their
+/// vertices paid for before they are copied.
+fn joined(
+    chains: &[Chain],
+    walk: &[(usize, usize, Vec2)],
+    rim: Option<Rim>,
+    meter: &mut Meter<'_>,
+) -> Result<SeamLoop, SsiError> {
+    let mut verts = Vec::new();
+    for &(i, enter, by) in walk {
+        let c = chains.get(i).map_or(&[][..], |c| &c.verts);
+        meter.pay(c.len())?;
+        let shift = |(p, _): &(Point2, f64)| *p + by;
+        if enter == 0 {
+            verts.extend(c.iter().map(shift));
+        } else {
+            verts.extend(c.iter().rev().map(shift));
+        }
+    }
+    Ok(SeamLoop {
+        verts,
+        members: walk.iter().map(|w| w.0).collect(),
+        rim,
+    })
+}
+
+/// A point's bits, which name the port a chain's end stands at.
+fn bits(p: Point2) -> [u64; 2] {
+    [p.x.to_bits(), p.y.to_bits()]
+}
+
+/// The largest slack of the ports at each point.
+fn slacks(
+    ports: impl Iterator<Item = (Point2, f64)>,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeMap<[u64; 2], f64>, SsiError> {
+    let mut out = BTreeMap::new();
+    for (p, s) in ports {
+        meter.pay(1)?;
+        out.entry(bits(p))
+            .and_modify(|most: &mut f64| *most = most.max(s))
+            .or_insert(s);
+    }
+    Ok(out)
+}
+
+/// Each end's one partner on the opposite rim of its seam, within the larger of the two
+/// slacks; an end with none, or with more than one, has no partner.
+///
+/// The ends of each rim are looked up in order along it, so an end meets only those within the largest
+/// slack on the opposite rim, and no more once a second one fits. One unit for each end met.
+fn partners(ends: &[SeamEnd], meter: &mut Meter<'_>) -> Result<Partners, SsiError> {
+    let along = |p: Point2, d: usize| if d == 0 { p.y } else { p.x };
+    let mut rims: BTreeMap<(usize, bool), (Vec<&SeamEnd>, f64)> = BTreeMap::new();
+    for end in ends {
+        meter.pay(1)?;
+        let (on, most) = rims.entry((end.4, end.5)).or_default();
+        on.push(end);
+        *most = most.max(end.3);
+    }
+    for (&(d, _), (on, _)) in &mut rims {
+        on.sort_by(|x, y| along(x.2, d).total_cmp(&along(y.2, d)));
+    }
+    let mut partner = Partners::new();
+    for &(i, e, p, r, d, up) in ends {
+        meter.pay(1)?;
+        let Some((on, most)) = rims.get(&(d, !up)) else {
+            continue;
+        };
+        let (at, far) = (along(p, d), r.max(*most));
+        let first = on.partition_point(|q| at - along(q.2, d) > far);
+        let mut found = None;
+        for &&(j, f, q, s, ..) in on.iter().skip(first) {
+            meter.pay(1)?;
+            let off = along(q, d) - at;
+            if off > far {
+                break;
+            }
+            if (j, f) != (i, e) && off.abs() <= r.max(s) && found.replace((j, f)).is_some() {
+                found = None;
+                break;
+            }
+        }
+        if let Some((j, f)) = found {
+            partner.insert((i, e), (j, f, d, up));
+        }
+    }
+    Ok(partner)
+}
+
+/// Whether `k`'s partner has `k` as its partner.
+fn mutual(partner: &Partners, k: (usize, usize)) -> bool {
+    partner
+        .get(&k)
+        .is_some_and(|&(j, f, ..)| partner.get(&(j, f)).is_some_and(|&(i, e, ..)| (i, e) == k))
+}
+
+/// The chains, joined across the seams as [`seam_loops`] joins them, whose two free ends lie
+/// on one rim of the extent that is no seam: with the rim's stretch between the ends, each is
+/// a loop (module docs, "A lens cut by a rim"). `loops` holds the chains answered already.
+/// Paid as [`seam_loops`] is.
+pub(super) fn rim_loops(
+    chains: &[Chain],
+    loops: &[SeamLoop],
+    ne: &Extent2d,
+    seams: [Option<f64>; 2],
+    ports: impl Iterator<Item = (Point2, f64)>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<SeamLoop>, SsiError> {
+    let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
+    // The one rim an end lies on, and whether it is a seam's.
+    let side = |p: Point2| {
+        let rims = [
+            (p.x, 0, false, ne.x_min()),
+            (p.x, 0, true, ne.x_max()),
+            (p.y, 1, false, ne.y_min()),
+            (p.y, 1, true, ne.y_max()),
+        ];
+        let mut on = rims
+            .into_iter()
+            .filter(|&(x, _, _, b)| at(x, b))
+            .map(|(_, dir, upper, at)| Rim { dir, upper, at });
+        let rim = on.next()?;
+        on.next()
+            .is_none()
+            .then(|| (rim, seams.get(rim.dir).copied().flatten().is_some()))
+    };
+    let mut answered = vec![false; chains.len()];
+    for l in loops {
+        meter.pay(l.members.len())?;
+        for &i in &l.members {
+            if let Some(a) = answered.get_mut(i) {
+                *a = true;
+            }
+        }
+    }
+    let mut on_seams = Vec::new();
+    let mut free: BTreeMap<(usize, usize), Rim> = BTreeMap::new();
+    for (i, (c, answered)) in chains.iter().zip(answered).enumerate() {
+        meter.pay(1)?;
+        if c.ends != Some([Open::Rim, Open::Rim]) || answered {
+            continue;
+        }
+        let (Some(&(a, _)), Some(&(b, _))) = (c.verts.first(), c.verts.last()) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (side(a), side(b)) else {
+            continue;
+        };
+        for (e, (p, (rim, seam))) in [(a, x), (b, y)].into_iter().enumerate() {
+            if seam {
+                on_seams.push((i, e, p, rim));
+            } else {
+                free.insert((i, e), rim);
+            }
+        }
+    }
+    if free.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut across: Vec<SeamEnd> = Vec::new();
+    if !on_seams.is_empty() {
+        let reach = slacks(ports, meter)?;
+        for (i, e, p, rim) in on_seams {
+            if let Some(&r) = reach.get(&bits(p)) {
+                across.push((i, e, p, r, rim.dir, rim.upper));
+            }
+        }
+    }
+    let partner = partners(&across, meter)?;
+    let mut done: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (&(i0, e0), &rim) in &free {
+        meter.pay(1)?;
+        if done.contains(&(i0, e0)) {
+            continue;
+        }
+        let (mut cur, mut enter) = (i0, e0);
+        let mut by = Vec2::ZERO;
+        let mut walk = Vec::new();
+        // Partners are mutual and a free end has none, so no chain is met twice and the walk ends.
+        let last = loop {
+            meter.pay(1)?;
+            walk.push((cur, enter, by));
+            let leave = (cur, 1 - enter);
+            if let Some(&r) = free.get(&leave) {
+                break Some((leave, r));
+            }
+            let Some(&(j, f, d, up)) = partner.get(&leave).filter(|_| mutual(&partner, leave))
+            else {
+                break None;
+            };
+            let period = seams.get(d).copied().flatten().unwrap_or(0.0);
+            let step = if up { period } else { -period };
+            by += if d == 0 {
+                Vec2::new(step, 0.0)
+            } else {
+                Vec2::new(0.0, step)
+            };
+            (cur, enter) = (j, f);
+        };
+        let Some((end, r)) = last else { continue };
+        done.insert(end);
+        if r == rim {
+            out.push(joined(chains, &walk, Some(rim), meter)?);
+        }
+    }
+    Ok(out)
 }
 
 /// For each chain, the net uv of its touch when it is a closed loop proved no deeper than
-/// the coincidence, and the same for each seam loop (module docs); `None` keeps it.
+/// the coincidence, and the same for each seam loop (module docs); `None` keeps it. Each vertex read
+/// and each branch, touch, crossing and piece a loop is held against is paid for ([`one`]).
 pub(super) fn shallow(
     chains: &[Chain],
     loops: &[SeamLoop],
@@ -355,17 +584,22 @@ pub(super) fn shallow(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Lenses, SsiError> {
-    let boxes: Vec<Option<Extent2d>> = chains
-        .iter()
-        .map(|c| Extent2d::hull(c.verts.iter().map(|(uv, _)| *uv)))
-        .collect();
+    let mut boxes: Vec<Option<Extent2d>> = Vec::with_capacity(chains.len());
+    for c in chains {
+        let mut meter = Meter {
+            budget: &mut *budget,
+            stop,
+        };
+        meter.pay(c.verts.len())?;
+        boxes.push(Extent2d::hull(c.verts.iter().map(|(uv, _)| *uv)));
+    }
     let plain = Tiling::plain(around.ne);
     let mut closed = Vec::with_capacity(chains.len());
     for (i, chain) in chains.iter().enumerate() {
         let lens = match boxes.get(i).copied().flatten() {
             Some(b) if chain.ends.is_none() && chain.verts.len() >= 3 && !around.overlaps => {
                 let at = centroid(chain.verts.iter().map(|(uv, _)| *uv));
-                one(&[i], b, at, &boxes, around, &plain, budget, stop)?
+                one(&[i], b, (at, None), &boxes, around, &plain, budget, stop)?
             }
             _ => None,
         };
@@ -377,7 +611,8 @@ pub(super) fn shallow(
         let lens = match (Extent2d::hull(l.verts.iter().copied()), &across) {
             (Some(b), Some(tiling)) if l.verts.len() >= 3 && !around.overlaps => {
                 let at = centroid(l.verts.iter().copied());
-                one(&l.members, b, at, &boxes, around, tiling, budget, stop)?
+                let own = &l.members;
+                one(own, b, (at, l.rim), &boxes, around, tiling, budget, stop)?
             }
             _ => None,
         };
@@ -402,7 +637,8 @@ pub(super) fn open_lens(
         return Ok(false);
     }
     let plain = Tiling::plain(around.ne);
-    Ok(one(own, b, b.mid(), boxes, around, &plain, budget, stop)?.is_some())
+    let at = (b.mid(), None);
+    Ok(one(own, b, at, boxes, around, &plain, budget, stop)?.is_some())
 }
 
 /// The mean of the points.
@@ -413,12 +649,16 @@ fn centroid(pts: impl ExactSizeIterator<Item = Point2>) -> Point2 {
 }
 
 /// The proof for the loop of chains `own` with vertex box `b` and vertex centroid
-/// `centroid`, over the pieces and their copies `tiling` places.
+/// `centroid`, over the pieces and their copies `tiling` places; `rim` closes the loop, where
+/// a rim does, and holds its touch.
+///
+/// What it is held against is looked at one by one, a unit each before it is, whether it meets the
+/// loop or not: the branches' boxes, the touches, the crossings and the pieces.
 #[allow(clippy::too_many_arguments)]
 fn one(
     own: &[usize],
     b: Extent2d,
-    centroid: Point2,
+    (centroid, rim): (Point2, Option<Rim>),
     boxes: &[Option<Extent2d>],
     around: &Around<'_>,
     tiling: &Tiling,
@@ -445,33 +685,48 @@ fn one(
             .iter()
             .any(|&t| moved(o, t).and_then(|o| o.intersect(g_box)).is_some())
     };
-    let alone = boxes
-        .iter()
-        .enumerate()
-        .all(|(j, o)| own.contains(&j) || o.is_none_or(|o| !meets(&o)))
-        && around
-            .near
-            .iter()
-            .all(|n| n.claim == Claim::Slope || !meets(&n.rect));
-    if !alone {
-        return Ok(None);
+    let mut meter = Meter {
+        budget: &mut *budget,
+        stop,
+    };
+    // Its own chains in order, passed as the boxes are.
+    meter.pay(own.len())?;
+    let mut own = own.to_vec();
+    own.sort_unstable();
+    let mut own = own.into_iter().peekable();
+    for (j, o) in boxes.iter().enumerate() {
+        meter.pay(1)?;
+        let mut mine = false;
+        while own.next_if(|&k| k <= j).is_some() {
+            mine = true;
+        }
+        if !mine && o.is_some_and(|o| meets(&o)) {
+            return Ok(None);
+        }
+    }
+    for n in around.near {
+        meter.pay(1)?;
+        if n.claim != Claim::Slope && meets(&n.rect) {
+            return Ok(None);
+        }
     }
     // A proved crossing of the field side's face rim in `G` is a zero of the field there, so
     // the loop (the only zero in `G`) runs through it: the loop crosses that rim, at two
     // places the caller proved farther apart than the reach, and is no one point however
     // shallow (row PF3434). It stays traced, and the face's piece of it is a curve.
-    if around.crossings.iter().any(|&c| {
-        tiling
-            .shifts
-            .iter()
-            .any(|&t| g_box.contains_point(c + t, 0.0))
-    }) {
-        return Ok(None);
+    for &c in around.crossings {
+        meter.pay(1)?;
+        let mut copies = tiling.shifts.iter();
+        if copies.any(|&t| g_box.contains_point(c + t, 0.0)) {
+            return Ok(None);
+        }
     }
     // The pieces (and their copies) over `G`, and whether they cover it.
     let mut fields = Vec::new();
     let mut area = Ivl::from(0.0);
     for (uv, bbox) in around.pieces {
+        budget.charge(1)?;
+        stop.check()?;
         let parts: Vec<(Extent2d, Extent2d, Vec2)> = tiling
             .shifts
             .iter()
@@ -640,7 +895,10 @@ fn one(
     }
     // The touch's uv in the extent: the deepest point moved back from the copy holding it.
     Ok(best.map(|(_, uv)| {
-        let p = deepest(&fields, uv, s, &g_box);
+        let p = match rim {
+            Some(rim) => deepest_on(&fields, rim, b.mid(), s, &g_box),
+            None => deepest(&fields, uv, s, &g_box),
+        };
         let t = fields
             .iter()
             .find(|f| f.uv.contains_point(p, 0.0))
@@ -739,11 +997,55 @@ fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 
     to_uv(at)
 }
 
+/// The place on `rim` where `s g / W^k` is least: from beside `start`, by Newton's method along the
+/// rim, each step read on the piece it stands in, within `G`. (Only chosen here, as
+/// [`deepest`]'s: a step that does not lower it ends it.)
+fn deepest_on(fields: &[Field], rim: Rim, start: Point2, s: f64, g_box: &Extent2d) -> Point2 {
+    let on = |x: f64| match rim.dir {
+        0 => Point2::new(rim.at, x.clamp(g_box.y_min(), g_box.y_max())),
+        _ => Point2::new(x.clamp(g_box.x_min(), g_box.x_max()), rim.at),
+    };
+    // `s g / W^k` at `p`, and the step along the rim to where its slope is 0, as in `deepest`.
+    let read = |p: Point2| -> Option<(f64, f64)> {
+        let f = fields.iter().find(|f| f.uv.contains_point(p, 0.0))?;
+        let (wx, wy) = (f.uv.x_length(), f.uv.y_length());
+        let (x, y) = ((p.x - f.uv.x_min()) / wx, (p.y - f.uv.y_min()) / wy);
+        let r = f.g.f.eval(x, y) / f.wk.f.eval(x, y);
+        let [(g1, g2), (w1, w2)] = [&f.g.f, &f.wk.f].map(|h| {
+            let turn = |h: &Bernstein2| {
+                if rim.dir == 0 {
+                    h.deriv_v()
+                } else {
+                    h.deriv_u()
+                }
+            };
+            let first = turn(h);
+            (first.eval(x, y), turn(&first).eval(x, y))
+        });
+        let len = if rim.dir == 0 { wy } else { wx };
+        Some((s * r, -(g1 - r * w1) / (g2 - r * w2) * len))
+    };
+    let along = |p: Point2| if rim.dir == 0 { p.y } else { p.x };
+    let mut p = on(along(start));
+    let Some((mut low, mut step)) = read(p) else {
+        return p;
+    };
+    for _ in 0..NEWTON {
+        let next = on(along(p) + step);
+        match read(next) {
+            Some((v, d)) if v < low && next != p => (p, low, step) = (next, v, d),
+            _ => break,
+        }
+    }
+    p
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
@@ -756,7 +1058,10 @@ mod tests {
     use scx_surface::{Plane, Surface};
 
     use super::super::implicit::Implicit;
-    use super::{Around, Tiling, one, seams};
+    use super::{
+        Around, Chain, Claim, Meter, Near, Open, SeamLoop, Tiling, one, rim_loops, seam_loops,
+        seams, shallow,
+    };
     use crate::error::SsiError;
 
     const TOL: f64 = 1e-5;
@@ -807,7 +1112,16 @@ mod tests {
         let b = square((d / 0.001).sqrt());
         let plain = Tiling::plain(&ne);
         let own = [Some(b)];
-        one(&[0], b, Point2::ORIGIN, &own, &around, &plain, budget, stop)
+        one(
+            &[0],
+            b,
+            (Point2::ORIGIN, None),
+            &own,
+            &around,
+            &plain,
+            budget,
+            stop,
+        )
     }
 
     /// PF11532: against a plane placed exactly the loop is a touch as soon as it is less deep than the
@@ -839,8 +1153,8 @@ mod tests {
         let stop = Stop::new();
         let mut all = Budget::unlimited();
         assert!(read(5e-6, &quarters, &mut all, &stop).unwrap().is_some());
-        // Two for each of the four, all before the first square.
-        for grant in 0..8 {
+        // Its own chain and the one box, and three for each of the four, all before the first square.
+        for grant in 0..14 {
             let mut short = Budget::new(grant);
             let got = read(5e-6, &quarters, &mut short, &stop);
             assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
@@ -854,18 +1168,258 @@ mod tests {
         // The last quarter missing: known only when the others are made.
         let mut miss = Budget::unlimited();
         assert_eq!(read(5e-6, &quarters[..3], &mut miss, &stop).unwrap(), None);
-        assert_eq!(miss.used(), 6);
+        assert_eq!(miss.used(), 11);
         // A piece past the patch has no net.
         let past = Extent2d::from_bounds(-1.0, -1.0, 1.5, 1.0).unwrap();
         let mut failed = Budget::unlimited();
         assert_eq!(read(5e-6, &[past], &mut failed, &stop).unwrap(), None);
-        assert_eq!(failed.used(), 1);
+        assert_eq!(failed.used(), 4);
         let set = Stop::new();
         set.set();
         let mut stopped = Budget::unlimited();
         let got = read(5e-6, &quarters, &mut stopped, &set);
         assert!(matches!(got, Err(SsiError::Stopped)), "{got:?}");
         assert_eq!(stopped.used(), 1);
+    }
+
+    /// A chain from rim to rim over `pts`.
+    fn open(pts: &[(f64, f64)]) -> Chain {
+        Chain {
+            verts: pts.iter().map(|&(x, y)| (Point2::new(x, y), 0.0)).collect(),
+            ends: Some([Open::Rim, Open::Rim]),
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        }
+    }
+
+    /// The loops of `chains` over the square of half side 1, across its seams along `u` where `seam`
+    /// and then at its rims, as [`traced`](super::super::field::traced) asks for them, every end a port.
+    fn cut_loops(
+        chains: &[Chain],
+        seam: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+        port: impl Fn(),
+    ) -> Result<[usize; 2], SsiError> {
+        let ne = square(1.0);
+        let seams = [seam.then_some(2.0), None];
+        let ports = || {
+            let ends = chains
+                .iter()
+                .flat_map(|c| [c.verts.first(), c.verts.last()]);
+            ends.flatten().map(|v| (v.0, 1e-9)).inspect(|_| port())
+        };
+        let mut meter = Meter { budget, stop };
+        let across = seam_loops(chains, &ne, seams, ports(), &mut meter)?;
+        let at_rims = rim_loops(chains, &across, &ne, seams, ports(), &mut meter)?;
+        Ok([across.len(), at_rims.len()])
+    }
+
+    /// PF11532: the loops cut open are looked for in work that grows as the chains do, every pass of it
+    /// paid for and stopped: loops cut by a rim, chains from rim to rim (none), loops a seam cuts in two,
+    /// loops both cut, and ends on a seam that all fit each other (none).
+    #[test]
+    fn cut_loops_are_found_in_linear_work_and_paid_for() {
+        type Make = fn(f64) -> Vec<Chain>;
+        let kinds: [(Make, bool, [usize; 2]); 5] = [
+            (
+                |x| vec![open(&[(x, -1.0), (x, 0.0), (x + 1e-5, -1.0)])],
+                false,
+                [0, 1],
+            ),
+            (
+                |x| vec![open(&[(x, -1.0), (x, 0.0), (x, 1.0)])],
+                false,
+                [0, 0],
+            ),
+            (
+                |x| {
+                    let half = |u: f64| open(&[(u, x), (0.5 * u, x), (u, x + 1e-5)]);
+                    vec![half(-1.0), half(1.0)]
+                },
+                true,
+                [1, 0],
+            ),
+            (
+                |x| {
+                    let half = |u: f64| open(&[(u, x), (u * (0.5 - 0.4 * x), -1.0)]);
+                    vec![half(-1.0), half(1.0)]
+                },
+                true,
+                [0, 1],
+            ),
+            (
+                |x| {
+                    let half = |u: f64| open(&[(u, 1e-13 * x), (0.5 * u, -1.0)]);
+                    vec![half(-1.0), half(1.0)]
+                },
+                true,
+                [0, 0],
+            ),
+        ];
+        for (k, (make, seam, each)) in kinds.into_iter().enumerate() {
+            let chains = |n: u32| -> Vec<Chain> {
+                (0..n)
+                    .flat_map(|i| make(1.8 * f64::from(i) / f64::from(n) - 0.9))
+                    .collect()
+            };
+            let work = |n: u32| {
+                let mut all = Budget::unlimited();
+                let got = cut_loops(&chains(n), seam, &mut all, &Stop::new(), || ()).unwrap();
+                assert_eq!(got, each.map(|e| e * n as usize), "kind {k}, {n}");
+                all.used()
+            };
+            let (one, two) = (work(1000), work(2000));
+            assert!(
+                two <= 2 * one + 8 && one <= 40_000,
+                "kind {k}: {one}, {two}"
+            );
+            // Every unit is asked for: one short refuses wherever it falls.
+            let few = chains(3);
+            for grant in 0..work(3) {
+                let got = cut_loops(&few, seam, &mut Budget::new(grant), &Stop::new(), || ());
+                assert!(matches!(got, Err(SsiError::Budget(_))), "kind {k}, {grant}");
+            }
+            // A stop set with the last port read for the seams.
+            if seam {
+                let (stop, read) = (Stop::new(), AtomicUsize::new(1));
+                let got = cut_loops(&few, seam, &mut Budget::unlimited(), &stop, || {
+                    if read.fetch_add(1, Ordering::Relaxed) == 2 * few.len() {
+                        stop.set();
+                    }
+                });
+                assert!(matches!(got, Err(SsiError::Stopped)), "kind {k}");
+            }
+        }
+    }
+
+    /// PF11532: what a loop is held against is paid for one by one before it is looked at, also what lies
+    /// clear of it, and a stop is read there: branches, touches, crossings and pieces, of which the last
+    /// meets each loop, or none does. The units are those looked at, one for each loop's own chain, and
+    /// one a vertex.
+    #[test]
+    fn what_a_loop_is_held_against_is_paid_for() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let z = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let form = Implicit::of(&Surface::Plane(Plane::new(z))).unwrap();
+        let (ns, ne) = (bowl(5e-6), square(1.0));
+        let bbox = ns.box_over(ne).unwrap();
+        let touch = |rect: Extent2d| Near {
+            rect,
+            bbox,
+            uv: rect.mid(),
+            depth: 0.0,
+            zeros: None,
+            wide: false,
+            proved: true,
+            rim: false,
+            claim: Claim::Contact,
+        };
+        let far = Extent2d::from_bounds(-0.9, 0.9, 0.9, 0.95).unwrap();
+        let line = Extent2d::from_bounds(-1.0, -0.9989, 1.0, -0.9987).unwrap();
+        for (kind, name) in ["branch", "touch", "crossing", "piece"].iter().enumerate() {
+            // `n` loops at the rim, and `n` of the kind clear of all of them but the last.
+            let run = |n: u32, budget: &mut Budget, stop: &Stop| {
+                let mut chains: Vec<Chain> = (0..n)
+                    .map(|i| 1.8 * f64::from(i) / f64::from(n) - 0.9)
+                    .map(|x| open(&[(x, -1.0), (x, -0.999), (x + 1e-5, -1.0)]))
+                    .collect();
+                let mut paid = Meter {
+                    budget: &mut Budget::unlimited(),
+                    stop: &Stop::new(),
+                };
+                let none = std::iter::empty();
+                let loops = rim_loops(&chains, &[], &ne, [None, None], none, &mut paid).unwrap();
+                assert_eq!(loops.len(), n as usize);
+                let of = |k: usize| if kind == k { n as usize } else { 0 };
+                if kind == 0 {
+                    chains.push(open(&[(-1.0, -0.9988), (1.0, -0.9988)]));
+                }
+                let mut near = vec![touch(far); of(1)];
+                if let Some(last) = near.last_mut() {
+                    *last = touch(line);
+                }
+                // Crossings that lie on no loop, and pieces that cover none.
+                let crossings = vec![Point2::new(0.0, 0.9); of(2)];
+                let pieces = vec![(far, bbox); of(3)];
+                let around = Around {
+                    ns: &ns,
+                    ne: &ne,
+                    form: &form,
+                    pieces: &pieces,
+                    near: &near,
+                    overlaps: false,
+                    tol: TOL,
+                    seams: [None, None],
+                    crossings: &crossings,
+                };
+                let got = shallow(&chains, &loops, &around, budget, stop)?;
+                assert!(got.joined.iter().chain(&got.closed).all(Option::is_none));
+                Ok::<_, SsiError>(())
+            };
+            for n in [3, 40] {
+                let mut all = Budget::unlimited();
+                run(n, &mut all, &Stop::new()).unwrap();
+                let m = u64::from(n);
+                // Three vertices a loop and the line's two; each loop's chain and the loops' boxes.
+                let own = 3 * m + m * (1 + m);
+                let more = if kind == 0 { 2 + m } else { m * m };
+                assert_eq!(all.used(), own + more, "{name}, {n}");
+            }
+            let mut all = Budget::unlimited();
+            run(3, &mut all, &Stop::new()).unwrap();
+            for grant in 0..all.used() {
+                let got = run(3, &mut Budget::new(grant), &Stop::new());
+                assert!(matches!(got, Err(SsiError::Budget(_))), "{name}, {grant}");
+            }
+            let set = Stop::new();
+            set.set();
+            let got = run(3, &mut Budget::unlimited(), &set);
+            assert!(matches!(got, Err(SsiError::Stopped)), "{name}");
+        }
+    }
+
+    /// PF11532: a loop of many chains is told from what lies beside it in work that grows as they do, in
+    /// whatever order it names them, and none of them stands in its way.
+    #[test]
+    fn a_loop_of_many_chains_is_no_obstacle_to_itself() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let z = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let form = Implicit::of(&Surface::Plane(Plane::new(z))).unwrap();
+        let (ns, ne) = (bowl(5e-6), square(1.0));
+        let pieces = [(ne, ns.box_over(ne).unwrap())];
+        let around = Around {
+            ns: &ns,
+            ne: &ne,
+            form: &form,
+            pieces: &pieces,
+            near: &[],
+            overlaps: false,
+            tol: TOL,
+            seams: [None, None],
+            crossings: &[],
+        };
+        let r = (5e-6_f64 / 0.001).sqrt();
+        let work = |n: usize, whole: bool| {
+            let on =
+                |i: usize| scx_num::fmath::sin_cos(i as f64 * core::f64::consts::TAU / n as f64);
+            let at = |i: usize| (r * on(i).1, r * on(i).0);
+            let chains: Vec<Chain> = (0..n).map(|i| open(&[at(i), at(i + 1)])).collect();
+            let ring = SeamLoop {
+                verts: chains.iter().map(|c| c.verts.first().unwrap().0).collect(),
+                members: (usize::from(!whole)..n).rev().collect(),
+                rim: None,
+            };
+            let mut budget = Budget::unlimited();
+            let got = shallow(&chains, &[ring], &around, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(got.joined.len(), 1);
+            assert_eq!(got.joined.iter().all(Option::is_some), whole, "{n}");
+            budget.used()
+        };
+        let (one, two) = (work(1000, true), work(2000, true));
+        assert_eq!(two - one, 4 * 1000, "{one}, {two}");
+        work(1000, false);
     }
 
     /// A square tube of side `sqrt 2` about the z axis, one unit tall: degree 1 round its four

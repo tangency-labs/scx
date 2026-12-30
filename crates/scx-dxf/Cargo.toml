@@ -11,9 +11,9 @@ repository = "https://github.com/tangency-labs/scx"
 include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
-scx-nurbs = { path = "../scx-nurbs", version = "=0.4.0" }
-scx-num = { path = "../scx-num", version = "=0.4.0" }
-scx-planar = { path = "../scx-planar", version = "=0.4.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.5.0" }
+scx-num = { path = "../scx-num", version = "=0.5.0" }
+scx-planar = { path = "../scx-planar", version = "=0.5.0" }
 
 [dev-dependencies]
 scx-base = { path = "../scx-base" }

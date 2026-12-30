@@ -18,7 +18,10 @@
 //! also have a cylinder or cone (a revolved line), so that both supports are straight in the
 //! section. The section's turn `a` must satisfy `2 r cos(a) >= -zone`: each wall's continuation
 //! to the sharp edge is `(r - t) tan(a / 2)`, so this bounds it by the inside radius plus the
-//! zone (`tan(a / 2) <= 1 + zone / (2 r - zone)`; the pin's `inside_round_turn_fits`). The pin
+//! zone (`tan(a / 2) <= 1 + zone / (2 r - zone)`; the pin's `inside_round_turn_fits`). A sharper
+//! turn is taken where that continuation is itself under the zone ([`within_the_zone`]), and only
+//! where the same holds of every corner recognised here: beside one that stays, it stays, and one
+//! that is not recognised has no say. The pin
 //! reads the cosine from the surface's chart in intervals (a cylinder's angular domain, the
 //! exact circle class's Bezier weights); here it is the dot product of the round's unit radial
 //! directions at its two rails in its section (the cylinder's about its axis, the torus's
@@ -63,11 +66,26 @@ pub(crate) fn hair_rounds(
     if opened.is_empty() {
         return Ok(rounds);
     }
+    let (mut within, mut stays) = (Vec::new(), false);
     for face in body.faces() {
         let f = face.id();
-        if !opened.contains(&f) && hair_round(body, f, opened, wall, cx)? {
-            rounds.insert(f);
+        if opened.contains(&f) {
+            continue;
         }
+        match hair_round(body, f, opened, wall, cx)? {
+            Some(Hair::Turns) => {
+                rounds.insert(f);
+            }
+            Some(Hair::Within) => within.push(f),
+            Some(Hair::Stays) => stays = true,
+            None => {}
+        }
+    }
+    // The corners recognised here turn by different angles, so near the limit one may be within the
+    // zone and the next not. Those within go only where none has to stay: a sharp corner beside a
+    // round a hair wide is not built, all of them a hair wide are.
+    if !stays {
+        rounds.extend(within);
     }
     // Only the faces round the whole set grow. A section at the end of another goes with it.
     for &f in &rounds {
@@ -125,6 +143,17 @@ pub(crate) fn hair(radius: f64, wall: f64, zone: f64) -> bool {
     resolved && !scx_blend::radius_supported(residual.hi, zone)
 }
 
+/// What a round as wide as the wall, or a hair wider, leaves of itself in the cavity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hair {
+    /// Its walls turn by no more than the pin's limit: it goes.
+    Turns,
+    /// They turn further, and the corner is within the zone of the round left ([`within_the_zone`]).
+    Within,
+    /// They turn further, and it is not, or that is not decided: the round stays.
+    Stays,
+}
+
 /// Whether face `f` of `body` is a round whose inside round, the shell's wall `wall` in, is
 /// above zero and below the smallest round (module docs; the pin's `small_inside_round`).
 fn hair_round(
@@ -133,33 +162,33 @@ fn hair_round(
     opened: &BTreeSet<FaceId>,
     wall: f64,
     cx: &mut Cx<'_>,
-) -> Result<bool, OffsetError> {
+) -> Result<Option<Hair>, OffsetError> {
     let Some(face) = body.face(f) else {
-        return Ok(false);
+        return Ok(None);
     };
     let surface = face.surface();
     let (radius, sense, straight) = match surface {
         Surface::Cylinder(c) => (c.radius().mm(), c.sense(), true),
         Surface::Torus(t) => (t.minor().mm(), t.sense(), false),
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     let zone = body.resolution().zone().mm();
     if !hair(radius, wall, zone) {
-        return Ok(false);
+        return Ok(None);
     }
     // Convex: the face's outward normal points away from the spine, the surface's natural
     // normal (outward for `Forward`) turned where the material is on the face's front.
     let front_solid = face.shell(FaceSide::Front).region().is_solid();
     let back_solid = face.shell(FaceSide::Back).region().is_solid();
     if front_solid == back_solid || (sense == Sense::Forward) == front_solid {
-        return Ok(false);
+        return Ok(None);
     }
     let chain = match crate::blends::identified(body, f, cx)? {
         Recognised::Found(chain) => chain,
-        Recognised::NotRecognised { .. } => return Ok(false),
+        Recognised::NotRecognised { .. } => return Ok(None),
     };
     let Some(i) = chain.faces().iter().position(|&g| g == f) else {
-        return Ok(false);
+        return Ok(None);
     };
     let kind = if straight {
         RoundKind::Cylinder
@@ -174,22 +203,22 @@ fn hair_round(
             .flatten()
             .is_none_or(|c| (c - radius).abs() > zone)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(supports) = chain.supports().get(i) else {
-        return Ok(false);
+        return Ok(None);
     };
     let [a, z] = supports.iter().copied().collect::<Vec<_>>()[..] else {
-        return Ok(false);
+        return Ok(None);
     };
     if opened.contains(&a) || opened.contains(&z) {
-        return Ok(false);
+        return Ok(None);
     }
     // One rail on each side: the face's edges to its supports.
     let mut rails: Vec<(FaceId, Point3)> = Vec::new();
     for u in face.uses() {
         let Some(edge) = body.edge(u.record().edge) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(g) = edge.fins().map(|x| x.face).find(|&g| g != f) else {
             continue;
@@ -198,35 +227,60 @@ fn hair_round(
             continue;
         }
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return Ok(false);
+            return Ok(None);
         };
         rails.push((g, curve.point(interval.mid())));
     }
     let [(ga, pa), (gz, pz)] = rails[..] else {
-        return Ok(false);
+        return Ok(None);
     };
     if ga == gz {
-        return Ok(false);
+        return Ok(None);
     }
     // Both supports straight in the section: planes on a straight spine; planes, cylinders
     // or cones on a circular one (a revolved line).
     for g in [a, z] {
         let Some(support) = body.face(g) else {
-            return Ok(false);
+            return Ok(None);
         };
         match support.surface() {
             Surface::Plane(_) => {}
             Surface::Cylinder(_) | Surface::Cone(_) if !straight => {}
-            _ => return Ok(false),
+            _ => return Ok(None),
         }
     }
     // The turn fits where the enclosure's low end does; a turn too near the limit to decide
     // is left in place (its round kept, as the pin's `bound.lo >= -tol`).
     let Some(cosine) = section_cosine(surface, pa, pz) else {
-        return Ok(false);
+        return Ok(None);
     };
     let bound = cosine * Ivl::from(2.0 * radius);
-    Ok(bound.is_finite() && bound.lo >= -zone)
+    if !bound.is_finite() {
+        return Ok(None);
+    }
+    Ok(Some(if bound.lo >= -zone {
+        Hair::Turns
+    } else if within_the_zone(radius, wall, cosine, zone) {
+        Hair::Within
+    } else {
+        Hair::Stays
+    }))
+}
+
+/// Whether the inside round left of a round of `radius`, the wall `wall` in, is thinner than the
+/// resolution whole, whatever its turn (cosine `cosine`): each wall runs on to the sharp edge by
+/// `(r - t) tan(a / 2)`, and the round lies between those two runs. Less than the zone, not the
+/// zone itself: exactly the resolution stays. `tan(a / 2)^2` is `(1 - cos a) / (1 + cos a)`.
+///
+/// A wall written exactly as thick as the corner's radius leaves the rounding of that radius
+/// (4e-16 of 2.5, from an arc through three points), and the walls of a triangle turn by more than
+/// the right angle the pin's limit above ends at (row `PF12072`).
+fn within_the_zone(radius: f64, wall: f64, cosine: Ivl, zone: f64) -> bool {
+    let left = Ivl::new(radius, radius).sub_ulp(Ivl::new(wall, wall));
+    let one = Ivl::from(1.0);
+    let run = left * left * (one - cosine);
+    let limit = Ivl::from(zone) * Ivl::from(zone) * (one + cosine);
+    run.is_finite() && limit.is_finite() && run.hi < limit.lo
 }
 
 /// The cosine of the turn of the section between `p` and `q` on a cylinder (about its axis)

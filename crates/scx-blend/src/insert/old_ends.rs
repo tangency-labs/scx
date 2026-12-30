@@ -295,6 +295,7 @@ impl Insert<'_> {
         let into = BTreeMap::from([(gone, keep)]);
         let mut pay = paying(budget, self.stop);
         self.parted_stay_two(&into, &BTreeSet::from([keep]), &mut pay)?;
+        drop(pay);
         if self.opened.contains_key(&gone)
             && let Some(point) = self.draft.vertex(keep).map(Vertex::point)
         {
@@ -306,7 +307,7 @@ impl Insert<'_> {
                 local: None,
             });
         }
-        self.merge_vertex(gone, keep)
+        self.merge_vertex(gone, keep, budget)
     }
 
     /// Makes each new rail end of `met` that stands on an old vertex ([`recipients`]) that vertex,
@@ -396,11 +397,9 @@ impl Insert<'_> {
             }
         }
         for (&end, &w) in &into {
-            pay(1)?;
             self.pass_on(end, w);
-            self.draft
-                .merge_vertex(end, w)
-                .ok_or(InsertError::Rib { vertex: w })?;
+            let one = (self.draft).merge_vertices(&[end], w, &mut || pay(1))?;
+            one.ok_or(InsertError::Rib { vertex: w })?;
         }
         for (w, (off, end)) in stands_off {
             // An accuracy that cannot be held is left as it was, as by `cover_ends`.

@@ -1977,6 +1977,22 @@ impl<'a> Build<'a> {
                 }
             )
         };
+        // A search the budget ended says nothing of the curve and the face.
+        let exhausted = |c: &PcurveWriteError| match c {
+            PcurveWriteError::Gap {
+                cause:
+                    GapError::Undecided {
+                        why: Short::Exhausted(x),
+                        ..
+                    },
+                ..
+            }
+            | PcurveWriteError::Fit {
+                cause: FitCause::Exhausted(x),
+                ..
+            } => Some(StitchError::from(*x)),
+            _ => None,
+        };
         for f in faces {
             let gaps: Vec<f64> = match self.draft.write_pcurves_projecting(
                 f,
@@ -1998,6 +2014,10 @@ impl<'a> Build<'a> {
                         .write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop)
                         .map_err(|cause| match cause {
                             PcurveWriteError::Fit {
+                                cause: FitCause::Exhausted(spent),
+                                ..
+                            } => spent.into(),
+                            PcurveWriteError::Fit {
                                 cause: FitCause::Stopped,
                                 ..
                             } => StitchError::Cancelled,
@@ -2013,6 +2033,9 @@ impl<'a> Build<'a> {
                 }
                 Err(cause) if cancelled(&cause) => return Err(StitchError::Cancelled),
                 Err(cause) => {
+                    if let Some(spent) = exhausted(&cause) {
+                        return Err(spent);
+                    }
                     return Err(StitchError::Defect(StitchDefect::Pcurve { face: f, cause }));
                 }
             };

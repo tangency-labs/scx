@@ -12,10 +12,15 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::Brep;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
 use scx_num::fmath::{acos, cos, sin};
+use scx_offset::{Join, offset_faces};
 
-use crate::sc_b12::{block, chamfer, cylinder, fillet, offset_at, rel, sound, union, vol};
+use crate::sc_b12::{
+    block, chamfer, cut, cylinder, face_at, fillet, mm, rel, sound, union, vol, with_cx,
+};
 
 /// A boss of radius `b`, `h` high at (`x`, `y`), its foot blended `f`.
 #[derive(Clone, Copy, Debug)]
@@ -93,12 +98,20 @@ impl Plate<'_> {
         let part = self.made();
         assert!(rel(vol(&part), self.volume(0.0)) < 1e-7, "{self:?}");
         for &d in by {
-            let made = offset_at(&part, &[([self.l / 2.0, 0.0, self.t / 2.0], d)])
-                .unwrap_or_else(|e| panic!("{self:?} by {d}: {e:?}"));
-            sound("moved", &made);
-            let (got, want) = (vol(&made), self.volume(d));
-            assert!(rel(got, want) < 1e-7, "{self:?} by {d}: {got}, not {want}");
-            assert_eq!(made.faces().len(), part.faces().len(), "{self:?} by {d}");
+            let side = face_at(&part, [self.l / 2.0, 0.0, self.t / 2.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{self:?} by {d}, {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = offset_faces(&part, &[(side, mm(d))], Join::Extend, &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                sound("moved", &made);
+                let (got, want) = (vol(&made), self.volume(d));
+                assert!(rel(got, want) < 1e-7, "{what}: {got}, not {want}");
+                assert_eq!(made.faces().len(), part.faces().len(), "{what}");
+            }
         }
     }
 }
@@ -171,7 +184,7 @@ fn a_side_moves_beside_a_foot_chamfer_over_its_corner() {
     }
 }
 
-/// The shape of https://github.com/tangency-labs/scx/issues/2681: the foot runs over the corner by
+/// The shape of <https://github.com/tangency-labs/scx/issues/2681>: the foot runs over the corner by
 /// about 0.5 and stays clear of the straight sides. The volumes, before the move, 0.4 in and 0.4 out, are
 /// the truth above, written out.
 #[test]
@@ -191,5 +204,41 @@ fn a_side_moves_in_and_out_beside_a_foot_of_1_over_a_corner_of_11() {
             assert!((by_hand - want).abs() < 1e-4, "{d}: {by_hand}, not {want}");
         }
         plate.moves(&[-0.4, 0.4]);
+    }
+}
+
+/// A hole or a slot cuts the foot on its far side, which a new blend would not put back: the foot stays on. The side
+/// moves out so far that the corner stands clear of the foot, and the cut is as it was.
+///
+/// By hand: the foot runs 0.1 over the plate's side at y = 25 too, 8.1 from the boss's axis, so a circle of radius
+/// `r` in it loses `2 acos(8.1 / r)`. Its height at `r = 8.2 - 1.2 sin a` is `1.2 (1 - cos a)`.
+#[test]
+fn a_foot_with_a_hole_or_a_slot_in_it_stays_on_as_the_side_moves_clear_of_it() {
+    const N: u32 = 20_000;
+    let bosses = &[boss(7.0, 6.0, 1.2, [11.5, 16.9])];
+    let (l, w, t, c) = (40.0, 50.0, 8.0, 9.0);
+    let whole = Plate { l, w, t, c, bosses }.made();
+    let mut clear = (42.0 * 50.0 - (4.0 - PI) * 81.0) * 8.0 + PI * 49.0 * 6.0;
+    for i in 0..N {
+        let a = (f64::from(i) + 0.5) / f64::from(N) * PI / 2.0;
+        let r = 8.2 - 1.2 * sin(a);
+        let lost = if r > 8.1 { acos(8.1 / r) } else { 0.0 };
+        let area = 1.2 * (1.0 - cos(a)) * 1.2 * cos(a) * PI / 2.0 / f64::from(N);
+        clear += area * r * 2.0 * (PI - lost);
+    }
+    for tool in [
+        cylinder([4.5, 16.9, -1.0], [0.0, 0.0, 1.0], 1.0, 30.0),
+        block([-0.5, 16.4, 7.5], [8.0, 1.0, 10.0]),
+    ] {
+        let part = cut(&whole, &tool);
+        let taken = vol(&whole) - vol(&part);
+        assert!(taken > 10.0, "{taken}");
+        let side = face_at(&part, [20.0, 0.0, 4.0]);
+        let made = with_cx(|cx| offset_faces(&part, &[(side, mm(2.0))], Join::Extend, cx))
+            .unwrap()
+            .body;
+        sound("moved", &made);
+        let (got, want) = (vol(&made), clear - taken);
+        assert!(rel(got, want) < 1e-7, "{got}, not {want}");
     }
 }

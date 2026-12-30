@@ -3,6 +3,7 @@
 //! proved to have lost its outer loop is refused, one whose loops' sign does not show is not.
 
 use super::*;
+use scx_brep::op::PlainCx;
 use scx_brep::{Document, Draft, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord};
 use scx_brep::{UseGeom, VertexRecord};
 use scx_curve::{Ellipse, Ellipse2};
@@ -51,10 +52,15 @@ fn add(d: &mut Draft, loops: &[([f64; 2], bool)]) {
         .unwrap();
 }
 
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    f(&mut PlainCx::new().cx(&doc))
+}
+
 /// What [`loops_hold`] says of the one face of `made`, which was `was`.
 fn asked(was: &Brep, made: &Brep) -> Result<(), LocalError> {
     let faces = made.faces().map(Face::id).collect();
-    loops_hold(was, made, &faces, &Stop::new())
+    with_cx(|cx| loops_hold(was, made, &faces, cx))
 }
 
 fn region(b: &Brep) -> Option<bool> {
@@ -105,13 +111,8 @@ fn a_face_not_proved_finite_before_is_not_turned_over() {
     assert_eq!(asked(&was, &made), Ok(()));
     let faces: BTreeSet<_> = made.faces().map(Face::id).collect();
     let face = *faces.first().unwrap();
-    let proved = judge_loops(
-        (&was, &made),
-        &faces,
-        Judge::Proved,
-        Crossings::Refused,
-        &Stop::new(),
-    );
+    let proved =
+        with_cx(|cx| judge_loops((&was, &made), &faces, Judge::Proved, Crossings::Refused, cx));
     assert_eq!(proved, Err(ReplaceRefusal::LoopsUnchecked { face }.into()));
     // The same result from a face proved finite is one turned over.
     let disc = sheet(&[([a, 0.8 * a], true)]);

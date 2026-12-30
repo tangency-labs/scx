@@ -1985,6 +1985,90 @@ mod tests {
         assert!(both > 500, "{both}");
     }
 
+    type Pieces = (NurbsSurface<3>, NurbsSurface<3>);
+    type Split = fn(&NurbsSurface<3>, ParamAxis, f64) -> Result<Pieces>;
+
+    /// A box cut out of the spans it meets is the box cut out of the whole net, bit for bit, with either
+    /// factors (row `PF11534`): the knots, the net, the weights, the periods and the sides.
+    #[test]
+    fn a_box_is_cut_as_the_whole_net_is() {
+        let mut boxes = 0;
+        for d in surfaces(5) {
+            let s = build(&d);
+            let ranges = |axis: ParamAxis| {
+                let (low, high) = s.knot_vector(axis).ends();
+                let mut at: Vec<f64> = s.knots(axis).to_vec();
+                at.extend([0.37, 0.61, 0.123]);
+                at.retain(|&t| low <= t && t <= high);
+                at.sort_by(f64::total_cmp);
+                at.dedup();
+                let mut ranges = Vec::new();
+                for (k, &lo) in at.iter().enumerate() {
+                    ranges.extend(at.iter().skip(k + 1).map(|&hi| (lo, hi)));
+                }
+                ranges
+            };
+            let whole = |u: (f64, f64), v: (f64, f64), split: Split| {
+                let mut c = s.clone();
+                for (axis, (lo, hi)) in [(ParamAxis::U, u), (ParamAxis::V, v)] {
+                    let (a, b) = s.knot_vector(axis).ends();
+                    if a < lo {
+                        c = split(&c, axis, lo).unwrap().1;
+                    }
+                    if hi < b {
+                        c = split(&c, axis, hi).unwrap().0;
+                    }
+                }
+                c
+            };
+            for u in ranges(ParamAxis::U) {
+                for v in ranges(ParamAxis::V) {
+                    let uv = Extent2d::from_bounds(u.0, v.0, u.1, v.1).unwrap();
+                    let rounded = whole(u, v, NurbsSurface::split_rounded);
+                    assert_eq!(s.restrict_rounded(&uv).unwrap(), rounded, "{s} {uv:?}");
+                    assert_eq!(
+                        s.restrict(&uv).unwrap(),
+                        rounded.with_poles_of(&s),
+                        "{s} {uv:?}"
+                    );
+                    let direct = whole(u, v, NurbsSurface::split_direct).with_poles_of(&s);
+                    assert_eq!(s.restrict_direct(&uv).unwrap(), direct, "{s} {uv:?}");
+                    boxes += 1;
+                }
+            }
+        }
+        assert!(boxes > 500, "{boxes}");
+    }
+
+    /// What a cut reads and copies hangs on its box, not on the net (row `PF11534`): one span each way of a
+    /// cubic net of 3 by 600 spans with a knot at each end is cut out of 36 points, from its 3 618.
+    #[test]
+    fn a_small_box_of_a_long_net_is_cut_from_the_points_it_meets() {
+        let knots = |spans: u32| {
+            let inner = (0..=spans).map(f64::from);
+            let ends = |x: f64| core::iter::repeat_n(x, 3);
+            KnotVector::new(
+                3,
+                ends(0.0)
+                    .chain(inner)
+                    .chain(ends(f64::from(spans)))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let (u, v) = (knots(3), knots(600));
+        let (rows, cols) = (u.point_count(), v.point_count());
+        let points = (0..rows * cols)
+            .map(|k| [(k / cols) as f64, (k % cols) as f64, (k % 7) as f64])
+            .collect();
+        let s = NurbsSurface::new(u, v, Net::new(rows, cols, points).unwrap(), None).unwrap();
+        assert_eq!(s.points().points().len(), 3_618);
+        let uv = Extent2d::from_bounds(1.0, 300.0, 2.0, 301.0).unwrap();
+        let met = s.met_by(&uv).unwrap().unwrap();
+        assert_eq!(met.points().points().len(), 36);
+        assert_eq!(s.restrict(&uv).unwrap().points().points().len(), 16);
+    }
+
     /// A unit square tube along u, three spans long, round v once, with its period.
     fn tube() -> NurbsSurface<3> {
         let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();

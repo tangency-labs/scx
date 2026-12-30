@@ -224,7 +224,7 @@ impl<'a> Voids<'a> {
         };
         for f in faces {
             self.charge(1)?;
-            if self.plane(f.surface).is_none() || !self.face_in(f.entity, &plane)? {
+            if !f.reads || self.plane(f.surface).is_none() || !self.face_in(f.entity, &plane)? {
                 return Ok(false);
             }
         }
@@ -656,8 +656,9 @@ impl<'a> Voids<'a> {
         self.seen.curves.push(id);
         let read = self.reader.curve(id).ok();
         if read.is_some() {
-            // What the reader fails on it reads again for the next curve that names it, so that is
-            // paid again. One by one: what was paid before is not gone through.
+            // Of a curve that does not read, what met the nesting limit the reader reads again for the
+            // next curve that names it, so its parts are paid again. One by one: what was paid before is
+            // not gone through.
             for (k, id) in from.into_iter().enumerate() {
                 if k.is_multiple_of(REFS_AT_ONCE) {
                     self.poll()?;

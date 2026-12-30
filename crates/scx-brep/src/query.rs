@@ -121,6 +121,15 @@ impl FaceRecord {
         Boundary::of(self).winding_hull()
     }
 
+    /// [`Self::winding_box`] on a periodic surface too: the box of the boundary where its pcurves
+    /// are written, not taken into the domain. A point has zero winding where no lift of it, moved
+    /// by whole periods, lies in the box.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn winding_box_of_lifts(&self) -> Option<Extent2d> {
+        Boundary::of(self).winding_hull()
+    }
+
     /// The extent the face's region actually reaches in uv, where its loops bound it from
     /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
     /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at
@@ -575,6 +584,20 @@ impl Face<'_> {
         cover
     }
 
+    /// [`Face::net_cover_past`] for a caller that pays for it or may stop it: `charge` is told before each read
+    /// how much it is, as [`Face::outward_flat_by`] tells it but for the control points, which are not read. A
+    /// face on no net costs nothing. The sum is the same whether an earlier read has filled the loops' box or not.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn net_cover_past_within<E>(
+        self,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Extent2d, f64)>, E> {
+        self.net_cover_past_by(&mut Some(charge))
+    }
+
     /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
     /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
     /// has filled it or not: 1 for each use, and the control points of its pcurve, then what [`Face::uv_box_by`]
@@ -980,6 +1003,21 @@ impl<'a, S: Stage> Face<'a, S> {
         Boundary::of(self.rec).side_cell(self.rec, cell)
     }
 
+    /// [`Face::side_of_cell`] for a caller that pays for it or may stop it, as [`Face::contains_uv_by`]
+    /// pays for a point: `charge` is told before each step of the look what it comes to. The answer is
+    /// the same, and [`Face::read_region_within`] pays for the boundary before it.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_cell_by<E>(
+        self,
+        cell: Extent2d,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, &mut charge)
+    }
+
     /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
     /// pcurves' enclosures each query works out kept for the next ([`CellSides`]).
     #[must_use]
@@ -1353,6 +1391,24 @@ mod tests {
         for halt in told.len() - 5..=told.len() {
             assert_eq!(paid(face, halt), (told[..halt].to_vec(), Err("halted")));
         }
+        // The cover alone: the same charges up to the points, and a halt at any of them ends it.
+        let cover = |halt: usize| {
+            let mut seen = Vec::new();
+            let cover = face.net_cover_past_within(|n| {
+                seen.push(n);
+                if seen.len() == halt {
+                    Err("halted")
+                } else {
+                    Ok(())
+                }
+            });
+            (seen, cover)
+        };
+        let all = told[..told.len() - 3].to_vec();
+        for halt in 1..=all.len() {
+            assert_eq!(cover(halt), (all[..halt].to_vec(), Err("halted")));
+        }
+        assert_eq!(cover(0), (all, Ok(face.net_cover_past())));
     }
 
     /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.

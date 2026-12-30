@@ -85,7 +85,16 @@ pub(crate) fn reopen(
         };
         let mut draft = now.edit();
         // a face that does not part keeps the crevice closed; a halt ends the whole reading
-        let parted = match c.open(now, &mut draft, cx) {
+        let mut halt = Ok(());
+        let opened = c.open(now, &mut draft, cx, &mut || {
+            halt = cx.stop.check().map_err(Halted::from);
+            if halt.is_ok() {
+                halt = budget.charge(1).map_err(Halted::from);
+            }
+            halt.is_ok().then_some(())
+        });
+        halt?;
+        let parted = match opened {
             Some(faces) => c.part(&mut draft, &faces, budget, cx.stop)?,
             None => None,
         };
@@ -337,7 +346,13 @@ fn parts(
 impl Crevice {
     /// Writes the opened touch into `draft` (module docs). `None` where the crevice's ends are
     /// not the shape read here; the draft is then dropped.
-    fn open(&self, body: &Brep, draft: &mut Draft, cx: &Cx<'_>) -> Option<BTreeSet<FaceId>> {
+    fn open(
+        &self,
+        body: &Brep,
+        draft: &mut Draft,
+        cx: &Cx<'_>,
+        look: &mut impl FnMut() -> Option<()>,
+    ) -> Option<BTreeSet<FaceId>> {
         let d = self.touch.direction();
         let o = self.touch.origin();
         let dd = d.dot(d);
@@ -448,7 +463,7 @@ impl Crevice {
         for &(k, g) in &self.ends {
             let q = at.get(&k)?.1;
             draft.vertex_mut(k)?.point = q;
-            draft.merge_vertex(g, k)?;
+            (draft.merge_vertices(&[g], k, &mut || look().ok_or(())).ok())??;
         }
         self.order_fins(body, draft, span)?;
         let mut faces: BTreeSet<FaceId> = self.faces.iter().copied().collect();

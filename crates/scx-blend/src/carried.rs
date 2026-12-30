@@ -639,6 +639,27 @@ fn turns_back(
 /// between the two faces' normals from it, and no blend is taken to touch the face further
 /// off than the larger of the two.
 ///
+/// **Look at the body after a round.** This reads the edge and its ends, not how far the faces
+/// run. With one face carried on, a round wider than both faces can rest on the slab and roll on
+/// the other face's far edge; cut back to the real face, its two ends are not alike, with nothing
+/// said. For two straight faces at right angles that run equally far, keep the refusal the round
+/// had before if it rolled on the other face's far edge ([`MadeBlend::OnEdge`], of this round and
+/// that edge) and the carried face is gone ([`plane_face_survives`]). On such faces of 35,
+/// [`rolled_off_other_face`] tells the rolling only past a radius of about 35.15, 0.25 degrees.
+///
+/// More generally these are warning signs, not a rule, and a right round can show them:
+/// - A round that touches the carried face exactly at its real end uses the whole face and is
+///   right: faces of 35 and `sqrt(1295)`, radius 36, the longer one carried on.
+/// - A face can run on smoothly into the round of its top edge, and the ball can rest there, with
+///   both flat faces gone.
+///
+/// So check where this round's contact lies against the face as it was, along the whole run.
+/// [`plane_face_survives`] takes any face of the body in the plane for the one asked about, a
+/// ledge elsewhere too. Where the face the round rests on cannot be told, keeping the refusal is
+/// the careful answer and may discard a right round.
+///
+/// [`MadeBlend::OnEdge`]: crate::MadeBlend::OnEdge
+///
 /// The work is the edge's convexity and two foot inversions at its middle, then the planes
 /// of the faces at its two vertices.
 ///

@@ -58,7 +58,7 @@ mod wall_fold;
 mod warp;
 
 pub use build::{
-    DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, RailHeld, RailSpan,
+    DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, Motion, RailHeld, RailSpan,
     SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_uncapped,
 };
 pub use centerline::{

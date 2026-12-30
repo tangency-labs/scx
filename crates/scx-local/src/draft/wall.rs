@@ -50,7 +50,7 @@ use scx_surface::{
     DraftWall, Fold, MARGIN_ANGLE, NetProof, Procedural, ProceduralError, Surface, SurfaceError,
 };
 
-use super::{DraftRefusal, DraftUnsupported, PULL_ACROSS_PLANE, Pull};
+use super::{DraftRefusal, DraftUnsupported, PULL_ACROSS_PLANE, Pull, ROUND_OFF};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 /// How far past the face's own span of heights the wall is built, as a fraction of that
@@ -173,7 +173,7 @@ pub(super) fn past_creases(
     let p = d.dir;
     let across = p.dot(d.normal);
     let mut past = Past::new();
-    if across.abs() < PULL_ACROSS_PLANE || d.angle == 0.0 {
+    if across.abs() < PULL_ACROSS_PLANE || d.angle.radians() == 0.0 {
         return Ok(past);
     }
     let zone = body.resolution().zone().mm();
@@ -216,7 +216,7 @@ pub(super) fn past_creases(
             .map(|q| (d.above(q) / across).abs())
             .into_iter()
             .fold(0.0_f64, f64::max);
-        let moved = high * scx_num::fmath::tan(d.angle).abs();
+        let moved = high * scx_num::fmath::tan(d.angle.radians()).abs();
         past.push((x, moved * (1.0 + (1.0 - c).max(c.abs()) / s)));
     }
     Ok(past)
@@ -381,7 +381,7 @@ pub(super) fn wall_checked(
     // `-lambda n` with the straight direction as v, `+lambda n` as u. The outward normal is
     // `sigma n`, and `t n = -tan(theta) sigma n`.
     let sigma = -out * lambda.signum() * if swapped { -1.0 } else { 1.0 };
-    let slope = -scx_num::fmath::tan(d.angle) * sigma;
+    let slope = -scx_num::fmath::tan(d.angle.radians()) * sigma;
     let folds = |e: ProceduralError| wall_error(e, face);
     let longer = continued(&section, past, p, zone);
     let (from, to) = longer.knot_vector().ends();
@@ -435,13 +435,12 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
     }
 }
 
-/// A common ruling between analytic walls of an extrusion (#97). The
-/// cylinder's radius is held where its axis meets the neutral plane, so
-/// require that plane square to the pull. Compare the original outward
+/// A common ruling between analytic walls of an extrusion (#97), or of one drafted before: a
+/// plane beside a cone, two cones. A round wall's radius is held where its axis meets the
+/// neutral plane, so require that plane square to the pull. Compare the original outward
 /// normals directly: even a crease can have two nearly coincident rulings
 /// when the requested draft angle is very small.
 fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, line: &Line, foot: Point3) -> bool {
-    const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
     // Never open a test past the angular scale at which the dot
     // product of two unit vectors can resolve a crease.
     let cap = f64::EPSILON.sqrt();
@@ -458,10 +457,7 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, line: &Line, foot: Point3)
             .origin()
             .max_dimension()
             .max((line.origin() + w).max_dimension());
-    if a == b
-        || d.normal.cross(p).length() > ROUND_OFF
-        || w.cross(p).length() > (ROUND_OFF * w.length() + line_noise).min(cap * w.length())
-    {
+    if a == b || d.normal.cross(p).length() > ROUND_OFF {
         return false;
     }
     let normal = |id| {
@@ -487,9 +483,22 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, line: &Line, foot: Point3)
                     noise,
                 )
             }
-            Surface::Plane(q) if q.frame().z().as_vec().dot(p).abs() <= ROUND_OFF => {
-                (q.frame().z().as_vec(), 0.)
+            Surface::Cone(c) => {
+                let z = c.frame().z().as_vec() * c.sense().sign();
+                if z.cross(p).length() > ROUND_OFF {
+                    return None;
+                }
+                let q = foot - c.frame().origin();
+                let scale = foot.max_dimension().max(c.frame().origin().max_dimension());
+                let radial = q - z * q.dot(z);
+                // The radius grows by `slope` along `z`: the normal leans against it.
+                let n = radial.normalized()?.as_vec() - z * c.slope();
+                (
+                    n.normalized()?.as_vec() * c.sense().sign(),
+                    4. * f64::EPSILON * scale / radial.length(),
+                )
             }
+            Surface::Plane(q) => (q.frame().z().as_vec(), 0.),
             _ => return None,
         };
         Some((n * super::out_sign(body, id).ok()?, noise))
@@ -498,7 +507,19 @@ fn smooth(body: &Brep, [a, b]: [FaceId; 2], d: &Pull, line: &Line, foot: Point3)
         return false;
     };
     let tol = (ROUND_OFF + du + dv).min(cap);
+    // The ruling both have through the foot, square to their normal in the plane it spans with
+    // the pull: the pull itself where they hold it.
+    let (ruling, turned) = if u.dot(p).abs() <= ROUND_OFF {
+        (p, 0.)
+    } else {
+        let Some(r) = (p - u * u.dot(p)).normalized() else {
+            return false;
+        };
+        (r.as_vec(), du + dv)
+    };
     (u - v).length() <= tol
+        && w.cross(ruling).length()
+            <= ((ROUND_OFF + turned) * w.length() + line_noise).min(cap * w.length())
 }
 
 /// The common line along drafted faces' agreeing rulings, oriented as

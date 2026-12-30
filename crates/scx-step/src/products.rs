@@ -50,7 +50,7 @@ use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
-use crate::turned::{Made, Turned, Written};
+use crate::turned::{Made, Through, Turn, Turned, Written};
 
 pub(crate) mod related;
 
@@ -223,6 +223,8 @@ pub struct PlacedBody {
     /// the instance's own representation lists. Two placements of one body in one instance
     /// differ here.
     pub mapped_by: Vec<u64>,
+    /// How far the digits of their placements leave open where it is.
+    pub through: Through,
     /// Where it is.
     pub world: World,
     /// Its place in [`ProductTree::placed`] as that list once was: with the bodies of
@@ -606,6 +608,8 @@ fn tree_within<'a>(
         meshes_cut: None,
         path: Vec::new(),
         turned: Turned::NONE,
+        through: Vec::new(),
+        mappings: 0,
         of: Default::default(),
         shapes: Shapes::default(),
         lengths: &lengths.meshes,
@@ -1561,6 +1565,10 @@ struct Reach<'a> {
     path: Vec<(u64, Unit)>,
     /// How far these may put a mesh from where the file does, in the frame of the instance.
     turned: Turned,
+    /// Those items, for the digits of their placements.
+    through: Vec<Mapping>,
+    /// How many of all these placements were worked out so far.
+    mappings: usize,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
@@ -1577,7 +1585,46 @@ struct Reach<'a> {
     too_deep: BTreeSet<usize>,
 }
 
+/// A mapped item being walked. Its digits are looked at once something it copies is placed.
+struct Mapping {
+    target: Frame,
+    origin: Frame,
+    /// Where the representation that lists it is.
+    world: World,
+    /// What is reached through it and those above.
+    through: Option<Through>,
+}
+
+impl Mapping {
+    /// `above` and this, number `place`; `home` is where the instance is.
+    fn within(&self, above: &Through, home: &World, place: usize) -> Option<Through> {
+        let (home, world) = home.placed().zip(self.world.placed())?;
+        let (to, from) = Made::frame(&self.target).zip(Made::frame(&self.origin))?;
+        let map = *to.map() * from.map().inverse()?;
+        let out = home.inverse()? * *world;
+        let turn = Turn::of(Written::of(&to, Some(&from)), map);
+        Some(above.and(&turn, place, out))
+    }
+}
+
 impl Reach<'_> {
+    /// What the mapped items being walked reach, in the frame of their instance.
+    fn reached(&mut self) -> Through {
+        // The outermost is listed by the instance's own representation, which is where that is.
+        let home = self.through.first().map(|m| m.world);
+        let mut above = Through::default();
+        for m in &mut self.through {
+            if m.through.is_none() {
+                self.mappings += 1;
+                let within = home.and_then(|home| m.within(&above, &home, self.mappings));
+                // One with no place reaches nothing that has one.
+                m.through = Some(within.unwrap_or_default());
+            }
+            above = m.through.clone().unwrap_or_default();
+        }
+        above
+    }
+
     /// The place among the shapes of the one being walked.
     fn shape(&mut self, ps: &ProductStructure) -> usize {
         self.shapes.place(ps, self.of.0, self.of.1)
@@ -2562,6 +2609,7 @@ impl Walk<'_> {
                         instance,
                         shape: reach.shape(self.ps),
                         mapped_by: via.clone(),
+                        through: reach.reached(),
                         world: self.sized(item.entity, r.entity, world),
                         number: 0,
                     };
@@ -2622,12 +2670,19 @@ impl Walk<'_> {
                     };
                     let turned = turned.unwrap_or(Turned::NONE);
                     let outer = core::mem::replace(&mut reach.turned, turned);
+                    reach.through.push(Mapping {
+                        target: target.clone(),
+                        origin: m.origin.clone(),
+                        world: *world,
+                        through: None,
+                    });
                     for &next in shape.iter() {
                         let sketched = sketched || by_sketch(next);
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     reach.had = above;
                     reach.turned = outer;
+                    reach.through.pop();
                     reach.path.pop();
                     via.pop();
                 }
@@ -2646,6 +2701,7 @@ impl Walk<'_> {
                             .is_some_and(|had| had.contains(&(unit, item.entity)))
                     {
                         let shape = reach.shape(self.ps);
+                        let through = reach.reached();
                         reach.meet_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
@@ -2655,6 +2711,7 @@ impl Walk<'_> {
                             world: self.sized(item.entity, r.entity, world),
                             construction: sketched,
                             turned: reach.turned,
+                            through,
                         });
                     }
                 }

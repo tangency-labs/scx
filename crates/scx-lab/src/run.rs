@@ -1138,7 +1138,8 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let faces =
                 crate::hollow::faces_at(&m.body, &d.faces).map_err(|name| lab_refusal(i, name))?;
             let f = frame(&d.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
-            let angle = d.angle.to_radians();
+            // From where each face stands, as the draft it is held against reads it.
+            let angle = scx_local::DraftAngle::FromFace(d.angle.to_radians());
             let done = scx_offset::draft_faces(&m.body, &faces, &Plane::new(f), f.z(), angle, cx)
                 .map_err(|e| not_made!(i, e, no_entities))?;
             Ok(Made::edited(

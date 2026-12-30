@@ -9,7 +9,8 @@
 //! its side beside it.
 //!
 //! Decided up front, from the body alone: a torus or a cone from a plane that stays to the wall of a
-//! cylinder standing on it, which one of the carried rounds ends on.
+//! cylinder standing on it, which one of the carried rounds ends on, and nothing cuts but that corner: beside the
+//! foot are only its two faces, the carried rounds and theirs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +81,16 @@ fn feet_on(
         if beside.iter().any(|f| asked.contains_key(f)) {
             continue;
         }
+        // Whole but for the corner: a hole through the foot, a slot, a rib or another foot across it, or a flat
+        // on the post, is not put back by a new blend, and the foot stays on as before.
+        let cut = |on: [FaceId; 2]| {
+            let corner = |f: &FaceId| {
+                carried
+                    .iter()
+                    .any(|c| c.face == *f || c.supports.contains(f))
+            };
+            beside.iter().any(|f| !on.contains(f) && !corner(f))
+        };
         let read = match surface {
             Surface::Torus(t) => {
                 let mut linked = BTreeSet::new();
@@ -95,7 +106,7 @@ fn feet_on(
             }
             _ => chamfer(body, g, &beside),
         };
-        if let Some((supports, size, section)) = read {
+        if let Some((supports, size, section)) = read.filter(|r| !cut(r.0)) {
             out.push(Carried {
                 face: g,
                 supports,

@@ -455,3 +455,137 @@ mod tests {
         assert!(g.is_some_and(|g| g.min().x <= 0.1 - 0.1 && g.max().z >= 0.6 + 0.1));
     }
 }
+
+/// The box of a face that runs over the cut of a closed net (#1460).
+#[cfg(test)]
+mod over_the_cut {
+    use std::sync::Arc;
+
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+    use super::*;
+    use crate::id::{EdgeId, ShellId};
+    use crate::record::{EdgeUse, LoopRecord, UseGeom};
+
+    /// The corners of the tube's outline from above and of its cross outline, no two sides alike.
+    /// Each outline runs from the middle of one side to the middle of the next as the parabola
+    /// that has the corner between them.
+    const ROUND: [[f64; 2]; 6] = [
+        [10.0, -2.0],
+        [14.0, 9.0],
+        [1.0, 12.0],
+        [-9.0, 7.0],
+        [-6.0, -8.0],
+        [4.0, -11.0],
+    ];
+    const CROSS: [[f64; 2]; 6] = [
+        [3.9, 0.8],
+        [3.5, 6.4],
+        [2.6, 8.8],
+        [2.2, 1.6],
+        [2.4, -7.2],
+        [3.3, -5.6],
+    ];
+
+    /// The tube's corner by the corners `i` and `j`.
+    fn corner(i: usize, j: usize) -> [f64; 3] {
+        let (r, c) = (ROUND[i % 6], CROSS[j % 6]);
+        [r[0] * c[0], r[1] * c[0], c[1]]
+    }
+
+    /// The tube, closed in `u` and in `v` with the period 6, its cuts where the arcs `first` start.
+    fn tube(first: [usize; 2]) -> NurbsSurface<3> {
+        // A control point is a corner, or the middle of the two of a side.
+        let pairs = |first: usize| {
+            (0..13).map(move |m| {
+                let k = first + m / 2;
+                [k + m % 2, k + 1]
+            })
+        };
+        let mut points = Vec::new();
+        for i in pairs(first[0]) {
+            for j in pairs(first[1]) {
+                let four = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(a, b)| corner(i[a], j[b]));
+                points.push([0, 1, 2].map(|c| four.iter().map(|p| 0.25 * p[c]).sum()));
+            }
+        }
+        let inner = (1..6).flat_map(|k| [f64::from(k); 2]);
+        let knots: Vec<f64> = [0.0; 3].into_iter().chain(inner).chain([6.0; 3]).collect();
+        let round = || KnotVector::new(2, knots.clone()).unwrap();
+        let net = Net::new(13, 13, points).unwrap();
+        let net = NurbsSurface::new(round(), round(), net, None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        net.with_period(ParamAxis::V).unwrap()
+    }
+
+    /// The box of the face over `u` and `v` of the tube with its cuts at `first`.
+    fn boxed(first: [usize; 2], u: [f64; 2], v: [f64; 2]) -> Extent3d {
+        let c = [(u[0], v[0]), (u[1], v[0]), (u[1], v[1]), (u[0], v[1])];
+        let uses = (0..4).map(|i| {
+            let (p, q) = (c[i], c[(i + 1) % 4]);
+            let line = Line2::new(Point2::new(p.0, p.1), Vec2::new(q.0 - p.0, q.1 - p.1)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, geom)
+        });
+        let (s, sh) = (Surface::Nurbs(Arc::new(tube(first))), ShellId::from_raw(0));
+        let rec = FaceRecord::new(s, [sh, sh], vec![LoopRecord::new(uses.collect())]);
+        SurfaceBox::of(&rec).get().unwrap()
+    }
+
+    /// How far the tube over `u` and `v`, counted in arcs from the first corners, stands out of
+    /// `bx`: the most of 1024 points, the sides' among them, by the parabolas' own formula.
+    fn outside(bx: Extent3d, u: [f64; 2], v: [f64; 2]) -> f64 {
+        // the three corners a point is made of, and its share of each
+        let shares = |[a, b]: [f64; 2], i: u32| {
+            let x = (a + (b - a) * f64::from(i) / 31.0).rem_euclid(6.0);
+            let (k, t) = (x.floor() as usize, x - x.floor());
+            let (p, q) = (0.5 * (1.0 - t) * (1.0 - t), 0.5 * t * t);
+            [(k, p), (k + 1, 1.0 - p - q), (k + 2, q)]
+        };
+        let (lo, hi) = (bx.min().to_array(), bx.max().to_array());
+        let mut far = f64::NEG_INFINITY;
+        for m in 0..1024 {
+            let (us, vs) = (shares(u, m / 32), shares(v, m % 32));
+            for c in 0..3 {
+                let x: f64 = (us.iter())
+                    .flat_map(|&(i, p)| vs.iter().map(move |&(j, q)| p * q * corner(i, j)[c]))
+                    .sum();
+                far = far.max(lo[c] - x).max(x - hi[c]);
+            }
+        }
+        far
+    }
+
+    /// The box holds a face over one cut, over both, and one that runs a billionth of an arc past
+    /// one, at each place of the cuts; a box that stops at the cut doesn't hold the face over it.
+    #[test]
+    fn the_box_of_a_face_over_the_cut_holds_it() {
+        for k in 0..6 {
+            let at = k as f64;
+            let over = [at - 0.4, at + 1.3];
+            for (what, u, v) in [
+                ("one cut", over, [at + 0.2, at + 1.9]),
+                ("both cuts", over, [at - 1.7, at + 0.6]),
+                (
+                    "a narrow strip",
+                    [at - 0.7, at + 1e-9],
+                    [at + 0.2, at + 1.9],
+                ),
+            ] {
+                let own = |w: [f64; 2]| w.map(|x| x - at + 6.0);
+                let far = outside(boxed([k, k], own(u), own(v)), u, v);
+                assert!(far <= 1e-12, "{what} at {k}: {far:e}");
+            }
+            let v = [at + 0.2, at + 1.9];
+            let short = boxed([k, k], [5.6, 6.0], [0.2, 1.9]);
+            assert!(outside(short, over, v) > 1.0, "{k}");
+        }
+    }
+}

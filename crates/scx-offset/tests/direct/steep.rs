@@ -76,7 +76,15 @@ fn the_turn_and_draft_close_at_the_same_foot() {
                 1000. - 500. * slope
             };
             let turned = move_faces(b, &[lid], turn(0., angle), cx).unwrap();
-            let drafted = draft_faces(b, &[lid], &neutral, UnitVec3::X, angle, cx).unwrap();
+            let drafted = draft_faces(
+                b,
+                &[lid],
+                &neutral,
+                UnitVec3::X,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            )
+            .unwrap();
             for done in [turned, drafted.kind()] {
                 solid(&done.body, if clipped { 5 } else { 6 }, volume, cx);
                 assert_eq!(done.changes.faces.kept(lid), [lid]);
@@ -465,7 +473,15 @@ fn a_draft_turns_about_the_neutral_plane_wherever_its_point_is() {
             let pull = across.normalized().unwrap();
             for (slope, faces, want) in [(0.25, 6, 775.), (5., 4, 22.5)] {
                 let angle = fmath::atan(slope * 2_f64.sqrt());
-                let done = draft_faces(b, &[lid], &neutral, pull, angle, cx).unwrap();
+                let done = draft_faces(
+                    b,
+                    &[lid],
+                    &neutral,
+                    pull,
+                    scx_local::DraftAngle::FromPull(angle),
+                    cx,
+                )
+                .unwrap();
                 solid(&done.body, faces, want, cx);
                 let top = done.body.faces().filter_map(|f| match f.surface() {
                     Surface::Plane(p) if p.frame().z().z.abs() < 0.999 => Some(*p.frame()),

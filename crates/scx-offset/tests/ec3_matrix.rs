@@ -1170,9 +1170,16 @@ fn drafted_block_sides() {
     let pull = unit(0.0, 0.0, 1.0);
     let ang = 0.05f64;
     let r = with_cx(|cx| {
-        scx_local::draft_faces(&body, &sides, &neutral, pull, ang, cx)
-            .map(|d| d.body)
-            .map_err(|e| format!("{e:?}"))
+        scx_local::draft_faces(
+            &body,
+            &sides,
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(ang),
+            cx,
+        )
+        .map(|d| d.body)
+        .map_err(|e| format!("{e:?}"))
     });
     let k = ang.tan();
     let (a, b, h) = (10.0, 8.0, 6.0);

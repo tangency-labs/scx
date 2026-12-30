@@ -1209,3 +1209,204 @@ fn the_route_is_paid_from_one_balance() {
         }
     }
 }
+
+/// A block `deep` by 15 by 10 on a wider slab, bored (radius 2.125) from the slab's top up through its
+/// front face, so that the bore cuts the front's top edge in two (public issue 1917).
+fn bored_block(deep: f64) -> Brep {
+    let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+    let post = block([-5.0, 6.0 - deep, 10.0], [15.0, deep, 10.0]);
+    let bore = with_cx(|cx| {
+        scx_make::cylinder(
+            &frame([0.0, 5.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(2.125),
+            mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    cut(&union(&slab, &post), &bore)
+}
+
+/// A blend that uses the wall up to within the resolution, or just reaches its end, or lies nearer the
+/// block's back than a circle about its section does, is built (row `PF11160`). The volumes are the
+/// block's less the section's integral of the way along the edge to the bore's wall, or to the plane
+/// through its axis, by a program apart from the kernel; the issue gives the same.
+#[test]
+fn a_piece_whose_blend_just_reaches_the_walls_end_is_built() {
+    let body = bored_block(12.0);
+    let (left, right) = ([-3.0, 6.0, 20.0], [5.0, 6.0, 20.0]);
+    for (at, round, size, truth) in [
+        (left, false, 9.94, 13_488.965_068),
+        (left, false, 9.95, 13_488.523_721),
+        (left, false, 10.0, 13_486.309_485),
+        (right, false, 10.0, 13_236.309_485),
+        (left, true, 10.0, 13_610.194_248),
+        (right, true, 10.0, 13_502.893_330),
+    ] {
+        for proofs in MODES {
+            let case = format!("{at:?} {round} {size} {proofs:?}");
+            let done = blended(&body, &[at], round, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let is = vol(&done.done.body);
+            assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+        }
+    }
+    // every face a net, read as the plane or cylinder it is
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for proofs in MODES {
+        let done = blended(&twin, &[left], false, 10.0, proofs).unwrap();
+        let is = vol(&done.done.body);
+        assert!((is - 13_486.309_485).abs() < 1e-4, "nets, {proofs:?}: {is}");
+    }
+    // past the wall's end the refusal names the wall's height, and that size builds
+    let named = blended(&body, &[left], false, 10.5, Proofs::Prove);
+    let Err(InsertError::BesideOpening {
+        why: BesideWhy::WallEnds { fits },
+        ..
+    }) = named
+    else {
+        panic!("past the end: {:?}", named.map(|_| ()));
+    };
+    assert_eq!(fits.mm(), 10.0);
+}
+
+/// The back edge, whole, blended by exactly the wall's height beside the bore, or beside a closed hole
+/// anywhere along it, is built as a hair's breadth less is (row `PF11161`): the rail on the top is told
+/// to cross the opening wherever the march's stations fall. Volumes as above.
+#[test]
+fn a_back_edge_blended_by_the_walls_height_is_built_beside_an_opening() {
+    let back = [5.0, -6.0, 20.0];
+    let bored = bored_block(12.0);
+    let holed = |x: f64| {
+        let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+        let post = block([-5.0, -6.0, 10.0], [15.0, 12.0, 10.0]);
+        let hole = with_cx(|cx| {
+            scx_make::cylinder(
+                &frame([x, 3.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm(1.5),
+                mm(20.0),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        cut(&union(&slab, &post), &hole)
+    };
+    let built = |case: &str, body: &Brep, round: bool, size: f64, truth: f64| {
+        for proofs in MODES {
+            let case = format!("{case} {round} {size} {proofs:?}");
+            let done = blended(body, &[back], round, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let is = vol(&done.done.body);
+            assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+        }
+    };
+    built("bored", &bored, false, 9.99, 12_941.052_341);
+    built("bored", &bored, false, 10.0, 12_939.582_960);
+    built("bored", &bored, true, 10.0, 13_366.336_689);
+    let twin = scx_bodyq::nurbs_twin(&bored, &[]).unwrap().body;
+    built("nets", &twin, false, 10.0, 12_939.582_960);
+    for x in [-2.0, 0.0, 2.5, 5.0, 7.0] {
+        built(
+            &format!("hole at {x}"),
+            &holed(x),
+            false,
+            10.0,
+            12_986.540_073,
+        );
+        built(
+            &format!("hole at {x}"),
+            &holed(x),
+            true,
+            10.0,
+            13_407.965_891,
+        );
+    }
+}
+
+/// The same back edge past a closed hole whose rim passes through two of the march's feet (row
+/// `PF11161`, review 1388M): both are on the face to rounding and all between them is in the hole. The
+/// hole a ten-thousandth farther along the edge, where they are not, is the control. The volumes are the
+/// block's less the section's integral over the hole's disc.
+#[test]
+fn a_hole_whose_rim_passes_through_two_feet_is_seen() {
+    let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+    let post = block([-5.0, -6.0, 10.0], [15.0, 12.0, 10.0]);
+    let part = union(&slab, &post);
+    for x in [4.84375, 4.84385] {
+        let hole = with_cx(|cx| {
+            scx_make::cylinder(
+                &frame([x, 3.5, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm((2.34375_f64 * 2.34375 + 0.25).sqrt()),
+                mm(20.0),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let body = cut(&part, &hole);
+        for (round, truth) in [(false, 12_883.856_413), (true, 13_298.912_925)] {
+            for proofs in MODES {
+                let case = format!("{x} {round} {proofs:?}");
+                let done = blended(&body, &[[5.0, -6.0, 20.0]], round, 10.0, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let is = vol(&done.done.body);
+                assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+            }
+        }
+    }
+}
+
+/// A rail that crosses a slot 0.004 wide, less than the exit search's cells before it goes deeper: a
+/// post of radius 10, its rim blended by 1 over a slot from 8.5 to 9.3 of the axis. On planes, and with
+/// every face a net, where it was refused as too large. The volume is the post's less the slot's and
+/// the integral of the section over the ring outside the slot.
+#[test]
+fn a_rim_blended_across_a_slot_a_few_microns_wide_is_built_on_nets_too() {
+    let post = with_cx(|cx| {
+        let axis = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::cylinder(&axis, mm(10.0), mm(10.0), cx)
+            .unwrap()
+            .body
+    });
+    let half = 0.002;
+    let (s, c) = fmath::sin_cos(37.7_f64.to_radians());
+    let slot = with_cx(|cx| {
+        let at = [8.5 * c + half * s, 8.5 * s - half * c, 7.0];
+        let axis = frame(at, [0.0, 0.0, 1.0], [c, s, 0.0]);
+        scx_make::block(&axis, [mm(0.8), mm(2.0 * half), mm(9.0)], cx)
+            .unwrap()
+            .body
+    });
+    let drawn = cut(&post, &slot);
+    let all: Vec<FaceId> = drawn.faces().map(scx_brep::Face::id).collect();
+    let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+    let rim = edge_at(&drawn, [-10.0, 0.0, 10.0]);
+    for proofs in MODES {
+        for (net, b) in [(false, &drawn), (true, &nets)] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(net);
+            for (ask, truth) in [
+                (round_ask(vec![rim], 1.0), 3_128.400_426),
+                (chamfer_ask(vec![rim], 1.0), 3_111.214_505),
+            ] {
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let case = format!("{proofs:?} net {net} {:?}", ask.section);
+                let done = scx_blend::blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let is = vol(&done.done.body);
+                // the blend's own surface on nets is fitted to the resolution
+                let near = if net { 1e-4 } else { 2e-6 };
+                assert!((is - truth).abs() < near, "{case}: {is}, not {truth}");
+            }
+        }
+    }
+}

@@ -27,6 +27,10 @@
 //!   another part of the body there), `W` is first cut back by the end face's own surface,
 //!   continued and proved to cross it as one sheet ([`crate::carried_end`], row `PF7157`).
 //!
+//! **A plate over the end's mouth** (row `PF11822`): a blend wider than the mouth leaves its supports
+//! at the plate's underside, below where the end face carried on meets it. `W` is cut at that plane as
+//! well ([`under`], [`ceiling`]), so the plate stays whole.
+//!
 //! `W` then lies between the end faces' planes as written, and is taken from the body (row
 //! SD8: the caps once stood square to the edge past its ends and `W` was cut by the slab
 //! between the end faces with a second Boolean; on the planes themselves that Boolean has
@@ -76,6 +80,7 @@ use scx_surface::blend::{Blend, Section};
 use scx_surface::{Closed, Cone, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
+use crate::crease::ceiling;
 use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::geom::Off;
 use crate::on_edge::EndCut;
@@ -758,6 +763,34 @@ fn tool(
             .reduce(Basis::join);
         (cut.0, cut.1, Some((carried + cut.2, rests)))
     };
+    // a plate over the end's mouth stays whole: `W` ends where the rails leave their supports too
+    let [s0, s1] = run.faces();
+    let mut cut = (w, rounds);
+    for (v, t) in [(v0, ts), (v1, te)] {
+        let on = [(s0, r0.curve().point(t)), (s1, r1.curve().point(t))];
+        let grows = match run.blend().size() {
+            scx_surface::blend::Size::Law(law) if law.varies() => {
+                let long = body
+                    .edge(edge)
+                    .map_or(0.0, |e| (e.end().point() - e.start().point()).length());
+                // the law's parameter runs evenly along a straight edge, the only kind asked
+                let step = (te - ts) / long * if v == v0 { -1.0 } else { 1.0 };
+                ceiling::Grows::With(law, t, step)
+            }
+            _ => ceiling::Grows::No,
+        };
+        match ceiling::past_support(body, edge, v, (on, grows), &cut.0, tol, budget, cx)? {
+            Ok(Some(past)) => {
+                let Some(c) = under(cut, past, (face.surface(), beside), budget, cx)? else {
+                    return Ok(None);
+                };
+                cut = c;
+            }
+            Ok(None) => {}
+            Err(()) => return Ok(None),
+        }
+    }
+    let (w, rounds) = cut;
     let Some(held) = w.bounding_box() else {
         return Ok(None);
     };
@@ -778,6 +811,48 @@ fn tool(
         turns,
         sampled,
     }))
+}
+
+/// `W` and the round's faces in it, kept on the side of the plane at `at` that its normal `back`
+/// points to (row `PF11822`, [`ceiling`]): as they are where all of `W` lies there. `on` is the
+/// round's surface and `inside` the point of `W` beside the edge. `None` where the plane does not
+/// part `W` there.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn under(
+    (w, rounds): (Brep, Vec<FaceId>),
+    (at, back): (Point3, Vec3),
+    (on, inside): (&Surface, Point3),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Vec<FaceId>)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    ceiling::pay_box(&w, budget, cx.stop)?;
+    let reaches = |b: Extent3d| b.corners().iter().any(|q| (*q - at).dot(back) < -tol);
+    if !w.bounding_box().is_some_and(reaches) {
+        return Ok(Some((w, rounds)));
+    }
+    let Some(by) = crate::own_plane::surface(at, back) else {
+        return Ok(None);
+    };
+    let cut = EndCut {
+        by,
+        read: 0.0,
+        front: true,
+        reach: crate::on_edge::Reach::Plane(back),
+    };
+    let share = crate::balance::Share::Apart;
+    let one = core::iter::once(&cut);
+    let Some(kept) = crate::on_edge::cut_ends(w, one, inside, &[], share, budget, cx)? else {
+        return Ok(None);
+    };
+    ceiling::pay_box(&kept, budget, cx.stop)?;
+    let rounds: Vec<FaceId> = (kept.faces().filter(|f| f.surface() == on))
+        .map(scx_brep::Face::id)
+        .collect();
+    Ok((!rounds.is_empty()).then_some((kept, rounds)))
 }
 
 /// What `W` states of each rail's distance from its support, and the most one is read off it.

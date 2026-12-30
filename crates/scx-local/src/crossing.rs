@@ -62,8 +62,9 @@
 //!    pcurves are written again.
 //!
 //! **Not built yet** (the face is left as it is, and the caller's check of the loops refuses
-//! it as before): loops that
-//! cross at a vertex or touch (the pin's `walls_touch`, `loop_touches_at`), a lens of more than two stretches or
+//! it as before): loops that cross at a vertex; loops that touch where the walls below do not
+//! part, as two upright walls on one line (the pin's `walls_touch`), those that do being joined
+//! ([`touching`], row PF10293); a lens of more than two stretches or
 //! whose walls part on both sides, a lens whose walls pass through each other along more than
 //! one face other than one wall's chain one face deep ([`chain`], PF1283), a curve other
 //! than a line or a circle in the face, and the cavity's floor under an
@@ -98,7 +99,9 @@ use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{draft_plane_loops, plane_point, plane_use_pieces, use_segment};
+use crate::loops::{
+    draft_plane_loops, loops_bound_until, place_error, plane_point, plane_use_pieces, use_segment,
+};
 use crate::replace::{NewCurve, Work};
 
 mod chain;
@@ -106,10 +109,12 @@ mod itself;
 mod past_opening;
 mod plane_itself;
 mod through;
+mod touching;
 
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 pub use past_opening::cut_past_opening;
 pub use plane_itself::{Cavity, resolve_plane_loops_crossing_themselves};
+pub(crate) use touching::AtTouch;
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,19 +145,62 @@ pub fn resolve_crossing_loops(
     moved: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
-    let mut made: Option<Done<Resolved>> = None;
+    resolved(body, faces, moved, cx).map(|(made, _)| made)
+}
+
+/// [`resolve_crossing_loops`], and the faces it took up: those whose loops cross, and those whose
+/// walls cut each other though their loops, overlapping by less than the resolution, do not
+/// ([`touching`]). One budget pays for all of it, and what is spent is told whatever comes of it:
+/// in the report of a body made, else as work no report carries.
+pub(crate) fn resolved(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    moved: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Option<Done<Resolved>>, BTreeSet<FaceId>), LocalError> {
+    let mut budget = cx.budget();
+    let found = resolved_within(body, faces, moved, &mut budget, cx);
+    let spent = budget.used();
+    match found {
+        Ok((Some(done), seen)) => {
+            let work = done.report.work.saturating_add(spent);
+            let done = Done::new(done.body, done.changes, Report::empty(work));
+            Ok((Some(done), seen))
+        }
+        none => {
+            cx.scratch.note_unreported(spent);
+            none
+        }
+    }
+}
+
+/// [`resolved`] on `budget`; the report of what it makes has only the sections traced.
+fn resolved_within(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    moved: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Option<Done<Resolved>>, BTreeSet<FaceId>), LocalError> {
+    let mut cut: BTreeSet<FaceId> = BTreeSet::new();
+    let mut made = touching::joined(body, faces, &mut cut, budget, cx)?;
     let mut seen: BTreeSet<FaceId> = BTreeSet::new();
     loop {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let Some(f) = faces
-            .iter()
-            .copied()
-            .find(|&f| !seen.contains(&f) && loops_cross(now, f))
-        else {
+        let mut next = None;
+        for &f in faces {
+            if !seen.contains(&f)
+                && (cut.contains(&f) || loops_cross_within(now, f, budget, cx.stop)?)
+            {
+                next = Some(f);
+                break;
+            }
+        }
+        let Some(f) = next else {
             break;
         };
         seen.insert(f);
-        let Some(next) = resolve_face(now, f, moved, cx)? else {
+        let Some(next) = resolve_face(now, f, moved, cut.contains(&f), budget, cx)? else {
             continue;
         };
         made = Some(match made {
@@ -164,7 +212,51 @@ pub fn resolve_crossing_loops(
             }
         });
     }
-    Ok(made)
+    Ok((made, seen))
+}
+
+/// Charges `n` units and polls the stop, before the work they stand for.
+fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), LocalError> {
+    #[cfg(test)]
+    paid::told(stop, n);
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(budget.charge(n).map_err(CurveError::Exhausted)?)
+}
+
+/// A count as units of work.
+fn units(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Pays for a look at every use of `face`, a loop at a time.
+pub(crate) fn pay_uses(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    for lp in face.loops() {
+        pay(budget, stop, units(lp.uses().len()))?;
+    }
+    Ok(())
+}
+
+/// [`loops_cross`], paid for.
+fn loops_cross_within(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let Some(face) = body.face(f).filter(|x| x.loops().len() >= 2) else {
+        return Ok(false);
+    };
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(false);
+    };
+    pay_uses(face, budget, stop)?;
+    let Some(l) = plane_use_pieces(face, None) else {
+        return Ok(false);
+    };
+    let flat = l.into_iter().map(|lp| lp.into_iter().flatten().collect());
+    segments_cross(flat.collect(), plane.frame(), body.resolution(), |n| {
+        pay(budget, stop, n)
+    })
 }
 
 /// Whether plane face `f`'s loops are proved to cross one another (not one loop itself).
@@ -172,13 +264,7 @@ pub fn resolve_crossing_loops(
 // [`resolve_face`] pays their edges' meetings even where the face is refused after (SD211: a
 // leaning hole widened through both of a block's sides refuses at 2.56x main).
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
-    body.face(f).is_some_and(|face| {
-        face.loops().len() >= 2
-            && plane_use_pieces(face, None).is_some_and(|l| {
-                let flat = l.into_iter().map(|lp| lp.into_iter().flatten().collect());
-                segments_cross(flat.collect(), body.resolution())
-            })
-    })
+    loops_cross_within(body, f, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
 }
 
 /// Whether plane face `face` of a draft has loops that bound no region of its plane between
@@ -195,7 +281,16 @@ pub(crate) fn draft_loops_bound_nothing(face: Face<'_, Drafting<'_>>, res: Resol
             match Region::new(outer, rest, res) {
                 Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => true,
                 Err(PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => true,
-                Err(_) => segments_cross(loops, res),
+                Err(_) => match face.surface() {
+                    Surface::Plane(p) => {
+                        let free = |_| Ok::<(), core::convert::Infallible>(());
+                        match segments_cross(loops, p.frame(), res, free) {
+                            Ok(cross) => cross,
+                            Err(never) => match never {},
+                        }
+                    }
+                    _ => false,
+                },
                 Ok(_) => false,
             }
         })
@@ -380,7 +475,12 @@ fn self_crossings(
 /// only as apart from another or touching it, so two loops touching at such a segment are
 /// taken as crossing too: [`resolve_face`] finds where the edges meet and leaves a face whose
 /// loops only touch as it is.
-fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
+fn segments_cross<E>(
+    loops: Vec<Vec<Segment>>,
+    fr: &Frame,
+    res: Resolution,
+    go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
     // Which segments are general, by loop (outer first).
     let general: Vec<Vec<bool>> = loops
         .iter()
@@ -404,14 +504,13 @@ fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
             .and_then(|g| g.get(r.segment))
             .is_some_and(|&g| g)
     };
-    let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    Ok(match loops_bound_until(loops, fr, res, go_on)? {
         Err(PlanarError::Crossing { a, b }) => a.in_loop != b.in_loop,
         Err(PlanarError::Touching { a, b }) => {
             a.in_loop != b.in_loop && (is_general(&a) || is_general(&b))
         }
         _ => false,
-    }
+    })
 }
 
 /// Where two edges of the face cross: the point, and each edge with its parameter there.
@@ -452,6 +551,8 @@ fn resolve_face(
     body: &Brep,
     f: FaceId,
     moved: &BTreeSet<FaceId>,
+    cut: bool,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let res = body.resolution();
@@ -487,15 +588,17 @@ fn resolve_face(
         .loops()
         .map(|l| l.uses().map(|u| u.edge().id()).collect())
         .collect();
-    let mut budget = cx.budget();
     let stop = cx.stop;
 
-    // 1. Crossings.
+    // 1. Crossings. Where the walls are known to cut each other, edges that overlap by less than
+    // the resolution cross too: a touch is one only by the error of that pair's own separation.
+    let error = place_error(&fr);
     let mut found: Vec<Crossing> = Vec::new();
     for (i, li) in pieces.iter().enumerate() {
         for (j, lj) in pieces.iter().enumerate().skip(i + 1) {
             for (si, a) in li.iter().enumerate() {
                 for (sj, b) in lj.iter().enumerate() {
+                    pay(budget, stop, 1)?;
                     let (Some(&ea), Some(&eb)) = (
                         uses.get(i).and_then(|u| u.get(si)),
                         uses.get(j).and_then(|u| u.get(sj)),
@@ -514,14 +617,18 @@ fn resolve_face(
                     // as the pin's `global_curve_intersect` finds every pair's.
                     let meets = match (a.as_slice(), b.as_slice()) {
                         ([a], [b]) if is_carrier(a, ca) && is_carrier(b, cb) => {
-                            let Some(meets) = carrier_meets((a, ca), (b, cb), zone) else {
+                            let touch = if cut {
+                                scx_planar::separation_error(a, b, zone, &error).unwrap_or(0.0)
+                            } else {
+                                zone
+                            };
+                            let Some(meets) = carrier_meets((a, ca), (b, cb), touch) else {
                                 return Ok(None);
                             };
                             meets
                         }
                         _ => {
-                            let Some(more) =
-                                curve_crossings(body, (ea, eb), zone, &mut budget, stop)?
+                            let Some(more) = curve_crossings(body, (ea, eb), zone, budget, stop)?
                             else {
                                 return Ok(None);
                             };
@@ -534,7 +641,7 @@ fn resolve_face(
                         let on = |e: EdgeId, budget: &mut _| -> Result<On, LocalError> {
                             on_edge(body, e, at, zone, budget, stop)
                         };
-                        match (on(ea, &mut budget)?, on(eb, &mut budget)?) {
+                        match (on(ea, budget)?, on(eb, budget)?) {
                             (On::Inside(ta), On::Inside(tb)) => found.push(Crossing {
                                 at,
                                 cuts: [(ea, ta), (eb, tb)],
@@ -552,7 +659,7 @@ fn resolve_face(
     }
 
     let mut draft = body.edit();
-    let Some(crossing_vertices) = cut_at(&mut draft, &found)? else {
+    let Some(crossing_vertices) = cut_at(&mut draft, &found, budget, stop)? else {
         return Ok(None);
     };
 
@@ -596,6 +703,7 @@ fn resolve_face(
                 if j == from {
                     continue;
                 }
+                pay(budget, stop, units(r.outer().segments().len()))?;
                 // At a crossing with loop `j`, the side the use leaves it on (or comes into it
                 // from) decides, as the pin's `side_left_at_crossing` reads it: a stretch a
                 // hair from the other loop has no middle its region places (#18301's rim).
@@ -694,7 +802,7 @@ fn resolve_face(
     // 3. Lenses, by how their walls leave the face.
     let mut kinds: Vec<(Vec<Stretch>, Lens)> = Vec::with_capacity(lenses.len());
     for lp in lenses {
-        let Some(kind) = lens_kind(&draft, f, &lp, outward, moved, &mut budget, stop)? else {
+        let Some(kind) = lens_kind(&draft, f, &lp, outward, moved, budget, stop)? else {
             return Ok(None);
         };
         kinds.push((lp, kind));
@@ -752,10 +860,11 @@ fn resolve_face(
                     new: BTreeMap::new(),
                     res,
                     tol: res.xsect().mm(),
-                    budget: &mut budget,
+                    budget,
                     stop,
                     calls: 0,
                     balls: BTreeMap::new(),
+                    largest: None,
                     carry: None,
                     given: BTreeMap::new(),
                     images: BTreeMap::new(),
@@ -989,7 +1098,9 @@ fn resolve_face(
                                 carried.insert(e);
                                 match at {
                                     None => at = Some(v),
-                                    Some(keep) => merge_into(&mut draft, v, keep)?,
+                                    Some(keep) => {
+                                        merge_into(&mut draft, [v, keep], work.budget, work.stop)?;
+                                    }
                                 }
                                 continue;
                             }
@@ -1016,7 +1127,9 @@ fn resolve_face(
                         };
                         match at {
                             None => at = Some(j),
-                            Some(keep) => merge_into(&mut draft, j, keep)?,
+                            Some(keep) => {
+                                merge_into(&mut draft, [j, keep], work.budget, work.stop)?;
+                            }
                         }
                     }
                     let j = if let Some(j) = at {
@@ -1093,7 +1206,7 @@ fn resolve_face(
     }
     for g in &fitted {
         draft
-            .write_pcurves_fitting(*g, cx.doc, cx.settings.proofs, &mut budget, stop)
+            .write_pcurves_fitting(*g, cx.doc, cx.settings.proofs, budget, stop)
             .map_err(|e| match stop.check() {
                 Err(_) => LocalError::Stopped,
                 Ok(()) => LocalDefect::Pcurves(e).into(),
@@ -1108,7 +1221,12 @@ fn resolve_face(
 /// Each edge of `draft` cut at the crossings `found`, and each crossing made one vertex of
 /// both passes, at its point: the vertices, in `found`'s order. `None` where an edge does not
 /// split there.
-fn cut_at(draft: &mut Draft, found: &[Crossing]) -> Result<Option<Vec<VertexId>>, LocalError> {
+fn cut_at(
+    draft: &mut Draft,
+    found: &[Crossing],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<VertexId>>, LocalError> {
     // The cuts, each edge's in rising order: the edge keeps its first piece and each cut
     // makes a new edge of the rest.
     let mut per_edge: BTreeMap<EdgeId, Vec<(f64, usize, usize)>> = BTreeMap::new();
@@ -1137,7 +1255,7 @@ fn cut_at(draft: &mut Draft, found: &[Crossing]) -> Result<Option<Vec<VertexId>>
         let [Some(keep), Some(gone)] = *vs else {
             return Ok(None);
         };
-        merge_into(draft, gone, keep)?;
+        merge_into(draft, [gone, keep], budget, stop)?;
         let v = draft.vertex_mut(keep).ok_or_else(|| absent(keep.into()))?;
         v.point = c.at;
         crossing_vertices.push(keep);
@@ -1220,8 +1338,50 @@ fn crossing_side(
     None
 }
 
-/// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead.
-fn merge_into(draft: &mut Draft, gone: VertexId, keep: VertexId) -> Result<(), LocalError> {
+/// What is paid under one stop, and the payment that sets it.
+#[cfg(test)]
+mod paid {
+    use scx_num::budget::Stop;
+
+    /// By a stop's address: the payments to come before the one that sets it, the payments told
+    /// and their units.
+    static STOPS: std::sync::Mutex<Vec<(usize, usize, [u64; 2])>> =
+        std::sync::Mutex::new(Vec::new());
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    /// `f` with `stop` set at the payment after the first `after`: its answer, and how many
+    /// payments and units were told.
+    pub(super) fn with<T>(stop: &Stop, after: usize, f: impl FnOnce() -> T) -> (T, [u64; 2]) {
+        STOPS.lock().unwrap().push((key(stop), after, [0; 2]));
+        let out = f();
+        let mut stops = STOPS.lock().unwrap();
+        let i = stops.iter().position(|s| s.0 == key(stop)).unwrap();
+        (out, stops.remove(i).2)
+    }
+
+    pub(super) fn told(stop: &Stop, units: u64) {
+        let mut stops = STOPS.lock().unwrap();
+        if let Some((_, left, sum)) = stops.iter_mut().find(|s| s.0 == key(stop)) {
+            *sum = [sum[0] + 1, sum[1] + units];
+            if *left == 0 {
+                stop.set();
+            }
+            *left = left.saturating_sub(1);
+        }
+    }
+}
+
+/// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead: a unit for
+/// it, and for each run of a crossing read there. Nothing where the two are one.
+fn merge_into(
+    draft: &mut Draft,
+    [gone, keep]: [VertexId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
     let ends: Vec<EdgeId> = draft
         .vertex(gone)
         .map_or_else(Vec::new, |v| v.edges().map(scx_brep::Edge::id).collect());
@@ -1233,7 +1393,7 @@ fn merge_into(draft: &mut Draft, gone: VertexId, keep: VertexId) -> Result<(), L
             }
         }
     }
-    draft.merge_vertex(gone, keep);
+    let _one = draft.merge_vertices(&[gone], keep, &mut || crate::merge::look(budget, stop))?;
     Ok(())
 }
 
@@ -1355,7 +1515,7 @@ fn curve_crossings(
 }
 
 /// Where the carriers of two plane segments (lines and circles) meet, transversally: `None`
-/// for a pair that touches, runs along each other within `zone`, or is of another kind. Each
+/// for a pair that touches or runs along each other within `zone`, or is of another kind. Each
 /// segment comes with its edge's curve: an arc's circle has the curve's own radius, not the
 /// distance of the arc's (vertex) end from the centre, which may stand off the circle by the
 /// vertex's gap (PF1194; the pin's `crossings_of` evaluates the edge's own curve).

@@ -12,8 +12,8 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Only the layer below.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.4.0" }
-scx-num = { path = "../scx-num", version = "=0.4.0" }
+scx-base = { path = "../scx-base", version = "=0.5.0" }
+scx-num = { path = "../scx-num", version = "=0.5.0" }
 
 [lints]
 workspace = true

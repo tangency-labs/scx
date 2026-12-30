@@ -40,8 +40,8 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::Point3;
-use scx_repair::squeezed_into;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_repair::{RepairError, squeezed_into};
 use scx_surface::{Plane, Surface, pcurve_of};
 
 fn recorded(mm: f64) -> Arc<Recorded> {
@@ -285,6 +285,59 @@ fn the_built_part_squeezed_is_the_one_corner_part() {
     assert!(same.changes.is_empty());
 }
 
+/// #652: the runs of crossings at the two squeezed corners, none of the corner that stays, are read
+/// on the budget. A budget that ends there names the one squeeze with the work spent before it, as
+/// one that ends in the squeeze itself does.
+#[test]
+fn a_squeeze_that_ends_in_its_merge_names_the_work_before_it() {
+    const RUNS: u32 = 1000;
+    let (built, one_corner) = parts();
+    let squeezed = |b: &Brep, grant: u64| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        squeezed_into(b, &one_corner, &mut cx).map(|d| d.report.work)
+    };
+    let plain = squeezed(&built, u64::MAX).unwrap();
+    let run = |i: u32| {
+        let wall = |x: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+        let aside = Point3::new(1.0, 2.0, 3.0);
+        scx_brep::CrossingRun::new(aside, walls, Length::from_mm(1e-4)).unwrap()
+    };
+    let corner = Point3::new(10.0, 9.0, 10.0);
+    let near = |v: &scx_brep::Vertex<'_>| v.point().distance(corner) < 1e-3;
+    let at: Vec<VertexId> = built
+        .vertices()
+        .filter(near)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(at.len(), 2);
+    let mut d = built.edit();
+    for v in at {
+        d.vertex_mut(v)
+            .unwrap()
+            .set_crossing_runs((1..=RUNS).map(run).collect());
+    }
+    let long = d.finish(&Document::default()).unwrap().0;
+    let all = squeezed(&long, u64::MAX).unwrap();
+    assert_eq!(all, plain + u64::from(RUNS));
+    let before = |b: &Brep, grant: u64| match squeezed(b, grant) {
+        Err(RepairError::Exhausted { item: 0, work }) => work,
+        other => panic!("{grant}: {other:?}"),
+    };
+    let begun = before(&built, plain - 1);
+    assert!(0 < begun && begun < plain - 1);
+    assert_eq!(before(&built, begun), begun);
+    assert_eq!(squeezed(&long, all), Ok(all));
+    for grant in [begun, plain - 1, all - 2, all - 1] {
+        assert_eq!(before(&long, grant), begun, "{grant}");
+    }
+}
+
 #[test]
 fn ordinary_operands_come_back_unchanged() {
     // Two blocks meeting at a face and an edge: no edge of either lies in a vertex of the
@@ -293,8 +346,8 @@ fn ordinary_operands_come_back_unchanged() {
     let frame = |o: [f64; 3]| {
         Frame::new(
             Point3::new(o[0], o[1], o[2]),
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
     };

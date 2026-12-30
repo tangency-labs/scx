@@ -78,6 +78,7 @@ pub mod trig;
 pub mod units;
 pub mod vector2d;
 pub mod vector3d;
+mod wide;
 
 pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded};
 pub use error::{NumError, NumFailure, Result};

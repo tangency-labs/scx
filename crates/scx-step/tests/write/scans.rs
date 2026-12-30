@@ -7,7 +7,7 @@ use scx_p21::protocol::{
 };
 use scx_step::tessellated::{Counted, MeshKind, TessellatedError};
 use scx_step::write::{
-    Element, FileNames, Need, Scan, ScanCause, ScanChannel, plan, plan_files, write_files,
+    Element, FileNames, Need, Scan, ScanCause, ScanChannel, Scanner, plan, plan_files, write_files,
 };
 
 use super::*;
@@ -580,7 +580,7 @@ fn every_channel_subset_comes_back_from_shared_places_and_split_files() {
     }
 }
 
-fn refused_channel(scan: Scan, cause: ScanCause) {
+fn refused_scan(scan: Scan, cause: ScanCause) {
     let parts = [Part::default()];
     let names = FileNames::of_parts("survey.stp", &parts);
     let opts = WriteOptions::default().with_scans([Scan::new("ok", 0, points()), scan], 15);
@@ -606,7 +606,7 @@ fn a_present_channel_must_have_exactly_one_value_per_sample() {
                 Intensities => scan.intensities = Some(vec![0.; count]),
                 _ => unreachable!(),
             }
-            refused_channel(
+            refused_scan(
                 scan,
                 ScanCause::ChannelLength {
                     channel,
@@ -622,7 +622,7 @@ fn a_present_channel_must_have_exactly_one_value_per_sample() {
 fn a_non_finite_reading_names_the_channel_and_sample() {
     let mut scan = measured(0);
     scan.normals.as_mut().unwrap()[2] = Vec3::new(1., f64::INFINITY, 0.);
-    refused_channel(
+    refused_scan(
         scan,
         ScanCause::ChannelValue {
             channel: ScanChannel::Normals,
@@ -631,7 +631,7 @@ fn a_non_finite_reading_names_the_channel_and_sample() {
     );
     let mut scan = measured(0);
     scan.intensities.as_mut().unwrap()[1] = f64::NAN;
-    refused_channel(
+    refused_scan(
         scan,
         ScanCause::ChannelValue {
             channel: ScanChannel::Intensities,
@@ -688,12 +688,296 @@ fn the_limit_includes_channels_across_files_but_counts_a_shared_scan_once() {
     assert_eq!(group.intensities[1], 0.25);
 }
 
+fn scanner() -> Scanner {
+    let location = frame([1., 2., 3.], [1., 0., 0.], [0., 0., 1.]);
+    let mut device = Scanner::new("left", "device 7", location);
+    device.uncertainty = Some(0.125);
+    device
+}
+
+/// Follow both sets in the emitted model independently of the scan reader.
+fn dataset_of(ex: &Exchange, item: u64, scan: &Scan) -> u64 {
+    let Some(device) = &scan.scanner else {
+        return item;
+    };
+    let model = get(ex, item).record("SCAN_3D_MODEL").unwrap();
+    let [name, properties, datasets] = model else {
+        panic!("{model:?}")
+    };
+    assert_eq!(name.as_str(), Some(scan.name.as_str()));
+    let [property] = properties.as_list().unwrap() else {
+        panic!("{properties:?}")
+    };
+    let [dataset] = datasets.as_list().unwrap() else {
+        panic!("{datasets:?}")
+    };
+    let fields = get(ex, rid(property))
+        .record("SCANNER_BASIC_PROPERTIES")
+        .unwrap();
+    let [label, identification, location, uncertainty] = fields else {
+        panic!("{fields:?}")
+    };
+    assert_eq!(label.as_str(), Some(device.name.as_str()));
+    assert_eq!(
+        identification.as_str(),
+        Some(device.identification.as_str())
+    );
+    assert_eq!(
+        *uncertainty,
+        device.uncertainty.map_or(Param::Unset, Param::Real)
+    );
+    assert!(get(ex, rid(location)).has("AXIS2_PLACEMENT_3D"));
+    let f = device.location;
+    assert_eq!(
+        placement(ex, rid(location)),
+        (f.origin().to_array(), f.z().to_array(), f.x().to_array())
+    );
+    rid(dataset)
+}
+
+#[test]
+fn scanners_stay_with_their_own_samples_when_the_part_moves() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let turned = frame([30., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
+    let mut a = Scan::new("A", 1, points());
+    a.intensities = Some(vec![1., 2., 3.]);
+    a.scanner = Some(scanner());
+    let mut b = Scan::new("B", 1, points());
+    b.intensities = Some(vec![0., 5., 6.]);
+    b.scanner = Some(Scanner::new("right", "device 9", at([4., 5., 6.])));
+    for (edition, place, world) in [
+        (Second, at([20., 0., 0.]), [23., 0., 0.]),
+        (Second, turned, [30., 3., 0.]),
+        (Third, turned, [30., 3., 0.]),
+        (Fourth, turned, [30., 3., 0.]),
+    ] {
+        let parts = assembly(&body, &[place]);
+        let mut scans = [a.clone(), b.clone()];
+        if edition == Third {
+            scans.reverse();
+            for scan in &mut scans {
+                scan.points.reverse();
+                scan.intensities.as_mut().unwrap().reverse();
+            }
+        } else if edition == Fourth {
+            scans[0].scanner = None;
+        }
+        let opts = WriteOptions::default()
+            .with_scans(scans, 12)
+            .in_edition(edition);
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert!(w.omitted.is_empty());
+        let items = w.scans.clone();
+        assert!(matches!(items[..], [(0, a), (1, b)] if a != b));
+        let ex = parse(&w.into_parts().0.text).unwrap().exchange;
+        assert_eq!(of_exchange(&ex).protocol, Protocol::Ap242(Some(edition)));
+        let count = |kind| ex.instances().filter(|(_, e)| e.has(kind)).count();
+        let devices = if edition == Fourth { 1 } else { 2 };
+        assert_eq!(count("SCANNER_BASIC_PROPERTIES"), devices);
+        assert_eq!(count("SCAN_3D_MODEL"), devices);
+        let (_, rep) = ex
+            .instances()
+            .find(|(_, e)| e.has("SCAN_DATA_SHAPE_REPRESENTATION"))
+            .unwrap();
+        let listed = rep.params()[1].as_list().unwrap();
+        assert_eq!(listed.len(), 2);
+        let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+        only_box(&imp);
+        assert_eq!(imp.meshes.len(), 2);
+        for (index, item) in items {
+            assert!(listed.contains(&Param::Ref(item)));
+            let scan = &opts.scans[index];
+            let id = dataset_of(&ex, item, scan);
+            let dataset = get(&ex, id)
+                .record("POINT_CLOUD_DATASET_WITH_INTENSITIES")
+                .unwrap();
+            assert_eq!(dataset[0].as_str(), Some(scan.name.as_str()));
+            let samples: Vec<_> = dataset[1].as_list().unwrap().iter().map(reals).collect();
+            let readings: Vec<_> = dataset[2]
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_f64().unwrap())
+                .collect();
+            assert_eq!(
+                samples,
+                scan.points.iter().map(|p| p.to_array()).collect::<Vec<_>>()
+            );
+            assert_eq!(&readings, scan.intensities.as_ref().unwrap());
+            let cloud = imp.meshes.iter().find(|m| m.entity == item).unwrap();
+            let mesh = cloud.mesh.as_ref().unwrap();
+            assert_eq!(mesh.positions, scan.points);
+            let [group] = &mesh.points[..] else {
+                panic!("{:?}", mesh.points)
+            };
+            assert_eq!(group.entity, id);
+            assert_eq!(group.intensities, readings);
+            let positions: Vec<_> = imp
+                .read
+                .products
+                .placements_of_mesh(item)
+                .map(|p| {
+                    p.world
+                        .placed()
+                        .unwrap()
+                        .apply(mesh.positions[1])
+                        .to_array()
+                })
+                .collect();
+            assert_eq!(positions, [world]);
+        }
+    }
+}
+
+#[test]
+fn identical_acquisitions_in_a_split_file_keep_distinct_records() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let parts = assembly(&body, &[at([20., 0., 0.])]);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let mut scan = measured(2);
+    scan.scanner = Some(scanner());
+    let opts = WriteOptions::default().with_scans([scan.clone(), scan.clone()], 24);
+    let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    assert!(split.structure.scans.is_empty());
+    let [part] = split.parts.try_into().unwrap();
+    let [(0, a), (1, b)] = part.written.scans[..] else {
+        panic!("{:?}", part.written.scans)
+    };
+    let ex = parse(&part.written.into_parts().0.text).unwrap().exchange;
+    assert_ne!(dataset_of(&ex, a, &scan), dataset_of(&ex, b, &scan));
+    assert_ne!(get(&ex, a).params()[1], get(&ex, b).params()[1]);
+}
+
+/// What the reader says took each scan, against what was given.
+fn same_scanners(imp: &Import, scans: &[(usize, u64)], given: &[Scan]) {
+    assert_eq!(imp.meshes.len(), scans.len());
+    for &(k, id) in scans {
+        let read = imp.meshes.iter().find(|m| m.entity == id).unwrap();
+        assert_eq!(read.mesh.as_ref().unwrap().positions, given[k].points);
+        let want = given[k].scanner.as_ref().unwrap();
+        let [got] = &read.scanners[..] else {
+            panic!("scan {k}: {:?}", read.scanners)
+        };
+        assert_eq!(got.name, want.name);
+        assert_eq!(got.identification, want.identification);
+        assert_eq!(got.uncertainty, want.uncertainty);
+        assert_eq!(got.location.origin(), want.location.origin());
+        // The reader makes the three axes square and of length one again.
+        for (a, b) in [
+            (got.location.x(), want.location.x()),
+            (got.location.z(), want.location.z()),
+        ] {
+            for (a, b) in a.to_array().into_iter().zip(b.to_array()) {
+                close(a, b, 4. * f64::EPSILON);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scanner_is_read_as_it_was_given_wherever_its_part_stands() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let long = "long name ".repeat(20_000);
+    let scans: Vec<_> = [
+        ("", "", at([0.; 3]), None),
+        (
+            "it's; #1 \\X2\\ /* no */",
+            "Gerät €\u{1F4F7}\n\t\"7\"",
+            frame([1., 2., 3.], [1., 0., 0.], [0., 0., 1.]),
+            Some(0.125),
+        ),
+        (
+            "tilted",
+            &long,
+            frame([-1e7, 0.1, 1e-9], [1., 2., 3.], [3., -1., 0.5]),
+            Some(1e-12),
+        ),
+        // The smallest and the largest lengths a number of the file holds.
+        (
+            &long,
+            "down",
+            frame([0., 0., -7.], [0., 0., -1.], [0.3, 0.7, 0.]),
+            Some(f64::from_bits(1)),
+        ),
+        ("far", "device", at([4e8, -4e8, 0.]), Some(f64::MAX)),
+    ]
+    .into_iter()
+    .map(|(name, identification, location, uncertainty)| {
+        let mut scan = measured(1);
+        let mut device = Scanner::new(name, identification, location);
+        device.uncertainty = uncertainty;
+        scan.scanner = Some(device);
+        scan
+    })
+    .collect();
+    let turned = frame([30., 0., 0.], [1., 2., 2.], [0., 1., -1.]);
+    let places = [
+        vec![at([0.; 3])],
+        vec![turned],
+        vec![at([20., 0., 0.]), turned],
+    ];
+    for edition in [Second, Third, Fourth] {
+        for places in &places {
+            let parts = assembly(&body, places);
+            let opts = WriteOptions::default()
+                .with_scans(scans.clone(), 60)
+                .in_edition(edition);
+            let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+            let items = w.scans.clone();
+            let (_, imp) = read_back(&w.into_parts().0.text);
+            only_box(&imp);
+            same_scanners(&imp, &items, &scans);
+            for &(_, id) in &items {
+                assert_eq!(
+                    imp.read.products.placements_of_mesh(id).count(),
+                    places.len()
+                );
+            }
+
+            // A scan of a part without bodies is in the structure file, one beside a body in the
+            // file of its part.
+            let names = FileNames::of_parts("assembly.stp", &parts);
+            for part in [1, 2] {
+                let mut opts = opts.clone();
+                for scan in &mut opts.scans {
+                    scan.part = part;
+                }
+                let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+                let [design] = split.parts.try_into().unwrap();
+                let file = if part == 1 {
+                    split.structure
+                } else {
+                    design.written
+                };
+                let items = file.scans.clone();
+                assert_eq!(items.len(), scans.len());
+                let ex = parse(&file.into_parts().0.text).unwrap().exchange;
+                let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+                same_scanners(&imp, &items, &scans);
+            }
+        }
+    }
+}
+
+#[test]
+fn scanner_uncertainty_must_be_a_positive_length_when_present() {
+    for u in [0., -1., f64::INFINITY, f64::NAN] {
+        let mut scan = measured(0);
+        let mut device = scanner();
+        device.uncertainty = Some(u);
+        scan.scanner = Some(device);
+        refused_scan(scan, ScanCause::ScannerUncertainty);
+    }
+}
+
 #[test]
 fn edition_one_reports_the_whole_measured_scan_or_refuses_it() {
     let body = block([0.; 3], [2., 3., 5.]);
     let parts = assembly(&body, &[at([20., 0., 0.])]);
+    let mut scan = measured(1);
+    scan.scanner = Some(scanner());
     let opts = WriteOptions::default()
-        .with_scans([measured(1)], 12)
+        .with_scans([scan], 12)
         .in_edition(First);
     let cause = ScanCause::Edition { first: Second };
     let omitted = [(1, Omitted::Scan { scan: 0, cause })];
@@ -704,6 +988,8 @@ fn edition_one_reports_the_whole_measured_scan_or_refuses_it() {
     assert!(w.scans.is_empty());
     let text = w.into_parts().0.text;
     assert!(!text.contains("POINT_CLOUD_DATASET"));
+    assert!(!text.contains("SCANNER_BASIC_PROPERTIES"));
+    assert!(!text.contains("SCAN_3D_MODEL"));
     let (_, imp) = read_back(&text);
     only_box(&imp);
     assert!(imp.meshes.is_empty());

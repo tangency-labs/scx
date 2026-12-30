@@ -939,7 +939,7 @@ fn cells(
         .map_err(exhausted)?;
     let mut there = Vec::with_capacity(2 * pieces.len());
     for (k, &piece) in pieces.iter().enumerate() {
-        let (l, r) = sampled(&pieces, k, piece, &[], budget, stop)?;
+        let (l, r) = sampled(&pieces, k, piece, budget, stop)?;
         there.extend([l, r]);
     }
     Ok(there)

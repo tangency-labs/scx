@@ -24,6 +24,10 @@ const ON_CURVE: [f64; 3] = [0.25, 0.5, 0.75];
 /// The points tried along each parameter for one of the face proved off the plane.
 const TRIED: u32 = 8;
 
+/// The most points of a face [`of_net`] tries, each against all the face's uses.
+pub(crate) const PLACES: usize = 64;
+const _: () = assert!(TRIED * TRIED == 64, "PLACES counts them");
+
 /// How a net stands to the plane its face's corners span.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum OwnPlane {

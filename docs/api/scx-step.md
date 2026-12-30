@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 879 (879 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 882 (882 with a doc comment)
 
 ### Entry-point functions
 
@@ -168,6 +168,7 @@
 | `scx_step::Skipped` | `struct Skipped` | [report.rs](../../crates/scx-step/src/report.rs) | A body the read dropped, and why. |
 | `scx_step::SolidOrSheet` | `enum SolidOrSheet` | [read.rs](../../crates/scx-step/src/read.rs) | Whether a body is a solid or a sheet (01: `scx-step` reads both). |
 | `scx_step::SourceSolid` | `struct SourceSolid` | [import.rs](../../crates/scx-step/src/import.rs) | The construction a file gives a body by (`Built::source_solid`). |
+| `scx_step::Through` | `struct Through` | [turned.rs](../../crates/scx-step/src/turned.rs) | The mapped items a body or a mesh is reached through, by what the digits of their placements leave open of where it is (`Written` says it for an occurrence). |
 | `scx_step::Unbuilt` | `struct Unbuilt` | [import.rs](../../crates/scx-step/src/import.rs) | A body read but not built. |
 | `scx_step::Uncertainty` | `enum Uncertainty` | [units.rs](../../crates/scx-step/src/units.rs) | A context's distance uncertainty. |
 | `scx_step::Unplaced` | `enum Unplaced` | [products.rs](../../crates/scx-step/src/products.rs) | Why a placement is not known. |
@@ -745,6 +746,8 @@
 | `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A point cloud in a part's frame. |
 | `Scan::new` | `fn new(name: impl Into<String>, part: usize, points: Vec<Point3>) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | One dataset of `part`, with no channels or scanner record. |
 | `scx_step::write::ScanChannel` | `enum ScanChannel` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A list supplied alongside the points of a scan. |
+| `scx_step::write::Scanner` | `struct Scanner` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | The `SCANNER_BASIC_PROPERTIES` of one acquisition. |
+| `Scanner::new` | `fn new(name: impl Into<String>, identification: impl Into<String>, location: Frame) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A scanner with no stated uncertainty. |
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Sweep` | `struct Sweep` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | A sweep and the file that supplies its profile. Keep one shared exchange for all the bodies read from the same file. |
 | `scx_step::write::Target` | `enum Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | What an identifier is handed in for. |
@@ -871,7 +874,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_step::MAX_BOUNDS` | `const MAX_BOUNDS: usize` | [build.rs](../../crates/scx-step/src/build.rs) | The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`). |
+| `scx_step::MAX_BOUNDS` | `const MAX_BOUNDS: usize` | [build.rs](../../crates/scx-step/src/build.rs) | The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`), as many as a loop may have edges there since SolidCraft #41387 (10,000 before), so that a plate or a sieve of some ten thousand holes comes in. |
 | `scx_step::MAX_CONSTRUCTION` | `const MAX_CONSTRUCTION: usize` | [construction.rs](../../crates/scx-step/src/construction.rs) | The most items of construction geometry listed, of all parts together: parts may share a representation, so without a bound a file could ask for the product of two of its counts. |
 | `scx_step::MAX_PLACED` | `const MAX_PLACED: usize` | [products.rs](../../crates/scx-step/src/products.rs) | The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which its kernel walk stops at, "more than 10000 bodies: the rest are left out"). |
 | `scx_step::MAX_TREE_DEPTH` | `const MAX_TREE_DEPTH: usize` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most operations and copies of a tree that are each done on what the one before gives, operations of one kind that are done as one counted once. |
@@ -1015,6 +1018,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::SolidOrSheet` | `SolidOrSheet` | [read.rs](../../crates/scx-step/src/read.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::SourceSolid` | `SourceSolid` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::StepError` | `StepError` | [error.rs](../../crates/scx-step/src/error.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Through` | `Through` | [turned.rs](../../crates/scx-step/src/turned.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::TreeFault` | `TreeFault` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Unbuilt` | `Unbuilt` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Uncertainty` | `Uncertainty` | [units.rs](../../crates/scx-step/src/units.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -1225,6 +1229,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Scan` | `Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::ScanCause` | `ScanCause` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::ScanChannel` | `ScanChannel` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::Scanner` | `Scanner` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::StyleFault` | `StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Sweep` | `Sweep` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::SweepCause` | `SweepCause` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | [write.rs](../../crates/scx-step/src/write.rs) |

@@ -80,9 +80,18 @@ fn a_rim_round_beside_a_boss_over_the_drafted_side_ends_on_the_boss_wall_carried
         .map(scx_brep::Face::id)
         .collect();
     let floor = Plane::new(Frame::WORLD);
-    let d = with_cx(|cx| draft_faces(&c, &side, &floor, UnitVec3::Z, THREE, cx))
-        .unwrap()
-        .body;
+    let d = with_cx(|cx| {
+        draft_faces(
+            &c,
+            &side,
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(THREE),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
     let u = with_cx(|cx| boolean(&d, &post([15.0, 0.0, 60.0], 2.4, 4.8), BooleanOp::Union, cx))
         .unwrap()
         .body;

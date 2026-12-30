@@ -160,9 +160,22 @@ pub(super) struct Cut {
 /// its weights, which moves each by at most `(e_h (1 + |P|)) / (w - e_h)` and the division's
 /// own `gamma(2) |P|`.
 fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
-    let mut net = n.clone();
+    let axes = [ParamAxis::U, ParamAxis::V];
+    // The spans the clip meets first, so each split edits their lines alone, bit for bit as on the
+    // whole net (`NurbsSurface::spans`).
+    let met = axes.map(|axis| {
+        let (a, b) = range(&n.domain(), axis);
+        let (lo, hi) = range(clip, axis);
+        let inside = |x| a < x && x < b;
+        let cut = n.knot_vector(axis).is_clamped() && (inside(lo) || inside(hi));
+        cut.then_some((lo, hi))
+    });
+    let mut net = match n.spans_both(met).ok()? {
+        Some(piece) => piece,
+        None => n.clone(),
+    };
     let mut levels = 0_usize;
-    for axis in [ParamAxis::U, ParamAxis::V] {
+    for axis in axes {
         let kv = n.knot_vector(axis);
         if !kv.is_clamped() {
             continue;

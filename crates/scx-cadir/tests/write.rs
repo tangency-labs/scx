@@ -335,3 +335,29 @@ fn a_closed_surface_is_refused_not_left_out() {
         }
     );
 }
+
+/// #652: how far a crossing runs beside a vertex is no tolerance of the vertex: a file states none
+/// there, and the vertex reads back with none.
+#[test]
+fn a_crossings_run_is_no_tolerance_of_its_vertex() {
+    let doc = Document::default();
+    let made = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc));
+    let base = made.unwrap().body;
+    let mut d = base.into_draft();
+    let (v, at) = d.vertices().map(|v| (v.id(), v.point())).next().unwrap();
+    let wall = |r| {
+        let c = scx_surface::Cylinder::new(plain(), mm(r), scx_num::frame::Sense::Forward);
+        c.unwrap()
+    };
+    let noted = scx_brep::CrossingRun::new(at, [wall(15.0), wall(5.0)], mm(1.5e-4)).unwrap();
+    d.vertex_mut(v).unwrap().note_crossing_run(noted);
+    let b = d.finish(&doc).unwrap().0;
+    assert_eq!(b.vertex(v).unwrap().crossing_runs(), [noted]);
+    let m = model(&written(&b));
+    assert!(!m.vertices.is_empty());
+    assert!(m.vertices.iter().all(|v| v.tolerance.is_none()));
+    let back = read_model(&m);
+    for l in loaded(&back) {
+        assert!(l.body.vertices().all(|v| v.accuracy().is_none()));
+    }
+}

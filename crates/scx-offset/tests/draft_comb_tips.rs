@@ -36,9 +36,18 @@ fn the_tips_of_a_fifty_tooth_comb_drafted() {
     let a = 5.0 * core::f64::consts::PI / 180.0;
     let neutral = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
     let pull = UnitVec3::Z;
-    let d = with_cx(|cx| scx_offset::draft_faces(&comb, &tips, &neutral, pull, a, cx))
-        .unwrap()
-        .body;
+    let d = with_cx(|cx| {
+        scx_offset::draft_faces(
+            &comb,
+            &tips,
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(a),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
     let want = n as f64 * (36.0 - 4.0 * fmath::tan(a));
     let got = vol(&d);
     // the volume to 1e-12 relative; 1e-10 leaves room for the sum over 206 faces

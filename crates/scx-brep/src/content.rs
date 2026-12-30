@@ -20,7 +20,8 @@
 //! - A body: its resolution, then every table in id order with its slot count (which fixes
 //!   the ids the next edit gives): each region's solidity; each shell's region, wires and
 //!   lone vertices; each face's content with its sides and its uses' edge ids; each edge's
-//!   content with its ends and its fins in radial order; each vertex's point and accuracy.
+//!   content with its ends and its fins in radial order; each vertex's point and accuracy, and
+//!   the runs of the crossings noted at it.
 //!   Two bodies with the same content are the same input to any operation, ids included.
 //!
 //! **Exact.** Every number is compared and hashed by its bits, so `0.0` and `-0.0` differ
@@ -839,7 +840,24 @@ fn body(
     table(w, &t.vertices, |w, v| {
         w.all(&[v.point.x, v.point.y, v.point.z]);
         recorded(w, v.accuracy.as_deref());
+        runs(w, v);
     });
+}
+
+/// The runs of the crossings noted at a vertex, the last of its words: none where it has none, so
+/// that the hash of a body without any is what it was before there were runs.
+fn runs(w: &mut dyn Words, v: &VertexRecord) {
+    let runs = v.crossing_runs();
+    if !runs.is_empty() {
+        w.len(runs.len());
+    }
+    for r in runs {
+        w.all(&[r.at().x, r.at().y, r.at().z]);
+        r.walls()
+            .into_iter()
+            .for_each(|c| surface(w, &Surface::Cylinder(c)));
+        w.f64(r.length().mm());
+    }
 }
 
 /// The body's content hash, filled on first read; fills its faces' and edges' hash cells.
@@ -890,7 +908,7 @@ pub(crate) fn same_body(a: &Brep, b: &Brep) -> bool {
         && same_table(&s.vertices, &t.vertices, same_vertex)
 }
 
-/// Whether two vertices have the same point and accuracy, to the bit.
+/// Whether two vertices have the same point, accuracy and crossings' runs, to the bit.
 pub(crate) fn same_vertex(x: &VertexRecord, y: &VertexRecord) -> bool {
     let Ok(same) = same_vertex_by(x, y, &mut |_| Ok::<_, Infallible>(()));
     same
@@ -903,8 +921,11 @@ pub(crate) fn same_vertex_by<E>(
     pay: &mut Pay<'_, E>,
 ) -> Result<bool, E> {
     let at = |v: &VertexRecord| [v.point.x, v.point.y, v.point.z].map(f64::to_bits);
-    let accuracy = |w: &mut dyn Words, v: &VertexRecord| recorded(w, v.accuracy.as_deref());
-    Ok(at(x) == at(y) && same_words_by(x, y, accuracy, pay)?)
+    let rest = |w: &mut dyn Words, v: &VertexRecord| {
+        recorded(w, v.accuracy.as_deref());
+        runs(w, v);
+    };
+    Ok(at(x) == at(y) && same_words_by(x, y, rest, pay)?)
 }
 
 // ---- the public reads ---------------------------------------------------------------------

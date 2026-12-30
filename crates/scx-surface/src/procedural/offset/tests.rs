@@ -3466,3 +3466,72 @@ fn an_enclosure_needs_the_breaks_and_no_joints() {
         }
     }
 }
+
+/// The first partials an offset is read by ([`Offset::moved_jet`]) lie in the definition's own
+/// enclosure and beside its series, on nets and on analytic bases, turned, placed and far out; and
+/// [`Surface::jets`] gives the same bits (row PF12031).
+#[test]
+fn first_partials_are_read_from_the_bases_second() {
+    let far = Affine::translation(Vec3::new(1e5, -1e5, 1e5));
+    let bent = boxed(0.05, 0.05, 0.95, 0.95);
+    let torus = Surface::Torus(
+        Torus::new(
+            tilted(),
+            Length::from_mm(9.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let weighted = rational(
+        2,
+        1,
+        &[
+            &[([0.0, 0.0, 0.0], 1.0), ([0.0, 4.0, 1.0], 1.0)],
+            &[([2.0, 0.0, 2.0], 0.7), ([2.0, 4.0, 3.0], 1.4)],
+            &[([4.0, 0.0, 0.0], 1.0), ([4.0, 4.0, 0.0], 2.0)],
+        ],
+    );
+    for (base, over) in [
+        (biquadratic(), bent),
+        (weighted, bent),
+        (torus, boxed(0.2, 0.3, 1.9, 2.1)),
+    ] {
+        let made = offset(&base, 0.25, over);
+        let turned = made.reversed(ParamAxis::U).0;
+        let both = turned.reversed(ParamAxis::V).0;
+        let moved = made.transformed(&far).unwrap().0;
+        for p in [made, turned, both, moved] {
+            let Definition::Offset(o) = p.definition() else {
+                panic!("an offset");
+            };
+            let size = if *o.place() == Affine::IDENTITY {
+                10.0
+            } else {
+                1e5
+            };
+            let on = o.over();
+            let surface = Surface::Procedural(Arc::new(p.clone()));
+            let mut kept = surface.jets::<1>();
+            for uv in grid(on, 6).into_iter().chain(grid(on, 6)) {
+                for side in [ABOVE, [Approach::Below; 2]] {
+                    let j = p.jet::<1>(uv, side);
+                    assert_eq!(kept.jet(uv, side), j, "{uv:?}");
+                    let series = series::jet::<1>(&(o.def(), side), uv);
+                    let held = o.partials_enclosed(uv, side);
+                    for (i, k) in [(0, 0), (1, 0), (0, 1)] {
+                        let (a, b) = (j.get(i, k).unwrap(), series.get(i, k).unwrap());
+                        assert!(
+                            (a - b).length() <= 4e-15 * size,
+                            "{uv:?} {i}{k}: {a:?} {b:?}"
+                        );
+                        for (x, e) in [a.x, a.y, a.z].into_iter().zip(held.get(i, k).unwrap()) {
+                            let off = (e.lo - x).max(x - e.hi);
+                            assert!(off <= 1e-15 * size, "{uv:?} {i}{k}: {x} in {e:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

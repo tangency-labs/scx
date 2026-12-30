@@ -1040,7 +1040,8 @@ fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
             let lower = if cap { d } else { 0. };
             let left = (0.25_f64 - d - y).max(0.);
             let area = 400. - (10. - d) * (10. - y) + left * left / 2.;
-            for _ in 0..2 {
+            let orders = if picks.len() == 3 { 6 } else { 2 };
+            for order in 0..orders {
                 for proofs in [Proofs::Prove, Proofs::Sample] {
                     run(proofs, |cx| {
                         let by = Motion::Offset(mm(d));
@@ -1066,12 +1067,21 @@ fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
                         }
                         assert_eq!(out.changes.faces.kept(bevel).is_empty(), gone);
                         assert_eq!(out.report.warnings.len(), usize::from(gone));
+                        if gone {
+                            let warning = &out.report.warnings[0];
+                            assert_eq!(warning.entity, Entity::Face(bevel));
+                            assert!(matches!(warning.kind, WarningKind::FaceUsedUp { .. }));
+                        }
                         for &id in &picks {
                             assert_eq!(out.changes.faces.kept(id), [id]);
                         }
                     });
                 }
-                picks.reverse();
+                if order % 2 == 0 {
+                    picks.swap(0, 1);
+                } else if picks.len() == 3 {
+                    picks.swap(1, 2);
+                }
             }
         }
     }

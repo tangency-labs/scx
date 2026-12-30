@@ -11,6 +11,9 @@ Fillets and chamfers on the edges of a body, and rounds between walls that stand
 - Chains of tangent edges, given as one ask or several, and convex and concave edges together.
 - Corners where blends meet: mitres, balls, and setback corners closed by a fill.
 - Rails that run off their face onto the next one.
+- Constant-radius rounds on straight extruded spline walls where one or both rails
+  lie along a smooth division. On rectangular wall patches the rails still end
+  at the rims. See the [split ellipse example](tests/smooth_rail.rs).
 - Chamfers of a single vertex.
 
 ## Main entry points

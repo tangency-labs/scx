@@ -21,7 +21,9 @@
 //! `PF1924`).
 //!
 //! A ball's run keeps the former limit: half the parameter its spans ran over as traced (however
-//! far it was run on past the other end since), and no further than the run's own limit there. Its
+//! far it was run on past the other end since), and no further than the run's own limit there; and
+//! as much again past an end faces' crossing known to lie beyond that, as [`super::search_reach`].
+//! Its
 //! net then has its rows where it had them before the held chamfer's room. The planned end is a
 //! round number on a body of round sizes, and so were the rows shared out up to it: a foot's round
 //! of 1 beside an upright's net of 8 ran along the row at 1, where no crossing of the line is
@@ -43,7 +45,8 @@ use crate::TraceError;
 pub(crate) const EXTENSION: f64 = 0.5;
 
 /// `run` with its spans marched on past its `end` (0 or 1, the module docs), `traced` being the
-/// run as it was before any end was run on, no farther than
+/// run as it was before any end was run on and `far` how far past that end, as a length, the end
+/// faces' crossing may lie (0 where none is known), no farther than
 /// its planned end where the end faces' planes `planned` cut it ([`EndCut`]). `None` where there is nothing to run on: a
 /// closed-form run (its ends are its faces' edges), a run that closes on a vertex at that
 /// end, spans already at the run's limit, or a march that does not go on (its first station
@@ -56,7 +59,7 @@ pub(crate) const EXTENSION: f64 = 0.5;
 pub(crate) fn past_end(
     body: &Brep,
     [run, traced]: [&Run; 2],
-    end: usize,
+    (end, far): (usize, f64),
     planned: Option<&EndCut>,
     tol: f64,
     budget: &mut Budget,
@@ -70,7 +73,7 @@ pub(crate) fn past_end(
     typed(march_past(
         body,
         [run, traced],
-        end,
+        (end, far),
         planned,
         tol,
         budget,
@@ -81,7 +84,7 @@ pub(crate) fn past_end(
 fn march_past(
     body: &Brep,
     [run, traced]: [&Run; 2],
-    end: usize,
+    (end, far): (usize, f64),
     planned: Option<&EndCut>,
     tol: f64,
     budget: &mut Budget,
@@ -119,10 +122,18 @@ fn march_past(
         let want = t0 + dir * EXTENSION * (b.t()[1] - a.t()[0]);
         // nor past the run's own cap there, which leaves the net's ends apart round an arc
         let cap = run.room().and_then(|r| r.caps.get(end)).copied();
-        [Some(lim), cap]
-            .into_iter()
-            .flatten()
-            .fold(want, |to, x| if (to - x) * dir > 0.0 { x } else { to })
+        let nearer = |to: f64, x: f64| if (to - x) * dir > 0.0 { x } else { to };
+        let own = nearer(want, lim);
+        // a crossing the run's own limit does not reach: on to it and that far again, as
+        // [`super::search_reach`]; only the cap bounds that, so without one the limit stands
+        let spine = run.blend.spine();
+        let long = (spine.point(own) - spine.point(t0)).length();
+        let to = if cap.is_some() && long > 0.0 && far > long {
+            own + (own - t0) * (far / long)
+        } else {
+            own
+        };
+        cap.map_or(to, |cap| nearer(to, cap))
     };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);

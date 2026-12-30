@@ -167,8 +167,9 @@ pub enum StitchUnsupported {
         /// The sheet.
         operand: Operand,
     },
-    /// An open edge that the edge stage left undecided (a test of it straddled the
-    /// coincidence at its budget share): a larger budget may close it.
+    /// An open edge that the edge stage left undecided: a test of it straddled the coincidence
+    /// where floating point could cut the search no finer. Where a budget share ended a test
+    /// the stitch is [`StitchError::Exhausted`].
     Undecided {
         /// The sheet.
         operand: Operand,

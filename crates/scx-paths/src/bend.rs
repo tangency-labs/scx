@@ -27,10 +27,14 @@
 //!   to the fine gap, on a curvature that barely changes along it). Only a span the coarse
 //!   bound does not clear is searched again to the fine gap, which decides it as before.
 //!
-//! The reach is the profile's farthest point from the path at its largest scale, the same
-//! isotropic reach the exact sweep reads (a twist or a turning frame may point it any way).
-//! The pin has no such check: its curve sweep skins the stations whatever the bend (beyond
-//! the pin, 04 12-06).
+//! On a path in one plane a plain profile keeps its place across that plane, so its reach is
+//! read towards the side each bend turns to ([`Reach::Sided`], PF11780): how tall it stands along
+//! the plane's normal, and how far out from the bend, fold nothing. Any other profile's reach is
+//! its farthest point from the path at its largest scale, the same isotropic reach the exact
+//! sweep reads (a twist or a turning frame may point it any way).
+//! The pin's curve sweep skins the stations whatever the bend, and names the fold afterwards
+//! where its check refuses the body: by the same reach towards the bend's inside, read at 257
+//! stations of each span in a plane (`cad_geom::path::folding_bend`).
 
 use scx_curve::{Curve, Measure};
 use scx_make::{MakeError, Refusal};
@@ -222,7 +226,7 @@ fn halved(ctrl: &[[f64; 4]]) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
 /// (its budget, a stop, a span that stops).
 pub(crate) fn clear_of_bends(
     segs: &[PathSeg],
-    reach: f64,
+    reach: Reach,
     zone: f64,
     fold: SweepFold,
     bound_read: Bound,
@@ -232,7 +236,7 @@ pub(crate) fn clear_of_bends(
     let mut folds = Vec::new();
     let most = search(
         segs,
-        Reach::Round(reach),
+        reach,
         zone,
         bound_read,
         budget,
@@ -242,7 +246,7 @@ pub(crate) fn clear_of_bends(
                 Refusal::TightArc {
                     piece: f.piece,
                     radius: f.radius,
-                    reach,
+                    reach: f.reach,
                 },
             ))),
             SweepFold::Allow => {
@@ -517,17 +521,20 @@ pub(crate) fn one_plane(segs: &[PathSeg]) -> Option<UnitVec3> {
     let normal = if let Some(&k) = axes.first() {
         k.normalized()?
     } else {
-        // the widest cross of two chords from the first point
-        let mut best = Vec3::ZERO;
-        for (i, &p) in pts.iter().enumerate() {
-            for &q in pts.iter().skip(i + 1) {
-                let c = (p - base).cross(q - base);
-                if c.length_squared() > best.length_squared() {
-                    best = c;
+        // the chord to the farthest point from the first, and the widest cross with it: two passes,
+        // and every point is held to the plane below
+        let widest = |of: &dyn Fn(Point3) -> Vec3| {
+            pts.iter().fold(Vec3::ZERO, |best, &p| {
+                let v = of(p);
+                if v.length_squared() > best.length_squared() {
+                    v
+                } else {
+                    best
                 }
-            }
-        }
-        best.normalized()?
+            })
+        };
+        let chord = widest(&|p| p - base);
+        widest(&|p| (p - base).cross(chord)).normalized()?
     };
     let k = normal.as_vec();
     let scale = pts
@@ -549,6 +556,29 @@ mod tests {
 
     use super::*;
     use crate::space_path::SpaceBezier;
+
+    /// 800 cubics end to end along a line lie in no one plane; the last control point off the line
+    /// gives them one, and one more off that plane takes it away again.
+    #[test]
+    fn a_plane_is_found_from_the_farthest_points() {
+        let line = |last: [Point3; 2]| -> Vec<PathSeg> {
+            (0..800)
+                .map(|i| {
+                    let x = |j: u32| Point3::new(f64::from(3 * i + j), 0.0, 0.0);
+                    let [c, d] = if i == 799 { last } else { [x(2), x(3)] };
+                    PathSeg::Bezier(SpaceBezier::cubic([x(0), x(1), c, d]).unwrap())
+                })
+                .collect()
+        };
+        let on = Point3::new(2399.0, 0.0, 0.0);
+        let end = Point3::new(2400.0, 0.0, 0.0);
+        assert!(one_plane(&line([on, end])).is_none());
+        let up = Point3::new(2400.0, 1e-3, 0.0);
+        let normal = one_plane(&line([on, up])).unwrap().as_vec();
+        assert!((normal.z.abs() - 1.0).abs() < 1e-12, "{normal:?}");
+        let off = Point3::new(2399.0, 0.0, 1e-3);
+        assert!(one_plane(&line([off, up])).is_none());
+    }
 
     /// A quarter turn of radius `r` and one of `1.1 r` on from it.
     fn turns(r: f64) -> Vec<PathSeg> {

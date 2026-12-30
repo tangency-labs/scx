@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1787 (1787 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1788 (1788 with a doc comment)
 
 ### Entry-point functions
 
@@ -903,6 +903,7 @@
 | `Surface::jet_over_along` | `fn jet_over_along(&self, uv: Extent2d, frame: &[Vec3; 3]) -> Option<Jet>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | `Surface::jet_over` read along `frame`: each part's jet is mapped (`Jet::mapped`) before the parts are hulled. |
 | `Surface::swept_jet_over` | `fn swept_jet_over(&self, uv: Extent2d) -> Option<Jet>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | `Surface::jet_over`, and also for a revolution or an extrusion (not one that is exactly its net), read from its definition (`Patch::jet`) over the parts of the box cut at its arcs (`Procedural::near_arcs`), as `Surface::normal_over` reads its normal. |
 | `Surface::partials_over` | `fn partials_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The two partials `S_u` and `S_v` over `uv`, certified: `Surface::swept_jet_over`'s, a blend's from the net it is exactly, and a sweep's and a drafted wall's from its definition, as `Surface::normal_over` reads its normal. |
+| `Surface::partials_units` | `fn partials_units(&self, uv: Extent2d) -> u64` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | What `Surface::partials_over` of `uv` is paid with, told without reading it: for a net, or a blend's, one unit for each 16 control points of each patch between the knots `uv` spans (all of the knots where it reaches past them). |
 | `Surface::parts_read` | `fn parts_read(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The ranges `[lo, hi]` along `axis` is read at: a net's own knots, as evaluation reads it (`NurbsSurface::parts_read`), or another kind's base period (`ParamDomain::wrapped`); the range itself where it lies there, or along a direction with no period. |
 | `Surface::jet1_over` | `fn jet1_over(&self, uv: Extent2d) -> Option<Jet1>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The point and first partials over `uv`, as `Surface::jet_over` encloses them, at about a third of its cost (`Patch::jet1_tight`). |
 | `Surface::step_over` | `fn step_over(&self, uv: Extent2d) -> Option<f64>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The most the surface steps between two points of `uv`, which no partial counts: at the cut of a net with a period, by as much as its period's proof left its two ends apart (`NurbsSurface::cut_gap`), a point on the cut read from above included. |

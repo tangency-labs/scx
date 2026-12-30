@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_brep::Document;
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_mesh::{Fit, Proof, TriMesh, faceted};
@@ -45,21 +45,25 @@ fn bumped(size: f64) -> Vec<[Point3; 3]> {
 #[test]
 fn a_mesh_with_a_bump_far_below_the_tolerance_becomes_a_solid() {
     let doc = Document::default();
-    for size in [2e-5, 5e-5, 3.0, 5.0] {
+    let modes = [Proofs::Prove, Proofs::Sample];
+    let sizes = [2e-5, 5e-5, 3.0, 5.0];
+    for (proofs, size) in modes.into_iter().flat_map(|m| sizes.map(|s| (m, s))) {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mesh = TriMesh::weld_closed_exact(&bumped(size), &mut budget, &stop).unwrap();
         let fit = Fit {
             deviation: Length::from_mm(0.05),
         };
-        let mut plain = PlainCx::new();
-        let made = faceted(&mesh, fit, &mut plain.cx(&doc)).unwrap();
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = faceted(&mesh, fit, &mut cx).unwrap();
         assert!(
             matches!(made.proof, Proof::Proven { .. }),
             "{size}: {:?}",
             made.proof
         );
         let b = &made.made.body;
-        let r = scx_check::check(b, &mut plain.cx(&doc), Scope::Full).unwrap();
+        let r = scx_check::check(b, &mut cx, Scope::Full).unwrap();
         assert!(r.is_clean() && r.class == Class::Solid, "{size}: {r:?}");
         let accuracy = RelAccuracy::new(1e-12).unwrap();
         let got = volume(b, accuracy, &mut Scratch::new(), &mut budget, &stop)

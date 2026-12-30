@@ -817,8 +817,8 @@ fn rough_pieces(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<Vec<[usize; 2]>> {
 }
 
 /// The bound of a branch's proved spans `spans` (between vertices `vs`) away from the nodes it
-/// meets (row PF2451, [`Away`]): the greatest bound of the spans with no node end, plus
-/// `round`, and about each node a span ends at a ball that holds that span (its Hermite's
+/// meets (row PF2451, [`Away`]): the greatest bound of the spans outside the node runs, plus
+/// `round`, and about each node a span ends at a ball that holds its run (each Hermite's
 /// Bézier points, which hull it, measured from the node, rounded up and `round` added).
 /// `None` where no span ends at a node, more than two do, or a span is unproved.
 fn away(vs: &[Vert], spans: &[Span], round: f64) -> Option<Away> {
@@ -826,7 +826,24 @@ fn away(vs: &[Vert], spans: &[Span], round: f64) -> Option<Away> {
     let mut balls: Vec<(Point3, Length)> = Vec::new();
     for (s, w) in spans.iter().zip(vs.windows(2)) {
         let (p, [a, b]) = (s.proved?, [*w.first()?, w.get(1)?.arriving()]);
-        let Some(n) = [a, b].into_iter().find(|v| v.node.is_some()) else {
+        // The span beside the first one can also be held by the node (#652).
+        // Keep it in the ball if its bound covers the whole hull from that node.
+        // Otherwise its bound still counts everywhere outside the balls.
+        let at = [a, b].into_iter().find(|v| v.node.is_some()).or_else(|| {
+            if p.read.is_some() {
+                return None;
+            }
+            [vs.first()?, vs.last()?].into_iter().copied().find(|v| {
+                v.node.is_some()
+                    && a.p.distance(v.p) <= p.dist
+                    && b.p.distance(v.p) <= p.dist
+                    && Hermite::new(a.p, a.t, b.p, b.t)
+                        .b
+                        .iter()
+                        .all(|q| q.distance(v.p) <= p.dist)
+            })
+        });
+        let Some(n) = at else {
             within = within.max(p.dist);
             continue;
         };

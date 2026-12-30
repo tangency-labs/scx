@@ -746,8 +746,6 @@ pub enum InvalidValue {
     HyperbolaSemiAxis,
     /// A parabola focal distance of zero.
     ParabolaFocalDistance,
-    /// A surface curve with more than two associated items.
-    SurfaceCurveItems,
     /// A pcurve representation without exactly one item.
     PcurveItems,
     /// A cylinder radius that is not positive.
@@ -817,7 +815,6 @@ impl InvalidValue {
             Self::EllipseSemiAxis => "ellipse_semi_axis",
             Self::HyperbolaSemiAxis => "hyperbola_semi_axis",
             Self::ParabolaFocalDistance => "parabola_focal_distance",
-            Self::SurfaceCurveItems => "surface_curve_items",
             Self::PcurveItems => "pcurve_items",
             Self::CylinderRadius => "cylinder_radius",
             Self::ConeShape => "cone_shape",
@@ -865,7 +862,6 @@ impl fmt::Display for InvalidValue {
             Self::EllipseSemiAxis => "an ellipse semi axis that is not positive",
             Self::HyperbolaSemiAxis => "a hyperbola semi axis that is not positive",
             Self::ParabolaFocalDistance => "a parabola focal distance of zero",
-            Self::SurfaceCurveItems => "a surface curve with more than two associated items",
             Self::PcurveItems => "a pcurve representation without exactly one item",
             Self::CylinderRadius => "a cylinder radius that is not positive",
             Self::ConeShape => "a cone with a negative radius or a semi angle outside (-π/2, π/2)",
@@ -1098,7 +1094,6 @@ mod tests {
             EntityCause::Invalid(InvalidValue::EllipseSemiAxis),
             EntityCause::Invalid(InvalidValue::HyperbolaSemiAxis),
             EntityCause::Invalid(InvalidValue::ParabolaFocalDistance),
-            EntityCause::Invalid(InvalidValue::SurfaceCurveItems),
             EntityCause::Invalid(InvalidValue::PcurveItems),
             EntityCause::Invalid(InvalidValue::CylinderRadius),
             EntityCause::Invalid(InvalidValue::ConeShape),

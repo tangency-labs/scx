@@ -565,8 +565,17 @@ fn a_blocks_sides_drafted_in_under_two_pins_on_its_rim_build_to_their_closed_for
             faces.push(in_plane(&b, [0.0, -1.0, 0.0], 1.5));
         }
         let neutral = Plane::new(Frame::WORLD);
-        let d = with_cx(|cx| scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx))
-            .unwrap_or_else(|e| panic!("all {all}: {e:?}"));
+        let d = with_cx(|cx| {
+            scx_offset::draft_faces(
+                &b,
+                &faces,
+                &neutral,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("all {all}: {e:?}"));
         let got = vol(&d.body);
         assert!(rel(got, want) < 1e-9, "all {all}: {got} vs {want}");
         assert_eq!(counts(&d.body), [12, 26, 16], "all {all}");

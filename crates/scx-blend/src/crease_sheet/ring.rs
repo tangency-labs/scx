@@ -680,6 +680,7 @@ fn lamina(
         faces: sheets,
         bend: Bend::Convex,
         ends: Vec::new(),
+        across: None,
         curved: Vec::new(),
         middle: None,
         blends: of.iter().filter_map(|&i| blends.get(i).cloned()).collect(),

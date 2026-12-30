@@ -490,6 +490,7 @@ diff!(
 diff!(
     are_parallel_perpendicular,
     recorded,
+    pin_defect = crate::pin_defects::are_parallel_perpendicular,
     |a: V, b: V, o: Option<f64>| {
         let ang = o.unwrap_or(PARALLEL_ANGLE_RAD);
         (

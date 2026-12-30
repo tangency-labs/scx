@@ -51,7 +51,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::{BodyKind, body_kind, representation_params};
 use scx_p21::units::{UnitKind, length_mm, listed};
 
-use crate::turned::Turn;
+use crate::turned::{Digits, Turns};
 use crate::units::scaled;
 
 mod assembly;
@@ -624,18 +624,6 @@ enum Totals {
     Known(Sum),
 }
 
-/// Which of the places some bodies stand in may be turned by the digits its axes are written with.
-#[derive(Clone, Copy, Debug)]
-#[allow(clippy::large_enum_variant)] // a plain `Copy` value, held inline in each `Sum`
-enum Turns {
-    /// None.
-    None,
-    /// This one, and all the bodies stand in it.
-    One(Turn),
-    /// More than one, or one that only some of the bodies stand in.
-    Several,
-}
-
 /// The sums of some bodies.
 #[derive(Clone, Copy, Debug)]
 struct Sum {
@@ -707,10 +695,9 @@ impl Sum {
             open: both(self.open, more.open),
             others: both(self.others, more.others),
             turns: match (self.turns, more.turns) {
-                (Turns::None, Turns::None) => Turns::None,
                 (turns, _) if !more.any => turns,
                 (_, turns) if !self.any => turns,
-                _ => Turns::Several,
+                (turns, more) => turns.beside(more),
             },
             single_shells: self.single_shells && more.single_shells,
             closed: self.closed || more.closed,
@@ -730,12 +717,15 @@ fn solid(ex: &Exchange, item: u64) -> bool {
     })
 }
 
-/// The totals of the solids (`sheets` false) or sheets among a part's `items`, from `measured`.
+/// The totals of the solids (`sheets` false) or sheets among a part's `items`, from `measured`; `open`
+/// says how far the digits of the mapped items that place a body leave open where its centre is, by its
+/// index, where any do.
 fn totals<'p>(
     ex: &Exchange,
     items: impl IntoIterator<Item = &'p PartItem>,
     sheets: bool,
     measured: &BTreeMap<usize, Measured>,
+    open: impl Fn(usize) -> Option<Digits>,
 ) -> Totals {
     let (mut sum, mut unmeasured, mut opened) = (Sum::NONE, None, None);
     let mut overflowed = None;
@@ -760,15 +750,20 @@ fn totals<'p>(
             opened = opened.or(Some(i.item));
             continue;
         }
+        let digits = open(k).unwrap_or(Digits::NONE);
+        let of = |by: f64| {
+            let off = |w: f64| if by > 0.0 { by * w } else { 0.0 };
+            [off(m.volume), off(m.area)]
+        };
         sum = sum.and(&Sum {
             volume: m.volume,
             area: m.area,
             by_volume: m.centroid.map(|c| c * m.volume),
             by_area: m.centroid.map(|c| c * m.area),
-            written: [0.0; 2],
-            open: [0.0; 2],
-            others: [0.0; 2],
-            turns: Turns::None,
+            written: of(digits.turn),
+            open: of(digits.open),
+            others: of(digits.others),
+            turns: digits.turns,
             single_shells: m.shells <= 1,
             closed: m.closed,
             any: true,
@@ -966,17 +961,9 @@ fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limit: Near) -> Judged {
 }
 
 /// A centre against that of `sum`'s volume, or of its area (`by_area`), by what is near for their
-/// `size` (nothing to compare when that has no weight).
-///
-/// Where it is further off, the digits the file writes the places with may still allow it. How far
-/// they do is a bound on the way a point goes, not a proof that it goes there. Beyond the widest, that
-/// of [`Written::open`](crate::turned::Written::open), it differs. Within that the centre matches
-/// only where all the bodies are turned by one place and directions are found for it that are written
-/// with the same digits and take them there ([`Turn::takes`]), and it differs where no turn does
-/// ([`Turn::keeps`]). Else the digits leave it open: where none are found, where several places are
-/// turned, and where they allow more than the `size`.
+/// `size` (nothing to compare when that has no weight), or by the digits ([`by_digits`]).
 fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) -> Judged {
-    let (weighted, w, [written, open, others]) = if by_area {
+    let (weighted, w, [turn, open, others]) = if by_area {
         let digits = [sum.written, sum.open, sum.others].map(|[_, by_area]| by_area);
         (sum.by_area, sum.area, digits)
     } else {
@@ -988,6 +975,33 @@ fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) ->
     }
     let measured = weighted.map(|x| x / w);
     let judged = near(Value::Point(stated), Value::Point(measured), limit.of(size));
+    let digits = Digits {
+        turn: turn / w,
+        open: open / w,
+        others: others / w,
+        turns: sum.turns,
+    };
+    by_digits(judged, [measured, stated], &digits, size, 0.0)
+}
+
+/// `judged`, what the centre `stated` is against that `found` of things of the `size`, where they may
+/// be apart by `digits`, and by `error` for another reason.
+///
+/// Where it is further off, the digits the file writes the places with may still allow it. How far
+/// they do is a bound on the way a point goes, not a proof that it goes there. Beyond the widest, that
+/// of [`Written::open`](crate::turned::Written::open), it differs. Within that the centre matches
+/// only where all things are turned by one place and directions are found for it that are written
+/// with the same digits and take them there ([`Turn::takes`](crate::turned::Turn::takes)), and it
+/// differs where no turn does ([`Turn::keeps`](crate::turned::Turn::keeps)). Else the digits leave it
+/// open: where none are found, where several places are turned, and where they allow more than the
+/// `size`.
+fn by_digits(
+    judged: Judged,
+    [found, stated]: [[f64; 3]; 2],
+    digits: &Digits,
+    size: f64,
+    error: f64,
+) -> Judged {
     let Judged::Off {
         compared: Some(Compared { off, limit }),
         ..
@@ -995,25 +1009,41 @@ fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) ->
     else {
         return judged;
     };
-    let (digits, open, others) = (written / w, open / w, others / w);
     // Nothing is within a limit that is none, or below 0.
-    if limit.is_nan() || limit < 0.0 || off > limit + open {
+    if limit.is_nan() || limit < 0.0 || off > limit + error + digits.open {
         return judged;
     }
-    match sum.turns {
-        Turns::One(turn) if others <= limit => {
-            let slack = limit + others;
-            if !turn.keeps(measured, stated, slack) {
+    match digits.turns {
+        Turns::One(turn) if digits.others <= limit => {
+            let slack = limit + error + digits.others;
+            if !turn.keeps(found, stated, slack) {
                 judged
-            } else if off > limit + digits || digits > size || !turn.takes(measured, stated, slack)
+            } else if off > limit + digits.turn
+                || digits.turn > size
+                || !turn.takes(found, stated, limit + digits.others)
             {
                 Judged::Skipped(Why::FewDigits)
             } else {
-                let limit = limit + digits;
+                let limit = limit + digits.turn;
                 Judged::Matches(Some(Compared { off, limit }))
             }
         }
         _ => Judged::Skipped(Why::FewDigits),
+    }
+}
+
+/// `judged`, of a box, where each point of what is in it may be off by `open` mm for the digits of its
+/// places, and a corner by `error` for another reason: a corner of the box by the first on each axis.
+/// A box says nothing of how it was turned, so it is left open then.
+fn box_by_digits(judged: Judged, open: f64, error: f64) -> Judged {
+    match judged {
+        Judged::Off {
+            compared: Some(Compared { off, limit }),
+            ..
+        } if limit >= 0.0 && open > 0.0 && off <= limit + error + 3.0_f64.sqrt() * open => {
+            Judged::Skipped(Why::FewDigits)
+        }
+        judged => judged,
     }
 }
 
@@ -1113,7 +1143,7 @@ pub fn check(
         let sums = |sheets| {
             *sums
                 .entry((s.definition, sheets))
-                .or_insert_with(|| totals(ex, &part.items, sheets, measured))
+                .or_insert_with(|| totals(ex, &part.items, sheets, measured, |_| None))
         };
         let judged = judged_of_part(s.quantity.figure(), sums, &Limits::all(RELATIVE), size);
         let finding = match judged {

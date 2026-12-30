@@ -1742,7 +1742,7 @@ mod tests {
     use scx_planar::{Region, Segment};
     use scx_surface::blend::{LawRound, Measure, Section as Kind};
 
-    use super::super::tests::{fail_after, none_failed, shapes};
+    use super::super::tests::{fail_after, shapes};
     use super::*;
 
     /// The stop (by address) set at a payment of this route, and how many payments go first.
@@ -2190,9 +2190,9 @@ mod tests {
         peak: f64,
         opts: &BlendOptions,
         limit: u64,
-        fails: Option<(&'static str, usize)>,
+        stop: &Stop,
     ) -> Result<u64, InsertError> {
-        blended(body, peak, opts, limit, fails).map(|(work, _)| work)
+        blended(body, peak, opts, limit, stop).map(|(work, _)| work)
     }
 
     /// [`blends`], with what came of it: the faces' surfaces and the edges' shapes, the accuracy
@@ -2202,17 +2202,14 @@ mod tests {
         peak: f64,
         opts: &BlendOptions,
         limit: u64,
-        fails: Option<(&'static str, usize)>,
+        stop: &Stop,
     ) -> Result<(u64, Vec<String>), InsertError> {
         let doc = Document::default();
         let settings = Settings::new()
             .with_proofs(Proofs::Sample)
             .with_budget(limit);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        if let Some(at) = fails {
-            fail_after(&stop, at);
-        }
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
         let done = crate::blend_step(body, &front(body, peak), opts, &mut cx)?;
         let (made, report) = (&done.done.body, &done.done.report);
         assert_eq!(report.work, scratch.charged());
@@ -2269,10 +2266,10 @@ mod tests {
     fn the_balance_holds_when_the_route_declines_too() {
         let opts = BlendOptions::default();
         for (body, peak) in [(plate(1, 0), 5.5), (plate(1, 0), 4.0), (plate(1, 6), 5.5)] {
-            let work = blends(&body, peak, &opts, u64::MAX, None).unwrap();
-            blends(&body, peak, &opts, work + work / 2, None).unwrap();
+            let work = blends(&body, peak, &opts, u64::MAX, &Stop::new()).unwrap();
+            blends(&body, peak, &opts, work + work / 2, &Stop::new()).unwrap();
             for limit in [work / 3, work * 3 / 4] {
-                let e = blends(&body, peak, &opts, limit, None).unwrap_err();
+                let e = blends(&body, peak, &opts, limit, &Stop::new()).unwrap_err();
                 assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
             }
         }
@@ -2284,21 +2281,23 @@ mod tests {
     #[test]
     fn a_grant_near_the_reported_work_gives_the_same_round_or_runs_out() {
         let (body, opts) = (plate(1, 0), BlendOptions::default());
-        let (work, round) = blended(&body, 5.5, &opts, u64::MAX, None).unwrap();
+        let (work, round) = blended(&body, 5.5, &opts, u64::MAX, &Stop::new()).unwrap();
         let near = [work - 1, work, work + work / 100, work + work / 20];
-        let got = near.map(|limit| match blended(&body, 5.5, &opts, limit, None) {
-            Ok((_, made)) => {
-                assert_eq!(made, round, "{limit} of {work}: another round");
-                true
-            }
-            Err(e) => {
-                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
-                false
-            }
-        });
+        let got = near.map(
+            |limit| match blended(&body, 5.5, &opts, limit, &Stop::new()) {
+                Ok((_, made)) => {
+                    assert_eq!(made, round, "{limit} of {work}: another round");
+                    true
+                }
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+                    false
+                }
+            },
+        );
         println!("grants of {work}: {got:?}");
         assert!(got[3], "a twentieth over {work} is enough");
-        let (_, wide) = blended(&body, 5.5, &opts, work + work / 2, None).unwrap();
+        let (_, wide) = blended(&body, 5.5, &opts, work + work / 2, &Stop::new()).unwrap();
         assert_eq!(wide, round);
     }
 
@@ -2310,9 +2309,10 @@ mod tests {
             past_side: PastSide::Filled,
             ..BlendOptions::default()
         };
-        let e = blends(&plate(1, 0), 5.5, &filled, u64::MAX, Some(("make", 0)));
-        let e = e.unwrap_err();
-        assert!(none_failed(), "a column was made");
+        let stop = Stop::new();
+        let column = fail_after(&stop, ("make", 0));
+        let e = blends(&plate(1, 0), 5.5, &filled, u64::MAX, &stop).unwrap_err();
+        assert!(column.waits(), "a column was made");
         assert!(
             matches!(
                 e,
@@ -2323,7 +2323,7 @@ mod tests {
             ),
             "{e:?}"
         );
-        blends(&plate(1, 0), 4.0, &filled, u64::MAX, None).unwrap();
+        blends(&plate(1, 0), 4.0, &filled, u64::MAX, &Stop::new()).unwrap();
     }
 
     /// The steps past the column failing in turn with a defect: the defect is the answer, with its
@@ -2332,8 +2332,10 @@ mod tests {
     fn a_defect_at_each_step_is_the_answer() {
         let (body, opts) = (plate(1, 0), BlendOptions::default());
         let fails = |what: &'static str, after: usize| {
-            let got = blends(&body, 5.5, &opts, u64::MAX, Some((what, after)));
-            if none_failed() {
+            let stop = Stop::new();
+            let step = fail_after(&stop, (what, after));
+            let got = blends(&body, 5.5, &opts, u64::MAX, &stop);
+            if step.waits() {
                 got.unwrap();
                 return false;
             }

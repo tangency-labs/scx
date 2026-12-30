@@ -262,7 +262,14 @@ fn the_draft_keeps_the_inner_notes_once() {
         .collect();
     let floor = scx_surface::Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
     let done = sample(|cx| {
-        scx_offset::draft_faces(&s, &sides, &floor, UnitVec3::Z, 2.0_f64.to_radians(), cx)
+        scx_offset::draft_faces(
+            &s,
+            &sides,
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(2.0_f64.to_radians()),
+            cx,
+        )
     })
     .unwrap();
     keeps_the_shell_s("draft", &done);

@@ -87,7 +87,7 @@ use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet2;
 use scx_num::math::HALF_PI;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Procedural, Surface, SurfaceJets};
@@ -1263,6 +1263,59 @@ impl CreaseIndex {
     }
 }
 
+/// Candidate points for each crease in the original visit order.
+///
+/// With successive creases farther apart than the snap distance, a
+/// point can reach only the nearest crease on either side. Every other
+/// line has a crease in the way (including a crease the point lies on).
+/// Moving the point onto either candidate makes that line a barrier to
+/// every further move on this axis. A move on the other axis cannot
+/// change the coordinate being tested. Keep the full scan where a snap
+/// could move the point from crease to crease.
+///
+/// perf: two searches per point instead of two per point and crease.
+fn candidates(
+    creases: &[Crease],
+    uv: &[Point2],
+    lo: Point2,
+    hi: Point2,
+) -> Option<Vec<Vec<usize>>> {
+    if creases.len() < 8 || uv.len() < 8 {
+        return None;
+    }
+    let mut ids = vec![Vec::new(); creases.len()];
+    let (u, v) = creases.split_at(creases.partition_point(|c| c.axis == ParamAxis::U));
+    for (lines, axis, offset) in [(u, ParamAxis::U, 0), (v, ParamAxis::V, u.len())] {
+        let Some(&first) = lines.first() else {
+            continue;
+        };
+        let tol = SNAP * (first.across(hi) - first.across(lo));
+        if !tol.is_finite()
+            || tol < 0.0
+            || lines.iter().any(|c| c.axis != axis || !c.at.is_finite())
+            || lines
+                .windows(2)
+                .any(|w| matches!(w, [a, b] if b.at - a.at <= tol))
+        {
+            return None;
+        }
+        for (i, &p) in uv.iter().enumerate() {
+            let x = first.across(p);
+            if !x.is_finite() {
+                return None;
+            }
+            let j = lines.partition_point(|c| c.at < x);
+            if j < lines.len() {
+                ids.get_mut(offset + j)?.push(i);
+            }
+            if j > 0 && !lines.get(j).is_some_and(|c| c.at == x) {
+                ids.get_mut(offset + j - 1)?.push(i);
+            }
+        }
+    }
+    Some(ids)
+}
+
 /// The C0 knot lines of `net` strictly inside the box `(lo, hi)` that stay creases, `u` lines
 /// first, and what the others charge (row PF1817).
 ///
@@ -1275,12 +1328,21 @@ impl CreaseIndex {
 /// is at most `w / 4`). The lines' charges, summed at the box's width, go to the gap, and their
 /// jumps to the partials' slopes (`apart`), whose tilt the angle bound charges. Where one line
 /// cannot be bounded, or the sum would pass `budget` ([`MERGE`] of the chord, the share a merged
-/// net may move, [`coarse`]; `None` waives none), every line stays a crease, as before.
+/// net may move, [`coarse`]; `None` waives none), keep every line unless the
+/// whole charge of just one direction fits and `separate_axes` is set.
+/// Then keep the other direction constrained. Its jumps cannot occur
+/// inside a triangle. The same full-box estimate covers the omitted
+/// direction even at a crossing, since [`kink`] bounds the whole row.
+///
+/// Only take this shortcut with a chord alone: near a singularity a
+/// small jump need not imply a small turn. Keep the existing set of
+/// candidates for the one-sided normal tests under an angle bound.
 fn creases_of(
     net: &NurbsSurface<3>,
     lo: Point2,
     hi: Point2,
     budget: Option<f64>,
+    separate_axes: bool,
 ) -> (Vec<Crease>, f64, Apart) {
     let mut lines = Vec::new();
     for (axis, a, b) in [(ParamAxis::U, lo.x, hi.x), (ParamAxis::V, lo.y, hi.y)] {
@@ -1300,6 +1362,7 @@ fn creases_of(
     // A triangle may cross every line in the box: the hinges' errors and jumps add.
     let mut gap = Ivl::from(0.0);
     let (mut su, mut sv) = (Ivl::from(0.0), Ivl::from(0.0));
+    let (mut gu, mut gv) = (Ivl::from(0.0), Ivl::from(0.0));
     for (crease, jump) in &lines {
         let Some(j) = jump else {
             return (
@@ -1308,26 +1371,49 @@ fn creases_of(
                 Apart::ZERO,
             );
         };
-        let (slope, width) = match crease.axis {
-            ParamAxis::U => (&mut su, hi.x - lo.x),
-            ParamAxis::V => (&mut sv, hi.y - lo.y),
+        let (slope, axis_gap, width) = match crease.axis {
+            ParamAxis::U => (&mut su, &mut gu, hi.x - lo.x),
+            ParamAxis::V => (&mut sv, &mut gv, hi.y - lo.y),
         };
-        gap = gap + Ivl::from(*j) * Ivl::from(width) / Ivl::from(4.0);
+        let charge = Ivl::from(*j) * Ivl::from(width) / Ivl::from(4.0);
+        gap = gap + charge;
+        *axis_gap = *axis_gap + charge;
         *slope = *slope + Ivl::from(*j);
     }
-    if lines.is_empty() || !budget.is_some_and(|b| gap.hi <= b) {
-        return (
-            lines.into_iter().map(|(c, _)| c).collect(),
-            0.0,
-            Apart::ZERO,
-        );
+    let fits = |g: Ivl| budget.is_some_and(|b| g.hi <= b);
+    let mut kept = Vec::new();
+    if lines.is_empty() || !fits(gap) {
+        let axis = match (separate_axes && fits(gu), separate_axes && fits(gv)) {
+            (true, false) if lines.iter().any(|(c, _)| c.axis == ParamAxis::U) => {
+                gap = gu;
+                sv = Ivl::from(0.0);
+                ParamAxis::V
+            }
+            (false, true) if lines.iter().any(|(c, _)| c.axis == ParamAxis::V) => {
+                gap = gv;
+                su = Ivl::from(0.0);
+                ParamAxis::U
+            }
+            _ => {
+                return (
+                    lines.into_iter().map(|(c, _)| c).collect(),
+                    0.0,
+                    Apart::ZERO,
+                );
+            }
+        };
+        kept = lines
+            .into_iter()
+            .map(|(c, _)| c)
+            .filter(|c| c.axis == axis)
+            .collect();
     }
     let apart = Apart {
         slopes: [su.hi, sv.hi],
         // The mixed partial jumps across the lines too, unbounded here, as a merged net's.
         twist: f64::INFINITY,
     };
-    (Vec::new(), gap.hi, apart)
+    (kept, gap.hi, apart)
 }
 
 /// Of `creases`, the C0 knot lines of `net` in the box `(lo, hi)` ([`creases_of`]), those a
@@ -1875,7 +1961,9 @@ impl Grid {
         };
         // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
         // is in the sag measured. Of the rest, only the folds stay (PF4450, the pin's route).
-        let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord));
+        // Never one direction's lines alone: a sampled mesh can then be left open where it closes
+        // with them all kept.
+        let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord), false);
         let creases = folds(net, creases, lo, hi, spec.angle());
         let bend = Bend {
             m: b.m,
@@ -2117,8 +2205,11 @@ impl Grid {
             delta = (Ivl::from(delta) + Ivl::from(tip.gap)).hi;
             pole.flat_tip = Some(tip);
         }
-        let budget = poles.is_empty().then_some(MERGE * chord);
-        let (creases, hinge, kinks) = creases_of(net, lo, hi, budget);
+        // A net already so far off that the hinges' share would pass the room below keeps its
+        // creases: they need none of it.
+        let budget = Some(MERGE * chord)
+            .filter(|share| poles.is_empty() && 2.0 * (delta + share) < 0.5 * chord);
+        let (creases, hinge, kinks) = creases_of(net, lo, hi, budget, spec.angle().is_none());
         delta += hinge;
         if 2.0 * delta >= 0.5 * chord {
             return None;
@@ -3313,12 +3404,14 @@ impl Grid {
         if self.creases.is_empty() || lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
             return Some(out);
         }
+        // Shared only by the lines on this particular curve and interval.
+        let mut spans = Vec::new();
         for &c in &self.creases {
             let span = match c.axis {
                 ParamAxis::U => self.hi.x - self.lo.x,
                 ParamAxis::V => self.hi.y - self.lo.y,
             };
-            crossings(curve, c, SNAP * span, lo, hi, &mut out)?;
+            crossings(curve, c, SNAP * span, lo, hi, &mut out, &mut spans)?;
         }
         out.sort_unstable_by(f64::total_cmp);
         out.dedup();
@@ -3370,7 +3463,17 @@ impl Grid {
         }
         let index = CreaseIndex::of(&self.creases);
         let mut beside: Option<Vec<[u32; 2]>> = None;
-        for &c in &self.creases {
+        let nearby = candidates(&self.creases, &s.uv, self.lo, self.hi);
+        if s.at.len() < s.uv.len() || s.mesh.len() < s.uv.len() || s.pole.len() < s.uv.len() {
+            return Err(());
+        }
+        for (j, &c) in self.creases.iter().enumerate() {
+            let ids = match &nearby {
+                Some(rows) => rows.get(j).ok_or(())?.as_slice(),
+                None => &[],
+            };
+            let full = if nearby.is_some() { 0 } else { s.uv.len() };
+            let points = ids.iter().copied().chain(0..full);
             let span = match c.axis {
                 ParamAxis::U => self.hi.x - self.lo.x,
                 ParamAxis::V => self.hi.y - self.lo.y,
@@ -3378,13 +3481,17 @@ impl Grid {
             let tol = SNAP * span;
             // The places of the points on the crease: an edge's samples at its crossings,
             // and each moved onto it below.
-            let mut on: Vec<Point3> =
-                s.uv.iter()
-                    .zip(&s.at)
-                    .filter(|(p, _)| c.across(**p) == c.at)
-                    .map(|(_, at)| *at)
-                    .collect();
-            for i in 0..s.uv.len() {
+            let mut on: Vec<Point3> = points
+                .clone()
+                .filter_map(|i| {
+                    if c.across(*s.uv.get(i)?) == c.at {
+                        s.at.get(i).copied()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for i in points {
                 let (Some(&p), Some(at), Some(mesh), Some(pole), Some(by_pole)) = (
                     s.uv.get(i),
                     s.at.get(i),
@@ -4442,6 +4549,17 @@ fn key_of(p: Point2) -> (u64, u64) {
     ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
 }
 
+/// Enclosures of one pcurve on one node of its bisection tree. The
+/// curve and interval stay the same across creases, only the axis and
+/// ordinate change. Cache the reads before projecting or subtracting.
+/// Keep the first levels only, bounding storage even at the depth cap.
+#[derive(Default)]
+struct SpanReads {
+    bounds: Option<Point2<Ivl>>,
+    derivative: Option<Vec2<Ivl>>,
+    ends: Option<[Point2<Ivl>; 2]>,
+}
+
 /// The crossings of the line `c` by `curve` in `(lo, hi)`, pushed onto `out` (see
 /// [`Grid::crease_params`]); `None` where one could not be proved found. Neighbouring pieces
 /// within `tol` of the line are one stretch, whose points are moved onto it: it has one
@@ -4454,6 +4572,7 @@ fn crossings(
     lo: f64,
     hi: f64,
     out: &mut Vec<f64>,
+    spans: &mut Vec<SpanReads>,
 ) -> Option<()> {
     let across = |p: Point2<Ivl>| {
         let x = match c.axis {
@@ -4472,9 +4591,21 @@ fn crossings(
     };
     // The stretch within `tol` so far: the pieces come in ascending order.
     let mut stretch: Option<(f64, f64)> = None;
-    let mut stack = vec![(lo, hi, 0u32)];
-    while let Some((a, b, depth)) = stack.pop() {
-        let g = across(curve.enclose_over(a, b));
+    // Number nodes from one: the children of i are 2i and 2i+1.
+    // The path fits in u32 even at ISOLATE_DEPTH.
+    const { assert!(ISOLATE_DEPTH < 31) };
+    let mut stack = vec![(lo, hi, 1_u32)];
+    while let Some((a, b, node)) = stack.pop() {
+        let mut scratch = SpanReads::default();
+        let reads = if node < 1 << 7 {
+            if spans.len() < node as usize {
+                spans.resize_with(node as usize, SpanReads::default);
+            }
+            spans.get_mut(node as usize - 1)?
+        } else {
+            &mut scratch
+        };
+        let g = across(*reads.bounds.get_or_insert_with(|| curve.enclose_over(a, b)));
         if g.lo >= -tol && g.hi <= tol {
             stretch = Some((stretch.map_or(a, |s| s.0), b));
             continue;
@@ -4485,7 +4616,9 @@ fn crossings(
             }
             continue;
         }
-        let d = curve.enclose_jet_over(a, b).d[0];
+        let d = *reads
+            .derivative
+            .get_or_insert_with(|| curve.enclose_jet_over(a, b).d[0]);
         let dg = match c.axis {
             ParamAxis::U => d.x,
             ParamAxis::V => d.y,
@@ -4494,8 +4627,10 @@ fn crossings(
             if let Some(s) = stretch.take() {
                 pass(s, out);
             }
-            let end = |t: f64| across(curve.point_over(Ivl::new(t, t)));
-            let (ga, gb) = (end(a), end(b));
+            let [ga, gb] = reads
+                .ends
+                .get_or_insert_with(|| [a, b].map(|t| curve.point_over(Ivl::new(t, t))))
+                .map(across);
             if holds_zero(ga) || holds_zero(gb) {
                 out.extend(
                     [a, b]
@@ -4512,11 +4647,11 @@ fn crossings(
             continue;
         }
         let mid = 0.5 * (a + b);
-        if depth == ISOLATE_DEPTH || !(a < mid && mid < b) {
+        if node >= 1 << ISOLATE_DEPTH || !(a < mid && mid < b) {
             return None;
         }
-        stack.push((mid, b, depth + 1));
-        stack.push((a, mid, depth + 1));
+        stack.push((mid, b, 2 * node + 1));
+        stack.push((a, mid, 2 * node));
     }
     // A stretch still open reaches `hi`, a point already.
     Some(())
@@ -4691,9 +4826,29 @@ mod tests {
 
     fn found(curve: &Curve2) -> Option<Vec<f64>> {
         let mut out = Vec::new();
-        crossings(curve, LINE, 1e-9, 0.0, 1.0, &mut out)?;
+        crossings(curve, LINE, 1e-9, 0.0, 1.0, &mut out, &mut Vec::new())?;
         out.sort_unstable_by(f64::total_cmp);
         Some(out)
+    }
+
+    #[test]
+    fn both_axes_share_the_same_bisections_as_separate_crossing_queries() {
+        let (_, mut grid) = creased();
+        let curve = dip(0.4, 0.403);
+        let mut expected = Vec::new();
+        grid.creases.clear();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for at in [0.2, 0.4, 0.5, 0.5001, 0.54, 0.8] {
+                let c = Crease { axis, at };
+                grid.creases.push(c);
+                crossings(&curve, c, SNAP, 0., 1., &mut expected, &mut Vec::new()).unwrap();
+            }
+        }
+        expected.sort_unstable_by(f64::total_cmp);
+        expected.dedup();
+        assert_eq!(grid.crease_params(&curve, 0., 1.).unwrap(), expected);
+        grid.creases.reverse();
+        assert_eq!(grid.crease_params(&curve, 0., 1.).unwrap(), expected);
     }
 
     #[test]
@@ -6127,7 +6282,7 @@ mod tests {
             let j = kink(&round, ParamAxis::U, at).unwrap();
             assert!(j < 1e-12, "{at}: {j}");
         }
-        let (creases, gap, apart) = creases_of(&round, lo, hi, Some(MERGE * 0.01));
+        let (creases, gap, apart) = creases_of(&round, lo, hi, Some(MERGE * 0.01), true);
         assert!(creases.is_empty(), "{creases:?}");
         assert!(gap > 0.0 && gap < 1e-12, "{gap}");
         assert!(
@@ -6135,13 +6290,13 @@ mod tests {
             "{apart:?}"
         );
         // No budget (a pole in the box): every line stays.
-        assert_eq!(creases_of(&round, lo, hi, None).0.len(), 3);
+        assert_eq!(creases_of(&round, lo, hi, None, true).0.len(), 3);
         // A height that is no knot has no line to bound (the knots are found by halving).
         assert_eq!(kink(&round, ParamAxis::U, 1.5), None);
         let slower = quarter_arcs(|k, xy, w| (xy, if k == 1 { 0.5 } else { w }));
         let cornered = quarter_arcs(|k, xy, w| (if k == 2 { [xy[0] * 1.5, xy[1]] } else { xy }, w));
         for (name, net) in [("slower", slower), ("cornered", cornered)] {
-            let (creases, gap, _) = creases_of(&net, lo, hi, Some(MERGE * 0.01));
+            let (creases, gap, _) = creases_of(&net, lo, hi, Some(MERGE * 0.01), true);
             assert_eq!(creases.len(), 3, "{name}");
             assert_eq!(gap, 0.0, "{name}");
             for at in [1.0, 2.0, 3.0] {
@@ -6154,6 +6309,135 @@ mod tests {
             let worst = [1.0, 2.0, 3.0].map(|at| sampled_jump(&net, at));
             assert!(worst.iter().any(|&w| w > 1.0), "{name}: {worst:?}");
         }
+    }
+
+    /// Two piecewise linear directions, each with a genuine derivative
+    /// jump at its middle. The jump of 2a charges a/2 on the unit box.
+    #[test]
+    fn one_crease_direction_can_be_charged_while_the_other_stays_constrained() {
+        let lo = Point2::new(0.0, 0.0);
+        let hi = Point2::new(1.0, 1.0);
+        let roof = |a: f64, b: f64| {
+            let at = [0.0_f64, 0.25, 0.5, 0.75, 1.0];
+            let points = at
+                .into_iter()
+                .flat_map(|x| {
+                    at.into_iter()
+                        .map(move |y| [x, y, a * (x - 0.5).abs() + b * (y - 0.5).abs()])
+                })
+                .collect();
+            let knots = || KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(knots(), knots(), Net::new(5, 5, points).unwrap(), None).unwrap()
+        };
+        let budget = 1e-4;
+        for (u, v, axis, charged) in [(1.0, 1e-6, ParamAxis::U, 1), (1e-6, 1.0, ParamAxis::V, 0)] {
+            let net = roof(u, v);
+            let (lines, gap, apart) = creases_of(&net, lo, hi, Some(budget), true);
+            assert_eq!(lines.len(), 3);
+            assert_eq!(creases_of(&net, lo, hi, Some(budget), false).0.len(), 6);
+            assert!(lines.iter().all(|c| c.axis == axis));
+            assert!((0.5e-6..=budget).contains(&gap));
+            assert!(apart.slopes[charged] >= 2e-6);
+            assert_eq!(apart.slopes[1 - charged], 0.0);
+            assert!(apart.twist.is_infinite());
+            assert_eq!(creases_of(&net, lo, hi, None, true).0.len(), 6);
+        }
+        // Never spend the same budget twice when each direction would
+        // fit on its own but their sum does not.
+        let (lines, gap, apart) = creases_of(&roof(1.5e-4, 1.5e-4), lo, hi, Some(budget), true);
+        assert_eq!(lines.len(), 6);
+        assert_eq!(gap, 0.0);
+        assert_eq!(apart.slopes, [0.0, 0.0]);
+    }
+
+    /// Where the hinges of one direction alone would be waived, the proved grid keeps the other
+    /// direction's lines and a sampled one every line.
+    #[test]
+    fn a_sampled_grid_keeps_the_creases_of_both_directions() {
+        use scx_testkit::bodies::{Kind, generate};
+        let doc = scx_brep::Document::default();
+        let mut draft = generate(Kind::Block, 0, 1).unwrap().draft;
+        let whole = generate(Kind::Block, 0, 1).unwrap().draft.finish(&doc);
+        let whole = whole.map_err(|u| u.cause).unwrap().0;
+        let face = whole.faces().next().unwrap();
+        let (id, uv) = (face.id(), face.uv_box().unwrap());
+        // Over the flat face, nothing at its sides: a tent across u, folded at its middle, and a
+        // parabola along v in two pieces, smooth where they join.
+        let flat = face.surface().clone();
+        let place = |s: f64, t: f64| {
+            let x = uv.x_min() + s * (uv.x_max() - uv.x_min());
+            flat.point(Point2::new(x, uv.y_min() + t * (uv.y_max() - uv.y_min())))
+        };
+        let (o, x, y) = (place(0.0, 0.0), place(1.0, 0.0), place(0.0, 1.0));
+        let up = (x - o).cross(y - o).normalized().unwrap();
+        let points = [(0.0, 0.0), (0.5, 0.1), (1.0, 0.0)]
+            .into_iter()
+            .flat_map(|(s, high)| {
+                let along = [(0.0, 0.0), (0.25, 0.5), (0.5, 0.5), (0.75, 0.5), (1.0, 0.0)];
+                along.map(|(t, part)| (place(s, t) + *up * (high * part)).to_array())
+            });
+        let points = Net::new(3, 5, points.collect()).unwrap();
+        let knots = |p: usize, k: &[f64], lo: f64, hi: f64| {
+            KnotVector::new(p, k.iter().map(|t| lo + t * (hi - lo)).collect()).unwrap()
+        };
+        let net = NurbsSurface::new(
+            knots(1, &[0.0, 0.0, 0.5, 1.0, 1.0], uv.x_min(), uv.x_max()),
+            knots(
+                2,
+                &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+                uv.y_min(),
+                uv.y_max(),
+            ),
+            points,
+            None,
+        );
+        let surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        draft.face_mut(id).unwrap().surface = surface;
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let face = body.faces().find(|f| f.id() == id).unwrap();
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let (sampled, _, _) = Grid::sampled(face, &spec, 1.0, Proofs::Sample, None).unwrap();
+        assert_eq!(sampled.creases.len(), 2);
+        let proved = Grid::of(face, &spec, Cells::Eager).unwrap();
+        let axes: Vec<ParamAxis> = proved.creases.iter().map(|c| c.axis).collect();
+        assert_eq!(axes, [ParamAxis::U]);
+    }
+
+    /// A net a quarter of the chord off the surface, less a little, has room for its creases and
+    /// none for their hinges: the lines stay and the grid is made, as where none is waived.
+    #[test]
+    fn a_net_with_no_room_for_a_hinge_keeps_its_creases() {
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let at = [0.0_f64, 0.25, 0.5, 0.75, 1.0];
+        let points = at
+            .into_iter()
+            .flat_map(|x| at.map(|y| [x, y, (x - 0.5).abs() + 1e-6 * (y - 0.5).abs()]))
+            .collect();
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), Net::new(5, 5, points).unwrap(), None);
+        let net = net.unwrap();
+        let surface = Surface::Nurbs(Arc::new(net.clone()));
+        let chord = 1e-4;
+        let spec = TessSpec::new(Length::from_mm(chord), Resolution::default()).unwrap();
+        let lines = |delta: f64| {
+            let grid = Grid::on(
+                &surface,
+                &spec,
+                (lo, hi),
+                &net,
+                delta,
+                None,
+                None,
+                Cells::Eager,
+            );
+            grid.map(|g| (g.creases.len(), g.delta))
+        };
+        // The lines across the small jumps are waived, 5e-7 for them.
+        let (kept, delta) = lines(0.0).unwrap();
+        assert_eq!(kept, 3);
+        assert!((5e-7..=MERGE * chord).contains(&delta), "{delta}");
+        assert_eq!(lines(0.249 * chord), Some((6, 0.249 * chord)));
+        assert_eq!(lines(0.25 * chord), None);
     }
 
     /// PF8632: a cone's net, its section four arcs on double knots, has an apex that is one point
@@ -6203,7 +6487,7 @@ mod tests {
         let angle = Some(crate::DISPLAY_ANGLE);
         let slower = quarter_arcs(|k, xy, w| (xy, if k == 1 { 0.5 } else { w }));
         let cornered = quarter_arcs(|k, xy, w| (if k == 2 { [xy[0] * 1.5, xy[1]] } else { xy }, w));
-        let lines = |net: &NurbsSurface<3>| creases_of(net, lo, hi, Some(MERGE * 0.01)).0;
+        let lines = |net: &NurbsSurface<3>| creases_of(net, lo, hi, Some(MERGE * 0.01), false).0;
         assert!(folds(&slower, lines(&slower), lo, hi, angle).is_empty());
         let kept = folds(&cornered, lines(&cornered), lo, hi, angle);
         assert_eq!(
@@ -6365,6 +6649,49 @@ mod tests {
         assert!(asked.bounded_whole().is_none());
         let whole = Grid::over_box_as(&surface, (lo, hi), &spec, Cells::OnAsk).unwrap();
         assert!(whole.bounded_whole().is_some());
+    }
+
+    #[test]
+    fn crease_candidates_keep_the_reachable_points_in_scan_order() {
+        let (_, mut grid) = creased();
+        grid.creases.clear();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for at in [0., 0.2, 0.5, 0.7, 0.9] {
+                grid.creases.push(Crease { axis, at });
+            }
+        }
+        let uv = [
+            0.99,
+            -0.,
+            0.3,
+            0.71,
+            0.1,
+            0.5 + SNAP,
+            0.2 - SNAP,
+            0.9,
+            0.5,
+            0.8,
+        ]
+        .map(|x| Point2::new(x, 1. - x));
+        let near = candidates(&grid.creases, &uv, grid.lo, grid.hi).unwrap();
+        let index = CreaseIndex::of(&grid.creases);
+        for (&c, ids) in grid.creases.iter().zip(near) {
+            let scan: Vec<_> = uv
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| {
+                    let snap = (c.across(p) - c.at).abs() <= SNAP;
+                    (snap || !grid.past(&index, c, p)).then_some(i)
+                })
+                .collect();
+            assert_eq!(ids, scan);
+        }
+        // An early snap could put the point within reach of the next
+        // crease. Let the scan see the moved coordinates in that case.
+        grid.creases[1].at = SNAP;
+        assert!(candidates(&grid.creases, &uv, grid.lo, grid.hi).is_none());
+        grid.creases.reverse();
+        assert!(candidates(&grid.creases, &uv, grid.lo, grid.hi).is_none());
     }
 
     /// PF914: the sorted crease index answers `past`'s question as the scan of every crease

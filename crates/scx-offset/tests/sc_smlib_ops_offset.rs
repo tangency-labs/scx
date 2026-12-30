@@ -257,7 +257,16 @@ fn a_draft_past_where_the_neighbours_meet_is_refused() {
     let tip = [face_at(&prism, [10.0, 18.0, 5.0])];
     let low = at([0.0, 0.0, -100.0]);
     let draft = |angle: f64| {
-        with_cx(|cx| draft_faces(&prism, &tip, &Plane::new(low), UnitVec3::Z, angle, cx))
+        with_cx(|cx| {
+            draft_faces(
+                &prism,
+                &tip,
+                &Plane::new(low),
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            )
+        })
     };
     let angle = 2f64.to_radians();
     let out = draft(-angle).unwrap_err();

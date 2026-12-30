@@ -214,7 +214,16 @@ fn drafted(
     pull: UnitVec3,
 ) -> Result<scx_brep::op::Done<scx_local::Drafted>, scx_offset::OffsetError> {
     let plane = Plane::new(Frame::new(Point3::new(0.0, 0.0, neutral), Vec3::Z, Vec3::X).unwrap());
-    with_cx(|cx| draft_faces(b, &[flat], &plane, pull, degrees * DEG, cx))
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            &[flat],
+            &plane,
+            pull,
+            scx_local::DraftAngle::FromPull(degrees * DEG),
+            cx,
+        )
+    })
 }
 
 /// After the pin's `a_cylinder_flat_drafts_past_the_lower_rim`: each angle from just short of

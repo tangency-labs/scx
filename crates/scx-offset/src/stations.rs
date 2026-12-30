@@ -99,8 +99,12 @@ fn station(
     let mut last = f64::INFINITY;
     // each pass shrinks the step or ends the solve; a double has no more bits to settle
     for _ in 0..f64::MANTISSA_DIGITS {
-        let ja = sa.jet::<1>(Point2::new(x[0], x[1]), side);
-        let jb = sb.jet::<1>(Point2::new(x[2], x[3]), side);
+        // read to second order though only the first is used: an offset's first partials alone come from its
+        // base's second ones ([`scx_surface::Offset`], row PF12031), rounded another way. Where the offsets
+        // all but touch, this solve is almost singular and rounding decides whether it finds the station:
+        // with those, four of twenty shells that built are refused and three others build (row PF12506)
+        let ja = sa.jet::<2>(Point2::new(x[0], x[1]), side);
+        let jb = sb.jet::<2>(Point2::new(x[2], x[3]), side);
         let (pa, pb) = (ja.point(), jb.point());
         let (au, av) = (ja.get(1, 0)?, ja.get(0, 1)?);
         let (bu, bv) = (jb.get(1, 0)?, jb.get(0, 1)?);
@@ -902,8 +906,8 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 /// - At both ends: where the moves agree all along, the edge is carried, not met
 ///   ([`smooth_image`]); where they part between the ends it is left to the replacement. The
 ///   carried image runs on past an end whose vertex does not go to its image by the shorter
-///   of the two faces' extension margins, or as far as both are continued there, where the source edge's end tangent runs on along
-///   both faces' continued surfaces (row `PF2722`).
+///   of the two faces' extension margins, or as far as both are continued there, where the edge
+///   runs on along both faces' continued surfaces (rows `PF2722`, `PF12207`).
 /// - At one end, the touch end: where its vertex goes to its image (`images`,
 ///   [`crate::smooth::vertex_images`]: every face there moves alike), the meet ends at that
 ///   image and the replacement's march meets the crease, the touch end a proved one (row
@@ -1012,17 +1016,34 @@ pub(crate) fn creases(
             // an open face's plane only beyond its moved end where the wall leans over it
             // (row `PF2722`, a loft's tangent corner ruling under its open top). The image
             // runs on past such an end, as a one-ended crease's meet does ([`Far::Past`]),
-            // where the source edge's end tangent runs on along both faces' continued
-            // surfaces (a ruling of two walls tangent along it); the replacement meets it
-            // with the faces round the vertex.
+            // where the edge runs on along both faces' continued surfaces (the joint of two
+            // walls tangent along it); the replacement meets it with the faces round the vertex.
             let past = margins
                 .get(&fa)
                 .copied()
                 .unwrap_or(0.0)
                 .min(margins.get(&fb).copied().unwrap_or(0.0));
+            // Where both uses are straight in `(u, v)` the run-on is the uses' lines run on, on
+            // the continued faces, as the pin runs on the edge's UV curve and lifts it to the
+            // extended surface (`extend_trim_edges`; row `PF12207`): a wall curved along the edge
+            // and continued as itself leaves the edge's end tangent at once.
             let bases = base_of(fa).zip(base_of(fb));
-            let run_moves = |p: Point3, budget: &mut Budget| -> Option<(Vec3, Vec3)> {
+            let lines = pa.as_line().zip(pb.as_line());
+            let run_moves = |t: f64, budget: &mut Budget| -> Option<(Point3, (Vec3, Vec3))> {
                 let (ba, bb) = bases?;
+                if let Some((la, lb)) = lines {
+                    let (ua, ub) = (la.point(t), lb.point(t));
+                    let (qa, qb) = (ba.point(ua), bb.point(ub));
+                    let na = ba.normal(ua, [Approach::Above; 2])?.as_vec() * da;
+                    let nb = bb.normal(ub, [Approach::Above; 2])?.as_vec() * db;
+                    return (qa.distance(qb) <= tol).then(|| (qa + (qb - qa) * 0.5, (na, nb)));
+                }
+                let (end, side) = if t < lo {
+                    (lo, Approach::Above)
+                } else {
+                    (hi, Approach::Below)
+                };
+                let p = curve.point(end) + *curve.jet::<1>(end, side).d.first()? * (t - end);
                 let mv = |s: &Surface, d: f64, budget: &mut Budget| -> Option<Vec3> {
                     let i = s.invert(p, None, None, budget, stop).ok()?;
                     (i.foot().distance <= tol)
@@ -1030,7 +1051,7 @@ pub(crate) fn creases(
                         .flatten()
                         .map(|n| n.as_vec() * d)
                 };
-                Some((mv(ba, da, budget)?, mv(bb, db, budget)?))
+                Some((p, (mv(ba, da, budget)?, mv(bb, db, budget)?)))
             };
             let [va, vb] = edge.ends();
             let run_end = |v: VertexId, t: f64, side: Approach, budget: &mut Budget| -> f64 {
@@ -1040,30 +1061,23 @@ pub(crate) fn creases(
                 let Some(&d) = curve.jet::<1>(t, side).d.first() else {
                     return 0.0;
                 };
-                let Some(dir) = d.normalized() else {
+                let speed = d.length();
+                if speed <= 0.0 {
                     return 0.0;
-                };
-                let dir = if side == Approach::Above {
-                    -dir.as_vec()
-                } else {
-                    dir.as_vec()
-                };
+                }
+                let sign = if side == Approach::Above { -1.0 } else { 1.0 };
                 // no farther than both faces are continued: one is continued less far than its
                 // margin asks at a side where it comes to its fold sooner (row `PF8954`: a
                 // loft that narrows from a circle to a slot, open at the slot)
-                let run = pa.as_line().zip(pb.as_line()).zip(bases).map_or(
-                    past,
-                    |((la, lb), (ba, bb))| {
-                        let sign = if side == Approach::Above { -1.0 } else { 1.0 };
-                        let room = |l: &Line2, s: &Surface| line_room(l, t, sign, s);
-                        past.min(room(&la, ba).min(room(&lb, bb)) * d.length())
-                    },
-                );
+                let run = lines.zip(bases).map_or(past, |((la, lb), (ba, bb))| {
+                    let room = |l: &Line2, s: &Surface| line_room(l, t, sign, s);
+                    past.min(room(&la, ba).min(room(&lb, bb)) * speed)
+                });
                 // decided up front: the run-on lies on both continued faces, which move it
                 // alike (to the pin's tangent sector), at its middle and its far end
                 let on = [0.5, 1.0].iter().all(|&k| {
-                    run_moves(curve.point(t) + dir * (run * k), budget)
-                        .is_some_and(|(a, b)| crate::smooth::near_tangent(a, b, tol))
+                    run_moves(t + sign * run * k / speed, budget)
+                        .is_some_and(|(_, (a, b))| crate::smooth::near_tangent(a, b, tol))
                 });
                 if on { run } else { 0.0 }
             };
@@ -1462,18 +1476,19 @@ fn tangent_start(interval: Extent1d, breaks: &[f64], tangent: &dyn Fn(f64) -> bo
 }
 
 /// How far a smooth edge's image runs on past each end of its source edge ([`smooth_image`],
-/// row `PF2722`), along the source's end tangents: `back` past its start and `ahead` past its
-/// end, in model length. `moves(p)` is each face's move at a point `p` of that run-on, read on
-/// the face's surface continued there (the base its exact offset is made on), `None` where
-/// `p` is not on both.
+/// row `PF2722`): `back` past its start and `ahead` past its end, in model length at the
+/// source's speed there. `moves(t)` is the run-on's point at the parameter `t` past an end and
+/// each face's move there, read on the face's surface continued there (the base its exact offset
+/// is made on): on the uses' own lines run on where both are straight in `(u, v)` (row
+/// `PF12207`), else on the source's end tangent; `None` where the point is not on both.
 struct RunOn<'a> {
     back: f64,
     ahead: f64,
     moves: &'a RunMoves<'a>,
 }
 
-/// The two faces' moves at a point of a run-on ([`RunOn::moves`]).
-type RunMoves<'a> = dyn Fn(Point3, &mut Budget) -> Option<(Vec3, Vec3)> + 'a;
+/// A run-on's point and the two faces' moves there ([`RunOn::moves`]).
+type RunMoves<'a> = dyn Fn(f64, &mut Budget) -> Option<(Point3, (Vec3, Vec3))> + 'a;
 
 /// What [`smooth_image`] makes of an edge whose faces' moves agree at both ends.
 enum Smooth {
@@ -1535,27 +1550,19 @@ fn smooth_image(
     let tol = res.zone().mm();
     let within = res.approx().mm();
     let (lo, hi) = (interval.min(), interval.max());
-    // the source edge run on past its ends along its end tangents (row `PF2722`), and the
-    // parameters the stations span
+    // the source edge run on past its ends (row `PF2722`), and the parameters the stations span
     let ends = run_on.and_then(|r| {
         let lo_d = *curve.jet::<1>(lo, Approach::Above).d.first()?;
         let hi_d = *curve.jet::<1>(hi, Approach::Below).d.first()?;
         let (ls, hs) = (lo_d.length(), hi_d.length());
-        (ls > 0.0 && hs > 0.0).then(|| (r, lo_d, hi_d, lo - r.back / ls, hi + r.ahead / hs))
+        (ls > 0.0 && hs > 0.0).then(|| (r, lo - r.back / ls, hi + r.ahead / hs))
     });
-    let (first_t, last_t) = ends.map_or((lo, hi), |(_, _, _, a, b)| (a, b));
+    let (first_t, last_t) = ends.map_or((lo, hi), |(_, a, b)| (a, b));
     // the edge moved at `t`, where both faces move it alike (to the zone: no allowance) or
     // within the pin's tangent sector (half the moves' difference allowed and recorded)
     let moved = |t: f64, budget: &mut Budget| -> Option<(Point3, f64)> {
         let (at, (a, b)) = match ends {
-            Some((r, lo_d, _, _, _)) if t < lo => {
-                let at = curve.point(lo) + lo_d * (t - lo);
-                (at, (r.moves)(at, budget)?)
-            }
-            Some((r, _, hi_d, _, _)) if t > hi => {
-                let at = curve.point(hi) + hi_d * (t - hi);
-                (at, (r.moves)(at, budget)?)
-            }
+            Some((r, ..)) if t < lo || t > hi => (r.moves)(t, budget)?,
             _ => (curve.point(t), moves(t)?),
         };
         carried_station(at, (a, b), tol)

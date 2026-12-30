@@ -99,9 +99,14 @@ impl<'a> Meter<'a> {
     ///
     /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
     pub fn spend(&mut self, items: usize) -> Result<(), LocalError> {
+        self.pay(items as u64)
+    }
+
+    /// [`Meter::spend`] of `units` counted already.
+    pub(crate) fn pay(&mut self, units: u64) -> Result<(), LocalError> {
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         self.budget
-            .charge(items as u64)
+            .charge(units)
             .map_err(|e| CurveError::Exhausted(e).into())
     }
 

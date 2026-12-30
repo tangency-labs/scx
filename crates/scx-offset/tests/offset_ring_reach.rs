@@ -1,8 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's ring-reach scenarios (#32501, `ops/offset/tests.rs`, row `PF4581`): a ring's
 //! (torus's) faces moved where its tube meets a cylinder, sphere, cone or plane at an angle,
-//! and the moves that stay refused because a grown face would cross a face that is not its
-//! neighbour.
+//! and the openings and refusals when a grown face crosses a non-neighbour.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -161,25 +160,109 @@ fn a_ring_on_a_pin_a_ball_and_a_cone_offsets_to_the_part_made_with_its_new_tube(
 
 /// #32501 (solidcraft#32412): a ring groove (8, 2) in a block, its centre circle `2.2/√2`
 /// below the top and its tube 0.3 from a side wall that is not its neighbour. Grown by 0.5 the
-/// tube would pass through the wall between the wall's edges: refused, the body as it was.
+/// tube breaks through the wall between its edges, opening an interior loop there.
 /// Grown by 0.2 it stays 0.1 inside the wall and builds the groove of tube radius 2.2; the top
 /// cuts that tube's section at 45° from its centre: three quarters of the disc and the
 /// triangle under the chord, `r² (3π/4 + 1/2)`, about the axis at radius 8 (Pappus).
 #[test]
-fn a_ring_groove_grows_beside_a_wall_and_stays_refused_where_it_would_break_through() {
+fn a_ring_groove_grows_beside_a_wall_and_opens_it_at_breakthrough() {
     let b = op(
         &block([-22.5, -14.0, 0.0], [45.0, 28.0, 22.0]),
         &torus([0.0, 3.7, 22.0 - 2.2 * FRAC_1_SQRT_2], 8.0, 2.0),
         BooleanOp::Subtract,
     );
     let rings = ring_faces(&b, 2.0);
-    let far = offset(&b, &rings, -0.5);
-    assert!(far.is_err(), "grown 0.5 through the wall: {far:?}");
+    let far = offset(&b, &rings, -0.5).unwrap();
+    let checked = with_cx(|cx| scx_check::check(&far, cx, Scope::Full)).unwrap();
+    assert!(checked.is_clean(), "{checked:?}");
+    assert_eq!(checked.class, Class::Solid);
+    // Compare with a fresh subtraction, independent of the healing and offset.
+    let cut = op(
+        &block([-22.5, -14.0, 0.0], [45.0, 28.0, 22.0]),
+        &torus([0.0, 3.7, 22.0 - 2.2 * FRAC_1_SQRT_2], 8.0, 2.5),
+        BooleanOp::Subtract,
+    );
+    let openings = |body: &Brep| {
+        body.faces()
+            .filter_map(|f| {
+                let (p, n) = f.outward_flat()?;
+                ((p.y - 14.).abs() < 1e-10 && (n - Vec3::Y).length() < 1e-10)
+                    .then(|| f.loops().count())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(openings(&b), [1]);
+    assert_eq!(openings(&far), [2]);
+    assert_eq!(openings(&cut), [2]);
+    assert_eq!(far.faces().len(), cut.faces().len());
+    // The opening may be one closed edge or two arcs. Splitting a
+    // loop adds one vertex per extra edge without changing its topology.
+    assert_eq!(
+        far.edges().len() + cut.vertices().len(),
+        cut.edges().len() + far.vertices().len()
+    );
+    let actual = vol(&far);
+    assert!(rel(actual, vol(&cut)) < 1e-9);
+    // Independent check. The top clips the tube at h = 2.2/sqrt(2).
+    // For r = 2.5 the remaining section has area
+    // r² (pi - acos(h/r)) + h sqrt(r² - h²). From the full swept
+    // volume subtract the portion past y = 14, the integral of
+    // 4 t acos(10.3/t) sqrt(r² - (t-8)²) from t = 10.3 to 10.5.
+    // The top does not clip that portion. With t = 10.3 + 0.2 sin²(u)
+    // Simpson sums at 2000 and 8000 intervals agree to 14 digits.
+    let outside = 0.634_829_726_685_146;
+    let section = 17.059_531_646_843_41;
+    let expected = 45.0 * 28.0 * 22.0 - 2.0 * PI * 8.0 * section + outside;
+    assert!(rel(actual, expected) < 1e-9, "{actual} against {expected}");
+    assert_eq!(ring_faces(&far, 2.5).len(), ring_faces(&cut, 2.5).len());
     let got = offset(&b, &rings, -0.2).unwrap();
     assert_eq!(class(&got), Class::Solid);
+    assert_eq!(openings(&got), [1]);
     let section = 2.2 * 2.2 * (0.75 * PI + 0.5);
     let want = 45.0 * 28.0 * 22.0 - 2.0 * PI * 8.0 * section;
     assert!(rel(vol(&got), want) < 1e-9, "{} against {want}", vol(&got));
+}
+
+/// A square ring (radii 6 and 10, 5 deep) with its outer wall 0.3 from a side of the block, all its
+/// faces moved 0.5 into the material: radii 5.5 and 10.5, 5.5 deep, less the segment of the outer
+/// disc past the side, whose area is `r² acos(h/r) - h sqrt(r² - h²)`. Also with a bore up the island, 0.5 clear of the grown ring.
+#[test]
+fn a_square_ring_grown_through_a_side_opens_it() {
+    for bore in [0.0, 5.0] {
+        let ring = op(
+            &cylinder([0.0, 0.0, 17.0], 10.0, 6.0),
+            &cylinder([0.0, 0.0, 16.0], 6.0, 8.0),
+            BooleanOp::Subtract,
+        );
+        let mut b = op(
+            &block([-30.0, -10.3, 0.0], [60.0, 40.0, 22.0]),
+            &ring,
+            BooleanOp::Subtract,
+        );
+        if bore > 0.0 {
+            b = op(
+                &b,
+                &cylinder([0.0, 0.0, -1.0], bore, 30.0),
+                BooleanOp::Subtract,
+            );
+        }
+        let faces: Vec<FaceId> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Cylinder(c) => [6.0, 10.0].contains(&c.radius().mm()),
+                _ => (f.bounding_box().unwrap().max().z - 17.0).abs() < 0.1,
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(faces.len(), 3);
+        let got = offset(&b, &faces, -0.5).unwrap();
+        assert_eq!(class(&got), Class::Solid);
+        let (r, h) = (10.5_f64, 10.3_f64);
+        let past = r * r * scx_num::fmath::acos(h / r) - h * (r * r - h * h).sqrt();
+        let ring = PI * (r * r - 5.5 * 5.5) - past;
+        let want = 60.0 * 40.0 * 22.0 - 5.5 * ring - PI * bore * bore * 22.0;
+        assert!(rel(vol(&got), want) < 1e-9, "{} against {want}", vol(&got));
+    }
 }
 
 /// #32501: a half ball on a block's top, with and without a ring groove elsewhere on the

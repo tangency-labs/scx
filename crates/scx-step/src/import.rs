@@ -1223,6 +1223,17 @@ pub enum Note {
         /// How many control points were left out.
         count: usize,
     },
+    /// A pcurve or a surface that an edge's curve lists as its associated geometry does not read:
+    /// it is not in the file, or it or what it lies on is bad or of a kind not read here. Nothing
+    /// of the body rests on it: the edge runs where its curve in space says, and the build makes
+    /// its own pcurves. Each once, by its own number, also where the curve prefers it
+    /// (`PCURVE_S1`, `PCURVE_S2`), and where it lies on the surface of a face left out
+    /// ([`Built::surfaces`]). Not said of one on a locally refined surface
+    /// ([`Reader::unread_associated`](scx_p21::part42::read::Reader::unread_associated)).
+    AssociatedUnread {
+        /// The `PCURVE` or surface.
+        entity: u64,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed

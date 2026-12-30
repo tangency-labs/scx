@@ -739,6 +739,16 @@ impl Boundary {
         self.side_cell_paid(rec, cell, kept, &mut Free)
     }
 
+    /// [`Boundary::side_cell`] with `pay` asked before each step, however large.
+    pub(crate) fn side_cell_by<E>(
+        &self,
+        rec: &FaceRecord,
+        cell: Extent2d,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid_whole(pay, |pay| self.side_cell_paid(rec, cell, None, pay))
+    }
+
     /// [`Boundary::side_cell_kept`], each step paid for first; `None` too where `pay` ends it.
     fn side_cell_paid(
         &self,

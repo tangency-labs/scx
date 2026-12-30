@@ -59,7 +59,7 @@ fn drafted(deg: f64, proofs: Proofs) -> f64 {
         &[side],
         &Plane::new(foot),
         foot.z(),
-        deg.to_radians(),
+        scx_local::DraftAngle::FromPull(deg.to_radians()),
         &mut cx,
     );
     let body = done.unwrap().body;

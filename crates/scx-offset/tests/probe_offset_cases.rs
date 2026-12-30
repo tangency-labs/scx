@@ -408,7 +408,7 @@ fn a_large_drafted_spline_extrusion_shells_past_its_pieces_joints() {
             &[side],
             &neutral,
             scx_num::vector3d::UnitVec3::Z,
-            3.0_f64.to_radians(),
+            scx_local::DraftAngle::FromPull(3.0_f64.to_radians()),
             cx,
         )
     })

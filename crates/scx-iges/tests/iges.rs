@@ -3452,3 +3452,459 @@ fn a_rim_stays_on_its_wall_under_a_matrix_of_few_digits() {
         assert_eq!(rims, 2, "{side} {how:?}");
     }
 }
+
+/// The B-spline curve (126) of degree `knots`' own over `span`, its point at `t` the plane point
+/// `(t, t^2)`: the control points are the blossoms of the homogeneous curve
+/// `(t w, t^2 w, w)`, with `w = 1` at degree 2 and `w = 1 + t` at degree 3. Its parameter is
+/// `scale t`.
+fn parabola(f: &mut Iges, degree: usize, knots: &[f64], span: [f64; 2], scale: f64) -> i64 {
+    let n = knots.len() - degree - 1;
+    let (mut weights, mut points) = (vec![], vec![]);
+    for i in 0..n {
+        let k = &knots[i + 1..=i + degree];
+        let (x, y, w) = if degree == 2 {
+            (0.5 * (k[0] + k[1]), k[0] * k[1], 1.0)
+        } else {
+            let one = (k[0] + k[1] + k[2]) / 3.0;
+            let two = (k[0] * k[1] + k[0] * k[2] + k[1] * k[2]) / 3.0;
+            (one + two, two + k[0] * k[1] * k[2], 1.0 + one)
+        };
+        weights.push(w);
+        points.extend([x / w, y / w, 0.0]);
+    }
+    let mut q: Vec<String> = [n - 1, degree, 1, 0, usize::from(degree == 2), 0]
+        .map(|v| v.to_string())
+        .to_vec();
+    q.extend(Iges::reals(
+        &knots.iter().map(|k| k * scale).collect::<Vec<_>>(),
+    ));
+    q.extend(Iges::reals(&weights));
+    q.extend(Iges::reals(&points));
+    q.extend(Iges::reals(&[
+        span[0] * scale,
+        span[1] * scale,
+        0.0,
+        0.0,
+        1.0,
+    ]));
+    f.add(126, 0, 0, &q)
+}
+
+/// The area read, and the trim gaps left open, for the region under the parabola from `a` to
+/// `b`, whose upper side is a [`parabola`]: named in the loop from `a` to `b` or, `turned`, the
+/// loop running the other way round.
+fn under_parabola(
+    degree: usize,
+    knots: &[f64],
+    span: [f64; 2],
+    scale: f64,
+    [a, b]: [f64; 2],
+    turned: bool,
+) -> (f64, usize) {
+    let mut f = Iges::default();
+    let base = f.patch([
+        [-1.0, -1.0, 0.0],
+        [9.0, -1.0, 0.0],
+        [-1.0, 70.0, 0.0],
+        [9.0, 70.0, 0.0],
+    ]);
+    let top = parabola(&mut f, degree, knots, span, scale);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut ring = [
+        f.line(at(a, 0.0), at(b, 0.0)),
+        f.line(at(b, 0.0), at(b, b * b)),
+        top,
+        f.line(at(a, a * a), at(a, 0.0)),
+    ];
+    if turned {
+        ring.reverse();
+    }
+    let mut c = vec!["4".to_owned()];
+    c.extend(ring.iter().map(i64::to_string));
+    let c = f.add(102, 0, 0, &c);
+    let on_face = [1, base, 0, c, 2].map(|v| v.to_string());
+    let outer = f.add(142, 0, 0, &on_face);
+    f.add(144, 0, 0, &[base, 1, 0, outer].map(|v| v.to_string()));
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let area = imp.built.iter().map(|b| surface_area(&b.body)).sum();
+    (area, tr.open_gaps)
+}
+
+/// A B-spline curve (126) is the part of its spline from its start to its end parameter (V0,
+/// V1): a longer spline of which a face's side is a part bounds the face by that part, wherever
+/// the ends lie among the knots, whatever the knots' scale, clamped or not, rational or not.
+#[test]
+fn a_spline_curve_runs_from_its_start_to_its_end_parameter() {
+    let two = [0., 0., 0., 1., 2., 2., 5., 8., 8., 8.];
+    let open = [-2., -1., 0., 1., 2., 5., 8., 9., 11.];
+    let three = [0., 0., 0., 0., 1., 2., 5., 5., 8., 8., 8., 8.];
+    for (name, degree, knots) in [
+        ("degree 2", 2, &two[..]),
+        ("not clamped", 2, &open[..]),
+        ("rational, degree 3", 3, &three[..]),
+    ] {
+        for [a, b] in [
+            [0.0, 8.0],
+            [0.5, 0.75],
+            [0.5, 6.0],
+            [1.0, 5.0],
+            [0.0, 3.0],
+            [2.5, 8.0],
+            [2.0, 8.0],
+        ] {
+            for scale in [1.0, 1e-7, 1e-15, 1e3] {
+                for turned in [false, true] {
+                    let (got, gaps) = under_parabola(degree, knots, [a, b], scale, [a, b], turned);
+                    let want = (b * b * b - a * a * a) / 3.0;
+                    let what = format!("{name}, [{a}, {b}] of {scale}, turned {turned}");
+                    assert_eq!(gaps, 0, "{what}");
+                    assert!(
+                        (got - want).abs() < 1e-7 * want,
+                        "{what}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Start and end parameters that name no part of the spline leave it whole: absent (both 0), the
+/// wrong way round, or past its knots' ends. An end within rounding of a knot is that knot.
+#[test]
+fn a_spline_curve_with_no_range_of_its_own_is_whole() {
+    let knots = [2., 2., 2., 3., 4., 4., 4.];
+    let whole = (64.0 - 8.0) / 3.0;
+    for span in [
+        [2.0, 4.0],
+        [0.0, 0.0],
+        [3.0, 3.0],
+        [4.0, 2.0],
+        [-5.0, 50.0],
+        [2.0 + 1e-13, 4.0 - 1e-13],
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [2.0, 4.0], false);
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!((got - whole).abs() < 1e-7 * whole, "{span:?}: {got}");
+    }
+    for (span, [a, b]) in [
+        ([3.0 - 1e-13, 50.0], [3.0, 4.0]),
+        ([-5.0, 3.0 + 1e-13], [2.0, 3.0]),
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [a, b], false);
+        let want = (b * b * b - a * a * a) / 3.0;
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!(
+            (got - want).abs() < 1e-7 * want,
+            "{span:?}: {got}, not {want}"
+        );
+    }
+}
+
+/// A B-spline curve (126) of degree 2 over `span` of `knots`, through the points and weights
+/// `net`.
+fn quadratic(f: &mut Iges, knots: &[f64], net: &[(V, f64)], span: [f64; 2]) -> i64 {
+    let mut q: Vec<String> = [net.len() - 1, 2, 0, 0, 0, 0]
+        .map(|v| v.to_string())
+        .to_vec();
+    q.extend(Iges::reals(knots));
+    q.extend(net.iter().map(|(_, w)| format!("{w:?}")));
+    for (p, _) in net {
+        q.extend(Iges::reals(p));
+    }
+    q.extend(Iges::reals(&[span[0], span[1], 0.0, 0.0, 1.0]));
+    f.add(126, 0, 0, &q)
+}
+
+/// The circle of radius 3 about the origin, a quarter turn from each whole parameter 0 to 4 to
+/// the next.
+fn circle(f: &mut Iges, span: [f64; 2]) -> i64 {
+    let knots = [0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+    let h = 0.5_f64.sqrt();
+    let net = [
+        ([3.0, 0.0, 0.0], 1.0),
+        ([3.0, 3.0, 0.0], h),
+        ([0.0, 3.0, 0.0], 1.0),
+        ([-3.0, 3.0, 0.0], h),
+        ([-3.0, 0.0, 0.0], 1.0),
+        ([-3.0, -3.0, 0.0], h),
+        ([0.0, -3.0, 0.0], 1.0),
+        ([3.0, -3.0, 0.0], h),
+        ([3.0, 0.0, 0.0], 1.0),
+    ];
+    quadratic(f, &knots, &net, span)
+}
+
+/// How a face names the curves around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bounds {
+    /// A trimmed surface (144) over a curve on the surface (142).
+    OnSurface,
+    /// A bounded surface (143) over a boundary (141).
+    Boundary,
+    /// A face (510) of a shell, its edges (504) between vertices.
+    Edges,
+}
+
+/// The file of a face of the plane z = 0 inside `ring`: each curve with its two ends.
+fn plane_face(f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
+    plane_face_against(f, ring, how, 0)
+}
+
+/// [`plane_face`] whose curve `against` runs against the loop.
+fn plane_face_against(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds, against: i64) -> String {
+    let base = f.patch([
+        [-9.0, -9.0, 0.0],
+        [9.0, -9.0, 0.0],
+        [-9.0, 70.0, 0.0],
+        [9.0, 70.0, 0.0],
+    ]);
+    let ints = |v: &[i64]| v.iter().map(i64::to_string).collect::<Vec<_>>();
+    let n = ring.len() as i64;
+    match how {
+        Bounds::OnSurface => {
+            let mut c = vec![n];
+            c.extend(ring.iter().map(|(c, _)| *c));
+            let c = f.add(102, 0, 0, &ints(&c));
+            let on = f.add(142, 0, 0, &ints(&[1, base, 0, c, 2]));
+            f.add(144, 0, 0, &ints(&[base, 1, 0, on]));
+        }
+        Bounds::Boundary => {
+            let mut b = vec![0, 2, base, n];
+            for (c, _) in ring {
+                b.extend([*c, if *c == against { 2 } else { 1 }, 0]);
+            }
+            let b = f.add(141, 0, 0, &ints(&b));
+            f.add(143, 0, 0, &ints(&[0, base, 1, b]));
+        }
+        Bounds::Edges => {
+            let mut v = vec![(2 * n).to_string()];
+            for (c, [a, b]) in ring {
+                let ends = if *c == against { [b, a] } else { [a, b] };
+                v.extend(ends.iter().flat_map(|p| Iges::reals(*p)));
+            }
+            let v = f.add(502, 1, 0, &v);
+            let (mut e, mut l) = (vec![n], vec![n]);
+            for (k, (c, _)) in (1..).zip(ring) {
+                e.extend([*c, v, 2 * k - 1, v, 2 * k]);
+            }
+            let e = f.add(504, 1, 0, &ints(&e));
+            for (k, (c, _)) in (1..).zip(ring) {
+                l.extend([0, e, k, i64::from(*c != against), 0]);
+            }
+            let l = f.add(508, 1, 0, &ints(&l));
+            let face = f.add(510, 1, 0, &ints(&[base, 1, 1, l]));
+            f.add(514, 2, 0, &ints(&[1, face, 1]));
+        }
+    }
+    f.text()
+}
+
+/// The area read from `text`, nothing skipped.
+fn area_of(text: &str) -> f64 {
+    let (imp, tr) = import_all(text);
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    imp.built.iter().map(|b| surface_area(&b.body)).sum()
+}
+
+const EVERY: [Bounds; 3] = [Bounds::OnSurface, Bounds::Boundary, Bounds::Edges];
+
+/// Some files state 0 and 1 for every spline, over knots that run from 0 to 5. The curve is that
+/// part where it ends at its neighbours, or at its edge's vertices, and else the whole spline.
+#[test]
+fn a_stated_range_that_does_not_fit_the_face_is_not_its_curves() {
+    let knots = [0., 0., 0., 1., 2., 3., 4., 5., 5., 5.];
+    for how in EVERY {
+        for (span, [a, b]) in [
+            ([0.0, 1.0], [0.0, 5.0]),
+            ([0.0, 1.0], [0.0, 1.0]),
+            ([0.0, 5.0], [0.0, 5.0]),
+            // A range of almost nothing, just wide enough to be one.
+            ([2.0, 2.0 + 6e-9], [0.0, 5.0]),
+        ] {
+            let mut f = Iges::default();
+            let top = parabola(&mut f, 2, &knots, span, 1.0);
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let mut ring = vec![(top, [at(a, a * a), at(b, b * b)])];
+            let mut corners = vec![at(b, b * b), at(b, 0.0), at(a, 0.0), at(a, a * a)];
+            corners.dedup();
+            for w in corners.windows(2) {
+                ring.push((f.line(w[0], w[1]), [w[0], w[1]]));
+            }
+            let got = area_of(&plane_face(f, &ring, how));
+            let want = (b * b * b - a * a * a) / 3.0;
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{how:?} {span:?}, {a} to {b}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// The area under the parabola from 2 to `end`, whose upper side states the range `span` of the
+/// knots 2 to 4, the loop running either way round.
+fn area_to(end: f64, span: [f64; 2], how: Bounds, turned: bool) -> f64 {
+    let mut f = Iges::default();
+    let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], span, 1.0);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut corners = [at(2.0, 4.0), at(end, end * end), at(end, 0.0), at(2.0, 0.0)];
+    if turned {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    let [a, b, c, d] = corners;
+    let mut ring = vec![(top, [a, b])];
+    for (p, q) in [(b, c), (c, d), (d, a)] {
+        ring.push((f.line(p, q), [p, q]));
+    }
+    area_of(&plane_face_against(
+        f,
+        &ring,
+        how,
+        if turned { top } else { 0 },
+    ))
+}
+
+/// A stated range that ends a little short of its corner could be stretched onto it. Where the
+/// whole spline meets the corner as it is, that is the curve; where the part does, the part is.
+#[test]
+fn a_curve_that_meets_its_corner_beats_one_that_could_be_moved_there() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, stated) in [(4.0, 3.99), (4.0, 3.9999), (4.0, 3.98), (3.99, 3.99)] {
+                let got = area_to(end, [2.0, stated], how, turned);
+                let want = (end * end * end - 8.0) / 3.0;
+                assert!(
+                    (got - want).abs() < 1e-9 * want,
+                    "{how:?}, turned {turned}, to {end}, stated {stated}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Where neither the part nor the whole spline meets the corner, the nearer one is taken.
+#[test]
+fn of_two_curves_that_miss_their_corner_the_nearer_is_taken() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, whole) in [(3.998, true), (3.992, false)] {
+                let got = area_to(end, [2.0, 3.99], how, turned);
+                let as_whole = area_to(end, [2.0, 4.0], how, turned);
+                assert_eq!(
+                    got == as_whole,
+                    whole,
+                    "{how:?}, turned {turned}, to {end}: {got}, whole {as_whole}"
+                );
+            }
+        }
+    }
+}
+
+/// A gap elsewhere in the loop, which both readings have, doesn't cost a part its range.
+#[test]
+fn a_gap_elsewhere_in_the_loop_leaves_a_stated_range_alone() {
+    for how in [Bounds::OnSurface, Bounds::Boundary] {
+        let mut f = Iges::default();
+        let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], [2.0, 3.0], 1.0);
+        let at = |x: f64, y: f64| [x, y, 0.0];
+        let mut ring = vec![(top, [at(2.0, 4.0), at(3.0, 9.0)])];
+        for (p, q) in [
+            (at(3.0, 9.0), at(3.0, 0.04)),
+            (at(3.0, 0.0), at(2.0, 0.0)),
+            (at(2.0, 0.0), at(2.0, 4.0)),
+        ] {
+            ring.push((f.line(p, q), [p, q]));
+        }
+        let got = area_of(&plane_face(f, &ring, how));
+        assert!((got - 19.0 / 3.0).abs() < 0.03, "{how:?}: {got}");
+    }
+}
+
+/// A closed spline cut to a part of itself is that part and no longer closed; one that states a
+/// range past its own start is still the whole.
+#[test]
+fn a_part_of_a_closed_spline_curve_bounds_its_face() {
+    let disc = 9.0 * PI;
+    for how in EVERY {
+        for (span, half) in [([1.0, 3.0], true), ([0.0, 4.0], false), ([1.0, 5.0], false)] {
+            let mut f = Iges::default();
+            let round = circle(&mut f, span);
+            let ring = if half {
+                let (a, b) = ([0.0, 3.0, 0.0], [0.0, -3.0, 0.0]);
+                vec![(round, [a, b]), (f.line(b, a), [b, a])]
+            } else {
+                vec![(round, [[3.0, 0.0, 0.0]; 2])]
+            };
+            let got = area_of(&plane_face(f, &ring, how));
+            let want = if half { disc / 2.0 } else { disc };
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{how:?} {span:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// An edge that runs over the start of its closed spline states an end past the knots. Its
+/// vertices bound the whole spline.
+#[test]
+fn an_edge_over_the_start_of_a_closed_spline_ends_at_its_vertices() {
+    let mut f = Iges::default();
+    let round = circle(&mut f, [3.0, 5.0]);
+    let (a, b) = ([0.0, -3.0, 0.0], [0.0, 3.0, 0.0]);
+    let ring = [(round, [a, b]), (f.line(b, a), [b, a])];
+    let got = area_of(&plane_face(f, &ring, Bounds::Edges));
+    close(got, 4.5 * PI, 1e-6);
+}
+
+/// An edge that is a part of its spline is written with its range, and read back the same.
+#[test]
+fn an_edge_on_a_part_of_a_spline_round_trips() {
+    let knots = [0., 0., 0., 1., 2., 3., 4., 5., 5., 5.];
+    let mut f = Iges::default();
+    let top = parabola(&mut f, 2, &knots, [0.0, 5.0], 1.0);
+    let ring = [
+        [1.5, 2.25, 0.0],
+        [3.5, 12.25, 0.0],
+        [3.5, 0.0, 0.0],
+        [1.5, 0.0, 0.0],
+    ];
+    let mut sides = vec![(top, [ring[0], ring[1]])];
+    for (a, b) in [(ring[1], ring[2]), (ring[2], ring[3]), (ring[3], ring[0])] {
+        sides.push((f.line(a, b), [a, b]));
+    }
+    let (imp, _) = import_all(&plane_face(f, &sides, Bounds::Edges));
+    let want = (3.5 * 3.5 * 3.5 - 1.5 * 1.5 * 1.5) / 3.0;
+    assert_eq!(imp.built.len(), 1);
+    close(surface_area(&imp.built[0].body), want, 1e-7);
+    close(area_of(&write(&imp.built[0].body, "part")), want, 1e-7);
+}
+
+/// A surface swept (122) along a spline runs from where the spline is stated to start to the
+/// point given: the wall over `y = x^2` from 1 to 2, 3 high, on a spline that begins at 0.
+#[test]
+fn a_swept_surface_starts_at_its_curves_start_parameter() {
+    let knots = [0., 0., 0., 1., 2., 3., 3., 3.];
+    let mut f = Iges::default();
+    let side = |f: &mut Iges, z: f64| {
+        let net: Vec<(V, f64)> = (0..5)
+            .map(|i| (knots[i + 1], knots[i + 2]))
+            .map(|(a, b)| ([0.5 * (a + b), a * b, z], 1.0))
+            .collect();
+        quadratic(f, &knots, &net, [1.0, 2.0])
+    };
+    let (low, high) = (side(&mut f, 0.0), side(&mut f, 3.0));
+    let (a, b) = ([1.0, 1.0, 0.0], [2.0, 4.0, 0.0]);
+    let up = |p: V| [p[0], p[1], 3.0];
+    let mut wall = vec![low.to_string()];
+    wall.extend(Iges::reals(&up(a)));
+    let wall = f.add(122, 0, 0, &wall);
+    let ints = |v: &[i64]| v.iter().map(i64::to_string).collect::<Vec<_>>();
+    let (rise, fall) = (f.line(b, up(b)), f.line(up(a), a));
+    let ring = f.add(102, 0, 0, &ints(&[4, low, rise, high, fall]));
+    let on = f.add(142, 0, 0, &ints(&[1, wall, 0, ring, 2]));
+    f.add(144, 0, 0, &ints(&[wall, 1, 0, on]));
+    let length = |x: f64| 0.5 * x * (1.0 + 4.0 * x * x).sqrt() + fmath::asinh(2.0 * x) / 4.0;
+    close(area_of(&f.text()), 3.0 * (length(2.0) - length(1.0)), 1e-6);
+}

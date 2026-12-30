@@ -82,6 +82,11 @@
 //!   - **none**: what the map makes of the resolution (none, or [`Bounds::widened_zone`]), and
 //!     no less than the image's gap, measured. A use always gets that; an edge or a vertex with
 //!     none keeps none where the gap is within the resolution, which none says.
+//! - **A crossing's run (#652).** A vertex's [`CrossingRun`]s move with it under a similarity: the
+//!   point and the walls by the arithmetic that moves the vertex and the faces, so they still equal
+//!   them, and the length as a certificate's bound. Two pairs of walls a rounding apart whose images
+//!   are equal become one run, the longer. Any other map leaves them out. A map of a part
+//!   of the body that moves the vertex or a wall without the other leaves a run that matches nothing.
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
 //!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
@@ -117,6 +122,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, square_and_even, square_range};
@@ -134,7 +140,9 @@ use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
 use crate::pcurve::{certified_gap, gap_budget};
-use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
+use crate::record::{
+    CrossingRun, CrossingRuns, EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom,
+};
 use crate::table::{Id, Table};
 use crate::tables::{Along, Stood, surfaces_at};
 
@@ -622,9 +630,26 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
     }
 }
 
-/// The sign of the linear part's determinant, for a map proved regular.
+/// Whether the linear part's determinant is negative, for a map proved regular.
+///
+/// The products of its entries leave the range of `f64` where the entries do not: at a scale below
+/// about 1e-108 all are 0, and above about 1e103 the difference of two can be of infinities, no
+/// number at all (#1460). So the image of each axis is first scaled by the power of two that takes
+/// its largest entry to 1 or more and below 2: exact but for entries far below that one, and no
+/// change of the sign.
+///
+/// The products are then no smaller than those of [`Affine::is_regular`], which scales all three
+/// images by one power of two, and round by no more than it allows for. So where the sign could
+/// be lost still, one row of the map so far above the others that the products vanish or the
+/// images nearly in one plane, the map isn't proved regular and never comes here.
 fn mirrors(a: &Affine) -> bool {
-    let (x, y, z): (Vec3, Vec3, Vec3) = (a.x_axis(), a.y_axis(), a.z_axis());
+    let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| {
+        let largest = v.to_array().iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+        // The exponent as stored, up to 2046. A subnormal's is 0: it is taken to 2^-51 or more.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // 11 bits
+        let stored = (largest.to_bits() >> 52) as i32;
+        v * fmath::powi(2.0, 1023 - stored)
+    });
     x.dot(y.cross(z)) < 0.0
 }
 
@@ -763,6 +788,32 @@ impl Bounds {
             rec: Some(charged(scaled, mended.unwrap_or(0.0), entity)?),
             covers: mended.is_none() || kept_at.is_some(),
         })
+    }
+
+    /// The image of a crossing's run at a vertex whose image is `at` (#652): the images of its
+    /// two walls, as a face on one gets it, and its length as a certificate's bound is kept
+    /// ([`Rounding::kept`]) at the reach of the points and of the walls' frames. `None` under a
+    /// map that is not a similarity, whose images are no cylinders, and where an image or the
+    /// length is refused: the run is left out, which claims nothing.
+    fn run(&self, r: &CrossingRun, a: &Affine) -> Option<CrossingRun> {
+        if !self.similar {
+            return None;
+        }
+        let walls = r.walls().map(Surface::Cylinder);
+        let near = (r.at().to_vec().length() + r.length().mm()) * (1.0 + gamma(5.0));
+        let [p, q] = [&walls[0], &walls[1]].map(|w| {
+            let Ok((Surface::Cylinder(image), _)) = w.transformed(a) else {
+                return None;
+            };
+            Some((image, surface_reach(w, near)?))
+        });
+        let ((p, near_p), (q, near_q)) = (p?, q?);
+        let reach = Reach {
+            at: near_p.max(near_q),
+            own: 0.0,
+        };
+        let length = Length::from_mm(self.rounding.kept(r.length().mm(), reach));
+        CrossingRun::new(a.apply(r.at()), [p, q], length)
     }
 
     /// How far an image that was not measured can be off, from its source's record `rec`: the
@@ -1263,7 +1314,10 @@ impl Draft {
                 if !image.covers {
                     open.push(id);
                 }
-                Ok((id, point, image.rec))
+                let runs = (v.crossing_runs().iter())
+                    .filter_map(|r| bounds.run(r, a))
+                    .collect::<CrossingRuns>();
+                Ok((id, point, image.rec, runs))
             })
             .collect::<Result<Vec<_>>>()?;
         let edge_image = |id: EdgeId| {
@@ -1421,7 +1475,7 @@ impl Draft {
             for (v, t) in g.ends.into_iter().zip([interval.min(), interval.max()]) {
                 let found = vertices.binary_search_by_key(&v, |x| x.0).ok();
                 if open.binary_search(&v).is_ok()
-                    && let Some((_, point, _)) = found.and_then(|i| vertices.get(i))
+                    && let Some((_, point, ..)) = found.and_then(|i| vertices.get(i))
                 {
                     let gap = vertex_curve_gap(*point, curve, t)
                         .map_err(|_| TransformError::Overflow { entity: v.into() })?;
@@ -1430,7 +1484,7 @@ impl Draft {
                 }
             }
         }
-        for (id, _, accuracy) in &mut vertices {
+        for (id, _, accuracy, _) in &mut vertices {
             if let Some(&gap) = gaps.get(id)
                 && (accuracy.is_some() || gap > zone.mm())
             {
@@ -1472,10 +1526,11 @@ impl Draft {
         let edits = self.contact_edits(zone.mm());
 
         // Write them, through the writes that log each record and reset its cells.
-        for (id, point, accuracy) in vertices {
+        for (id, point, accuracy, runs) in vertices {
             if let Some(v) = self.vertex_mut(id) {
                 v.point = point;
                 v.accuracy = accuracy;
+                v.set_crossing_runs(runs);
             }
         }
         for e in edges {
@@ -2535,5 +2590,109 @@ mod tests {
                 r.lin
             );
         }
+    }
+
+    /// Whether a map turns a body inside out is told at every size (#1460): diag(-k, k, k) does,
+    /// diag(k, k, k) doesn't, nor with both turned off the axes.
+    #[test]
+    fn a_mirror_is_one_at_any_size() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let map = |x: f64, k: f64| {
+            Affine::from_axes(
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(0.0, k, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let mut wrong = Vec::new();
+        for e in -150..=150 {
+            let k = fmath::powi(10.0, e);
+            for (what, x) in [("mirror", -k), ("scale", k)] {
+                let a = map(x, k);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != (x < 0.0) {
+                        wrong.push(format!("{what}{how} 1e{e}"));
+                    }
+                }
+            }
+            // two that lean, of determinant -3 and 3 times the size's cube
+            for (x, y, want) in [
+                ([1.0, 2.0], [2.0, 1.0], true),
+                ([2.0, 1.0], [1.0, 2.0], false),
+            ] {
+                let [x, y] = [x, y].map(|[a, b]| Vec3::new(a, b, 0.0) * k);
+                let a = Affine::from_axes(x, y, Vec3::Z * k, Point3::ORIGIN);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != want {
+                        wrong.push(format!("leaning, {want}{how} 1e{e}"));
+                    }
+                }
+            }
+        }
+        // each axis at a size of its own, the axes' images square to each other
+        let sizes = [1e-150, 1e-75, 1.0, 1e75, 1e150];
+        for x in sizes {
+            for y in sizes {
+                for z in sizes {
+                    for sign in [-1.0, 1.0] {
+                        let [p, q, r] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+                        let even = Affine::from_axes(
+                            Vec3::X * (sign * x),
+                            Vec3::Y * y,
+                            Vec3::Z * z,
+                            Point3::ORIGIN,
+                        );
+                        let turned =
+                            Affine::from_axes(p * (sign * x), q * y, r * z, Point3::ORIGIN);
+                        for (how, a) in [("", even), (" turned", turned)] {
+                            if mirrors(&a) != (sign < 0.0) {
+                                wrong.push(format!("{sign} {x:e} {y:e} {z:e}{how}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+    }
+
+    /// Scales that differ after a turn: every image has its large entry in one row, and the
+    /// products vanish where the other two rows are small enough. Each such map is refused as not
+    /// proved regular before a mirror is asked for, and of those that pass each is told right.
+    #[test]
+    fn a_mirror_that_stretches_after_a_turn_is_told_or_refused() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let after = |[x, y, z]: [f64; 3]| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN) * turn
+        };
+        assert!(!after([-1e150, 1e-150, 1e-150]).is_regular(0.0).is_yes());
+        let (mut told, mut refused) = (0, 0);
+        for i in 0..=165 {
+            for j in 0..=165 {
+                // the small rows down to 1e-330 of the large one
+                let small = [i, j].map(|e| fmath::powi(10.0, 150 - 2 * e));
+                for large in 0..3 {
+                    for sign in [-1.0, 1.0] {
+                        let mut rows = [0.0; 3];
+                        rows[(large + 1) % 3] = small[1];
+                        rows[(large + 2) % 3] = small[0];
+                        rows[large] = sign * 1e150;
+                        let a = after(rows);
+                        if a.is_regular(0.0).is_yes() {
+                            told += 1;
+                            assert_eq!(mirrors(&a), sign < 0.0, "{rows:?}");
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(told > 50_000 && refused > 50_000, "{told} {refused}");
     }
 }

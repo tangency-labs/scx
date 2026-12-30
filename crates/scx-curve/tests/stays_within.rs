@@ -105,6 +105,55 @@ fn the_farthest_from_a_segment_is_read_on_the_hull() {
     assert!((0.5..0.5 + 1e-12).contains(&d), "{d}");
 }
 
+/// Each piece with its own rounding still bounds the whole: a closed rational curve (a circle's
+/// four arcs, far out), whole, cut inside its arcs, in one arc and at one parameter, is nowhere
+/// farther than told, and no more is told than with the largest rounding on every piece.
+#[test]
+fn the_farthest_of_a_closed_curves_pieces_bounds_every_point() {
+    let h = 0.5_f64.sqrt();
+    let knots = vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+    let (x, y) = (12_345.678, -9_876.543);
+    let ring = [
+        [1., 0.],
+        [1., 1.],
+        [0., 1.],
+        [-1., 1.],
+        [-1., 0.],
+        [-1., -1.],
+        [0., -1.],
+        [1., -1.],
+        [1., 0.],
+    ];
+    let net = ring.map(|[u, v]| [x + 3.0 * u, y + 3.0 * v, 0.7]).to_vec();
+    let weights = [1., h, 1., h, 1., h, 1., h, 1.].to_vec();
+    let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, Some(weights)).unwrap();
+    let c = Curve::Nurbs(Arc::new(c));
+    let (p, q) = (Point3::new(x, y, 0.7), Point3::new(x + 1.0, y, 0.7));
+    for (a, b) in [
+        (0.0, 4.0),
+        (0.3, 3.6),
+        (1.0, 2.0),
+        (1.2, 1.7),
+        (2.5, 2.5),
+        (4.0, 4.0),
+    ] {
+        let told = c.farthest_from_segment(a, b, p, q).unwrap();
+        for i in 0..=400 {
+            let at = c.point(a + (b - a) * f64::from(i) / 400.0);
+            let along = (at.x - x).clamp(0.0, 1.0);
+            let off = (at - Point3::new(x + along, y, 0.7)).length();
+            assert!(off <= told + 1e-11, "{a} {b}: {off} past {told}");
+        }
+        let (hull, rounding) = c.hull_points(a, b).unwrap();
+        let most = hull.iter().map(|h| {
+            let along = (h.x - x).clamp(0.0, 1.0);
+            (*h - Point3::new(x + along, y, 0.7)).length()
+        });
+        let most = most.fold(0.0, f64::max) + 2.0 * rounding + 1e-10;
+        assert!(told <= most, "{a} {b}: {told} over {most}");
+    }
+}
+
 /// [`Curve::walk_hull`] gives the hull of [`Curve::hull_points`] piece by piece. Its work is taken before it is
 /// done: what is left of the budget bounds the pieces given, and a stop ends it before the next.
 #[test]

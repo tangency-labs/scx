@@ -18,8 +18,10 @@
 //! the arc may stand for.
 
 use scx_num::certified::Verdict;
+use scx_num::expansion::Expansion;
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater, not, or, orient};
 use crate::segment::Segment;
@@ -386,6 +388,74 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     acc.ends(a, b, ires);
     acc.ends(b, a, ires);
     acc.contact()
+}
+
+/// Where two straight sides of different loops are not proved more than `res` apart only because of an end
+/// of one that stands `least` or more off the other: that end, and whether it is `a`'s. The end's foot is
+/// inside the other side, each other end is proved apart, and the gap is compared exactly, as the
+/// points are given: `|(p - a) x d|^2 >= least^2 |d|^2`, `least` asked for the way square to that side.
+/// `None` for any other pair.
+pub(crate) fn corner_at<E>(
+    a: &Segment,
+    b: &Segment,
+    res: f64,
+    least: &mut impl FnMut(Vec2) -> Result<Length, E>,
+) -> Result<Option<(Point2, bool)>, E> {
+    let shapes = [Shape::new(a), Shape::new(b)];
+    let [Shape::Line(x), Shape::Line(y)] = &shapes else {
+        return Ok(None);
+    };
+    let mut acc = Acc {
+        joints: &[],
+        rho2: Iv::exact(0.0),
+        apart: Verdict::Yes,
+        crossing: false,
+    };
+    line_line(x, y, &mut acc);
+    if acc.crossing {
+        return Ok(None);
+    }
+    let ires = Iv::exact(res);
+    let [sa, sb] = &shapes;
+    let mut found = None;
+    for (p, l, other, of_a) in [
+        (x.a, y, sb, true),
+        (x.b, y, sb, true),
+        (y.a, x, sa, false),
+        (y.b, x, sa, false),
+    ] {
+        if point_apart(IP::exact(p), other, ires) == Verdict::Yes {
+            continue;
+        }
+        let at = found.is_none()
+            && foot_inside(p, l, ires)
+            && no_nearer(p, l, least((l.b - l.a).perp())?.mm());
+        if !at {
+            return Ok(None);
+        }
+        found = Some((p, of_a));
+    }
+    Ok(found)
+}
+
+/// Whether the foot of `p` on `l` is proved inside it, more than `res` from `p` off either end.
+fn foot_inside(p: Point2, l: &LineG, res: Iv) -> bool {
+    let m = IP::exact(p).sub(l.ia);
+    let t = m.dot(l.d);
+    let ends = greater(m.norm2(), res.sq())
+        .and(greater(IP::exact(p).sub(IP::exact(l.b)).norm2(), res.sq()));
+    t.pos().and(greater(l.len2, t)).and(ends) == Verdict::Yes
+}
+
+/// Whether `p` is `least` or more off the line through `l`'s ends, exactly.
+fn no_nearer(p: Point2, l: &LineG, least: f64) -> bool {
+    let d = Expansion::difference;
+    let along = [d(l.b.x, l.a.x), d(l.b.y, l.a.y)];
+    let from = [d(p.x, l.a.x), d(p.y, l.a.y)];
+    let cross = from[0].mul(&along[1]).sub(&from[1].mul(&along[0]));
+    let len2 = along[0].mul(&along[0]).add(&along[1].mul(&along[1]));
+    let least = Expansion::of(least);
+    cross.mul(&cross).sub(&len2.mul(&least.mul(&least))).sign() >= 0
 }
 
 /// Two lines meet at most once unless collinear; a proper crossing is decided exactly, and

@@ -265,7 +265,7 @@ fn resolve_face(
     let xs = if found.is_empty() {
         Vec::new()
     } else {
-        let Some(xs) = cut_at(&mut draft, &found)? else {
+        let Some(xs) = cut_at(&mut draft, &found, &mut budget, stop)? else {
             return Ok(None);
         };
         xs

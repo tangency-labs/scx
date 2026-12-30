@@ -165,7 +165,11 @@ use crate::tag::{SlotKind, Tag};
 /// - 37: adds the blend size tag 11, `angled` (row PF9077: a chamfer's distance and angle held at
 ///   every station, `Size::Angled`): the distance, the angle and which support they are held at.
 ///   Earlier versions wrote none, so their layout is the same.
-pub const FORMAT_VERSION: u16 = 37;
+/// - 38: adds the runs of crossings noted at a body's vertices (`Vertex::crossing_runs`, #652):
+///   last, a list of each such vertex's index and its runs, each the point, the two cylinder walls
+///   and how far their crossing runs beside the point where they are also tangent. The sixth
+///   version whose body layout differs: an earlier body has no list and reads with none.
+pub const FORMAT_VERSION: u16 = 38;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for

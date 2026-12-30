@@ -3,7 +3,7 @@
 
 use super::*;
 use scx_brep::op::{Event, Trace};
-use scx_local::{AtPlate, draft_faces_with, move_faces_with};
+use scx_local::{AtPlate, DraftAngle, draft_faces_with, move_faces_with};
 use scx_num::error::ErrorKind;
 
 const PLATE: f64 = 30. * 24. * 4.;
@@ -81,7 +81,15 @@ fn the_turned_or_drafted_lid_stops_on_the_plate() {
             let far = if clipped { 0. } else { 10. - slope * foot };
             let added = 10. * foot * (10. + far) / 2.;
             let turned = move_faces_with(&b, &[lid], turn(0., angle), AtPlate::Stop, cx).unwrap();
-            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, angle, cx).unwrap();
+            let drafted = draft_faces(
+                &b,
+                &[lid],
+                &neutral,
+                UnitVec3::X,
+                DraftAngle::FromPull(angle),
+                cx,
+            )
+            .unwrap();
             for done in [turned, drafted.kind()] {
                 let out = &done.body;
                 solid(out, if clipped { 10 } else { 11 }, PLATE + added, cx);
@@ -161,8 +169,15 @@ fn the_limit_follows_the_boss_and_not_the_plate() {
                 angle,
             };
             let turned = move_faces_with(&b, &[lid], by, AtPlate::Stop, cx).unwrap();
-            let draft =
-                draft_faces(&b, &[lid], &plane, y.normalized().unwrap(), angle, cx).unwrap();
+            let draft = draft_faces(
+                &b,
+                &[lid],
+                &plane,
+                y.normalized().unwrap(),
+                DraftAngle::FromPull(angle),
+                cx,
+            )
+            .unwrap();
             let length = (8. / slope).min(6.);
             for done in [turned, draft.kind()] {
                 let volume = PLATE + 12. * length * (8. - 0.5 * slope * length);
@@ -192,7 +207,14 @@ fn tilt(
         angle,
     };
     let neutral = Plane::new(Frame::new(at, Vec3::X, Vec3::Y).unwrap());
-    let drafted = draft_faces_with(b, &[lid], &neutral, (UnitVec3::X, angle), mode, cx);
+    let drafted = draft_faces_with(
+        b,
+        &[lid],
+        &neutral,
+        (UnitVec3::X, DraftAngle::FromPull(angle)),
+        mode,
+        cx,
+    );
     [
         move_faces_with(b, &[lid], by, mode, cx),
         drafted.map(Done::kind),
@@ -267,7 +289,15 @@ fn each_choice_means_one_thing_wherever_the_hinge_is() {
             let moved = move_faces(&b, &[lid], by, cx).unwrap();
             assert!((volume(moved, cx) - cut).abs() < 1e-3);
             let neutral = Plane::new(Frame::new(at.0, Vec3::X, Vec3::Y).unwrap());
-            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, at.1, cx).unwrap();
+            let drafted = draft_faces(
+                &b,
+                &[lid],
+                &neutral,
+                UnitVec3::X,
+                DraftAngle::FromPull(at.1),
+                cx,
+            )
+            .unwrap();
             assert!((valid(&drafted.body, cx) - stop).abs() < 1e-3);
         }
         // Straight down is no tilt: it cuts in.
@@ -583,5 +613,98 @@ fn the_work_reported_is_enough_for_these_turns() {
                 assert!(0 < charged && charged < all, "{charged} of {all}");
             }
         }
+    });
+}
+
+/// A plate 4 thick whose side at x = 10 is the block's own side too, one face with it, and the top's face.
+fn flush(cube: &Brep, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let plate = scx_make::block(&frame(-8., -6., -4.), [mm(18.), mm(24.), mm(4.)], cx).unwrap();
+    let b = scx_boolean::boolean(&plate.body, cube, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let lid = (b.faces())
+        .find(|f| f.uses().all(|u| u.start().point().z > 9.))
+        .unwrap()
+        .id();
+    assert_eq!(b.faces().len(), 10);
+    (b, lid)
+}
+
+/// The top comes down on the plate a hair before the side they share, less than the resolution: no strip of
+/// the plate is left there, and the top ends in the side's old edge. The edges up the block's corners are up to
+/// 1.8e-5 past their ends by then, more than the resolution (PF11477).
+#[test]
+fn a_top_that_lands_a_hair_before_the_plates_side_ends_there() {
+    both(|cube, _, cx| {
+        let (b, lid) = flush(cube, cx);
+        for (hinge, short) in [(0., 5e-6), (0., 9e-6), (5., 2e-6), (5., 5e-6), (5., 9e-6)] {
+            let slope = 10. / (10. - hinge - short);
+            let by = turn(hinge, fmath::atan(slope));
+            let done = move_faces_with(&b, &[lid], by, AtPlate::AsBefore, cx).unwrap();
+            let under = 10. * (100. - slope * (50. - 10. * hinge));
+            solid(&done.body, 10, 18. * 24. * 4. + under, cx);
+            assert_eq!(done.body.edges().len(), b.edges().len() - 2);
+            assert!(done.body.face(lid).is_some());
+        }
+    });
+}
+
+/// A three-sided block whose top comes 1e-5 under the plate at the one sharp corner of its foot, 4.5e-6 along
+/// the turn. The edge the top would cut there is 1.08e-5 long, but the corner beyond it is thinner than the
+/// resolution: the foot keeps its corner (PF11477).
+#[test]
+fn a_top_that_lands_a_hair_before_a_sharp_corner_ends_in_it() {
+    both(|_, _, cx| {
+        let foot = [[0., 0.], [10., 0.], [0., 10.]];
+        let points: Vec<Point3> = [0., 10.]
+            .iter()
+            .flat_map(|&z| foot.map(|[x, y]| Point3::new(x, y, z)))
+            .collect();
+        let loops = [
+            vec![2, 1, 0],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ];
+        let boss = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+        let (b, lid, _) = on_plate(&boss, cx);
+        let (x, y) = (0.9, 0.19_f64.sqrt());
+        let slope = (10. + 1e-5) / 4.5;
+        let by = Motion::Rotate {
+            point: Point3::new(4.5 * x, 4.5 * y, 10.),
+            axis: Vec3::new(-y, x, 0.).normalized().unwrap(),
+            angle: fmath::atan(slope),
+        };
+        let done = move_faces_with(&b, &[lid], by, AtPlate::AsBefore, cx).unwrap();
+        let middle = 10. - slope * ((x + y) * 10. / 3. - 4.5);
+        solid(&done.body, 10, PLATE + 50. * middle, cx);
+        assert_eq!(done.body.edges().len(), b.edges().len() - 1);
+    });
+}
+
+/// The top as a flat net, turned down over a corner of the foot until 9e-6 of it is short: the corner is closed
+/// as under a plane (PF11477).
+#[test]
+fn a_flat_net_that_lands_a_hair_before_a_corner_ends_in_it() {
+    both(|cube, _, cx| {
+        let (b, lid, _) = on_plate(cube, cx);
+        let face = b.face(lid).unwrap();
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        let mut d = b.edit();
+        d.face_mut(lid).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        let stop = Stop::new();
+        d.write_pcurves_fitting(lid, cx.doc, Proofs::Prove, &mut Budget::unlimited(), &stop)
+            .unwrap();
+        let b = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+        let (x, y) = (0.9, 0.19_f64.sqrt());
+        let middle = 5. * (x + y);
+        let by = Motion::Rotate {
+            point: Point3::new(middle * x, middle * y, 10.),
+            axis: Vec3::new(-y, x, 0.).normalized().unwrap(),
+            angle: fmath::atan(10. / (middle - 9e-6)),
+        };
+        let done = move_faces_with(&b, &[lid], by, AtPlate::AsBefore, cx).unwrap();
+        solid(&done.body, 11, PLATE + 1000., cx);
     });
 }

@@ -8,7 +8,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::delete_faces;
@@ -33,8 +33,13 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    with_proofs(Proofs::Prove, f)
+}
+
+fn with_proofs<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
 }
 
@@ -163,12 +168,16 @@ fn a_foot_blend_over_a_rounded_corner_comes_off_and_goes_back() {
                 let footed = put("first", &b);
                 let before = vol(&footed);
                 assert!(before > sharp() + 1.0, "{what}: {before}");
-                let done = with_cx(|cx| delete_faces(&footed, &[foot(&footed)], cx));
-                let back = done.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
-                close(&what, vol(&back), sharp());
-                assert_eq!(back.faces().len(), b.faces().len(), "{what}");
-                sound(&what, &back);
-                close(&what, vol(&put("again", &back)), before);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{what}, {proofs:?}");
+                    let done =
+                        with_proofs(proofs, |cx| delete_faces(&footed, &[foot(&footed)], cx));
+                    let back = done.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                    close(&what, vol(&back), sharp());
+                    assert_eq!(back.faces().len(), b.faces().len(), "{what}");
+                    sound(&what, &back);
+                    close(&what, vol(&put("again", &back)), before);
+                }
             }
         }
     }

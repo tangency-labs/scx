@@ -1858,6 +1858,8 @@ impl Search<'_> {
 /// The most halvings along the two parameters together, half of them.
 const DEEPEST: u32 = 40;
 
+type JumpScale = (Vec3, f64, f64, f64);
+
 impl NurbsSurface<3> {
     /// Three directions square to one another, the last the one the control points are thinnest
     /// along (computed: any would do).
@@ -1909,14 +1911,30 @@ impl NurbsSurface<3> {
         Ok(stands)
     }
 
-    /// How far the partial along `axis` jumps at most across the knot numbered `at`, the last of
-    /// `p` equal ones: by the steps of the net on its two sides, rounding counted. Infinite where
-    /// that is not read, as for a surface in two parts there.
-    fn jump(&self, axis: ParamAxis, at: usize) -> f64 {
-        self.steps_apart(axis, at).unwrap_or(f64::INFINITY)
+    /// Common origin, extent and weight range for both directions.
+    /// A chain of Bezier spans has a crease at every join. Reading
+    /// the entire net once per join would make this pass quadratic.
+    fn jump_scale(&self) -> Option<JumpScale> {
+        let weights = self.weights().map(Net::points);
+        let base = Vec3::from_array(*self.points().points().first()?);
+        let (mut size, mut least, mut most) = (0.0_f64, f64::INFINITY, 0.0_f64);
+        for (i, q) in self.points().points().iter().enumerate() {
+            size = size.max((Vec3::from_array(*q) - base).length());
+            let w = weights.map_or(Some(1.0), |w| w.get(i).copied())?;
+            (least, most) = (least.min(w), most.max(w));
+        }
+        Some((base, size, least, most))
     }
 
-    fn steps_apart(&self, axis: ParamAxis, at: usize) -> Option<f64> {
+    /// How far the partial along `axis` jumps at most across the knot numbered `at`, the last of
+    /// `p` equal ones: by the steps of the net on its two sides, rounding counted. None where
+    /// that is not read, as for a surface in two parts there.
+    fn steps_apart(
+        &self,
+        axis: ParamAxis,
+        at: usize,
+        scale: &OnceCell<Option<JumpScale>>,
+    ) -> Option<f64> {
         let (p, k) = (self.degree(axis), self.knots(axis));
         let on = at.checked_sub(p)?;
         let (before, after) = (on.checked_sub(1)?, on + 1);
@@ -1929,13 +1947,7 @@ impl NurbsSurface<3> {
         let (rows, cols) = (self.points().nrows(), self.points().ncols());
         let stored = self.weighted_points().unwrap_or_else(|| self.points());
         let weights = self.weights().map(Net::points);
-        let base = Vec3::from_array(*self.points().points().first()?);
-        let (mut size, mut least, mut most) = (0.0_f64, f64::INFINITY, 0.0_f64);
-        for (i, q) in self.points().points().iter().enumerate() {
-            size = size.max((Vec3::from_array(*q) - base).length());
-            let w = weights.map_or(Some(1.0), |w| w.get(i).copied())?;
-            (least, most) = (least.min(w), most.max(w));
-        }
+        let &(base, size, least, most) = scale.get_or_init(|| self.jump_scale()).as_ref()?;
         let read = |i: usize, j: usize| -> Option<(Vec3, f64)> {
             let k = match axis {
                 ParamAxis::U => i * cols + j,
@@ -1992,6 +2004,7 @@ impl NurbsSurface<3> {
             return Ok(CurvedFold::NotFound);
         }
         let places: Vec<Place> = self.places().collect();
+        let scale = OnceCell::new();
         let creases = [ParamAxis::U, ParamAxis::V].map(|axis| {
             let (p, knots) = (self.degree(axis), self.knots(axis));
             let starts: std::collections::BTreeSet<(usize, usize)> = places
@@ -2012,7 +2025,14 @@ impl NurbsSurface<3> {
                 i > 0 && same == knots.get(at)
             };
             let starts = starts.iter().filter(|s| crease(s));
-            starts.map(|&(i, at)| (i, self.jump(axis, at))).collect()
+            starts
+                .map(|&(i, at)| {
+                    (
+                        i,
+                        self.steps_apart(axis, at, &scale).unwrap_or(f64::INFINITY),
+                    )
+                })
+                .collect()
         });
         let Some(&[(u, _), (v, _)]) = places.last() else {
             return Ok(CurvedFold::NotAsked);
@@ -2234,6 +2254,28 @@ mod tests {
         let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let points = Net::new(3, 3, at.concat()).unwrap();
         NurbsSurface::new(k(), k(), points, None).unwrap()
+    }
+
+    #[test]
+    fn both_crease_directions_share_only_the_whole_net_scale() {
+        let knots = || KnotVector::new(2, vec![0., 0., 0., 1., 1., 3., 3., 3.]).unwrap();
+        let points = (0..5).flat_map(|i| {
+            (0..5).map(move |j| {
+                let (x, y) = (f64::from(i), f64::from(j));
+                [x + 1e5, y - 1e4, x * y]
+            })
+        });
+        let net = Net::new(5, 5, points.collect()).unwrap();
+        let weights = Net::new(5, 5, (1..=25).map(f64::from).collect()).unwrap();
+        let s = NurbsSurface::new(knots(), knots(), net, Some(weights)).unwrap();
+        let scale = OnceCell::new();
+        let jump = |axis| s.steps_apart(axis, 4, &scale).unwrap();
+        let u = jump(ParamAxis::U);
+        let v = jump(ParamAxis::V);
+        assert!(u.is_finite() && v.is_finite() && u != v);
+        assert_eq!(v, s.steps_apart(ParamAxis::V, 4, &OnceCell::new()).unwrap());
+        assert_eq!(u, jump(ParamAxis::U));
+        assert!(s.steps_apart(ParamAxis::V, 3, &scale).is_none());
     }
 
     /// Steep waves over a plane, in Bezier pieces joined at knots of full multiplicity, are cleared

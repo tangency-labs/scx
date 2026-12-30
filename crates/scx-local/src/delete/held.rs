@@ -34,7 +34,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
-use super::{box_corners, enclose};
+use super::enclose;
 use crate::error::{LocalDefect, LocalError};
 
 /// How near each axis of a deleted face's frame must lie to a world axis (its largest
@@ -455,8 +455,8 @@ impl Held {
 
     /// The corners of `b`, a box of the frame, in world coordinates: points whose hull holds
     /// it (a convex distance is greatest at one of them).
-    pub(crate) fn corners(&self, b: &Extent3d) -> Vec<Point3> {
-        let mut out = box_corners(b);
+    pub(crate) fn corners(&self, b: &Extent3d) -> [Point3; 8] {
+        let mut out = b.corners();
         if self.into.is_some() {
             for p in &mut out {
                 *p = self.world(*p);
@@ -570,7 +570,7 @@ impl Held {
         if self.into.is_none() {
             return Some(stored);
         }
-        let loose = self.hull(box_corners(&stored))?;
+        let loose = self.hull(stored.corners())?;
         let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
         let tight = face
             .uv_box()

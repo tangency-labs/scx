@@ -420,8 +420,17 @@ fn a_corner_drawn_in_the_profile_follows_its_drafted_wall() {
                     [0.0, 1.0, 0.0],
                 ));
                 let pull = UnitVec3::checked(Vec3::X).unwrap();
-                let made = with_cx(|cx| draft_faces(&b, &walls, &neutral, pull, deg * DEG, cx))
-                    .map(|d| d.body);
+                let made = with_cx(|cx| {
+                    draft_faces(
+                        &b,
+                        &walls,
+                        &neutral,
+                        pull,
+                        scx_local::DraftAngle::FromPull(deg * DEG),
+                        cx,
+                    )
+                })
+                .map(|d| d.body);
                 table.case(
                     &format!("drawn {drawn}, {deg} about x = {n}, at {at:?}"),
                     &made,
@@ -460,8 +469,17 @@ fn a_side_drafted_past_a_ledge_drawn_in_its_profile_takes_the_ledge_off() {
     for (what, b) in [("drawn", drawn), ("cut", cut)] {
         let side = flat(&b, [30.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         assert_eq!(side.len(), 1);
-        let made = with_cx(|cx| draft_faces(&b, &side, &floor, UnitVec3::Z, 3.0 * DEG, cx))
-            .map(|d| d.body);
+        let made = with_cx(|cx| {
+            draft_faces(
+                &b,
+                &side,
+                &floor,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(3.0 * DEG),
+                cx,
+            )
+        })
+        .map(|d| d.body);
         table.case(what, &made, 6000.0 - 1000.0 * tan(3.0 * DEG), Some(6));
     }
     table.done();

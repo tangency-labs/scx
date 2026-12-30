@@ -221,7 +221,7 @@ pin_tests/pt-294238c1c57eebc9#0 built pin=built -
 pin_tests/pt-29720f954f78b33d#0 built pin=built -
 pin_tests/pt-2986d3580767cb70#0 built pin=built -
 pin_tests/pt-29e76b60efa92e91#0 built pin=built owed=CoincidentRange
-pin_tests/pt-29f5d3d7b945ada1#0 built pin=built owed=TraceMargin
+pin_tests/pt-29f5d3d7b945ada1#0 built pin=built -
 pin_tests/pt-2a3be8345e6c1a62#0 built pin=built -
 pin_tests/pt-2a42d26084c6861d#0 built pin=built -
 pin_tests/pt-2a4ea4cb40aa7fd4#0 built pin=built -
@@ -648,7 +648,7 @@ pin_tests/pt-798f4c983748b405#0 built pin=built -
 pin_tests/pt-79a9fe23fefe7339#0 built pin=built -
 pin_tests/pt-79f24bb2940122a5#0 built pin=built -
 pin_tests/pt-7a168ce328189440#0 built pin=built -
-pin_tests/pt-7a1b27de0c286f56#0 built pin=built owed=TraceMargin
+pin_tests/pt-7a1b27de0c286f56#0 built pin=built -
 pin_tests/pt-7a3e3b7fe5b80a82#0 built pin=built -
 pin_tests/pt-7a45120e570b6e02#0 built pin=built -
 pin_tests/pt-7a58b0140e49c0e7#0 built pin=built -
@@ -672,7 +672,7 @@ pin_tests/pt-7da2e3b6da9a3903#0 built pin=built -
 pin_tests/pt-7e0920e2031c20d1#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-7e2704e799fd55dc#0 built pin=built -
 pin_tests/pt-7e346b1012dfdf7b#0 built pin=built -
-pin_tests/pt-7ee2f7520715f428#0 built pin=built owed=TraceMargin
+pin_tests/pt-7ee2f7520715f428#0 built pin=built -
 pin_tests/pt-7f09bbd28a9b1843#0 built pin=built -
 pin_tests/pt-7f21f43d25e173a7#0 built pin=built -
 pin_tests/pt-7f47e240a0cc2327#0 built pin=built -
@@ -790,7 +790,7 @@ pin_tests/pt-94ac83c329aae30f#0 built pin=built -
 pin_tests/pt-94df3199c261e736#0 built pin=built -
 pin_tests/pt-94f025678138a096#0 built pin=built -
 pin_tests/pt-94fafa4111918168#0 built pin=built -
-pin_tests/pt-95205ef04bac362b#0 built pin=built owed=TraceMargin
+pin_tests/pt-95205ef04bac362b#0 built pin=built -
 pin_tests/pt-9573fcb4e43dfa69#0 built pin=built owed=TraceMargin
 pin_tests/pt-95856d089e6bbad6#0 built pin=built -
 pin_tests/pt-95aaf0cbddd42be1#0 built pin=built -
@@ -843,7 +843,7 @@ pin_tests/pt-9e1895fcc4eec53b#0 built pin=built -
 pin_tests/pt-9e6794e05062fc52#0 built pin=built -
 pin_tests/pt-9e7266eb77b15f10#0 built pin=built -
 pin_tests/pt-9eb29cdfa1fb34e0#0 built pin=built -
-pin_tests/pt-9ebf1bde16a6b20f#0 built pin=built owed=TraceMargin
+pin_tests/pt-9ebf1bde16a6b20f#0 built pin=built -
 pin_tests/pt-9ed69c80a96f7e3c#0 built pin=built -
 pin_tests/pt-9f069054faafff15#0 built pin=built -
 pin_tests/pt-9f3ff3461fbafa23#0 built pin=built -
@@ -1009,7 +1009,7 @@ pin_tests/pt-c0a40e623470c531#0 built pin=built -
 pin_tests/pt-c0a616016ea90293#0 built pin=built -
 pin_tests/pt-c0ef325ac34c5c2b#0 built pin=built -
 pin_tests/pt-c0f7827f133ed01a#0 input pin=refused union_all: operands
-pin_tests/pt-c122474237bb9552#0 built pin=built owed=TraceMargin
+pin_tests/pt-c122474237bb9552#0 built pin=built -
 pin_tests/pt-c1363429c49827ec#0 built pin=built -
 pin_tests/pt-c15a601f3a61c162#0 built pin=built -
 pin_tests/pt-c164838c93fcdce0#0 built pin=built owed=CoincidentRange
@@ -1113,7 +1113,7 @@ pin_tests/pt-d383221505e7a59b#0 built pin=built owed=ScxRetry
 pin_tests/pt-d3bc42d0d60831e3#0 built pin=built -
 pin_tests/pt-d41e21e7e4f4ddfc#0 built pin=built -
 pin_tests/pt-d4579db1ded6b09a#0 built pin=built -
-pin_tests/pt-d47e0671e1b91fe1#0 built pin=built owed=TraceMargin
+pin_tests/pt-d47e0671e1b91fe1#0 built pin=built -
 pin_tests/pt-d5163c36da9c9aae#0 built pin=built -
 pin_tests/pt-d540c6190a44777b#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-d59e2222c41fafea#0 built pin=built -
@@ -1208,7 +1208,7 @@ pin_tests/pt-e80d7f84c3cf5141#0 built pin=built owed=CoincidentRange
 pin_tests/pt-e838a79e5bb883bd#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e85832aa8c667d6c#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e8b97abad8e33587#0 built pin=built -
-pin_tests/pt-e8d94a282b86bd83#0 built pin=built owed=TraceMargin
+pin_tests/pt-e8d94a282b86bd83#0 built pin=built -
 pin_tests/pt-e948c62e8c10bb76#0 built pin=built -
 pin_tests/pt-e95bb9c966b2f035#0 built pin=built -
 pin_tests/pt-e98ea126e27fe8bb#0 built pin=built -

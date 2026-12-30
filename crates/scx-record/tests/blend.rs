@@ -14,6 +14,8 @@
     clippy::unwrap_used
 )]
 
+mod common;
+
 use std::sync::Arc;
 
 use scx_base::hash::Rng;
@@ -2339,11 +2341,7 @@ fn a_body_with_a_span_past_a_quarter_reads_as_it_was() {
         .collect();
     assert_eq!(spans, [2]);
     let now = scx_record::write_text(&body).unwrap();
-    let header = format!("SCXB {} ", scx_record::FORMAT_VERSION);
-    assert_eq!(
-        now.replacen(&header, "SCXB 35 ", 1).trim_end(),
-        text.trim_end()
-    );
+    assert_eq!(now.trim_end(), common::current_text(text).trim_end());
     let bytes = scx_record::encode(&body).unwrap();
     let back = scx_record::decode(&bytes, &doc, Limits::default()).unwrap();
     assert_eq!(now, scx_record::write_text(&back).unwrap());
@@ -3497,7 +3495,7 @@ fn a_blend_net_of_an_older_format_owes_its_pole() {
 /// post (9.9 in 10), which the normals alone bound wider than main did and refused; a round
 /// with its spans merged; and a plate with two tapered bosses and the round of 14 between
 /// them, merged too. Each is read, its merged spans the ones that were saved, and written
-/// back to the character.
+/// back to the character, but for the body's version.
 #[test]
 fn rounds_written_before_the_contact_normals_read_back_the_same() {
     for text in [
@@ -3511,7 +3509,7 @@ fn rounds_written_before_the_contact_normals_read_back_the_same() {
     let text = include_str!("data/body_v37_between_cones.txt");
     let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
     assert!(
-        scx_record::write_text(&body).unwrap() == text,
+        scx_record::write_text(&body).unwrap() == common::current_text(text),
         "another body"
     );
 }

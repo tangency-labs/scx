@@ -316,6 +316,12 @@ The [xtask README](xtask/README.md) lists the other checks.
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its evidence |
 | [docs/research/](docs/research/README.md) | Investigations and plans |
 
+## Sponsors
+
+[![CI powered by Blacksmith](docs/assets/blacksmith-ci-powered.png)](https://www.blacksmith.sh)
+
+scx's CI runs on [Blacksmith](https://www.blacksmith.sh), which sponsors its CI minutes.
+
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Code that came from solidcore keeps a

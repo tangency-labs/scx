@@ -129,6 +129,11 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// The budget and the stop, for a read between two steps that pays for itself.
+    pub(crate) const fn parts(&mut self) -> (&mut Budget, &Stop) {
+        (self.budget, self.stop)
+    }
+
     /// `n` more.
     ///
     /// # Errors

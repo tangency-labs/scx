@@ -262,8 +262,17 @@ fn a_cylinder_with_a_boss_near_its_rim_drafts_under_the_boss() {
         .id();
     let three = 3f64.to_radians();
     let neutral = Plane::new(Frame::WORLD);
-    let d = with_cx(|cx| scx_offset::draft_faces(&b, &[side], &neutral, UnitVec3::Z, three, cx))
-        .unwrap();
+    let d = with_cx(|cx| {
+        scx_offset::draft_faces(
+            &b,
+            &[side],
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(three),
+            cx,
+        )
+    })
+    .unwrap();
     let small = 1.5 - 4.0 * tan(three);
     let want = PI * 4.0 * (1.5 * 1.5 + 1.5 * small + small * small) / 3.0 + 0.36 * 0.36 * 0.36;
     assert_eq!(class(&d.body), Class::Solid);
@@ -296,8 +305,17 @@ fn a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls() {
         .id();
     let three = 3f64.to_radians();
     let neutral = Plane::new(Frame::WORLD);
-    let d = with_cx(|cx| scx_offset::draft_faces(&b, &[side], &neutral, UnitVec3::Z, three, cx))
-        .unwrap();
+    let d = with_cx(|cx| {
+        scx_offset::draft_faces(
+            &b,
+            &[side],
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(three),
+            cx,
+        )
+    })
+    .unwrap();
     let r = |z: f64| 600.0 - z * tan(three);
     let frustum = PI * 2400.0 * (600.0 * 600.0 + 600.0 * r(2400.0) + r(2400.0) * r(2400.0)) / 3.0;
     let hole = |y: f64| {

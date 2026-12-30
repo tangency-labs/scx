@@ -1132,18 +1132,102 @@ impl Offset {
         uv: Point2,
         side: [Approach; 2],
     ) -> SurfaceJet<Vec3, D> {
+        if D == 1 && self.has_moved_jet() {
+            let (at, sides) = self.base_at(uv, side);
+            if let Some(j) = self.moved_jet(at, sides, &self.base.jet::<2>(at, sides)) {
+                return SurfaceJet::from_fn(|i, k| {
+                    j.get(i, k).unwrap_or_else(|| Vec3::splat(f64::NAN))
+                });
+            }
+        }
         series::jet::<D>(&(self.def(), side), uv)
+    }
+
+    /// Whether [`Offset::jet`] to first order is read from its base's jet to second order
+    /// ([`Offset::moved_jet`]): a net's or an analytic base's. A procedural base is read in series.
+    pub(crate) const fn has_moved_jet(&self) -> bool {
+        !matches!(self.base, Surface::Procedural(_))
+    }
+
+    /// The base's parameters and sides that `uv` and `side` are read at.
+    pub(crate) fn base_at(&self, uv: Point2, side: [Approach; 2]) -> (Point2, [Approach; 2]) {
+        let [fu, fv] = self.flip;
+        let ((u, su), (v, sv)) = (flipped(uv.x, side[0], fu), flipped(uv.y, side[1], fv));
+        (Point2::new(u, v), [su, sv])
+    }
+
+    /// The point and first partials from the base's jet `b` to second order at its parameters
+    /// `at`, read on `sides` ([`Offset::base_at`]); `None` on a pole's band, whose normal is its
+    /// factor's. With `m = B_u x B_v` and `n = m / |m|`, `n_i = (m_i - n (n . m_i)) / |m|` for
+    /// `m_u = B_uu x B_v + B_u x B_uv` and `m_v = B_uv x B_v + B_u x B_vv`.
+    // perf: one reading of the base's six partials, where the series read the base's point in
+    // duals of series: every partial's product with every other, at each control point (PF12031).
+    pub(crate) fn moved_jet(
+        &self,
+        at: Point2,
+        sides: [Approach; 2],
+        b: &SurfaceJet<Vec3, 2>,
+    ) -> Option<SurfaceJet<Vec3, 1>> {
+        if pole_at(&self.poles.factors, [at.x, at.y], sides).is_some() {
+            return None;
+        }
+        let (bu, bv) = (b.get(1, 0)?, b.get(0, 1)?);
+        let (buu, buv, bvv) = (b.get(2, 0)?, b.get(1, 1)?, b.get(0, 2)?);
+        let m = bu.cross(bv);
+        let len = m.length();
+        let n = m / len;
+        let turned = |mi: Vec3| (mi - n * n.dot(mi)) / len;
+        let nu = turned(buu.cross(bv) + bu.cross(buv));
+        let nv = turned(buv.cross(bv) + bu.cross(bvv));
+        let d = self.distance;
+        let signed = |x: Vec3, flip: bool| if flip { -x } else { x };
+        let [fu, fv] = self.flip;
+        let (p, pu, pv) = (
+            b.point() + n * d,
+            signed(bu + nu * d, fu),
+            signed(bv + nv * d, fv),
+        );
+        let (p, pu, pv) = if self.place == Affine::IDENTITY {
+            (p, pu, pv)
+        } else {
+            let a = &self.place;
+            let along = |x: Vec3| a.x_axis() * x.x + a.y_axis() * x.y + a.z_axis() * x.z;
+            (along(p) + a.translation_part(), along(pu), along(pv))
+        };
+        Some(SurfaceJet::from_fn(|i, k| match (i, k) {
+            (0, 0) => p,
+            (1, 0) => pu,
+            _ => pv,
+        }))
     }
 
     /// The point and first partials at `uv` read from `side`, enclosed (row `PF2951`): each
     /// interval holds the exact value, so its far end's distance from any reading bounds that
-    /// reading's error, rounding included. Each direction is read over the one-unit box on
-    /// its side of `uv` (inward at the net's edge): a box ending on a knot line holds its own
-    /// side's partials there ([`NurbsSurface::partials_over`]), so a break reads one piece.
-    /// Unplaced or placed alike (the placement is in the enclosure).
+    /// reading's error, rounding included. A direction is read at `uv` itself inside a span of a
+    /// net base, else over the one-unit box on its side of `uv` (inward at the net's edge): a box
+    /// ending on a knot line holds its own side's partials there
+    /// ([`NurbsSurface::partials_over`]), so a break reads one piece. Unplaced or placed alike
+    /// (the placement is in the enclosure).
     #[must_use]
     pub fn partials_enclosed(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<[Ivl; 3], 1> {
-        let one = |t: f64, side: Approach, (lo, hi): (f64, f64)| {
+        // perf: off every knot of a net one piece holds the point, whose own enclosure lies in the
+        // one-unit box's and takes no Taylor sum over the box (PF12031).
+        let inside = |axis: ParamAxis, t: f64, flip: bool| {
+            let Surface::Nurbs(n) = &self.base else {
+                return false;
+            };
+            let t = if flip { -t } else { t };
+            let (knots, (lo, hi)) = (n.knots(axis), n.knot_vector(axis).ends());
+            let next = knots.partition_point(|&k| k < t);
+            self.poles.factors.is_empty()
+                && lo < t
+                && t < hi
+                && knots.get(next).is_some_and(|&k| k > t)
+        };
+        let one = |t: f64, side: Approach, (lo, hi): (f64, f64), inside: bool| {
+            if inside {
+                return Ivl::from(t);
+            }
             let above = match side {
                 Approach::Above => t < hi,
                 Approach::Below => t <= lo,
@@ -1155,9 +1239,20 @@ impl Offset {
             }
         };
         let (o, [su, sv]) = (self.over, side);
-        let u = one(uv.x, su, (o.x_min(), o.x_max()));
-        let v = one(uv.y, sv, (o.y_min(), o.y_max()));
-        BoxJet::partials(&self.def().jet::<3, 3, 2>(u, v))
+        let [fu, fv] = self.flip;
+        let u = one(
+            uv.x,
+            su,
+            (o.x_min(), o.x_max()),
+            inside(ParamAxis::U, uv.x, fu),
+        );
+        let v = one(
+            uv.y,
+            sv,
+            (o.y_min(), o.y_max()),
+            inside(ParamAxis::V, uv.y, fv),
+        );
+        BoxJet::partials(&self.def().jet::<2, 3, 2>(u, v))
     }
 
     /// A certified bound of the net's gap from the definition at the same parameters, over the

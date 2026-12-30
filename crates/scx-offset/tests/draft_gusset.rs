@@ -175,7 +175,14 @@ fn drafted(b: &Brep, wall_round: bool) -> Brep {
     let faces = upright(b, wall_round);
     let neutral = Plane::new(Frame::WORLD);
     let done = with_cx(|cx| {
-        scx_offset::draft_faces(b, &faces, &neutral, UnitVec3::Z, 1.5 * PI / 180.0, cx)
+        scx_offset::draft_faces(
+            b,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(1.5 * PI / 180.0),
+            cx,
+        )
     })
     .unwrap_or_else(|e| panic!("draft of {faces:?}: {e:?}"));
     assert_eq!(class(&done.body), Class::Solid);
@@ -314,9 +321,16 @@ mod fixed_round {
             let doc = Document::default();
             let stop = Stop::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let body = scx_local::draft_faces(b, &[wall], &plane, UnitVec3::Z, angle, &mut cx)
-                .unwrap()
-                .body;
+            let body = scx_local::draft_faces(
+                b,
+                &[wall],
+                &plane,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(angle),
+                &mut cx,
+            )
+            .unwrap()
+            .body;
             assert_eq!(class(&body), Class::Solid);
             assert_eq!(body.faces().len(), b.faces().len());
             let got = vol(&body);

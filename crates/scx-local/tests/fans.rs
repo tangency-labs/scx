@@ -203,9 +203,9 @@ fn a_join_out_of_work_or_stopped_says_so() {
         .map(scx_brep::Vertex::id)
         .collect();
     let [a, b] = at[..] else { panic!("{at:?}") };
-    // three edges, each looked at, measured with its two uses, and moved
+    // three edges, each looked at, measured with its two uses, and moved; and the vertex merged
     let whole = with_cx(|cx| join_vertex_fans(&body, a, b, cx)).unwrap();
-    assert_eq!(whole.report.work, 3 * (1 + 1 + 2 + 1));
+    assert_eq!(whole.report.work, 3 * (1 + 1 + 2 + 1) + 1);
     let d = doc();
     for limit in 0..whole.report.work {
         let got = join_vertex_fans(&body, a, b, &mut PlainCx::with_budget(limit).cx(&d));

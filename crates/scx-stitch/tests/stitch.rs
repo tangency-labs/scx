@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
-    Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityKind, FaceRecord,
+    LoopRecord, Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -28,7 +28,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    Left, Seam, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along, stitch_within,
+    Left, Seam, SolidFault, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along,
+    stitch_within,
 };
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
@@ -659,6 +660,146 @@ fn a_join_no_share_decides_is_left_undecided() {
         }
     }
     assert!(open > 0 && decided > 0, "{open} {decided}");
+}
+
+/// The same two sheets asked to close: with too little to tell whether the arcs join, the stitch
+/// is out of budget, and never says that an edge is open or undecided, which more may change.
+#[test]
+fn a_solid_no_share_decides_is_out_of_budget() {
+    let (a, b) = discs(0.9 * ZONE);
+    let solid = |limit: u64| {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        stitch(&[&a, &b], Want::Solid, &mut cx).unwrap_err()
+    };
+    let mut on_a_share = 0;
+    for limit in [40, 60, 80, 120, 200, 400, 1_000, 4_000, 20_000, 200_000] {
+        let sheets = run_limited(&[&a, &b], limit);
+        let told = matches!(solid(limit), StitchError::Exhausted { .. });
+        if let Ok(out) = &sheets {
+            assert_eq!(told, out.report.spent().is_some(), "{limit}");
+            on_a_share += u32::from(told);
+        }
+    }
+    assert!(on_a_share > 0);
+    // with enough of it they are one sheet, which closes nothing
+    let e = solid(200_000);
+    assert!(
+        matches!(e, StitchError::Refused(StitchRefusal::NotSolid { .. })),
+        "{e:?}"
+    );
+}
+
+/// Along seams given each seam is told by itself. Two half discs over one line, the arc of the
+/// second bulged by the gap: with both edges named the arcs alone may close them, and a share that
+/// ran out there ends the call as spent. With a square beside them that no seam names, no budget
+/// closes the sheets: its edges are open, whatever is told of the arcs.
+#[test]
+fn a_free_edge_beside_the_seams_is_open_whatever_a_share_left() {
+    let gap = 0.01;
+    let half = |bulge: f64| {
+        let top = 1.0 + bulge;
+        let r = (1.0 + top * top) / (2.0 * top);
+        let at = Point3::new(0.0, top - r, 0.0);
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let arc = Circle::new(
+            Frame::new(at, z, x).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        let from = scx_num::fmath::atan2(-at.y, 1.0);
+        let (pa, pb) = (Point3::new(1.0, 0.0, 0.0), Point3::new(-1.0, 0.0, 0.0));
+        face_sheet(
+            &[pa, pb],
+            vec![
+                (
+                    Curve::Circle(arc),
+                    [from, std::f64::consts::PI - from],
+                    [0, 1],
+                ),
+                (line(pb, pa), [0.0, 1.0], [1, 0]),
+            ],
+            &[(0, Sense::Forward), (1, Sense::Forward)],
+        )
+    };
+    let (a, b) = (half(0.0), half(gap));
+    let beside = sheet(Vec3::new(5.0, 0.0, 0.0));
+    let [arcs, lines] = [0, 1].map(|k| {
+        let edge = |s: &Brep| s.edges().nth(k).unwrap().id();
+        Seam {
+            sheets: [0, 1],
+            edges: [edge(&a), edge(&b)],
+        }
+    });
+    let run = |sheets: &[&Brep], want: Want, limit: u64| {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        stitch_along(sheets, &[arcs, lines], Length::from_mm(gap), want, &mut cx)
+    };
+    let mut on_a_share = 0;
+    // the sheets are told from a grant of 72 on, the solid's fault from 81: 60 and 69 before the merging of
+    // two vertices was paid for (#959)
+    for limit in [81, 100, 120, 160, 200, 300, 400, 600, 1_000, 4_000] {
+        let Ok(out) = run(&[&a, &b, &beside], Want::Sheets, limit) else {
+            continue;
+        };
+        let e = run(&[&a, &b, &beside], Want::Solid, limit).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                StitchError::Refused(StitchRefusal::NotSolid {
+                    why: SolidFault::Open,
+                    ..
+                })
+            ),
+            "{limit}: {e:?}"
+        );
+        assert_eq!(out.report.joined.len(), 1, "{limit}: the lines");
+        let Ok(two) = run(&[&a, &b], Want::Sheets, limit) else {
+            continue;
+        };
+        if two.report.spent().is_some() {
+            on_a_share += 1;
+            let e = run(&[&a, &b], Want::Solid, limit).unwrap_err();
+            assert!(matches!(e, StitchError::Exhausted { .. }), "{limit}: {e:?}");
+        }
+    }
+    assert!(on_a_share > 0);
+    // empty slots of deleted edges before the square: neither walked nor paid for, so each grant
+    // has the answer it has without them, and a grant that ends is told as that
+    let holed = |n: u32| {
+        let mut d = Draft::new();
+        d.append(&a).unwrap();
+        d.skip(EntityKind::Edge, n).unwrap();
+        d.finish(&Document::default()).unwrap().0
+    };
+    let told = |a: &Brep, limit: u64| match run(&[a, &b, &beside], Want::Solid, limit) {
+        Err(StitchError::Exhausted { .. }) => false,
+        Err(StitchError::Refused(StitchRefusal::NotSolid {
+            operand,
+            why: SolidFault::Open,
+            ..
+        })) => {
+            assert_eq!(operand.index(), 2, "{limit}");
+            true
+        }
+        other => panic!("{limit}: {other:?}"),
+    };
+    let plain: Vec<bool> = (1..=200).map(|limit| told(&a, limit)).collect();
+    // spent below one grant, open from there on
+    let first = plain.iter().position(|open| *open).unwrap();
+    assert!((1..=80).contains(&first), "{first}");
+    assert!(plain.iter().skip(first).all(|open| *open), "{plain:?}");
+    for n in [8_192, 65_536] {
+        let a = holed(n);
+        let got: Vec<bool> = (1..=200).map(|limit| told(&a, limit)).collect();
+        assert_eq!(got, plain, "{n}");
+    }
 }
 
 #[test]

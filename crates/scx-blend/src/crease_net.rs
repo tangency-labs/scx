@@ -53,7 +53,7 @@ use crate::crease::{CreaseError, oriented};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 
 /// How many times an end row's reach past its cut is doubled before the region is refused.
-const REACH_TRIES: usize = 8;
+pub(crate) const REACH_TRIES: usize = 8;
 
 /// The rail `start + dir x + foot law(x) / law(0)` over `over` (spine parameters, the
 /// length from the edge's start), exactly: a Bézier curve of the law's degree, its control
@@ -69,6 +69,44 @@ pub(crate) fn law_rail(
     law_rail_on(start, dir, foot, law, over, over)
 }
 
+/// The Bernstein values of `law` over `over`, two or more: its blossom there. `None` for a law read
+/// along a curve's arc length (row PF5833), which is not affine in the spine's parameter (a straight
+/// edge takes no map).
+fn values_over(law: &Law, over: Extent1d) -> Option<Vec<f64>> {
+    if law.arc_length().is_some() {
+        return None;
+    }
+    let values = law.values();
+    let n = values.len().checked_sub(1).filter(|n| *n > 0)?;
+    let s = |t: f64| (t - law.origin()) * law.scale();
+    let (sa, sb) = (s(over.min()), s(over.max()));
+    let at = |i: usize| {
+        // the blossom at (sa x (n - i), sb x i)
+        let mut v = values.to_vec();
+        for level in 0..n {
+            let t = if level < n - i { sa } else { sb };
+            for j in 0..n - level {
+                let (lo, hi) = (v.get(j).copied()?, v.get(j + 1).copied()?);
+                *v.get_mut(j)? = lo + (hi - lo) * t;
+            }
+        }
+        v.first().copied()
+    };
+    (0..=n).map(at).collect()
+}
+
+/// The most `law` changes in a millimetre along the spine over `over`: its values' steps there bound
+/// its rate. `None` as [`values_over`], and over no length.
+pub(crate) fn most_rate(law: &Law, over: Extent1d) -> Option<f64> {
+    let values = values_over(law, over)?;
+    let step = values.windows(2).map(|w| match w {
+        [a, b] => (b - a).abs(),
+        _ => 0.0,
+    });
+    let most = step.fold(0.0, f64::max) * (values.len() - 1) as f64 / over.length();
+    most.is_finite().then_some(most)
+}
+
 /// [`law_rail`] over `over`, the same points in even step on the parameters `on`.
 fn law_rail_on(
     start: Point3,
@@ -79,29 +117,16 @@ fn law_rail_on(
     on: Extent1d,
 ) -> Option<Curve> {
     let r0 = law.at(0.0);
-    // the blossom below is of a law affine in the spine's parameter: a law read along a
-    // curve's arc length (row PF5833) is none (a straight edge takes no map)
-    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) || law.arc_length().is_some() {
+    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return None;
     }
     let (a, b) = (over.min(), over.max());
-    let values = law.values();
-    let n = values.len().checked_sub(1).filter(|n| *n > 0)?;
-    let s = |t: f64| (t - law.origin()) * law.scale();
-    let (sa, sb) = (s(a), s(b));
+    let values = values_over(law, over)?;
+    let n = values.len() - 1;
     let mut points = Vec::with_capacity(n + 1);
-    for i in 0..=n {
-        // the blossom at (sa x (n - i), sb x i)
-        let mut v = values.to_vec();
-        for level in 0..n {
-            let t = if level < n - i { sa } else { sb };
-            for j in 0..n - level {
-                let (lo, hi) = (v.get(j).copied()?, v.get(j + 1).copied()?);
-                *v.get_mut(j)? = lo + (hi - lo) * t;
-            }
-        }
+    for (i, value) in values.iter().enumerate() {
         let x = a + (b - a) * (i as f64) / (n as f64);
-        let p = start + dir * x + foot * (v.first().copied()? / r0);
+        let p = start + dir * x + foot * (value / r0);
         points.push([p.x, p.y, p.z]);
     }
     let mut knots = vec![on.min(); n + 1];
@@ -140,6 +165,24 @@ fn unit(v: Vec3) -> Option<Vec3> {
     (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
 }
 
+/// How far the region stands off the supports and the edge, in feet.
+const BACK: f64 = 0.05;
+
+/// The corners of [`net_region`]'s section besides the two `feet`, from the edge along `dir`: the foot
+/// each stand-off is the rail of, out of its support and back from the rail, and between them the line
+/// behind the edge, which does not grow with the section. `None` for feet that lie in one line.
+pub(crate) fn stood_off(dir: Vec3, [fa, fb]: [Vec3; 2]) -> Option<[Vec3; 3]> {
+    let (ua, ub) = (unit(fa)?, unit(fb)?);
+    // each support's outward normal (away from the other support)
+    let stood = |foot: Vec3, u: Vec3, other: Vec3| {
+        let n = dir.cross(u);
+        let n = unit(if n.dot(other) < 0.0 { n } else { -n })?;
+        Some(foot + (n - u) * (BACK * foot.length()))
+    };
+    let back = unit(ua + ub)? * -(BACK * fa.length().max(fb.length()));
+    Some([stood(fa, ua, ub)?, back, stood(fb, ub, ua)?])
+}
+
 /// The region of `r` between the cut planes `cuts` (each a point and its unit normal into the
 /// region; the module docs) and its face on the round, or the check that refuses.
 ///
@@ -167,21 +210,10 @@ pub(crate) fn net_region(
     let Some(w) = unit(r.dir.cross(bis)) else {
         return Ok(Err(RollWhy::Section));
     };
-    // each support's outward normal (away from the other support), and the foot each stand-off is
-    // the rail of: out of the support, and back from the rail
-    let out = |u: Vec3, other: Vec3| {
-        let n = r.dir.cross(u);
-        if n.dot(other) < 0.0 { n } else { -n }
-    };
-    let (na, nb) = (out(ua, ub), out(ub, ua));
-    let stood = |foot: Vec3, u: Vec3, n: Vec3| {
-        let by = 0.05 * foot.length();
-        unit(n).map(|n| foot + (n - u) * by)
-    };
-    let (Some(oa), Some(ob)) = (stood(fa, ua, na), stood(fb, ub, nb)) else {
+    let Some([oa, back, ob]) = stood_off(r.dir, r.feet) else {
         return Ok(Err(RollWhy::Section));
     };
-    let e = 0.05 * size;
+    let e = BACK * size;
     let xc = cuts.map(|(c, _)| (c - r.start).dot(r.dir));
     // each cut plane's slope off square: how far along the edge it moves per unit off it (row
     // PF1437: an end face not square to the edge); a plane along the edge cuts no section
@@ -208,7 +240,7 @@ pub(crate) fn net_region(
     let r0 = r.law.at(0.0);
     let scale = |x: f64| r.law.at(x) / r0;
     let rail = |foot: Vec3, x: f64| r.start + r.dir * x + foot * scale(x);
-    let behind = r.start - bis * e;
+    let behind = r.start + back;
     // the half wedge's sine: the ball's centre is `law(x) / half` off the edge
     let half = ua.cross(bis).length();
     // where the rail of `foot` meets the plane through `p` square to `n`, near `x`: at `x` for a

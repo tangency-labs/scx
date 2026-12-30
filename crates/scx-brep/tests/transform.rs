@@ -1764,3 +1764,68 @@ fn a_box_turned_and_then_stretched_keeps_its_lifts_on_its_edges() {
         }
     }
 }
+
+/// #1460: a map that leans and mirrors swaps each face's sides and turns each edge's fins round at
+/// any size it can be made at, and one that only leans leaves both. The two products its
+/// determinant is the difference of are past `f64` from about 1e103 on. (Nothing with an edge can be
+/// made as small as the size at which they are 0: the edge has no direction or no radius left.)
+#[test]
+fn a_leaning_mirror_swaps_the_sides_at_any_size() {
+    let mut wrong = Vec::new();
+    for kind in [Kind::Block, Kind::Prism, Kind::Holed, Kind::Cavity] {
+        let b = body(kind, 0, 2);
+        for k in [1.0, 1e100, 1e105, 1e120, 1e145] {
+            // of determinant -3 and 3
+            for (mirror, x, y) in [
+                (true, [1.0, 2.0], [2.0, 1.0]),
+                (false, [2.0, 1.0], [1.0, 2.0]),
+            ] {
+                let [x, y] = [x, y].map(|[a, b]| Vec3::new(a, b, 0.0) * k);
+                let a = Affine::from_axes(x, y, Vec3::Z * k, Point3::ORIGIN);
+                let mut d = b.edit();
+                d.transform(&a, &doc()).unwrap();
+                let turned = |now: bool| now == mirror;
+                let faces = b.faces().filter(|f| {
+                    let [front, back] = f.record().sides;
+                    !turned(d.face(f.id()).unwrap().record().sides == [back, front])
+                });
+                let edges = b.edges().filter(|e| {
+                    let fins: Vec<_> = e.fins().rev().collect();
+                    let now: Vec<_> = d.edge(e.id()).unwrap().fins().collect();
+                    !turned(now == fins)
+                });
+                let (faces, edges) = (faces.count(), edges.count());
+                if faces + edges > 0 {
+                    let what = if mirror { "mirror" } else { "no mirror" };
+                    wrong.push(format!(
+                        "{} {what} {k:e}: {faces} faces, {edges} edges",
+                        kind.name()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// #1460: a mirror stretched so far after a turn that its determinant's products vanish is refused
+/// as singular and the draft left as it was, not taken for a map that is no mirror.
+#[test]
+fn a_mirror_stretched_too_far_after_a_turn_is_refused() {
+    let b = body(Kind::Block, 0, 2);
+    let stretch = Affine::from_axes(
+        Vec3::X * -1e150,
+        Vec3::Y * 1e-150,
+        Vec3::Z * 1e-150,
+        Point3::ORIGIN,
+    );
+    let mut d = b.edit();
+    let said = d.transform(&(stretch * rigid()), &doc());
+    assert_eq!(said, Err(TransformError::MapSingular));
+    let (same, _) = d.finish(&doc()).unwrap();
+    assert!(
+        same.faces()
+            .zip(b.faces())
+            .all(|(f, g)| f.record() == g.record())
+    );
+}

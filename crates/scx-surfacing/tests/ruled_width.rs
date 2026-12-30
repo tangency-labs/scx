@@ -21,13 +21,15 @@ use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surfacing::ruled::{
-    Ruled, RuledStrip, Rulings, StripError, StripRefusal, far_handles, ruled_strip,
+    MeasuredFold, Ruled, RuledStrip, Rulings, StripError, StripRefusal, far_handles, fold_measured,
+    ruled_strip,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -302,6 +304,15 @@ fn a_strip_wider_than_its_edges_bend_is_refused() {
         let radius = tightest(&foot, if flip { 1.0 } else { -1.0 });
         for angle in [0.0, 60.0] {
             let longest = radius / f64::to_radians(angle).cos();
+            let any = RuledStrip {
+                flip,
+                ..strip(1.0, leaned(angle), face)
+            };
+            let measured = folds_at(&b, edge, &any).unwrap();
+            assert!(
+                (measured.widest / longest - 1.0).abs() < 1e-6,
+                "{measured:?}"
+            );
             for (part, folds) in [
                 (0.5, false),
                 (0.99, false),
@@ -330,6 +341,145 @@ fn a_strip_wider_than_its_edges_bend_is_refused() {
             }
         }
     }
+}
+
+/// What is measured of the strip `r` off `edge`.
+fn folds_at(b: &Brep, edge: EdgeId, r: &RuledStrip) -> Option<MeasuredFold> {
+    with_cx(|cx| fold_measured(b, &[edge], r, 0, cx)).unwrap()
+}
+
+/// The parabola through (0, 0) and (20, 0) with its top at (10, 8) has its centre of curvature
+/// there 100/16 = 6.25 below: a strip that far down folds at the top, one that leans by an angle
+/// where its level part is that wide, and one on the outside nowhere. So for the edge run the other
+/// way, at any size and far out.
+#[test]
+fn a_strip_off_a_parabola_folds_first_at_its_top() {
+    for (scale, out) in [(1.0, 0.0), (0.01, 0.0), (1000.0, 0.0), (1.0, 1e5)] {
+        for back in [false, true] {
+            let mut points = [[0.0, 0.0], [10.0, 16.0], [20.0, 0.0]]
+                .map(|[x, y]| [x * scale + out, y * scale - out]);
+            if back {
+                points.reverse();
+            }
+            let foot = plane_curve(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &points);
+            let (b, face, top) = wall(&foot, 20.0 * scale);
+            let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+            let said = format!("{scale} {out} {back}");
+            let want = Point3::new(10.0 * scale + out, 8.0 * scale - out, 20.0 * scale);
+            for angle in [0.0, 60.0] {
+                let longest = 6.25 * scale / f64::to_radians(angle).cos();
+                let r = |part: f64, flip: bool| RuledStrip {
+                    flip,
+                    ..strip(part * longest, leaned(angle), face)
+                };
+                let m = folds_at(&b, edge, &r(1.28, back)).unwrap();
+                assert!(
+                    (m.widest / longest - 1.0).abs() < 1e-9,
+                    "{said} {angle}: {m:?}"
+                );
+                assert!(m.at.distance(want) < 1e-6 * scale, "{said} {angle}: {m:?}");
+                assert_eq!(folds_at(&b, edge, &r(1.28, !back)), None, "{said} {angle}");
+                let made = |part| with_cx(|cx| ruled_strip(&b, &[edge], &r(part, back), cx));
+                // a far edge 20 m long that turns back at its cusps may not be followed at all
+                let e = made(1.28).unwrap_err();
+                let strays = matches!(e, StripError::Refused(StripRefusal::FarStrays { .. }));
+                assert!(
+                    e == StripError::Refused(StripRefusal::Folds { strip: 0 })
+                        || (scale > 1.0 && strays),
+                    "{said} {angle}: {e}"
+                );
+                // on that size the far edge can't be followed within the tolerance short of the fold
+                // either, folded or not
+                if scale <= 1.0 {
+                    made(0.95).unwrap_or_else(|e| panic!("{said} {angle}: {e}"));
+                }
+            }
+        }
+    }
+}
+
+/// Two parabolas `y = x^2 / 100` up to the origin and `y = 12 x^2 / 100` after it: tightest just
+/// past the joint, 1 / 0.24. With a corner there that turns to the strip's side no strip fits, and
+/// the corner sets no limit to one on the other side.
+#[test]
+fn a_tightest_bend_at_a_joint_and_a_corner_are_measured() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let measured = |after: [[f64; 2]; 2], flip| {
+        let [a, z] = after;
+        let foot = plane_curve(&knots, &[[-10.0, 1.0], [-5.0, 0.0], [0.0, 0.0], a, z]);
+        let (b, face, _) = wall(&foot, 20.0);
+        let (edge, ..) = edge_on(&b, Point3::new(0.0, 0.0, 20.0));
+        let r = RuledStrip {
+            flip,
+            ..strip(5.0, Rulings::Normal, face)
+        };
+        folds_at(&b, edge, &r)
+    };
+    let origin = Point3::new(0.0, 0.0, 20.0);
+    let smooth = [[5.0, 0.0], [10.0, 12.0]];
+    let m = measured(smooth, true).unwrap();
+    assert!((m.widest - 1.0 / 0.24).abs() < 1e-9, "{m:?}");
+    assert!(m.at.distance(origin) < 1e-9, "{m:?}");
+    assert_eq!(measured(smooth, false), None);
+    let corner = [[5.0, 5.0], [10.0, 12.0]];
+    let m = measured(corner, true).unwrap();
+    assert_eq!(m.widest, 0.0);
+    assert!(m.at.distance(origin) < 1e-9, "{m:?}");
+    assert_eq!(measured(corner, false), None);
+}
+
+/// Off the top rim of a cylinder of radius 10 a strip that leans in by 60 degrees folds on the
+/// axis, `10 / sin 60` wide, wherever along the rim; off a straight edge, along one direction and on
+/// handles no width is known, and a place the chain lacks is refused.
+#[test]
+fn an_arcs_width_is_its_radius_and_a_lines_is_not_known() {
+    let c = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(10.0),
+        Length::from_mm(20.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let rim: Vec<EdgeId> = c
+        .body
+        .face(c.faces.top)
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .collect();
+    // from the top's normal, away from the top or back over it
+    let inward = |flip| RuledStrip {
+        flip,
+        ..strip(15.0, leaned(-60.0), c.faces.top)
+    };
+    let found = [false, true].map(|flip| folds_at(&c.body, rim[0], &inward(flip)));
+    let m = found.iter().flatten().next().unwrap();
+    assert_eq!(found.iter().flatten().count(), 1, "{found:?}");
+    assert!(
+        (m.widest - 10.0 / 60f64.to_radians().sin()).abs() < 1e-9,
+        "{m:?}"
+    );
+    assert!((m.at.x.hypot(m.at.y) - 10.0).abs() < 1e-9, "{m:?}");
+
+    let (b, face, top) = wall(&step(), 10.0);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    let along = strip(5.0, Rulings::Direction(Vec3::new(0.0, 1.0, 0.0)), face);
+    assert_eq!(folds_at(&b, edge, &along), None);
+    let level = strip(5.0, Rulings::Normal, face);
+    let given = RuledStrip {
+        handles: vec![Some(vec![Point3::new(1.0, 1.0, 10.0); 2])],
+        ..level.clone()
+    };
+    assert!(folds_at(&b, edge, &level).is_some());
+    assert_eq!(folds_at(&b, edge, &given), None);
+    assert_eq!(
+        with_cx(|cx| fold_measured(&b, &[edge], &level, 1, cx)).unwrap_err(),
+        StripError::Refused(StripRefusal::Edges(1))
+    );
+    let straight = plane_curve(&[0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], [20.0, 7.0]]);
+    let (b, face, top) = wall(&straight, 10.0);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    assert_eq!(folds_at(&b, edge, &strip(5.0, Rulings::Normal, face)), None);
 }
 
 /// An edge like a horseshoe, 9 wide at the neck, bending with a radius above 6 inside: a flat
@@ -497,7 +647,7 @@ fn listed_handles_make_the_same_strip() {
 
 /// A round bar cut off by the plane `z = 10 + x / 2`: its cut edge is an ellipse round it, closed.
 fn cut_bar() -> (Brep, FaceId, FaceId, Vec<EdgeId>) {
-    let mm = |x: f64| scx_num::units::Length::from_mm(x);
+    let mm = |x: f64| Length::from_mm(x);
     let doc = Document::default();
     let bar = cylinder(&Frame::WORLD, mm(10.0), mm(40.0), &doc)
         .unwrap()

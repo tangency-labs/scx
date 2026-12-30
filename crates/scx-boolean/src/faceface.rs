@@ -96,6 +96,7 @@ use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
 use crate::imprint::{planes_shift, unbounded};
+use crate::node_runs::{self, NodeRun};
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
@@ -354,6 +355,9 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The proved runs beside a crossing of cylinder walls, before a refit replaces the
+    /// branch. Only a section end of that pair can take the run (PF2491).
+    pub(crate) node_runs: BTreeMap<[FaceId; 2], Vec<NodeRun>>,
     /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
     pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
@@ -483,6 +487,12 @@ pub(crate) struct FaceFace {
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
     /// the selection leaves out, as a touch's (`removed::lenses`).
     pub(crate) clipped: Vec<([FaceId; 2], Point3)>,
+    /// The pairs, `a`'s face then `b`'s, of a ring torus and a cylinder with a thin lens read as one touch
+    /// by five places of it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
+    pub(crate) ring_rod: BTreeSet<[FaceId; 2]>,
+    /// Whether a union shares a touch of two nets read as a ring torus and a rod that the nets' slopes at two
+    /// places put there (`net_contact`, PF5039): the result owes [`Owed::RingRodNet`].
+    pub(crate) ring_rod_net: bool,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -497,6 +507,25 @@ pub(crate) struct FaceFace {
 }
 
 impl FaceFace {
+    /// The runs at the crossing nodes of the trace `t` of `faces` ([`node_runs::at_nodes`]), a unit
+    /// for each branch and each end of an open one.
+    fn keep_node_runs(
+        &mut self,
+        faces: [FaceId; 2],
+        t: &Traced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let runs = node_runs::at_nodes(t, &mut || {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        if !runs.is_empty() {
+            self.node_runs.entry(faces).or_default().extend(runs);
+        }
+        Ok(())
+    }
+
     /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
     /// [`FaceFace::feet`] where it is a defect: imprint and the build do not yet read every
     /// point placed on a curved NURBS edge, so a failure after one is that edge's, as
@@ -9389,6 +9418,11 @@ fn pairs<'o>(
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
+        if matches!(closed, Closed::Solved(_))
+            && ops.ring_rod_sampled([sa, sb], [&ua, &ub], [pa_acc, pb_acc], (lens, places))?
+        {
+            out.ring_rod.insert([fa, fb]);
+        }
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
         // of an edge in contact beside them, where one is shown to run all along each.
         if let Some(SharedCrescent::Beside(line)) = &crescent {
@@ -9642,7 +9676,7 @@ fn pairs<'o>(
                 let over = touched.over_seams(ops, [face_a, face_b], reach);
                 readings.intersect(
                     ops,
-                    ([face_a, face_b], over.beyond()),
+                    ([face_a, face_b], over.beyond(), (lens, places)),
                     [&ua, &ub],
                     [pa_acc, pb_acc],
                     budget,
@@ -9650,6 +9684,10 @@ fn pairs<'o>(
                 )?
             };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
+            out.ring_rod_net |= answer.as_ref().is_some_and(|r| r.net_placed);
+            if answer.as_ref().is_some_and(|r| r.sampled) {
+                out.ring_rod.insert([fa, fb]);
+            }
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
             // The same contact where the wall is a net itself (PF8611): asked where the pair would be
             // traced next.
@@ -9718,6 +9756,11 @@ fn pairs<'o>(
                     _ => Route::Proved,
                 };
                 let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb], budget, stop)?;
+                // A lens under the resolution that a rim cuts open: a subtraction and a common
+                // part leave it out, and a union keeps it (PF11532, as `ThinLens` for the closed forms).
+                if found.pinch.is_some_and(|p| !p.unites()) {
+                    crossings.push(general::RimCrossing::Gone);
+                }
                 crossings.extend(stated_nodes(
                     ops,
                     &ix,
@@ -9799,6 +9842,39 @@ fn pairs<'o>(
                 if read {
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
+                }
+                // A tangent cross bore (#652). The sampled march places the section as
+                // before. Its samples cannot say how far the crossing runs beside the
+                // node, so ask the proved march for that measurement alone. A missing
+                // certificate leaves the vertex at its measured gap as before.
+                // perf: one additional trace only for sampled cylinders with a crossing node.
+                let read = if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+                    node_runs::read_at_crossing(&traced, &mut || {
+                        stop.check()?;
+                        Ok(budget.charge(1)?)
+                    })?
+                } else {
+                    None
+                };
+                if let Some(read) = read {
+                    if read {
+                        // At most half of what is left, so that this alone never spends the
+                        // grant. What it does spend is the Boolean's: a grant that would just
+                        // have held the rest may not hold it after this.
+                        let mut own = Budget::new(budget.remaining() / 2);
+                        let proved =
+                            general::intersect(na, &wa, nb, &wb, acc, res, within, &mut own, stop);
+                        budget.record(own.used().min(own.limit()));
+                        match proved {
+                            Ok(proved) => out.keep_node_runs([fa, fb], &proved, budget, stop)?,
+                            Err(e @ SsiError::Stopped) => {
+                                return Err(BooleanError::of_ssi(e, fa, fb, kinds));
+                            }
+                            Err(_) => {}
+                        }
+                    } else {
+                        out.keep_node_runs([fa, fb], &traced, budget, stop)?;
+                    }
                 }
                 Found::traced(
                     traced,
@@ -10080,6 +10156,23 @@ fn pairs<'o>(
                 made.push(end);
             }
         }
+        // Whether the walls are two rods with a lens under the resolution between them, each wall as
+        // stage 2 read it: a net that is a cylinder is one here too, or an edge is cut for the lens and
+        // the section's ends are not (PF11532). perf: both nets are read already where one is a net.
+        let thin = {
+            let mut walls = [Cow::Borrowed(sa), Cow::Borrowed(sb)];
+            let rods = walls
+                .iter()
+                .all(|w| matches!(**w, Surface::Cylinder(_) | Surface::Nurbs(_)));
+            let sides = [(Side::A, face_a), (Side::B, face_b)];
+            for (wall, (side, face)) in walls.iter_mut().zip(sides).filter(|_| rods) {
+                if let Some(r) = readings.of(ops, side, face, budget, stop)? {
+                    *wall = Cow::Owned(r.surface().clone());
+                }
+            }
+            let [a, b] = &walls;
+            crate::rim_crossings::thin_lens(a, b, reach)
+        };
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -10113,7 +10206,10 @@ fn pairs<'o>(
                     welded,
                 ),
                 &found.touches,
-                found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                (
+                    found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                    lens == analytic::ThinLens::Cross && thin,
+                ),
             )?;
             if across {
                 out.dropped_across.insert([fa, fb]);
@@ -10166,19 +10262,22 @@ fn pairs<'o>(
             // their edges meet, a stage-3 point already. Where both are seams the faces run on
             // across them, and the touch is inside both (row PF2875: a ball dipping into a
             // torus's inner equator, its seam over the torus's seam meridian, was dropped and
-            // the lens there lost unread).
-            let (mut outside, mut boundary, mut edge) = (false, 0, false);
+            // the lens there lost unread). Where only the one is a seam, that face runs on and
+            // holds the touch inside it: read so for two leaning cylinders (PF11532: a rod's rim
+            // on the other's seam, whose lens a common part then names).
+            let (mut outside, mut boundary, mut edges) = (false, 0, 0);
             for o in &of {
                 match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
                     Place::Outside => outside = true,
                     Place::Boundary(first) => {
                         boundary += 1;
                         // Every edge there is asked only past a seam first found.
-                        edge |= !seams_only(ops, *o, &first)
+                        let edge = !seams_only(ops, *o, &first)
                             || match place(ops, &ix, *o, p, worst, Want::All, budget, stop)? {
                                 Place::Boundary(all) => !seams_only(ops, *o, &all),
                                 _ => true,
                             };
+                        edges += usize::from(edge);
                     }
                     Place::Inside | Place::Near => {}
                 }
@@ -10186,7 +10285,8 @@ fn pairs<'o>(
             if let Some(feet) = feet {
                 *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
             }
-            if !outside && (boundary < of.len() || !edge) {
+            let inside = boundary < of.len() || edges == 0 || edges < of.len() && thin;
+            if !outside && inside {
                 out.touches.push(Touch {
                     faces: [fa, fb],
                     at: p,
@@ -11591,7 +11691,7 @@ fn sections(
     joins: &mut Vec<pole_join::Join>,
     (fresh, dips, rulings, opened, welded): (&mut Vec<EdgeEnd>, &mut Dips, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
-    unites: bool,
+    (unites, keeps_lens): (bool, bool),
 ) -> Result<bool, BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -12455,7 +12555,11 @@ fn sections(
                     // rim's tangent point the mouth replaces, however near it (PF2957: a gap
                     // a hair under the resolution, the lines within the capture distance of
                     // that point, ran both lines into it).
-                    _ => match if opened {
+                    // Nor is a section of two leaning cylinders a union keeps as their crossing
+                    // ([`FaceFace::crossed`]): the rim's dip past the wall is the lens itself, and the
+                    // section ends where the rim crosses the wall, either side of the dip's touch
+                    // (PF11532: read as the touch, both ends ran into one vertex 5.8e-3 wide).
+                    _ => match if opened || keeps_lens {
                         None
                     } else {
                         spread_end(
@@ -14803,7 +14907,13 @@ fn line_sphere_roots(o: Point3, d: Vec3, c: Point3, r: f64) -> Option<[Ivl; 2]> 
 /// are taken square to the axis, `v - z (z . v) / (z . z)` in intervals, so the axis need
 /// not be unit to the bit; the roots are then the sphere's of the flattened line in the
 /// plane square to the axis.
-fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option<[Ivl; 2]> {
+pub(crate) fn line_cylinder_roots(
+    o: Point3,
+    d: Vec3,
+    c: Point3,
+    z: Vec3,
+    r: f64,
+) -> Option<[Ivl; 2]> {
     let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
     let zi = z.map(Ivl::from);
     let zz = dot(zi, zi);

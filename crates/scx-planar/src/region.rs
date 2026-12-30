@@ -8,11 +8,11 @@ use core::convert::Infallible;
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
+use crate::contact::{Contact, Shape, contact, corner_at, joint_reach, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
@@ -522,17 +522,7 @@ impl Region {
         may_lobe: &[bool],
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Parts, Halt<E>> {
-        let mut loops: Vec<Pending> = core::iter::once(Pending {
-            id: LoopId::Outer,
-            segments: outer,
-            open: false,
-        })
-        .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
-            id: LoopId::Hole(i),
-            segments,
-            open: false,
-        }))
-        .collect();
+        let mut loops = pending(outer, holes);
         let r = res.zone().mm();
         for l in &loops {
             pay(scan(l.segments.len())).map_err(Halt::Ended)?;
@@ -1241,48 +1231,63 @@ fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
 }
 
 fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
-    let ires = Iv::exact(res);
-    let res2 = ires.sq();
     for (i, s) in l.segments.iter().enumerate() {
-        let at = SegmentRef {
-            in_loop: l.id,
-            segment: i,
-        };
-        let fail = |why| Err(PlanarError::Degenerate { at, why });
-        if let Segment::Circle { radius, .. } = *s {
-            // No ends: only the radius can be degenerate.
-            if greater(Iv::exact(radius), ires) != Verdict::Yes {
-                return fail(Degenerate::Radius);
-            }
-            continue;
-        }
-        if let Segment::Arc {
-            centre, start, end, ..
-        } = *s
-        {
-            let c = IP::exact(centre);
-            let rs = IP::exact(start).sub(c).norm2().sqrt();
-            let re = IP::exact(end).sub(c).norm2().sqrt();
-            if greater(rs.hull(re), ires) != Verdict::Yes
-                || greater(rs, ires) != Verdict::Yes
-                || greater(re, ires) != Verdict::Yes
-            {
-                return fail(Degenerate::Radius);
-            }
-            let dr = rs - re;
-            if greater(dr, ires) == Verdict::Yes || greater(-dr, ires) == Verdict::Yes {
-                return fail(Degenerate::EndOffCircle);
-            }
-        }
-        if let Some(why) = crate::general::degenerate(s, res) {
-            return fail(why);
-        }
-        let len2 = IP::exact(s.end()).sub(IP::exact(s.start())).norm2();
-        if greater(len2, res2) != Verdict::Yes {
-            return fail(Degenerate::Short);
+        if let Some(why) = degenerate(s, res, |_, _| 0.0) {
+            return Err(is_degenerate(l, i, why));
         }
     }
     Ok(())
+}
+
+fn is_degenerate(l: &Pending, segment: usize, why: Degenerate) -> PlanarError {
+    let at = SegmentRef {
+        in_loop: l.id,
+        segment,
+    };
+    PlanarError::Degenerate { at, why }
+}
+
+/// Why `s` is degenerate at `res`: its radius and the distance of its ends each have to be more
+/// than `res` less the error `off(p, n)` gives its two places `p` along the direction `n`
+/// between them.
+fn degenerate(s: &Segment, res: f64, off: impl Fn(Point2, Vec2) -> f64) -> Option<Degenerate> {
+    let ires = Iv::exact(res);
+    let least = |p: Point2, q: Point2| {
+        let d = p.distance(q);
+        if d > 0.0 {
+            let n = (q - p) * (1.0 / d);
+            Iv::exact((res - (off(p, n) + off(q, n))).max(0.0))
+        } else {
+            ires
+        }
+    };
+    if let Segment::Circle { radius, .. } = *s {
+        // No ends: only the radius can be degenerate, and it is stored as it is.
+        return (greater(Iv::exact(radius), ires) != Verdict::Yes).then_some(Degenerate::Radius);
+    }
+    if let Segment::Arc {
+        centre, start, end, ..
+    } = *s
+    {
+        let c = IP::exact(centre);
+        let rs = IP::exact(start).sub(c).norm2().sqrt();
+        let re = IP::exact(end).sub(c).norm2().sqrt();
+        if greater(rs, least(centre, start)) != Verdict::Yes
+            || greater(re, least(centre, end)) != Verdict::Yes
+        {
+            return Some(Degenerate::Radius);
+        }
+        let dr = rs - re;
+        if greater(dr, ires) == Verdict::Yes || greater(-dr, ires) == Verdict::Yes {
+            return Some(Degenerate::EndOffCircle);
+        }
+    }
+    if let Some(why) = crate::general::degenerate(s, res) {
+        return Some(why);
+    }
+    let (p, q) = (s.start(), s.end());
+    let len2 = IP::exact(q).sub(IP::exact(p)).norm2();
+    (greater(len2, least(p, q).sq()) != Verdict::Yes).then_some(Degenerate::Short)
 }
 
 /// The pairs `i < j` of segments whose boxes (grown by the resolution's reach) overlap,
@@ -1308,6 +1313,116 @@ fn candidate_pairs_until<E>(
     }
 }
 
+/// Whether `outer` and `holes` bound a region ([`Region::new`]), where one corner of a loop exactly
+/// the resolution off a straight side of another loop is apart from it: only what is nearer touches.
+/// That is asked of one corner beside one side alone: loops that come so near at a second corner,
+/// along a stretch or at an arc are judged as [`Region::new`] judges them (a body with two vertices
+/// within the resolution of each other is no good one), and so is every other pair.
+///
+/// The gap is compared exactly, as the places are given, with `least` of the direction it lies along:
+/// `res` where the places are meant to the last digit, and for places read off a body
+/// [`scx_num::tol::least_apart_along`], which knows how they were rounded. It is asked only where a
+/// corner is that near, once for each of the corner's sides that is, and is given `pay` for what it reads
+/// itself.
+///
+/// `pay` is asked for the units of each step before it is taken, as [`Region::new_until`]'s work is
+/// counted: a unit for each pair of segments whose boxes meet, once when it is found and once when it is
+/// checked, and one for every 64 entries of a list gone through.
+///
+/// # Errors
+///
+/// [`Region::new`]'s, and those of `pay` and `least`.
+pub fn bounds_region<E: From<PlanarError>>(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    res: Resolution,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+    mut least: impl FnMut(Vec2, &mut dyn FnMut(u64) -> Result<(), E>) -> Result<Length, E>,
+) -> Result<(), E> {
+    let mut loops = pending(outer, holes);
+    let r = res.zone().mm();
+    for l in &loops {
+        pay(scan(l.segments.len()))?;
+        check_numbers(l, true)?;
+    }
+    let mut from = Vec::with_capacity(loops.len());
+    for l in &mut loops {
+        pay(scan(l.segments.len()))?;
+        from.push(close(l, r)?);
+        exact_forms(l, r);
+    }
+    let given = |e| E::from(as_given(e, &loops, &from));
+    for l in &loops {
+        pay(scan(l.segments.len()))?;
+        check_degenerate(l, r).map_err(given)?;
+    }
+    let near = contacts_until(&loops, r, &[], || pay(1))?;
+    if !one_corner_at(&loops, &near, r, &mut |n| least(n, &mut pay))? {
+        worst_contact(near).map_err(given)?;
+    }
+    check_nesting(&loops, &[], &[], &mut pay).map_err(|halt| match halt {
+        Halt::Refused(e) => given(e),
+        Halt::Ended(e) => e,
+    })?;
+    for l in &loops {
+        pay(scan(l.segments.len()))?;
+        orientation(&l.segments).ok_or_else(|| given(PlanarError::Undecided { in_loop: l.id }))?;
+    }
+    Ok(())
+}
+
+/// The loops of a region as they are read.
+fn pending(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Vec<Pending> {
+    let hole = |(i, segments)| Pending {
+        id: LoopId::Hole(i),
+        segments,
+        open: false,
+    };
+    core::iter::once(Pending {
+        id: LoopId::Outer,
+        segments: outer,
+        open: false,
+    })
+    .chain(holes.into_iter().enumerate().map(hole))
+    .collect()
+}
+
+/// Whether all of `near` is one corner of a loop beside one straight side of another, no nearer than
+/// `least` ([`corner_at`]).
+fn one_corner_at<E>(
+    loops: &[Pending],
+    near: &[(Contact, SegmentRef, SegmentRef)],
+    res: f64,
+    least: &mut impl FnMut(Vec2) -> Result<Length, E>,
+) -> Result<bool, E> {
+    // A corner is on two sides of its loop: a third pair is another contact.
+    if near.is_empty() || near.len() > 2 {
+        return Ok(false);
+    }
+    let segment = |r: SegmentRef| {
+        let l = loops.iter().find(|l| l.id == r.in_loop)?;
+        l.segments.get(r.segment)
+    };
+    let mut only: Option<(Point2, SegmentRef)> = None;
+    for &(c, a, b) in near {
+        let (Contact::Touching, true) = (c, a.in_loop != b.in_loop) else {
+            return Ok(false);
+        };
+        let (Some(x), Some(y)) = (segment(a), segment(b)) else {
+            return Ok(false);
+        };
+        let at = match corner_at(x, y, res, least)? {
+            Some((p, true)) => (p, b),
+            Some((p, false)) => (p, a),
+            None => return Ok(false),
+        };
+        if *only.get_or_insert(at) != at {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The pairs of segments of `outer` and `holes` that touch without crossing
 /// ([`PlanarError::Touching`]'s contact), every one of them, least pair first, whether or not
 /// others cross: where [`Region::new`] reports a crossing before any touch, a caller that
@@ -1323,17 +1438,7 @@ pub fn touching_pairs(
     holes: Vec<Vec<Segment>>,
     res: Resolution,
 ) -> Result<Vec<(SegmentRef, SegmentRef)>, PlanarError> {
-    let mut loops: Vec<Pending> = core::iter::once(Pending {
-        id: LoopId::Outer,
-        segments: outer,
-        open: false,
-    })
-    .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
-        id: LoopId::Hole(i),
-        segments,
-        open: false,
-    }))
-    .collect();
+    let mut loops = pending(outer, holes);
     let r = res.zone().mm();
     for l in &loops {
         check_numbers(l, true)?;
@@ -1358,6 +1463,228 @@ pub fn touching_pairs(
     touching.sort_unstable();
     touching.dedup();
     Ok(touching)
+}
+
+/// The checks of [`Region::new`] on `loops`, the outer first, where two segments exactly the
+/// resolution apart are apart: a pair [`Region::new`] finds no farther than `res` holds where it
+/// is proved farther than `res` less the error of its own separation ([`separation_error`]), and
+/// so does a segment exactly that long or an arc of that radius, by the error of its size. Every
+/// other comparison is at `res`. A verdict only: no region is made of loops that near.
+///
+/// `error(p, n)` is how far a stored place `p` may stand off along the unit direction `n`.
+/// `go_on` is asked before each step, with how many segments or pairs it reads.
+///
+/// # Errors
+///
+/// What `go_on` fails with; within, as [`Region::new`].
+pub fn loops_hold<E>(
+    loops: Vec<Vec<Segment>>,
+    res: Resolution,
+    error: impl Fn(Point2, Vec2) -> f64,
+    mut go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<(), PlanarError>, E> {
+    let mut loops: Vec<Pending> = loops
+        .into_iter()
+        .enumerate()
+        .map(|(i, segments)| Pending {
+            id: i.checked_sub(1).map_or(LoopId::Outer, LoopId::Hole),
+            segments,
+            open: false,
+        })
+        .collect();
+    if loops.is_empty() {
+        return Ok(Err(PlanarError::Empty {
+            in_loop: LoopId::Outer,
+        }));
+    }
+    let mut from = Vec::with_capacity(loops.len());
+    match held(&mut loops, &mut from, res.zone().mm(), error, &mut go_on) {
+        Ok(()) => Ok(Ok(())),
+        Err(Halt::Refused(e)) => Ok(Err(as_given(e, &loops, &from))),
+        Err(Halt::Ended(e)) => Err(e),
+    }
+}
+
+/// [`loops_hold`]'s checks, `from` the index each segment had where one of its loop was split.
+fn held<E>(
+    loops: &mut [Pending],
+    from: &mut Vec<Option<Vec<usize>>>,
+    r: f64,
+    error: impl Fn(Point2, Vec2) -> f64,
+    go_on: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), Halt<E>> {
+    for l in loops.iter() {
+        go_on(count(&l.segments)).map_err(Halt::Ended)?;
+        check_numbers(l, true)?;
+    }
+    for l in loops.iter_mut() {
+        go_on(count(&l.segments)).map_err(Halt::Ended)?;
+        from.push(close(l, r)?);
+        exact_forms(l, r);
+    }
+    for l in loops.iter() {
+        go_on(count(&l.segments)).map_err(Halt::Ended)?;
+        for (i, s) in l.segments.iter().enumerate() {
+            if let Some(why) = degenerate(s, r, &error) {
+                return Err(is_degenerate(l, i, why).into());
+            }
+        }
+    }
+    let mut touching: Option<(SegmentRef, SegmentRef)> = None;
+    let mut crossing = touching;
+    for (c, a, b) in contacts_until(loops, r, &[], || go_on(1)).map_err(Halt::Ended)? {
+        if c == Contact::Touching {
+            go_on(1).map_err(Halt::Ended)?;
+        }
+        let worst = match c {
+            Contact::Crossing => &mut crossing,
+            _ if apart_at_equality(loops, (a, b), r, &error) => continue,
+            _ => &mut touching,
+        };
+        if worst.is_none_or(|w| (a, b) < w) {
+            *worst = Some((a, b));
+        }
+    }
+    if let Some((a, b)) = crossing {
+        return Err(PlanarError::Crossing { a, b }.into());
+    }
+    if let Some((a, b)) = touching {
+        return Err(PlanarError::Touching { a, b }.into());
+    }
+    check_nesting(loops, &[], &[], go_on)?;
+    for l in loops.iter() {
+        go_on(count(&l.segments)).map_err(Halt::Ended)?;
+        orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
+    }
+    Ok(())
+}
+
+fn count(segments: &[Segment]) -> u64 {
+    u64::try_from(segments.len()).unwrap_or(u64::MAX)
+}
+
+/// Whether the segments `a` and `b`, not proved farther apart than `r`, are proved farther than
+/// `r` less the error of their separation.
+fn apart_at_equality(
+    loops: &[Pending],
+    (a, b): (SegmentRef, SegmentRef),
+    r: f64,
+    error: &impl Fn(Point2, Vec2) -> f64,
+) -> bool {
+    let (Some(la), Some(lb)) = (loop_of(loops, a.in_loop), loop_of(loops, b.in_loop)) else {
+        return false;
+    };
+    let (Some(sa), Some(sb)) = (la.segments.get(a.segment), lb.segments.get(b.segment)) else {
+        return false;
+    };
+    let Some(off) = separation_error(sa, sb, r, error) else {
+        return false;
+    };
+    let less = r - off;
+    less > 0.0
+        && contact(
+            &Shape::new(sa),
+            &Shape::new(sb),
+            &shared_joints(a, sa, b, sb, loops, &[]),
+            less,
+        ) == Contact::Apart
+        && !(a.in_loop == b.in_loop && sliver(la, less))
+}
+
+/// The error of the separation of `a` and `b` where they stand within `2 r` of each other: both
+/// places' errors along the direction between them, the least over the places found (the ends,
+/// the foot of a circle's centre on a line, the line of two centres, and any place of a line
+/// beside a curve of another kind). A coordinate along the segments adds nothing. `None` where
+/// no such place is found, as for two curves other than circles away from their ends.
+///
+/// `error` is as in [`loops_hold`].
+#[must_use]
+pub fn separation_error(
+    a: &Segment,
+    b: &Segment,
+    r: f64,
+    error: impl Fn(Point2, Vec2) -> f64,
+) -> Option<f64> {
+    let round = |s: &Segment| match *s {
+        Segment::Arc { centre, start, .. } => Some((centre, centre.distance(start))),
+        Segment::Circle { centre, radius, .. } => Some((centre, radius)),
+        _ => None,
+    };
+    let line = |s: &Segment| match *s {
+        Segment::Line { start, end } => Some((start, end)),
+        _ => None,
+    };
+    let onto = |s: &Segment, p: Point2| Some(s.point_at(s.closest_param(p)?));
+    // Places of `a` and `b` that may be their nearest.
+    let mut places: Vec<[Point2; 2]> = Vec::new();
+    for p in [a.start(), a.end()] {
+        places.extend(onto(b, p).map(|q| [p, q]));
+    }
+    for q in [b.start(), b.end()] {
+        places.extend(onto(a, q).map(|p| [p, q]));
+    }
+    match (round(a), round(b), line(a), line(b)) {
+        (Some((c, _)), None, None, Some(_)) => {
+            places.extend(onto(b, c).and_then(|q| Some([onto(a, q)?, q])));
+        }
+        (None, Some((c, _)), Some(_), None) => {
+            places.extend(onto(a, c).and_then(|p| Some([p, onto(b, p)?])));
+        }
+        (Some((c, s)), Some((k, _)), _, _) if c != k => {
+            let u = (k - c) * (1.0 / c.distance(k));
+            for p in [c + u * s, c - u * s] {
+                places.extend(onto(b, p).and_then(|q| Some([onto(a, q)?, q])));
+            }
+        }
+        _ => {}
+    }
+    let mut least: Option<f64> = None;
+    let mut take = |e: f64| least = Some(least.map_or(e, |l: f64| l.min(e)));
+    for [p, q] in places {
+        let d = p.distance(q);
+        if d > 0.0 && d <= 2.0 * r {
+            let n = (q - p) * (1.0 / d);
+            take(place_error(a, p, n, &error) + place_error(b, q, n, &error));
+        }
+    }
+    for (l, c) in [(line(a), b), (line(b), a)] {
+        let (Some((from, to)), None, None) = (l, round(c), line(c)) else {
+            continue;
+        };
+        let along = to - from;
+        let n = Vec2::new(-along.y, along.x) * (1.0 / along.length());
+        // Where along the line is not known: the lesser of its ends' errors.
+        let on_line = error(from, n).min(error(to, n));
+        take(on_line + place_error(c, c.start(), n, &error));
+    }
+    least.filter(|e| e.is_finite())
+}
+
+/// How far the place `p` of `s` may stand off along `n` by the errors of what `s` is given by.
+fn place_error(s: &Segment, p: Point2, n: Vec2, error: &impl Fn(Point2, Vec2) -> f64) -> f64 {
+    let most = |at: &[Point2]| at.iter().map(|&c| error(c, n)).fold(0.0_f64, f64::max);
+    match *s {
+        Segment::Line { start, end } => {
+            let t = s.closest_param(p).unwrap_or(0.0);
+            (1.0 - t) * error(start, n) + t * error(end, n)
+        }
+        Segment::Arc { centre, start, .. } => {
+            let u = (start - centre) * (1.0 / centre.distance(start));
+            error(centre, n) + error(centre, u) + error(start, u)
+        }
+        Segment::Circle { centre, radius, .. } => error(centre, n) + f64::EPSILON * radius,
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } => error(centre, n) + f64::EPSILON * major.length() * ratio.max(1.0),
+        Segment::Cubic { start, c1, c2, end } => most(&[start, c1, c2, end]),
+        Segment::Conic {
+            start, apex, end, ..
+        } => most(&[start, apex, end]),
+        Segment::Bezier(b) => most(b.controls()),
+    }
 }
 
 /// Every pair of segments not proved apart, with its contact, the lesser reference first.
@@ -1486,6 +1813,18 @@ fn worst_contact(found: Vec<(Contact, SegmentRef, SegmentRef)>) -> Result<(), Pl
     }
 }
 
+/// The loop `id` of `loops`: at its place where a region's loops stand, the outer one first; any
+/// other caller's by its id.
+fn loop_of(loops: &[Pending], id: LoopId) -> Option<&Pending> {
+    let place = match id {
+        LoopId::Outer => 0,
+        LoopId::Hole(i) => i + 1,
+    };
+    let own = |l: &&Pending| l.id == id;
+    let there = loops.get(place).filter(own);
+    there.or_else(|| loops.iter().find(own))
+}
+
 /// The joints two segments share as neighbours in one loop: `a`'s end where `b` starts, or
 /// `b`'s end where `a` starts (both, in a loop of two); for segments of two loops, the
 /// pinches both end at.
@@ -1503,14 +1842,7 @@ fn shared_joints(
         }
         return crate::pinch::shared(pinches, ga, gb);
     }
-    // Where a region's loops stand, the outer one first; any other caller's by its id.
-    let place = match ra.in_loop {
-        LoopId::Outer => 0,
-        LoopId::Hole(i) => i + 1,
-    };
-    let own = |l: &&Pending| l.id == ra.in_loop;
-    let there = loops.get(place).filter(own);
-    let Some(l) = there.or_else(|| loops.iter().find(own)) else {
+    let Some(l) = loop_of(loops, ra.in_loop) else {
         return Vec::new();
     };
     let n = l.segments.len();

@@ -24,8 +24,9 @@ use crate::skeleton::Loop;
 const TIMES_LISTED: usize = 4;
 
 /// The uses a body may have besides [`TIMES_LISTED`] times those the file lists: a small body's
-/// faces may share a loop as often as one face may list it.
-const ANY_BODY: usize = MAX_BOUNDS;
+/// faces may share one loop that often. Not [`MAX_BOUNDS`]: a face may have that many loops of its
+/// own, which the file lists one by one, but not one loop that many times.
+const ANY_BODY: usize = 10_000;
 
 /// The uses of some of a body's faces ([`count`]).
 pub(super) struct Uses {

@@ -396,18 +396,6 @@ fn revolved(surface: &Surface) -> Result<Revolved, AxialError> {
     })
 }
 
-/// The eight corners of a box.
-fn box_corners(over: &Extent3d) -> [Point3; 8] {
-    core::array::from_fn(|i| {
-        let pick = |bit: usize, l: f64, h: f64| if i & bit == 0 { l } else { h };
-        Point3::new(
-            pick(1, over.x_min(), over.x_max()),
-            pick(2, over.y_min(), over.y_max()),
-            pick(4, over.z_min(), over.z_max()),
-        )
-    })
-}
-
 /// How far `p` is above the plane.
 fn height(plane: &Plane, p: Point3) -> f64 {
     (p - plane.frame().origin()).dot(*plane.frame().z())
@@ -485,7 +473,8 @@ fn meridians(
         Revolved::Plane { point, normal } => {
             // The plane's normal lies in the cutting plane: it leans across it by no more than
             // `tol` over the box's reach from the cutting plane's origin.
-            let reach = box_corners(over)
+            let reach = over
+                .corners()
                 .iter()
                 .map(|c| c.distance(f.origin()))
                 .fold(0.0, f64::max);

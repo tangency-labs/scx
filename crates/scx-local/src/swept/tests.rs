@@ -334,6 +334,108 @@ fn a_wall_at_the_gap_itself_is_not_told_clear() {
     ));
 }
 
+/// Review 1390E. A prism whose bottom wall moves up by 0.5, or to 1.5e-5 below the end of the wall beside it, with the
+/// faces still to move given one by one: every edge of each is paid for, found or not, and so is each entry of
+/// the step's changes, once. The outline twice as long costs twice as much and no more, a grant one short of it
+/// runs out, and a stop set as the last face is taken up ends the walk in that face's outline.
+#[test]
+fn a_hair_left_in_a_later_outline_is_sought_on_the_grant() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let mut all_missed = Vec::new();
+    for n in [12_u32, 24] {
+        // The wall at x = 20 is 1 high; from there an arc of `n` chords rises to (0, 3).
+        let mut at = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 1.0]];
+        at.extend((1..n).map(|i| {
+            let t = f64::from(i) / f64::from(n);
+            [20.0 - 20.0 * t, 1.0 + 2.0 * t + 40.0 * t * (1.0 - t)]
+        }));
+        at.push([0.0, 3.0]);
+        let count = at.len();
+        let mut late = 0;
+        for first in 0..count {
+            let at: Vec<Point2> = (0..count)
+                .map(|i| at[(i + first) % count])
+                .map(|[x, y]| Point2::new(x, y))
+                .collect();
+            let sides = (0..count)
+                .map(|i| Segment::line(at[i], at[(i + 1) % count]))
+                .collect();
+            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+            let body = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+                .unwrap()
+                .body;
+            let facing = |d: Vec3| {
+                let is = |f: &Face<'_>| f.outward_flat().is_some_and(|(_, n)| n.dot(d) > 0.999_999);
+                body.faces().find(is).unwrap()
+            };
+            let (under, end) = (facing(-Vec3::Y), facing(Vec3::Z));
+            // The edge of the end face the step may leave a hair of.
+            let last = end.uses().last().unwrap().edge();
+            let low = [last.start().point(), last.end().point()];
+            let is_last = low.iter().all(|p| p.x > 19.9 && p.y < 1.1);
+            if first > 0 && !is_last {
+                continue;
+            }
+            // Clear of the step: the arc's chords, then the end face.
+            let clear = body.faces().filter(|f| {
+                f.outward_flat()
+                    .is_some_and(|(_, m)| m.y > 0.1 && m.z.abs() < 0.1)
+            });
+            let later: Vec<FaceId> = clear.map(Face::id).chain([end.id()]).collect();
+            let up = |by: f64, cx: &mut Cx<'_>| {
+                let old = under.surface();
+                let to = old.transformed(&scx_num::math::Affine::translation(Vec3::Y * by));
+                replace_step(&body, &[(under.id(), to.unwrap().0)], cx)
+                    .unwrap()
+                    .0
+            };
+            let missed = up(0.5, cx);
+            let found = up(1.0 - 1.5e-5, cx);
+            for (done, hit) in [(&missed, false), (&found, true)] {
+                if hit && !is_last {
+                    continue;
+                }
+                late += u32::from(hit);
+                let read = |budget: &mut Budget, stop: &Stop, halts: bool| {
+                    let faces = later.iter().copied().inspect(|&g| {
+                        if halts && g == end.id() {
+                            stop.set();
+                        }
+                    });
+                    left_a_hair(&body, faces, done, budget, stop)
+                };
+                let mut budget = Budget::unlimited();
+                assert_eq!(read(&mut budget, &Stop::new(), false).unwrap(), hit);
+                let mut entries = 0;
+                let _ = done.changes.edges.kept_index(|k| {
+                    entries += k as u64;
+                    Ok::<_, LocalError>(())
+                });
+                // Four edges round each chord's wall and all of the end's, each and what it went to.
+                let uses = 4 * u64::from(n) + count as u64;
+                assert_eq!(budget.used(), entries + 2 * uses, "{n} {hit}");
+                if first == 0 && !hit {
+                    all_missed.push(budget.used() - entries);
+                }
+                for grant in 0..budget.used() {
+                    let got = read(&mut Budget::new(grant), &Stop::new(), false);
+                    assert_eq!(got.map_err(|e| e.kind()), Err(ErrorKind::Exhausted));
+                }
+                let mut paid = Budget::unlimited();
+                let got = read(&mut paid, &Stop::new(), true);
+                assert_eq!(got.map_err(|e| e.kind()), Err(ErrorKind::Cancelled));
+                assert_eq!(paid.used(), entries + 8 * u64::from(n));
+            }
+        }
+        assert!(late > 0, "no outline has it last");
+    }
+    // Five uses a chord and three more, each twice.
+    assert_eq!(all_missed, [2 * (5 * 12 + 3), 2 * (5 * 24 + 3)]);
+}
+
 /// A space under a slope and many small blocks before the slope, in the space's box and clear of it.
 /// Their reads share one grant: enough for any one of them, it runs out over them all, and what was
 /// spent is noted. A stop ends them.

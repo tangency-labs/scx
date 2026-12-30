@@ -108,7 +108,7 @@ impl LocalReach {
 
 /// The solution of the three planes `n_i . x = r_i`, `None` where their normals are within
 /// [`MARGIN_ANGLE`] of dependent.
-fn three_planes(n: [Vec3; 3], r: [f64; 3]) -> Option<Vec3> {
+pub(super) fn three_planes(n: [Vec3; 3], r: [f64; 3]) -> Option<Vec3> {
     let (bc, ca, ab) = (n[1].cross(n[2]), n[2].cross(n[0]), n[0].cross(n[1]));
     let det = n[0].dot(bc);
     // each normal is a unit vector: the triple product is at most the sine of the angle

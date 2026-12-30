@@ -291,8 +291,15 @@ fn the_reading_is_carried_into_the_next_method() {
     };
     let mut draft = |limit| {
         let mut plain = PlainCx::with_budget(limit);
-        crate::draft_faces(&b, &[lid], &neutral, pull, angle, &mut plain.cx(&doc))
-            .map(|d| d.report.work)
+        crate::draft_faces(
+            &b,
+            &[lid],
+            &neutral,
+            pull,
+            crate::DraftAngle::FromPull(angle),
+            &mut plain.cx(&doc),
+        )
+        .map(|d| d.report.work)
     };
     let ways: [&mut dyn FnMut(u64) -> Result<u64, LocalError>; 2] = [&mut turn, &mut draft];
     for way in ways {

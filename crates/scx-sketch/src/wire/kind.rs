@@ -166,6 +166,12 @@ impl WireKind {
         })
     }
 
+    /// Whether it can be read of `n` points.
+    pub(super) fn reads(&self, n: usize) -> bool {
+        self.operands()
+            .map_or(matches!(n, 3 | 4), |operands| n == operands)
+    }
+
     /// A dimension's value (mm, or radians for an angle).
     pub fn value(&self) -> Option<f64> {
         match self {

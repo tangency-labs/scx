@@ -307,7 +307,7 @@ impl Build<'_> {
             }
         }
         pay(own.len(), budget, stop)?;
-        let units = self.units(own.into_iter(), left)?;
+        let units = self.units(own.into_iter(), left, budget, stop)?;
         // perf: a trial body is finished to take the signs and the points on (row PF11389)
         for f in self.draft.faces() {
             pay_face(f.record(), budget, stop)?;

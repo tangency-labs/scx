@@ -15,7 +15,8 @@
 //! The bar's far end is flat, or folded ([`Fold`]): two planes that meet along a line `deep`
 //! under the top. The top front edge ends on the upper one alone, and where the round is deeper
 //! than it the front rail runs on past it and leaves onto the lower one, or, where the lower one
-//! comes further forward than the upper one's plane, stops at that plane. The far end takes
+//! comes further forward than the upper one's plane, stops at that plane, or flat at the fold where
+//! the upper one leans forward. The far end takes
 //! `∫ far(v) (r - √(2rv - v^2)) dv` more, `far` its distance past `x = L` at depth `v`.
 
 #![allow(
@@ -427,13 +428,26 @@ fn a_round_deeper_than_its_end_faces_fold_is_cut_by_both_faces() {
     }
 }
 
-/// A stop whose upper face leans is refused by name where the near end is on two faces.
+/// A stop whose upper face leans forward is that face's own narrow end: the round runs on past it and
+/// ends flat where it ends, at the fold, as beside a plain near end (row `PF8133`). Where the near end
+/// is on two faces it was refused (`Unrolled`, row `PF12152`).
 #[test]
-fn a_stop_at_a_leaning_upper_face_is_refused() {
-    let body = folded_bar(0.5, fold(0.1, 0.4, -0.6));
-    let e = edge_at(&body, p(L / 2.0, 0.0, 0.0));
-    let why = format!("{:?}", run(&body, &[ask(e, 1.0)]).unwrap_err());
-    assert!(why.contains("Unrolled"), "{why}");
+fn a_stop_at_a_leaning_upper_face_ends_flat_at_its_fold() {
+    let fold = fold(0.1, 0.4, -0.6);
+    for (r, c) in [(1.0, 0.5), (1.9, 0.25)] {
+        let body = folded_bar(c, fold);
+        let (_, removed) = truth(c, r);
+        // past `x = L`: as far as the upper face down to the fold, and `out` from there on
+        let flat = Fold { back: 0.0, ..fold };
+        assert!(!flat.stops());
+        let (_, past) = folded_truth(flat, r);
+        let e = edge_at(&body, p(L / 2.0, 0.0, 0.0));
+        let made = run(&body, &[ask(e, r)]).unwrap().done.body;
+        sound(&made);
+        close(vol(&made), vol(&body) - removed - past);
+        let at = p(L + fold.out, 0.0, -r);
+        assert!(made.vertices().any(|v| (v.point() - at).length() < 1e-9));
+    }
 }
 
 /// The limit: a fold at or under the round's depth, where the upper face alone cuts it.

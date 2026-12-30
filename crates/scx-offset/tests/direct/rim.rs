@@ -1929,3 +1929,45 @@ fn separate_caps_on_arcs_move_together() {
         }
     }
 }
+
+/// A check for the fault seen, the wall cut by its bevel alone: only a lower limit on the volume.
+#[test]
+fn an_inward_turn_is_not_the_intersection_of_a_wall_and_its_bevel() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for foot in [true, false] {
+        let (height, base, radii, z) = if foot {
+            (1., 4., [3.4, 2.5], 0.)
+        } else {
+            (3., 0., [2.3, 0.], 3.)
+        };
+        let neck = scx_make::cylinder(&frame(0., 0., base), mm(2.5), mm(height), cx)
+            .unwrap()
+            .body;
+        let cone = scx_make::cone(&frame(0., 0., z), radii.map(mm), mm(4.), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&neck, &cone, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let side = wall(&b);
+        let before = valid(&b, cx);
+        for by in [Vec3::X, Vec3::new(-0.6, 0.8, 0.)] {
+            // The narrow move retains the complete ledge or neck.
+            let small = direct::move_faces(&b, &[side], Motion::Translate(by * 0.1), cx).unwrap();
+            let v = valid(&small.body, cx);
+            if foot {
+                assert!(v > before);
+            } else {
+                assert!((v - before).abs() < 1e-7);
+            }
+            // Even when a change of topology is beyond ordinary
+            // replacement, clipping the base to the cone is never valid.
+            if let Ok(out) = direct::move_faces(&b, &[side], Motion::Translate(by * 0.3), cx) {
+                let v = valid(&out.body, cx);
+                assert!(v >= before - 1e-7);
+            }
+        }
+    }
+}

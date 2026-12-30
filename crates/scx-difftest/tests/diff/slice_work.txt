@@ -53,9 +53,11 @@ s7-all-union-chain-3-spheres 73
 s7-all-union-chain-5-boxes 1996
 # 77 before PF11232 and PF11545, 72 when last recorded: 4 more to look for a window's ceiling past the edge's two
 # open ends, 2 more to see whether a hole stands in an earlier round
-s7-blend-box-edge 101
+# 100 before PF11676: 7 more to look for a touch along an edge at the pick's ends, one for the pick and one for
+# each edge there
+s7-blend-box-edge 107
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
-s7-blend-cylinder-rim 74
+s7-blend-cylinder-rim 82
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

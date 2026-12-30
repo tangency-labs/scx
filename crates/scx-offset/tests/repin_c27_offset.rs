@@ -368,7 +368,17 @@ fn a_block_with_both_rounds_thinner_than_the_wall_shells() {
 fn drafted(b: &Brep, picks: &[[f64; 3]], at: [f64; 3], angle: f64) -> Result<Brep, OffsetError> {
     let faces = faces_at(b, picks);
     let neutral = Plane::new(frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
-    with_cx(|cx| draft_faces(b, &faces, &neutral, UnitVec3::Z, angle, cx)).map(|d| d.body)
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// The pin's #33053 (`issue_33018_draft_cutting_shallowly_into_hole_shifted_along_y`): a

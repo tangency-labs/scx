@@ -8,7 +8,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+use scx_local::{GapCause, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -114,9 +114,9 @@ fn an_end_goes_past_the_lower_wall_of_a_stepped_bevel() {
     }
 }
 
-/// The replacement alone keeps the edge the bevel and the lower wall share, whose end then lies
-/// where that line meets the new plane, 1e9 mm off and behind where it starts. It is refused; the
-/// rounding of so far a corner says which of the two names it gets.
+/// The bevel and the lower wall share an edge that is behind the new plane, and their line meets that plane only
+/// 1e9 mm off, where it is no corner. The replacement alone has none to put there, and says that the edge
+/// goes between the two faces.
 #[test]
 fn the_replacement_alone_does_not_run_the_bevel_on_to_a_far_corner() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -127,10 +127,10 @@ fn the_replacement_alone_does_not_run_the_bevel_on_to_a_far_corner() {
             assert!(
                 matches!(
                     why,
-                    LocalError::Refused(LocalRefusal::Replace(
-                        ReplaceRefusal::TurnedOver { .. }
-                            | ReplaceRefusal::LoopCrossesItself { .. }
-                    ))
+                    LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                        cause: GapCause::EdgeVanishes { .. },
+                        ..
+                    }))
                 ),
                 "{why:?}"
             );

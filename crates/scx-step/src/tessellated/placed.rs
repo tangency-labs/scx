@@ -2,7 +2,7 @@
 //! The meshes of a file placed by its product tree, beside the bodies.
 
 use crate::products::{ProductTree, World};
-use crate::turned::Turned;
+use crate::turned::{Through, Turned};
 
 /// The most meshes the tree places, as many as it places bodies
 /// ([`MAX_PLACED`](crate::MAX_PLACED)) and counted apart from them. Past it the rest are left
@@ -35,6 +35,8 @@ pub struct PlacedMesh {
     pub construction: bool,
     /// How far the mapped items may put it from where the file does.
     pub(crate) turned: Turned,
+    /// How far the digits of their placements leave open where it is.
+    pub(crate) through: Through,
 }
 
 impl ProductTree {

@@ -6,7 +6,7 @@
 //!   faces at the points `open` left open (`[]`: a closed void);
 //! - `draft(body, faces, frame, deg)` drafts the faces at the points `faces` about their trace
 //!   on the frame's `x, y` plane, pulled along its z: a positive angle leans a wall in as it
-//!   rises, as SolidCraft's draft signs it;
+//!   rises, as SolidCraft's draft signs it, and adds to the lean it has;
 //! - `edges_at([[x, y, z], ...])` is the selection of the edges at the points, for a blend.
 //!
 //! A point picks the face (or edge) nearest it, as a click in SolidCraft does, and must say

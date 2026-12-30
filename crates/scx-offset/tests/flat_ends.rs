@@ -332,9 +332,16 @@ fn a_flat_end_follows_a_draft() {
         let up = Vec3::new(0.0, 0.0, 1.0);
         let f = Frame::new(p([LONG, 0.0, 30.0]), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
         with_cx(|cx| {
-            draft_faces(b, &[end], &Plane::new(f), f.z(), 0.05, cx)
-                .unwrap()
-                .body
+            draft_faces(
+                b,
+                &[end],
+                &Plane::new(f),
+                f.z(),
+                scx_local::DraftAngle::FromPull(0.05),
+                cx,
+            )
+            .unwrap()
+            .body
         })
     };
     let want = mass(&rounded(

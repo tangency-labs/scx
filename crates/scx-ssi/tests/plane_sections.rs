@@ -943,6 +943,102 @@ fn a_cone_and_a_plane_a_hair_less_steep_than_its_generators() {
     }
 }
 
+/// A plane tangent to a cone along a generator is met along that one line at every half angle, as a
+/// drafted wall meets its corner's cone. The plane's lean and the cone's slope are each rounded, and
+/// so are `|nz| - s k` and `nz^2 - k^2 s^2`, which are zero in truth: at 9 and 13 degrees and many
+/// others the first came out at or below zero and the second above it, and the section was the apex
+/// alone (row `PF12068`). Stated every tenth of a degree, in both senses.
+#[test]
+fn a_plane_tangent_to_a_cone_meets_it_along_one_line_at_every_half_angle() {
+    for tenths in 1..=300 {
+        let half = f64::from(tenths) / 10.0 * (PI / 180.0);
+        let (sa, ca) = fmath::sin_cos(half);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let k = cone(world(), 3.0, half, sense, TURN, [0.0, 4.0]);
+            // the outward normal at the generator of angle 0, and a point on it
+            let wall = big_plane(p(3.0, 0.0, 0.0), v(ca, 0.0, -sa * up), v(0.0, 1.0, 0.0));
+            let got = check(
+                &format!("{tenths} {sense:?}"),
+                &k,
+                &wall,
+                Expect::Generators,
+            );
+            let line = vec![(Class::Line, Contact::Tangent)];
+            assert_eq!(kinds(&got), line, "{tenths} {sense:?}: {got:?}");
+        }
+    }
+}
+
+/// The tangent plane's lean and the cone's slope are each a rounding out, which says nothing of the
+/// kind of their section. Over a metre the generator is the touch whichever way they round. Over a
+/// million kilometres the plane may leave it by more than the tolerance, so no line is given. The first angle is one whose two readings of the sign differ.
+#[test]
+fn a_tangent_plane_s_rounding_counts_over_the_cone_s_length() {
+    let angles = (1..=300).map(|tenths| f64::from(tenths) / 10.0 * (PI / 180.0));
+    for half in core::iter::once(0.71492).chain(angles) {
+        let (sa, ca) = fmath::sin_cos(half);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let section = |long: f64| {
+                let k = cone(world(), 3.0, half, sense, TURN, [0.0, long]);
+                let at = frame(p(3.0, 0.0, 0.0), v(ca, 0.0, -sa * up), v(0.0, 1.0, 0.0));
+                let wall = plane_side(at, [-2.0 * long, 2.0 * long], [-2.0 * long, 2.0 * long]);
+                let Surface::Plane(plane) = &wall.surface else {
+                    unreachable!()
+                };
+                let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+                analytic::section_by_plane(&k.surface, &k.extent, plane, &wall.extent, res)
+            };
+            let near = section(1.0e3);
+            let line = vec![(Class::Line, Contact::Tangent)];
+            assert_eq!(kinds(&near), line, "{half} {sense:?}: {near:?}");
+            let far = section(1.0e12);
+            assert!(kinds(&far).is_empty(), "{half} {sense:?}: {far:?}");
+            assert!(half != 0.71492 || far.is_general(), "{sense:?}: {far:?}");
+        }
+    }
+}
+
+/// Two planes that a rounded difference says touch a cone of radius 3 and that stand off it by more
+/// than the tolerance: one tangent within a unit of the last place over a cone five million
+/// kilometres long (the generator is 1.34e-5 off at its end), and one whose origin lies 2^40 up its
+/// slope, so that its stored normal puts it 1.247e-5 off over the whole 10 mm. Neither gets a line.
+/// The same planes over a short cone, their origin near it, touch it.
+#[test]
+fn a_tangent_line_is_held_to_the_plane_as_stored() {
+    let section = |half: f64, up: f64, long: f64| {
+        let (sh, ch) = fmath::sin_cos(half);
+        let k = cone(world(), 3.0, half, Sense::Forward, TURN, [0.0, long]);
+        let at = p(3.0 + up * fmath::tan(half), 0.0, up);
+        let at = frame(at, v(ch, 0.0, -sh), v(0.0, 1.0, 0.0));
+        let wide = 2.0 * (long + up);
+        let wall = plane_side(at, [-wide, wide], [-wide, wide]);
+        let Surface::Plane(plane) = &wall.surface else {
+            unreachable!()
+        };
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+        analytic::section_by_plane(&k.surface, &k.extent, plane, &wall.extent, res)
+    };
+    let far_up = fmath::exp2(40.0);
+    for (half, up, long) in [(0.009, 0.0, 5_418_731_071_652.181), (0.107, far_up, 10.0)] {
+        let got = section(half, up, long);
+        assert!(got.is_general(), "{half} {up} {long}: {got:?}");
+    }
+    // Nor does an origin that far up say that the plane misses the cone.
+    for tenths in 1..=300 {
+        let half = f64::from(tenths) / 10.0 * (PI / 180.0);
+        assert!(section(half, far_up, 10.0).is_general(), "{half}");
+    }
+    let line = vec![(Class::Line, Contact::Tangent)];
+    for half in [0.009, 0.107] {
+        for (up, long) in [(0.0, 10.0), (4.0, 10.0), (0.0, 1.0e3), (1.0e6, 10.0)] {
+            let got = section(half, up, long);
+            assert_eq!(kinds(&got), line, "{half} {up} {long}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn torus_sections() {
     for sense in [Sense::Forward, Sense::Reversed] {

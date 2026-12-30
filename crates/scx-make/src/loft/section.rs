@@ -751,6 +751,8 @@ pub(super) struct Holds<'a> {
     pub(super) connectors: &'a [Vec<SectionPoint>],
     /// The sections the walls turn a corner at (`Loft::with_corners`).
     pub(super) corners: &'a [usize],
+    /// How each section moves on (`Loft::with_motions`); empty where that is not given.
+    pub(super) motions: &'a [super::build::Motion],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
     /// How far from a section a rail meeting its plane more than once may meet it

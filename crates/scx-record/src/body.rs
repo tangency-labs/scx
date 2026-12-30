@@ -12,10 +12,12 @@
 //!   ([`Brep::removed`], from version 15): each one's way out, area and volume bound, in
 //!   order; then the sampled decisions and retries its operations took ([`Brep::noted`], from
 //!   version 18), each its kind and owed proof, once; then whether its closed shells' sides
-//!   hold ([`Brep::sides_hold`], from version 26); last, the contacts some of the features left
+//!   hold ([`Brep::sides_hold`], from version 26); then the contacts some of the features left
 //!   out were collapsed into ([`Brep::removed_on`], from version 27): each one's index in that
 //!   list, its kind and figures (a piece of a line, its two ends) and the edges along it
-//!   ([`Brep::removed_along`]), in the order of the features.
+//!   ([`Brep::removed_along`]), in the order of the features; then the runs of the crossings
+//!   noted at vertices ([`scx_brep::Vertex::crossing_runs`], from version 38): each such vertex's
+//!   index and its runs, each the point, the two walls and the length.
 //! - **What is not.** Cells, which are rebuilt on demand; the face list of a shell and the
 //!   edges of a vertex, which views find; the resolution, which is the reader's
 //!   [`Document`]'s, as at every `finish`.
@@ -44,9 +46,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, EntityKind, FaceId, FaceRecord,
-    Fin, LinePiece, LoopRecord, RegionId, ShellId, ShellRecord, TableFull, UseGeom, VertexId,
-    VertexRecord,
+    Brep, CrossingRun, CrossingRuns, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse,
+    EntityKind, FaceId, FaceRecord, Fin, LinePiece, LoopRecord, RegionId, ShellId, ShellRecord,
+    TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::{
@@ -382,6 +384,22 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
             w.u32(e.raw());
             Ok(())
         })
+    })?;
+    w.line();
+    let noted: Vec<(u32, &[CrossingRun])> = ids(b.vertex_slots())
+        .filter_map(|i| Some((i, b.vertex(VertexId::from_raw(i))?.crossing_runs())))
+        .filter(|(_, runs)| !runs.is_empty())
+        .collect();
+    w.list(&noted, |w, (i, runs)| {
+        w.line();
+        w.u32(*i);
+        w.list(runs, |w, r| {
+            put_point3(w, r.at())?;
+            for wall in r.walls() {
+                Surface::Cylinder(wall).put(w)?;
+            }
+            w.f64(r.length().mm())
+        })
     })
 }
 
@@ -624,7 +642,7 @@ fn take_body<R: Source>(
         take_face(r).map_err(|e| e.in_face(FaceId::from_raw(id)))
     })?;
     let edges = r.slots(limits.slots, |r, _| take_edge(r))?;
-    let vertices = r.slots(limits.slots, |r, _| take_vertex(r))?;
+    let mut vertices = r.slots(limits.slots, |r, _| take_vertex(r))?;
     let removed = if version >= REMOVED_SINCE {
         r.line();
         r.list(|r| {
@@ -681,6 +699,10 @@ fn take_body<R: Source>(
             }
             along.push(x);
         }
+    }
+    if version >= RUNS_SINCE {
+        r.line();
+        take_crossing_runs(&mut r, &mut vertices)?;
     }
     r.finish()?;
     // each note once: a repeat is a second spelling of the same body
@@ -863,6 +885,53 @@ const ORIENTED_SINCE: u16 = 26;
 
 /// The first format version that stores [`Brep::removed_on`] and [`Brep::removed_along`].
 const ALONG_SINCE: u16 = 27;
+
+/// The first format version that stores [`scx_brep::Vertex::crossing_runs`].
+const RUNS_SINCE: u16 = 38;
+
+/// The runs of crossings, each noted at its vertex of `vertices`: vertices the body has, in
+/// ascending order, each with one run or more and each run once, as they are written.
+fn take_crossing_runs<R: Source>(
+    r: &mut R,
+    vertices: &mut [Option<VertexRecord>],
+) -> Result<(), ReadError> {
+    let list = r.list(|r| {
+        r.line();
+        let at = r.at();
+        let vertex = r.u32()?;
+        let runs = r.list(|r| {
+            let at = r.at();
+            let bad = || ReadError::new(at, ReadCause::BadCrossingRun);
+            let point = take_point3(r)?;
+            let mut wall = || match Surface::take(r)? {
+                Surface::Cylinder(c) => Ok(c),
+                _ => Err(bad()),
+            };
+            let walls = [wall()?, wall()?];
+            CrossingRun::new(point, walls, Length::from_mm(r.f64()?)).ok_or_else(bad)
+        })?;
+        Ok((at, vertex, runs))
+    })?;
+    let mut last = None;
+    for (at, vertex, runs) in list {
+        let twice = || {
+            let record = "crossing_run";
+            ReadError::new(at, ReadCause::NonCanonical { record })
+        };
+        let v = (vertices.get_mut(vertex as usize)).and_then(Option::as_mut);
+        let v = v.ok_or_else(|| ReadError::new(at, ReadCause::BadCrossingRun))?;
+        if last.is_some_and(|l| l >= vertex) || runs.is_empty() {
+            return Err(twice());
+        }
+        last = Some(vertex);
+        let mut list = CrossingRuns::default();
+        if !runs.into_iter().all(|run| list.note(run)) {
+            return Err(twice());
+        }
+        v.set_crossing_runs(list);
+    }
+    Ok(())
+}
 
 /// A note of [`Brep::noted`] and where it starts in the input.
 fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {

@@ -1914,9 +1914,9 @@ mod tests {
                     };
                     let what = format!("{weights:?} [{a}, {b}] {backwards} {down}");
                     let clipped = read([ZONE, 6.0 - ZONE]);
-                    // the slope of a weighted piece that no parameter parts is not known to
-                    // keep its sign, but for the three steps read forwards
-                    let is_read = weights.is_none() || a == 0.0 || (b - a > step && !backwards);
+                    // A single clamped span has a control hull even when no float lies
+                    // inside it. The reversed weighted three-step span still needs a split.
+                    let is_read = weights.is_none() || a == 0.0 || b - a == step || !backwards;
                     assert_eq!(clipped.is_some(), is_read, "{what}");
                     let Some([least, greatest]) = clipped else {
                         continue;

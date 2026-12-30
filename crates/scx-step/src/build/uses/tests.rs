@@ -562,8 +562,8 @@ fn a_surface_is_read_once_and_only_as_a_plane() {
     assert_eq!(voids.seen.surfaces, [plane, trimmed]);
 }
 
-/// Curves on one surface pay for its poles once, as the reader keeps it; where it cannot be read
-/// the reader reads it again for each of them, and each pays.
+/// Curves on one surface pay for its poles once, as the reader keeps it, whether it reads or not.
+/// Their curves in space stand either way.
 #[test]
 fn a_surface_curve_pays_for_its_surface() {
     const POLES: usize = 1_000;
@@ -582,12 +582,11 @@ fn a_surface_curve_pays_for_its_surface() {
         let (mut work, stop) = (Budget::unlimited(), Stop::new());
         let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
         let flat = voids.flat(&body).unwrap().len();
-        assert_eq!(flat, if bad { 0 } else { VOIDS });
+        assert_eq!(flat, VOIDS);
         // Its poles, its knots and their multiplicities.
         let net = 4 * POLES as u64;
-        let times = if bad { VOIDS as u64 } else { 1 };
         let used = work.used();
-        assert!((times * net..(times + 1) * net).contains(&used), "{used}");
+        assert!((net..2 * net).contains(&used), "{used}");
     }
 }
 
@@ -751,9 +750,19 @@ fn a_face_of_too_many_bounds_does_not_count_for_the_others() {
         .collect();
     let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
     let v = text.add(&format!("VERTEX_POINT('',#{p})"));
-    let l = text.add(&format!("VERTEX_LOOP('',#{v})"));
-    let point = text.add(&format!("FACE_BOUND('',#{l},.T.)"));
-    let bounds = vec![point; MAX_BOUNDS + 1];
+    // As few loops as may be listed that often.
+    let points: Vec<u64> = (0..(MAX_BOUNDS + 1 - ANY_BODY).div_ceil(TIMES_LISTED))
+        .map(|_| {
+            let l = text.add(&format!("VERTEX_LOOP('',#{v})"));
+            text.add(&format!("FACE_BOUND('',#{l},.T.)"))
+        })
+        .collect();
+    let bounds: Vec<u64> = points
+        .iter()
+        .copied()
+        .cycle()
+        .take(MAX_BOUNDS + 1)
+        .collect();
     let bad = text.add(&format!(
         "ADVANCED_FACE('',({}),#{plane},.T.)",
         ids(&bounds)

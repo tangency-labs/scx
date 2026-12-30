@@ -33,6 +33,8 @@ use super::{
     Malformed, TessellatedError, count, index, unsupported,
 };
 use crate::presentation::Style;
+use crate::turned::{Digits, Through};
+use crate::validation::sums::norm;
 
 type Result<T> = core::result::Result<T, TessellatedError>;
 
@@ -397,7 +399,31 @@ impl<'a> Reader<'a> {
         mesh.turned = turned.fold((0.0, false), |(by, more), turned| {
             (turned.sheared().max(by), more || turned.uncertain())
         });
+        mesh.digits = self.digits(pieces, &lists, mm);
         Ok(mesh)
+    }
+
+    /// How far the digits of the placements of `pieces`, each of its list, leave open where they are
+    /// ([`TessellatedMesh::digits`]).
+    fn digits(&self, pieces: &Pieces, lists: &[u64], mm: f64) -> Digits {
+        if !pieces.through.iter().any(Through::any) {
+            return Digits::NONE;
+        }
+        let of = pieces.of.iter().zip(lists).filter_map(|(piece, list)| {
+            let sides = (*self.boxes.get(list)?)?;
+            let at = pieces.placements.get(piece.placement as usize)?;
+            let middle = sides.map(|[low, high]| 0.5 * (low + high) * mm);
+            let half = norm(sides.map(|[low, high]| 0.5 * (high - low) * mm));
+            let [x, y, z] = middle;
+            let middle = at.apply(Point3::new(x, y, z)).to_array();
+            let through = pieces.through.get(piece.placement as usize)?;
+            Some(Digits::of(through, middle, half))
+        });
+        let all = of.reduce(|sum, one| sum.beside(&one));
+        // The numbers of the places are those of this item alone.
+        all.map_or(Digits::NONE, |all| {
+            all.moved(&Affine::IDENTITY, &Through::default())
+        })
     }
 
     /// How far the `positions` of `pieces`, each of its list, may be from what the file states

@@ -179,7 +179,29 @@ fn a_periodic_lift_can_be_inside_a_distant_box() {
         Surface::Cylinder(cylinder),
         vec![hole(0.0, 0.0, 1.0), hole(TAU, 0.0, 0.25)],
     );
-    assert_eq!(compare(&rec, &[(1, Some(0))]), 2);
+    // the small hole holds no lift of the large one's sample, so it is not asked
+    assert_eq!(compare(&rec, &[(1, Some(0))]), 1);
+}
+
+/// Holes about a cylinder, each written any number of turns off, small ones within large ones
+/// among them: what every loop asked in turn finds, and holes apart ask no other.
+#[test]
+fn holes_written_turns_apart_are_found_by_their_lifts() {
+    let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let on = |loops| face(Surface::Cylinder(cylinder), loops);
+    let (mut apart, mut nested, mut expected) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..40_i32 {
+        let (u, v) = (f64::from(k % 8) * TAU / 8.0, f64::from(k / 8));
+        let off = |by: i32| u + TAU * f64::from(by % 5 - 2);
+        apart.push(hole(off(k), v, 0.3));
+        nested.push(hole(off(k), v, 0.3));
+        if k % 3 == 0 {
+            expected.push((nested.len(), Some(nested.len() - 1)));
+            nested.push(hole(off(3 * k + 1), v, 0.1));
+        }
+    }
+    compare(&on(nested), &expected);
+    assert_eq!(compare(&on(apart), &[]), 0);
 }
 
 #[test]

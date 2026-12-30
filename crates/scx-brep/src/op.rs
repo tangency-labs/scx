@@ -1609,9 +1609,9 @@ pub enum WarningKind {
         /// The corner's number along the path.
         corner: usize,
     },
-    /// The entity, a planar face asked drafted at a zero angle, already leaned off the pull
-    /// by `tilt` (a draft angle: positive where its outward normal leans toward the pull). A
-    /// zero draft sets it parallel to the pull about its trace on the neutral plane, so the
+    /// The entity, a planar or conical face asked drafted at a zero angle from the pull, already
+    /// leaned off it by `tilt` (a draft angle: positive where its outward normal leans toward the
+    /// pull). The draft sets it parallel to the pull about its trace on the neutral plane, so the
     /// tilt is gone: the operation read the zero as upright, not as leave alone (beyond the
     /// pin, which refuses a zero draft on a tilted face; rows `PRV136b`, `PF5888`). A face
     /// that already holds the pull is not named.

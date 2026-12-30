@@ -49,9 +49,9 @@ twisted-groove-in-a-hub/sample/join built faces=4 edges=8 answered=8 not=0 units
 twisted-groove-in-a-hub/sample/continuity built faces=4 edges=8 answered=8 not=0 units=13158 Some(G0):8
 twisted-groove-in-a-hub/sample/tangent_all_along built faces=4 edges=8 answered=8 not=0 units=214 crease:8
 round-on-a-twisted-star/prove/nothing built faces=15 edges=39 -
-round-on-a-twisted-star/prove/crease_turns built faces=15 edges=39 answered=13 not=0 units=55047 turns-0:13
-round-on-a-twisted-star/prove/join built faces=15 edges=39 answered=39 not=0 units=61695 Some(G1):2 crease:37
-round-on-a-twisted-star/prove/continuity built faces=15 edges=39 answered=39 not=0 units=72196 Some(G0):37 Some(G1):2
+round-on-a-twisted-star/prove/crease_turns built faces=15 edges=39 answered=13 not=0 units=55044 turns-0:13
+round-on-a-twisted-star/prove/join built faces=15 edges=39 answered=39 not=0 units=61692 Some(G1):2 crease:37
+round-on-a-twisted-star/prove/continuity built faces=15 edges=39 answered=39 not=0 units=72193 Some(G0):37 Some(G1):2
 round-on-a-twisted-star/prove/tangent_all_along built faces=15 edges=39 answered=39 not=0 units=1122 crease:37 smooth:2
 round-on-a-twisted-star/sample/nothing built faces=15 edges=39 -
 round-on-a-twisted-star/sample/crease_turns built faces=15 edges=39 answered=13 not=0 units=20286 turns-0:13

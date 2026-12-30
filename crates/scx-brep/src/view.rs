@@ -29,8 +29,8 @@ use scx_surface::Surface;
 use crate::body::BodyCells;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
 use crate::record::{
-    EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
-    ShellRecord, UseGeom, VertexRecord,
+    CrossingRun, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord,
+    RegionRecord, ShellRecord, UseGeom, VertexRecord,
 };
 use crate::table::Id;
 use crate::tables::Tables;
@@ -257,12 +257,35 @@ impl<'a, S: Stage> At<'a, S> {
 
     /// The use a fin of `edge` stands for: the first use of `edge` in `fin.sense` in the
     /// face's loops.
+    ///
+    /// perf: a face of up to [`WALKED`] uses is walked. A finished body keeps where the uses of a
+    /// larger one are ([`UsesByEdge`](crate::body::UsesByEdge)), else asking for each of its edges
+    /// would take the square of their number. A draft, whose loops change, walks them all.
     fn fin_use(self, edge: EdgeId, fin: Fin) -> Option<Use<'a, S>> {
-        self.face(fin.face)?
-            .uses()
-            .find(|u| u.rec.edge == edge && u.rec.sense == fin.sense)
+        let face = self.face(fin.face)?;
+        let is = |u: &Use<'a, S>| u.rec.edge == edge && u.rec.sense == fin.sense;
+        let mut uses = face.uses();
+        if let Some(near) = uses.by_ref().take(WALKED).find(is) {
+            return Some(near);
+        }
+        let kept = || {
+            let at = self
+                .body?
+                .cells
+                .uses_of(self.t, fin.face)?
+                .first(edge, fin.sense)?;
+            face.use_at(at).filter(is)
+        };
+        let next = uses.next()?;
+        if is(&next) {
+            return Some(next);
+        }
+        kept().or_else(|| uses.find(is))
     }
 }
+
+/// The most uses of a face read one after another to find one.
+const WALKED: usize = 64;
 
 /// A region.
 #[derive(Clone, Copy)]
@@ -760,7 +783,7 @@ impl<'a, S: Stage> Edge<'a, S> {
         self.adj.fins.iter().copied()
     }
 
-    /// The use behind each fin, in radial order: each found by scanning its face's loops.
+    /// The use behind each fin, in radial order: each found among its face's loops.
     pub fn uses(
         self,
     ) -> impl ExactSizeIterator<Item = S::Look<Use<'a, S>>> + DoubleEndedIterator + Clone {
@@ -827,6 +850,12 @@ impl<'a, S: Stage> Vertex<'a, S> {
     #[must_use]
     pub fn accuracy(self) -> Option<&'a Recorded> {
         self.rec.accuracy.as_deref()
+    }
+
+    /// The runs of the crossings noted here ([`VertexRecord::crossing_runs`]).
+    #[must_use]
+    pub fn crossing_runs(self) -> &'a [CrossingRun] {
+        self.rec.crossing_runs()
     }
 
     /// The edges that start or end here, each once, in id order. Over a draft, scans the

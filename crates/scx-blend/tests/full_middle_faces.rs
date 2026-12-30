@@ -5,10 +5,10 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_blend::{BlendedFull, FullAsk, FullError, InsertError, blend_full};
+use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
@@ -274,23 +274,14 @@ fn a_patch_left_out_inside_the_strip_is_not_taken_unasked() {
         })
         .collect();
     assert_eq!(inner.len(), 2);
-    // whether the half lies past the cut at 40
-    let past = |f: FaceId| {
-        s.face(f).unwrap().uses().any(|u| match u.edge().shape() {
-            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).x > 40.5,
-            EdgeShape::Collapsed => false,
-        })
-    };
-    for face in inner {
+    // each half alone, and the whole disc
+    for out in [vec![inner[0]], vec![inner[1]], inner.clone()] {
         let mut less = ask.clone();
-        less.middle.retain(|&f| f != face);
+        less.middle.retain(|f| !out.contains(f));
         for _ in 0..2 {
-            // the one past the cut is met by the edge builder before
             match run(&s, &less) {
-                Err(FullError::MiddleStays { face: told }) => assert_eq!(told, face),
-                Err(FullError::Blend(why))
-                    if past(face) && matches!(*why, InsertError::TooLarge { .. }) => {}
-                other => panic!("{face:?}: {:?}", other.map(|o| vol(&o.done.body))),
+                Err(FullError::MiddleStays { face }) => assert!(out.contains(&face)),
+                other => panic!("{out:?}: {:?}", other.map(|o| vol(&o.done.body))),
             }
             less.middle.reverse();
         }

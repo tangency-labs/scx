@@ -89,7 +89,12 @@ pub(super) fn shared(
     if !spans.is_empty() {
         // The rest crosses inside both extents: `a`'s section by its plane (on `b'` too, so
         // within the move of `b`), from the generator, where the surfaces are tangent, on.
+        let shared = found.raws.len();
         if section::cone(cone, ae, g.plane, g.meet, tol, &mut found).is_none() {
+            return Closed::General;
+        }
+        let rest = found.raws.get(shared..).unwrap_or_default();
+        if !section::cone_touches_held(cone, ae, (g.plane, g.meet), rest, tol) {
             return Closed::General;
         }
         found.branches.push(g.meet);

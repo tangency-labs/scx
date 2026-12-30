@@ -734,6 +734,8 @@ fn a_strip_saved_before_debts_were_stays_unproved() {
     });
     let b = d.finish(&doc).unwrap().0;
     let mut bytes = scx_record::encode(&b).unwrap();
+    // Version 38 added the empty list of crossings' runs.
+    assert_eq!(bytes.split_off(bytes.len() - 4), [0; 4]);
     // The debt, before the note, the flag and the empty list of contacts.
     let at = bytes.len() - 4 - 1 - (4 + 2) - 2;
     let gone: Vec<u8> = bytes.drain(at..at + 2).collect();
@@ -741,9 +743,10 @@ fn a_strip_saved_before_debts_were_stays_unproved() {
     bytes[4..6].copy_from_slice(&33_u16.to_le_bytes());
     let text = scx_record::write_text(&b).unwrap();
     let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
-    let old = text.replacen(&now, "SCXB 33 ", 1);
+    let old = text.strip_suffix("0\n").unwrap();
+    let old = old.replacen(&now, "SCXB 33 ", 1);
     let old = old.replacen(" true rim_strip_width\n", "\n", 1);
-    assert_eq!(old.len() + " true rim_strip_width".len(), text.len());
+    assert_eq!(old.len() + " true rim_strip_width0\n".len(), text.len());
     let want = Removed {
         owed: Some(Owed::LegacyRemoved),
         ..strip

@@ -77,6 +77,7 @@
 //! = beta r |sin u sin v|` and `G_vv = -T` on the curve, which bound `v'` and `v''`, and
 //! `|p''| <= r |v''| + r v'^2 + 2 r |v'| + rho`.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -87,7 +88,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Surface, Torus};
 
 use super::Traced;
-use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
+use super::closed_walk::{Bounds, Course, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
 use super::ring_pair::Axes;
 use crate::SsiError;
@@ -580,6 +581,18 @@ impl Walk for Mirror<'_> {
         Bounds { on, to, cross: to }
     }
 
+    // By the curve's own second derivative in the mirror plane (module docs, "Bounds").
+    fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
+        let du = b.t - a.t;
+        Course {
+            off: up(0.125 * self.curvature(a.t, b.t) * du * du + a.fe.max(b.fe)),
+            long: f64::INFINITY,
+            still: [[false; 2]; 2],
+            steady: [[false; 2]; 2],
+            ends: f64::INFINITY,
+        }
+    }
+
     fn bar(&self) -> f64 {
         self.bar
     }
@@ -650,6 +663,8 @@ pub(super) fn closed(
     be: &Extent2d,
     zone: f64,
     bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     let Some((pair, families, far)) = taken(a, ae, b, be, zone, bar) else {
         return Ok(None);
@@ -669,7 +684,7 @@ pub(super) fn closed(
         };
         cuts.push((vec![seg], Some([at, at + 1])));
     }
-    traced(&pair, cuts, &ends, &[], [ae, be], [a, b])
+    traced(&pair, cuts, &ends, &[], [ae, be], [a, b], budget, stop)
 }
 
 #[cfg(test)]

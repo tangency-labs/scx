@@ -11,7 +11,7 @@
 
 use std::fmt::Write as _;
 
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::counts::Count;
 use scx_step::validation::{
     Answer, AttributeCount, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
@@ -2229,4 +2229,251 @@ fn a_meshs_values_described_as_checks_are_compared() {
     let (stated, found) = (Value::Count(13), Value::Count(12));
     let off = Outcome::Differs { stated, found };
     assert!(said(&report(&wrong)).contains(&(on, Kind::Facets, off)));
+}
+
+/// How the box far out is put into its part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Put {
+    /// By a mapped item whose target is turned.
+    Target,
+    /// By one whose map has the turned frame.
+    Origin,
+    /// By one with a turned target that is itself far out, the box near it.
+    Beside,
+    /// By a placement of the set's own.
+    Itself,
+}
+
+/// The outcomes for the centre and the box of the box of [`BOX`], `far` mm along x, turned by 1 radian
+/// about (1, 2, 3) in directions of so many decimals (`None`: with all digits). Both are stated `out`
+/// mm further from the origin and `round` mm round the z axis from where they are.
+fn far_out(put_by: Put, far: f64, decimals: Option<usize>, [out, round]: [f64; 2]) -> [Outcome; 2] {
+    let turn = frame(
+        [0.0; 3],
+        [
+            0.548_291_809_608_599_9,
+            -0.027_879_282_947_946_23,
+            0.835_822_252_095_764_2,
+        ],
+        [
+            0.573_137_855_448_986_9,
+            0.740_348_840_460_782,
+            -0.351_278_512_123_516_9,
+        ],
+    )
+    .to_affine();
+    let map = if put_by == Put::Origin {
+        turn.inverse().unwrap()
+    } else {
+        turn
+    };
+    let (own, shift) = if put_by == Put::Beside {
+        (0.0, far)
+    } else {
+        (far, 0.0)
+    };
+    let list = |p: [f64; 3]| p.map(real).join(",");
+    let at = |[x, y, z]: [f64; 3]| {
+        let p = map.apply(Point3::new(x + own, y, z));
+        [p.x + shift, p.y, p.z]
+    };
+    let corners = CORNERS.trim_matches(['(', ')']).split("),(").map(|c| {
+        let c: Vec<f64> = c.split(',').map(|x| x.parse().unwrap()).collect();
+        [c[0], c[1], c[2]]
+    });
+    let corners: Vec<[f64; 3]> = corners.collect();
+    let end = |of: fn(f64, f64) -> f64| {
+        let corners = corners.iter().map(|&c| at(c));
+        corners
+            .reduce(|a, b| [0, 1, 2].map(|i| of(a[i], b[i])))
+            .unwrap()
+    };
+    let centre = at([0.5, 1.0, 1.5]);
+    let [x, y, _] = centre;
+    let across = (x * x + y * y).sqrt();
+    let long = scx_num::fmath::hypot(across, centre[2]);
+    let by = [
+        out * x / long - round * y / across,
+        out * y / long + round * x / across,
+        out * centre[2] / long,
+    ];
+    let point = |name: &str, p: [f64; 3]| {
+        format!(
+            "CARTESIAN_POINT|{name}|({})",
+            list([0, 1, 2].map(|i| p[i] + by[i]))
+        )
+    };
+    let items = [
+        point("tessellated surface centre point", centre),
+        point("bounding box corner point", end(f64::min)),
+        point("bounding box corner point", end(f64::max)),
+    ];
+
+    let written = |v: Vec3| {
+        let each = |x: f64| decimals.map_or_else(|| real(x), |n| format!("{x:.n$}"));
+        v.to_array().map(each).join(",")
+    };
+    let (to, from) = if put_by == Put::Origin {
+        ("$,$", "#66,#67")
+    } else {
+        ("#66,#67", "$,$")
+    };
+    let moved: Vec<String> = corners
+        .iter()
+        .map(|&[x, y, z]| format!("({})", list([x + own, y, z])))
+        .collect();
+    let mut data = solid(50).replace(CORNERS, &moved.join(","));
+    write!(
+        data,
+        "#62=AXIS2_PLACEMENT_3D('',#65,{to});\n#64=AXIS2_PLACEMENT_3D('',#68,{from});\n\
+         #65=CARTESIAN_POINT('',({}));\n#68=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #66=DIRECTION('',({}));\n#67=DIRECTION('',({}));\n",
+        list([shift, 0.0, 0.0]),
+        written(turn.z_axis()),
+        written(turn.x_axis()),
+    )
+    .unwrap();
+    if put_by == Put::Itself {
+        let triangles = TRIANGLES.map(|t| format!("({},{},{})", t[0] + 1, t[1] + 1, t[2] + 1));
+        let triangles = triangles.join(",");
+        writeln!(
+            data,
+            "#69=TRIANGULATED_SURFACE_SET('',#52,8,(),(),({triangles}));"
+        )
+        .unwrap();
+        data += &put(60, 62, 69);
+    } else {
+        data += "#60=MAPPED_ITEM('',#61,#62);\n#61=REPRESENTATION_MAP(#64,#63);\n\
+                 #63=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#5);\n";
+    }
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let report = report(&part("#60", &(data + &property(100, 13, 5, &items))));
+    [Kind::MeshCentre, Kind::MeshBox].map(|kind| {
+        let mut of = report.answers.iter().filter(|a| a.kind == kind);
+        let (first, more) = (of.next().unwrap(), of.next());
+        assert!(more.is_none(), "{report:#?}");
+        first.outcome
+    })
+}
+
+/// A mapped item turns a mesh far out by its digits as an occurrence does, and so does the placement of a
+/// tessellated item. At 1000000 mm seven decimals move the box by 0.06 mm, and at 10000 mm five by 0.014
+/// mm: both are more than its limit of 0.0056 mm, and its right centre and bounding box differed. The centre
+/// matches where directions are found that take it there, and nothing right differs. 1 mm further out
+/// no turn takes the centre. With all digits nothing is left open, and beside the turned frame there is nothing to
+/// turn.
+#[test]
+fn a_mesh_far_out_has_the_digits_of_its_place() {
+    let differs = |o: Outcome| matches!(o, Outcome::Differs { .. });
+    let open = not(Why::FewDigits);
+    for by in [Put::Target, Put::Origin, Put::Itself] {
+        for (far, decimals) in [(1e4, 5), (1e6, 7)] {
+            let of = |off| far_out(by, far, Some(decimals), off);
+            assert_eq!(of([0.0; 2]), [Outcome::Matches, open], "{by:?} {far}");
+            assert!(of([1.0, 0.0]).into_iter().all(differs), "{by:?} {far}");
+            assert!(of([0.0, 1.0]).into_iter().all(differs), "{by:?} {far}");
+        }
+        // Five decimals allow more than the box is large.
+        assert_eq!(far_out(by, 1e6, Some(5), [0.0; 2]), [open; 2], "{by:?}");
+        assert!(differs(far_out(by, 1e6, Some(5), [1.0, 0.0])[0]));
+        assert_eq!(far_out(by, 1e6, None, [0.0; 2]), [Outcome::Matches; 2]);
+        let round = far_out(by, 1e6, None, [0.0, 0.06]);
+        assert!(round.into_iter().all(differs), "{by:?}");
+    }
+    let beside = |off| far_out(Put::Beside, 1e6, Some(5), off);
+    assert_eq!(beside([0.0; 2]), [Outcome::Matches; 2]);
+    assert!(beside([0.0, 0.1]).into_iter().all(differs));
+}
+
+/// The operator #`id` that stretches X `K` times.
+fn along<const K: u32>(id: u64) -> String {
+    stretched_along(id, f64::from(K))
+}
+
+/// The operator #`id` that stretches X 1/`K` times.
+fn back_along<const K: u32>(id: u64) -> String {
+    stretched_along(id, 1.0 / f64::from(K))
+}
+
+fn stretched_along(id: u64, k: f64) -> String {
+    let name = "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM";
+    format!(
+        "#{id}={name}('','',$,$,#{0},{1},$,1.,1.);\n#{0}=CARTESIAN_POINT('',(0.,0.,0.));\n",
+        id + 1,
+        real(k)
+    )
+}
+
+/// A mesh in mapped items whose stretches cancel is off by what is turned between them, times each
+/// of the stretches around it: that of the exact directions, which are written so with one decimal,
+/// was said to differ. So it is where the inner turn is a placement of the mesh's own. With nothing
+/// stretched and 200 mm off it differs.
+#[test]
+fn a_mesh_between_stretches_that_cancel_is_not_compared() {
+    const Z: [f64; 3] = [0.0, 0.6, 0.8];
+    let outer: Target = |id| axes(id, [0.0; 3], [Some(Z), Some([1.0, 0.0, 0.0])]);
+    let inner: Target = |id| axes(id, [0.0, -60.0, -80.0], [Some(Z), Some([1.0, 0.0, 0.0])]);
+    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
+    let turn = |origin: [f64; 3], z: [f64; 3]| {
+        let along = Vec3::new(z[0], z[1], z[2]).normalized().unwrap();
+        let x = (Vec3::X - *along * along.x).to_array();
+        frame(origin, z, x).to_affine()
+    };
+    let there = turn(
+        [0.0, -60.0, -80.0],
+        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
+    );
+    let tipped = turn([0.0; 3], [0.04, 0.6 * v, 0.8 * v]);
+    let exact = |k: f64| {
+        let p = there.apply(Point3::new(0.0, 0.0, 100.0));
+        let p = tipped.apply(Point3::new(p.x / k, p.y, p.z));
+        [k * p.x, p.y, p.z]
+    };
+    // Small, so that its own size, stretched, does not make up for what is left out.
+    let points = [
+        [0.01, 0.0, 100.0],
+        [-0.01, 0.01, 100.0],
+        [0.0, -0.01, 100.0],
+    ];
+    let chains: [(f64, [Target; 2]); 4] = [
+        (1.0, [along::<1>, back_along::<1>]),
+        (100.0, [along::<100>, back_along::<100>]),
+        (1000.0, [along::<1000>, back_along::<1000>]),
+        (10_000.0, [along::<10_000>, back_along::<10_000>]),
+    ];
+    for (k, [wide, narrow]) in chains {
+        let mapped = chained(&points, &[wide, outer, narrow, inner]);
+        // The set #54 of the triangle #59, put by a placement of its own.
+        let own = chained(&points, &[wide, outer, narrow]);
+        let start = own.find("#54=").unwrap();
+        let end = start + own[start..].find('\n').unwrap() + 1;
+        let face = own
+            .lines()
+            .find(|l| l.contains("TRIANGULATED_FACE("))
+            .unwrap();
+        let list = face
+            .split_once("('',")
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0;
+        let own = format!(
+            "{}{}#59=TRIANGULATED_SURFACE_SET('',{list},3,(),(),((1,2,3)));\n{}{}",
+            &own[..start],
+            put(54, 900, 59),
+            inner(900),
+            &own[end..]
+        );
+        for data in [mapped, own] {
+            let of = |at| to_within(&data, &centre("surface", at), false, 0.01);
+            assert_eq!(of(exact(k)), not(Why::FewDigits), "{k}");
+            assert_eq!(of([0.0; 3]), Outcome::Matches, "{k}");
+            if k < 2.0 {
+                let far = of([0.0, 200.0, 0.0]);
+                assert!(matches!(far, Outcome::Differs { .. }), "{far:?}");
+            }
+        }
+    }
 }

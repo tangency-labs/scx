@@ -1537,7 +1537,7 @@ point arc9_caps
   scx {"area":null,"kind":"refused","name":"trace_offset_collapses","node":1,"outcome":"trace_offset_collapses","rank":0,"volume":null}
 
 point arc9_caps_nurbs
-  note NURBS twin of arc9_caps: Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
+  note NURBS twin of arc9_caps: rounds on the 36 cap edges where the tip passes the bend's axis: 1705.156256. V by slices parallel to the cap, no kernel, also below the depth r where a ball that deep still touches a wall that turns about the axis, each part that meets at the axis by itself, what both caps' rounds take at the axis counted once. The pin refuses it, and scx refuses the plain body.
   row PF7124
   mode sample
   param L 10.0
@@ -1559,8 +1559,9 @@ point arc9_caps_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect truth 1705.156256 tol 0.0001 bug controlled-sweep-past-arc-axis
+  twin scx PF7124 verdict right=nurbs
+  equivalence required the images are the same faces, so the swept and rounded solid is one
 
 point arc9_cap1
   note Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
@@ -1586,7 +1587,7 @@ point arc9_cap1
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"trace_not_two_faces","node":1,"outcome":"trace_not_two_faces","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"trace_offset_collapses","node":1,"outcome":"trace_offset_collapses","rank":0,"volume":null}
 
 point arc9_cap1_nurbs
   note NURBS twin of arc9_cap1: Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
@@ -1612,10 +1613,10 @@ point arc9_cap1_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"trace_not_two_faces","node":1,"outcome":"trace_not_two_faces","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"geom_end_plane","node":1,"outcome":"geom_end_plane","rank":0,"volume":null}
 
 point arc9_root_vertex
-  note Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
+  note The three edges at a root of the end cap, the tip past the bend's axis: 1706.400560. V by slices parallel to the cap, no kernel, also below the depth r where a ball that deep still touches a wall that turns about the axis, each part that meets at the axis by itself. The pin refuses it, and scx refuses its NURBS twin.
   row PF7124
   mode sample
   param L 10.0
@@ -1637,11 +1638,10 @@ point arc9_root_vertex
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":1,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 1706.40056 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_root_vertex_nurbs
-  note NURBS twin of arc9_root_vertex: Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
+  note NURBS twin of arc9_root_vertex: Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. The pin refuses them. Failure: scx refuses them here and builds the plain body.
   row PF7124
   mode sample
   param L 10.0
@@ -1664,7 +1664,9 @@ point arc9_root_vertex_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":1,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"geom_end_plane","node":1,"outcome":"geom_end_plane","rank":0,"volume":null}
+  twin scx PF7124 verdict right=analytic
+  equivalence required the images are the same faces, so the swept and rounded solid is one
 
 point arc9_hole_vertex
   note Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis: 1706.469017, the untwisted body's 1706.468221 and the corner's 0.000796 by slices parallel to the cap, no kernel in either, the same to 1e-6 at two step sizes. The pin builds them on a body that counts the tip's part negative.
@@ -1742,7 +1744,7 @@ point arc9_all
   scx {"area":null,"kind":"refused","name":"trace_offset_collapses","node":1,"outcome":"trace_offset_collapses","rank":0,"volume":null}
 
 point arc9_all_nurbs
-  note NURBS twin of arc9_all: Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
+  note NURBS twin of arc9_all: every edge along the path and on the caps, the tip past the bend's axis. Measured, not judged: scx's volume is 5.1e-5 below a value by slices (1702.763745) whose correction at the roots and the hole is only estimated. The pin refuses it, and scx refuses the plain body.
   row PF7124
   mode sample
   param L 10.0
@@ -1765,7 +1767,10 @@ point arc9_all_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
+  scx {"area":1287.5038503984313,"edges":238,"faces":106,"outcome":"warned","rank":3,"vertices":135,"volume":1702.7636943132359}
+  undecided scx
+  twin scx PF7124 verdict right=undecided
+  equivalence required the images are the same faces, so the swept and rounded solid is one
 
 point arc30_caps
   note Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them, 5685.4947.

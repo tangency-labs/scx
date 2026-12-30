@@ -15,7 +15,9 @@
 //! end is a bite's, hollow and at a corner: a bulging one carried on past its corner runs through the part, and
 //! where the blend ends there is the run-out's to say ([`crate::runout`]). No wall at an end of the
 //! picked edge turns out past it (row `PF9226`): `F` would lie partly beyond the edge's end, where the
-//! blend stops, and taking all of it would run the blend on along the part. Every wall
+//! blend stops, and taking all of it would run the blend on along the part. Nor does the edge go on
+//! past an opening at its end (row `PF12131`, [`Column::goes_on`]): the top is the other piece's too,
+//! which nobody picked. Every wall
 //! round `F` is a plane, a cylinder or a cone, square to `F` or leaning (row `PF8743`), and at
 //! every corner of `F` one edge runs down into the part and out of the blend's solid. The material
 //! under `F` is then the column on `F`, and what of it the blend takes is joined to nothing beside
@@ -67,7 +69,7 @@ use crate::crease::{CreaseError, Lone, Nets, Under};
 use crate::flat::read_as;
 use crate::insert::reported;
 use crate::keep_features::{carry_made, operand_origins};
-use crate::past_opening::faces_at;
+use crate::past_opening::{faces_at, pay};
 use crate::{
     BlendAsk, BlendOptions, Blended, CornerChoice, EdgeOverflow, InsertError, MadeBlend, MadeFace,
     Size, TurnChoice,
@@ -130,7 +132,11 @@ pub(crate) fn find(
                 if keeps && ask.section == Section::Circle && col.faces_an_edge(body) {
                     continue;
                 }
-                found = col.taken(body, (i, ask), &picked, &mut budget, cx)?;
+                let taken = col.taken(body, (i, ask), &picked, &mut budget, cx);
+                if taken.is_err() {
+                    cx.scratch.note_unreported(budget.used());
+                }
+                found = taken?;
                 if found.is_some() {
                     break 'picks;
                 }
@@ -498,6 +504,9 @@ impl Column {
         let Some(along) = self.within(body, &blend, tol) else {
             return Ok(None);
         };
+        if self.goes_on(body, &blend, tol, budget, cx)? {
+            return Ok(None);
+        }
         if !read(
             body,
             self.others.iter().map(|(_, f)| *f),
@@ -786,6 +795,55 @@ impl Column {
         Some(along)
     }
 
+    /// Whether the picked edge goes on past an opening at its end (row `PF12131`): the top has
+    /// another straight edge that faces out as it does, on its line or set back from it, or
+    /// another arc of its circle. All of the top is then not the picked piece's to take.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each edge of the top is paid for before it is read.
+    fn goes_on(
+        &self,
+        body: &Brep,
+        blend: &Lone,
+        tol: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Some(top) = body.face(self.top) else {
+            return Ok(false);
+        };
+        // the outline runs one way round: an edge that faces out as the picked one runs its way
+        let mut runs: Vec<(EdgeId, Vec3)> = Vec::new();
+        for u in top.loops().flat_map(scx_brep::Loop::uses) {
+            pay(1, budget, cx)?;
+            let e = u.edge();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if !blend.is_turned() {
+                if matches!(curve, Curve::Line(_)) {
+                    runs.push((e.id(), u.end().point() - u.start().point()));
+                }
+            } else if e.id() != self.edge && matches!(curve, Curve::Circle(_)) {
+                let on = [0.0, 0.5, 1.0].iter().all(|t| {
+                    let at = blend.place(self.top, curve.point(interval.evaluate(*t)));
+                    at.is_some_and(|at| at.in_mm.mag() <= tol)
+                });
+                if on {
+                    return Ok(true);
+                }
+            }
+        }
+        let own = runs.iter().find(|(e, _)| *e == self.edge);
+        let Some(d) = own.and_then(|(_, d)| crate::crease::unit(*d)) else {
+            return Ok(false);
+        };
+        Ok(runs
+            .iter()
+            .any(|(e, run)| *e != self.edge && run.dot(d) > tol && run.cross(d).length() <= tol))
+    }
+
     /// Whether the blend passes over a bite beside the top that another pick ends on: its foot
     /// lies further in than the bite's wall reaches. The two picks are then one blend over the
     /// bite as if it were cut after it ([`crate::past_opening`]), not two each up to its wall.
@@ -934,9 +992,9 @@ pub(crate) fn build(
     let edge = found.edge;
     let failed = |cause: CreaseError| cause.or(|cause| InsertError::FaceUsedUp { edge, cause });
     let mut budget = cx.budget();
-    let (tool, band) = found
-        .blend
-        .region(body, found.span, &mut budget, cx)
+    let region = found.blend.region(body, found.span, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let (tool, band) = region
         .map_err(failed)?
         .ok_or_else(|| failed(CreaseError::NoRound))?;
     let within = boolean(body, &tool, BooleanOp::Intersect, cx)
@@ -965,7 +1023,6 @@ pub(crate) fn build(
         .ok_or_else(|| failed(CreaseError::NoRound))?;
     let cut = boolean(body, &piece, BooleanOp::Subtract, cx)
         .map_err(|e| failed(CreaseError::Boolean(e)))?;
-    cx.scratch.note_charged(budget.used());
     let mut work = found.work + budget.used() + within.report.work + cut.report.work;
     let faces: BTreeSet<FaceId> = bands.iter().flat_map(|b| made_from(&cut, *b)).collect();
     let definition = found
@@ -1118,6 +1175,69 @@ mod tests {
     }
 
     /// A sliver between two flat walls under an arc of radius 50, its top gone under a round of 3.
+    /// A plate 4 deep, a bore through it beside its edge, and a chamfer of 5.25 on the longer piece: the top
+    /// is shared, so nothing is found. What was read is told whether the read ends, runs out at any grant or
+    /// is stopped where it goes round the top.
+    #[test]
+    fn what_a_look_that_ends_early_read_is_told() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::error::ErrorKind;
+
+        use crate::past_opening::tests::{fail_after, steps};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = {
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let plate = scx_make::block(&Frame::WORLD, [15.0, 4.0, 10.0].map(mm), cx).unwrap();
+            let at = Frame::new(Point3::new(5.0, 1.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let bore = scx_make::cylinder(&at, mm(2.125), mm(20.0), cx).unwrap();
+            boolean(&plate.body, &bore.body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        };
+        let right = |e: &scx_brep::Edge<'_>| {
+            let ends = [e.start().point(), e.end().point()];
+            let (low, high) = (ends[0].x.min(ends[1].x), ends[0].x.max(ends[1].x));
+            ends.iter().all(|p| p.y.abs() < 1e-9 && p.z > 9.0) && low > 5.0 && high > 14.0
+        };
+        let asks = [BlendAsk {
+            edges: vec![body.edges().find(right).unwrap().id()],
+            size: Size::Chamfer(crate::Chamfer::Equal(mm(5.25))),
+            section: Section::Chord,
+        }];
+        let look = |settings: &Settings, stop: &Stop| {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+            let found = find(&body, &asks, &BlendOptions::default(), &mut cx);
+            let found = found.map(|f| f.is_some()).map_err(|e| e.kind());
+            (found, scratch.charged() + scratch.unreported())
+        };
+        let open = Settings::new();
+        let (found, all) = look(&open, &Stop::new());
+        assert_eq!(found, Ok(false));
+        assert!(all > 2, "{all}");
+        for grant in 0..all {
+            let (found, told) = look(&Settings::new().with_budget(grant), &Stop::new());
+            assert_eq!(found, Err(ErrorKind::Exhausted), "{grant}");
+            assert!(
+                told > grant && told <= all,
+                "{told} of {all}, given {grant}"
+            );
+        }
+        let stop = Stop::new();
+        let round = steps(&stop, "pay", || {
+            assert!(look(&open, &stop).0.is_ok());
+        });
+        assert!(round > 0);
+        let stop = Stop::new();
+        let _last = fail_after(&stop, ("pay", round - 1));
+        let (found, told) = look(&open, &stop);
+        assert_eq!(found, Err(ErrorKind::Cancelled));
+        assert!(told > 0 && told <= all, "{told} of {all}");
+    }
+
     /// The blend's solid stopped short within it is refused by name: an end of it bounds the piece.
     #[test]
     fn a_blend_stopped_short_of_the_column_is_refused_by_name() {

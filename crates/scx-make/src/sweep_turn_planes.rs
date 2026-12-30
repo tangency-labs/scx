@@ -46,6 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -56,7 +57,7 @@ use scx_surface::{Plane, Surface};
 use crate::assembly::Assembly;
 use crate::error::MakeError;
 use crate::face::{Bound, face as face_on};
-use crate::sweep_selected::{turned_patch, turned_piece};
+use crate::sweep_selected::{settled, turned_patch, turned_piece};
 use crate::sweep_solid::{
     Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
 };
@@ -90,6 +91,22 @@ pub(crate) fn turn(
     misfit: FaceId,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, SweepSolidError> {
+    settled(cx, |budget, cx| {
+        turned(body, origin, k, angle, misfit, cx, budget)
+    })
+    .map(|(swept, _)| swept)
+}
+
+/// [`turn`], its walls' proofs on `budget`.
+fn turned(
+    body: &Brep,
+    origin: Point3,
+    k: Vec3,
+    angle: f64,
+    misfit: FaceId,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Swept, SweepSolidError> {
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
@@ -122,7 +139,7 @@ pub(crate) fn turn(
     let mut pieces: Vec<Brep> = Vec::new();
     for (face, n, m) in loose {
         for region in front_pieces(face, n, origin, m, cx)? {
-            pieces.push(sheet_piece(face, n, region, origin, k, angle, cx)?);
+            pieces.push(sheet_piece(face, n, region, origin, k, angle, cx, budget)?);
         }
     }
     // The front, joined along the stretches of edges its faces and pieces share into
@@ -149,9 +166,9 @@ pub(crate) fn turn(
                 if let [(one, s)] = sub[..] {
                     // alone: its walls on the sheet's edges, so a wall it shares with a
                     // neighbouring sub-patch is that one's record
-                    pieces.push(turned_piece(one, origin, k, angle, s, cx)?);
+                    pieces.push(turned_piece(one, origin, k, angle, s, cx, budget)?);
                 } else {
-                    pieces.push(turned_patch(&sub, origin, k, angle, cx)?);
+                    pieces.push(turned_patch(&sub, origin, k, angle, cx, budget)?);
                 }
             }
         }
@@ -321,6 +338,7 @@ fn sheet_piece(
     k: Vec3,
     angle: f64,
     cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Brep, SweepSolidError> {
     let frame = face_frame(face, n)?;
     let sheet = face_on(
@@ -331,7 +349,7 @@ fn sheet_piece(
     let piece = sheet.body.faces().next().ok_or(SweepSolidError::Defect {
         why: "a front piece's sheet has no face",
     })?;
-    turned_piece(piece, origin, k, angle, 1.0, cx)
+    turned_piece(piece, origin, k, angle, 1.0, cx, budget)
 }
 
 /// The parameter of `x` on the straight edge `e`, from its start (0) to its end (1).

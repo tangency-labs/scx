@@ -1207,9 +1207,8 @@ pub(crate) fn staged(
 }
 
 /// The faces of `made` that are left of the `hairs` ([`Closings::hairs`]) of the move of `asks`, each with its
-/// hair, if each corner of them stands on its planes. A hair wider at one end than at the other may be two
-/// resolutions wide at the narrow one, and the join draws an edge that short into one corner. That is off one of
-/// the walls by up to 1.4 resolutions, and no record says so (row PF11477).
+/// hair, if each corner of them stands on its planes. The join draws an edge no longer than the resolution into
+/// one corner. Where that is off one of the walls by more than the resolution, no record says so (row PF11477).
 ///
 /// # Errors
 ///
@@ -1839,7 +1838,7 @@ fn stands_unnamed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use core::f64::consts::TAU;
@@ -1948,19 +1947,36 @@ mod tests {
             assert_eq!(e.unwrap_err(), OffsetError::Exhausted, "{limit} of {work}");
             assert!(short.used() <= limit + most as u64, "{limit} of {work}");
         }
+        // set by another thread while it is asked again and again: whenever that thread gets its turn,
+        // it falls inside one nearly always
         let heard = (0..20_000_u32).any(|i| {
-            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
-            let mut budget = Budget::unlimited();
-            let got = std::thread::scope(|s| {
-                s.spawn(|| {
-                    start.wait();
-                    (0..i).for_each(|_| core::hint::spin_loop());
-                    stop.set();
+            let stop = Stop::new();
+            let (got, spent) = std::thread::scope(|s| {
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..i).for_each(|_| core::hint::spin_loop());
+                        halt.set();
+                    }
                 });
-                start.wait();
-                f(&mut budget, &stop)
+                let mut tell = Some(tell);
+                loop {
+                    let late = stop.is_set();
+                    let mut budget = Budget::unlimited();
+                    let got = f(&mut budget, &stop);
+                    if got.is_err() {
+                        assert!(tell.is_none(), "failed with no stop set");
+                        break (got, budget.used());
+                    }
+                    assert!(!late, "a stop set before the answer was not heard");
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
+                }
             });
-            let spent = budget.used();
             matches!(got, Err(OffsetError::Stopped)) && spent > work / 8 && spent < work
         });
         assert!(heard, "no stop was heard while {work} were read");
@@ -2153,18 +2169,18 @@ mod tests {
 
     /// What reading the plane of a face on a net takes, each part counted by itself.
     #[derive(Debug, Clone, Copy)]
-    struct Told {
+    pub(crate) struct Told {
         /// Its sides and the stored points of their pcurves.
-        outline: u64,
+        pub(crate) outline: u64,
         /// The enclosures that find the box of its trim.
-        parts: u64,
+        pub(crate) parts: u64,
         /// What tells whether it runs on past the net.
-        reach: u64,
+        pub(crate) reach: u64,
         poles: u64,
     }
 
     impl Told {
-        fn of(f: Face<'_>) -> Self {
+        pub(crate) fn of(f: Face<'_>) -> Self {
             let Surface::Nurbs(net) = f.surface() else {
                 panic!("no net")
             };
@@ -2191,14 +2207,14 @@ mod tests {
         }
 
         /// By [`outward_flat`].
-        fn hair(&self) -> u64 {
+        pub(crate) fn hair(&self) -> u64 {
             self.walk() + self.reach
         }
     }
 
     /// `b`, every face on a net, with the pcurve of the first of the four sides of its wall `id` a spline of `n` points
     /// on the same line; the net is 2 by 2. No plane is left, whose check would read the boxes.
-    fn long_trim(b: &Brep, id: FaceId, n: u32) -> Brep {
+    pub(crate) fn long_trim(b: &Brep, id: FaceId, n: u32) -> Brep {
         let wall = b.face(id).unwrap();
         let Surface::Nurbs(net) = wall.surface() else {
             panic!("no net")

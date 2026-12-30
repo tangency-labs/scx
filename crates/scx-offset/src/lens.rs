@@ -707,9 +707,17 @@ fn plane_lens(
     let mut gone = |top: Top, pair: [FaceId; 2]| {
         let before = top(body, pair, &[], n).map(|t| t - level);
         let over = top(body, pair, asks, n).map(|t| t - height);
-        let (Some(before), Some(over)) = (before.filter(|t| *t > tol), over) else {
+        let (Some(before), Some(over)) = (before.filter(|t| *t > 0.0), over) else {
             return Ok(false);
         };
+        // What an earlier move left a hair wide is a face as any other (D190), if the move brings the meet
+        // down on it; one that it does not come nearer to is not this move's to take.
+        if before <= tol {
+            let rounding = body.resolution().zone().mm() - end.thin(budget, stop)?;
+            if before <= rounding || before - over <= rounding {
+                return Ok(false);
+            }
+        }
         if over <= 0.0 || over > tol {
             return Ok(over <= 0.0);
         }

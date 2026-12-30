@@ -31,17 +31,13 @@ use super::{
     item_name, point,
 };
 use crate::products::{LackingUses, LeftOutUse, ProductTree};
-use crate::turned::{Turn, Written};
+use crate::turned::{Turn, Written, alike};
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
 
 /// The coordinate, on each axis of what is placed, of its notional solid's centre.
 const CENTRE: f64 = 10.0;
-
-/// How far from square, or from one length, the images of a placement's axes may be, relatively,
-/// for it to scale every area alike.
-const SIMILAR: f64 = 1e-9;
 
 /// How far a place in an assembly may be off by rounding, for each millimetre the assembly and what
 /// it places stand from the file's origin: the reader has their places there, and this one is
@@ -492,16 +488,7 @@ impl Sum {
     /// These bodies moved by `map`, which may be off by `written`; `None` for a map that does not
     /// scale every direction alike, which gives no area from the area alone.
     fn moved(&self, map: &Affine, written: Written) -> Option<Self> {
-        let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array()));
-        let scale = (x + y + z) / 3.0;
-        let even = |l: f64| (l - scale).abs() <= SIMILAR * scale;
-        let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= SIMILAR * scale * scale;
-        let (ax, ay, az) = (map.x_axis(), map.y_axis(), map.z_axis());
-        if !(map.is_finite() && scale > 0.0 && even(x) && even(y) && even(z))
-            || !(square(ax, ay) && square(ay, az) && square(az, ax))
-        {
-            return None;
-        }
+        let scale = alike(map)?;
         let (by_area, by_volume) = (scale * scale, scale * scale * scale);
         let centre = |sum: [f64; 3], w: f64, by: f64| {
             let [x, y, z] = sum;

@@ -270,6 +270,13 @@ fn what_cannot_be_rounded_is_refused_by_cause() {
     let (a, b) = (ids[0], ids[1]);
     assert_eq!(refused(&sys, a, a, 5.0), FilletRefusal::SameLine);
     assert_eq!(refused(&sys, a, 99, 5.0), FilletRefusal::NotLines);
+    // Lines by name, of points that are not there.
+    for first in [sys.points.len() - 1, sys.points.len(), usize::MAX] {
+        let mut sys = sys.clone();
+        sys.curves[b].first = first;
+        assert_eq!(refused(&sys, a, b, 5.0), FilletRefusal::NotLines);
+        assert_eq!(refused(&sys, b, a, 5.0), FilletRefusal::NotLines);
+    }
     // 80 mm of the second line is all of it.
     assert!(matches!(
         refused(&sys, a, b, 80.0),

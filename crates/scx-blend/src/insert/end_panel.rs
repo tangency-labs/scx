@@ -656,6 +656,7 @@ impl Insert<'_> {
         &mut self,
         panel: &Panel,
         doc: Document,
+        budget: &mut Budget,
     ) -> Result<(FaceId, FaceId), InsertError> {
         let Panel {
             face,
@@ -689,7 +690,7 @@ impl Insert<'_> {
             if at(i).ok_or_else(bad)?.distance(at(j).ok_or_else(bad)?) > self.tol {
                 return Err(bad());
             }
-            self.merge_vertex(j, i)?;
+            self.merge_vertex(j, i, budget)?;
         }
         // Walk from the start of the old section. The loop now
         // reads A0 A1 A2 side B0 B1 B2 side. A1 and B1 form the

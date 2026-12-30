@@ -40,7 +40,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_offset::{Join, shell};
+use scx_offset::{Join, OffsetError, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -615,4 +615,78 @@ fn a_nurbs_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_for
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// #652: the ends of the lens are merged, and a pcurve fitted where the column is a net, on the
+/// shell's own balance: a list of runs of another point there is in its report run for run, one unit
+/// short ends it as a spent budget, and what it had spent is noted.
+#[test]
+fn the_runs_at_a_lens_and_its_fit_are_in_the_shells_work() {
+    const RUNS: u32 = 40_000;
+    let run = |i: u32| {
+        let wall = |x: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_surface::Cylinder::new(f, mm(r), scx_num::frame::Sense::Forward).unwrap()
+        };
+        let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+        scx_brep::CrossingRun::new(Point3::new(1.0, 2.0, 3.0), walls, mm(1e-4)).unwrap()
+    };
+    let runs: Vec<_> = (1..=RUNS).map(run).collect();
+    let shelled = |b: &Brep, grant: u64| {
+        // a net stays one: read as its cylinder it would need no fit
+        let settings = Settings::new().with_budget(grant);
+        let settings = settings.with_geometry_promotion_disabled(true);
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(b, &[top(b)], mm(-1.1), Join::Extend, &mut cx);
+        let noted = scratch.charged() + scratch.unreported();
+        (made.map(|d| d.report.work), noted)
+    };
+    let (big, r) = (3.3, 4.3);
+    let bodies = [part(big, r), nurbs_part(big, r), nurbs_rim_part(big, r)];
+    for (k, b) in bodies.iter().enumerate() {
+        // the lens's ends: on the top, where the boss crosses the round's tangent edge
+        let ends: Vec<_> = b
+            .vertices()
+            .filter(|v| {
+                let (p, y) = (v.point(), 7.15 - big);
+                let out = ((p.x - 16.5) * (p.x - 16.5) + p.y * p.y).sqrt();
+                (p.z - 11.0).abs() < 1e-6 && (p.y - y).abs() < 1e-6 && (out - r).abs() < 1e-6
+            })
+            .map(scx_brep::Vertex::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        let mut d = b.edit();
+        for v in ends {
+            let runs = runs.iter().copied().collect();
+            d.vertex_mut(v).unwrap().set_crossing_runs(runs);
+        }
+        let long = d.finish(&Document::default()).unwrap().0;
+        let (plain, few) = shelled(b, u64::MAX);
+        let (whole, many) = shelled(&long, u64::MAX);
+        // the cylinder's shell is built, a net's refused past the lens: its work is noted all the same
+        assert_eq!(whole.is_ok(), k == 0, "{k}: {whole:?}");
+        if let (Ok(plain), Ok(whole)) = (&plain, &whole) {
+            assert_eq!(*whole, plain + u64::from(RUNS));
+        } else {
+            assert_eq!((&plain, many), (&whole, few + u64::from(RUNS)), "{k}");
+        }
+        // the least grant that is enough is the lens's own: past the runs, whatever the other steps
+        // take; every one below it is a spent budget
+        let (mut short, mut enough) = (u64::from(RUNS), 2 * u64::from(RUNS));
+        assert_eq!(shelled(&long, enough).0, whole, "{k}");
+        while enough - short > 1 {
+            let grant = short + (enough - short) / 2;
+            let got = shelled(&long, grant).0;
+            if got == whole {
+                enough = grant;
+            } else {
+                assert_eq!(got, Err(OffsetError::Exhausted), "{k} {grant}");
+                short = grant;
+            }
+        }
+        let (ended, noted) = shelled(&long, short);
+        assert_eq!(ended, Err(OffsetError::Exhausted), "{k}");
+        assert!(noted >= enough, "{k}: {noted} of {enough}");
+    }
 }

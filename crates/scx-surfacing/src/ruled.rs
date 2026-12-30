@@ -34,6 +34,7 @@
 //! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved`, `halved_to` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal; `follow`'s rounds and `knots_for`, by Boehm insertion |
 //! | `followed`, `far_curves` with `close`, `rational_basis` (#40705) | [`follow`] (Sampled): banded, one strip at a time, more knots beside the edge's own than elsewhere |
 //! | `far_curves` faired, `chosen`'s smoother strip where one that follows folds or crosses itself | not ported: that strip is not as wide as asked and nothing says so. Refused: [`StripRefusal::Folds`], [`StripRefusal::CrossesItself`] |
+//! | `fold_limit` (#41196): the widest strip and where, a note on a strip that is built | [`fold_measured`]: the same two values for a strip that is refused, from the edge's bend itself |
 //! | `turns_back` (#42061), `crossed_face_loops` | [`clear`]: a flat strip's rows and outline, a strip along one direction by its edge seen along it, any other by samples ([`Owed::RuledStripClear`]) |
 //! | `Joint::new`, `side`, `corner_faces`, `Strip::face`, `revolved`, `polygon`, `face_of` | `joint`, `Joint::side`, `corner_faces`, `strip_face` over the core makers (whole) |
 //! | `sheet_of` (SMLib stitching) | [`scx_stitch::stitch`] with [`Want::Sheets`] |
@@ -47,6 +48,7 @@
 
 mod clear;
 mod follow;
+mod room;
 
 use core::fmt;
 use std::sync::Arc;
@@ -71,6 +73,8 @@ use scx_planar::{Polycurve, Region, Segment};
 use scx_stitch::{NoItems, StitchError, Want, stitch};
 use scx_surface::Surface;
 
+pub use room::{MeasuredFold, fold_measured};
+
 /// Samples along an edge when classifying its strip (the pin's `SAMPLES`).
 const SAMPLES: usize = 16;
 /// Samples in each span of a net edge, or of the net beside an edge, when classifying its strip.
@@ -84,6 +88,8 @@ pub const MAX_FREE: usize = 8192;
 /// Closeness samples inside each knot span where a close far curve is fitted (the pin's
 /// `CLOSE_PER_SPAN`).
 const CLOSE_PER_SPAN: usize = 6;
+/// A strip is narrower than this, a kilometre (the pin's `1e6` mm).
+const WIDEST: f64 = 1e6;
 
 /// The direction a strip leaves its edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,7 +225,8 @@ pub enum StripRefusal {
         tol: f64,
     },
     /// A strip folds over itself: its far edge runs against its edge, so its rulings
-    /// cross before they end (try a shorter distance or a smaller angle).
+    /// cross before they end (try a shorter distance or a smaller angle; [`fold_measured`]
+    /// measures where, and how wide a strip fits there).
     Folds {
         /// The strip's place in the chain.
         strip: usize,
@@ -460,75 +467,66 @@ pub struct Ruled {
 /// [`StripRefusal::Edges`] for none or too many, [`StripRefusal::NotAnEdge`],
 /// [`StripRefusal::Branches`] where three edge ends meet, [`StripRefusal::NotOneChain`].
 pub fn chain(body: &Brep, edges: &[EdgeId]) -> Result<(Vec<(EdgeId, bool)>, bool), StripError> {
+    chained(body, edges, &mut Budget::unlimited(), &Stop::new())
+}
+
+/// [`chain`], paid for before the edges are read: once each to tell the repeated ones apart, for
+/// their ends, for an open one and along the chain.
+fn chained(
+    body: &Brep,
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<(EdgeId, bool)>, bool), StripError> {
     if edges.is_empty() || edges.len() > 10_000 {
         return refused(StripRefusal::Edges(edges.len()));
     }
-    let ends = |e: EdgeId| -> Result<[VertexId; 2], StripError> {
+    follow::pay_list(4 * edges.len(), budget, stop)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pool: Vec<(EdgeId, [VertexId; 2])> = Vec::new();
+    for &e in edges.iter().filter(|e| seen.insert(**e)) {
         let edge = body
             .edge(e)
             .ok_or(StripError::Refused(StripRefusal::NotAnEdge(e)))?;
         if matches!(edge.shape(), EdgeShape::Collapsed) {
             return refused(StripRefusal::NotAnEdge(e));
         }
-        Ok([edge.start().id(), edge.end().id()])
-    };
-    let mut pool: Vec<EdgeId> = Vec::new();
-    for &e in edges {
-        if !pool.contains(&e) {
-            pool.push(e);
+        pool.push((e, [edge.start().id(), edge.end().id()]));
+    }
+    // the edges that end at each vertex, in the order given: a ring twice at its one
+    let mut at_vertex: std::collections::BTreeMap<VertexId, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (k, (_, ends)) in pool.iter().enumerate() {
+        for v in ends {
+            at_vertex.entry(*v).or_default().push(k);
         }
     }
-    let mut uses: std::collections::BTreeMap<VertexId, usize> = std::collections::BTreeMap::new();
-    for &e in &pool {
-        for v in ends(e)? {
-            *uses.entry(v).or_default() += 1;
-        }
-    }
-    if let Some((&v, _)) = uses.iter().find(|(_, n)| **n > 2) {
+    if let Some((&v, _)) = at_vertex.iter().find(|(_, of)| of.len() > 2) {
         return refused(StripRefusal::Branches(v));
     }
-    let mut open_end = None;
-    for &e in &pool {
-        if let Some(v) = ends(e)?.into_iter().find(|v| uses.get(v) == Some(&1)) {
-            open_end = Some(v);
+    let open = pool.iter().enumerate().find_map(|(k, (_, ends))| {
+        let alone = |v: &VertexId| at_vertex.get(v).is_some_and(|of| of.len() == 1);
+        ends.iter().position(alone).map(|side| (k, side == 0))
+    });
+    let closed = open.is_none();
+    let mut next = Some(open.unwrap_or((pool.len() - 1, true)));
+    let mut used = vec![false; pool.len()];
+    let mut out = Vec::with_capacity(pool.len());
+    while let Some((k, forward)) = next {
+        let (Some(&(e, [a, z])), Some(used_up)) = (pool.get(k), used.get_mut(k)) else {
             break;
-        }
+        };
+        *used_up = true;
+        out.push((e, forward));
+        let at = if forward { z } else { a };
+        next = at_vertex
+            .get(&at)
+            .into_iter()
+            .flatten()
+            .find(|&&k| used.get(k) == Some(&false))
+            .map(|&k| (k, pool.get(k).is_some_and(|(_, ends)| ends[0] == at)));
     }
-    let (first, closed) = if let Some(v) = open_end {
-        let mut k = None;
-        for (i, &e) in pool.iter().enumerate() {
-            if ends(e)?.contains(&v) {
-                k = Some(i);
-                break;
-            }
-        }
-        let e = pool.remove(k.ok_or(StripError::Refused(StripRefusal::NotOneChain))?);
-        ((e, ends(e)?[0] == v), false)
-    } else {
-        let e = pool
-            .pop()
-            .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
-        ((e, true), true)
-    };
-    let head = |(e, forward): (EdgeId, bool)| ends(e).map(|x| if forward { x[1] } else { x[0] });
-    let start = ends(first.0).map(|x| if first.1 { x[0] } else { x[1] })?;
-    let mut at = head(first)?;
-    let mut out = vec![first];
-    while !(closed && at == start) {
-        let mut k = None;
-        for (i, &e) in pool.iter().enumerate() {
-            if ends(e)?.contains(&at) {
-                k = Some(i);
-                break;
-            }
-        }
-        let Some(k) = k else { break };
-        let e = pool.remove(k);
-        let link = (e, ends(e)?[0] == at);
-        at = head(link)?;
-        out.push(link);
-    }
-    if !pool.is_empty() {
+    if out.len() < pool.len() {
         return refused(StripRefusal::NotOneChain);
     }
     Ok((out, closed))
@@ -625,9 +623,21 @@ impl Edge<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Reading, StripError> {
-        let e = self.id;
         let (p, der) =
-            point_tangent(base, f).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
+            point_tangent(base, f).ok_or(StripError::Refused(StripRefusal::NoTangent(self.id)))?;
+        self.read(p, der, field, budget, stop)
+    }
+
+    /// The reading at the point `p` of the edge, which runs along `der` there.
+    fn read(
+        &self,
+        p: Point3,
+        der: Vec3,
+        field: &Field,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Reading, StripError> {
+        let e = self.id;
         let tan = unit(der).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
         let n = face_normal_at(self.body, self.face, p, budget, stop)?
             .and_then(unit)
@@ -857,12 +867,18 @@ fn sampled(
     })
 }
 
-/// The edge's exact NURBS form over its interval, run along the chain.
+/// An edge's form along the chain, its curve and the curve's interval.
+type Form = (NurbsCurve<3>, Curve, Extent1d);
+
+/// The edge's exact NURBS form over its interval, run along the chain: a net's numbers are paid for
+/// before they are cut, copied and turned round.
 fn base_form(
     body: &Brep,
     e: EdgeId,
     forward: bool,
-) -> Result<(NurbsCurve<3>, Curve, Extent1d), StripError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Form, StripError> {
     let edge = body
         .edge(e)
         .ok_or(StripError::Refused(StripRefusal::NotAnEdge(e)))?;
@@ -872,6 +888,12 @@ fn base_form(
     if matches!(curve, Curve::Parabola(_)) {
         return Err(StripError::Unsupported(StripUnsupported::Curve(e)));
     }
+    let numbers = match curve {
+        Curve::Nurbs(c) => c.knots().len() + 4 * c.points().len(),
+        // a few arcs at most
+        _ => 1,
+    };
+    follow::pay_list(3 * numbers, budget, stop)?;
     let form = curve
         .nurbs_over(*interval)
         .map_err(|_| StripError::Unsupported(StripUnsupported::Curve(e)))?;
@@ -1599,8 +1621,7 @@ struct Plan {
 
 fn checked(r: &RuledStrip) -> Result<Rulings, StripError> {
     let d = r.distance;
-    // the pin's 1e6 mm: a strip no longer than a kilometre
-    if !(d.is_finite() && d > 0.0 && d < 1e6) {
+    if !(d.is_finite() && d > 0.0 && d < WIDEST) {
         return refused(StripRefusal::Distance(d));
     }
     let direction = |v: Vec3| {
@@ -1649,6 +1670,229 @@ fn plan(
     made
 }
 
+/// A chain of edges, each one's form run along the chain, and the face beside it.
+struct Beside<'b> {
+    chain: Vec<(EdgeId, bool)>,
+    closed: bool,
+    forms: Vec<Form>,
+    sides: Vec<Edge<'b>>,
+}
+
+/// The chain of `edges` and the face the directions are taken from beside each: `face` where the
+/// edge borders it ([`RuledStrip::face`]).
+fn beside<'b>(
+    body: &'b Brep,
+    edges: &[EdgeId],
+    face: Option<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Beside<'b>, StripError> {
+    let (chain, closed) = chained(body, edges, budget, stop)?;
+    let mut picks = Picks::of(body, &chain, closed, face, budget, stop)?;
+    let mut forms = Vec::with_capacity(chain.len());
+    for &(e, forward) in &chain {
+        forms.push(base_form(body, e, forward, budget, stop)?);
+    }
+    picks.carry(
+        None,
+        &mut |j, _, _| Ok(forms.get(j).and_then(ends_of)),
+        budget,
+        stop,
+    )?;
+    let sides = (0..chain.len())
+        .map(|j| picks.side(j))
+        .collect::<Result<_, _>>()?;
+    Ok(Beside {
+        chain,
+        closed,
+        forms,
+        sides,
+    })
+}
+
+/// The points a form starts and ends at.
+fn ends_of((form, ..): &Form) -> Option<[Point3; 2]> {
+    Some([point(form, 0.0)?, point(form, 1.0)?])
+}
+
+/// The faces beside each edge of a chain and the one chosen among them.
+struct Picks<'b, 'c> {
+    body: &'b Brep,
+    chain: &'c [(EdgeId, bool)],
+    closed: bool,
+    /// The faces beside each edge, and whether each one's loop runs it the chain's way.
+    around: Vec<Vec<(FaceId, bool)>>,
+    chosen: Vec<Option<usize>>,
+}
+
+impl<'b, 'c> Picks<'b, 'c> {
+    /// `face` beside each edge that borders it; where none does, the face beside most of the chain.
+    fn of(
+        body: &'b Brep,
+        chain: &'c [(EdgeId, bool)],
+        closed: bool,
+        face: Option<FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, StripError> {
+        let mut around: Vec<Vec<(FaceId, bool)>> = Vec::with_capacity(chain.len());
+        for &(e, forward) in chain {
+            let edge = body
+                .edge(e)
+                .ok_or(StripError::Refused(StripRefusal::NotAnEdge(e)))?;
+            // read here, counted and compared
+            follow::pay_list(3 * edge.fins().len(), budget, stop)?;
+            around.push(
+                edge.fins()
+                    .map(|fin| (fin.face, (fin.sense == Sense::Forward) == forward))
+                    .collect(),
+            );
+        }
+        let mut chosen: Vec<Option<usize>> = around
+            .iter()
+            .map(|list| list.iter().position(|(f, _)| Some(*f) == face))
+            .collect();
+        if chosen.iter().all(Option::is_none) {
+            let mut count: std::collections::BTreeMap<FaceId, usize> =
+                std::collections::BTreeMap::new();
+            for (f, _) in around.iter().flatten() {
+                *count.entry(*f).or_default() += 1;
+            }
+            chosen = around
+                .iter()
+                .map(|list| {
+                    (0..list.len()).max_by_key(|k| {
+                        list.get(*k).map(|(f, _)| {
+                            (count.get(f).copied().unwrap_or(0), core::cmp::Reverse(*f))
+                        })
+                    })
+                })
+                .collect();
+        }
+        Ok(Self {
+            body,
+            chain,
+            closed,
+            around,
+            chosen,
+        })
+    }
+
+    /// The edges before and after edge `j`.
+    fn neighbours(&self, j: usize) -> [Option<usize>; 2] {
+        let n = self.chain.len();
+        [
+            j.checked_sub(1).or_else(|| self.closed.then(|| n - 1)),
+            (j + 1 < n)
+                .then_some(j + 1)
+                .or_else(|| self.closed.then_some(0)),
+        ]
+    }
+
+    /// Carries the choice on from a chosen neighbour across the vertex they share, to the face whose
+    /// normal agrees best; `ends` gives the points an edge starts and ends at.
+    ///
+    /// Round after round along the chain, each edge asked again only once a neighbour was chosen
+    /// since: nothing else changes what it finds. Done at once when edge `only` has its face.
+    fn carry(
+        &mut self,
+        only: Option<usize>,
+        ends: &mut impl FnMut(usize, &mut Budget, &Stop) -> Result<Option<[Point3; 2]>, StripError>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StripError> {
+        follow::pay_list(self.chosen.len(), budget, stop)?;
+        let is_open = |chosen: &[Option<usize>], j: usize| chosen.get(j) == Some(&None);
+        let mut round: std::collections::BTreeSet<usize> = (0..self.chosen.len())
+            .filter(|&j| is_open(&self.chosen, j))
+            .filter(|&j| {
+                let known = |k: usize| !is_open(&self.chosen, k);
+                self.neighbours(j).into_iter().flatten().any(known)
+            })
+            .collect();
+        let settled = |chosen: &[Option<usize>]| only.is_some_and(|j| !is_open(chosen, j));
+        while !round.is_empty() && !settled(&self.chosen) {
+            let mut later = std::collections::BTreeSet::new();
+            while !settled(&self.chosen)
+                && let Some(j) = round.pop_first()
+            {
+                let Some(points) = ends(j, budget, stop)? else {
+                    continue;
+                };
+                let Some(pick) = self.agreeing(j, points, budget, stop)? else {
+                    continue;
+                };
+                if let Some(slot) = self.chosen.get_mut(j) {
+                    *slot = Some(pick);
+                }
+                for k in self.neighbours(j).into_iter().flatten() {
+                    if is_open(&self.chosen, k) {
+                        let into = if k > j { &mut round } else { &mut later };
+                        into.insert(k);
+                    }
+                }
+            }
+            round = later;
+        }
+        Ok(())
+    }
+
+    /// The face beside edge `j` whose normal agrees best with that of a chosen neighbour's at the
+    /// one of `points` they share: the last of those that agree as well.
+    fn agreeing(
+        &self,
+        j: usize,
+        points: [Point3; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<usize>, StripError> {
+        for (k, p) in self.neighbours(j).into_iter().zip(points) {
+            let Some(&(face, _)) = k.and_then(|k| {
+                let chosen = self.chosen.get(k).copied().flatten()?;
+                self.around.get(k)?.get(chosen)
+            }) else {
+                continue;
+            };
+            let Some(want) = face_normal_at(self.body, face, p, budget, stop)? else {
+                continue;
+            };
+            let mut best: Option<(usize, f64)> = None;
+            for (i, (f, _)) in self.around.get(j).into_iter().flatten().enumerate() {
+                let dot = face_normal_at(self.body, *f, p, budget, stop)?
+                    .map_or(f64::NEG_INFINITY, |n| n.dot(want));
+                if best.is_none_or(|(_, b)| dot >= b) {
+                    best = Some((i, dot));
+                }
+            }
+            if let Some((i, _)) = best {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Edge `j` with the face chosen beside it.
+    fn side(&self, j: usize) -> Result<Edge<'b>, StripError> {
+        let &(id, _) = self
+            .chain
+            .get(j)
+            .ok_or(StripError::Refused(StripRefusal::Edges(j)))?;
+        let (face, runs) = self
+            .chosen
+            .get(j)
+            .copied()
+            .flatten()
+            .and_then(|k| self.around.get(j)?.get(k).copied())
+            .ok_or(StripError::Refused(StripRefusal::NoFace(id)))?;
+        Ok(Edge {
+            id,
+            body: self.body,
+            face,
+            runs,
+        })
+    }
+}
+
 fn planned(
     body: &Brep,
     edges: &[EdgeId],
@@ -1693,131 +1937,18 @@ fn planned(
         of(b.min()).max(of(b.max()))
     });
     let near = tol.max(32.0 * f64::EPSILON * (largest + d));
-    let (chain, closed) = chain(body, edges)?;
+    let Beside {
+        chain,
+        closed,
+        forms,
+        sides,
+    } = beside(body, edges, r.face, budget, stop)?;
     let n = chain.len();
-    // the faces beside each chain edge, and whether each one's loop runs it the chain's way
-    let mut around: Vec<Vec<(FaceId, bool)>> = Vec::with_capacity(n);
-    for &(e, forward) in &chain {
-        let edge = body
-            .edge(e)
-            .ok_or(StripError::Refused(StripRefusal::NotAnEdge(e)))?;
-        around.push(
-            edge.uses()
-                .map(|u| (u.face().id(), (u.sense() == Sense::Forward) == forward))
-                .collect(),
-        );
-    }
-    let mut count: std::collections::BTreeMap<FaceId, usize> = std::collections::BTreeMap::new();
-    for list in &around {
-        for (f, _) in list {
-            *count.entry(*f).or_default() += 1;
-        }
-    }
-    let mut chosen: Vec<Option<usize>> = around
-        .iter()
-        .map(|list| list.iter().position(|(f, _)| Some(*f) == r.face))
-        .collect();
-    if chosen.iter().all(Option::is_none) {
-        chosen = around
-            .iter()
-            .map(|list| {
-                (0..list.len()).max_by(|a, b| {
-                    let key = |k: &usize| {
-                        list.get(*k).map(|(f, _)| {
-                            (count.get(f).copied().unwrap_or(0), core::cmp::Reverse(*f))
-                        })
-                    };
-                    key(a).cmp(&key(b))
-                })
-            })
-            .collect();
-    }
-    let mut forms = Vec::with_capacity(n);
-    for &(e, forward) in &chain {
-        forms.push(base_form(body, e, forward)?);
-    }
-    let normal =
-        |face: FaceId, p: Point3, budget: &mut Budget| -> Result<Option<Vec3>, StripError> {
-            Ok(face_normal_at(body, face, p, budget, stop)?)
-        };
-    // carried on from a chosen neighbour across the vertex they share, to the face whose
-    // normal agrees best
-    for _ in 0..n {
-        let mut changed = false;
-        for j in 0..n {
-            if chosen.get(j).copied().flatten().is_some() {
-                continue;
-            }
-            let Some((form, _, _)) = forms.get(j) else {
-                continue;
-            };
-            let (Some(start), Some(end)) = (point(form, 0.0), point(form, 1.0)) else {
-                continue;
-            };
-            let neighbours = [
-                (j.checked_sub(1).or_else(|| closed.then(|| n - 1)), start),
-                (
-                    (j + 1 < n).then_some(j + 1).or_else(|| closed.then_some(0)),
-                    end,
-                ),
-            ];
-            let mut pick = None;
-            for (k, p) in neighbours {
-                let Some(k) = k else { continue };
-                let Some(&(face, _)) = chosen
-                    .get(k)
-                    .copied()
-                    .flatten()
-                    .and_then(|c| around.get(k)?.get(c))
-                else {
-                    continue;
-                };
-                let Some(want) = normal(face, p, budget)? else {
-                    continue;
-                };
-                let list = around.get(j).cloned().unwrap_or_default();
-                let mut best: Option<(usize, f64)> = None;
-                for (i, (f, _)) in list.iter().enumerate() {
-                    let dot = normal(*f, p, budget)?.map_or(f64::NEG_INFINITY, |nn| nn.dot(want));
-                    if best.is_none_or(|(_, b)| dot >= b) {
-                        best = Some((i, dot));
-                    }
-                }
-                if let Some((i, _)) = best {
-                    pick = Some(i);
-                    break;
-                }
-            }
-            if let (Some(k), Some(slot)) = (pick, chosen.get_mut(j)) {
-                *slot = Some(k);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
     let field = Field {
         rulings,
         flip: r.flip,
         distance: d,
     };
-    let mut sides = Vec::with_capacity(n);
-    for (j, k) in chosen.iter().enumerate() {
-        let e = chain
-            .get(j)
-            .map(|c| c.0)
-            .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
-        let (face, runs) = k
-            .and_then(|k| around.get(j)?.get(k).copied())
-            .ok_or(StripError::Refused(StripRefusal::NoFace(e)))?;
-        sides.push(Edge {
-            id: e,
-            body,
-            face,
-            runs,
-        });
-    }
     let mut readings = Vec::with_capacity(n);
     let mut watches = Vec::with_capacity(n);
     for (side, (form, curve, _)) in sides.iter().zip(&forms) {

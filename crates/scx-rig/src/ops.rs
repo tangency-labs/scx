@@ -865,6 +865,8 @@ fn draft(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land>
     };
     let frame = Frame::new(origin, normal, hint).ok_or_else(|| input("draft", "neutral plane"))?;
     let faces = picked("draft", crate::pick::faces(get(p, "faces"), o, cx))?;
+    // The pin adds the angle to the lean each face has.
+    let angle = scx_local::DraftAngle::FromFace(angle);
     scx_offset::draft_faces(o.body, &faces, &Plane::new(frame), pull, angle, cx)
         .map(|d| Ran {
             body: d.body,

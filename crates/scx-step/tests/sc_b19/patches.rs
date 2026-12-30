@@ -153,9 +153,9 @@ fn extruded_ellipse_patch_crossing_profile_seam_stays_trimmed() {
 /// bounds, and each one clones its edge handles into a new wire that a face extent then samples;
 /// a face naming the same loop a hundred thousand times held 1e11 handles. The cube's file with
 /// one more face on its shell (the top's plane) listing the top's outer bound 100,000 times is
-/// refused in a bounded time, as a typed error. scx has no cap on a face's bounds (the pin's
-/// `MAX_BOUNDS` is 10,000); it refuses here as a body with an edge of three faces (the second
-/// copy of the top face), in under a second, without the handles ever being cloned.
+/// refused in a bounded time, as a typed error. A face may list that many bounds
+/// (`MAX_BOUNDS`), but not one loop that often: the body has far more uses than the file lists,
+/// which is seen before a face is made, without the handles ever being cloned.
 #[test]
 #[allow(clippy::disallowed_types)]
 fn faces_with_too_many_bounds_are_refused() {

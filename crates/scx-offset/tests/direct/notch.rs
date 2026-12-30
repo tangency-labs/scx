@@ -606,7 +606,15 @@ fn drafted(
 ) -> Result<(Brep, Changes), OffsetError> {
     let neutral = scx_surface::Plane::new(frame(0., 0., at));
     let pull = Vec3::Z.normalized().unwrap();
-    scx_offset::draft_faces(b, &[wall], &neutral, pull, angle, cx).map(|d| (d.body, d.changes))
+    scx_offset::draft_faces(
+        b,
+        &[wall],
+        &neutral,
+        pull,
+        scx_local::DraftAngle::FromPull(angle),
+        cx,
+    )
+    .map(|d| (d.body, d.changes))
 }
 
 /// The wall beside a round on a net drafted about its line on the far cap: the round follows

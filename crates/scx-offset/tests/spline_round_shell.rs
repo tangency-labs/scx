@@ -95,7 +95,14 @@ fn drafted_under(settings: Settings, b: &Brep, deg: f64) -> Brep {
     let neutral = Plane::new(at([0.0; 3]));
     let lean = deg.to_radians();
     under(settings, |cx| {
-        draft_faces(b, &[side], &neutral, UnitVec3::Z, lean, cx)
+        draft_faces(
+            b,
+            &[side],
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(lean),
+            cx,
+        )
     })
     .unwrap()
     .body

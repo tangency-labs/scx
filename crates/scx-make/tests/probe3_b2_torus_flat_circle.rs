@@ -28,6 +28,7 @@ use core::f64::consts::PI;
 use scx_boolean::BooleanOp;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
+use scx_check::{Finding, Scope};
 use scx_make::{block, cylinder, torus};
 
 use crate::probe3_b2_support::{frame, full_clean, mm, roundtrip, run, simpson, volume};
@@ -88,6 +89,19 @@ fn disk_rect_area(r: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
 
 fn torus_vol(major: f64, minor: f64) -> f64 {
     2.0 * PI * PI * major * minor * minor
+}
+
+/// About the contact the ring's wall and the rod's change sides over four sectors, so either
+/// body less the other keeps two that share only the point. The Full check names that vertex
+/// (the recorded difference of PF3050) and nothing else.
+fn pinched_once(b: &Brep, tag: &str) {
+    let doc = Document::default();
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        matches!(r.list[..], [Finding::VertexNotManifold { pieces: 2, .. }]),
+        "{tag}: {r:?}"
+    );
+    assert!(r.undecided.is_empty(), "{tag}: {r:?}");
 }
 
 fn made(b: Brep, use_rt: bool) -> Brep {
@@ -191,7 +205,6 @@ fn probe3_torus_top_circle_touching_a_box_edge_builds_every_operation() {
 }
 
 #[test]
-#[ignore = "PF5039 #30994 SSI Unresolved"]
 fn probe3_torus_bottom_circle_touching_a_cylinders_lowest_generator_builds_every_operation() {
     let doc = Document::default();
     let v_t = torus_vol(12.5, 2.5);
@@ -263,7 +276,11 @@ fn probe3_torus_bottom_circle_touching_a_cylinders_lowest_generator_builds_every
                 (mk_torus(rt), mk_cyl(rt))
             };
             let res = run(&a, &b, op, &tag);
-            full_clean(&res, &tag);
+            if op == BooleanOp::Subtract {
+                pinched_once(&res, &tag);
+            } else {
+                full_clean(&res, &tag);
+            }
             assert!(res.lumps().count() >= 1, "{tag}: not a solid");
             let vol = volume(&res);
             assert!(

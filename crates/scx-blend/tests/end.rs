@@ -23,12 +23,14 @@ use scx_blend::{
     BlendAsk, Blended, Chamfer, CornerEvent, CornerKind, CornerRoute, EdgeLaw, EndKind,
     InsertError, Size, blend, classify, plan,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -343,4 +345,137 @@ fn a_cap_ends_laws_distances_and_widths() {
             assert!(sampled_warnings(&out).is_empty());
         }
     }
+}
+
+/// The outline of both bodies below: a line along `y = 0` running on at `x = 20` into an arc of
+/// radius 8, which ends in a corner after 60 degrees, a line from there to `y = 30`, and back.
+fn line_arc_corner() -> Vec<Segment> {
+    let q = Point2::new;
+    let corner = arc_at(60.0);
+    vec![
+        Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+        Segment::arc(q(20.0, 8.0), q(20.0, 0.0), corner, Sense::Forward),
+        Segment::line(corner, q(corner.x, 30.0)),
+        Segment::line(q(corner.x, 30.0), q(0.0, 30.0)),
+        Segment::line(q(0.0, 30.0), q(0.0, 0.0)),
+    ]
+}
+
+/// The point of that arc `degrees` round from its start.
+fn arc_at(degrees: f64) -> Point2 {
+    let a = degrees.to_radians();
+    Point2::new(20.0 + 8.0 * fmath::sin(a), 8.0 - 8.0 * fmath::cos(a))
+}
+
+/// `body` with the edges at `picks` blended at `size`, checked in full, on the body as it is,
+/// mirrored and turned, picked in either order, under both proof modes: each volume.
+fn every_way(body: &Brep, picks: &[Point3], size: f64, section: Section, faces: usize) -> Vec<f64> {
+    let mut volumes = Vec::new();
+    for m in [Map::IDENTITY, rel::mirrored(), rel::turned()] {
+        let body = rel::moved(body, &m).unwrap();
+        let edges: Vec<EdgeId> = picks.iter().map(|&q| edge_at(&body, m.point(q))).collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for edges in [edges.clone(), edges.iter().rev().copied().collect()] {
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let out = blend(&body, &[ask(edges, size, section)], &mut cx)
+                    .unwrap_or_else(|e| panic!("{} {proofs:?} {section:?} {size}: {e}", m.name))
+                    .done
+                    .body;
+                sound(&out);
+                let full = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+                assert_eq!(full.class, Class::Solid, "{} {proofs:?}: {full:?}", m.name);
+                assert_eq!(out.faces().count(), faces, "{} {proofs:?} {size}", m.name);
+                volumes.push(vol(&out));
+            }
+        }
+    }
+    volumes
+}
+
+/// A boss on a floor: chamfers along two edges of its foot and up the upright edge at the far
+/// end of one. The other foot edge runs on into the arc's, so its chamfer ends on a cap at
+/// `x = 20`, where no crossing of its rail is read; that says nothing of the corner at `(0, 0)`.
+///
+/// By hand, at `c`: the feet add `c^2 / 2` over 30 and 20 and `c^3 / 3` round the corner. The
+/// upright takes `15 c^2 / 2` off, less what lies under the foot chamfer's plane carried on
+/// inward, `2 c^3 / 3`: together `17.5 c^2 + c^3`.
+#[test]
+fn a_foot_chamfer_capped_at_one_end_leaves_the_corner_at_the_other_its_own() {
+    let doc = Document::default();
+    let q = Point2::new;
+    let sides = [
+        q(-20.0, -20.0),
+        q(50.0, -20.0),
+        q(50.0, 50.0),
+        q(-20.0, 50.0),
+    ];
+    let floor = (0..4)
+        .map(|i| Segment::line(sides[i], sides[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(floor, vec![], doc.resolution()).unwrap();
+    let floor = made::extrude(&region, &Frame::WORLD, Span::new(mm(-10.0), mm(0.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let boss = extrude(line_arc_corner(), 15.0);
+    let body = boolean(&floor, &boss, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let before = vol(&body);
+    let picks = [p(0.0, 15.0, 0.0), p(10.0, 0.0, 0.0), p(0.0, 30.0, 7.5)];
+    for c in [0.5, 1.0, 3.0] {
+        for v in every_way(&body, &picks, c, Section::Chord, 16) {
+            close(v, before + 17.5 * c * c + c * c * c);
+        }
+    }
+}
+
+/// A block whose top side edge is rounded 3 first; then its bottom arc edge, the upright edge
+/// at the arc's end and that edge's run on over the round, at 0.5. The bottom arc's round ends
+/// on a cap where the arc meets the front line. The volumes are integrals worked out apart from
+/// the kernel: each round's sections square to its ball's path, and at the bottom corner both
+/// cuts run on until they meet, level by level. They are good to about 3e-6.
+#[test]
+fn a_bottom_arc_capped_at_one_end_leaves_the_upright_corner_its_own() {
+    let block = extrude(line_arc_corner(), 30.0);
+    let corner = arc_at(60.0);
+    let side = edge_at(&block, p(corner.x, 0.5 * (corner.y + 30.0), 30.0));
+    let body = twice(&block, &[ask(vec![side], 3.0, Section::Circle)]);
+    let middle = arc_at(30.0);
+    let picks = [
+        p(middle.x, middle.y, 0.0),
+        p(corner.x, corner.y, 13.5),
+        run_middle(&body, corner),
+    ];
+    for (section, truth) in [
+        (Section::Chord, 23_940.181_069),
+        (Section::Circle, 23_941.040_236),
+    ] {
+        for v in every_way(&body, &picks, 0.5, section, 14) {
+            assert!(
+                (v - truth).abs() <= 1e-5,
+                "{section:?}: {v} against {truth}"
+            );
+        }
+    }
+}
+
+/// The middle of the edge that runs on up from `corner` over the side's round, 27 up.
+fn run_middle(body: &Brep, corner: Point2) -> Point3 {
+    let foot = p(corner.x, corner.y, 27.0);
+    body.edges()
+        .find_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+                let middle = curve.point(interval.mid());
+                let starts = ends.iter().any(|&q| (q - foot).length() < 1e-6);
+                (starts && middle.z > 27.0 && middle.y < corner.y - 1e-3).then_some(middle)
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .unwrap()
 }

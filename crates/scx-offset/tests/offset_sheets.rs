@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -38,10 +39,17 @@ fn mm(x: f64) -> Length {
 }
 
 fn run(body: &Brep, asks: &[(FaceId, f64)]) -> Result<OffsetSheets, OffsetSheetsError> {
+    granted(body, asks, Settings::new())
+}
+
+fn granted(
+    body: &Brep,
+    asks: &[(FaceId, f64)],
+    settings: Settings,
+) -> Result<OffsetSheets, OffsetSheetsError> {
     let doc = Document::default();
     let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     let mut scratch = Scratch::new();
-    let settings = Settings::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     offset_sheets(body, &asks, AIM, &mut cx)
@@ -183,6 +191,61 @@ fn a_cylinder_side_changes_radius() {
             ..
         }
     ));
+}
+
+/// A cylinder's wall moved out by just over the aim, and one cap as it was: the rim between them
+/// is too near the limit to tell on a small share of the budget, and the wall's other rim is free
+/// at any. So the sheets come out, the rim left open and told as spent, whichever cap it is; a
+/// grant that ends is told as that and as nothing else (PR #2503).
+#[test]
+fn a_rim_no_share_tells_keeps_the_sheets() {
+    let c = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(1.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let wall = c.faces.wall;
+    let on = |cap: FaceId, out: f64, limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        granted(&c.body, &[(wall, out), (cap, 0.0)], settings)
+    };
+    let caps: Vec<FaceId> = (c.body.faces().map(scx_brep::Face::id))
+        .filter(|&f| f != wall)
+        .collect();
+    assert_eq!(caps.len(), 2);
+    for cap in caps {
+        let two = |made: &OffsetSheets, limit: u64| {
+            let b = &made.done.body;
+            assert!(!made.closed, "{cap:?} {limit}");
+            let count = (b.faces().len(), b.edges().len());
+            assert_eq!(count, (2, 4), "{cap:?} {limit}");
+        };
+        let mut spent = 0;
+        for limit in 1..=200 {
+            match on(cap, 0.010_000_000_000_001, limit) {
+                Ok(made) => {
+                    two(&made, limit);
+                    spent += u32::from(made.joined.spent().is_some());
+                }
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{cap:?} {limit}: {e:?}");
+                    assert!(limit < 50, "{cap:?} {limit}: {e:?}");
+                }
+            }
+        }
+        assert!(spent > 0, "{cap:?}");
+        for limit in [50, 120] {
+            let made = on(cap, 0.010_000_000_000_001, limit).unwrap();
+            assert!(made.joined.spent().is_some(), "{cap:?} {limit}");
+        }
+        // told apart on the same grant, and nothing left to say of it
+        let made = on(cap, 0.010_000_000_000_01, 50).unwrap();
+        two(&made, 50);
+        assert!(made.joined.left.is_empty(), "{cap:?}: {:?}", made.joined);
+        assert!(on(cap, 0.010_000_000_000_001, 1).is_err());
+    }
 }
 
 /// A ball (r 10) moved out by 2: its one face closes on its seam and poles into the ball of

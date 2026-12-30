@@ -566,18 +566,26 @@ holds!(v3_triple_product, v3_triple_law, |a: V, b: V, c: V| m::v3(
 .triple_product(m::v3(b), m::v3(c)));
 diff!(v3_normal_in_plane, recorded, |a: V, b: V| m::v3(a)
     .normal_in_plane(m::v3(b)));
-diff!(v3_is_parallel_to, recorded, |a: V, b: V, t: f64| m::v3(a)
-    .is_parallel_to(m::v3(b), m::angle_tol(t)));
-diff!(v3_alignment, recorded, |a: V, b: V, t: f64| m::alignment(
-    m::v3(a),
-    m::v3(b),
-    t
-));
+diff!(
+    v3_is_parallel_to,
+    recorded,
+    pin_defect = crate::pin_defects::v3_is_parallel_to,
+    |a: V, b: V, t: f64| m::v3(a).is_parallel_to(m::v3(b), m::angle_tol(t))
+);
+diff!(
+    v3_alignment,
+    recorded,
+    pin_defect = crate::pin_defects::v3_alignment,
+    |a: V, b: V, t: f64| m::alignment(m::v3(a), m::v3(b), t)
+);
 diff!(v3_with_sense_of, recorded, |a: V, b: V| m::v3(a)
     .with_sense_of(m::v3(b)));
-diff!(v3_is_perpendicular_to, recorded, |a: V, b: V, t: f64| {
-    m::v3(a).is_perpendicular_to(m::v3(b), m::angle_tol(t))
-});
+diff!(
+    v3_is_perpendicular_to,
+    recorded,
+    pin_defect = crate::pin_defects::v3_is_perpendicular_to,
+    |a: V, b: V, t: f64| m::v3(a).is_perpendicular_to(m::v3(b), m::angle_tol(t))
+);
 diff!(v3_project_to_plane, recorded, |a: V, b: V| m::v3(a)
     .project_to_plane(m::v3(b)));
 diff!(v3_project_point_to_plane, recorded, |a: V, b: V, c: V| {
@@ -642,9 +650,12 @@ holds!(
 );
 holds!(v3_approx_eq, v3_approx_eq_law, |a: V, b: V| m::v3(a)
     .approx_eq(m::v3(b)));
-diff!(v3_is_inside_sector, recorded, |a: V, b: V, c: V, d: V| {
-    m::v3(a).is_inside_sector(m::v3(b), m::v3(c), m::v3(d))
-});
+diff!(
+    v3_is_inside_sector,
+    recorded,
+    pin_defect = crate::pin_defects::v3_is_inside_sector,
+    |a: V, b: V, c: V, d: V| m::v3(a).is_inside_sector(m::v3(b), m::v3(c), m::v3(d))
+);
 diff!(
     v3_make_unit_ortho_vectors,
     recorded,
@@ -671,8 +682,12 @@ diff!(
     recorded,
     |a: V, b: V, c: V, d: V| m::v3(a).unitized_derivative3(m::v3(b), m::v3(c), m::v3(d))
 );
-diff!(v3_angle_between, recorded, |a: V, b: V| m::v3(a)
-    .angle_between(m::v3(b)));
+diff!(
+    v3_angle_between,
+    recorded,
+    pin_defect = crate::pin_defects::v3_angle_between,
+    |a: V, b: V| m::v3(a).angle_between(m::v3(b))
+);
 diff!(v3_signed_unit_angle, recorded, |a: V, b: V, c: V| m::v3(a)
     .signed_unit_angle(m::v3(b), m::v3(c)));
 /// Unit directions perpendicular to a unit normal (random draws almost never are), at the
@@ -698,10 +713,18 @@ diff!(v3_signed_unit_angle_units, recorded, |i: usize| {
         .get(i)
         .map(|&[a, b, c]| m::v3(a).signed_unit_angle(m::v3(b), m::v3(c)))
 });
-diff!(v3_ccw_angle_between, recorded, |a: V, b: V, c: V| m::v3(a)
-    .ccw_angle_between(m::v3(b), m::v3(c)));
-diff!(v3_square_turn, recorded, |a: V, b: V, c: V| m::v3(a)
-    .square_turn(m::v3(b), m::v3(c)));
+diff!(
+    v3_ccw_angle_between,
+    recorded,
+    pin_defect = crate::pin_defects::v3_ccw_angle_between,
+    |a: V, b: V, c: V| m::v3(a).ccw_angle_between(m::v3(b), m::v3(c))
+);
+diff!(
+    v3_square_turn,
+    recorded,
+    pin_defect = crate::pin_defects::v3_square_turn,
+    |a: V, b: V, c: V| m::v3(a).square_turn(m::v3(b), m::v3(c))
+);
 diff!(v3_is_colinear_with, recorded, |a: V, b: V, c: V, d: V| {
     m::v3(a).is_colinear_with(m::v3(b), m::p3(c), m::p3(d))
 });
@@ -777,10 +800,18 @@ holds!(
         (r, v)
     }
 );
-diff!(v2_angle_between, recorded, |a: P, b: P| m::v2(a)
-    .angle_between(m::v2(b)));
-diff!(v2_ccw_angle_between, recorded, |a: P, b: P| m::v2(a)
-    .ccw_angle_between(m::v2(b)));
+diff!(
+    v2_angle_between,
+    recorded,
+    pin_defect = crate::pin_defects::v2_angle_between,
+    |a: P, b: P| m::v2(a).angle_between(m::v2(b))
+);
+diff!(
+    v2_ccw_angle_between,
+    recorded,
+    pin_defect = crate::pin_defects::v2_ccw_angle_between,
+    |a: P, b: P| m::v2(a).ccw_angle_between(m::v2(b))
+);
 holds!(v2_ops, v2_ops_law, |a: P, b: P| {
     let (x, y) = (m::v2(a), m::v2(b));
     let (mut p, mut q) = (x, x);

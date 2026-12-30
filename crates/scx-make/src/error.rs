@@ -18,7 +18,7 @@ use scx_surface::SurfaceError;
 use crate::blended_revolve::BlendedFault;
 use crate::cavity::CavityFault;
 use crate::circle_hull::{CircleHullRefusal, CircleHullShape};
-use crate::frames::FrameError;
+use crate::frames::{FrameError, Stop};
 use crate::loft::LoftError;
 use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
@@ -277,7 +277,8 @@ pub enum Refusal {
     /// A plain sweep runs into itself and is not one solid: its path comes back, and the walls of
     /// two of its pieces that are not next to each other cross at `at` where the pieces cannot be
     /// united (a loop with no corner between the two, an arc of a tube), or, round a whole circle, touch there
-    /// along a line (issue 638, `sweep::walls::crossing`).
+    /// along a line (issue 638, `sweep::walls::crossing`). The face the path starts or ends with
+    /// counts as a wall of its piece, one lying flush on it too.
     PiecesMeet {
         /// The earlier path piece.
         first: usize,
@@ -287,7 +288,8 @@ pub enum Refusal {
         at: Point3,
     },
     /// Two pieces of a sweep's path that are not next to each other come so near that whether
-    /// the profile's walls along them cross is not decided, and their runs cannot be united.
+    /// the profile's walls along them (or the path's own end face on one) cross is not decided, and
+    /// their runs cannot be united.
     PiecesUndecided {
         /// The earlier path piece.
         first: usize,
@@ -534,6 +536,12 @@ pub enum Defect {
     /// `Draft::finish` refused the draft the constructor built.
     Finish(FinishCause),
     /// A sweep's own stations were refused by the frames of a path already validated.
+    ///
+    /// A [`FrameError::Gap`] here is one of the path as the sweep restates it, not of the path as
+    /// given: a part of it read at the document's resolution, or a closed path taken from its
+    /// first corner, the two halves it was started between made one arc about the first's centre,
+    /// which can put the arc's end farther from the next piece than either half's was. Its `index`
+    /// is still the given path's piece after the gap.
     Station(FrameError),
     /// The planar union of a prism's regions did not close its kept pieces into loops
     /// ([`RegionBooleanError::Defect`]).
@@ -544,6 +552,46 @@ pub enum Defect {
         /// The corner's index along the path.
         corner: usize,
     },
+}
+
+/// The pieces and corners a frame error names, as [`MakeError::renumbered`] has them.
+pub(crate) fn renumber_frame(
+    e: &mut FrameError,
+    piece: impl Fn(usize) -> usize,
+    corner: impl Fn(usize) -> usize,
+) {
+    match e {
+        FrameError::Gap { index, .. }
+        | FrameError::DoublesBack { index }
+        | FrameError::InPlane { index }
+        | FrameError::HelixCrossing { index } => *index = piece(*index),
+        FrameError::NoCorner(k) => *k = corner(*k),
+        // `Pieces`, `Piece`, `Normal`, and `Fraction`, a number that is no place on a path; the
+        // enum is another crate's, which leaves no match of it whole
+        _ => {}
+    }
+}
+
+/// `e` with the place along the path it names read as `corner` and `fraction` take it.
+fn renumber_law(e: &mut LawFault, corner: impl Fn(usize) -> usize, fraction: impl Fn(f64) -> f64) {
+    let stop = match e {
+        LawFault::Crossing { stop }
+        | LawFault::SizedPast { stop }
+        | LawFault::Folds { stop, .. }
+        | LawFault::AlongDirection { stop }
+        | LawFault::Rail { stop, .. }
+        | LawFault::RailsMeet { stop } => stop,
+        LawFault::Twist(_)
+        | LawFault::EndScale(_)
+        | LawFault::LeastCrossing(_)
+        | LawFault::LeastSine(_)
+        | LawFault::InPathPlane => return,
+    };
+    match stop {
+        Stop::At(f) => *f = fraction(*f),
+        Stop::Corner(k) => *k = corner(*k),
+        _ => {}
+    }
 }
 
 /// Why no body was made.
@@ -572,6 +620,122 @@ pub enum MakeError {
 }
 
 impl MakeError {
+    /// The error with each path piece it names read as `piece` takes it, each corner as `corner`
+    /// and each fraction of the path's length as `fraction`: of a sweep of another path than the
+    /// caller's, a part of it or the same restated. Two pieces, or two fractions, stay in order.
+    ///
+    /// A variant that names a place along a path has an arm here; the regions and segments the
+    /// others name are none. The matches name every variant, so a new one has to be put on one
+    /// side or the other.
+    #[must_use]
+    pub(crate) fn renumbered(
+        self,
+        piece: impl Fn(usize) -> usize,
+        corner: impl Fn(usize) -> usize,
+        fraction: impl Fn(f64) -> f64,
+    ) -> Self {
+        let mut e = self;
+        let pair = |a: &mut usize, b: &mut usize| {
+            let (i, j) = (piece(*a), piece(*b));
+            (*a, *b) = (i.min(j), i.max(j));
+        };
+        match &mut e {
+            Self::Refused(r) => match r {
+                Refusal::TightArc { piece: p, .. }
+                | Refusal::MitresMeet { piece: p }
+                | Refusal::ShortPiece { piece: p, .. }
+                | Refusal::ArcTurn { piece: p, .. }
+                | Refusal::HelixStations { piece: p, .. }
+                | Refusal::HelixPrecision { piece: p } => *p = piece(*p),
+                Refusal::PiecesMeet { first, second, .. }
+                | Refusal::PiecesUndecided { first, second } => pair(first, second),
+                Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
+                Refusal::MeetsItself { first, second } => {
+                    let (a, b) = (fraction(*first), fraction(*second));
+                    (*first, *second) = (a.min(b), a.max(b));
+                }
+                Refusal::Path(f) => renumber_frame(f, piece, corner),
+                Refusal::Law(e) => renumber_law(e, corner, fraction),
+                Refusal::Size { .. }
+                | Refusal::Profile(_)
+                | Refusal::Span { .. }
+                | Refusal::Resolution { .. }
+                | Refusal::Annulus { .. }
+                | Refusal::ZeroRadii
+                | Refusal::NoRegions
+                | Refusal::UvBox { .. }
+                | Refusal::SideTooShort { .. }
+                | Refusal::SelfIntersecting { .. }
+                | Refusal::Polyhedron(_)
+                | Refusal::NurbsSolid(_)
+                | Refusal::Cavity(_)
+                | Refusal::CircleHull(_)
+                | Refusal::Screw(_)
+                | Refusal::Blended(_)
+                | Refusal::CrossesAxis { .. }
+                | Refusal::Turn { .. }
+                | Refusal::Placement { .. }
+                | Refusal::ClosedTurned { .. }
+                | Refusal::WedgeTop { .. } => {}
+            },
+            Self::Unsupported(u) => match u {
+                Unsupported::HelixPiece { piece: p }
+                | Unsupported::WallsBesideAxis { piece: p, .. }
+                | Unsupported::EndsWallLost { piece: p }
+                | Unsupported::CornerWallLost { piece: p } => *p = piece(*p),
+                Unsupported::CornerOnArc { corner: k }
+                | Unsupported::CornerCurved { corner: k } => {
+                    *k = corner(*k);
+                }
+                Unsupported::Profile(_)
+                | Unsupported::Segment(_)
+                | Unsupported::ObliqueTrim(_)
+                | Unsupported::RegionsMeet { .. }
+                | Unsupported::RegionsTouch { .. }
+                | Unsupported::RegionUnion(_)
+                | Unsupported::NurbsFace
+                | Unsupported::FittedSurface
+                | Unsupported::NeedsKind { .. }
+                | Unsupported::RailsAtCorner
+                | Unsupported::OpenFrameAtCorner
+                | Unsupported::JoinedRun { .. }
+                | Unsupported::CircleHull(_)
+                | Unsupported::SpindleTorus { .. }
+                | Unsupported::EllipseTouch { .. }
+                | Unsupported::SplitWall { .. }
+                | Unsupported::EndsJoin(_)
+                | Unsupported::SkinHole(_)
+                | Unsupported::EndsOverlap(_)
+                | Unsupported::CornerJoin(_)
+                | Unsupported::CrossingWork(_)
+                | Unsupported::BendCut(_)
+                | Unsupported::CornerSew { .. }
+                | Unsupported::CornerSeamOpen { .. }
+                | Unsupported::BlendedJoin { .. } => {}
+            },
+            Self::Defect(d) => match d {
+                Defect::CornerUnrun { corner: k } => *k = corner(*k),
+                Defect::Station(f) => renumber_frame(f, piece, corner),
+                Defect::Curve(_)
+                | Defect::Absent(_)
+                | Defect::Interval
+                | Defect::PlaneFrame
+                | Defect::Surface(_)
+                | Defect::Pcurve(_)
+                | Defect::NoSolid
+                | Defect::Finish(_)
+                | Defect::RegionUnion => {}
+            },
+            Self::Full(_)
+            | Self::Stopped(_)
+            | Self::Loft(_)
+            | Self::SplineBody(_)
+            | Self::Sew(_)
+            | Self::SewUnsupported(_) => {}
+        }
+        e
+    }
+
     /// The kind: [`ErrorKind::Refused`] for a refusal, [`ErrorKind::Unsupported`] for an
     /// unsupported input, [`ErrorKind::Defect`] for a defect, [`ErrorKind::Exhausted`] for a
     /// full table. A coil whose turns meet has its own ([`MeetingFault::kind`]).
@@ -983,6 +1147,9 @@ impl fmt::Display for MakeError {
                 f,
                 "{open} edges of the mitres of an open sweep through a corner next to an arc piece were left open by the stitch"
             ),
+            Self::Defect(Defect::Station(e @ FrameError::Gap { .. })) => {
+                write!(f, "the path as the sweep restates it: {e}")
+            }
             Self::Defect(Defect::Station(e)) => write!(f, "a sweep's station: {e}"),
             Self::Defect(Defect::Surface(e)) => write!(f, "a surface of the body: {e}"),
             Self::Defect(Defect::Curve(e)) => write!(f, "a curve of the body: {e}"),

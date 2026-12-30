@@ -50,6 +50,7 @@ mod steep;
 mod stops;
 mod taper;
 mod termination;
+mod thin_wall;
 mod unread_round;
 mod web;
 
@@ -547,7 +548,7 @@ fn a_prepared_rim_keeps_each_round_or_refuses_the_sample() {
             &[id],
             &neutral,
             neutral.frame().z(),
-            deg.to_radians(),
+            scx_local::DraftAngle::FromPull(deg.to_radians()),
             cx,
         )
         .unwrap();
@@ -1121,9 +1122,25 @@ fn drafting_the_top_carries_its_four_mitred_rounds() {
     let pull = Vec3::Y.normalized().unwrap();
     let neutral = scx_surface::Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap());
     for angle in [3_f64.to_radians(), -3_f64.to_radians()] {
-        let first = scx_local::draft_faces(&sharp, &[lid], &neutral, pull, angle, cx).unwrap();
+        let first = scx_local::draft_faces(
+            &sharp,
+            &[lid],
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+        .unwrap();
         let want = round(&first.body, cx);
-        let got = scx_offset::draft_faces(&rounded, &[lid], &neutral, pull, angle, cx).unwrap();
+        let got = scx_offset::draft_faces(
+            &rounded,
+            &[lid],
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+        .unwrap();
         assert!((valid(&got.body, cx) - valid(&want, cx)).abs() < 1e-7);
         assert!((area(&got.body) - area(&want)).abs() < 1e-7);
         let mut kept = std::collections::BTreeSet::new();

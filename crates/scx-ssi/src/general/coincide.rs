@@ -189,10 +189,25 @@ pub(super) fn routed(
     ne: &Extent2d,
     form: &Implicit,
     tol: f64,
+    keep: super::pieces::Keep<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SsiError> {
-    Ok(hull_within(ns, ne, form, tol) && !affine([ns, fs], ne, tol, budget, stop)?)
+    // Only the analytic form is independent of the field side's trim.
+    // The affine test still needs the actual surfaces and its budget.
+    // perf: a long net can be cut to the same window hundreds of times
+    // while the other side is asked over disjoint boxes beside an edge.
+    let within = match keep {
+        Some((store, ids)) if fs.is_analytic() && matches!(ns, Surface::Nurbs(_)) => {
+            let key = (ids, super::pieces::extent_bits(ne), tol.to_bits());
+            *store
+                .hulls
+                .entry(key)
+                .or_insert_with(|| hull_within(ns, ne, form, tol))
+        }
+        _ => hull_within(ns, ne, form, tol),
+    };
+    Ok(within && !affine([ns, fs], ne, tol, budget, stop)?)
 }
 
 /// Whether the control hull of `ns` over `ne` lies within the coincidence band of `form`.

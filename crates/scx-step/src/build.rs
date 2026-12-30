@@ -29,8 +29,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
+use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::{Crossing, Surface};
 
@@ -44,7 +44,7 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
+use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -57,6 +57,14 @@ mod ellipsoid;
 mod no_length;
 mod slivers;
 mod turned;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod unread_tests;
 mod uses;
 mod voids;
 
@@ -496,7 +504,9 @@ fn as_surfaces(
     };
     if !faces_made {
         let plans = listed.into_iter().map(|(s, f)| (f.entity, (s, f)));
+        let mut faults = Faults::default();
         let Some(bad) = each_alone(plans, cx, work, |(shell, plan), cx, work| {
+            readable(ex, plan, &mut faults, work, cx.stop)?;
             let alone = sheet_of(body, vec![alone_in(shell, plan)]);
             run(ex, &alone, cx, Some(join), outer, work).map(|_| ())
         }) else {
@@ -553,6 +563,32 @@ fn as_surfaces(
     Ok(built)
 }
 
+/// Refuses the face `plan` where it does not read, with why: a unit of `work` for it, and one for
+/// each part of its list of bounds that is walked for that.
+fn readable(
+    ex: &Exchange,
+    plan: &FacePlan,
+    faults: &mut Faults,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<()> {
+    let mut spent = None;
+    let read = faults.why(ex, plan, &mut || {
+        if stop.is_set() {
+            return Err(P21Error::Cancelled);
+        }
+        work.charge(1).map_err(|e| {
+            spent = Some(e);
+            P21Error::Cancelled
+        })
+    });
+    match (read, spent) {
+        (_, Some(e)) => Err(BuildError::Exhausted(e)),
+        (Err(e), None) if e.kind() == ErrorKind::Cancelled => Err(BuildError::Cancelled),
+        (read, None) => Ok(read?),
+    }
+}
+
 /// The faces of `plans` (each with its entity) that `build` refuses alone, with why; `None` where
 /// `cx.stop` is set or `work` is spent before every face was judged. No further face is begun
 /// then, and the face it happened in is not called bad: what was not judged is not at fault.
@@ -582,8 +618,11 @@ fn each_alone<P>(
 /// `step_in/parallel.rs`), ported with it.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
 
-/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`).
-pub const MAX_BOUNDS: usize = 10_000;
+/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`), as many
+/// as a loop may have edges there since SolidCraft #41387 (10,000 before), so that a plate or a
+/// sieve of some ten thousand holes comes in. How often one loop may be listed is a limit of its
+/// own ([`uses`]).
+pub const MAX_BOUNDS: usize = 100_000;
 
 /// The pin's left-out rounds of `surface_part` (its step 1, kernel `step_in/parallel.rs`):
 /// `together` builds the body's faces not in `left_out`; where it is refused naming one of
@@ -638,11 +677,9 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
         } => face,
         _ => return None,
     };
-    body.shells
-        .iter()
-        .flat_map(|s| &s.faces)
-        .find(|f| f.entity == e || f.surface == e)
-        .map(|f| f.entity)
+    // By its own number first: a shell may list the surface of another of its faces as a face.
+    let by = |is: &dyn Fn(&FacePlan) -> bool| faces_of(body).find(|f| is(f)).map(|f| f.entity);
+    by(&|f| f.entity == e).or_else(|| by(&|f| f.surface == e))
 }
 
 /// What a body planned as `planned` was built as: a surface model whose shells all close
@@ -1175,6 +1212,9 @@ fn run_under(
         }
         for (&entity, &count) in b.reader.unused_points() {
             b.asm.note(Note::UnusedControlPoints { entity, count });
+        }
+        for entity in b.reader.unread_associated() {
+            b.asm.note(Note::AssociatedUnread { entity });
         }
         spline = b.asm.has_spline_face();
         let finished = b.asm.finish_on(cx, work);
@@ -1983,6 +2023,8 @@ impl Reading<'_> {
         shell: usize,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<Read> {
+        // The build ends at the first that does not read: nothing is kept for another.
+        readable(self.ex, plan, &mut Faults::default(), rec.budget, rec.stop)?;
         let (id, surface) = (plan.entity, plan.surface);
         let e = get(self.ex, id)?;
         let p = e
@@ -2823,6 +2865,7 @@ mod listed_tests {
     fn face(entity: u64, reversed: bool) -> FacePlan {
         FacePlan {
             entity,
+            reads: true,
             surface: entity + 100,
             surface_kind: "PLANE".into(),
             same_sense: true,

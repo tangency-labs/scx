@@ -1915,11 +1915,7 @@ fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> 
         let j = round.jet::<1>(line.point(t), from);
         Some(j.get(1, 0)? * along.x + j.get(0, 1)? * along.y + (off[1] - off[0]))
     };
-    let net = match round {
-        Surface::Nurbs(n) => Some(&**n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    };
+    let net = round.net();
     // each crossing's parameter, and what rounding can put it off by
     let mut cuts = vec![(0.0, 0.0), (1.0, 0.0)];
     for (axis, a, d) in [

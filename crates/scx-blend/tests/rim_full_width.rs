@@ -1111,3 +1111,223 @@ fn smooth_rounds_of_a_bore_and_the_side_beside_it_that_touch_say_what_they_owe()
         }
     }
 }
+
+/// A boss 14 x 20 less a hole of 10, `k` times the size, the seam of the hole's wall `turn` round from
+/// the boss's, its foot at the height `up`.
+fn bored_boss(k: f64, turn: f64, up: f64) -> Brep {
+    let wall = |r: f64, z: f64, h: f64, seam: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(seam);
+        let at = Frame::new(
+            Point3::new(0., 0., up + z * k),
+            Vec3::Z,
+            Vec3::new(c, s, 0.),
+        )
+        .unwrap();
+        cylinder(
+            &at,
+            mm(r * k),
+            mm(h * k),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    combine(
+        &wall(14., 0., 20., 0.),
+        &wall(10., -1., 22., turn),
+        BooleanOp::Subtract,
+    )
+}
+
+/// The rim of radius `r k` at the height `top` of a [`bored_boss`] blended by `s k`.
+fn blended(
+    body: &Brep,
+    top: f64,
+    k: f64,
+    r: f64,
+    (s, chamfer): (f64, bool),
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let (size, section) = size(s * k, chamfer);
+    let edges = rim(body, r * k, top);
+    assert!(!edges.is_empty());
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    let b = blend(body, &[ask], &mut cx)?.done.body;
+    let found = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    Ok(b)
+}
+
+/// Row `PF11782`, #2454: a round or a chamfer that uses up a flat ring, the seams of the two walls it
+/// joins a hair apart on the ring. The reach the two rims are one within took two seam feet up to 2e-5
+/// apart for one point, while a wall closes on its own ruling to the resolution alone: each spacing
+/// from 1e-5 to 2e-5 was refused. Nearer than the resolution the feet are one vertex, farther apart
+/// two, and the volume is the one of seams that agree. One rim is chamfered first and the other then
+/// takes the ring that is left. (A spacing of the resolution itself is
+/// [`feet_the_resolution_apart_are_refused_by_name`]'s.)
+#[test]
+fn a_ring_goes_however_near_the_two_seams_are() {
+    for k in [0.01, 1., 1000.] {
+        for (chamfered, other, side) in [(10., 14., -1.), (14., 10., 1.)] {
+            for chamfer in [false, true] {
+                let want = 1920. * PI
+                    - off_rim(chamfered, -side, 1., true)
+                    - off_rim(other, side, 3., chamfer);
+                // where the ring's one rim lies, by its radius
+                let at = if other > chamfered { 11. } else { 13. };
+                for gap in [0., 9e-6, 1.1e-5, 1.5e-5, 2e-5, 2.1e-5, 1e-2] {
+                    for gap in [gap, -gap] {
+                        // a hair's edge on a body of 28 m is slow to check: two spacings there
+                        if k == 1000. && (chamfer || ![1.1e-5, 2e-5].contains(&gap)) {
+                            continue;
+                        }
+                        let turn = gap / (at * k);
+                        for proofs in [Proofs::Prove, Proofs::Sample] {
+                            let what = format!("{k} {other} {chamfer} {gap:e} {proofs:?}");
+                            let body = bored_boss(k, turn, 0.);
+                            let body =
+                                blended(&body, 20. * k, k, chamfered, (1., true), proofs).unwrap();
+                            let b = blended(&body, 20. * k, k, other, (3., chamfer), proofs)
+                                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                            assert_eq!(b.faces().len(), 5, "{what}");
+                            close(vol(&b) / (k * k * k), want);
+                            let feet = rim(&b, at * k, 20. * k).len();
+                            assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+                            let off = b.vertices().filter_map(scx_brep::Vertex::accuracy);
+                            assert!(off.map(|r| r.acc.length().mm()).all(|w| w < 1e-8), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same with both rims rounded in one ask, each by half the ring: the two rounds meet in the one
+/// rim left, and the seams' feet on it are told apart as on a ring blended in two steps.
+#[test]
+fn two_rounds_meet_however_near_the_two_seams_are() {
+    let want = 1920. * PI - off_rim(10., 1., 2., false) - off_rim(14., -1., 2., false);
+    for gap in [0., 9e-6, 1.1e-5, 1.5e-5, 2e-5, 2.1e-5, 1e-2] {
+        for gap in [gap, -gap] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{gap:e} {proofs:?}");
+                let b = both_rims(&bored_boss(1., gap / 12., 0.), 20., 2., proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(b.faces().len(), 5, "{what}");
+                close(vol(&b), want);
+                let feet = rim(&b, 12., 20.).len();
+                assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+            }
+        }
+    }
+}
+
+/// The first of them moved 268 km up its axis, square to the rims: that takes nothing off how far apart
+/// the feet are along them, so the same spacings are one vertex or two as at the origin. An allowance
+/// for rounding that went by the height took feet 9.5e-6 apart for two there, and the edge between
+/// them, shorter than the resolution, was refused.
+#[test]
+fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
+    let up = 268_435_456.;
+    let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
+    for gap in [0., 9.5e-6, 1.1e-5, 1.5e-5] {
+        for gap in [gap, -gap] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{gap:e} {proofs:?}");
+                let body = bored_boss(1., gap / 11., up);
+                let body = blended(&body, up + 20., 1., 10., (1., true), proofs).unwrap();
+                let b = blended(&body, up + 20., 1., 14., (3., false), proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(b.faces().len(), 5, "{what}");
+                close(vol(&b), want);
+                let feet = rim(&b, 11., up + 20.).len();
+                assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+            }
+        }
+    }
+}
+
+/// Reviews 1387S and 1392R: feet the resolution apart, and a rounding less or more. Two feet are two only
+/// where the vertices and the edge between them are stored farther apart than the resolution for certain:
+/// a body with two vertices nearer than that was built far up the axis, where the check found them. A pair
+/// that is not told is refused by its own name, at the origin as well; every one that is told builds, and
+/// is clean ([`blended`] asks the Full check).
+#[test]
+fn feet_the_resolution_apart_are_refused_by_name() {
+    let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
+    for up in [0., 268_435_456.] {
+        for gap in [9.5e-6, 1e-5 - 1e-14, 1e-5, 1e-5 + 1e-14, 1.1e-5] {
+            for gap in [gap, -gap] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{up} {gap:e} {proofs:?}");
+                    let body = bored_boss(1., gap / 11., up);
+                    let body = blended(&body, up + 20., 1., 10., (1., true), proofs).unwrap();
+                    let got = blended(&body, up + 20., 1., 14., (3., false), proofs);
+                    // a rounding more is told at the origin, where the places are stored finely enough
+                    let near = (gap.abs() - 1e-5).abs() < 1e-13;
+                    if near && (up > 0. || gap.abs() <= 1e-5) {
+                        let e = got.unwrap_err();
+                        assert!(matches!(e, InsertError::SeamFeet { .. }), "{what}: {e:?}");
+                        continue;
+                    }
+                    let b = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(b.faces().len(), 5, "{what}");
+                    close(vol(&b), want);
+                    let feet = rim(&b, 11., up + 20.).len();
+                    assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Review 1395R: a round 1.9e-5 short of the ring leaves a ring wider than the resolution, which is a
+/// face of the body. With the two seams nearer than the resolution along it, the blend is refused by
+/// name; it is not built without that face, as it was for a while. The control is a round 9e-6 short: what
+/// is left there is thinner than the resolution and goes, for five faces at the same spacings.
+#[test]
+fn a_ring_wider_than_the_resolution_is_not_taken_away_under_near_seams() {
+    for k in [0.01, 1., 1000.] {
+        for gap in [9e-6, 9.5e-6] {
+            for gap in [gap, -gap] {
+                // slow there, as in [`a_ring_goes_however_near_the_two_seams_are`]
+                if k == 1000. && gap != 9.5e-6 {
+                    continue;
+                }
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{k} {gap:e} {proofs:?}");
+                    let body = bored_boss(k, gap / (11. * k), 0.);
+                    let body = blended(&body, 20. * k, k, 10., (1., true), proofs).unwrap();
+                    let round = |short: f64| {
+                        blended(&body, 20. * k, k, 14., (3. - short / k, false), proofs)
+                    };
+                    let e = round(1.9e-5).unwrap_err();
+                    assert!(
+                        matches!(e, InsertError::RingBetween { .. }),
+                        "{what}: {e:?}"
+                    );
+                    let b = round(9e-6).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(b.faces().len(), 5, "{what}");
+                    let want = 1920. * PI
+                        - off_rim(10., 1., 1., true)
+                        - off_rim(14., -1., 3. - 9e-6 / k, false);
+                    // the ring that went is that much of the round's rim, and no deeper
+                    let v = vol(&b) / (k * k * k);
+                    assert!((v - want).abs() <= 100. * 9e-6 / k, "{what}: {v} {want}");
+                }
+            }
+        }
+    }
+}

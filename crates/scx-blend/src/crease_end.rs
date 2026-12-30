@@ -876,10 +876,9 @@ impl EndWall {
             -(solid.reach(at, w, d)? + w)
         } else {
             // inside every line's interval: past the latest exit, before the earliest entry.
-            // As near the entries as their own spread (the corners' entries differ by how far
-            // the surface falls away over the section), so the region and the solid run no
-            // deeper into each other than the end needs; midway to the exits where that is
-            // past them
+            // As near the entries as their own spread (how far the surface falls away over the
+            // section), so the region and the solid run no deeper into each other than the end
+            // needs; midway to the exits where that is past them
             let (mut exit, mut entry, mut last) =
                 (f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
             for q in hull {
@@ -887,6 +886,16 @@ impl EndWall {
                 exit = exit.max(lo);
                 entry = entry.min(hi);
                 last = last.max(hi);
+            }
+            // the corners all enter level where they stand as far to either side of a cylinder's axis:
+            // they show no spread, and the middles of the section's sides do (row PF12130)
+            if entry == last {
+                let [a, b, c, e] = hull;
+                for (p, q) in [(a, b), (b, c), (c, e), (e, a)] {
+                    if let Some([_, hi]) = solid.chord(at + (p + q) * 0.5, d) {
+                        last = last.max(hi);
+                    }
+                }
             }
             if !(exit < entry && entry < last && last.is_finite()) {
                 return None;

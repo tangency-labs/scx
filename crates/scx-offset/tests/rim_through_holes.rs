@@ -28,7 +28,17 @@ use crate::sc_b11::{
 /// The faces of `b` drafted by `deg` about z = 0, pulled up.
 fn drafted(b: &Brep, faces: &[FaceId], deg: f64) -> Result<Brep, OffsetError> {
     let neutral = Plane::new(at([0.0; 3]));
-    with_cx(|cx| draft_faces(b, faces, &neutral, UnitVec3::Z, deg.to_radians(), cx).map(|d| d.body))
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            faces,
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromFace(deg.to_radians()),
+            cx,
+        )
+        .map(|d| d.body)
+    })
 }
 
 /// A drum r 35, 50 high, with holes r 5 from z = 30 at `holes` (degrees) round r 32, each

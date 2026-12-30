@@ -83,7 +83,17 @@ fn top() -> Plane {
 }
 
 fn drafted(b: &Brep, wall: FaceId, angle: f64) -> Result<Brep, OffsetError> {
-    with_cx(|cx| draft_faces(b, &[wall], &top(), UnitVec3::Z, angle, cx)).map(|d| d.body)
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            &[wall],
+            &top(),
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// Points rounded to 1e-9 and sorted, to compare vertex sets.

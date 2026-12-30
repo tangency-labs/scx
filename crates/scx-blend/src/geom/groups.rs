@@ -1386,7 +1386,7 @@ fn group(
         // start kept a face of its own)
         let inner = [0, 1].map(|e| m.from == Some(e) || m.to == Some(e));
         let inner = if r.1 { [inner[1], inner[0]] } else { inner };
-        if r.0.ahead.iter().zip(inner).any(|(a, i)| *a && i) {
+        if r.0.ahead.iter().zip(inner).any(|(a, i)| a.is_some() && i) {
             return Ok(None);
         }
         if r.0.ends.iter().any(|e| matches!(e, EndAt::Corner(_))) {
@@ -1449,17 +1449,20 @@ fn group(
     // as [`super::build_face`] runs a run's
     let (mut run_ahead, mut wide) = (jr.run.clone(), wide);
     for end in 0..2 {
-        let on = members.iter().any(|(_, (r, _), _)| {
-            r.ahead.get(end).copied().unwrap_or(false)
-                && (if end == 0 {
+        let far = members
+            .iter()
+            .filter(|(_, (r, _), _)| {
+                if end == 0 {
                     r.along.min() <= along.min()
                 } else {
                     r.along.max() >= along.max()
-                })
-        });
-        if !on {
+                }
+            })
+            .filter_map(|(_, (r, _), _)| r.ahead.get(end).copied().flatten())
+            .reduce(f64::max);
+        let Some(far) = far else {
             continue;
-        }
+        };
         // the planned end of the member whose end the group's is ([`super::planned_until`])
         let planned_by = members
             .iter()
@@ -1476,7 +1479,8 @@ fn group(
             None => Vec::new(),
         };
         let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?
+        {
             (run_ahead, wide) = (r, over);
         } else {
             wide = spans_on(&jr.run, wide, along, end, planned);
@@ -1697,7 +1701,7 @@ mod tests {
             overs: [along, Extent1d::new(lo + 0.25, hi - 0.25).unwrap()],
             on_plane: [None; 2],
             exact: None,
-            ahead: [false; 2],
+            ahead: [None; 2],
             owed: [[None; 2]; 2],
             busy: Vec::new(),
         }

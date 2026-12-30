@@ -792,7 +792,16 @@ fn a_cylinder_under_a_turned_pad_touching_its_rim_drafts() {
             .id();
         let neutral = Plane::new(Frame::WORLD);
         let pull = UnitVec3::Z;
-        match with_cx(|cx| scx_offset::draft_faces(&b, &[wall], &neutral, pull, three, cx)) {
+        match with_cx(|cx| {
+            scx_offset::draft_faces(
+                &b,
+                &[wall],
+                &neutral,
+                pull,
+                scx_local::DraftAngle::FromPull(three),
+                cx,
+            )
+        }) {
             Err(e) => fails.push(format!("{case}: {e:?}")),
             Ok(d) => {
                 let r = 20.0 - 60.0 * tan(three);
@@ -924,7 +933,16 @@ fn a_spline_extrusions_side_drafts() {
     for sense in [1.0, -1.0] {
         let three = sense * 3f64.to_radians();
         let case = format!("draft {sense} x 3");
-        match with_cx(|cx| scx_offset::draft_faces(&prism, &sides, &neutral, pull, three, cx)) {
+        match with_cx(|cx| {
+            scx_offset::draft_faces(
+                &prism,
+                &sides,
+                &neutral,
+                pull,
+                scx_local::DraftAngle::FromPull(three),
+                cx,
+            )
+        }) {
             Err(e) => fails.push(format!("{case}: {e:?}")),
             Ok(d) => {
                 let t = tan(three);
@@ -1007,7 +1025,7 @@ fn draft_spline_sides(b: &Brep, angle: f64) -> Brep {
             &sides,
             &scx_surface::Plane::new(Frame::WORLD),
             UnitVec3::Z,
-            angle,
+            scx_local::DraftAngle::FromPull(angle),
             cx,
         )
     })

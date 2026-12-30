@@ -1327,11 +1327,15 @@ diff!(
         .intersect_line(m::p3(p), m::v3(d))
         .map(m::extent3d::LineHit::count))
 );
-diff!(e3_line_tol, recorded, |a: B, p: V, d: V, t: f64| m::e3(a)
-    .map(|e| (
+diff!(
+    e3_line_tol,
+    recorded,
+    pin_defect = crate::pin_defects::e3_line_tol,
+    |a: B, p: V, d: V, t: f64| m::e3(a).map(|e| (
         e.contains_line_seg(m::p3(p), m::p3(d), t),
         e.meets_ray(m::p3(p), m::v3(d), t),
-    )));
+    ))
+);
 holds!(e3_expand, e3_expand_law, |a: B, d: f64| m::e3(a)
     .map(|e| (e.expanded_relative(d.abs()), e.expanded(d.abs()),)));
 holds!(e3_shrunk, e3_shrunk_law, |a: B, d: f64| xe3(a)

@@ -18,6 +18,8 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::collections::BTreeSet;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 
@@ -8647,6 +8649,265 @@ fn a_section_carried_back_across_its_own_leg_sweeps_the_swept_set() {
         let want = w * h * (l + t + 3.0 * FRAC_PI_2 * (rho - ox)) - w * w * h;
         let m = measure_to(&b, 1e-10).unwrap();
         assert_within(m.volume, m.error.volume, want, "volume");
+    }
+}
+
+/// `profile` swept along `pieces`, a path in the plane `y = 0` from `plain()` that ends in a line,
+/// and the same tube walked from its other end, each with the full check clean and every face of
+/// the body named by a wall or a cap. The second's pieces are in the order of the first, and its
+/// caps are too.
+#[track_caller]
+fn both_ways(profile: &[[f64; 2]], pieces: &[Piece]) -> [(Brep, SweepFaces); 2] {
+    let back = reversed(pieces);
+    let Piece::Line { from, to } = back[0] else {
+        panic!("a line last")
+    };
+    // the profile's x axis is square to the path in its plane, its y axis kept
+    let there = Frame::new(from, to - from, Vec3::Y.cross(from - to)).unwrap();
+    let mirrored: Vec<[f64; 2]> = profile.iter().map(|&[x, y]| [x, -y]).collect();
+    let ways = [
+        (plain(), profile.to_vec(), pieces.to_vec(), false),
+        (there, mirrored, back, true),
+    ];
+    ways.map(|(frame, profile, pieces, back)| {
+        let m = sweep(
+            &region(&[polygon(&profile)]),
+            &frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("back {back}: {e:?}"));
+        full_clean(&m.body);
+        let mut f = m.faces;
+        if back {
+            f.walls.reverse();
+            core::mem::swap(&mut f.start, &mut f.end);
+        }
+        assert!(f.corners.is_empty(), "{:?}", f.corners);
+        let walls = f.walls.iter().flatten().flatten().flat_map(Wall::faces);
+        let named: BTreeSet<FaceId> = walls.chain(f.start.iter().chain(&f.end).copied()).collect();
+        let held: BTreeSet<FaceId> = m.body.faces().map(scx_brep::Face::id).collect();
+        assert_eq!(named, held, "back {back}: the faces named, and the body's");
+        (m.body, f)
+    })
+}
+
+/// From where to where each of `faces` runs along the x, y and z axes, by its vertices, sorted.
+fn runs_of(b: &Brep, faces: &[FaceId]) -> Vec<[[f64; 2]; 3]> {
+    let mut runs: Vec<[[f64; 2]; 3]> = faces
+        .iter()
+        .map(|&f| {
+            let mut run = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+            for u in b.face(f).unwrap().uses() {
+                let p = u.start().point();
+                for (r, c) in run.iter_mut().zip([p.x, p.y, p.z]) {
+                    *r = [r[0].min(c), r[1].max(c)];
+                }
+            }
+            run
+        })
+        .collect();
+    runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    runs
+}
+
+#[track_caller]
+fn assert_runs(b: &Brep, faces: &[FaceId], want: &[[[f64; 2]; 3]], what: &str) {
+    let got = runs_of(b, faces);
+    let same = |(g, w): (&f64, &f64)| (g - w).abs() <= 1e-9;
+    assert!(
+        got.len() == want.len()
+            && (got.iter().flatten().flatten())
+                .zip(want.iter().flatten().flatten())
+                .all(same),
+        "{what}: {got:?}, want {want:?}"
+    );
+}
+
+/// A wall that another leg of the path runs through names every face left of it, and one no leg
+/// parts its one face. The last leg of [`hook`], 1 to each side of its line, crosses the first
+/// between heights 4 and 6: the first leg's walls `x = -1` and `x = 1` are left below and above
+/// it, and its own walls `z = 4` and `z = 6` on both sides of the first leg.
+#[test]
+fn a_wall_another_leg_runs_through_names_every_face_left() {
+    let bar = [[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]];
+    let y = [-0.5, 0.5];
+    for (b, f) in both_ways(&bar, &hook(10.0, 5.0, 10.0)) {
+        assert_eq!(b.faces().len(), 14);
+        for (segment, x) in [(1, 1.0), (3, -1.0)] {
+            let [first, last] = [0, 2].map(|piece| &f.walls[piece][0][segment]);
+            assert!(matches!(first, Wall::Split { .. }), "{first:?}");
+            assert!(matches!(last, Wall::Split { .. }), "{last:?}");
+            let below_and_above = [[[x, x], y, [0.0, 4.0]], [[x, x], y, [6.0, 10.0]]];
+            assert_runs(&b, &first.faces(), &below_and_above, "the first leg");
+            let z = 5.0 + x;
+            let either_side = [[[-5.0, -1.0], y, [z, z]], [[1.0, 5.0], y, [z, z]]];
+            assert_runs(&b, &last.faces(), &either_side, "the last leg");
+        }
+        // the flat sides are one face each along the whole path
+        for segment in [0, 2] {
+            let flat = &f.walls[0][0][segment];
+            assert!(matches!(flat, Wall::Face(_)), "{flat:?}");
+            assert!(f.walls.iter().all(|w| w[0][segment] == *flat));
+        }
+        assert_eq!((f.start.len(), f.end.len()), (1, 1));
+    }
+}
+
+/// A cap that another leg runs over in the middle names both faces left of it. The last leg's
+/// stem, 1 wide, covers the middle of the first leg's cap, a T whose bar is 4 long.
+#[test]
+fn a_cap_another_leg_runs_over_names_every_face_left() {
+    let tee = [
+        [-1.0, -0.5],
+        [0.0, -0.5],
+        [0.0, -2.0],
+        [1.0, -2.0],
+        [1.0, 2.0],
+        [0.0, 2.0],
+        [0.0, 0.5],
+        [-1.0, 0.5],
+    ];
+    // by Pappus the area 5 along the legs, and round the bend its moment about the bend's axis,
+    // `5 * 5 - 1.5`; less what the legs share: 3 by the stem, 3 by the bar's two arms
+    let want = 5.0 * 15.5 + 1.5 * PI * 23.5 - 6.0;
+    for (b, f) in both_ways(&tee, &hook(5.5, 5.0, 10.0)) {
+        let m = measure_to(&b, 1e-10).unwrap();
+        assert_within(m.volume, m.error.volume, want, "volume");
+        let left = [[-2.0, -0.5], [0.5, 2.0]].map(|y| [[0.0, 1.0], y, [0.0, 0.0]]);
+        assert_runs(&b, &f.start, &left, "the cap");
+        assert_eq!(f.end.len(), 1);
+    }
+}
+
+/// A wall whose last piece the union takes into another face goes by that face: it isn't lost. The
+/// last leg covers the lower end of the first leg's wall `y = 1`, and what is left of that wall lies
+/// in one plane with the bend's, one face with it. Its volume by Pappus as a plain bar's of the
+/// same path, which has no such wall: the area along the legs and round the bend, less what the two
+/// legs share.
+#[test]
+fn a_wall_left_in_the_face_beside_it_is_not_lost() {
+    let bend = |start: Point3| Piece::Arc {
+        centre: p3(5.0, 0.0, 5.5),
+        axis: unit(0.0, 1.0, 0.0),
+        start,
+        angle: 0.75 * PI,
+    };
+    let r = 5.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let pieces = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 5.5)),
+        bend(p3(0.0, 0.0, 5.5)),
+        bend(p3(5.0 + r, 0.0, 5.5 + r)),
+        line(p3(5.0, 0.0, 0.5), p3(-5.0, 0.0, 0.5)),
+    ];
+    let bar = [[-1.0, 0.0], [1.0, 0.0], [1.0, 2.0], [-1.0, 2.0]];
+    let stepped = [
+        [-1.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 2.0],
+        [-1.0, 2.0],
+    ];
+    // the areas 3 and 4, their centroids 1/6 and 0 off the path away from the bend's axis
+    let cases = [
+        (
+            &stepped[..],
+            3.0 * (15.5 + 1.5 * PI * (5.0 + 1.0 / 6.0)) - 3.5,
+        ),
+        (&bar[..], 4.0 * (15.5 + 1.5 * PI * 5.0) - 6.0),
+    ];
+    for (profile, want) in cases {
+        for (b, f) in both_ways(profile, &pieces) {
+            let m = measure_to(&b, 1e-10).unwrap();
+            assert_within(m.volume, m.error.volume, want, "volume");
+            // the last leg lies over the whole cap
+            assert_eq!((f.start.len(), f.end.len()), (0, 1), "{f:?}");
+            if profile.len() == 6 {
+                let beside = &f.walls[0][0][2];
+                assert!(matches!(beside, Wall::Face(_)), "{beside:?}");
+                assert_eq!(f.walls[1][0][2], *beside);
+            }
+        }
+    }
+}
+
+/// Two arcs of radius `rho` and half of `angle` each about `(x, 0, z)`, from `start` (its `x` and
+/// `z`) turning about `+y`, and the point they end at.
+fn bend_in_two([x, z]: [f64; 2], rho: f64, start: [f64; 2], angle: f64) -> ([Piece; 2], Point3) {
+    let arc = |start: Point3| Piece::Arc {
+        centre: p3(x, 0.0, z),
+        axis: unit(0.0, 1.0, 0.0),
+        start,
+        angle: 0.5 * angle,
+    };
+    let place = |turned: f64| {
+        let from = fmath::atan2(start[1] - z, start[0] - x);
+        let (s, c) = fmath::sin_cos(from - turned);
+        p3(x + rho * c, 0.0, z + rho * s)
+    };
+    let pieces = [arc(p3(start[0], 0.0, start[1])), arc(place(0.5 * angle))];
+    (pieces, place(angle))
+}
+
+/// A path that comes back through itself and bends so tightly that the section reaches past the
+/// bend's axis is swept in stretches and united: a wall one stretch parts names both its faces,
+/// where the path comes back in another stretch than the one it parts. The bar is 1 high, so its
+/// volume is the area its strip covers in the path's plane, worked out by scanlines.
+#[test]
+fn a_wall_parted_past_a_tight_bend_names_every_face_left() {
+    let bar = [[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]];
+    let (turn, over) = bend_in_two([0.5, 20.0], 0.5, [0.0, 20.0], FRAC_PI_2);
+    let far = p3(6.5, 0.0, 20.5);
+    let round = Piece::Arc {
+        centre: p3(6.5, 0.0, 15.5),
+        axis: unit(0.0, 1.0, 0.0),
+        start: far,
+        angle: PI,
+    };
+    let pieces = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 20.0)),
+        turn[0],
+        turn[1],
+        line(over, far),
+        round,
+        line(p3(6.5, 0.0, 10.5), p3(-5.5, 0.0, 10.5)),
+    ];
+    for (b, f) in both_ways(&bar, &pieces) {
+        let m = measure_to(&b, 1e-10).unwrap();
+        assert!((m.volume - 104.933_072).abs() < 2e-6, "{}", m.volume);
+        for (piece, segment) in [(0, 1), (0, 3), (5, 1), (5, 3)] {
+            let wall = &f.walls[piece][0][segment];
+            assert!(matches!(wall, Wall::Split { .. }), "{piece}: {wall:?}");
+        }
+    }
+}
+
+/// A wall in two faces, one of which a later stretch covers whole, is the other one and isn't
+/// lost: a hook whose last leg parts its first, then a tight bend and a leg back over what stands
+/// above the crossing. Its volume as in the test before.
+#[test]
+fn a_parted_wall_a_later_stretch_covers_half_of_is_not_lost() {
+    let bar = [[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]];
+    let slope: f64 = 0.18;
+    let lean = fmath::atan2(slope, 1.0);
+    let (turn, on) = bend_in_two([-4.0, 2.5], 0.5, [-4.0, 2.0], PI - lean);
+    let mut pieces = vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, 4.4)),
+        Piece::Arc {
+            centre: p3(2.4, 0.0, 4.4),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(0.0, 0.0, 4.4),
+            angle: 1.5 * PI,
+        },
+        line(p3(2.4, 0.0, 2.0), p3(-4.0, 0.0, 2.0)),
+    ];
+    pieces.extend(turn);
+    pieces.push(line(on, p3(2.2, 0.0, on.z + slope * (2.2 - on.x))));
+    for (b, _) in both_ways(&bar, &pieces) {
+        let m = measure_to(&b, 1e-10).unwrap();
+        assert!((m.volume - 50.026_065).abs() < 2e-6, "{}", m.volume);
     }
 }
 

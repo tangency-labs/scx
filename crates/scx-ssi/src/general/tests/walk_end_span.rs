@@ -19,6 +19,7 @@ use scx_surface::{Cylinder, Surface, Torus};
 
 use super::super::{CurveBound, intersect};
 use super::mm;
+use crate::SsiError;
 
 fn upright(x: f64, y: f64) -> Frame {
     Frame::new(
@@ -119,6 +120,8 @@ fn a_walk_cut_close_beside_a_join_of_its_stretches_keeps_the_join() {
         &Extent2d::from_bounds(from, 0.0, to, 0.001).unwrap(),
         (5e-6, 0.0),
         2.1e-7,
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
     )
     .unwrap()
     .unwrap();
@@ -177,6 +180,8 @@ fn a_walk_far_from_the_origin_ends_on_the_side_it_names() {
             &Extent2d::from_bounds(from, -2_097_152.0, to, 2_097_152.0).unwrap(),
             (5e-6, 0.0),
             5e-6,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
         )
         .unwrap();
         let Some(t) = t else {
@@ -198,5 +203,48 @@ fn a_walk_far_from_the_origin_ends_on_the_side_it_names() {
                 assert!(off <= 5e-6, "z {z}, side {a}: {off} off");
             }
         }
+    }
+}
+
+/// Reading the spans against the extents is charged and polled, also where they hold nothing: a
+/// budget one unit short of a window late on the walk, and a stop, end the closed form with their
+/// own refusals and not as a pair that is another method's. Whole turns have no side to read.
+#[test]
+fn a_clip_ends_with_its_budget_and_its_stop() {
+    let ring =
+        Surface::Torus(Torus::new(upright(0.0, 0.0), mm(12.0), mm(2.0), Sense::Forward).unwrap());
+    let rod = Cylinder::new(upright(9.3, 0.0), mm(4.7), Sense::Forward).unwrap();
+    let ask = |angles: [f64; 2], budget: &mut Budget, stop: &Stop| {
+        let [from, to] = angles.map(|a| rod.from_step(scx_num::vector2d::Point2::new(a, 0.0)).x);
+        super::super::tube::closed(
+            &ring,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            &Surface::Cylinder(rod),
+            &Extent2d::from_bounds(from, -5.0, to, 5.0).unwrap(),
+            (5e-6, 0.0),
+            5e-6,
+            budget,
+            stop,
+        )
+    };
+    let set = Stop::new();
+    set.set();
+    // the wall runs in the hole from 2.3 to 4: the last window holds nothing
+    for (angles, branches) in [([0.6, 0.6001], 2), ([5.6, 5.6001], 2), ([3.0, 3.0001], 0)] {
+        let mut ample = Budget::new(10_000_000);
+        let t = ask(angles, &mut ample, &Stop::new()).unwrap().unwrap();
+        assert_eq!(t.branches.len(), branches, "{angles:?}");
+        let used = ample.used();
+        assert!(used > 1_000, "{used}");
+        assert!(matches!(
+            ask(angles, &mut Budget::new(used - 1), &Stop::new()),
+            Err(SsiError::Budget(_))
+        ));
+        let mut none = Budget::new(10_000_000);
+        assert!(matches!(
+            ask(angles, &mut none, &set),
+            Err(SsiError::Stopped)
+        ));
+        assert_eq!(none.used(), 0);
     }
 }

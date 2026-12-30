@@ -31,7 +31,9 @@
 //! the corner made sharp. A round there that the pull leaves backed by its
 //! wall along a part of its run keeps that part, and loses the rest
 //! (Brett's D163, row PF8955; solidcore keeps the whole round, a lip with
-//! nothing behind it). A post whose plane walls lean is left to the
+//! nothing behind it). A slanting riser that moves with the lower end
+//! sets that end's footprint first. A side that pulls back along the round
+//! takes the stretch it passes. A post whose plane walls lean is left to the
 //! winding route, which runs the walls on ([`leans`]). Anything else is
 //! left to the local edit and the winding route. The direct move and the
 //! face offset both come here, so they agree on all but the parting.
@@ -42,12 +44,14 @@
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
 use super::shoulder::{
-    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed, pieces,
-    prism,
+    Beside, Piece, Tick, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed,
+    pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
+use crate::error::OffsetFacesError;
 use crate::thin::outward_plane;
-use scx_brep::{EdgeShape, Face};
+use scx_brep::op::Report;
+use scx_brep::{EdgeShape, Face, Use};
 use scx_curve::{Curve, Line};
 use scx_local::Meter;
 use scx_local::blend::Recognised;
@@ -56,6 +60,8 @@ use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, frame::Frame, math::Affine};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A round between a wall beside an end and a face parallel to the end.
 struct Round {
@@ -91,77 +97,138 @@ pub(super) fn foot(
     b: &Brep,
     end: FaceId,
     travel: f64,
+    beside: &mut Beside,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Foot>, OffsetError> {
     let zone = b.resolution().zone().mm();
-    let Some((face, (p, out))) = b.face(end).and_then(|f| Some((f, outward_plane(f)?))) else {
-        return Ok(None);
-    };
-    let near = neighbours(face);
-    let beyond: BTreeSet<FaceId> = near
-        .iter()
-        .filter_map(|&w| b.face(w))
-        .flat_map(neighbours)
-        .filter(|g| *g != end && !near.contains(g))
-        .collect();
+    let met = super::end::scan(cx, budget, |tick| {
+        curved_beyond(b, end, travel, beside, tick)
+    })?;
     let mut rounds = Vec::new();
     let mut treads = BTreeSet::new();
-    for id in beyond {
-        let Some(round) = b.face(id) else { continue };
-        if matches!(round.surface(), Surface::Plane(_)) {
-            continue;
-        }
-        let from = round
-            .uses()
-            .map(|u| (p - u.start().point()).dot(out))
-            .fold(f64::INFINITY, f64::min);
-        if travel + zone < from {
-            continue;
-        }
-        let tread = neighbours(round)
-            .into_iter()
-            .filter_map(|g| Some((g, outward_plane(b.face(g)?)?)))
-            .filter(|(_, (_, n))| n.cross(out).length() <= 64. * f64::EPSILON && n.dot(out) > 0.)
-            .map(|(g, (q, _))| (g, (p - q).dot(out)))
-            .filter(|(_, z)| *z > from + zone)
-            .min_by(|x, y| x.1.total_cmp(&y.1));
-        let Some((g, to)) = tread else { continue };
-        if let Recognised::Found(_) = crate::blends::identified(b, id, cx)? {
-            rounds.push(Round { face: id, from, to });
-            treads.insert(g);
+    for (round, tread) in met.unwrap_or_default() {
+        let read = cx.metered(budget, |cx| crate::blends::identified(b, round.face, cx))?;
+        if let Recognised::Found(_) = read {
+            rounds.push(round);
+            treads.insert(tread);
         }
     }
     if rounds.is_empty() {
         return Ok(None);
     }
-    let own: BTreeSet<FaceId> = rounds.iter().map(|r| r.face).collect();
-    // The patch where two rounds turn a corner of the post touches no
-    // wall, so it is found on the outline.
-    let corner = |f: FaceId| {
-        b.face(f).is_some_and(|f| {
-            !matches!(f.surface(), Surface::Plane(_))
-                && neighbours(f).intersection(&own).count() == 2
-        })
+    let outline = super::end::scan(cx, budget, |tick| {
+        outline(b, &rounds, &treads, beside, tick)
+    })?;
+    let made = Foot {
+        rounds,
+        outline: outline.filter(|o| !o.is_empty()),
     };
-    let mut outline = None;
-    if let (Some(&tread), 1) = (treads.first(), treads.len())
-        && let Some(face) = b.face(tread)
-    {
-        for ring in face.loops() {
-            let across: BTreeSet<FaceId> = ring
-                .uses()
-                .flat_map(|u| u.edge().fins())
-                .map(|f| f.face)
-                .filter(|&f| f != tread)
-                .collect();
-            if own.is_subset(&across) && across.difference(&own).all(|&f| corner(f)) {
-                outline = Some(pieces(ring.uses()));
-                break;
+    Ok((made.outline.is_some() || travel + zone >= made.to()).then_some(made))
+}
+
+/// The faces across the walls of `end` that are no planes and that a pull by `travel` reaches,
+/// each with the parallel face behind it.
+fn curved_beyond(
+    b: &Brep,
+    end: FaceId,
+    travel: f64,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<Vec<(Round, FaceId)>> {
+    let zone = b.resolution().zone().mm();
+    let Some((face, (p, out))) = b.face(end).and_then(|f| Some((f, outward_plane(f)?))) else {
+        return Some(Vec::new());
+    };
+    let near = beside.of(face, tick)?;
+    let mut beyond = BTreeSet::new();
+    for wall in near.iter().filter_map(|&w| b.face(w)) {
+        for &g in beside.of(wall, tick)?.iter() {
+            tick()?;
+            if g != end && !near.contains(&g) {
+                beyond.insert(g);
             }
         }
     }
-    let made = Foot { rounds, outline };
-    Ok((made.outline.is_some() || travel + zone >= made.to()).then_some(made))
+    let mut met = Vec::new();
+    for id in beyond {
+        tick()?;
+        let Some(round) = b.face(id) else { continue };
+        if matches!(round.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let mut from = f64::INFINITY;
+        for u in round.uses() {
+            tick()?;
+            from = from.min((p - u.start().point()).dot(out));
+        }
+        if travel + zone < from {
+            continue;
+        }
+        let mut tread: Option<(FaceId, f64)> = None;
+        for &g in beside.of(round, tick)?.iter() {
+            tick()?;
+            let Some((q, n)) = b.face(g).and_then(outward_plane) else {
+                continue;
+            };
+            let z = (p - q).dot(out);
+            if n.cross(out).length() <= 64. * f64::EPSILON
+                && n.dot(out) > 0.
+                && z > from + zone
+                && tread.is_none_or(|t| z.total_cmp(&t.1).is_lt())
+            {
+                tread = Some((g, z));
+            }
+        }
+        if let Some((g, to)) = tread {
+            met.push((Round { face: id, from, to }, g));
+        }
+    }
+    Some(met)
+}
+
+/// The closed outline of `rounds` on the one face they stand on; empty where there is none.
+fn outline(
+    b: &Brep,
+    rounds: &[Round],
+    treads: &BTreeSet<FaceId>,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<Vec<Piece>> {
+    let own: BTreeSet<FaceId> = rounds.iter().map(|r| r.face).collect();
+    let (Some(&tread), 1) = (treads.first(), treads.len()) else {
+        return Some(Vec::new());
+    };
+    let Some(face) = b.face(tread) else {
+        return Some(Vec::new());
+    };
+    'rings: for ring in face.loops() {
+        let mut across = BTreeSet::new();
+        for u in ring.uses() {
+            for f in u.edge().fins() {
+                tick()?;
+                if f.face != tread {
+                    across.insert(f.face);
+                }
+            }
+        }
+        if !own.is_subset(&across) {
+            continue;
+        }
+        // The patch where two rounds turn a corner of the post touches no
+        // wall, so it is found on the outline.
+        for f in across.difference(&own).filter_map(|&f| b.face(f)) {
+            let near = beside.of(f, tick)?;
+            for _ in near.iter() {
+                tick()?;
+            }
+            if matches!(f.surface(), Surface::Plane(_)) || near.intersection(&own).count() != 2 {
+                continue 'rings;
+            }
+        }
+        return Some(pieces(ring.uses()));
+    }
+    Some(Vec::new())
 }
 
 /// How much of a round's run the pull of an end leaves without its wall behind it.
@@ -198,16 +265,43 @@ fn unbacked(
     end: FaceId,
     round: &Round,
     picks: &BTreeSet<FaceId>,
+    beside: &mut Beside,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Unbacked, OffsetError> {
+    // Every use the reading walks is paid here, the faces beside them with it.
+    let walls = super::end::scan(cx, budget, |tick| {
+        let (Some(face), Some(end)) = (b.face(round.face), b.face(end)) else {
+            return Some(Vec::new());
+        };
+        let near = beside.of(end, tick)?;
+        let mut walls = Vec::new();
+        for &w in beside.of(face, tick)?.iter() {
+            tick()?;
+            walls.extend(b.face(w).filter(|_| near.contains(&w)));
+        }
+        for u in walls.iter().chain([&face]).flat_map(|f| f.uses()) {
+            for _ in u.edge().fins() {
+                tick()?;
+            }
+        }
+        Some(walls)
+    })?;
+    unbacked_on(b, end, round, picks, &walls.unwrap_or_default())
+}
+
+/// [`unbacked`], on the `walls` between the end and the round.
+fn unbacked_on(
+    b: &Brep,
+    end: FaceId,
+    round: &Round,
+    picks: &BTreeSet<FaceId>,
+    walls: &[Face<'_>],
 ) -> Result<Unbacked, OffsetError> {
     let zone = b.resolution().zone().mm();
     let unread = || super::topology(&[end, round.face]);
     let face = b.face(round.face).ok_or_else(unread)?;
     let (_, out) = b.face(end).and_then(outward_plane).ok_or_else(unread)?;
-    let beside = b.face(end).map_or_default(neighbours);
-    let walls: Vec<Face<'_>> = neighbours(face)
-        .intersection(&beside)
-        .filter_map(|&w| b.face(w))
-        .collect();
     let is_end = |f: FaceId| {
         picks.contains(&f)
             && b.face(f)
@@ -226,7 +320,7 @@ fn unbacked(
         })
         .then_some(Unbacked::Whole)
     };
-    let (Surface::Cylinder(c), [wall]) = (face.surface(), &walls[..]) else {
+    let (Surface::Cylinder(c), [wall]) = (face.surface(), walls) else {
         return whole().ok_or_else(unread);
     };
     if !matches!(wall.surface(), Surface::Plane(_)) {
@@ -241,24 +335,7 @@ fn unbacked(
             })
     };
     let (lo, hi) = run(&mut face.uses().map(|u| u.start().point()));
-    // the arc at the low end, from the wall to the other plane
-    let arc = face.uses().find(|u| {
-        let ends = [u.start().point(), u.end().point()];
-        ends.into_iter().all(|p| at(p) - lo <= zone)
-            && matches!(
-                u.edge().shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Circle(_),
-                    ..
-                }
-            )
-    });
-    let square = face.uses().all(|u| {
-        [lo, hi]
-            .iter()
-            .any(|x| (at(u.start().point()) - x).abs() <= zone)
-    });
-    let (Some(arc), true) = (arc, square && face.uses().count() == 4) else {
+    let Some(arc) = first_arc(face, at, (lo, hi), zone) else {
         return whole().ok_or_else(unread);
     };
     // where the wall goes, in order along the run
@@ -292,9 +369,49 @@ fn unbacked(
     if own.next().is_some() {
         return Err(unread());
     }
-    // The fill's section: the arc and the corner of the two planes, the wall square to the end.
+    let part = wedge(arc, wall.id(), out, along, (lo, hi), (from, to)).ok_or_else(unread)?;
+    Ok(Unbacked::Part(part))
+}
+
+/// The first arc along a cylindrical round cut off square at both ends.
+fn first_arc(
+    face: Face<'_>,
+    at: impl Fn(Point3) -> f64,
+    (lo, hi): (f64, f64),
+    zone: f64,
+) -> Option<Use<'_>> {
+    let square = face.uses().all(|u| {
+        [lo, hi]
+            .iter()
+            .any(|x| (at(u.start().point()) - x).abs() <= zone)
+    });
+    if !square || face.uses().count() != 4 {
+        return None;
+    }
+    face.uses().find(|u| {
+        let ends = [u.start().point(), u.end().point()];
+        ends.into_iter().all(|p| at(p) - lo <= zone)
+            && matches!(
+                u.edge().shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+    })
+}
+
+/// Sweep the section between a round and the sharp corner of its two planes.
+fn wedge(
+    arc: Use<'_>,
+    wall: FaceId,
+    out: Vec3,
+    along: Vec3,
+    run: (f64, f64),
+    (from, to): (f64, f64),
+) -> Option<Wedge> {
     let EdgeShape::Curve { curve, interval } = arc.edge().shape() else {
-        return Err(unread());
+        return None;
     };
     let ends = [arc.start().point(), arc.end().point()];
     let depth = |p: Point3| p.to_vec().dot(out);
@@ -308,25 +425,180 @@ fn unbacked(
         let unit = Extent1d::new(0., 1.)?;
         Some((Curve::Line(Line::new(p, q - p).ok()?), unit))
     };
-    let (Some(a), Some(z)) = (line(foot, corner), line(corner, tread)) else {
-        return Err(unread());
-    };
-    let slide = along * (from - lo);
+    let a = line(foot, corner)?;
+    let z = line(corner, tread)?;
+    let slide = along * (from - run.0);
     let section = [(curve.clone(), *interval), a, z]
         .into_iter()
         .map(|(c, on)| Some((c.transformed(&Affine::translation(slide)).ok()?.0, on)))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(unread)?;
-    Ok(Unbacked::Part(Wedge {
-        round: round.face,
-        wall: wall.id(),
+        .collect::<Option<Vec<_>>>()?;
+    Some(Wedge {
+        round: arc.face().id(),
+        wall,
         section,
         at: foot + slide,
         along,
         long: to - from,
         cut: (from, to),
-        run: (lo, hi),
-    }))
+        run,
+    })
+}
+
+/// A side pulled in along a round on a ledge (#1394). Its footprint takes the wall right
+/// up to the rail, but the fill is outside it. Cut only the stretch the side sweeps past,
+/// and only where the edge on the wall spans the height of the fill.
+fn beside_ledge(
+    b: &Brep,
+    end: Face<'_>,
+    travel: f64,
+    beside: &mut Beside,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Wedge>, OffsetError> {
+    let mut parts = Vec::new();
+    let Some((_, out)) = outward_plane(end) else {
+        return Ok(parts);
+    };
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    let found = super::end::scan(cx, budget, |tick| {
+        rounds_beside(b, end, travel, beside, tick)
+    })?;
+    let Some((near, edges, found)) = found else {
+        return Ok(parts);
+    };
+    for l in found {
+        let id = l.arc.face().id();
+        let read = cx.metered(budget, |cx| crate::blends::identified(b, id, cx))?;
+        let Recognised::Found(chain) = read else {
+            continue;
+        };
+        let [supports] = chain.supports() else {
+            continue;
+        };
+        if supports.len() != 2 || !supports.contains(&l.wall) {
+            continue;
+        }
+        let Some(&tread) = supports.iter().find(|&&f| f != l.wall) else {
+            continue;
+        };
+        let Some((base, up)) = b.face(tread).and_then(outward_plane) else {
+            continue;
+        };
+        let tangent = ((l.centre - base).dot(up) - l.radius).abs() <= zone;
+        if near.contains(&tread) || up.dot(l.normal).abs() > eps || !tangent {
+            continue;
+        }
+        let height = |r: Point3| (r - base).dot(up);
+        let spans = super::end::scan(cx, budget, |tick| {
+            for [a, z] in edges.get(&l.wall).into_iter().flatten() {
+                tick()?;
+                let (a, z) = (height(*a), height(*z));
+                if a.min(z) <= zone && a.max(z) >= l.radius - zone {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        })?;
+        if spans == Some(true) {
+            let (lo, hi) = l.run;
+            let to = if travel + zone >= hi { hi } else { travel };
+            let part = wedge(l.arc, l.wall, up, -out, (lo, hi), (lo, to))
+                .ok_or_else(|| super::topology(&[end.id(), id]))?;
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+/// A cylinder along the way of a side pulled in, tangent to a wall beside it.
+struct Along<'b> {
+    wall: FaceId,
+    normal: Vec3,
+    centre: Point3,
+    radius: f64,
+    arc: Use<'b>,
+    run: (f64, f64),
+}
+
+/// The straight edges of a face by the face across each.
+type Edges = BTreeMap<FaceId, Vec<[Point3; 2]>>;
+
+/// The faces beside `end`, its straight edges, and what a pull by `travel` may take of a round
+/// along it.
+fn rounds_beside<'b>(
+    b: &'b Brep,
+    end: Face<'b>,
+    travel: f64,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<(Arc<BTreeSet<FaceId>>, Edges, Vec<Along<'b>>)> {
+    let zone = b.resolution().zone().mm();
+    let near = beside.of(end, tick)?;
+    let (mut edges, mut found) = (Edges::new(), Vec::new());
+    let Some((p, out)) = outward_plane(end) else {
+        return Some((near, edges, found));
+    };
+    for u in end.uses() {
+        let straight = matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        for f in u.edge().fins() {
+            tick()?;
+            if straight && f.face != end.id() {
+                let ends = [u.start().point(), u.end().point()];
+                edges.entry(f.face).or_default().push(ends);
+            }
+        }
+    }
+    let at = |q: Point3| (p - q).dot(out);
+    for wall in near.iter().filter_map(|&f| b.face(f)) {
+        let Some((q, normal)) = outward_plane(wall) else {
+            continue;
+        };
+        for id in beside.of(wall, tick)?.iter() {
+            tick()?;
+            if near.contains(id) {
+                continue;
+            }
+            let Some(face) = b.face(*id) else { continue };
+            let Surface::Cylinder(c) = face.surface() else {
+                continue;
+            };
+            // A concave round puts its centre one radius outside both supports.
+            let (centre, radius) = (c.frame().origin(), c.radius().mm());
+            if c.frame().z().as_vec().cross(out).length() > 64. * f64::EPSILON
+                || ((centre - q).dot(normal) - radius).abs() > zone
+            {
+                continue;
+            }
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for u in face.uses() {
+                tick()?;
+                let x = at(u.start().point());
+                (lo, hi) = (lo.min(x), hi.max(x));
+            }
+            if lo <= zone || travel <= lo + zone {
+                continue;
+            }
+            let Some(arc) = first_arc(face, at, (lo, hi), zone) else {
+                continue;
+            };
+            found.push(Along {
+                wall: wall.id(),
+                normal,
+                centre,
+                radius,
+                arc,
+                run: (lo, hi),
+            });
+        }
+    }
+    Some((near, edges, found))
 }
 
 /// The order to pull the ends of `asks` in, as places in it, where some leave a round without a
@@ -450,7 +722,19 @@ pub(crate) fn offset_past_flush(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // Not all go in, so none does here.
+    if asks.first().is_none_or(|a| a.1.mm() >= 0.) {
+        return Ok(None);
+    }
     let mut budget = cx.budget();
+    // Before the request is split: the two distances of a face asked for twice would be two steps,
+    // or one of them lost.
+    let asked = super::end::scan(cx, &mut budget, |tick| asked_once(body, asks, tick));
+    let asked = asked.and_then(|a| a.unwrap_or(Ok(())).map_err(OffsetError::Faces));
+    if let Err(e) = asked {
+        cx.scratch.note_unreported(budget.used());
+        return Err(e);
+    }
     let healed = match asks {
         // One distance, which a request can say.
         &[(_, d), ..] if d.mm() < 0. && asks.iter().all(|a| a.1 == d) => {
@@ -460,11 +744,247 @@ pub(crate) fn offset_past_flush(
         }
         _ => None,
     };
-    let Some(healed) = healed else {
-        return cx.metered(&mut budget, |cx| past_flush(body, asks, cx));
+    let on = healed.as_ref().map_or(body, |h| &h.body);
+    let made = cx.metered(&mut budget, |cx| past_flush(on, asks, cx));
+    if !matches!(made, Ok(Some(_))) {
+        cx.scratch.note_unreported(budget.used());
+    }
+    Ok(made?.map(|made| match healed {
+        Some(healed) => healed.then(made),
+        None => made,
+    }))
+}
+
+/// The first of `asks` that the general move refuses as it is asked ([`crate::faces::asked_faces`]),
+/// each paid for before it is read.
+fn asked_once(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    tick: &mut Tick<'_>,
+) -> Option<Result<(), OffsetFacesError>> {
+    let mut seen = BTreeSet::new();
+    for &ask in asks {
+        tick()?;
+        if let Err(e) = crate::faces::asked_face(body, ask, &mut seen) {
+            return Some(Err(e));
+        }
+    }
+    Some(Ok(()))
+}
+
+/// A riser square to the low end but slanted across the wall (#1394). Sweeping its
+/// footprint along its normal would leave a sliver at the wall. Move the riser by
+/// the ordinary plane offset first. The edge of the low end then gives the exact
+/// stretch of round to take, even where the riser has passed the whole run.
+///
+/// Every pick with a wall that is not square to it goes in that one offset, all together, so two
+/// such risers have no order. The others follow in one more step, by this rule or not at all: two
+/// steps, however many are picked. The picks are taken in the order of their faces, so the order
+/// they come in changes neither the body nor what is said of it.
+fn slanted_risers(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    levels: &[Option<f64>],
+    beside: &mut Beside,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let parted = super::end::scan(cx, budget, |tick| {
+        let (mut askew, mut lows) = (BTreeMap::new(), BTreeMap::new());
+        for (&(f, d), level) in asks.iter().zip(levels) {
+            tick()?;
+            let to = if level.is_some() {
+                &mut lows
+            } else {
+                &mut askew
+            };
+            to.insert(f, d);
+        }
+        let met = meetings(b, &askew, &lows, beside, tick)?;
+        Some((askew, lows, met))
+    })?;
+    let Some((askew, lows, met)) = parted else {
+        return Ok(None);
     };
-    let made = cx.metered(&mut budget, |cx| past_flush(&healed.body, asks, cx))?;
-    Ok(made.map(|made| healed.then(made)))
+    if met.is_empty() {
+        return Ok(None);
+    }
+    let picks: BTreeSet<FaceId> = askew.keys().chain(lows.keys()).copied().collect();
+    let mut bounds = false;
+    for (low, risers) in met {
+        let Some(&down) = lows.get(&low) else {
+            continue;
+        };
+        let Some(foot) = foot(b, low, -down.mm(), beside, budget, cx)? else {
+            continue;
+        };
+        let (None, [round]) = (&foot.outline, &foot.rounds[..]) else {
+            continue;
+        };
+        let part = match unbacked(b, low, round, &picks, beside, budget, cx) {
+            Ok(Unbacked::Part(part)) => part,
+            Err(e @ (OffsetError::Exhausted | OffsetError::Stopped)) => return Err(e),
+            // A round whose run is not read stays with the local edit.
+            Ok(_) | Err(_) => continue,
+        };
+        let ends = super::end::scan(cx, budget, |tick| {
+            for r in risers {
+                if ends_the_round(b, (r, low), &part, beside, tick)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        })?;
+        if ends == Some(true) {
+            bounds = true;
+            break;
+        }
+    }
+    if !bounds {
+        return Ok(None);
+    }
+    let first: Vec<(FaceId, Length)> = askew.into_iter().collect();
+    let first: Done<Moved> = super::stage(
+        cx,
+        budget,
+        |cx| crate::join::offset_faces_by(b, &first, crate::Join::Extend, cx),
+        |d| Some(&d.report),
+    )?
+    .kind();
+    let lost = |faces: BTreeSet<FaceId>| super::topology(&faces.into_iter().collect::<Vec<_>>());
+    let left = super::end::scan(cx, budget, |tick| still_to_go(b, &first, &lows, tick))?;
+    // Unread only where the scan ended early, which is an error of its own.
+    let left = left.unwrap_or(Err(BTreeSet::new())).map_err(lost)?;
+    let after = cx
+        .metered(budget, |cx| flush(&first.body, &left, false, cx))?
+        .ok_or_else(|| lost(picks))?;
+    let mut made = first.then(after);
+    let mut ends: Vec<_> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    ends.sort_by_key(|e| e.0);
+    made.report.closed = passed(b, &ends, &made);
+    made.report = Report {
+        work: budget.used(),
+        ..made.report
+    };
+    Ok(Some(made))
+}
+
+/// Faces, each with how far it goes.
+type Asks = Vec<(FaceId, Length)>;
+
+/// The faces of `first` that `lows` are now, each once, with how far it still goes; or the faces
+/// whose move has no one answer there.
+///
+/// The first step may use up what stood between two tops, which are one face then. Where all that
+/// face came from is picked and goes equally far, it goes that far once. It cannot go two ways, and
+/// a part of it that was not picked is not to move: both are refused.
+fn still_to_go(
+    b: &Brep,
+    first: &Done<Moved>,
+    lows: &BTreeMap<FaceId, Length>,
+    tick: &mut Tick<'_>,
+) -> Option<Result<Asks, BTreeSet<FaceId>>> {
+    let faces = &first.changes.faces;
+    let to = faces
+        .kept_index(|n| (0..n).try_for_each(|_| tick()).ok_or(()))
+        .ok()?;
+    let mut left: BTreeMap<FaceId, (FaceId, Length)> = BTreeMap::new();
+    for (&f, &d) in lows {
+        tick()?;
+        let mut now = to.of(f);
+        let (Some(at), None) = (now.next(), now.next()) else {
+            return Some(Err([f].into()));
+        };
+        let &mut (other, way) = left.entry(at).or_insert((f, d));
+        if way != d {
+            return Some(Err([other, f].into()));
+        }
+    }
+    for f in b.faces().map(Face::id) {
+        tick()?;
+        if lows.contains_key(&f) {
+            continue;
+        }
+        for at in to.of(f) {
+            tick()?;
+            if let Some(&(low, _)) = left.get(&at) {
+                return Some(Err([low, f].into()));
+            }
+        }
+    }
+    Some(Ok(left.into_iter().map(|(at, (_, d))| (at, d)).collect()))
+}
+
+/// The slanted picks beside each of `lows`, square to it: read off the faces beside the slanted
+/// ones, so a pair that does not touch costs nothing.
+fn meetings(
+    b: &Brep,
+    askew: &BTreeMap<FaceId, Length>,
+    lows: &BTreeMap<FaceId, Length>,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<BTreeMap<FaceId, Vec<FaceId>>> {
+    let mut met: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    if lows.is_empty() {
+        return Some(met);
+    }
+    for &r in askew.keys() {
+        tick()?;
+        let Some((riser, (_, n))) = b.face(r).and_then(|f| Some((f, outward_plane(f)?))) else {
+            continue;
+        };
+        for &g in beside.of(riser, tick)?.iter() {
+            tick()?;
+            let Some((_, up)) = b
+                .face(g)
+                .filter(|_| lows.contains_key(&g))
+                .and_then(outward_plane)
+            else {
+                continue;
+            };
+            if up.dot(n).abs() <= 64. * f64::EPSILON {
+                met.entry(g).or_default().push(r);
+            }
+        }
+    }
+    Some(met)
+}
+
+/// Whether `riser` stands on the end `low` and bounds, slanted, the stretch `w` of a round that
+/// the pull of that end leaves without its wall.
+fn ends_the_round(
+    b: &Brep,
+    (riser, low): (FaceId, FaceId),
+    w: &Wedge,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<bool> {
+    let read = |f| b.face(f).and_then(|f| Some((f, outward_plane(f)?)));
+    let (Some((riser, (q, n))), Some((_, (p, up)))) = (read(riser), read(low)) else {
+        return Some(false);
+    };
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    let way = n.dot(w.along);
+    let edge = if way > 0. {
+        w.at
+    } else {
+        w.at + w.along * w.long
+    };
+    if way.abs() <= eps
+        || n.cross(w.along).length() <= eps
+        || (edge - q).dot(n).abs() > zone
+        || !beside.of(riser, tick)?.contains(&w.wall)
+    {
+        return Some(false);
+    }
+    for u in riser.uses() {
+        tick()?;
+        if (u.start().point() - p).dot(up) < -zone {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// `body` with each end of `asks` moved by its distance, all into the
@@ -478,24 +998,47 @@ pub(crate) fn past_flush(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    flush(body, asks, true, cx)
+}
+
+/// [`past_flush`]; `risers` where slanted risers may still go first ([`slanted_risers`]).
+fn flush(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    risers: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let zone = body.resolution().zone().mm();
     let inward = |d: Length| d.mm().is_finite() && d.mm() < -zone;
     if asks.is_empty() || !asks.iter().all(|&(_, d)| inward(d)) {
         return Ok(None);
     }
+    let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let mut budget = cx.budget();
     let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
     let b = analytic.as_ref().unwrap_or(body);
-    let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    // Asked of every pick before any is followed, so that the order they come in says nothing.
+    let mut beside = Beside::default();
+    let levels = super::end::scan(cx, &mut budget, |tick| {
+        levels_of(b, asks, &mut beside, tick)
+    })?;
+    let levels = levels.unwrap_or_default();
+    if levels.len() < asks.len() {
+        return Ok(None);
+    }
+    let Some(levels) = levels.iter().copied().collect::<Option<Vec<f64>>>() else {
+        return if risers {
+            slanted_risers(b, asks, &levels, &mut beside, &mut budget, cx)
+        } else {
+            Ok(None)
+        };
+    };
     let mut feet: Vec<Option<Foot>> = Vec::new();
     let mut reached = false;
     let (mut together, mut stepped) = (false, false);
-    for &(id, d) in asks {
+    for (&(id, d), next) in asks.iter().zip(levels) {
         let travel = -d.mm();
         let Some(end) = b.face(id) else {
-            return Ok(None);
-        };
-        let Some(Levels { next, .. }) = level(end, b, -1.) else {
             return Ok(None);
         };
         // An end whose walls lead to another end ahead of it moves with
@@ -504,29 +1047,19 @@ pub(crate) fn past_flush(
         let Some((p, out)) = outward_plane(end) else {
             return Ok(None);
         };
-        let parts = |g: FaceId| {
-            b.face(g).and_then(outward_plane).is_some_and(|(q, n)| {
-                let ahead = (q - p).dot(out);
-                n.cross(out).length() <= 64. * f64::EPSILON
-                    && (ahead > zone || (ahead.abs() <= zone && n.dot(out) > 0.))
-            })
+        let met = super::end::scan(cx, &mut budget, |tick| {
+            moves_with(b, end, (p, out), &picks, &mut beside, tick)
+        })?;
+        let Some(Company::Of {
+            together: with,
+            stepped: over,
+        }) = met
+        else {
+            return Ok(None);
         };
-        let across = neighbours(end).into_iter().filter_map(|w| b.face(w));
-        for g in across.flat_map(neighbours) {
-            if g == id || !picks.contains(&g) || parts(g) {
-                continue;
-            }
-            let Some((_, n)) = b.face(g).and_then(outward_plane) else {
-                return Ok(None);
-            };
-            let parallel = n.cross(out).length() <= 64. * f64::EPSILON;
-            if !(parallel || n.dot(out).abs() <= 64. * f64::EPSILON) {
-                return Ok(None);
-            }
-            together = true;
-            stepped |= parallel && n.dot(out) > 0.;
-        }
-        let foot = cx.metered(&mut budget, |cx| foot(b, id, travel, cx))?;
+        together |= with;
+        stepped |= over;
+        let foot = foot(b, id, travel, &mut beside, &mut budget, cx)?;
         reached |= foot.is_some() || travel + zone >= next;
         feet.push(foot);
     }
@@ -535,12 +1068,20 @@ pub(crate) fn past_flush(
     }
     let mut open: BTreeSet<FaceId> = BTreeSet::new();
     let mut wedges: Vec<(FaceId, Wedge)> = Vec::new();
+    if let &[(id, d)] = asks
+        && matches!(feet.as_slice(), [None])
+        && let Some(end) = b.face(id)
+    {
+        let travel = landed(b, id, -d.mm(), None);
+        let parts = beside_ledge(b, end, travel, &mut beside, &mut budget, cx)?;
+        wedges.extend(parts.into_iter().map(|w| (id, w)));
+    }
     for (&(id, _), foot) in asks.iter().zip(&feet) {
         let Some(foot) = foot.as_ref().filter(|f| f.outline.is_none()) else {
             continue;
         };
         for round in &foot.rounds {
-            match unbacked(b, id, round, &picks)? {
+            match unbacked(b, id, round, &picks, &mut beside, &mut budget, cx)? {
                 Unbacked::Whole => {
                     open.insert(round.face);
                 }
@@ -633,7 +1174,72 @@ pub(crate) fn past_flush(
     cx.metered(&mut budget, |cx| {
         crate::join::gate_moved(&mut made.body, cx)
     })?;
+    made.report = Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
+}
+
+/// How far each of `asks` has to the next parallel end, `None` for one with a wall that is not
+/// square to it. Shorter than `asks` where one names no face.
+fn levels_of(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<Vec<Option<f64>>> {
+    let mut levels = Vec::with_capacity(asks.len());
+    for end in asks.iter().map_while(|a| b.face(a.0)) {
+        tick()?;
+        levels.push(level(end, b, -1., beside, tick)?.square().map(|l| l.next));
+    }
+    Some(levels)
+}
+
+/// The picks across the walls of an end.
+enum Company {
+    /// One is neither parallel nor square to the end.
+    Aslant,
+    /// Whether one moves with the end, and whether one of those is an end below it.
+    Of { together: bool, stepped: bool },
+}
+
+/// Whether another of `picks` across a wall of `end`, on the plane through `p` with the outward
+/// normal `out`, moves with it, and how.
+fn moves_with(
+    b: &Brep,
+    end: Face<'_>,
+    (p, out): (Point3, Vec3),
+    picks: &BTreeSet<FaceId>,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<Company> {
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    let (mut together, mut stepped) = (false, false);
+    for wall in beside.of(end, tick)?.iter().filter_map(|&w| b.face(w)) {
+        for &g in beside.of(wall, tick)?.iter() {
+            tick()?;
+            if g == end.id() || !picks.contains(&g) {
+                continue;
+            }
+            let Some((q, n)) = b.face(g).and_then(outward_plane) else {
+                return Some(Company::Aslant);
+            };
+            let parallel = n.cross(out).length() <= eps;
+            let ahead = (q - p).dot(out);
+            if parallel && (ahead > zone || (ahead.abs() <= zone && n.dot(out) > 0.)) {
+                continue;
+            }
+            if !(parallel || n.dot(out).abs() <= eps) {
+                return Some(Company::Aslant);
+            }
+            together = true;
+            stepped |= parallel && n.dot(out) > 0.;
+        }
+    }
+    Some(Company::Of { together, stepped })
 }
 
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more
@@ -675,7 +1281,7 @@ pub(crate) fn parted<C>(
     let loose = hung(b, asks, made, &mut Meter::new(&mut budget, cx.stop));
     cx.scratch.note_charged(budget.used());
     let loose = loose?;
-    let past = past_none(b, &apart);
+    let past = past_none(b, &apart, &mut budget, cx)?;
     Ok(apart
         .into_iter()
         .map(|(id, _)| id)
@@ -695,21 +1301,33 @@ pub(crate) fn parting(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
     let analytic = read(body, asks, cx)?;
-    Ok(past_none(analytic.as_ref().unwrap_or(body), asks))
+    let mut budget = cx.budget();
+    past_none(analytic.as_ref().unwrap_or(body), asks, &mut budget, cx)
 }
 
 /// Those of `asks`, on `b`, that come past no face that faces as the end does.
-fn past_none(b: &Brep, asks: &[(FaceId, Length)]) -> Vec<FaceId> {
+fn past_none(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
     let zone = b.resolution().zone().mm();
-    let passes = |&&(id, d): &&(FaceId, Length)| {
-        b.face(id)
-            .and_then(|end| level(end, b, -1.))
-            .is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()))
-    };
-    asks.iter()
-        .filter(|ask| !passes(ask))
-        .map(|&(id, _)| id)
-        .collect()
+    let left = super::end::scan(cx, budget, |tick| {
+        let (mut beside, mut left) = (Beside::default(), Vec::new());
+        for &(id, d) in asks {
+            tick()?;
+            let levels = match b.face(id) {
+                Some(end) => level(end, b, -1., &mut beside, tick)?.square(),
+                None => None,
+            };
+            if !levels.is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm())) {
+                left.push(id);
+            }
+        }
+        Some(left)
+    })?;
+    Ok(left.unwrap_or_default())
 }
 
 /// The ends of `asks` on `b` that pass a wall beside them whole and leave what
@@ -724,7 +1342,7 @@ fn hung<C>(
     made: &Done<C>,
     meter: &mut Meter<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut by: std::collections::BTreeMap<FaceId, Vec<FaceId>> = std::collections::BTreeMap::new();
+    let mut by: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &(id, d) in asks {
         let turned = scx_local::walls_turned(b, id, d, meter).map_err(OffsetError::of_move)?;
         let levels: BTreeSet<FaceId> = turned.into_values().flatten().collect();
@@ -949,64 +1567,4 @@ pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
-    use scx_brep::op::PlainCx;
-    use scx_num::budget::{Budget, Stop};
-    use scx_num::error::ErrorKind;
-    use scx_num::frame::Frame;
-    use scx_num::vector3d::{Point3, Vec3};
-
-    use super::*;
-
-    /// A block's underside in past the rib along its side, and the rib cut in 21 at once: its pieces hang on
-    /// nothing. Each piece is paid for as it is taken, so a grant of any size ends the read at the unit after it.
-    #[test]
-    fn the_pieces_of_a_split_are_paid_for_one_by_one() {
-        let doc = Document::default();
-        let mut own = PlainCx::new();
-        let mut block = |at: [f64; 3], size: [f64; 3]| {
-            let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
-            scx_make::block(&f, size.map(Length::from_mm), &mut own.cx(&doc))
-                .unwrap()
-                .body
-        };
-        let stock = block([0.0; 3], [42.0, 18.0, 12.0]);
-        let rib = block([0.0, 18.0, 5.0], [42.0, 6.0, 4.0]);
-        let mut cut = block([-1.0, -1.0, -1.0], [44.0, 19.0, 11.0]);
-        let slots: Vec<Brep> = (1..21)
-            .map(|i| block([2.0 * f64::from(i) - 0.5, 17.0, 4.0], [0.5, 8.0, 6.0]))
-            .collect();
-        let mut run = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut own.cx(&doc)).unwrap();
-        for slot in &slots {
-            cut = run(&cut, slot, BooleanOp::Union).body;
-        }
-        let body = run(&stock, &rib, BooleanOp::Union).body;
-        let under = |f: &Face<'_>| f.uses().all(|u| u.start().point().z < 1e-9);
-        let under = body.faces().find(under).unwrap().id();
-        let split = run(&body, &cut, BooleanOp::Subtract);
-        assert_eq!(split.body.lumps().count(), 22);
-        let made: Done<Moved> = Done::new(split.body, split.changes, split.report.kind());
-        let asks = [(under, Length::from_mm(-10.0))];
-        let read = |grant: u64, stop: &Stop| {
-            let mut budget = Budget::new(grant);
-            let loose = hung(&body, &asks, &made, &mut Meter::new(&mut budget, stop));
-            (budget.used(), loose)
-        };
-        let stop = Stop::new();
-        let (all, loose) = read(u64::MAX, &stop);
-        assert_eq!(loose.unwrap(), BTreeSet::from([under]));
-        assert!(all > 21, "{all}");
-        for grant in 0..all {
-            let (used, loose) = read(grant, &stop);
-            assert!(loose.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
-            assert_eq!(used, grant + 1);
-        }
-        stop.set();
-        let (used, loose) = read(u64::MAX, &stop);
-        assert!(used == 0 && loose.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
-    }
-}
+mod tests;

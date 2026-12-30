@@ -87,6 +87,7 @@ use crate::extrude::{given, piece_nurbs, runs_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
+use crate::sweep::within::{Within, part};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -525,15 +526,15 @@ pub(super) fn build_runs(
     let zone = res.zone().mm();
     let joins = stored_joins(Profile::Region(region), joins, !region.pinches().is_empty())?;
     let mut pieces: Vec<Vec<Piece>> = vec![Vec::new()];
-    // where each run starts along the path
-    let mut run_at = vec![0.0];
+    // where each run starts along the path, and with which of its pieces
+    let mut run_at = vec![(0.0, 0)];
     for (i, (piece, along, corner)) in path.joints().enumerate() {
         if matches!(piece, Piece::Helix { .. }) {
             return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
         }
         if corner.is_some() && pieces.last().is_some_and(|r| !r.is_empty()) {
             pieces.push(Vec::new());
-            run_at.push(along);
+            run_at.push((along, i));
         }
         if let Some(run) = pieces.last_mut() {
             run.push(*piece);
@@ -541,7 +542,8 @@ pub(super) fn build_runs(
     }
     let runs = pieces
         .iter()
-        .map(|p| path.alike(p, res))
+        .zip(&run_at)
+        .map(|(p, &(_, first))| part(path, p, |q| first + q, res))
         .collect::<Result<Vec<Path>, _>>()
         .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
     let ends = |run: &Path| -> Result<[Station; 2], MakeError> {
@@ -569,15 +571,17 @@ pub(super) fn build_runs(
     let mut before: Option<Vec<Walled>> = None;
     let mut start_rims: Vec<Vec<EdgeId>> = Vec::new();
     let mut moved = Vec3::new(0.0, 0.0, 0.0);
-    for (run, &along) in runs.iter().zip(&run_at) {
+    for (run, &(along, first_piece)) in runs.iter().zip(&run_at) {
         let [s, e] = ends(run)?;
         // every run crosses the profile's plane the same way, never dipping to it
         if (plane.z().dot(*s.tangent) < 0.0) != with {
             return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
-                stop: Stop::At(along / path.length()),
+                stop: Stop::At(along),
             })));
         }
-        carry(run, plane, &s, shape, res)?;
+        carry(run, plane, &s, shape, res).map_err(|e| {
+            Within::new(path, run, first_piece..first_piece + run.joints().count()).error(e)
+        })?;
         let (from, to) = (moved, e.at - first.at);
         let at = |d: Vec3| move |q: Point2| lift(q) + d;
         let Drawing { loops, .. } = loops_of(

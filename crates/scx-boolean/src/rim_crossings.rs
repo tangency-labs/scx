@@ -34,17 +34,19 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, Edge, EdgeShape, Face};
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{NetCrossing, Surface, SurfaceError};
+use scx_surface::{Cylinder, NetCrossing, Surface, SurfaceError};
 
 use crate::crescent;
-use crate::faceface::{LineDip, net_crossings};
+use crate::faceface::{LineDip, line_cylinder_roots, net_crossings};
+use crate::removed::leaning;
 
 /// The share of the reach a crossing handed back may stand from its root. The other half is left
 /// to the section that ends there.
@@ -192,6 +194,58 @@ fn roots(c: &Circle, interval: Extent1d, wall: &Surface, at: f64, reach: f64) ->
     }
     let [x, y, z] = between(places[0], places[1]);
     ((x * x + y * y + z * z).sqrt().lo > reach).then_some(ts)
+}
+
+/// Where the line `l`, the seam of the cylinder `wall` over `interval`, crosses the cylinder `k` held over
+/// `over`, a cylinder that leans to it, where a rim cuts the dip between the two crossings of the
+/// line and the whole cylinder: the one crossing on the edge and between the rims, and the dip, from
+/// crossing to crossing. The other is past a rim of `k`. Where it is past the edge's own end the
+/// sections' ends on the edge place the point already.
+///
+/// However shallow the dip, the walls' lens is open there, so a union, which keeps the lens as the walls'
+/// crossing, has a section that runs over the seam from the rim and back, and must cut the seam where the
+/// two meet (PF11532). `None` where the walls' lens is thicker than `reach` ([`thin_lens`]), where both crossings are between the rims, or neither, and where they are
+/// not farther apart than `reach`.
+// perf: one closed-form root pair per seam of a cylinder and cylinder leaning to it, in a union.
+pub(crate) fn past_a_rim(
+    wall: &Surface,
+    (l, interval): (&Line, Extent1d),
+    (k, over): (&Cylinder, &Extent2d),
+    reach: f64,
+) -> Option<(f64, Extent1d)> {
+    if !thin_lens(wall, &Surface::Cylinder(*k), reach) {
+        return None;
+    }
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    let [lo, hi] = line_cylinder_roots(l.origin(), l.direction(), c, z, r)?;
+    if (hi.lo - lo.hi) * l.direction().length() <= reach {
+        return None;
+    }
+    let between_rims = |t: f64| (over.y_min()..=over.y_max()).contains(&(l.point(t) - c).dot(z));
+    let (a, b) = (lo.mid(), hi.mid());
+    let at = match (between_rims(a), between_rims(b)) {
+        (true, false) => a,
+        (false, true) => b,
+        _ => return None,
+    };
+    (interval.min() < at && at < interval.max()).then_some((at, Extent1d::new(a, b)?))
+}
+
+/// Whether `a` and `b` are cylinders that lean to each other and lie no deeper than `reach` in each other, one
+/// beside the other, where their axes pass nearest: how deep their lens is, wherever a rim cuts it.
+/// Axes that cross have no such lens, however little the walls dip into each other at a rim, and neither has a
+/// rod in a bore, which goes deeper the farther it is from that place.
+pub(crate) fn thin_lens(a: &Surface, b: &Surface, reach: f64) -> bool {
+    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (a, b) else {
+        return false;
+    };
+    if !leaning(a, b) {
+        return false;
+    }
+    let across = x.frame().z().as_vec().cross(y.frame().z().as_vec());
+    let between = y.frame().origin() - x.frame().origin();
+    let deep = x.radius().mm() + y.radius().mm() - between.dot(across).abs() / across.length();
+    0.0 < deep && deep <= reach
 }
 
 /// The unit normal of `s` at its point nearest `p`.

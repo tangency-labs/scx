@@ -177,6 +177,21 @@ impl<const D: usize> NurbsSurface<D> {
         Ok(self.cut_with(uv, split)?.with_poles_of(self))
     }
 
+    /// The spans the box `uv` meets, both ways in one copy; `None` where that is the whole net. A cut at an
+    /// end of the box reads the same lines on them as on the whole net, bit for bit
+    /// ([`NurbsSurface::spans_both`]), and the net's other points are neither read nor copied (row `PF11534`).
+    pub(crate) fn met_by(&self, uv: &Extent2d) -> Result<Option<Self>> {
+        let met = [
+            (ParamAxis::U, uv.x_min(), uv.x_max()),
+            (ParamAxis::V, uv.y_min(), uv.y_max()),
+        ]
+        .map(|(axis, lo, hi)| {
+            let (a, b) = self.knot_vector(axis).ends();
+            (a < lo || hi < b).then_some((lo, hi))
+        });
+        self.spans_both(met)
+    }
+
     /// This surface cut with `split` at each end of `uv` inside its domain.
     fn cut_with(
         &self,
@@ -188,7 +203,10 @@ impl<const D: usize> NurbsSurface<D> {
             (ParamAxis::U, uv.x_min(), uv.x_max()),
             (ParamAxis::V, uv.y_min(), uv.y_max()),
         ];
-        let mut piece = self.clone();
+        let mut piece = match self.met_by(uv)? {
+            Some(piece) => piece,
+            None => self.clone(),
+        };
         for (axis, lo, hi) in ranges {
             let (a, b) = self.knot_vector(axis).ends();
             if a < lo {

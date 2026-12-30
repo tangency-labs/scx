@@ -165,6 +165,6 @@ pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use solids::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
-pub use turned::Written;
+pub use turned::{Through, Written};
 pub use units::{MissingUnits, Resolved, Uncertainty};
 pub use unused::MAX_UNUSED;

@@ -383,6 +383,37 @@ fn a_document_that_is_not_listed_is_told_from_one_that_is() {
     );
 }
 
+/// A document listed with a no-break space beside its number has not the number a link gives.
+#[test]
+fn a_document_is_listed_only_by_its_own_number() {
+    let used = r#"<MeasurementDeviceIds n="1"><Id xId="42">81</Id></MeasurementDeviceIds>"#;
+    let xml = document("", &[reading(61, used, "")]);
+    for (id, why) in [
+        (
+            "&#9;81 ",
+            ResourceError::External {
+                document: 81,
+                id: 42,
+            },
+        ),
+        ("&#160;81", ResourceError::UnlistedDocument(81)),
+        ("81\u{A0}", ResourceError::UnlistedDocument(81)),
+    ] {
+        let list = format!(
+            r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="{id}">
+            <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
+            super::PLAN
+        );
+        let r = results(xml.replacen("</QPId>", &list, 1).as_bytes()).unwrap();
+        assert_eq!(diameter(&r).used_devices, Some(vec![]));
+        assert_eq!(
+            r.skipped,
+            [problem(ResourceRole::UsedDevice, why)],
+            "{id:?}"
+        );
+    }
+}
+
 /// Each reading of one item repeats the item's list, so a short document could ask for any
 /// amount of them. The copies end at the limit. The readings and their own links do not.
 #[test]

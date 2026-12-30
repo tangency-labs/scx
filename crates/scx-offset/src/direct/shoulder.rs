@@ -25,6 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, extent3d::Extent3d, units::Length};
 use scx_planar::{CurveRegion, Region};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
     face.uses()
@@ -32,6 +33,39 @@ pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
         .map(|f| f.face)
         .filter(|&id| id != face.id())
         .collect()
+}
+
+/// Asked for a unit of work before each read, by [`super::end::scan`]: `None` ends the read.
+pub(super) type Tick<'t> = dyn FnMut() -> Option<()> + 't;
+
+/// The faces beside each face of one body, read once. The first read of a face pays for every
+/// side of its edges, a later one for the lookup; who walks the answer pays for each step.
+#[derive(Default)]
+pub(super) struct Beside(BTreeMap<FaceId, Arc<BTreeSet<FaceId>>>);
+
+impl Beside {
+    pub(super) fn of(
+        &mut self,
+        face: Face<'_>,
+        tick: &mut Tick<'_>,
+    ) -> Option<Arc<BTreeSet<FaceId>>> {
+        tick()?;
+        if let Some(near) = self.0.get(&face.id()) {
+            return Some(Arc::clone(near));
+        }
+        let mut near = BTreeSet::new();
+        for u in face.uses() {
+            for f in u.edge().fins() {
+                tick()?;
+                if f.face != face.id() {
+                    near.insert(f.face);
+                }
+            }
+        }
+        let near = Arc::new(near);
+        self.0.insert(face.id(), Arc::clone(&near));
+        Some(near)
+    }
 }
 
 /// An edge of a wall and the wall's surface.
@@ -49,23 +83,61 @@ pub(super) struct Levels {
     pub(super) treads: Vec<f64>,
 }
 
-pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
-    let (p, out) = outward_plane(end)?;
+/// How the walls beside an end stand to it.
+pub(super) enum Walls {
+    /// One is not square to it, or a face there is not read.
+    Leaning,
+    Square(Levels),
+}
+
+impl Walls {
+    pub(super) fn square(self) -> Option<Levels> {
+        match self {
+            Self::Leaning => None,
+            Self::Square(levels) => Some(levels),
+        }
+    }
+}
+
+/// `None` where `tick` ended the read.
+pub(super) fn level(
+    end: Face<'_>,
+    b: &Brep,
+    direction: f64,
+    beside: &mut Beside,
+    tick: &mut Tick<'_>,
+) -> Option<Walls> {
+    let Some((p, out)) = outward_plane(end) else {
+        return Some(Walls::Leaning);
+    };
     let eps = 64. * f64::EPSILON;
     let mut next = f64::INFINITY;
     let mut treads = Vec::new();
-    for w in neighbours(end) {
-        let wall = b.face(w)?;
+    // Every wall is asked before the faces beyond any are read: an end with a leaning wall is
+    // told by its own edges, however many faces its other walls meet.
+    let mut walls = Vec::new();
+    for &w in beside.of(end, tick)?.iter() {
+        tick()?;
+        let Some(wall) = b.face(w) else {
+            return Some(Walls::Leaning);
+        };
         match wall.surface() {
             Surface::Plane(t) if t.frame().z().as_vec().dot(out).abs() <= eps => {}
             Surface::Cylinder(c) if c.frame().z().as_vec().cross(out).length() <= eps => {}
-            _ => return None,
+            _ => return Some(Walls::Leaning),
         }
-        for g in neighbours(wall) {
+        walls.push(wall);
+    }
+    for wall in walls {
+        for &g in beside.of(wall, tick)?.iter() {
+            tick()?;
             if g == end.id() {
                 continue;
             }
-            let Some((q, n)) = outward_plane(b.face(g)?) else {
+            let Some(face) = b.face(g) else {
+                return Some(Walls::Leaning);
+            };
+            let Some((q, n)) = outward_plane(face) else {
                 continue;
             };
             let z = (q - p).dot(out) * direction;
@@ -78,7 +150,7 @@ pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
         }
     }
     // On a fresh gesture a side may vanish before the next tread.
-    Some(Levels { next, treads })
+    Some(Walls::Square(Levels { next, treads }))
 }
 
 /// The faces of `b` that `made`, the whole edit, has nothing left of, as they closed: each of
@@ -880,17 +952,20 @@ pub(super) fn move_end(
     if !travel.is_finite() || travel <= zone {
         return Ok(None);
     }
+    let mut budget = cx.budget();
+    let read = super::end::scan(cx, &mut budget, |tick| {
+        level(end, b, 1., &mut Beside::default(), tick)
+    })?;
     let Some(Levels {
         next: first,
         treads,
-    }) = level(end, b, 1.)
+    }) = read.and_then(Walls::square)
     else {
         return Ok(None);
     };
     if treads.is_empty() || travel + zone < first {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     // A tread within the zone of the end of the travel is landed on.
     let rise = treads
         .into_iter()

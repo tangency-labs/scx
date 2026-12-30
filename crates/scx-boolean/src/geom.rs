@@ -197,14 +197,14 @@ impl<'a> Operands<'a> {
             p,
             q,
             rims,
-            analytic::ThinLens::Touch,
+            (analytic::ThinLens::Touch, analytic::Places::AsStored),
             analytic::Beyond::default(),
         )
     }
 
     /// [`Self::closed_form`], a lens under the tolerance between two leaning cylinders read
-    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing), and the
-    /// surfaces going on over the faces' seams as `beyond` says ([`analytic::Beyond`]).
+    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing), their places
+    /// as `places` says ([`analytic::Places`]), and the surfaces going on over the faces' seams as `beyond` says ([`analytic::Beyond`]).
     ///
     /// # Errors
     ///
@@ -220,7 +220,7 @@ impl<'a> Operands<'a> {
         p: Option<Accuracy>,
         q: Option<Accuracy>,
         rims: analytic::Rims,
-        lens: analytic::ThinLens,
+        (lens, places): (analytic::ThinLens, analytic::Places),
         beyond: analytic::Beyond<'_>,
     ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
@@ -234,8 +234,35 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
-            analytic::Places::AsStored,
+            places,
             beyond,
+        ))
+    }
+
+    /// Whether the closed form of a ring torus and a cylinder rests on places asked of a thin lens
+    /// ([`analytic::ring_rod_sides_sampled`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::closed_form`].
+    pub(crate) fn ring_rod_sampled(
+        self,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        [p, q]: [Option<Accuracy>; 2],
+        how: (analytic::ThinLens, analytic::Places),
+    ) -> Result<bool, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        let res = self.a.resolution();
+        Ok(analytic::ring_rod_sides_sampled(
+            a,
+            ae,
+            b,
+            be,
+            [reach, reach],
+            res,
+            how,
         ))
     }
 

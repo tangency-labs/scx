@@ -207,6 +207,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// [`NotHonoured::ShellSealed`] warning, and a result walled where it was asked open is refused
 /// ([`ShellWhy::OpeningLost`]; row `PF7356`, [`declared_openings`]).
 ///
+/// The shell may be heavier than its wall asks for beside a pocket that is undercut at its mouth, where a wall of the
+/// pocket leans in over it. The thickness behind that wall reaches past the plane of the mouth, so the pocket is grown
+/// past that plane too, to sharp edges, and at the pocket's corners those reach farther than the wall is thick. What
+/// this takes of the cavity past the plane, in a boss beside the mouth, comes in connected pieces. A piece that the
+/// pocket grown to round edges does not meet stays cavity. One that it meets anywhere is taken whole, with what of it
+/// lies farther from the pocket than the wall. No warning says so (row `PF11498`, `crate::features`).
+///
 /// # Errors
 ///
 /// - [`OffsetError::Thickness`] for a thickness not finite or within the resolution of zero;
@@ -1578,6 +1585,14 @@ pub(crate) fn hollow_on(
     {
         return Ok(done);
     }
+    // A drafted prism whose corners' cones the wall uses up, on the way up or whole: the cavity is a
+    // drafted extrusion of its own (row `PF12069`), decided up front from the cones' radii.
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(done) = crate::regions::corner_used_up(body, &opened, outer, t, cx)?
+    {
+        return Ok(done);
+    }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
     if t < 0.0 && join == Join::Extend {
@@ -1652,7 +1667,7 @@ pub(crate) fn hollow_on(
     // source is the body rewired as the offset's topology stands (the pin's open lens,
     // `crate::open_lens`), decided up front in closed form.
     let lensed = if join == Join::Extend {
-        crate::open_lens::rewired(body, &opened, thickness, cx)?
+        crate::open_lens::rewired(body, &opened, thickness, look, cx)?
     } else {
         None
     };

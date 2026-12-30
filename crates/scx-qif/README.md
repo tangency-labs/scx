@@ -108,6 +108,59 @@ repeated number in a table that no link asks for, and a list's `n`, are not chec
 Malformed XML, text beside elements and the reader's limits still end the read. The
 application decides suitability.
 
+## Plans and reports named by a simple study
+
+`read::results` returns the `SimpleStudyResults` in `Results::studies`. For example,
+a study with `ResultsIds` 91 then 90 names the sets with those `ResultSet::id` values
+in that order, even when report 90 comes first in the file. If report 91 is removed,
+the first entry becomes `StudyInput::Missing(91)`, the second still names report 90,
+and a reported `PASS` stays `Status::Pass`.
+
+`Results::study_plans` lists the local `SimpleStudyPlan` records in file order.
+For example, plan 130 calls for three samples and plan 131 for five. A study
+reporting three samples with `StudyId` 131 has `plan` equal to
+`StudyPlanReference::Simple(131)`. The planned count stays five even if the study
+names only one report. The reader makes no judgement about the difference.
+
+An omitted `StudyId`, a missing target and a target of the wrong kind give
+distinct answers. A study plan of another kind, which the schema allows here, is not
+read and counts as a wrong kind. An external link keeps both the document number and
+the plan number. None of these changes the reported count, status or inputs.
+
+`study.inputs.is_complete()` checks only that a nonempty list names its declared
+number of distinct local reports. Repeated entries keep their places. The study's
+`number_of_samples` is independent. A list with no entries is invalid in QIF 3.0
+and distinct from `StudyInputs::Omitted`. A number can be missing, belong to the
+wrong kind of element or be ambiguous because a second QIF element has it, as for
+devices.
+
+An `Id` with `xId`, a list of persistent identifiers or a file reference stays
+unresolved. An `Id` into a document that `ExternalQIFReferences` does not list is
+`StudyInput::UnlistedDocument`, and for a `StudyId` it is
+`StudyPlanReference::UnlistedDocument`. No other document is opened. The reader performs no
+statistical evaluation.
+
+A fault in a field or a link of a plan or study never costs the readings. One without a
+valid number is named in `Results::skipped`, and so is a count or status that is
+unreadable or stands twice, and a second list of reports. Only XML's white space may
+stand round a number or a status word. The free text of `OtherStatsEvalStatus` is given
+as written. A report whose own `id` has a no-break space beside it is read, but no link
+names it.
+
+Several `Statistics` elements and lists of plans or studies are read as one, in file
+order. Two plans or two studies with the same number are both given. A study that names
+such a plan gets `StudyPlanReference::Ambiguous`; the repetition is not reported
+otherwise.
+Malformed XML, text beside elements inside the statistics lists and the reader's limits
+still end the read, readings included.
+
+A simple plan and its result each have an optional `subgroup_size`. For
+example, twelve samples can be planned in groups of three and reported
+in groups of four. Neither size supplies the other or affects input
+completeness. An omitted size gives `None`. A zero, unreadable or repeated
+size also gives `None` and is named in `Results::skipped` with the record
+ID and the path `SimpleStudyPlan/SubgroupSize` or `SimpleStudyResults/SubgroupSize`.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),

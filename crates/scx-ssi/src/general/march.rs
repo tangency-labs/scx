@@ -381,6 +381,14 @@ const COS_PIN_SPAN_TURN: f64 = 0.939_692_620_785_908_4;
 /// The extents' size over this is the longest step.
 const LONGEST: f64 = 10.0;
 
+/// The part of a step in a tight turn its end is solved to ([`March::correct_step`]).
+const STEP_SHARE: f64 = 1.0 / 128.0;
+
+/// A turn of a radius below this many coincidences is a tight one ([`March::correct_step`]): there
+/// the turn's own bound ([`THETA_MAX`]) keeps a step within four. Measured, not proved: the way into
+/// such a tip needs it from 35 on, and a blend's trim that turns by 100 is taken as it was.
+const TIGHT: f64 = 64.0;
+
 /// The fraction of the coincidence a step's Hermite span is sized for: its deviation is
 /// about `kappa^3 h^4 / 384` (module docs).
 pub(super) const FIT: f64 = 0.125;
@@ -3621,6 +3629,28 @@ impl March<'_, '_> {
         self.correct_to(uv, fix, self.tol, gap)
     }
 
+    /// [`Self::correct`] for the point a step of length `h`, or a hairpin's, ends at, where the
+    /// curve turns by `kappa`. In a turn whose radius is less than [`TIGHT`] coincidences it is held
+    /// to [`STEP_SHARE`] of the step where that is less than the coincidence: a point off the curve
+    /// by a part of so short a step bends the spans beside it more than the curve does (PF11532: at
+    /// the tip of two rods' lens, 6e-5 mm its radius, 8e-7 off made the turn a third tighter).
+    // perf: a Newton step or two for each step in such a turn.
+    fn correct_step(&self, uv: [Point2; 2], fix: Fix, h: f64, kappa: f64) -> Corr {
+        if kappa * TIGHT * self.tol <= 1.0 {
+            return self.correct(uv, fix);
+        }
+        let share = STEP_SHARE * h;
+        let gap = self.aim.map_or(self.tol, |aim| aim.min(self.tol));
+        if share >= gap {
+            return self.correct(uv, fix);
+        }
+        match self.correct_to(uv, fix, self.tol, share) {
+            // Where the surfaces' rounding stops short of that, the point as any other step's.
+            Corr::Failed => self.correct(uv, fix),
+            done => done,
+        }
+    }
+
     /// [`Self::correct`] with the fix met to the coincidence `fix_tol` and the surfaces'
     /// gap closed to `gap_tol` (never below the rounding of the points' size) in place of the
     /// march's.
@@ -6143,15 +6173,13 @@ impl March<'_, '_> {
         if k <= 0.0 {
             return None;
         }
-        let at = |c: f64, uv: [Point2; 2]| match self.correct(
-            uv,
-            Fix::Plane {
-                x0: st.p + e * c,
-                n: e,
-            },
-        ) {
-            Corr::Done(q) => Some(*q),
-            _ => None,
+        // Held to the turn's size: the spans to and from the extreme are about a radius long (PF11532).
+        let at = |c: f64, uv: [Point2; 2]| {
+            let x0 = st.p + e * c;
+            match self.correct_step(uv, Fix::Plane { x0, n: e }, 1.0 / k, k) {
+                Corr::Done(q) => Some(*q),
+                _ => None,
+            }
         };
         let mut hi = 4.0 / k;
         if at(hi, st.uv).is_some() {
@@ -6438,7 +6466,7 @@ impl March<'_, '_> {
                 let guess = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
                 Some((k, axis, at, guess))
             }
-            None => match self.correct(pred, Fix::Plane { x0, n: dir }) {
+            None => match self.correct_step(pred, Fix::Plane { x0, n: dir }, h, fr.kappa) {
                 Corr::Left { k, axis, at, .. } if touched(k, axis, at) => None,
                 Corr::Done(q) => {
                     let q = *q;

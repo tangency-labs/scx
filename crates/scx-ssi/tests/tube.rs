@@ -18,20 +18,20 @@ mod common;
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use common::{Side, cylinder, frame, p, torus, v, world};
-use scx_curve::Curve;
+use common::{Side, TURN, cylinder, frame, p, torus, v, world};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::fmath::{atan2, cos, hypot, sin};
+use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::Contact;
+use scx_ssi::analytic::{Contact, Intersection};
 use scx_ssi::general::{
-    Branch, CurveBound, End, Ends, NodeKind, OnSurface, Traced, intersect_within_under,
+    Branch, CurveBound, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect_within_under,
 };
-use scx_ssi::{Answer, intersect};
+use scx_ssi::{Answer, SsiError, intersect};
 use scx_surface::Surface;
 
 const TOL: f64 = 1e-6;
@@ -277,13 +277,310 @@ fn tangent_node_splits() {
     assert_eq!(at_node, 4);
 }
 
-/// Outside the torus, touching the outer equator: one touch, no curve.
+/// #2385: the cylinder touches the outside equator and cuts back through the
+/// inside one. Every extra span on the four arms is a knot for the check and
+/// for integration, even far from the node. Count spans, not elapsed time.
+#[test]
+fn the_arms_at_an_outer_node_use_their_span_allowance() {
+    let ring = torus(world(), 12.0, 2.0, Sense::Forward, [0.0, TAU], [0.0, TAU]);
+    let tol = Resolution::DEFAULT.zone().mm();
+    let bar = Resolution::DEFAULT.approx().mm();
+    for x in [-5.0, 5.0] {
+        let wall = post(x, 0.0, 9.0, Sense::Forward);
+        let Answer::Traced(t) = ask(&ring, &wall, tol) else {
+            panic!("expected a crossing node at offset {x}");
+        };
+        assert!(t.owed.is_none() && t.touches.is_empty());
+        let mut nodes = t.nodes.iter().filter(|n| n.kind == NodeKind::Crossing);
+        let node = nodes.next().unwrap();
+        assert!(nodes.next().is_none());
+        assert!((node.point - p(x.signum() * 14.0, 0.0, 0.0)).length() <= 1e-12);
+        let mut arms = 0;
+        let mut spans = 0;
+        let mut reaches = [[false; 2]; 2];
+        for b in &t.branches {
+            let Ends::Open { start, end } = b.ends else {
+                panic!("unexpected closed branch at offset {x}");
+            };
+            for e in [start, end] {
+                if let End::Node(i) = e {
+                    arms += usize::from(t.nodes[i].kind == NodeKind::Crossing);
+                }
+            }
+            let CurveBound::ToIntersection(bound) = b.certificate.curve else {
+                panic!("missing intersection bound at offset {x}");
+            };
+            assert!(bound.mm() <= bar);
+            let edge = Curve::Nurbs(b.curve.clone());
+            for w in b.curve.knots().windows(2).filter(|w| w[0] < w[1]) {
+                spans += 1;
+                let mid = 0.5 * (w[0] + w[1]);
+                let q = edge.point(mid);
+                let rho = hypot(q.x, q.y);
+                // All four arms have to reach the inside of the tube.
+                if rho < 11.0 {
+                    reaches[usize::from(q.y > 0.0)][usize::from(q.z > 0.0)] = true;
+                }
+                assert!((hypot(rho - 12.0, q.z) - 2.0).abs() <= bound.mm());
+                assert!((hypot(q.x - x, q.y) - 9.0).abs() <= bound.mm());
+                for (i, side) in [&ring, &wall].into_iter().enumerate() {
+                    let OnSurface::Within(limit) = b.certificate.on_surface[i] else {
+                        panic!("expected a bounded spline trim");
+                    };
+                    assert!(limit.mm() <= bar);
+                    let uv = b.pcurves[i].point(mid);
+                    assert!((side.surface.point(uv) - q).length() <= limit.mm());
+                }
+            }
+        }
+        assert_eq!(arms, 4);
+        assert_eq!(reaches, [[true; 2]; 2]);
+        assert!(spans <= 9_000, "{spans} spans at offset {x}");
+    }
+}
+
+/// The rod whose circle reaches the ring's outside equator, so that the closed form walks the
+/// pair, asked within windows of `width` mm about a place of the curve: strips along each of the
+/// four coordinates, and a corner a quarter of `width` off. The walk's own spans are some 0.01 mm
+/// long: a window between two of its vertices still holds the crossing.
+#[test]
+fn a_window_narrower_than_a_span_holds_its_crossing() {
+    let (big, small, rk) = (12.0, 2.0, 4.7);
+    let d = big + small - rk;
+    let rod = |u: [f64; 2], w: [f64; 2]| {
+        let f = frame(p(d, 0.0, -5.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+        cylinder(f, rk, Sense::Forward, u, w)
+    };
+    let ring = |u, w| torus(world(), big, small, Sense::Forward, u, w);
+    let zone = Resolution::DEFAULT.zone().mm();
+    let mut lost = Vec::new();
+    for i in 0..6 {
+        let t = 0.4 + 0.13 * f64::from(i);
+        let (x, y) = (d + rk * cos(t), rk * sin(t));
+        let rho = hypot(x, y);
+        let z = ((small - rho + big) * (small + rho - big)).sqrt();
+        let (u, w) = (atan2(y, x), atan2(z, rho - big));
+        for width in [1e-4, 1e-3, 5e-3] {
+            let strip = |c: f64, r: f64| [c - 0.5 * width / r, c + 0.5 * width / r];
+            let corner = |c: f64, r: f64| [c - 0.25 * width / r, c + 0.5];
+            for (kind, a, b) in [
+                ("along", ring(strip(u, rho), TURN), rod(TURN, [0.0, 10.0])),
+                (
+                    "around",
+                    ring(TURN, strip(w, small)),
+                    rod(TURN, [0.0, 10.0]),
+                ),
+                ("angle", ring(TURN, TURN), rod(strip(t, rk), [0.0, 10.0])),
+                ("height", ring(TURN, TURN), rod(TURN, strip(z + 5.0, 1.0))),
+                (
+                    "corner",
+                    ring(corner(u, rho), corner(w, small)),
+                    rod(TURN, [0.0, 10.0]),
+                ),
+            ] {
+                let Answer::Traced(got) = ask(&a, &b, zone) else {
+                    panic!("{kind} {width:e} at {t}: not traced");
+                };
+                let near = got.branches.iter().any(|br| {
+                    let c = Curve::Nurbs(br.curve.clone());
+                    br.curve.knots().windows(2).any(|k| {
+                        let [e, f] = [k[0], k[1]].map(|k| c.point(k));
+                        seg_dist(p(x, y, z), e, f) <= zone
+                    })
+                });
+                if !near {
+                    lost.push(format!("{kind} {width:e} at {t:.2}"));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} lost: {lost:?}", lost.len());
+}
+
+/// The other way round: the ring's turn is all but closed, and the curve passes the gap it
+/// leaves, narrower than a span, between two rims.
+#[test]
+fn a_gap_narrower_than_a_span_parts_the_curve() {
+    let (big, small, rk) = (12.0, 2.0, 4.7);
+    let rod = post(big + small - rk, 0.0, rk, Sense::Forward);
+    let zone = Resolution::DEFAULT.zone().mm();
+    for i in 0..6 {
+        let t = 0.4 + 0.13 * f64::from(i);
+        let u = atan2(rk * sin(t), big + small - rk + rk * cos(t));
+        for width in [1e-3, 5e-3] {
+            let half = 0.5 * width / big;
+            let ring = torus(
+                world(),
+                big,
+                small,
+                Sense::Forward,
+                [u + half, u - half + TAU],
+                [0.0, TAU],
+            );
+            let Answer::Traced(got) = ask(&ring, &rod, zone) else {
+                panic!("not traced");
+            };
+            // over and under the ring, at each side of the gap (the rod's far side is in its hole)
+            let ends = got
+                .branches
+                .iter()
+                .filter_map(|b| match b.ends {
+                    Ends::Open { start, end } => Some([start, end]),
+                    Ends::Closed => None,
+                })
+                .flatten()
+                .filter(|e| matches!(e, End::Rim(_)))
+                .count();
+            assert_eq!(ends, 4, "gap {width:e} at {t:.2}");
+        }
+    }
+}
+
+/// The rims the branch of `t` over the ring's top near `q` ends on, in the order of `along`; the
+/// branch keeps its bounds to the bar.
+fn rims_near(t: &Traced, q: Point3, along: Vec3) -> [Rim; 2] {
+    let bar = Resolution::DEFAULT.approx().mm();
+    let near = |b: &&Branch| {
+        let c = Curve::Nurbs(b.curve.clone());
+        let k = b.curve.knots();
+        let ends = [k[0], k[k.len() - 1]].map(|k| c.point(k));
+        seg_dist(q, ends[0], ends[1]) <= 1e-3
+    };
+    let found: Vec<&Branch> = t.branches.iter().filter(near).collect();
+    assert_eq!(found.len(), 1, "{:?}", t.branches.len());
+    let b = found[0];
+    let CurveBound::ToIntersection(to) = b.certificate.curve else {
+        panic!("{:?}", b.certificate);
+    };
+    assert!(to.mm() <= bar, "{to:?}");
+    for on in b.certificate.on_surface {
+        assert!(
+            matches!(on, OnSurface::Within(w) if w.mm() <= bar),
+            "{on:?}"
+        );
+    }
+    let Ends::Open {
+        start: End::Rim(start),
+        end: End::Rim(end),
+    } = b.ends
+    else {
+        panic!("{:?}", b.ends);
+    };
+    let pts = b.curve.points();
+    let (f, l) = (pts[0], pts[pts.len() - 1]);
+    if (p(l[0], l[1], l[2]) - p(f[0], f[1], f[2])).dot(along) > 0.0 {
+        [start, end]
+    } else {
+        [end, start]
+    }
+}
+
+/// Two windows inside one span, one on each wall: each end of the stretch they hold is on the
+/// rim of the window it leaves, and on both only where their sides meet (review of #2389: the
+/// rim was read where the span ended, out of both).
+#[test]
+fn a_stretch_inside_two_windows_ends_on_the_rim_it_leaves() {
+    let (big, small, rk) = (12.0, 2.0, 4.7);
+    let d = big + small - rk;
+    let zone = Resolution::DEFAULT.zone().mm();
+    let u = |t: f64| atan2(rk * sin(t), d + rk * cos(t));
+    // the windows' sides, in the rod's angle from the place: the ring's and the rod's
+    let (near, far) = (1e-4, 1.5e-4);
+    let cases = [
+        ([-near, near], [-far, far], [Rim::A; 2]),
+        ([-far, far], [-near, near], [Rim::B; 2]),
+        ([-near, far], [-far, near], [Rim::A, Rim::B]),
+        ([-far, near], [-near, far], [Rim::B, Rim::A]),
+        ([-near, near], [-near, far], [Rim::Both, Rim::A]),
+        ([-far, near], [-near, near], [Rim::B, Rim::Both]),
+    ];
+    for i in 0..9 {
+        let t = 0.6 + 0.051 * f64::from(i);
+        let (x, y) = (d + rk * cos(t), rk * sin(t));
+        let rho = hypot(x, y);
+        let q = p(x, y, ((small - rho + big) * (small + rho - big)).sqrt());
+        // the walk's angle runs this way
+        let along = v(-sin(t), cos(t), 0.0);
+        for (of_ring, of_rod, want) in cases {
+            let ring = torus(
+                world(),
+                big,
+                small,
+                Sense::Forward,
+                of_ring.map(|x| u(t + x)),
+                TURN,
+            );
+            let f = frame(p(d, 0.0, -5.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+            let rod = cylinder(f, rk, Sense::Forward, of_rod.map(|x| t + x), [0.0, 10.0]);
+            for turned in [false, true] {
+                let (a, b) = if turned { (&rod, &ring) } else { (&ring, &rod) };
+                let Answer::Traced(got) = ask(a, b, zone) else {
+                    panic!("not traced");
+                };
+                let want = want.map(|r| match r {
+                    Rim::A if turned => Rim::B,
+                    Rim::B if turned => Rim::A,
+                    r => r,
+                });
+                assert_eq!(
+                    rims_near(&got, q, along),
+                    want,
+                    "ring {of_ring:?} rod {of_rod:?} at {t:.3}, turned {turned}"
+                );
+            }
+        }
+    }
+}
+
+/// A curve that turns back just past a side: it comes in and goes out through the same side
+/// between two vertices, both outside, and their chord passes no side.
+#[test]
+fn a_curve_that_turns_inside_a_side_shows_its_stretch() {
+    let (big, small) = (12.0, 2.0);
+    let zone = Resolution::DEFAULT.zone().mm();
+    for i in 0..8 {
+        // the rod's azimuth is most where its wall runs along a meridian, `rho` from the axis
+        let rho = 12.4 + 0.013 * f64::from(i);
+        let rk = ((big + small) * (big + small) - rho * rho) / (2.0 * (big + small));
+        let d = big + small - rk;
+        let most = atan2(rk, rho);
+        let (x, y) = (rho * cos(most), rho * sin(most));
+        let q = p(x, y, ((small - rho + big) * (small + rho - big)).sqrt());
+        for deep in [2e-7, 5e-7, 3e-6] {
+            let ring = torus(
+                world(),
+                big,
+                small,
+                Sense::Forward,
+                [most - deep / rho, most + 0.5],
+                TURN,
+            );
+            let rod = post(d, 0.0, rk, Sense::Forward);
+            let Answer::Traced(got) = ask(&ring, &rod, zone) else {
+                panic!("not traced");
+            };
+            assert_eq!(
+                rims_near(&got, q, v(x, y, 0.0)),
+                [Rim::A; 2],
+                "{deep:e} deep at rho {rho}"
+            );
+        }
+    }
+}
+
+/// Outside the torus, touching the outer equator: one touch, no curve, in closed form (PF5039).
 #[test]
 fn single_tangent_point() {
     let (a, b) = (ring(), post(13.0, 0.0, 1.0, Sense::Forward));
-    let Answer::Traced(t) = ask(&a, &b, TOL) else {
+    let Answer::Closed(Intersection::Pieces { curves, points }) = ask(&a, &b, TOL) else {
         panic!("touch")
     };
+    assert!(curves.is_empty());
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].contact, Contact::Tangent);
+    assert!((points[0].point - p(12.0, 0.0, 0.0)).length() <= 1e-12);
+    // The general route, asked by itself, finds the same.
+    let t = traced([&a, &b], Proofs::Prove);
     assert!(t.branches.is_empty());
     assert_eq!(t.touches.len(), 1);
     assert!((t.touches[0].point - p(12.0, 0.0, 0.0)).length() <= 1e-12);
@@ -993,5 +1290,244 @@ fn a_crossing_away_from_the_nodes_is_no_contact() {
                 );
             }
         }
+    }
+}
+
+/// A rod that touches the ring in its hole and is wide enough to come out through its outside: the
+/// curve turns back at the outside equator, where the angle's rounding moves its height most. A
+/// window there does not hold that place, and all but a hair of it is off the curve; the hair is
+/// shown, on either side of the place.
+#[test]
+fn a_hair_of_a_corner_shows_on_a_rod_out_through_the_ring() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    let mut lost = Vec::new();
+    for (big, small, rk) in [
+        (12.0, 2.0, 3.6),
+        (100.0, 20.0, 34.9),
+        (1000.0, 100.0, 525.0),
+    ] {
+        let d = big - small + rk;
+        let ring = torus(world(), big, small, Sense::Forward, TURN, TURN);
+        for part in [-0.5, 0.2, 0.7] {
+            let rho = big + small * part;
+            let t = TAU - acos((rho * rho - d * d - rk * rk) / (2.0 * d * rk));
+            let high = small * (1.0 - part * part).sqrt();
+            let q = p(d + rk * cos(t), rk * sin(t), -high);
+            for width in [3e-5, 1e-4, 1e-3] {
+                let h = 0.25 * width;
+                for u in [[t - 0.6, t + h / rk], [t - h / rk, t + 0.6]] {
+                    let f = frame(p(d, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+                    let rod = cylinder(f, rk, Sense::Forward, u, [-high - big, -high + h]);
+                    let Answer::Traced(got) = ask(&ring, &rod, zone) else {
+                        panic!("not traced");
+                    };
+                    let shown = got.branches.iter().any(|b| {
+                        let c = Curve::Nurbs(b.curve.clone());
+                        b.curve.knots().windows(2).any(|k| {
+                            let [e, f] = [k[0], k[1]].map(|k| c.point(k));
+                            seg_dist(q, e, f) <= zone
+                        })
+                    });
+                    if !shown {
+                        lost.push(format!("{width:e} at {part} of {big}, angles {u:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} lost: {lost:?}", lost.len());
+}
+
+/// The curve cuts a corner of the rod's window by a hair, on a ring of a metre that the rod
+/// touches from inside: it comes in over the side of the window's azimuth and goes out over its
+/// top. (With the axes `7e-8` off the touch the general method answers, and at `3e-5` loses it.)
+#[test]
+fn a_hair_of_a_corner_shows_on_a_ring_of_a_metre() {
+    let (big, small, rk) = (1000.0, 100.0, 972.728_000_446_268_5);
+    let d = rk - (big - small);
+    let zone = Resolution::DEFAULT.zone().mm();
+    let at = |t: f64| {
+        let (x, y) = (d + rk * cos(t), rk * sin(t));
+        let rho = hypot(x, y);
+        p(x, y, ((small - rho + big) * (small + rho - big)).sqrt())
+    };
+    let ring = torus(world(), big, small, Sense::Forward, TURN, TURN);
+    let mut lost = Vec::new();
+    for i in 0..9 {
+        let t = 3.7 + 0.084_214 * f64::from(i);
+        for width in [3e-5, 1e-4, 1e-3] {
+            let half = 0.5 * width / rk;
+            let top = at(t + half).z;
+            let f = frame(p(d, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+            let u = [t - half, t + 0.6];
+            let rod = cylinder(f, rk, Sense::Forward, u, [top - 1000.0, top]);
+            let Answer::Traced(got) = ask(&ring, &rod, zone) else {
+                panic!("not traced");
+            };
+            let q = at(t);
+            let near = |b: &&Branch| {
+                let c = Curve::Nurbs(b.curve.clone());
+                let k = b.curve.knots();
+                (c.point(k[0]) - q)
+                    .length()
+                    .min((c.point(k[k.len() - 1]) - q).length())
+                    <= width
+            };
+            if got.branches.iter().filter(near).count() != 1 {
+                lost.push((t, width));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} lost: {lost:?}", lost.len());
+}
+
+/// The budget is the caller's whichever method answers: a grant too small is a refusal, also where
+/// the general method missed and the closed form has only what was kept for it, and no answer costs
+/// more than was granted.
+#[test]
+fn a_small_grant_is_refused_by_either_method() {
+    let ring = ring();
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let acc = [Accuracy::new(Length::from_mm(1e-4)).unwrap(); 2];
+    for cx in [10.0, 9.5, 9.0] {
+        let post = post(cx, 0.0, 4.7, Sense::Forward);
+        let ask = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let got = intersect(
+                &ring.surface,
+                &ring.extent,
+                &post.surface,
+                &post.extent,
+                acc,
+                res,
+                res.approx(),
+                &mut budget,
+                stop,
+            );
+            (got, budget.used())
+        };
+        let (got, used) = ask(2_000_000, &Stop::new());
+        let Ok(Answer::Traced(got)) = got else {
+            panic!("{cx}: {got:?}");
+        };
+        assert_eq!(got.branches.len(), 2, "{cx}");
+        assert!(used > 1_000, "{cx}: {used}");
+        for grant in [0, 1, 100, 1_000] {
+            let got = ask(grant, &Stop::new()).0;
+            let Err(SsiError::Budget(e)) = got else {
+                panic!("{cx}, {grant}: {got:?}");
+            };
+            assert_eq!(e.limit, grant, "{cx}");
+        }
+        let mut answered = 0;
+        for grant in (1..=64).map(|i| i * used / 32) {
+            match ask(grant, &Stop::new()) {
+                (Ok(Answer::Traced(t)), spent) => {
+                    assert_eq!(t.branches.len(), 2, "{cx}, {grant}");
+                    assert!(spent <= grant, "{cx}, {grant}: {spent}");
+                    answered += 1;
+                }
+                (Err(SsiError::Budget(e)), _) => assert_eq!(e.limit, grant, "{cx}"),
+                (got, _) => panic!("{cx}, {grant}: {got:?}"),
+            }
+        }
+        assert!((1..64).contains(&answered), "{cx}: {answered} of 64");
+        // a grant of just the work pays for it, at the same work, and one unit less does not
+        let (got, again) = ask(used, &Stop::new());
+        assert!(matches!(got, Ok(Answer::Traced(_))), "{cx}: {got:?}");
+        assert_eq!(again, used, "{cx}");
+        let short = ask(used - 1, &Stop::new()).0;
+        assert!(matches!(short, Err(SsiError::Budget(_))), "{cx}: {short:?}");
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(ask(2_000_000, &set).0, Err(SsiError::Stopped)));
+    }
+}
+
+/// Two equal rings side by side, both whole: neither window has a side, and what the closed form's
+/// walk takes is still paid for. A grant of nothing, or of one unit, is refused; what the pair takes
+/// pays, and a unit less does not.
+#[test]
+fn a_full_pair_of_rings_pays_for_its_walk() {
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let acc = [Accuracy::new(Length::from_mm(1e-4)).unwrap(); 2];
+    let first = ring();
+    for (shift, branches) in [(2.0, 12), (6.0, 14)] {
+        let at = frame(p(shift, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+        let second = torus(at, BIG, SMALL, Sense::Forward, [0.0, TAU], [0.0, TAU]);
+        let ask = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let got = intersect(
+                &first.surface,
+                &first.extent,
+                &second.surface,
+                &second.extent,
+                acc,
+                res,
+                res.approx(),
+                &mut budget,
+                stop,
+            );
+            (got, budget.used())
+        };
+        let (got, used) = ask(2_000_000, &Stop::new());
+        let Ok(Answer::Traced(got)) = got else {
+            panic!("{shift}: {got:?}");
+        };
+        assert_eq!(got.branches.len(), branches, "{shift}");
+        // the walk's step to each vertex, and the passes after
+        let spans: usize = got
+            .branches
+            .iter()
+            .map(|b| b.pcurves.iter().map(knots).max().unwrap_or(0))
+            .sum();
+        assert!(used >= 2 * spans as u64, "{shift}: {used}, {spans} spans");
+        for grant in [0, 1, used / 3, used - 1] {
+            let got = ask(grant, &Stop::new()).0;
+            let Err(SsiError::Budget(e)) = got else {
+                panic!("{shift}, {grant}: {got:?}");
+            };
+            assert_eq!(e.limit, grant, "{shift}");
+        }
+        let (got, again) = ask(used, &Stop::new());
+        assert!(matches!(got, Ok(Answer::Traced(_))), "{shift}: {got:?}");
+        assert_eq!(again, used, "{shift}");
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(ask(2_000_000, &set).0, Err(SsiError::Stopped)));
+    }
+}
+
+/// How many spans a pcurve has.
+fn knots(c: &Curve2) -> usize {
+    match c {
+        Curve2::Nurbs(n) => n.knots().windows(2).filter(|k| k[0] < k[1]).count(),
+        _ => 0,
+    }
+}
+
+/// A pipe's leg meets its bend along the ends of both windows: a curve that runs along a side is
+/// told in a few halvings a span, not without end.
+#[test]
+fn a_curve_along_a_side_costs_little() {
+    for past in [0.0, 1e-9, 1e-7] {
+        let bend = torus(world(), 10.0, 1.0, Sense::Forward, [0.0, 1.5 * PI], TURN);
+        let f = frame(p(10.0, -20.0, 0.0), v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0));
+        let leg = cylinder(f, 1.0, Sense::Forward, TURN, [0.0, 20.0 + past]);
+        let r = Resolution::DEFAULT;
+        let mut budget = Budget::new(2_000_000);
+        let got = intersect(
+            &bend.surface,
+            &bend.extent,
+            &leg.surface,
+            &leg.extent,
+            [Accuracy::ZERO; 2],
+            r,
+            r.approx(),
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(matches!(got, Ok(Answer::Traced(_))), "{past:e}: {got:?}");
+        assert!(budget.used() <= 100_000, "{past:e}: {}", budget.used());
     }
 }

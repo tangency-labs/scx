@@ -35,6 +35,8 @@
 //!    On a surface with a period the second of a pair is met at every whole period at which
 //!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
 //!    which side of it a curve starting on it is written on decides nothing.
+//!    Two curves that come to their meet at a shallow angle are within the coincidence of each
+//!    other before it: every place found there is the one meet (`once_met`, `PF11574`).
 //!    This pair search runs in the local coordinates of an analytic surface (`at_home`), so a
 //!    turned body's curves are told apart as the body's as it stands. An open curve's end that
 //!    hangs in the face, itself and its image within the coincidence of one place of an edge,
@@ -60,7 +62,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -628,15 +630,244 @@ pub(crate) fn meets(
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(found.len());
     for (s, u) in found {
         let p = surface.point(a.point(s));
-        if out
-            .iter()
-            .any(|(s0, _)| surface.point(a.point(*s0)).distance(p) <= coin)
+        if let Some(same) =
+            (out.iter_mut()).find(|(s0, _)| surface.point(a.point(*s0)).distance(p) <= coin)
         {
+            // where they meet, before where they only come near
+            let met = |(s, u): (f64, f64)| {
+                surface
+                    .point(a.point(s))
+                    .distance(surface.point(b.point(u)))
+                    <= MET * coin
+            };
+            if met((s, u)) && !met(*same) {
+                *same = (s, u);
+            }
             continue;
         }
         out.push((s, u));
     }
-    Ok(Some(out))
+    once_met(c, t, surface, &out, coin, budget, stop).map(Some)
+}
+
+/// How near the places of a meet of two curves stand, as a share of the coincidence, where the two
+/// cross or touch there: Newton's root, or a shared end, but for its rounding. One farther off is a
+/// place where they only come within the coincidence.
+const MET: f64 = 1e-3;
+
+/// The most halvings, and the most parts read, a stretch between two meets is told by ([`beside`]),
+/// and the most spans of a curve or patches of a net that one read goes over there.
+const BESIDE_DEPTH: u32 = 10;
+const BESIDE_READS: u32 = 64;
+const BESIDE_SPANS: usize = 256;
+
+/// The meets of `found`, in their order along the first curve and farther than `coin` apart on it,
+/// each told once (row PF11574).
+///
+/// Two curves that come together at a shallow angle are within the coincidence of each other well
+/// before they meet, and the pairs of ranges there each give a place that is no root, only near
+/// one: a cut that crosses an edge at 0.006 would be cut at eight such places, up to 2.4e-3 short
+/// of the crossing. Where the two are proved to keep within the coincidence of each other from one
+/// place to the next ([`beside`]), only those where they meet stay, or the nearest where they meet
+/// at none.
+///
+/// Of the places given, every one where the two points stand within [`MET`] of the coincidence of
+/// each other stays, since the curves may change sides at each, and every one at an end of either
+/// curve, which is on the other there. So does what holds both ends of the first curve, which lies
+/// along the other. That is a test of a residual, on the places given alone: of places within `coin`
+/// of each other on the first curve the caller has kept one, not always the end, and a root whose
+/// place was not brought near enough counts as a place that is only near.
+fn once_met(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &Surface,
+    found: &[(f64, f64)],
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64)>, BooleanError> {
+    let [ends, others] = t.map(|t| [t.min(), t.max()]);
+    let gap = |&(s, u): &(f64, f64)| {
+        let [a, b] = c;
+        // an end of either on the other is a place of its own, however near it is written
+        if ends.contains(&s) || others.contains(&u) {
+            return 0.0;
+        }
+        surface
+            .point(a.point(s))
+            .distance(surface.point(b.point(u)))
+    };
+    let met = MET * coin;
+    let mut pay = |work: usize| -> Result<(), BooleanError> {
+        stop.check()?;
+        budget.charge(work as u64)?;
+        Ok(())
+    };
+    let mut out = Vec::with_capacity(found.len());
+    let mut left = found;
+    while let Some((first, rest)) = left.split_first() {
+        // as many of the places as are one after another within the coincidence
+        let (mut last, mut n) = (first, 1);
+        for next in rest {
+            // two where they meet stay whatever lies between them
+            let near = [last, next].into_iter().any(|m| gap(m) > met);
+            if !(near && beside(c, [*last, *next], surface, coin, &mut pay)?) {
+                break;
+            }
+            (last, n) = (next, n + 1);
+        }
+        let (run, after) = left.split_at(n);
+        left = after;
+        let whole = ends.iter().all(|e| run.iter().any(|m| m.0 == *e));
+        if n == 1 || whole {
+            out.extend_from_slice(run);
+        } else if run.iter().any(|m| gap(m) <= met) {
+            out.extend(run.iter().filter(|m| gap(m) <= met));
+        } else {
+            out.extend(run.iter().min_by(|a, b| gap(a).total_cmp(&gap(b))));
+        }
+    }
+    Ok(out)
+}
+
+/// What [`beside`] pays before each read, and where it looks at the stop.
+type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BooleanError>;
+
+/// The work of one read of `surface` over `uv`: the patches of a net there, or how much of a
+/// definition the read goes over ([`Surface::box_work`]). `None` where it is too much for one read,
+/// and where nothing is read since a net's copies cannot be told.
+///
+/// Patches are counted over the ranges the enclosures read `uv` at ([`Surface::jet_parts`]), not
+/// over its exact copies: far along a period a range so narrow that it is one place is read at two,
+/// a rounding of the way back apart, with all the knots between them.
+fn surface_work(surface: &Surface, uv: Extent2d) -> Option<usize> {
+    let p = match surface {
+        Surface::Nurbs(_) => return surface.jet_parts(uv, BESIDE_SPANS),
+        Surface::Procedural(p) => p,
+        _ => return Some(1),
+    };
+    let Some(net) = p.exact_shared_net() else {
+        return Some(surface.box_work(uv).saturating_add(1)).filter(|n| *n <= SPANS);
+    };
+    // its partials are read over the net's ranges, its box over those of its own domain
+    let net = Surface::Nurbs(net.clone());
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    let mut boxed = 0_usize;
+    for (u0, u1) in surface.parts_read(ParamAxis::U, u.min(), u.max())? {
+        for (v0, v1) in surface.parts_read(ParamAxis::V, v.min(), v.max())? {
+            let part = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            boxed = boxed.saturating_add(net.jet_parts(part, BESIDE_SPANS)?);
+        }
+    }
+    let read = net.jet_parts(uv, BESIDE_SPANS)?.max(boxed);
+    (read <= BESIDE_SPANS).then_some(read)
+}
+
+/// Whether two curves on `surface` are proved to keep within `coin` of each other from the meet
+/// `ends[0]` to the meet `ends[1]`, the parameter of the one taken evenly with the other's.
+///
+/// Over a stretch of length `h` in its parameter a curve in space stands off the straight way
+/// between its two ends by no more than `h / 4` of how much its derivative varies there, and the
+/// two straight ways stand no farther apart than their ends do. The stretch is halved until these
+/// three together are within `coin`; one whose middle is farther off is not told, nor one not told
+/// in [`BESIDE_DEPTH`] halvings or [`BESIDE_READS`], nor one with a read of a curve or a net over
+/// more than [`BESIDE_SPANS`] spans or patches, which is not made. Each read is paid by what it
+/// goes over before it is made.
+fn beside(
+    [a, b]: [&Curve2; 2],
+    ends: [(f64, f64); 2],
+    surface: &Surface,
+    coin: f64,
+    pay: Pay<'_>,
+) -> Result<bool, BooleanError> {
+    let curve = |c: &Curve2, r: [f64; 2], pay: Pay<'_>| -> Result<bool, BooleanError> {
+        let n = spans_read(c, r);
+        if n <= BESIDE_SPANS {
+            pay(n)?;
+        }
+        Ok(n <= BESIDE_SPANS)
+    };
+    let over = |p: Point2<Ivl>, pay: Pay<'_>| -> Result<Option<Extent2d>, BooleanError> {
+        let uv = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi);
+        let Some((uv, n)) = uv.and_then(|uv| Some((uv, surface_work(surface, uv)?))) else {
+            return Ok(None);
+        };
+        pay(n)?;
+        Ok(Some(uv))
+    };
+    let place = |c: &Curve2, t: f64, pay: Pay<'_>| -> Result<Option<Extent3d>, BooleanError> {
+        if !curve(c, [t, t], pay)? {
+            return Ok(None);
+        }
+        let uv = over(c.enclose_over(t, t), pay)?;
+        Ok(uv.and_then(|uv| surface.box_over(uv)))
+    };
+    // the places `m` with at most how far apart the two are there, within `coin`
+    let near = |m: (f64, f64), pay: Pay<'_>| -> Result<Option<_>, BooleanError> {
+        let (Some(p), Some(q)) = (place(a, m.0, pay)?, place(b, m.1, pay)?) else {
+            return Ok(None);
+        };
+        let off = |lo: f64, hi: f64, x: f64, y: f64| {
+            let d = Ivl::new(lo, hi) - Ivl::new(x, y);
+            d.mag()
+        };
+        let ([p0, p1], [q0, q1]) = ([p.min(), p.max()], [q.min(), q.max()]);
+        let apart = norm3_upper([
+            off(p0.x, p1.x, q0.x, q1.x),
+            off(p0.y, p1.y, q0.y, q1.y),
+            off(p0.z, p1.z, q0.z, q1.z),
+        ]);
+        Ok((apart <= coin).then_some((m, apart)))
+    };
+    // at most how far `c` stands off its chord over `x` to `y`
+    let bow = |c: &Curve2, x: f64, y: f64, pay: Pay<'_>| -> Result<Option<f64>, BooleanError> {
+        let r = [x.min(y), x.max(y)];
+        if !curve(c, r, pay)? {
+            return Ok(None);
+        }
+        let j = c.enclose_jet_over(r[0], r[1]);
+        let Some((su, sv)) = over(j.point, pay)?.and_then(|uv| surface.partials_over(uv)) else {
+            return Ok(None);
+        };
+        let d = su * j.d[0].x + sv * j.d[0].y;
+        let wide = [d.x, d.y, d.z].map(|x| (Ivl::from(x.hi) - Ivl::from(x.lo)).mag());
+        let h = Ivl::from(y) - Ivl::from(x);
+        // a chord error is a length: its bound is the larger end of its enclosure
+        Ok(Some(
+            (h * Ivl::from(norm3_upper(wide))).times_point(0.25).mag(),
+        ))
+    };
+    let (Some(first), Some(last)) = (near(ends[0], pay)?, near(ends[1], pay)?) else {
+        return Ok(false);
+    };
+    let mut stack = vec![(first, last, 0_u32)];
+    let mut reads = 0_u32;
+    while !stack.is_empty() && reads < BESIDE_READS {
+        let Some((x, y, depth)) = stack.pop() else {
+            break;
+        };
+        reads += 1;
+        let ((s0, u0), (s1, u1)) = (x.0, y.0);
+        let Some(p) = bow(a, s0, s1, pay)? else {
+            return Ok(false);
+        };
+        let Some(q) = bow(b, u0, u1, pay)? else {
+            return Ok(false);
+        };
+        let off = Ivl::from(x.1.max(y.1)) + Ivl::from(p) + Ivl::from(q);
+        if off.hi <= coin {
+            continue;
+        }
+        if depth >= BESIDE_DEPTH {
+            return Ok(false);
+        }
+        let Some(mid) = near((0.5 * (s0 + s1), 0.5 * (u0 + u1)), pay)? else {
+            return Ok(false);
+        };
+        stack.push((x, mid, depth + 1));
+        stack.push((mid, y, depth + 1));
+    }
+    Ok(stack.is_empty())
 }
 
 /// The uv box `c` reaches over `t`, each side within `coin` of its own, on a surface with a
@@ -2206,6 +2437,10 @@ mod tests {
     use scx_num::frame::{Frame2, Sense};
     use scx_num::units::Length;
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::{
+        Blend, BlendNet, NetFit, NetParts, Section, Side, Size, SpanClaim, Support, Undecided,
+    };
+    use scx_surface::{BlendSurface, Procedural};
 
     use super::*;
 
@@ -3643,5 +3878,390 @@ mod tests {
                 assert_eq!(budget.used(), 0);
             }
         }
+    }
+
+    /// Row `PF11574` (#2399 B): an arc of 2 comes to a line at slopes of 0.001 to 0.1 and ends on it,
+    /// or goes on across it. Within the coincidence of the line before the crossing and after it, it
+    /// meets it once, at the crossing. In either order.
+    #[test]
+    fn a_shallow_crossing_is_one_meet() {
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let line = Line2::new(Point2::new(-1.0, 0.0), Vec2::new(2.0, 0.0)).unwrap();
+        let line = Curve2::Line(line);
+        let mut undecided = Vec::new();
+        for slope in [0.001_f64, 0.003, 0.006, 0.02, 0.1] {
+            // the arc's centre under the line: it crosses X = 0 at `to`, and the line again at `other`
+            let angle = scx_num::fmath::atan(slope);
+            let (sin, cos) = scx_num::fmath::sin_cos(angle);
+            let centre = Point2::new(2.0 * sin, -2.0 * cos);
+            let (to, other) = (PI / 2.0 + angle, PI / 2.0 - angle);
+            let arc = Frame2::new(centre, Vec2::new(1.0, 0.0)).unwrap();
+            let arc = Circle2::new(arc, Length::from_mm(2.0), Sense::Forward).unwrap();
+            let arc = Curve2::Circle(arc);
+            for past in [0.0, 0.3 * angle, 0.02] {
+                let t = [span(to - past, to + 0.3), span(0.0, 1.0)];
+                for turned in [false, true] {
+                    let (c, t) = if turned {
+                        ([&line, &arc], [t[1], t[0]])
+                    } else {
+                        ([&arc, &line], t)
+                    };
+                    let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+                    let slack = Some(4.0 * coin);
+                    let found = meets(c, t, &plane, slack, coin, &mut budget, stop).unwrap();
+                    let Some(found) = found else {
+                        undecided.push((slope, past, turned));
+                        continue;
+                    };
+                    let at = |m: &(f64, f64)| if turned { m.1 } else { m.0 };
+                    // its own start is on the line where it is within the coincidence of it
+                    let start = centre.y + 2.0 * scx_num::fmath::sin(to - past);
+                    let hangs = past > 0.0 && start.abs() <= coin;
+                    let want = 1 + usize::from(other >= to - past) + usize::from(hangs);
+                    assert_eq!(found.len(), want, "{slope} {past} {turned}: {found:?}");
+                    let there = found.iter().any(|m| (at(m) - to).abs() < 1e-6);
+                    assert!(there, "{slope} {past} {turned}: {found:?}");
+                }
+            }
+        }
+        // not told, and no sliver: both crossings of a lens 1e-6 and 9e-6 thick
+        assert!(
+            undecided
+                .iter()
+                .all(|&(slope, past, _)| slope < 0.0031 && past == 0.02)
+        );
+    }
+
+    /// Where two curves come near each other and meet nowhere, they have one place in common at
+    /// most: a parabola whose bottom stands 2e-6 to 9e-6 over the line.
+    #[test]
+    fn a_curve_that_only_comes_near_is_met_at_most_once() {
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let line = Line2::new(Point2::new(-1.0, 0.0), Vec2::new(2.0, 0.0)).unwrap();
+        let line = Curve2::Line(line);
+        for off in [2e-6, 5e-6, 9e-6] {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[-0.7, 0.49 + off], [0.1, -0.63 + off], [0.9, 0.81 + off]];
+            let bow = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+            let (c, t) = ([&bow, &line], [span(0.0, 1.0); 2]);
+            let found = meets(c, t, &plane, Some(4.0 * coin), coin, &mut budget, stop).unwrap();
+            assert!(
+                found.as_ref().is_none_or(|f| f.len() <= 1),
+                "{off}: {found:?}"
+            );
+        }
+    }
+
+    /// The two lines y = 0 and y = 3e-6 of a plane as curves of `n` spans, near each other all
+    /// along.
+    fn side_by_side(n: usize) -> [Curve2; 2] {
+        [0.0, 3e-6].map(|y| {
+            let at = |i: usize| i as f64 / n as f64;
+            let mut knots: Vec<f64> = (0..=n).map(at).collect();
+            knots.insert(0, 0.0);
+            knots.push(1.0);
+            let points = (0..=n).map(|i| [at(i), y]).collect();
+            let knots = KnotVector::new(1, knots).unwrap();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        })
+    }
+
+    /// What [`beside`] tells of the curves from `r[0]` to `r[1]`, with the payments it made; the
+    /// caller's stop is set at the payment `stop_at`.
+    fn told(
+        [a, b]: &[Curve2; 2],
+        surface: &Surface,
+        r: [f64; 2],
+        stop_at: usize,
+    ) -> (Result<bool, BooleanError>, Vec<usize>) {
+        let (stop, mut paid) = (Stop::new(), Vec::new());
+        let told = beside([a, b], r.map(|t| (t, t)), surface, 1e-5, &mut |n| {
+            if paid.len() == stop_at {
+                stop.set();
+            }
+            stop.check()?;
+            paid.push(n);
+            Ok(())
+        });
+        (told, paid)
+    }
+
+    /// A read of the stretch between two places is paid by the spans it goes over, and one over
+    /// more than [`BESIDE_SPANS`] is not made: the places stay two. A short stretch of a long curve
+    /// costs what is in it.
+    #[test]
+    fn a_stretch_is_paid_by_its_spans_before_it_is_read() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        for n in [8, 256, 16384, 65536] {
+            let c = side_by_side(n);
+            let (long, paid) = told(&c, &plane, [0.125, 0.875], usize::MAX);
+            assert_eq!(long.unwrap(), n * 3 / 4 <= BESIDE_SPANS, "{n}");
+            assert!(paid.iter().all(|p| *p <= BESIDE_SPANS), "{n}: {paid:?}");
+            let sum: usize = paid.iter().sum();
+            if n * 3 / 4 <= BESIDE_SPANS {
+                assert!(sum >= 2 * n * 3 / 4, "{n}: {sum}");
+            } else {
+                assert!(sum <= 16, "{n}: {sum}");
+            }
+            let short = [0.5, 0.5 + 8.0 / n.max(16) as f64];
+            let (short, paid) = told(&c, &plane, short, usize::MAX);
+            assert!(short.unwrap(), "{n}");
+            assert!(paid.iter().sum::<usize>() <= 40, "{n}: {paid:?}");
+        }
+    }
+
+    /// A stop set at any payment ends it there, and so does a grant one short.
+    #[test]
+    fn a_stop_and_a_short_grant_end_the_read_of_a_stretch() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let c = side_by_side(256);
+        let (_, all) = told(&c, &plane, [0.125, 0.875], usize::MAX);
+        for k in 0..all.len() {
+            let (cut, paid) = told(&c, &plane, [0.125, 0.875], k);
+            assert!(matches!(cut, Err(BooleanError::Cancelled)), "{k}: {cut:?}");
+            assert_eq!(paid, all[..k]);
+        }
+        let need = all.iter().sum::<usize>() as u64;
+        let found = [(0.125, 0.125), (0.875, 0.875)];
+        let once = |grant: u64| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let t = [span(0.0, 1.0); 2];
+            once_met([&c[0], &c[1]], t, &plane, &found, 1e-5, &mut budget, &stop)
+        };
+        assert!(matches!(
+            once(need - 1),
+            Err(BooleanError::Exhausted { .. })
+        ));
+        assert_eq!(once(need).unwrap().len(), 1);
+    }
+
+    /// The patches of a net under a read are paid too, in both directions together, and too many
+    /// are not read.
+    #[test]
+    fn the_patches_under_a_stretch_are_paid() {
+        let flat = |n: usize| {
+            let at = |i: usize| i as f64 / n as f64;
+            let mut knots: Vec<f64> = (0..=n).map(at).collect();
+            knots.insert(0, 0.0);
+            knots.push(1.0);
+            let points = (0..=n)
+                .flat_map(|i| (0..=n).map(move |j| [at(i), at(j), 0.0]))
+                .collect();
+            let [ku, kv] = [0, 1].map(|_| KnotVector::new(1, knots.clone()).unwrap());
+            let net = scx_nurbs_surface::Net::new(n + 1, n + 1, points).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+        };
+        let across = [0.0, 3e-6]
+            .map(|y| Curve2::Line(Line2::new(Point2::new(0.0, y), Vec2::new(1.0, 1.0)).unwrap()));
+        for (n, taken) in [(8, true), (16, true), (64, false)] {
+            let surface = flat(n);
+            let (told, paid) = told(&across, &surface, [0.13, 0.87], usize::MAX);
+            assert_eq!(told.unwrap(), taken, "{n}");
+            assert!(paid.iter().all(|p| *p <= BESIDE_SPANS), "{n}: {paid:?}");
+            let most = paid.into_iter().max().unwrap();
+            assert_eq!(most > n * n / 3, taken, "{n}: {most}");
+        }
+    }
+
+    /// A cylinder's wall as a net of `n + 4` spans with a period along `axis`, `n` of its knots
+    /// within 6e-11 of each other just under the parameter 0.25.
+    fn crowded(n: usize, axis: ParamAxis) -> NurbsSurface<3> {
+        let mut at = vec![0.1];
+        at.extend((1..=n).map(|i| 0.25 - 8e-11 + 6e-11 * i as f64 / n as f64));
+        at.extend([0.6, 0.9, 1.1]);
+        let round = |u: f64| {
+            // the last place is the first one again, to the bit
+            let turn = if u == 1.1 { 0.0 } else { u - 0.1 };
+            let (sin, cos) = scx_num::fmath::sin_cos(TAU * turn);
+            [cos, sin]
+        };
+        let ends = |mut t: Vec<f64>| {
+            t.insert(0, t[0]);
+            t.push(t[t.len() - 1]);
+            KnotVector::new(1, t).unwrap()
+        };
+        let (m, along, across) = (at.len(), ends(at.clone()), ends(vec![0.0, 1.0]));
+        let place = |i: usize, z: f64| {
+            let [x, y] = round(at[i]);
+            [x, y, z]
+        };
+        let (ku, kv, net) = if axis == ParamAxis::U {
+            let points = (0..m)
+                .flat_map(|i| [place(i, 0.0), place(i, 1.0)])
+                .collect();
+            (along, across, scx_nurbs_surface::Net::new(m, 2, points))
+        } else {
+            let points = [0.0, 1.0]
+                .into_iter()
+                .flat_map(|z| (0..m).map(move |i| (i, z)));
+            let points = points.map(|(i, z)| place(i, z)).collect();
+            (across, along, scx_nurbs_surface::Net::new(2, m, points))
+        };
+        let net = NurbsSurface::new(ku, kv, net.unwrap(), None).unwrap();
+        net.with_period(axis).unwrap()
+    }
+
+    /// The lines `off` 0 and 3e-6 along the other direction, `at` along `axis`.
+    fn across(axis: ParamAxis, at: f64) -> [Curve2; 2] {
+        [0.0, 3e-6].map(|off| {
+            let (o, d) = if axis == ParamAxis::U {
+                (Point2::new(at, off), Vec2::new(0.0, 1.0))
+            } else {
+                (Point2::new(off, at), Vec2::new(1.0, 0.0))
+            };
+            Curve2::Line(Line2::new(o, d).unwrap())
+        })
+    }
+
+    /// The place 1048576.25 along a period of 1. What encloses the next number begins here, and is
+    /// read from its exact copy to a rounding below it.
+    const FAR: f64 = 1_048_576.25;
+
+    /// Many periods along a net a place is read a rounding off its exact copy, with every knot
+    /// between the two: the read is paid by what it goes over, or not made. In both directions; the
+    /// exact copy itself and a place two numbers on are one patch.
+    #[test]
+    fn a_place_many_periods_along_is_paid_by_what_is_read() {
+        let r = [0.25, 0.75];
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for patches in [9, 255, 256, 257, 8193] {
+                let surface = Surface::Nurbs(Arc::new(crowded(patches - 1, axis)));
+                let (made, paid) = told(&across(axis, FAR.next_up()), &surface, r, usize::MAX);
+                let taken = patches <= BESIDE_SPANS;
+                let made = made.unwrap();
+                // among knots 2e-13 apart the box is wider than the coincidence: read, and not told
+                assert!(
+                    made == (patches == 9),
+                    "{axis:?} {patches}: {made} {paid:?}"
+                );
+                // the line's place and then the surface there, or no more than the four lines
+                if taken {
+                    assert_eq!(paid[..2], [1, patches], "{axis:?} {patches}");
+                } else {
+                    assert_eq!(paid, [1; 4], "{axis:?} {patches}");
+                }
+                for near in [0.25, FAR.next_up().next_up()] {
+                    let (made, paid) = told(&across(axis, near), &surface, r, usize::MAX);
+                    assert!(made.unwrap(), "{axis:?} {patches} {near}");
+                    assert!(paid.iter().all(|p| *p == 1), "{axis:?} {near}: {paid:?}");
+                }
+            }
+            // a grant for the line and all but one of the patches ends it before the read
+            let surface = Surface::Nurbs(Arc::new(crowded(254, axis)));
+            let [a, b] = across(axis, FAR.next_up());
+            let (mut budget, stop) = (Budget::new(255), Stop::new());
+            let (t, found) = ([span(0.0, 1.0); 2], r.map(|t| (t, t)));
+            let cut = once_met([&a, &b], t, &surface, &found, 1e-5, &mut budget, &stop);
+            assert!(matches!(cut, Err(BooleanError::Exhausted { .. })));
+            assert_eq!(budget.used(), 256);
+        }
+    }
+
+    /// A round's face whose net is the wall of [`crowded`] with `n` crowded knots, each three times.
+    fn crowded_round(n: usize) -> Surface {
+        let plane = |z: Vec3| {
+            let frame = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+            let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(frame))),
+                Side::Front,
+                Curve2::Line(rail),
+            )
+        };
+        let spine = scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::X).unwrap();
+        let round = Blend::new(
+            [plane(Vec3::Z), plane(Vec3::Y)],
+            Curve::Line(spine),
+            Size::Constant(Length::from_mm(1.0)),
+            Section::Circle,
+        );
+        let wall = crowded(n, ParamAxis::U);
+        let at = &wall.knots(ParamAxis::U)[1..n + 5];
+        let (mut rows, mut knots) = (Vec::new(), vec![at[0]]);
+        for (i, u) in at.iter().enumerate() {
+            knots.extend([*u; 3]);
+            let place = |k: usize| wall.points().points()[2 * k];
+            if i > 0 {
+                let [p, q] = [place(i - 1), place(i)];
+                let part = |t: f64| [0, 1].map(|k| p[k] + (q[k] - p[k]) * t);
+                rows.extend([part(1.0 / 3.0), part(2.0 / 3.0)]);
+            }
+            let [x, y, _] = place(i);
+            rows.push([x, y]);
+        }
+        knots.push(at[n + 3]);
+        let points = rows
+            .iter()
+            .flat_map(|[x, y]| [0.0, 0.5, 1.0].map(|z| [*x, *y, z]));
+        let points = scx_nurbs_surface::Net::new(rows.len(), 3, points.collect()).unwrap();
+        let weights = scx_nurbs_surface::Net::new(rows.len(), 3, vec![1.0; 3 * rows.len()]);
+        let net = NurbsSurface::new(
+            KnotVector::new(3, knots).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            points,
+            Some(weights.unwrap()),
+        );
+        let claim = SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        };
+        let net = BlendNet::from_parts(NetParts {
+            blend: round.unwrap(),
+            tolerance: 1e-6,
+            fit: NetFit::Exact,
+            joints: Vec::new(),
+            claims: vec![claim; n + 3],
+            net: net.unwrap().with_period(ParamAxis::U).unwrap(),
+            revolved: None,
+            reserve: None,
+        });
+        Surface::Procedural(Arc::new(
+            Procedural::new(BlendSurface::from(net.unwrap())).unwrap(),
+        ))
+    }
+
+    /// The same for a round's face, which is its net: a knot there three times is one.
+    #[test]
+    fn a_rounds_face_is_paid_as_its_net_is_read() {
+        let at = |u: f64| Extent2d::from_bounds(u, 0.25, u, 0.25).unwrap();
+        for patches in [9, 255, 256, 257] {
+            let face = crowded_round(patches - 1);
+            let wide = Extent2d::from_bounds(FAR, 0.25, FAR.next_up(), 0.25).unwrap();
+            let work = surface_work(&face, wide);
+            assert_eq!(
+                work,
+                (patches <= BESIDE_SPANS).then_some(patches),
+                "{patches}"
+            );
+            for near in [0.25, 0.3, FAR.next_up().next_up().next_up()] {
+                assert_eq!(surface_work(&face, at(near)), Some(1), "{patches} {near}");
+            }
+        }
+    }
+
+    /// Not more than [`BESIDE_READS`] parts are read, whether the last was told or not.
+    #[test]
+    fn a_stretch_is_told_in_so_many_parts_at_most() {
+        // the two run side by side on circles, so every part has the same bow
+        let arc = |r: f64| {
+            let frame = Frame2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+            Curve2::Circle(Circle2::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let c = [arc(1.0), arc(1.0 + 3e-6)];
+        let mut last = Vec::new();
+        for run in [1e-3, 0.01, 0.05, 0.1, 0.2, 0.4, 0.8] {
+            let (told, paid) = told(&c, &plane, [0.0, run], usize::MAX);
+            // four payments a place, and as many a part; a part halved has a place more
+            assert!(
+                paid.len() <= 8 + 8 * BESIDE_READS as usize,
+                "{run}: {}",
+                paid.len()
+            );
+            last.push(told.unwrap());
+        }
+        assert!(last[0] && !last[6], "{last:?}");
+        assert!(last.is_sorted_by(|a, b| a >= b), "{last:?}");
     }
 }

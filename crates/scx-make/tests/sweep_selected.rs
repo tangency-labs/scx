@@ -2519,3 +2519,405 @@ fn a_sphere_cap_with_a_pole_slid_one_way_fills_its_sweep() {
         SweepSolidUnsupported::CurvedSlide { face }
     );
 }
+
+/// The top edge of a body turned in its own plane `z`, about the upright line through `at`.
+fn turned_flat(
+    b: &Brep,
+    e: EdgeId,
+    z: f64,
+    at: [f64; 2],
+    angle: f64,
+) -> Result<Brep, SweepSolidError> {
+    let turn = Motion::Turn {
+        origin: Point3::new(at[0], at[1], z),
+        axis: Vec3::Z,
+        angle,
+    };
+    run(b, &edges(&[e]), &turn)
+}
+
+/// An edge turned in its own plane sweeps the part of a ring between its ends' distances from
+/// the axis, `a / 2 (r1^2 - r0^2)`, where its distance runs one way: each circle about the axis
+/// meets it once. Where the distance turns back the edge and its turned copy cross, and there is
+/// no such face: refused. A straight edge, an arc and a quarter ellipse, about axes all round
+/// them; the distance is read off closely set points of each. (Many are refused for another
+/// reason, the wall lying over the body's own top; none is refused as unsupported that turns.)
+#[test]
+fn an_edge_turned_in_its_own_plane_is_a_ring_where_its_distance_runs_one_way() {
+    type Shape = (&'static str, Brep, EdgeId, f64, fn(f64) -> [f64; 2]);
+    let (c, d, q) = (cube(10.0), disc_cap_prism(0.5), quarter_ellipse_prism());
+    let shapes: [Shape; 3] = [
+        (
+            "line",
+            c.clone(),
+            edge_at(&c, Point3::new(5.0, 0.0, 10.0)),
+            10.0,
+            |s| [10.0 * s, 0.0],
+        ),
+        ("arc", d.clone(), top_circle(&d), 4.0, |s| {
+            let end = scx_num::fmath::asin(0.25);
+            let (y, x) = scx_num::fmath::sin_cos(end + (PI - 2.0 * end) * s);
+            [2.0 * x, 2.0 * y]
+        }),
+        ("ellipse", q.clone(), top_arc(&q), 4.0, |s| {
+            let (y, x) = scx_num::fmath::sin_cos(FRAC_PI_2 * s);
+            [3.0 * x, 2.0 * y]
+        }),
+    ];
+    for (name, b, e, z, point) in shapes {
+        let before = face_areas(&b);
+        let (mut built, mut back) = (0, 0);
+        for i in 0..11 {
+            for j in 0..7 {
+                // off the shapes' own symmetries, so that no distance is only just one way
+                let at = [-3.17 + 1.31 * f64::from(i), -4.23 + 1.37 * f64::from(j)];
+                let r: Vec<f64> = (0..=2000)
+                    .map(|k| {
+                        let [x, y] = point(f64::from(k) / 2000.0);
+                        scx_num::fmath::hypot(x - at[0], y - at[1])
+                    })
+                    .collect();
+                let up = r.windows(2).all(|w| w[1] > w[0]);
+                let down = r.windows(2).all(|w| w[1] < w[0]);
+                for angle in [0.3, -0.3] {
+                    let got = turned_flat(&b, e, z, at, angle);
+                    let what = format!("{name} about {at:?} by {angle}");
+                    if up || down {
+                        let out = match got {
+                            Ok(out) => out,
+                            // the wall over the top it hangs from
+                            Err(SweepSolidError::Boolean(_)) => continue,
+                            Err(e) => panic!("{what}: {e:?}"),
+                        };
+                        built += 1;
+                        assert_eq!(out.faces().len(), b.faces().len() + 1, "{what}");
+                        let ring = 0.15 * (r[0] * r[0] - r[2000] * r[2000]).abs();
+                        close(face_areas(&out), before + ring);
+                        assert!(solid_regions(&out) == 1, "{what}");
+                    } else {
+                        back += 1;
+                        assert_eq!(
+                            got.map(|o| face_areas(&o) - before),
+                            Err(SweepSolidError::Unsupported(
+                                SweepSolidUnsupported::TurnedEdge { edge: e }
+                            )),
+                            "{what}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            built >= 10 && back >= 10,
+            "{name}: {built} built, {back} turn back"
+        );
+    }
+}
+
+/// The nearest point of a straight edge at its very end: the distance runs one way still, up to
+/// the resolution, and a little past the end it does not.
+#[test]
+fn a_straight_edge_square_to_the_axis_may_begin_at_its_nearest_point() {
+    let b = cube(10.0);
+    let e = edge_at(&b, Point3::new(5.0, 0.0, 10.0));
+    for (x, r1) in [(0.0, 109.0), (-1.0, 130.0)] {
+        for angle in [-0.3, -1.5, -3.0] {
+            let out = turned_flat(&b, e, 10.0, [x, -3.0], angle).unwrap();
+            let ring = -0.5 * angle * (r1 - (9.0 + x * x));
+            close(face_areas(&out), 600.0 + ring);
+        }
+    }
+    for x in [0.01, 5.0, 9.99] {
+        let got = unsupported(turned_flat(&b, e, 10.0, [x, -3.0], -0.3));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{x}");
+    }
+}
+
+/// A whole circle turned in its plane, about its own axis or another: every circle about the
+/// axis meets it twice, or it lies on one of them and sweeps nothing.
+#[test]
+fn a_whole_circle_turned_in_its_plane_is_named() {
+    let b = rod();
+    let e = top_circle(&b);
+    for at in [[0.0, 0.0], [0.5, 0.0], [5.0, 0.0], [-3.0, 4.0]] {
+        for angle in [0.3, 2.0, TAU] {
+            let got = unsupported(turned_flat(&b, e, 4.0, at, angle));
+            assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{at:?}");
+        }
+    }
+    let d = disc_cap_prism(0.5);
+    let arc = top_circle(&d);
+    let got = unsupported(turned_flat(&d, arc, 4.0, [0.0, 0.0], 0.3));
+    assert_eq!(
+        got,
+        SweepSolidUnsupported::TurnedEdge { edge: arc },
+        "along itself"
+    );
+}
+
+/// An axis that goes through the turned curve is refused as that, at an end and inside; one
+/// through the rest of an arc's circle is not.
+#[test]
+fn an_axis_through_an_edge_turned_in_its_plane_is_refused() {
+    let (rod, cap, quarter) = (rod(), disc_cap_prism(0.5), quarter_ellipse_prism());
+    let (ring, arc, bend) = (top_circle(&rod), top_circle(&cap), top_arc(&quarter));
+    let lo = scx_num::fmath::asin(0.25);
+    let on = |t: f64, a: f64, b: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        [a * c, b * s]
+    };
+    for (b, e, at) in [
+        (&rod, ring, on(0.0, 2.0, 2.0)),
+        (&rod, ring, on(2.5, 2.0, 2.0)),
+        (&cap, arc, on(lo, 2.0, 2.0)),
+        (&cap, arc, on(PI - lo, 2.0, 2.0)),
+        (&cap, arc, on(1.0, 2.0, 2.0)),
+        (&quarter, bend, on(FRAC_PI_4, 3.0, 2.0)),
+    ] {
+        let got = refusal(turned_flat(b, e, 4.0, at, 0.3));
+        assert_eq!(got, SweepSolidRefusal::MeetsAxis { edge: e }, "{at:?}");
+    }
+    // (2, 0), below the arc's end: the arc runs from it all the way
+    let out = turned_flat(&cap, arc, 4.0, [2.0, 0.0], -0.3).unwrap();
+    // the squares of the ends' distances from it: 8 (1 - cos t)
+    let ring = 0.15 * 16.0 * scx_num::fmath::cos(lo);
+    close(face_areas(&out), face_areas(&cap) + ring);
+}
+
+/// An arc whose circle touches the axis outside the arc sweeps a part of a horn torus. Its area
+/// is Pappus's: the turn times `integral (2 + 2 sin t) 2 dt` over the arc.
+#[test]
+fn an_arc_whose_circle_touches_the_axis_sweeps_a_horn_torus() {
+    let b = disc_cap_prism(0.5);
+    let e = top_circle(&b);
+    let lo = scx_num::fmath::asin(0.25);
+    let moment = 4.0 * (PI - 2.0 * lo) + 8.0 * scx_num::fmath::cos(lo);
+    for angle in [0.4, FRAC_PI_2, 3.0] {
+        let turn = Motion::Turn {
+            origin: Point3::new(0.0, -2.0, 4.0),
+            axis: Vec3::X,
+            angle,
+        };
+        let out = run(&b, &edges(&[e]), &turn).unwrap();
+        assert_eq!(out.faces().len(), b.faces().len() + 1);
+        let tori = kinds(&out).iter().filter(|k| **k == "torus").count();
+        assert_eq!(tori, 1);
+        close(face_areas(&out), face_areas(&b) + angle * moment);
+        close(volume(&out), volume(&b));
+    }
+}
+
+/// A straight edge turned about the upright line through one of its ends sweeps a sector of a
+/// disc, its end on the axis the sector's point.
+#[test]
+fn a_straight_edge_turned_about_its_own_end_sweeps_a_sector() {
+    let b = cube(10.0);
+    let e = edge_at(&b, Point3::new(5.0, 0.0, 10.0));
+    for (x, angle) in [(0.0, -0.3), (0.0, -2.0), (10.0, 0.3), (10.0, 2.0)] {
+        let out = turned_flat(&b, e, 10.0, [x, 0.0], angle).unwrap();
+        close(face_areas(&out), 600.0 + 50.0 * angle.abs());
+    }
+}
+
+/// A block whose top edge starts at `(f, f, 10)` and runs `len` along `(3, 4) / 5`, or against
+/// it (`back`), the body on its left; that edge.
+fn edge_far_out(f: f64, len: f64, back: bool) -> (Brep, EdgeId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let along = if back { -1.0 } else { 1.0 };
+    let x = Vec3::new(3.0 * along, 4.0 * along, 0.0);
+    let frame = Frame::new(Point3::new(f, f, 0.0), Vec3::Z, x).unwrap();
+    let mm = Length::from_mm;
+    let b = block(&frame, [mm(len), mm(10.0), mm(10.0)], &mut cx)
+        .unwrap()
+        .body;
+    let ends = [
+        Point3::new(f, f, 10.0),
+        Point3::new(f, f, 10.0) + x * (0.2 * len),
+    ];
+    let near = |p: Point3| ends.iter().any(|q| q.distance(p) < 1e-6);
+    let e = b
+        .edges()
+        .find(|e| near(e.start().point()) && near(e.end().point()))
+        .unwrap()
+        .id();
+    (b, e)
+}
+
+/// The point nearest the axis is read off the edge's stored line about a local origin. Far out
+/// the ends of a short edge are rounded to 2.4e-7 (at 2^30), so their chord leans, and 5 away
+/// it would put the nearest point 1.2e-5 inside. The edge that starts (or ends) at its nearest
+/// point sweeps its thin ring there as it does at the origin, whichever way it runs; one that
+/// has it inside is refused in both places.
+#[test]
+fn a_short_edge_far_out_turns_as_it_does_at_the_origin() {
+    for f in [0.0, 1_073_741_824.0] {
+        for back in [false, true] {
+            for len in [0.01, 0.012, 0.02] {
+                let (b, e) = edge_far_out(f, len, back);
+                let along = if back { -1.0 } else { 1.0 };
+                // `at` along the edge, 5 off it on the side away from the body
+                let about = |at: f64| {
+                    let (x, y) = (0.6 * along, 0.8 * along);
+                    [f + at * x + 5.0 * y, f + at * y - 5.0 * x]
+                };
+                for (at, angle) in [(0.0, -0.3), (len, 0.3)] {
+                    let what = format!("{f} {len} {back} {at}");
+                    let out = turned_flat(&b, e, 10.0, about(at), angle)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(out.faces().len(), b.faces().len() + 1, "{what}");
+                    assert_checked_clean(&out);
+                }
+                for angle in [0.3, -0.3] {
+                    let got = unsupported(turned_flat(&b, e, 10.0, about(0.5 * len), angle));
+                    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{f}");
+                }
+            }
+        }
+    }
+}
+
+/// The nearest point counts as an edge's end within the resolution, 1e-5 along the edge: of a
+/// line and of an arc, whose nearest and farthest points are read off its own circle, near its
+/// centre and far from it.
+#[test]
+fn a_nearest_point_within_the_resolution_of_an_end_is_the_end() {
+    let b = cube(10.0);
+    let e = edge_at(&b, Point3::new(5.0, 0.0, 10.0));
+    let out = turned_flat(&b, e, 10.0, [9e-6, -3.0], -0.3).unwrap();
+    close(face_areas(&out), 600.0 + 15.0 - 3.0 * 9e-6);
+    let got = unsupported(turned_flat(&b, e, 10.0, [11e-6, -3.0], -0.3));
+    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e });
+
+    // the arc of radius 2 from the angle `lo` up; its end there is its nearest point to an
+    // axis at that angle
+    let b = disc_cap_prism(0.5);
+    let e = top_circle(&b);
+    let lo = scx_num::fmath::asin(0.25);
+    for d in [3.0, 10.0] {
+        let about = |along: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(lo + along / 2.0);
+            [d * c, d * s]
+        };
+        let out = turned_flat(&b, e, 4.0, about(9e-6), -0.3).unwrap();
+        // the squares of the ends' distances are apart by 4 d (cos 0 - cos of the arc)
+        let ring = 0.15 * 4.0 * d * (1.0 + scx_num::fmath::cos(2.0 * lo));
+        assert!(
+            (face_areas(&out) - face_areas(&b) - ring).abs() < 1e-4,
+            "{d}"
+        );
+        let got = unsupported(turned_flat(&b, e, 4.0, about(11e-6), -0.3));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+}
+
+/// An arc whose circle is about the axis but for `d` sweeps a wall that widens to `2 d`. It is
+/// one where that is the resolution or more, exactly 1e-5 with it; below, it is refused.
+#[test]
+fn an_arc_nearly_about_the_axis_sweeps_a_wall_wider_than_the_resolution() {
+    // from the angle 0 to a half turn, its nearest and farthest points its ends
+    let b = disc_cap_prism(0.0);
+    let e = top_circle(&b);
+    for d in [9e-6, 5e-6_f64.next_up(), 5e-6] {
+        let out = turned_flat(&b, e, 4.0, [d, 0.0], -0.3).unwrap();
+        // the squares of the ends' distances are apart by 4 * 2 * d
+        let ring = face_areas(&out) - face_areas(&b);
+        assert!((ring - 0.15 * 8.0 * d).abs() < 1e-8, "{d}: {ring}");
+    }
+    for d in [5e-6_f64.next_down(), 4e-6] {
+        let got = unsupported(turned_flat(&b, e, 4.0, [d, 0.0], -0.3));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+}
+
+/// [`turned_flat`] with `limit` units of work: the outcome.
+fn turned_flat_within(
+    limit: u64,
+    b: &Brep,
+    e: EdgeId,
+    at: [f64; 2],
+) -> Result<Brep, SweepSolidError> {
+    let doc = doc();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let settings = Settings::new().with_budget(limit);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let turn = Motion::Turn {
+        origin: Point3::new(at[0], at[1], 4.0),
+        axis: Vec3::Z,
+        angle: 0.3,
+    };
+    sweep_selected(b, &edges(&[e]), &turn, &mut cx).map(|d| d.body)
+}
+
+/// A circle about the axis, or nearly, is told from its radius and centre: no work, however
+/// long it is. (Halved down to the resolution it took a million steps.) A curve that is not a
+/// circle is halved, on the caller's budget: with none left it says so.
+#[test]
+fn a_circle_near_the_axis_costs_no_search_and_a_spline_is_charged() {
+    let b = rod();
+    let e = top_circle(&b);
+    for d in [0.0, 1e-6, 1e-5, 1e-3] {
+        let got = unsupported(turned_flat_within(0, &b, e, [d, 0.0]));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+    let b = quarter_ellipse_prism();
+    let e = top_arc(&b);
+    // nearest and farthest inside it: refused by name with work to spare
+    let at = [0.7, 0.4];
+    let got = unsupported(turned_flat_within(1000, &b, e, at));
+    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e });
+    let err = turned_flat_within(0, &b, e, at).unwrap_err();
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted, "{err:?}");
+}
+
+/// The walls of one call share one budget, and what their proofs spent is counted whether the
+/// edge is swept or refused: two edges need twice what one does, and a grant between the two
+/// runs out on the second.
+#[test]
+fn the_walls_of_a_sweep_share_one_budget() {
+    let b = quarter_ellipse_prism();
+    let bottom = b
+        .edges()
+        .find(|e| {
+            e.start().point().z < 1.0
+                && matches!(e.shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+        })
+        .unwrap()
+        .id();
+    let top = top_arc(&b);
+    let sweep = |which: &[EdgeId], at: [f64; 2], limit: u64| {
+        let doc = doc();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let turn = Motion::Turn {
+            origin: Point3::new(at[0], at[1], 0.0),
+            axis: Vec3::Z,
+            angle: 0.3,
+        };
+        let made = sweep_selected(&b, &edges(which), &turn, &mut cx);
+        (made.map(|d| d.report.work), scratch.charged())
+    };
+    // both ends' distances run one way about the origin
+    let (one, charged) = sweep(&[top], [0.0, 0.0], u64::MAX);
+    let one = one.unwrap();
+    assert!(one > 0 && one == charged, "{one} {charged}");
+    let (both, _) = sweep(&[top, bottom], [0.0, 0.0], u64::MAX);
+    assert_eq!(both.unwrap(), 2 * one);
+    let (short, spent) = sweep(&[top, bottom], [0.0, 0.0], one + one / 2);
+    assert_eq!(
+        short.unwrap_err().kind(),
+        scx_num::error::ErrorKind::Exhausted
+    );
+    assert!(spent > one, "{spent}");
+    // refused: the work is counted all the same
+    let (refused, spent) = sweep(&[top], [0.7, 0.4], 100_000);
+    assert_eq!(
+        refused,
+        Err(SweepSolidError::Unsupported(
+            SweepSolidUnsupported::TurnedEdge { edge: top }
+        ))
+    );
+    assert!(spent > 0);
+}

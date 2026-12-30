@@ -337,15 +337,26 @@ fn the_wall_under_a_wide_hole_chamfer_deleted_is_closed_by_the_chamfer_s_cone() 
     );
 }
 
-/// `deleting_the_wall_under_a_hole_chamfer_is_still_refused`: a hole r3 chamfered 1, its
-/// wall deleted. The chamfer's cone r = z - 1 has its apex at z = 1, inside the plate, so it
-/// never meets the bottom, whose hole loop is left with no face to close on: refused by name.
+/// `deleting_the_wall_under_a_hole_chamfer_is_still_refused`, which solidcore has since come to
+/// build (row PF11984): a hole r3 chamfered 1, its wall deleted. The chamfer's cone r = z - 1 has
+/// its apex at z = 1, inside the plate, so it runs on to it and the bottom covers its hole. By hand
+/// the plate less the whole cone, r + c wide and as deep, over sizes: the chamfer sets its cone's
+/// seam at another angle for each.
 #[test]
-fn the_wall_under_a_narrow_hole_chamfer_deleted_is_refused() {
-    let plain = holed(3.0);
-    let b = chamfer(&plain, &[edge_at(&plain, [23.0, 15.0, 5.0])], 1.0).unwrap();
-    let wall = cylinders(&b);
-    assert_eq!(wall.len(), 1, "{wall:?}");
-    let e = delete(&b, &wall).map(|d| vol(&d.body));
-    assert!(matches!(e, Err(LocalError::Refused(_))), "{e:?}");
+fn the_wall_under_a_narrow_hole_chamfer_deleted_leaves_the_cone_run_to_its_point() {
+    for r in [1.0, 2.5, 3.0, 3.9] {
+        for c in [0.5, 1.0] {
+            let plain = holed(r);
+            let b = chamfer(&plain, &[edge_at(&plain, [20.0 + r, 15.0, 5.0])], c).unwrap();
+            let wall = cylinders(&b);
+            assert_eq!(wall.len(), 1, "{wall:?}");
+            deleted(
+                &format!("narrow hole wall r {r} c {c}"),
+                &b,
+                &wall,
+                6000.0 - frustum(0.0, r + c, r + c),
+                plain.faces().count(),
+            );
+        }
+    }
 }

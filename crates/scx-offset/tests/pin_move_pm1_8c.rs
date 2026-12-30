@@ -1699,7 +1699,7 @@ fn a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses() {
                 &[side],
                 &floor,
                 scx_num::vector3d::UnitVec3::Z,
-                -deg.to_radians(),
+                scx_local::DraftAngle::FromPull(-deg.to_radians()),
                 cx,
             )
         })
@@ -1764,7 +1764,7 @@ fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
                 &[side],
                 &scx_surface::Plane::new(up([0.0, 0.0, 0.0])),
                 scx_num::vector3d::UnitVec3::Z,
-                -deg.to_radians(),
+                scx_local::DraftAngle::FromPull(-deg.to_radians()),
                 cx,
             )
         })

@@ -413,9 +413,18 @@ fn a_crease_at_a_corner_stays_when_a_wall_beside_it_is_drafted() {
     for angle in [3.0_f64.to_radians(), -3.0_f64.to_radians()] {
         let wall = face(&b, [10.0, 0.0, 20.0]);
         let neutral = Plane::new(at([0.0; 3]));
-        let made = with_cx(|cx| draft_faces(&b, &[wall], &neutral, UnitVec3::Z, angle, cx))
-            .map(|d| d.body)
-            .map_err(|e| format!("{e:?}"));
+        let made = with_cx(|cx| {
+            draft_faces(
+                &b,
+                &[wall],
+                &neutral,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            )
+        })
+        .map(|d| d.body)
+        .map_err(|e| format!("{e:?}"));
         // whichever way the draft leans, the volume is one of the two; the sign is the draft's
         let want = |t: f64| {
             let section = |x: f64| {

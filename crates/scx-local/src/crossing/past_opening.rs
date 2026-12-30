@@ -288,7 +288,7 @@ pub fn cut_past_opening(
                 return Ok(None);
             };
             let keep = *at_cut.get(k).ok_or_else(|| absent(v.into()))?;
-            merge_into(&mut draft, v, keep)?;
+            merge_into(&mut draft, [v, keep], &mut budget, stop)?;
             on_boundary.insert(keep);
             rest = next;
         }

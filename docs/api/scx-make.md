@@ -5,7 +5,7 @@
 
 **Purpose:** Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role.
 
-**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 591 (591 with a doc comment)
+**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 593 (593 with a doc comment)
 
 ### Entry-point functions
 
@@ -482,6 +482,7 @@
 | `Loft::with_connectors` | `fn with_connectors(self, connectors: Vec<Vec<SectionPoint>>) -> Self` | [build.rs](../../crates/scx-make/src/loft/build.rs) | With an edge through the points of each of `connectors`, one on every section in loft order: those points pair, and between them the sections are matched as without them. |
 | `Loft::with_corners` | `fn with_corners(self, corners: Vec<usize>) -> Self` | [build.rs](../../crates/scx-make/src/loft/build.rs) | With the walls turning a corner at each of the sections `corners` (indices in loft order): the skin is only continuous across such a section, a knot of full multiplicity at its parameter, so it is the skin through the sections up to it and the skin through the sections from it, each cubic across its own sections, and every wall is cut into faces there. |
 | `Loft::with_folds` | `fn with_folds(self, folds: Vec<Range<usize>>) -> Self` | [build.rs](../../crates/scx-make/src/loft/build.rs) | With walls that may fold through themselves or lie on a cap where `folds` says: section `i` may meet each section of `folds[i]`, all after it. |
+| `Loft::with_motions` | `fn with_motions(self, motions: Vec<Motion>) -> Self` | [build.rs](../../crates/scx-make/src/loft/build.rs) | With sections that are one rigid shape carried along a path, each moving as `motions` says, one for each section. |
 | `scx_make::loft::LoftCapped` | `struct LoftCapped` | [sheet.rs](../../crates/scx-make/src/loft/sheet.rs) | The faces of a capped loft through sections given curve by curve (`loft_capped`, `loft_capped_loops`). |
 | `scx_make::loft::LoftCertificate` | `struct LoftCertificate` | [build.rs](../../crates/scx-make/src/loft/build.rs) | How far a loft's skin is from its wires and rails. |
 | `scx_make::loft::LoftDefect` | `enum LoftDefect` | [error.rs](../../crates/scx-make/src/loft/error.rs) | Something that went wrong inside the loft: our fault, never the input's. |
@@ -491,6 +492,7 @@
 | `scx_make::loft::LoftRefusal` | `enum LoftRefusal` | [error.rs](../../crates/scx-make/src/loft/error.rs) | Why the input of a loft is refused: the caller can change it. |
 | `scx_make::loft::LoftSheet` | `struct LoftSheet` | [sheet.rs](../../crates/scx-make/src/loft/sheet.rs) | The faces of a lofted sheet. |
 | `scx_make::loft::MatchedSection` | `struct MatchedSection` | [matching.rs](../../crates/scx-make/src/loft/matching.rs) | One section of a loft as the loft matches it: segment `j` of every section of one loft bounds the same wall, or the same run of walls. |
+| `scx_make::loft::Motion` | `struct Motion` | [build.rs](../../crates/scx-make/src/loft/build.rs) | How a section carried along a path moves there: at the loft's parameter `at`, its point `p` at the rate `way + turn x (p - about)`. |
 | `scx_make::loft::OpenSection` | `enum OpenSection` | [mixed.rs](../../crates/scx-make/src/loft/mixed.rs) | One open section of `loft_open_space`. |
 | `scx_make::loft::Optimality` | `enum Optimality` | [pair.rs](../../crates/scx-make/src/loft/pair.rs) | What is known of an alignment's cost against the least over every alignment. |
 | `scx_make::loft::PairRefusal` | `enum PairRefusal` | [pair.rs](../../crates/scx-make/src/loft/pair.rs) | Why a section is refused: the caller can change it. |
@@ -944,6 +946,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_make::loft::MAX_STATIONS` | `MAX_STATIONS` | [stations.rs](../../crates/scx-make/src/loft/stations.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
 | `scx_make::loft::MAX_WIRES` | `MAX_WIRES` | [guide.rs](../../crates/scx-make/src/loft/guide.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
 | `scx_make::loft::MatchedSection` | `MatchedSection` | [matching.rs](../../crates/scx-make/src/loft/matching.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
+| `scx_make::loft::Motion` | `Motion` | [build.rs](../../crates/scx-make/src/loft/build.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
 | `scx_make::loft::ON_END` | `ON_END` | [frames.rs](../../crates/scx-make/src/loft/frames.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
 | `scx_make::loft::OpenSection` | `OpenSection` | [mixed.rs](../../crates/scx-make/src/loft/mixed.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |
 | `scx_make::loft::Optimality` | `Optimality` | [pair.rs](../../crates/scx-make/src/loft/pair.rs) | [mod.rs](../../crates/scx-make/src/loft/mod.rs) |

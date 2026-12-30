@@ -268,8 +268,17 @@ fn a_draft_beside_a_ball_corner_is_right_or_refused() {
     let n = Plane::new(at([0.0; 3]));
     let draft = |b: &Brep, degrees: f64| {
         let f = face_at(b, [10.0, 6.0, 4.0]);
-        with_cx(|cx| draft_faces(b, &[f], &n, UnitVec3::Z, degrees.to_radians(), cx))
-            .map(|d| d.body)
+        with_cx(|cx| {
+            draft_faces(
+                b,
+                &[f],
+                &n,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(degrees.to_radians()),
+                cx,
+            )
+        })
+        .map(|d| d.body)
     };
     let mut wrong = Vec::new();
     for degrees in [3.0_f64, -3.0] {

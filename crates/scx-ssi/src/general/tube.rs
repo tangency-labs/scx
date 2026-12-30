@@ -211,6 +211,26 @@
 //! axis only on its equators, and the cylinder's circle meets an equator at isolated points.
 //! (Coaxial, the tangency along a circle is the closed forms' coaxial section.)
 //!
+//! # Where a curve runs
+//!
+//! The clip asks where the form's own curve is between two of its points, which a chord's distance
+//! to some crossing does not say (`closed_walk::shown`). With square axes and on the touching pair's
+//! curves the second derivative in the walk's angle bounds it (above); a square pair whose radii
+//! differ within the gap is first moved to the one that has a second derivative at its nodes
+//! ([`Pair::off_square`]). The touching pair's meridian circle keeps its turn on the torus and its
+//! height on the cylinder all along: a leg that ends where its bend begins has the circle along a side
+//! of each window, and neither hides any of it. With parallel axes the point goes round the cylinder
+//! at an even rate, `r_k dt^2 / 8` off its chord, and its height `w` is within `|w''| dt^2 / 8` of an
+//! even rise, `|w''|` enclosed over the span ([`Pair::height_bend`], [`Pair::jet_beside`]). Where `w`
+//! falls to nothing across the axis it has no second derivative. But over a stretch on one side of
+//! `rho = R` it only rises or only falls, so it is within its own change of an even rise, and passes
+//! a side of the cylinder's height, or of the torus's tube angle, which goes with `rho`, once at
+//! most. (The ideal curve beside a node turns back at `rho = R` but for the gap, and by the gap's
+//! square over `r`: under the points' rounding.)
+//! Where it falls to nothing the points' own error is of their place along the curve, up to the root
+//! of the angle's rounding; from the section's point at the same height they stand a rounding
+//! ([`Pair::off_level`]), so a stretch there goes no farther than its ends do.
+//!
 //! # The branches
 //!
 //! Each branch is a C1 cubic through points of the closed form (`closed_walk::branches`, each
@@ -226,17 +246,19 @@
 //! by the parameter, so the turning points (where `w`'s root is a square root of the
 //! angle) need no other chart.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig as _;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface, Torus};
 
 use super::Traced;
-use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
+use super::closed_walk::{Bounds, Course, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
 use crate::SsiError;
 
@@ -1131,13 +1153,21 @@ impl<'s> Pair<'s> {
         let reach = self.reach(&p);
         let res = self.residual(&p);
         // The root to 16 units of its own, and `th`'s rounding (`t - beta` and the half)
-        // times the most `|w'|` about it; the placement adds its own rounding.
+        // times the most `|w'|` about it; the placement adds its own rounding. Where the curve
+        // turns back at `rho = R +- r` away from the node, `w'` has no bound; but two roots are no
+        // farther apart than the root of what parts their squares: `Q`'s own change over the
+        // rounding, `|Q'| <= B (|f_t| + |f_b| + Q (rho + R) / rho) / D`, twice that for all of
+        // the stretch, and its factors' rounding.
         let e_th = up(2.0 * eps * (t.abs() + self.beta.abs() + TAU));
         let slope = self
             .jet_beside(Ivl::new(th - e_th, th + e_th), top)
             .map_or(f64::INFINITY, |j| j.w1);
-        let fe =
-            up(16.0 * eps * w.abs() + slope * e_th + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        let b2 = self.b2.abs();
+        let (sum, over) = (ft.abs() + fb.abs(), qq.abs() * (rho + big) / rho);
+        let own = 4.0 * eps * (gt.abs() + gb.abs() + 2.0 * b2) * sum + 8.0 * eps * qq.abs() * dd;
+        let root = (up(2.0 * b2 * (sum + over) * e_th + own) / dd).sqrt();
+        let e_w = (16.0 * eps * w.abs() + slope * e_th).min(up(root));
+        let fe = up(e_w + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
         let (stt, _) = self.steps(&p);
         Pt {
             t,
@@ -1219,6 +1249,79 @@ impl<'s> Pair<'s> {
             least,
         };
         (j.w1.is_finite() && j.w2.is_finite() && j.g.is_finite()).then_some(j)
+    }
+
+    /// How far `q` stands at most from the section's own point at its height, on its side of
+    /// `rho = R` (parallel axes). [`Pt::fe`] is from the point at its angle, and where the curve
+    /// turns back at `rho = R +- r` the angle's rounding moves that a long way along the curve;
+    /// there the height tells the place. The section's `rho` at the height is within
+    /// `e = res (2 r + res) / |rho - R|` of the point's, so the cosine of its angle on the cylinder
+    /// within `c = e (2 rho + e) / B` (`rho^2 = A + B cos th`), and where `4 c <= sin^2 th` the angle
+    /// within `2 c / |sin th|`: the sine keeps half of itself over it. Infinite otherwise.
+    fn off_level(&self, q: &Pt) -> f64 {
+        let eps = f64::EPSILON;
+        let (rho, res) = (q.off + self.big, q.res);
+        let e = res * (2.0 * self.small + res) / q.off.abs() + res + 8.0 * eps * (rho + self.big);
+        let wide = self.d() + self.rk;
+        let c = up((e * (2.0 * rho + e) + 32.0 * eps * wide * wide) / self.b2.abs());
+        let sin = fmath::sin(wrap(q.t - self.beta, TAU)).abs()
+            - 8.0 * eps * (q.t.abs() + self.beta.abs() + TAU);
+        if self.lean > 0.0 || sin <= 0.0 || !c.is_finite() || 4.0 * c > sin * sin {
+            return f64::INFINITY;
+        }
+        let placed = 8.0 * eps * (q.w.abs() + self.h0.abs() + self.reach(&q.p));
+        up((res + 2.0 * self.rk * c / sin + placed) * (1.0 + 16.0 * eps))
+    }
+
+    /// A bound on `|w''|` of the section over the cylinder's angles `th` from `beta` (parallel
+    /// axes), from `w^2 = r^2 - (rho - R)^2`: infinite where `w` may fall to nothing.
+    fn height_bend(&self, th: Ivl) -> f64 {
+        let f = Ivl::from;
+        let two = f(2.0);
+        let (s, c) = th.sin_cos();
+        let (b2, small) = (f(self.b2), f(self.small));
+        let rho2 = f(self.a2) + b2 * c;
+        if !rho2.is_positive() {
+            return f64::INFINITY;
+        }
+        let rho = rho2.sqrt();
+        let r1 = -(b2 * s) / (two * rho);
+        let r2 = (-(b2 * c) - two * r1.square()) / (two * rho);
+        let off = rho - f(self.big);
+        let q = (small - off) * (small + off);
+        if !q.is_positive() {
+            return f64::INFINITY;
+        }
+        let w = q.sqrt();
+        let w1 = off * r1 / w;
+        let w2 = (r1.square() + off * r2 + w1.square()) / w;
+        if w2.is_finite() {
+            w2.mag()
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// How far a square pair's curve stands at most from the one of the cylinder's radius on both,
+    /// whose second derivative [`square_curvature`] bounds, where both stand `least` or more from
+    /// `rho = R`. With `e = |r^2 - r_k^2| + |h| (2 r_k + |h|)`, `rho` is within `sqrt(e)` and within
+    /// `e / least` of the other's, and `X = sqrt(rho^2 - Y^2)` within that times both `rho` over the
+    /// least `X`.
+    fn off_square(&self, cu: f64, h: f64, least: f64) -> f64 {
+        let (big, small, rk) = (self.big, self.small, self.rk);
+        let e = (small + rk) * (small - rk).abs() + h.abs() * (2.0 * rk + h.abs());
+        if e == 0.0 {
+            return 0.0;
+        }
+        let far = if least > 0.0 {
+            e.sqrt().min(e / least)
+        } else {
+            e.sqrt()
+        };
+        let x = ((big - cu.abs()) * (big - cu.abs() - 2.0 * rk))
+            .max(0.0)
+            .sqrt();
+        up(far * (1.0 + 2.0 * (big + small.max(rk)) / x) * (1.0 + 16.0 * f64::EPSILON))
     }
 
     /// `p`'s exact distances to the torus and to the cylinder (rounding included).
@@ -1836,6 +1939,84 @@ impl Walk for Ctx<'_> {
         }
         Bounds { on, to, cross }
     }
+
+    // Of the form's curve itself (module docs, "Where a curve runs"): a point's error is its own
+    // rounding, without what parts the form's curve from the section of a pair read as the form's.
+    fn course(&self, a: &Pt, b: &Pt, fine: bool) -> Course {
+        let p = self.p;
+        let own = |q: &Pt| {
+            let node = self.nodes.iter().any(|n| n.t == q.t && n.p == q.p);
+            if node { p.at(q.t, q.way).fe } else { q.fe }
+        };
+        let fe = own(a).max(own(b));
+        let dt = wrap(self.place(b, a) - self.place(a, b), TAU).abs();
+        let arc = 0.125 * dt * dt;
+        let (mut long, mut ends) = (f64::INFINITY, f64::INFINITY);
+        let (mut round, mut up_or_down) = (false, false);
+        let (off, touch) = match p.form {
+            Form::Touching { delta, charge, .. } => {
+                let way = p.way(a, b);
+                let bend = arc * p.touching_curvature(way);
+                let touch = way.s == 0.0 && delta == 0.0;
+                (bend + (fe - charge).max(0.0), touch)
+            }
+            Form::Square { cu, h, charge, .. } => {
+                let bend = arc * square_curvature(p.big, cu, p.rk);
+                let least = a.off.abs().min(b.off.abs());
+                (
+                    bend + p.off_square(cu, h, least) + (fe - charge).max(0.0),
+                    false,
+                )
+            }
+            Form::Parallel => {
+                // the height over the span, from its change where it only rises or only falls
+                // (the place where it falls to nothing is of either sign, to its rounding)
+                let level = a.w.abs() <= own(a) || b.w.abs() <= own(b);
+                let steady = a.off * b.off > 0.0 && (a.w * b.w >= 0.0 || level);
+                let mut rise = if steady {
+                    (b.w - a.w).abs()
+                } else {
+                    f64::INFINITY
+                };
+                // the cylinder's angle goes on evenly; its height, and with `rho` the angle round
+                // the torus's tube, one way
+                (round, up_or_down) = (true, steady);
+                // no two points farther apart than all the way round and all the way up
+                long = up(rise + p.rk * dt + 2.0 * fe);
+                let (near, other) = (p.beside(a.t), p.beside(b.t));
+                if fine || !steady {
+                    let bend = match near {
+                        Some(top) if near == other => {
+                            self.beside_span(a, b, top).map_or(f64::INFINITY, |j| j.w2)
+                        }
+                        _ => {
+                            let th = wrap(a.t - p.beta, TAU);
+                            let to = th + wrap(b.t - a.t, TAU);
+                            p.height_bend(Ivl::new(th.min(to), th.max(to)))
+                        }
+                    };
+                    rise = rise.min(arc * bend);
+                }
+                // where the ideal curve beside a node gives way to the section
+                let step = if near == other {
+                    0.0
+                } else {
+                    p.parted_at(a) + p.parted_at(b)
+                };
+                if fine && steady {
+                    ends = p.off_level(a).max(p.off_level(b));
+                }
+                (arc * p.rk + rise + step + fe, false)
+            }
+        };
+        Course {
+            off: up(off * (1.0 + 16.0 * f64::EPSILON)),
+            long,
+            still: [[touch, false], [false, touch]],
+            steady: [[false, up_or_down], [round, up_or_down]],
+            ends,
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -1865,6 +2046,8 @@ pub(super) fn closed(
     be: &Extent2d,
     (tol, stored): (f64, f64),
     bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     // A touch within this gap of its level (a node of parallel axes: [`Pair::is_node`]) puts
     // the curve within a quarter of the bar of the node (`sqrt((2 r + gap) gap)`); a wider one
@@ -1963,7 +2146,26 @@ pub(super) fn closed(
         .iter()
         .map(|&(dl, _)| p.at(p.beta + dl, Way::side(0.0)))
         .collect();
-    traced(&cx, cuts, &node_pts, &touches, ext, [a, b])
+    traced(&cx, cuts, &node_pts, &touches, ext, [a, b], budget, stop)
+}
+
+/// The refusal of a pair the general method spent its own most on and [`closed`] declined: the ring
+/// whole, middle and breadth.
+pub(super) fn ceiling(a: &Surface, b: &Surface) -> SsiError {
+    let (at, size) = [a, b]
+        .iter()
+        .find_map(|s| match s {
+            Surface::Torus(t) => {
+                let breadth = 2.0 * (t.major().mm() + t.minor().mm());
+                Some((t.frame().origin(), breadth))
+            }
+            _ => None,
+        })
+        .unwrap_or((Point3::ORIGIN, f64::INFINITY));
+    SsiError::Ceiling {
+        at,
+        size: Length::from_mm(size),
+    }
 }
 
 /// How far the places of `a` and `b` may be rounded in the numbers they are given in: a place

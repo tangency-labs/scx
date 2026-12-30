@@ -128,7 +128,12 @@ pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
 
 /// The piece `[a, b]` of `curve`, asked for the stop and paid for before it is enclosed: a unit for each span the
 /// enclosure goes over ([`Curve::spans_over`]), so that a long spline read whole is no one step.
-fn pay_over(curve: &Curve, [a, b]: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_over(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Halt> {
     stop.check().map_err(|_| Halt::Stopped)?;
     let spans = curve.spans_over(a.min(b), a.max(b)) as u64;
     budget.charge(spans).map_err(Halt::Exhausted)

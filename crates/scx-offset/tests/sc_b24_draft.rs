@@ -67,7 +67,16 @@ fn draft_at(
     angle: f64,
 ) -> Result<Done<Drafted>, OffsetError> {
     let faces = faces_at(b, picks);
-    with_cx(|cx| draft_faces(b, &faces, n, pull, angle, cx))
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            &faces,
+            n,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
 }
 
 /// [`draft_at`], which must build a body that passes the full check.
@@ -758,7 +767,17 @@ fn the_rounds_of_a_pocket_draft_with_the_planes_and_cylinders() {
         )
         .unwrap(),
     );
-    let turned = with_cx(|cx| draft_faces(&body, &ids, &plane, f.z(), angle, cx)).unwrap();
+    let turned = with_cx(|cx| {
+        draft_faces(
+            &body,
+            &ids,
+            &plane,
+            f.z(),
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .unwrap();
     sound("placed rounded pocket", &turned.body);
     assert!(rel(vol(&turned.body), want) < 1e-10);
     assert_eq!(turned.body.faces().len(), 15);
@@ -858,7 +877,17 @@ fn a_rounded_pocket_built_in_place_far_out_drafts_along_its_rulings() {
         .unwrap(),
     );
     let angle = 2. * DEG;
-    let out = with_cx(|cx| draft_faces(&body, &ids, &plane, f.z(), angle, cx)).unwrap();
+    let out = with_cx(|cx| {
+        draft_faces(
+            &body,
+            &ids,
+            &plane,
+            f.z(),
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .unwrap();
     sound("rounded pocket built far out", &out.body);
     let t = fmath::tan(angle);
     let want = 70. * 140. * 20. - 10. * area - 50. * perimeter * t - 1000. * PI * t * t / 3.;
@@ -897,7 +926,17 @@ fn a_long_oblique_ruling_stays_common_to_both_drafted_walls() {
         .collect();
     assert_eq!(faces.len(), 2);
     let a = 0.1 * DEG;
-    let out = with_cx(|cx| draft_faces(&body, &faces, &Plane::new(f), f.z(), a, cx)).unwrap();
+    let out = with_cx(|cx| {
+        draft_faces(
+            &body,
+            &faces,
+            &Plane::new(f),
+            f.z(),
+            scx_local::DraftAngle::FromPull(a),
+            cx,
+        )
+    })
+    .unwrap();
     sound("oblique ruling", &out.body);
     // At height z the 15 x 15 square gains a quarter disc of radius
     // 5 - z tan(a) and loses one of radius 10 + z tan(a).
@@ -1033,9 +1072,18 @@ fn fillet_drafted_plane_meets_drafted_cylinder() {
         })
         .collect();
     let hinge = neutral([0.0, -8.0, 0.0], [0.0, 1.0, 0.0]);
-    let drafted = with_cx(|cx| draft_faces(&part, &faces, &hinge, UnitVec3::Y, 1.5 * DEG, cx))
-        .unwrap()
-        .body;
+    let drafted = with_cx(|cx| {
+        draft_faces(
+            &part,
+            &faces,
+            &hinge,
+            UnitVec3::Y,
+            scx_local::DraftAngle::FromPull(1.5 * DEG),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
     sound("drafted", &drafted);
     // the drafted faces, each found from its pick, which the draft moved off it by up to
     // (8 + 1.92) tan 1.5 (0.26)
@@ -1287,8 +1335,14 @@ fn a_draft_reads_its_creases_after_its_picks_and_on_one_budget() {
     let draft = |faces: &[FaceId], limit: Option<u64>| {
         let mut own = limit.map_or_else(PlainCx::new, PlainCx::with_budget);
         let mut cx = own.cx(&doc);
-        let made =
-            scx_local::draft_faces(&part, faces, &level(1.5), UnitVec3::Z, 5.0 * DEG, &mut cx);
+        let made = scx_local::draft_faces(
+            &part,
+            faces,
+            &level(1.5),
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(5.0 * DEG),
+            &mut cx,
+        );
         (made, cx.scratch.charged(), cx.scratch.unreported())
     };
     let (whole, creases, lost) = draft(&faces, None);

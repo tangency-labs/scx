@@ -850,6 +850,9 @@ impl fmt::Display for DeleteUnsupported {
                 f.write_str("a collapsing neighbour is not on a plane, cylinder or cone")
             }
             Self::LoopSense { .. } => f.write_str("a hole loop's sense does not show"),
+            Self::UnreadOutline { .. } => f.write_str(
+                "a flat face's outline cannot be read, so the new edge on it is not shown clear of it",
+            ),
             Self::MeetsOtherFaces { .. } => {
                 f.write_str("faces outside the gap meet the closing patch's box")
             }

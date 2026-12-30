@@ -157,7 +157,7 @@ fn carried_on(body: &Brep, of: Extent3d, way: Vec3) -> Extent3d {
 /// and offsets reach at most `d / cos f`: all within `size / cos f`. A chamfer given by an
 /// angle, whose second distance the size does not say, and faces folded back on each other
 /// reach without bound.
-fn reach(ask: &BlendAsk, along: f64) -> f64 {
+pub(crate) fn reach(ask: &BlendAsk, along: f64) -> f64 {
     if matches!(ask.size, Size::Chamfer(Chamfer::DistanceAngle { .. })) {
         return f64::INFINITY;
     }

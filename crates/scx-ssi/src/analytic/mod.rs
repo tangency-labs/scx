@@ -35,6 +35,8 @@
 //!   the generator (`generator.rs`, row PF1996);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
+//! - a ring torus and a cylinder outside it, touching or apart: the touch points, or nothing
+//!   (`ring_rod.rs`, row PF5039);
 //! - a ring torus and a cylinder with parallel axes, their extents on opposite sides of the
 //!   plane through both axes: the points where the cylinder's rulings meet the torus's
 //!   meridians on that plane (`mirrored.rs`, row PF1586);
@@ -187,6 +189,7 @@ mod overlap;
 mod paired;
 mod polygon;
 mod quadric;
+mod ring_rod;
 mod sampled;
 mod screw;
 mod screw_corner;
@@ -469,6 +472,15 @@ pub enum Places {
         /// crosses the other wall within this of a node must do so wherever the branches run, or not at
         /// all: the caller's own limit, which the tolerance the faces are read at does not give.
         capture: Length,
+    },
+    /// As [`Places::Rounded`], for surfaces that stand for nets (a ring torus and a cylinder read off
+    /// them, row PF5039): their numbers are what the reading found and not what a caller stored, so a dip no
+    /// deeper than the two may stand off their nets is none the nets are known to have.
+    Read {
+        /// As [`Places::Rounded`]'s.
+        capture: Length,
+        /// How far the two surfaces together may stand off the nets they stand for.
+        off: Length,
     },
 }
 
@@ -1107,6 +1119,50 @@ pub fn intersect_lens_under(
         .map(|()| closed)
 }
 
+/// Whether what [`intersect_lens`] answers for a ring torus and a cylinder, asked `how`, rests on
+/// places asked and not on a proof: a lens between them thinner than the resolution, or one that storing
+/// the pair's numbers can have made ([`Places::Rounded`]), was read as one touch, and whether a side of a
+/// face cuts it was asked at five places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
+/// [`Owed::RingRodSide`](scx_num::cert::Owed::RingRodSide). False for any other pair.
+///
+/// perf: the pair's closed form once more, for a ring torus and a cylinder alone.
+#[must_use]
+pub fn ring_rod_sides_sampled(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    how: (ThinLens, Places),
+) -> bool {
+    let tol = coincident(res, acc[0], acc[1]);
+    if !matches!(
+        (a, b),
+        (Surface::Torus(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Torus(_))
+    ) || ring_rod_first(a, ae, b, be, tol).is_some()
+    {
+        return false;
+    }
+    let mut told = quadric::Told::default();
+    let _ = coaxial::coaxial_told(a, ae, b, be, tol, res.zone().mm(), how, false, &mut told);
+    told.sides
+}
+
+/// The readings of a ring torus and a cylinder, or of two ring tori, asked before the pair is
+/// asked by its axes.
+fn ring_rod_first(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: Length,
+) -> Option<Closed<Intersection>> {
+    bend::meridian(a, ae, b, be, tol.mm())
+        .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
+        .or_else(|| level::section(a, ae, b, be, tol.mm()))
+}
+
 /// Where two NURBS nets meet that are extrusions along one line: along the rulings through
 /// their profiles' crossings and touches (row PF7702), [`intersect`]'s own answer for them.
 /// `None` for any other pair, and for profiles that run together.
@@ -1311,7 +1367,7 @@ pub fn necks<E>(
         return Ok(Some(Necks::Along));
     }
     let capture = match places {
-        Places::Rounded { capture } => Some(capture.mm()),
+        Places::Rounded { capture } | Places::Read { capture, .. } => Some(capture.mm()),
         Places::AsStored | Places::Stated => None,
     };
     // In the order the closed forms are asked in.
@@ -1326,10 +1382,14 @@ pub fn necks<E>(
         return Ok(stored);
     }
     pay()?;
-    let mut nodes = false;
+    let mut told = quadric::Told::default();
     let how = (ThinLens::Touch, places);
-    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, false, &mut nodes);
-    Ok(if nodes { Some(Necks::Nodes) } else { stored })
+    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, false, &mut told);
+    Ok(if told.nodes {
+        Some(Necks::Nodes)
+    } else {
+        stored
+    })
 }
 
 /// Whether the section of the cylinders `a` and `b`, nearly equal and their axes not parallel,
@@ -1544,10 +1604,10 @@ fn lens_by(
         // (PF5216, #32155); two posts' rounded top edges where the posts meet (issue #636). perf:
         // a few dot products per pair of these kinds.
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
-        | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
-            .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
-            .or_else(|| level::section(a, ae, b, be, tol.mm()))
-            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
+        | (Surface::Cylinder(_), Surface::Torus(_)) => ring_rod_first(a, ae, b, be, tol)
+            .unwrap_or_else(|| {
+                coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), (lens, places))
+            }),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
         // A screw sweep's wall of a line and a cone on its axis: the section on the net, as

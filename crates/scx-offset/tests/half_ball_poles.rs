@@ -118,9 +118,17 @@ fn a_half_balls_flat_face_drafts_with_its_poles_on_the_rim() {
     let neutral = Plane::new(Frame::WORLD);
     for poles_on_rim in [false, true] {
         let (b, flat) = half_ball(poles_on_rim);
-        let done =
-            with_cx(|cx| draft_faces(&b, &[flat], &neutral, UnitVec3::Z, 3f64.to_radians(), cx))
-                .unwrap_or_else(|e| panic!("poles on the rim {poles_on_rim}: {e:?}"));
+        let done = with_cx(|cx| {
+            draft_faces(
+                &b,
+                &[flat],
+                &neutral,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(3f64.to_radians()),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("poles on the rim {poles_on_rim}: {e:?}"));
         let got = vol(&done.body);
         assert!(
             (got - want).abs() <= 1e-9 * want,
@@ -188,9 +196,17 @@ fn a_boss_merging_into_a_curved_pocket_wall_drafts_at_every_seam_azimuth() {
             })
             .map(scx_brep::Face::id)
             .collect();
-        let done =
-            with_cx(|cx| draft_faces(&b, &sides, &neutral, UnitVec3::Z, 1.5f64.to_radians(), cx))
-                .unwrap_or_else(|e| panic!("boss at ({bx}, {by}): {e:?}"));
+        let done = with_cx(|cx| {
+            draft_faces(
+                &b,
+                &sides,
+                &neutral,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(1.5f64.to_radians()),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("boss at ({bx}, {by}): {e:?}"));
         let got = vol(&done.body);
         assert!(
             (got - want).abs() <= 1e-9 * want,

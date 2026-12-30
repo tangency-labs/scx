@@ -1938,6 +1938,11 @@ fn place_items(
 /// a pole turns by one, and the loop is moved back onto the domain. The pin's closed surfaces
 /// are periodic (PR #19561's `is_closed`), so this is the placement it makes.
 ///
+/// A revolution of a section turned as one wall whose two ends are one point, with a joint there
+/// (an ellipse drawn as one curve from tip to tip), closes across its `v` with no period too: the
+/// rim at the joint is one circle, the start of one part of the wall and the end of the other
+/// (row PF12005).
+///
 /// A blend's face is its exact net ([`scx_surface::Procedural::exact_net`], in the
 /// surface's own `uv`; no other procedural definition is), so where that net closes with no
 /// period it has the same seams: a whole-turn round between a cylinder and a slanted
@@ -1958,11 +1963,13 @@ impl Seams {
         let net = match surface {
             Surface::Nurbs(net) => &**net,
             // Only a surface whose points are its net's ([`scx_surface::Procedural::exact_net`],
-            // a blend's): any other definition's net is a fit within its bound, so the net's
-            // closure says nothing of where the surface's two ends meet.
-            Surface::Procedural(p) => match p.exact_net() {
-                Some(net) => net,
-                None => return none,
+            // a blend's), or a revolution, whose net turns the generator's own ends: any other
+            // definition's net is a fit within its bound, so the net's closure says nothing of
+            // where the surface's two ends meet.
+            Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
+                (Some(net), _) => net,
+                (None, Definition::Revolution(_)) => p.net(),
+                (None, _) => return none,
             },
             _ => return none,
         };

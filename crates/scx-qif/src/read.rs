@@ -38,8 +38,9 @@ pub use plan::{
 };
 pub use results::{
     Characteristic, Component, DeviceId, Measurement, PlanReference, ProcessId, Quantity,
-    Reference, Requirement, ResourceError, ResourceRole, ResultSet, Results, Skipped, Status,
-    Unreadable, results,
+    Reference, Requirement, ResourceError, ResourceRole, ResultSet, Results, SimpleStudy,
+    SimpleStudyPlan, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference, Unreadable,
+    results,
 };
 pub use tree::{MAX_ELEMENTS, MAX_WORK};
 pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};

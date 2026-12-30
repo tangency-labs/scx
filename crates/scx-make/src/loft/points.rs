@@ -228,6 +228,7 @@ pub fn loft_paired_points(
             apex: None,
             connectors: &how.connectors,
             corners: &[],
+            motions: &[],
             rails: &rails,
             way: Way::Step,
             within: 0.0,

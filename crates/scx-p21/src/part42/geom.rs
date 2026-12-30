@@ -270,8 +270,11 @@ pub enum Associated {
     Pcurve(Pcurve),
     /// A surface.
     Surface(Arc<Surface>),
-    /// A `PCURVE` on a locally refined spline surface, or such a surface (entity id). This
-    /// module has no form for one. The curve in space stands without it.
+    /// A `PCURVE` or a surface that does not read (entity id): it is not in the file, or it or
+    /// the surface it lies on is bad, or of a kind this module has no form for, as a locally
+    /// refined spline surface. The curve in space stands without it. The number is the surface
+    /// curve's own where its list has more than two items or is no list, or for an item that is
+    /// no reference.
     Unread(u64),
 }
 

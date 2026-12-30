@@ -105,8 +105,17 @@ fn draft(b: &Brep, angle: f64) -> Result<Brep, OffsetError> {
     let neutral = Plane::new(Frame::WORLD);
     let faces = side(b);
     assert_eq!(faces.len(), 1);
-    with_cx(|cx| scx_offset::draft_faces(b, &faces, &neutral, UnitVec3::Z, angle, cx))
-        .map(|d| d.body)
+    with_cx(|cx| {
+        scx_offset::draft_faces(
+            b,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// The frustum the side leans in to, `rho <= 10 - z k` (`k = tan 3 deg`), under the top
@@ -166,9 +175,9 @@ fn a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts() {
 
 /// The public draft spends one balance (t2 1221zzOK): the notch's side drafted 3 degrees in
 /// under the tilted top, through [`scx_offset::draft_faces`] with a budget of `limit` units.
-/// With room it is made, 3 faces, charging 17 (the scan's proofs 3, the round wall's 4 edges
-/// read for a tip at its cap 4, the rest 2, and 8 to tell that the round notch beside the side rests
-/// on no edge, row PF11200). It takes a grant of 21, as it took 9 when it
+/// With room it is made, 3 faces, charging 22 (the scan's proofs 3, the round wall's 4 edges
+/// read for a tip at its cap 4, the rest 2, 8 to tell that the round notch beside the side rests
+/// on no edge, row PF11200, 4 for the notch's edges and 1 for a vertex merged). It takes a grant of 26, as it took 9 when it
 /// charged 5: some stage asks for 4 units more than it reports (row PF10953). With any less it
 /// stops [`OffsetError::Exhausted`] at the first stage past the limit, never reported as a
 /// refusal nor carried on into another route: before, the redraft ran on a spent budget, its
@@ -184,22 +193,23 @@ fn a_draft_stops_exhausted_at_its_budget() {
             &faces,
             &neutral,
             UnitVec3::Z,
-            3.0 * DEG,
+            scx_local::DraftAngle::FromPull(3.0 * DEG),
             &mut own.cx(&doc),
         )
         .map(|d| d.body.faces().len());
         (made, own.charged())
     };
     // Four of the units are the notch's edges, walked by the deletion to see that the round wall, the
-    // notch's floor and the tilted top are no cut round a rim.
-    for limit in [25, 134_217_728] {
+    // notch's floor and the tilted top are no cut round a rim. One is the vertex the deletion merges
+    // into another (#652).
+    for limit in [26, 134_217_728] {
         let (made, charged) = run(limit);
         assert!(
-            matches!(made, Ok(3)) && charged == 21,
+            matches!(made, Ok(3)) && charged == 22,
             "{limit}: {made:?}, {charged}"
         );
     }
-    for limit in 3..25 {
+    for limit in 3..26 {
         let (made, charged) = run(limit);
         assert!(
             matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 1,
@@ -226,8 +236,17 @@ fn plus_x(b: &Brep) -> FaceId {
 fn drafted_in_from_the_top(b: &Brep, angle: f64) -> Result<Brep, OffsetError> {
     let neutral = Plane::new(Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, Vec3::X).unwrap());
     let pull = UnitVec3::checked(Vec3::new(0.0, 0.0, -1.0)).unwrap();
-    with_cx(|cx| scx_offset::draft_faces(b, &[plus_x(b)], &neutral, pull, angle, cx))
-        .map(|d| d.body)
+    with_cx(|cx| {
+        scx_offset::draft_faces(
+            b,
+            &[plus_x(b)],
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// solidcraft#33411 (pin #33473): a 20 mm cube with a 1.5 chamfer on its bottom +X edge, the
@@ -372,7 +391,7 @@ fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
                 &[side],
                 &Plane::new(Frame::WORLD),
                 UnitVec3::Z,
-                angle,
+                scx_local::DraftAngle::FromPull(angle),
                 cx,
             )
         })

@@ -1066,6 +1066,9 @@ pub(crate) fn lenses(
         }
         let cells = labels.face_cells(ops.a, fa)?;
         let b_back = material_back(ops.b, fb)?;
+        // PF5039: the closed form of a ring and a rod says that there is a lens at its touches, also
+        // where the walls bend alike along the rod and the second order says nothing.
+        let known = along.is_none() && ff.ring_rod.contains(&faces);
         // PF4035 (the 12-14 ruling on sub-resolution lenses by operation): two leaning
         // cylinders read as one touch line leave their lens a dent where the selection keeps
         // one side of it and not the other (a subtraction): the void it would make is filled,
@@ -1076,10 +1079,11 @@ pub(crate) fn lenses(
         // PF3553: so do a plane and a torus's outer half read as one touch by the depth rule
         // (`scx_ssi`'s torus section), at the touch or clipped off the plane face.
         // PF6507: and along a ring the torus touches round.
+        // PF5039: and a ring torus and a rod, exact or nets, that their closed form found in each other.
         let dents = if along.is_some() {
             rods(face_a.surface(), face_b.surface()) || ringed(face_a.surface(), face_b.surface())
         } else {
-            plane_torus(face_a.surface(), face_b.surface())
+            plane_torus(face_a.surface(), face_b.surface()) || known
         };
         // PF6251: a union's tangent line where the walls cross under the zone stands for the
         // neck between the two solids (the lens, in both operands, with each solid beside
@@ -1137,7 +1141,7 @@ pub(crate) fn lenses(
             }
             continue;
         }
-        if !may_lens(face_a.surface(), face_b.surface(), at, across, &how) {
+        if !known && !may_lens(face_a.surface(), face_b.surface(), at, across, &how) {
             continue;
         }
         // perf: two feet per contact and six normal curvatures, only where the selection would
@@ -1244,7 +1248,14 @@ pub(crate) fn lenses(
                 let ([a11, a12, a22], [b11, b12, b22]) = (own_a, own_b);
                 let gap =
                     [(a11, b11), (a12, b12), (a22, b22)].map(|(a, b)| toward * (sigma * b - a));
-                if !crosses_round(gap, [own_a, own_b]) {
+                // At such a touch the walls stand apart or in each other as the sum of their bends says.
+                let [g11, _, g22] = gap;
+                let crosses = if known {
+                    g11 + g22 > 0.0
+                } else {
+                    crosses_round(gap, [own_a, own_b])
+                };
+                if !crosses {
                     continue;
                 }
                 None

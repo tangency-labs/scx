@@ -5,7 +5,7 @@
 
 **Purpose:** IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the pin's `iges_out.rs` and `iges_in.rs`).
 
-**Layer:** 13 · **Path:** `scx_iges` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md) · **Public items:** 33 (33 with a doc comment)
+**Layer:** 13 · **Path:** `scx_iges` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md) · **Public items:** 33 (33 with a doc comment)
 
 ### Entry-point functions
 

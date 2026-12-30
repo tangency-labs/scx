@@ -54,9 +54,13 @@ pub const ORIENTED_SINCE: u16 = 26;
 /// collapsed into (PF6251), after the flag.
 pub const ALONG_SINCE: u16 = 27;
 
+/// The first format version whose body record ends with the runs of crossings noted at its
+/// vertices (#652), after the contacts.
+pub const RUNS_SINCE: u16 = 38;
+
 /// What a record of version `v` lacks at its end, in the order this version writes it, each as
-/// it reads (binary, text): the empty removed list, the empty list of notes, sides that hold and
-/// the empty list of contacts.
+/// it reads (binary, text): the empty removed list, the empty list of notes, sides that hold,
+/// the empty list of contacts and the empty list of runs.
 fn missing(v: u16) -> impl DoubleEndedIterator<Item = (&'static [u8], &'static str)> {
     let list: (&[u8], &str) = (&[0; 4], "0\n");
     [
@@ -64,6 +68,7 @@ fn missing(v: u16) -> impl DoubleEndedIterator<Item = (&'static [u8], &'static s
         (NOTED_SINCE, list),
         (ORIENTED_SINCE, (&[1], "true\n")),
         (ALONG_SINCE, list),
+        (RUNS_SINCE, list),
     ]
     .into_iter()
     .filter(move |&(since, _)| v < since)

@@ -280,7 +280,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         let &(v0, p0, a0) = verts
             .get(first)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-        let mut far = 0.0_f64;
+        let (mut far, mut gone) = (0.0_f64, Vec::new());
         for &m in members.iter().skip(1) {
             let &(w, q, _) = verts
                 .get(m)
@@ -306,10 +306,9 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
                     }
                 }
             }
-            draft
-                .merge_vertex(w, v0)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            gone.push(w);
         }
+        crate::stitch::merge(&mut draft, &gone, v0, &mut budget, cx.stop)?;
         warnings.push(Warning {
             entity: Entity::Vertex(v0),
             kind: WarningKind::Coincident,

@@ -55,12 +55,13 @@ use std::collections::BTreeSet;
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Face, FaceId};
+use scx_num::budget::Budget;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::sweep_envelope::{cut_at, front_out, leads_by};
-use crate::sweep_selected::turned_piece;
+use crate::sweep_selected::{settled, turned_piece};
 use crate::sweep_solid::{
     Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, joined,
 };
@@ -122,6 +123,22 @@ pub(crate) fn turn(
     angle: f64,
     misfit: FaceId,
     cx: &mut Cx<'_>,
+) -> Result<Swept, SweepSolidError> {
+    settled(cx, |budget, cx| {
+        turned(body, origin, k, angle, misfit, cx, budget)
+    })
+    .map(|(swept, _)| swept)
+}
+
+/// [`turn`], its walls' proofs on `budget`.
+fn turned(
+    body: &Brep,
+    origin: Point3,
+    k: Vec3,
+    angle: f64,
+    misfit: FaceId,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Swept, SweepSolidError> {
     let zone = cx.doc.resolution().zone().mm();
     let off_axis = |p: Point3| (p - origin).cross(k).length();
@@ -190,7 +207,7 @@ pub(crate) fn turn(
         // A front face moves to its outside: to the front of its surface's normal where that
         // side is outside, else away from it (a reversed surface, or a hole's wall).
         let s = if front_out(face) { 1.0 } else { -1.0 };
-        pieces.push(turned_piece(face, origin, k, angle, s, cx)?);
+        pieces.push(turned_piece(face, origin, k, angle, s, cx, budget)?);
     }
     let refs: Vec<&Brep> = pieces.iter().collect();
     let done = boolean_all(&cut, &refs, BooleanOp::Union, cx)?;

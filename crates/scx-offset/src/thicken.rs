@@ -2347,13 +2347,15 @@ impl Read {
             let at = ts.iter().copied().zip(ups);
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
                 Some(p) => return Ok(Wall::On(Surface::Plane(p))),
-                None if spline_rim::rules(curve, *interval) => return Ok(Wall::Ruled),
                 // A circle on a revolution (a parallel) has its image on each layer in closed
                 // form, a circle about the axis (`certified_image`, as in `crate::sheets`), so
                 // its normals sweep a cylinder or cone, read below as on a surface of
                 // revolution in closed form: a parallel where the meridian runs square to the
                 // axis has axial normals and a cylinder wall (row `PF5015`, the dome's top).
                 None if matches!(curve, Curve::Circle(_)) && is_revolution(&surface) => {}
+                // Any other rim, a circle on a net among them (row `PF12208`, a crowned patch
+                // trimmed round): ruled between the rim and its image.
+                None if spline_rim::rules(curve, *interval) => return Ok(Wall::Ruled),
                 None => return Err(fail()),
             }
         } else {
@@ -4850,8 +4852,10 @@ fn build(
                     start,
                     end,
                 };
-                let (surface, lp) = spline_rim::ruled([a, b], interval, r.travel, &edges)
-                    .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
+                let within = body.resolution().approx().mm();
+                let (surface, lp) =
+                    spline_rim::ruled([a, b], interval, r.travel, &edges, within, budget, cx.stop)?
+                        .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
                 let w = draft
                     .add_face(FaceRecord::new(surface, [outside, solid], vec![lp]))
                     .map_err(table)?;

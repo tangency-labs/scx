@@ -57,10 +57,13 @@ pub enum ResourceError {
     Limit,
 }
 
-/// The sections of the two tables. A fault in their numbers makes a link unreadable, never the
-/// readings.
-pub(super) const SECTIONS: [&str; 2] =
-    ["MeasurementResources", "ManufacturingProcessTraceabilities"];
+/// The sections of the two tables, and the studies. A fault in their numbers makes a link or a
+/// study unreadable, never the readings.
+pub(super) const SECTIONS: [&str; 3] = [
+    "MeasurementResources",
+    "ManufacturingProcessTraceabilities",
+    "Statistics",
+];
 
 /// The head of the QIF 3.0 substitution group and its members, including the
 /// substitutions for `CMM` and `ManualMeasurementDevice` (`QIFMeasurementResources`).
@@ -94,11 +97,17 @@ pub(super) fn is_device(name: &str) -> bool {
     )
 }
 
-/// Whether the element `name` in `parent` is one of the three links or a target of theirs. A
-/// no-break space is part of what these say, so with one a number is none.
+/// Whether the element `name` in `parent` is one of the three links or a target of theirs, or
+/// what is read of a study, down to its status word. A no-break space is part of what these say,
+/// so with one a number or a word is none.
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
-        "MeasurementDeviceIds" => name == "Id",
+        "MeasurementDeviceIds" | "ResultsIds" => name == "Id",
+        "StatisticalStudiesResults"
+        | "StatisticalStudyPlans"
+        | "SimpleStudyResults"
+        | "SimpleStudyPlan" => true,
+        "Status" => name == "StatsEvalStatusEnum",
         "MeasurementDevices" => is_device(name),
         "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
         _ => name == "ManufacturingProcessId",
@@ -114,7 +123,8 @@ impl Numbers {
     /// read from. A document without links takes none.
     pub(super) fn count(tree: &Tree<'_>, nodes: usize) -> Result<Self, ReadError> {
         let links = tree.exact().filter(|e| {
-            matches!(e.name(), "Id" | "ManufacturingProcessId") && e.given("xId").is_none()
+            matches!(e.name(), "Id" | "ManufacturingProcessId" | "StudyId")
+                && e.given("xId").is_none()
         });
         let mut found: BTreeMap<_, _> = links.filter_map(|e| Some((id(e.text())?, 0))).collect();
         if found.is_empty() {
@@ -144,11 +154,18 @@ impl Numbers {
     }
 }
 
-/// Only direct members of the two tables are targets. An element's name alone
+/// Only direct members of these tables are targets. An element's name alone
 /// says nothing about where in the document it was found.
 pub(super) struct Tables {
     devices: BTreeSet<u32>,
     processes: BTreeSet<u32>,
+    /// The result sets, which a study names. One whose number has a no-break space beside it
+    /// is read, but has not the number a link asks for.
+    pub(super) reports: BTreeSet<u32>,
+    /// The documents of `ExternalQIFReferences`, by the same rule.
+    listed: BTreeSet<u32>,
+    /// The simple study plans, which a study names.
+    pub(super) study_plans: BTreeSet<u32>,
     numbers: Numbers,
     /// The bytes of the copies of permitted devices, counted apart from the reader's work so
     /// that they take no reading.
@@ -162,10 +179,16 @@ impl Tables {
                 .filter(move |e| e.name() == name)
                 .flat_map(At::children)
         };
-        let [resources, traceabilities] = SECTIONS;
+        let [resources, traceabilities, statistics] = SECTIONS;
         // Of the resources only `MeasurementDevices` is kept.
         let devices = section(resources).flat_map(At::children);
         let processes = section(traceabilities);
+        let reports = section("Results")
+            .filter(|e| e.name() == "MeasurementResultsSet")
+            .flat_map(At::children);
+        let study_plans = section(statistics)
+            .filter(|e| e.name() == "StatisticalStudyPlans")
+            .flat_map(At::children);
         Self {
             devices: devices
                 .filter(|e| is_device(e.name()))
@@ -175,6 +198,17 @@ impl Tables {
                 .filter(|e| e.name() == "ManufacturingProcessTraceability")
                 .filter_map(At::number)
                 .collect(),
+            reports: reports
+                .filter(|e| e.name() == "MeasurementResults")
+                .filter_map(At::exact_number)
+                .collect(),
+            listed: section("ExternalQIFReferences")
+                .filter_map(At::exact_number)
+                .collect(),
+            study_plans: study_plans
+                .filter(|e| e.name() == "SimpleStudyPlan")
+                .filter_map(At::number)
+                .collect(),
             numbers,
             copies: Work::new(most),
         }
@@ -182,11 +216,16 @@ impl Tables {
 }
 
 impl Reader<'_, '_> {
-    fn local(&self, link: At<'_, '_>, targets: &BTreeSet<u32>) -> Result<u32, ResourceError> {
+    /// The number of the one target that `link` names in this document.
+    pub(super) fn local(
+        &self,
+        link: At<'_, '_>,
+        targets: &BTreeSet<u32>,
+    ) -> Result<u32, ResourceError> {
         let number = id(link.text()).ok_or(ResourceError::Invalid)?;
         if let Some(other) = link.given("xId") {
             let id = id(other).ok_or(ResourceError::Invalid)?;
-            return Err(if self.others.contains_key(&number) {
+            return Err(if self.resources.listed.contains(&number) {
                 ResourceError::External {
                     document: number,
                     id,
@@ -196,10 +235,10 @@ impl Reader<'_, '_> {
             });
         }
         match (targets.contains(&number), self.resources.numbers.of(number)) {
-            // The target itself is always counted.
+            // A target is always counted itself.
+            (_, 0) => Err(ResourceError::Missing(number)),
             (true, 1) => Ok(number),
             (true, _) => Err(ResourceError::Ambiguous(number)),
-            (false, 0) => Err(ResourceError::Missing(number)),
             (false, _) => Err(ResourceError::WrongKind(number)),
         }
     }

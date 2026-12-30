@@ -145,7 +145,32 @@ pub struct SurfaceJets<'a, const D: usize>(JetsOf<'a, D>);
 enum JetsOf<'a, const D: usize> {
     Nurbs(Box<Jets<'a, 3, D>>),
     Profiled(Box<Profiled<'a, D>>),
+    /// An offset's first partials, from its base's own table of second ones.
+    Moved(Box<Moved<'a>>),
     Other(&'a Surface),
+}
+
+/// An offset read from its base's jets ([`crate::Offset::moved_jet`]): a quadrature along `v` reads
+/// the base's bases of its shared nodes once.
+#[derive(Debug, Clone)]
+struct Moved<'a> {
+    surface: &'a Procedural,
+    offset: &'a crate::Offset,
+    base: SurfaceJets<'a, 2>,
+}
+
+impl Moved<'_> {
+    /// [`Procedural::jet`] to order `D` (1: [`Surface::jets`] makes no other), bit for bit.
+    fn jet<const D: usize>(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
+        let (at, sides) = self.offset.base_at(uv, side);
+        let b = self.base.jet(at, sides);
+        match self.offset.moved_jet(at, sides, &b) {
+            Some(j) => {
+                SurfaceJet::from_fn(|i, k| j.get(i, k).unwrap_or_else(|| Vec3::splat(f64::NAN)))
+            }
+            None => self.surface.jet(uv, side),
+        }
+    }
 }
 
 /// The profiles read so far at each parameter of a revolution or a screw sweep, whose jet at
@@ -172,6 +197,7 @@ impl<'a, const D: usize> SurfaceJets<'a, D> {
                 Err(_) => SurfaceJet::from_fn(|_, _| Vec3::splat(f64::NAN)),
             },
             JetsOf::Profiled(p) => p.jet(uv, side),
+            JetsOf::Moved(m) => m.jet(uv, side),
             JetsOf::Other(s) => s.jet(uv, side),
         }
     }
@@ -585,7 +611,16 @@ impl Surface {
                     surface: p,
                     read: HashMap::new(),
                 })),
-                None => JetsOf::Other(self),
+                None => match p.definition() {
+                    Definition::Offset(o) if D == 1 && o.has_moved_jet() => {
+                        JetsOf::Moved(Box::new(Moved {
+                            surface: p,
+                            offset: o,
+                            base: o.base().jets::<2>(),
+                        }))
+                    }
+                    _ => JetsOf::Other(self),
+                },
             },
             _ => JetsOf::Other(self),
         })
@@ -1823,6 +1858,34 @@ pub(crate) mod tests {
         );
         let proc_surface = Surface::from(Arc::clone(&proc));
         assert!(std::ptr::eq(proc_surface.net().unwrap(), proc.net()));
+    }
+
+    /// A turned or drawn curve has a net and no exact net, and the net's points are its own at
+    /// the same uv, within its bound and the rounding of the two evaluations.
+    #[test]
+    fn a_fitted_surfaces_net_holds_its_points_within_its_bound() {
+        let line = Curve::Line(
+            scx_curve::Line::through(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0))
+                .unwrap(),
+        );
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let turned = crate::Revolution::new(&line, unit, Point3::ORIGIN, Vec3::Z).unwrap();
+        let drawn = crate::Extrusion::new(&line, unit, Vec3::Y, unit).unwrap();
+        for held in [Procedural::new(turned), Procedural::new(drawn)].map(Result::unwrap) {
+            let bound = held.bound();
+            let surface = Surface::from(Arc::new(held));
+            assert!(surface.exact_net().is_none());
+            let net = surface.net().unwrap();
+            let domain = net.domain();
+            let own = Surface::from(net.clone());
+            for i in 0_u32..=8 {
+                for j in 0_u32..=8 {
+                    let uv = domain.evaluate(f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    let gap = (own.point(uv) - surface.point(uv)).length();
+                    assert!(gap <= bound + 1e-14, "{gap:e} past {bound:e} at {uv:?}");
+                }
+            }
+        }
     }
 
     /// A C0 knot line: the normal differs by side, and the enum follows `side`.

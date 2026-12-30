@@ -122,7 +122,7 @@
 23835-two-boss-rounds-touch-at-a-seam#9 built sampled pin=built owed=RailBand
 24060-chamfer-slot-rim-running-into-post-foot#5 built truth pin=built -
 24294-round-corners-of-closed-over-pocket#5 built truth pin=built -
-24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=NurbsEdgeFoot
+24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=TraceMargin
 24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 built truth pin=built -
 24512-round-end-misses-tangency-by-1e-4-rad#5 built truth pin=built -
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -

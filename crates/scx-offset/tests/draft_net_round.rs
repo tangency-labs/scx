@@ -140,7 +140,15 @@ fn drafted(
         (s.floor, point(&s.at, [0., 20., 0.]), y)
     };
     let neutral = Plane::new(Frame::new(at, pull.as_vec(), s.at.x().as_vec()).unwrap());
-    scx_offset::draft_faces(body, &[face], &neutral, pull, angle, cx).map(|d| d.body)
+    scx_offset::draft_faces(
+        body,
+        &[face],
+        &neutral,
+        pull,
+        scx_local::DraftAngle::FromPull(angle),
+        cx,
+    )
+    .map(|d| d.body)
 }
 
 /// The volume of `b`, a valid solid.
@@ -302,7 +310,15 @@ fn a_round_that_bends_into_the_wall_still_comes_off_with_it() {
         let neutral = Plane::new(Frame::new(Point3::new(0., 0., 8.), Vec3::Z, Vec3::X).unwrap());
         let angle = fmath::atan(0.1);
         let pull = Frame::WORLD.z();
-        let out = scx_offset::draft_faces(&body, &[wall], &neutral, pull, angle, cx).unwrap();
+        let out = scx_offset::draft_faces(
+            &body,
+            &[wall],
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+        .unwrap();
         let v = volume(&out.body, cx);
         let near = |want: f64| (v - want).abs() < 1e-6;
         // Read as a round, which only promotion may, it follows onto the new edge instead.
@@ -359,7 +375,14 @@ fn a_smooth_lip_comes_off_only_where_none_of_it_stands_out() {
             let (body, want) = lipped(rise, top, lean, cx);
             let side = plane(&body, Vec3::Y, Point3::new(1., 10., 1.));
             let angle = fmath::atan(lean);
-            let made = scx_offset::draft_faces(&body, &[side], &neutral, pull, angle, cx);
+            let made = scx_offset::draft_faces(
+                &body,
+                &[side],
+                &neutral,
+                pull,
+                scx_local::DraftAngle::FromPull(angle),
+                cx,
+            );
             (made.map(|m| volume(&m.body, cx)), want)
         };
         let (made, _) = draft([0.05 / 3., -0.05], 11.);
@@ -438,8 +461,15 @@ fn a_lip_past_the_end_of_its_net_stays_as_on_a_longer_net() {
                 let body = on_short_net(&body, end, out, cx);
                 let side = plane(&body, Vec3::Y, Point3::new(1., 10., 1.));
                 let angle = fmath::atan(lean);
-                let made = scx_offset::draft_faces(&body, &[side], &neutral, pull, angle, cx)
-                    .map(|m| volume(&m.body, cx));
+                let made = scx_offset::draft_faces(
+                    &body,
+                    &[side],
+                    &neutral,
+                    pull,
+                    scx_local::DraftAngle::FromPull(angle),
+                    cx,
+                )
+                .map(|m| volume(&m.body, cx));
                 let said = format!("off {off} out {out} end {end}: {made:?} for {want}");
                 if out > 1e-5 {
                     assert!(matches!(made, Err(OffsetError::Local(_))), "{said}");

@@ -896,7 +896,18 @@ impl<'a> Clip<'a> {
     /// The caller's capture distance, in mm, where it asks for that.
     pub(super) fn capture(&self) -> Option<f64> {
         match self.places {
-            super::Places::Rounded { capture } => Some(capture.mm()),
+            super::Places::Rounded { capture } | super::Places::Read { capture, .. } => {
+                Some(capture.mm())
+            }
+            _ => None,
+        }
+    }
+
+    /// How far the two surfaces together may stand off nets they stand for, where the caller says that they
+    /// do.
+    pub(super) fn off_nets(&self) -> Option<f64> {
+        match self.places {
+            super::Places::Read { off, .. } => Some(off.mm()),
             _ => None,
         }
     }

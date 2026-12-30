@@ -257,7 +257,17 @@ fn a_drag_and_a_draft_do_not_leave_a_cut_round_behind() {
     let at = Frame::new(P::new(0., 0., -10.), V::Z, V::X).unwrap();
     let side = [plane(&b, THREE[1])];
     let neutral = scx_surface::Plane::new(at);
-    let e = made(|cx| scx_offset::draft_faces(&b, &side, &neutral, at.z(), 0.03, cx)).unwrap_err();
+    let e = made(|cx| {
+        scx_offset::draft_faces(
+            &b,
+            &side,
+            &neutral,
+            at.z(),
+            scx_local::DraftAngle::FromPull(0.03),
+            cx,
+        )
+    })
+    .unwrap_err();
     assert!(unread(&e), "{e:?}");
 }
 

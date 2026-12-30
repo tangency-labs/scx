@@ -316,6 +316,15 @@ pub fn cross3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3 {
     ]
 }
 
+/// `v` rounded; where a component is `2^1000` or more, by the power of two that brings the largest
+/// into `[2^999, 2^1000)`, so that only components `2^-2000` of it are lost.
+pub(crate) fn rounded3(v: &ExactVec3) -> Vec3 {
+    let c = v.each_ref().map(Expansion::approx);
+    let top = c.iter().filter(|c| c.hi != 0.0).map(|c| c.e).max();
+    let down = top.map_or(0, |top| (top - 999).max(0));
+    Vec3::from_array(c.map(|c| Approx { e: c.e - down, ..c }.round()))
+}
+
 /// `(hi + lo) * 2^e` for a normalised double-double with `1 <= |hi| < 2`, or zero: values
 /// far beyond the doubles' range, to a relative `2^-100` or so.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -16,13 +16,13 @@
 
 use core::cmp::Ordering;
 
-use scx_brep::op::{Warning, WarningKind};
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 
 use super::walls::SweepFaces;
-use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::frames::{FrameError, G1_TANGENTS, Path, Piece, Stop, frames};
+use super::within::{part, renumbered};
+use crate::error::{Defect, MakeError};
+use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
 
 /// A closed path restated from its first corner ([`restarted`]).
 pub(super) struct Restart {
@@ -152,8 +152,9 @@ pub(super) fn restarted(
     pieces.extend(joints.iter().skip(first).take(n - 1 - first).map(|j| j.0));
     pieces.push(whole);
     pieces.extend(joints.iter().skip(1).take(first - 1).map(|j| j.0));
-    let restated = path
-        .alike(&pieces, res)
+    // the two halves made one can end off the next piece by more than either did: a gap of the
+    // restated path alone, named by that piece ([`Defect::Station`])
+    let restated = part(path, &pieces, |q| given_piece(n, first, q), res)
         .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
     let st =
         frames(path, &[Stop::At(fraction)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
@@ -174,16 +175,22 @@ pub(super) fn restarted(
     }))
 }
 
+/// The index, in a path of `given` pieces, of piece `q` of the same restated from its piece `first`
+/// with its last and first joined: the joined piece is the given path's last.
+fn given_piece(given: usize, first: usize, q: usize) -> usize {
+    let tail = given - 1 - first;
+    match q.cmp(&tail) {
+        Ordering::Less => first + q,
+        Ordering::Equal => given - 1,
+        Ordering::Greater => q - tail,
+    }
+}
+
 impl Restart {
     /// The given index of the restated path's piece `q`: the joined piece is the given
     /// path's last (its first is the other half).
     pub(super) fn piece(&self, q: usize) -> usize {
-        let tail = self.given - 1 - self.first;
-        match q.cmp(&tail) {
-            Ordering::Less => self.first + q,
-            Ordering::Equal => self.given - 1,
-            Ordering::Greater => q - tail,
-        }
+        given_piece(self.given, self.first, q)
     }
 
     /// The restated path's index of given piece `i`.
@@ -211,102 +218,13 @@ impl Restart {
         if g >= 1.0 { g - 1.0 } else { g }
     }
 
-    /// A frame error met along the restated path, its pieces and corners named as given.
-    fn frame_error(&self, e: FrameError) -> FrameError {
-        match e {
-            FrameError::Gap { index, gap } => FrameError::Gap {
-                index: self.piece(index),
-                gap,
-            },
-            FrameError::DoublesBack { index } => FrameError::DoublesBack {
-                index: self.piece(index),
-            },
-            FrameError::InPlane { index } => FrameError::InPlane {
-                index: self.piece(index),
-            },
-            FrameError::HelixCrossing { index } => FrameError::HelixCrossing {
-                index: self.piece(index),
-            },
-            FrameError::NoCorner(k) => FrameError::NoCorner(self.corner(k)),
-            other => other,
-        }
-    }
-
     /// `e`, met sweeping the restated path, named by the given path's pieces, corners and
     /// fractions, as a sweep of the given path names them: the joined piece as the given
     /// path's last (its first is the other half), the restated closing corner as the given
     /// first, a fraction carried back round by where the restated path starts (a pair kept
     /// earlier first).
     pub(super) fn error(&self, e: MakeError) -> MakeError {
-        match e {
-            MakeError::Refused(r) => MakeError::Refused(match r {
-                Refusal::Path(f) => Refusal::Path(self.frame_error(f)),
-                Refusal::MitreCrossing { corner, cause } => Refusal::MitreCrossing {
-                    corner: self.corner(corner),
-                    cause,
-                },
-                Refusal::TightArc {
-                    piece,
-                    radius,
-                    reach,
-                } => Refusal::TightArc {
-                    piece: self.piece(piece),
-                    radius,
-                    reach,
-                },
-                Refusal::MitresMeet { piece } => Refusal::MitresMeet {
-                    piece: self.piece(piece),
-                },
-                Refusal::ShortPiece { piece, length } => Refusal::ShortPiece {
-                    piece: self.piece(piece),
-                    length,
-                },
-                Refusal::ArcTurn { piece, angle } => Refusal::ArcTurn {
-                    piece: self.piece(piece),
-                    angle,
-                },
-                Refusal::PiecesMeet { first, second, at } => {
-                    super::walls::crossing::meet((self.piece(first), self.piece(second)), at)
-                }
-                Refusal::PiecesUndecided { first, second } => {
-                    super::walls::crossing::undecided((self.piece(first), self.piece(second)))
-                }
-                Refusal::MeetsItself { first, second } => {
-                    let (a, b) = (self.fraction(first), self.fraction(second));
-                    Refusal::MeetsItself {
-                        first: a.min(b),
-                        second: a.max(b),
-                    }
-                }
-                other => other,
-            }),
-            MakeError::Unsupported(u) => MakeError::Unsupported(match u {
-                Unsupported::HelixPiece { piece } => Unsupported::HelixPiece {
-                    piece: self.piece(piece),
-                },
-                Unsupported::CornerOnArc { corner } => Unsupported::CornerOnArc {
-                    corner: self.corner(corner),
-                },
-                Unsupported::CornerCurved { corner } => Unsupported::CornerCurved {
-                    corner: self.corner(corner),
-                },
-                Unsupported::EndsWallLost { piece } => Unsupported::EndsWallLost {
-                    piece: self.piece(piece),
-                },
-                Unsupported::CornerWallLost { piece } => Unsupported::CornerWallLost {
-                    piece: self.piece(piece),
-                },
-                other => other,
-            }),
-            MakeError::Defect(d) => MakeError::Defect(match d {
-                Defect::Station(f) => Defect::Station(self.frame_error(f)),
-                Defect::CornerUnrun { corner } => Defect::CornerUnrun {
-                    corner: self.corner(corner),
-                },
-                other => other,
-            }),
-            other => other,
-        }
+        e.renumbered(|q| self.piece(q), |k| self.corner(k), |f| self.fraction(f))
     }
 
     /// `faces`, made along the restated path, named by the given path's pieces and corners:
@@ -324,21 +242,7 @@ impl Restart {
         faces.warnings = faces
             .warnings
             .into_iter()
-            .map(|w| match w.kind {
-                WarningKind::CornerNotMitred { corner } => Warning {
-                    kind: WarningKind::CornerNotMitred {
-                        corner: self.corner(corner),
-                    },
-                    ..w
-                },
-                WarningKind::CornerCutFlat { corner } => Warning {
-                    kind: WarningKind::CornerCutFlat {
-                        corner: self.corner(corner),
-                    },
-                    ..w
-                },
-                _ => w,
-            })
+            .map(|w| renumbered(w, |k| self.corner(k)))
             .collect();
         faces
     }
@@ -352,6 +256,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::error::{Refusal, Unsupported};
+    use crate::frames::FrameError;
     use scx_num::vector3d::{Point3, Vec3};
 
     /// PF4125: a line split a hair past the zone from its start, far from the origin, is one

@@ -846,6 +846,37 @@ impl Surface {
         self.swept_jet_over(uv).map(|j| (j.su, j.sv))
     }
 
+    /// What [`Surface::partials_over`] of `uv` is paid with, told without reading it: for a net, or a
+    /// blend's, one unit for each 16 control points of each patch between the knots `uv` spans (all
+    /// of the knots where it reaches past them). Any other kind is read in at most five parts along
+    /// either parameter, the quarter arcs of a turn.
+    #[must_use]
+    pub fn partials_units(&self, uv: Extent2d) -> u64 {
+        let net = match self {
+            Self::Nurbs(n) => n,
+            Self::Procedural(p) => match p.exact_shared_net() {
+                Some(n) => n,
+                None => return 25,
+            },
+            _ => return 25,
+        };
+        let along = |axis, lo: f64, hi: f64| {
+            let k = net.knot_vector(axis);
+            let knots = k.knots();
+            let spans = match (knots.first(), knots.last()) {
+                (Some(a), Some(b)) if *a <= lo && hi <= *b => {
+                    let from = knots.partition_point(|x| *x <= lo);
+                    1 + knots.partition_point(|x| *x < hi).saturating_sub(from)
+                }
+                _ => knots.len(),
+            };
+            (spans as u64, k.degree() as u64 + 1)
+        };
+        let (nu, ou) = along(ParamAxis::U, uv.min().x, uv.max().x);
+        let (nv, ov) = along(ParamAxis::V, uv.min().y, uv.max().y);
+        nu.saturating_mul(nv).saturating_mul((ou * ov).div_ceil(16))
+    }
+
     /// The ranges `[lo, hi]` along `axis` is read at: a net's own knots, as evaluation reads it
     /// ([`NurbsSurface::parts_read`]), or another kind's base period
     /// ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)); the range itself where

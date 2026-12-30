@@ -130,20 +130,33 @@ pub(crate) fn asked_faces<'a>(
 ) -> Result<Vec<(Face<'a>, Length, Length)>, OffsetFacesError> {
     let mut seen = BTreeSet::new();
     let mut faces = Vec::with_capacity(asks.len());
-    for &(id, distance) in asks {
-        let face = body.face(id).ok_or(OffsetFacesError::NoFace { face: id })?;
-        if !seen.insert(id) {
-            return Err(OffsetFacesError::Repeated { face: id });
-        }
-        let solid = |side| face.shell(side).region().is_solid();
-        let along = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-            (true, true) => return Err(OffsetFacesError::Interior { face: id }),
-            (true, false) => Length::from_mm(-distance.mm()),
-            (false, _) => distance,
-        };
-        faces.push((face, distance, along));
+    for &ask in asks {
+        faces.push(asked_face(body, ask, &mut seen)?);
     }
     Ok(faces)
+}
+
+/// The next of [`asked_faces`], after those in `seen`.
+///
+/// # Errors
+///
+/// As there.
+pub(crate) fn asked_face<'a>(
+    body: &'a Brep,
+    (id, distance): (FaceId, Length),
+    seen: &mut BTreeSet<FaceId>,
+) -> Result<(Face<'a>, Length, Length), OffsetFacesError> {
+    let face = body.face(id).ok_or(OffsetFacesError::NoFace { face: id })?;
+    if !seen.insert(id) {
+        return Err(OffsetFacesError::Repeated { face: id });
+    }
+    let solid = |side| face.shell(side).region().is_solid();
+    let along = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (true, true) => return Err(OffsetFacesError::Interior { face: id }),
+        (true, false) => Length::from_mm(-distance.mm()),
+        (false, _) => distance,
+    };
+    Ok((face, distance, along))
 }
 
 fn offsets_naming<T>(

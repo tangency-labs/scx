@@ -557,7 +557,9 @@ impl Joined {
 
     /// `e` with the joined path's piece it names read as the first given piece it stands for.
     fn named(&self, e: MakeError) -> MakeError {
-        renamed(e, |piece| self.first.get(piece).copied().unwrap_or(piece))
+        let given = |piece: usize| self.first.get(piece).copied().unwrap_or(piece);
+        // the corners and the length are the given path's
+        e.renumbered(given, |corner| corner, |fraction| fraction)
     }
 
     /// The walls by joined piece, by given piece: each piece of a run names the run's walls.
@@ -569,48 +571,6 @@ impl Joined {
             .iter()
             .filter_map(|&j| walls.get(j).cloned())
             .collect()
-    }
-}
-
-/// `e` with the path piece it names read as `given` takes it: a sweep of part of a path
-/// names its own pieces, the caller the whole path's.
-pub(super) fn renamed(e: MakeError, given: impl Fn(usize) -> usize) -> MakeError {
-    match e {
-        MakeError::Refused(r) => MakeError::Refused(match r {
-            Refusal::TightArc {
-                piece,
-                radius,
-                reach,
-            } => Refusal::TightArc {
-                piece: given(piece),
-                radius,
-                reach,
-            },
-            Refusal::MitresMeet { piece } => Refusal::MitresMeet {
-                piece: given(piece),
-            },
-            Refusal::ShortPiece { piece, length } => Refusal::ShortPiece {
-                piece: given(piece),
-                length,
-            },
-            Refusal::ArcTurn { piece, angle } => Refusal::ArcTurn {
-                piece: given(piece),
-                angle,
-            },
-            Refusal::PiecesMeet { first, second, at } => {
-                crossing::meet((given(first), given(second)), at)
-            }
-            Refusal::PiecesUndecided { first, second } => {
-                crossing::undecided((given(first), given(second)))
-            }
-            other => other,
-        }),
-        MakeError::Unsupported(Unsupported::HelixPiece { piece }) => {
-            MakeError::Unsupported(Unsupported::HelixPiece {
-                piece: given(piece),
-            })
-        }
-        other => other,
     }
 }
 

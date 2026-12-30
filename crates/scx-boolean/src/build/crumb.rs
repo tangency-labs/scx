@@ -94,7 +94,7 @@ pub(super) fn close(
         }
         let across = *patch.beside.first().ok_or_else(defect)?;
         gone.extend(patch.faces.iter().map(|&f| (f, across)));
-        patch.close(draft, doc, warnings)?;
+        patch.close(draft, doc, warnings, budget, stop)?;
     }
     Ok(gone)
 }
@@ -440,6 +440,8 @@ impl Patch {
         draft: &mut Draft,
         doc: Document,
         warnings: &mut Vec<Warning>,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<(), BooleanError> {
         for &f in &self.faces {
             draft.remove_face(f).ok_or_else(defect)?;
@@ -481,9 +483,13 @@ impl Patch {
                     .ok_or_else(defect)?,
             ),
         );
-        for &v in self.corners.iter().skip(1) {
-            draft.merge_vertex(v, kept).ok_or_else(defect)?;
-        }
+        let gone: Vec<VertexId> = self.corners.iter().skip(1).copied().collect();
+        let merged = draft.merge_vertices(&gone, kept, &mut || {
+            stop.check()?;
+            budget.charge(1)?;
+            Ok::<(), BooleanError>(())
+        })?;
+        merged.ok_or_else(defect)?;
         draft.note_removed(ball_removed(self.gap, doc.resolution().zone().mm()));
         Ok(())
     }
@@ -662,6 +668,56 @@ mod tests {
         let [p, q] = made.each_ref().map(corner);
         assert!(p.distance(q) < 1e-14, "{p:?} {q:?}");
         assert_eq!(made[0].removed().len(), 1);
+    }
+
+    /// #652. The runs of crossings at a crumb's corners are paid for as they are read: a thousand at the
+    /// corner that stays only where another brings one of the place the crumb closes to, and once
+    /// however many do. A grant one short of them ends the pass.
+    #[test]
+    fn the_runs_at_a_crumbs_corners_are_paid_for() {
+        let s = 6e-6;
+        let b = cut(&cube(), [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]]);
+        let near = |v: &scx_brep::Vertex<'_>| v.point().to_vec().length() < 1e-4;
+        let (_, _, made) = closed(&b);
+        let place = made.unwrap().vertices().find(near).unwrap().point();
+        let corners: Vec<VertexId> = (b.vertices().filter(near))
+            .map(scx_brep::Vertex::id)
+            .collect();
+        assert_eq!(corners.len(), 3);
+        let wall = |x: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let r = Length::from_mm(r);
+            scx_surface::Cylinder::new(f, r, Sense::Forward).unwrap()
+        };
+        let run = |at, i: u32| {
+            let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+            scx_brep::CrossingRun::new(at, walls, Length::from_mm(1e-4)).unwrap()
+        };
+        let aside = Point3::new(1.0, 2.0, 3.0);
+        let pass = |at: Option<Point3>, limit| {
+            let mut draft = b.edit();
+            if let Some(at) = at {
+                let old = (0..1000).map(|i| run(aside, i)).collect();
+                draft.vertex_mut(corners[0]).unwrap().set_crossing_runs(old);
+                for (&v, i) in corners[1..].iter().zip(1000..) {
+                    let one = [run(at, i)].into_iter().collect();
+                    draft.vertex_mut(v).unwrap().set_crossing_runs(one);
+                }
+            }
+            let (mut budget, stop, mut said) = (Budget::new(limit), Stop::new(), Vec::new());
+            let doc = Document::default();
+            let got = close(&mut draft, doc, &[], &mut said, &mut budget, &stop);
+            let runs = draft.vertex(corners[0]).unwrap().crossing_runs().len();
+            (got.map(|gone| gone.len()), budget.used(), runs)
+        };
+        let (bare, none, runs) = pass(None, u64::MAX);
+        assert_eq!((bare.unwrap(), runs), (1, 0));
+        for (at, more, left) in [(aside, 2, 1000), (place, 2 + 1000, 1002)] {
+            let (gone, used, runs) = pass(Some(at), u64::MAX);
+            assert_eq!((gone.unwrap(), used, runs), (1, none + more, left));
+            let (gone, ..) = pass(Some(at), none + more - 1);
+            assert!(matches!(gone, Err(BooleanError::Exhausted { .. })));
+        }
     }
 
     /// A side a bit over the resolution beside one under it: the finish refuses the one alone, and the

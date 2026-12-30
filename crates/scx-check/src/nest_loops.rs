@@ -9,7 +9,7 @@
 //! | `assert_test_face37`: the first loop is the outer one; each other loop's sample point must lie inside it and inside no other inner loop | [`run`], every scope (the pin runs it at every validity level with geometry) |
 //! | `loop_sample_uv_point`: the uv point at the middle of the loop's first edge use that evaluates | [`sample`]: the middle of the first use with a pcurve |
 //! | `SmLoop::ContainsUVPoint` to the face tolerance mapped to uv | [`FaceRecord::contains_uv`] of a record of that one loop: certified, [`UvSide::Near`] where the enclosures cannot part the point from the loop |
-//! | the winding hull that skips a loop which cannot hold the point (not upstream) | the first few [`FaceRecord::winding_box`] enclosures directly, then a [`BoxTree`] over the rest |
+//! | the winding hull that skips a loop which cannot hold the point (not upstream) | the first few [`FaceRecord::winding_box_of_lifts`] enclosures directly, then a [`BoxTree`] over the rest; on a periodic surface asked of the sample's [`lifts`] |
 //!
 //! **The outer loop.** An scx face lists its outer loop first when it has one: the first loop
 //! runs counter-clockwise in uv ([`LoopRecord::is_outer`]). A face whose loops are all holes
@@ -35,6 +35,7 @@ use core::ops::ControlFlow;
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, Face, FaceRecord, LoopRecord, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 
@@ -162,12 +163,12 @@ fn unnested_paid<E>(
     let outer = alone.first().filter(|a| a.ccw == Some(true));
     let first_inner = usize::from(outer.is_some());
     let mut looks = Looks(0);
-    // Keep the full scan if even one loop lacks an enclosure, including on periodic faces.
+    // Keep the full scan if even one loop lacks an enclosure.
     let index = if alone.len() - first_inner > 1 {
         let mut boxes = Some(Vec::with_capacity(alone.len() - first_inner));
         for a in alone.iter().skip(first_inner) {
             looks.pay(1, &mut pay)?;
-            boxes = boxes.zip(a.rec.winding_box()).map(|(mut all, b)| {
+            boxes = boxes.zip(a.rec.winding_box_of_lifts()).map(|(mut all, b)| {
                 all.push(b);
                 all
             });
@@ -177,11 +178,12 @@ fn unnested_paid<E>(
         }
         match boxes {
             Some(boxes) => {
+                let all = boxes.iter().copied().reduce(Extent2d::union);
                 let (prefix, rest) = boxes.split_at(PREFIX.min(boxes.len()));
                 // the tree sorts its boxes: a look at each for every level
                 let levels = u64::from(rest.len().checked_ilog2().unwrap_or(0));
                 looks.pay(rest.len() as u64 * levels, &mut pay)?;
-                Some((prefix.to_vec(), BoxTree::new(rest)))
+                all.map(|all| (prefix.to_vec(), BoxTree::new(rest), all))
             }
             None => None,
         }
@@ -207,22 +209,23 @@ fn unnested_paid<E>(
         }
         // Outside the domain a clockwise record answers Outside before testing winding,
         // which holds() reverses to Inside. There we must still ask every candidate.
-        let within = if let Some((prefix, tree)) = &index
+        let within = if let Some((prefix, tree, all)) = &index
             && domain.u.holds(p.x)
             && domain.v.holds(p.y)
+            && let Some(at) = lifts([domain.u, domain.v], p, all)
         {
             // Both searches include touching boxes. Only collect and sort the remaining
             // hits if the first boxes yield no container.
-            looks.pay(prefix.len() as u64, &mut pay)?;
+            looks.pay((prefix.len() * at.len()) as u64, &mut pay)?;
             let early = prefix
                 .iter()
                 .enumerate()
-                .filter_map(|(i, b)| b.contains_point(p, 0.0).then_some(first_inner + i));
+                .filter_map(|(i, b)| holds_any(b, &at).then_some(first_inner + i));
             let found = first_holding(&alone, early, inner, p, &mut pay)?;
             if found.is_some() || tree.is_empty() {
                 found
             } else {
-                collect(tree, p, &mut hits, &mut looks, &mut pay)?;
+                collect(tree, &at, &mut hits, &mut looks, &mut pay)?;
                 queried(hits.len());
                 let indices = hits.iter().map(|&i| first_inner + prefix.len() + i);
                 first_holding(&alone, indices, inner, p, &mut pay)?
@@ -241,12 +244,51 @@ fn unnested_paid<E>(
     Ok(out)
 }
 
-/// `hits` becomes the boxes of `tree` that hold `p`, their edges included, in order. Every box the
-/// walk looks at is paid for first, those of its nodes and those it leaves out too, and a hit once
-/// more, for the sorting.
+/// The most lifts of a sample looked for: past them every loop is asked.
+const MOST_LIFTS: f64 = 64.0;
+
+/// The places of `p`, moved by whole periods along the directions `along` that have one, that can
+/// lie in the box `all`, each a box as wide as the rounding of its move: `p` alone where neither
+/// direction repeats, and `None` where they are too many to list.
+fn lifts(along: [ParamDomain; 2], p: Point2, all: &Extent2d) -> Option<Vec<Extent2d>> {
+    let places = |d: ParamDomain, x: f64, lo: f64, hi: f64| {
+        let Some(period) = d.period() else {
+            return Some(vec![[x, x]]);
+        };
+        // one more either way, for the rounding of the quotients
+        let first = ((lo - x) / period).floor() - 1.0;
+        let last = ((hi - x) / period).ceil() + 1.0;
+        let many = last - first;
+        // a NaN is not
+        (many < MOST_LIFTS).then(|| {
+            (0..=many as u32)
+                .map(|k| {
+                    let to = x + (first + f64::from(k)) * period;
+                    let off = 16.0 * f64::EPSILON * (x.abs() + to.abs());
+                    [to - off, to + off]
+                })
+                .collect()
+        })
+    };
+    let u = places(along[0], p.x, all.x_min(), all.x_max())?;
+    let v = places(along[1], p.y, all.y_min(), all.y_max())?;
+    u.iter()
+        .flat_map(|x| v.iter().map(move |y| (x, y)))
+        .map(|([a, b], [c, d])| Extent2d::from_bounds(*a, *c, *b, *d))
+        .collect()
+}
+
+/// Whether `b`, its edges included, holds a part of any of `at`.
+fn holds_any(b: &Extent2d, at: &[Extent2d]) -> bool {
+    at.iter().any(|p| !b.are_disjoint(p, 0.0))
+}
+
+/// `hits` becomes the boxes of `tree` that hold any of the places `at`, their edges included, in
+/// order. Every box the walk looks at is paid for first, once for each place, those of its nodes
+/// and those it leaves out too, and a hit once more, for the sorting.
 fn collect<E>(
     tree: &BoxTree<Extent2d>,
-    p: Point2,
+    at: &[Extent2d],
     hits: &mut Vec<usize>,
     looks: &mut Looks,
     pay: &mut impl FnMut(Work) -> Result<(), E>,
@@ -256,8 +298,8 @@ fn collect<E>(
     let walked = tree.visit_pruned(
         &mut state,
         |_, _| false,
-        |(looks, pay), b: &Extent2d| match looks.pay(1, *pay) {
-            Ok(()) => ControlFlow::Continue(b.contains_point(p, 0.0)),
+        |(looks, pay), b: &Extent2d| match looks.pay(at.len() as u64, *pay) {
+            Ok(()) => ControlFlow::Continue(holds_any(b, at)),
             Err(e) => ControlFlow::Break(e),
         },
         |(looks, pay), i| {

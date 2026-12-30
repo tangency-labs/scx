@@ -9,11 +9,12 @@
 //! each side meet. Those two points close up as the foot reaches the sides' meeting line, and
 //! past it they cross.
 //!
-//! - **Closed** (the ends within the tolerance): the edge is squeezed out, its two vertices
-//!   one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`, for a straight
-//!   edge, `squeezes_to_its_vertex`).
+//! - **Closed** (the ends within the resolution, or up to twice that at a corner that stood
+//!   still, where the face beside the edge is thinner than the resolution,
+//!   [`Work::beside_a_rim`]): the edge is squeezed out, its two vertices one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`,
+//!   for a straight edge, `squeezes_to_its_vertex`).
 //!   A fixed hyperbolic ridge can also shrink back to a bevel stop on a round wall.
-//! - **Crossed** (by more than the tolerance): the edge flips. Its faces, `wall` and `across`,
+//! - **Crossed** (by more than the resolution): the edge flips. Its faces, `wall` and `across`,
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
 //!   (`p`) to where it meets the other's (`q`). The end vertices become `p` (with the wall's
@@ -48,13 +49,17 @@ use scx_brep::{
     Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::tol::least_apart_along;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::general::Implicit;
 use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
 
 use super::split::Held;
@@ -772,6 +777,51 @@ impl Work<'_, '_> {
             .map(|i| (if sweep > 0. { c.clone() } else { c.reversed() }, i)))
     }
 
+    /// The plane of the face `f`, or the one its net lies by over its whole domain, and how far the net leaves it
+    /// at most; `None` for any other surface. A unit for each point of the net.
+    ///
+    /// # Errors
+    ///
+    /// The stop, or the budget spent; a face the body lacks.
+    fn flat_side(&mut self, f: FaceId) -> Result<Option<(PlaneAt, f64)>, LocalError> {
+        let s = self.surface_of(f)?.clone();
+        let Surface::Nurbs(net) = &s else {
+            return Ok(plane(&s).map(|p| (p, 0.0)));
+        };
+        for _ in 0..net.points().points().len() {
+            crate::seams::turn(self.budget, self.stop)?;
+        }
+        let flat = Implicit::planar(&s, &net.domain()).and_then(|i| i.plane());
+        Ok(flat.map(|(at, n, off)| ((at, n), off)))
+    }
+
+    /// [`beside_a_rim`] of the short edge `e` between `sides`, on the new surfaces.
+    fn thins_to(
+        &mut self,
+        e: EdgeId,
+        sides: [FaceId; 2],
+        moved: (VertexId, Point3),
+        still: VertexId,
+        vertices: &BTreeMap<VertexId, Point3>,
+    ) -> Result<bool, LocalError> {
+        let (body, wide, new) = (self.body, &self.wide, &self.new);
+        let surface = |f: FaceId| {
+            let own = || body.face(f).map(scx_brep::Face::surface);
+            let s = wide.get(&f).or_else(|| new.get(&f)).or_else(own);
+            Ok(plane(s.ok_or_else(|| absent(f.into()))?))
+        };
+        let short = (e, sides);
+        beside_a_rim(
+            body,
+            surface,
+            short,
+            moved,
+            (still, vertices),
+            self.budget,
+            self.stop,
+        )
+    }
+
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`. `curves` are the
@@ -869,27 +919,17 @@ impl Work<'_, '_> {
             // Only collisions need the incidence and support checks.
             let run = curve.point(interval.max()) - curve.point(interval.min());
             let length = run.length();
-            // An arc on a ring is an edge as long as it is longer than the zone, and the ring's
-            // own cases below ask for no more.
-            let ring = far.is_none()
-                && changed.contains(&e)
-                && edge
-                    .fins()
-                    .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
-            let least = if ring { zone } else { self.tol };
             if length <= zone {
                 continue;
             }
+            // An edge longer than the resolution stays one, whatever it runs beside (D190): at the
+            // section tolerance, twice that, the short end of a bevel beside another went into one corner
+            // (PF11477). `apart` is the distance between its corners, along an arc its chord: it bounds
+            // no other face's distance.
             let apart = p0.distance(p1);
-            let on = (p1 - p0).dot(run) / length;
-            let closed = apart <= least;
-            let crossed = on < -least;
-            // Beside a round an edge longer than the zone stays an edge,
-            // as every edge does that comes no nearer to its end.
-            // `apart` is the distance between its corners, along an arc its
-            // chord: it bounds no other face's distance.
-            let ridge = (apart <= zone, on < -zone);
-            if !closed && !ridge.1 {
+            let mut closed = apart <= zone;
+            let crossed = (p1 - p0).dot(run) / length < -zone;
+            if !closed && !crossed && apart > self.tol {
                 continue;
             }
             let mut fins = edge.fins();
@@ -899,6 +939,14 @@ impl Work<'_, '_> {
             let [w, a] = [first.face, second.face];
             if w == a {
                 continue;
+            }
+            if !closed && !crossed {
+                let Some(still) = &far else { continue };
+                let moved = if still.id() == v0 { (v1, p1) } else { (v0, p0) };
+                if !self.thins_to(e, [w, a], moved, still.id(), vertices)? {
+                    continue;
+                }
+                closed = true;
             }
             // Ends carried round together stand the other way about and have not passed.
             if !closed
@@ -924,10 +972,10 @@ impl Work<'_, '_> {
                 })
                 && let Some(flip) = self.retract_arc(e, [w, a], [p0, p1])?
             {
-                match ridge {
-                    (true, _) => out.squeezed.push((e, v0, v1)),
-                    (_, true) => flips.push(flip),
-                    _ => {}
+                if closed {
+                    out.squeezed.push((e, v0, v1));
+                } else {
+                    flips.push(flip);
                 }
                 continue;
             }
@@ -941,11 +989,9 @@ impl Work<'_, '_> {
             {
                 let cross_cut = if rail.at == 0 { a } else { w };
                 segments.insert((cross_cut, e));
-                if ridge.0 {
+                if closed {
                     out.squeezed.push((e, v0, v1));
-                } else if ridge.1
-                    && let Some(bounds) = corners
-                {
+                } else if let Some(bounds) = corners {
                     let faces = [w, a];
                     let (Some((s0, w0, a0)), Some((s1, w1, a1))) =
                         (corner(body, e, v0, faces)?, corner(body, e, v1, faces)?)
@@ -983,9 +1029,6 @@ impl Work<'_, '_> {
                         });
                     }
                 }
-                continue;
-            }
-            if length <= least || (!closed && !crossed) {
                 continue;
             }
             // Otherwise the additional corner lies outside the original
@@ -1054,10 +1097,35 @@ impl Work<'_, '_> {
             let planes =
                 [w, a, around.sides[0], around.sides[1]].map(|f| self.surface_of(f).map(plane));
             let [pw, pa, s0, s1] = planes;
-            if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
+            let (pw, pa, s0, s1) = (pw?, pa?, s0?, s1?);
+            // Ends that passed each other by a hair, and what the crossing leaves beside the corner that stood
+            // still is thinner than the resolution: that corner is where all four meet. Past the section tolerance
+            // it would stand too far off the line of the wall and the face that passed it.
+            let hair = apart <= self.tol;
+            if hair
+                && pw.is_some()
+                && pa.is_some()
+                && let Some(v) = far
+                && let Some((s0, off0)) = self.flat_side(around.sides[0])?
+                && let Some((s1, off1)) = self.flat_side(around.sides[1])?
+                && thinner_than_res(v.point(), [s0, s1], [off0, off1], [p0, p1], self.res)
+            {
+                out.squeezed.push((e, v0, v1));
+                continue;
+            }
+            if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw, pa, s0, s1) {
                 let flip = self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]);
                 let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [first, second], v));
-                flips.extend(flip.filter(|f| !lip(f)));
+                let Some(flip) = flip.filter(|f| !lip(f)) else {
+                    continue;
+                };
+                // Ends that passed each other by a hair, and no edge between the other two faces either:
+                // all four meet in one place.
+                if hair && flip.p.distance(flip.q) <= zone {
+                    out.squeezed.push((e, v0, v1));
+                } else {
+                    flips.push(flip);
+                }
                 continue;
             }
             // The chord orders the ends only of an edge that runs along it at both.
@@ -1382,7 +1450,8 @@ impl Work<'_, '_> {
     }
 
     /// The flip of edge `e` between four planes (`planes`: its own two faces', then the two at
-    /// its ends), or `None` where the line of the ends' planes does not meet both of its own.
+    /// its ends), or `None` where the line of the ends' planes does not meet both of its own
+    /// ([`corner_near`]).
     fn flip(
         &self,
         e: EdgeId,
@@ -1392,14 +1461,22 @@ impl Work<'_, '_> {
         at_ends: [Point3; 2],
     ) -> Option<Flip> {
         let line = self.planes_line(s0, s1, at_ends)?;
+        // As far as the four edges round `e` run from its new ends: the flip trims or lengthens those.
+        let round = around.wall_edges.iter().chain(&around.across_edges);
+        let reach = round
+            .filter_map(|&x| self.body.edge(x))
+            .flat_map(|x| [x.start().point(), x.end().point()])
+            .flat_map(|x| at_ends.map(|at| at.distance(x)))
+            .fold(0.0_f64, f64::max);
+        let corner = |plane| corner_near(line, plane, (at_ends, reach), self.tol);
         Some(Flip {
             edge: e,
             ends,
             wall_edges: around.wall_edges,
             across_edges: around.across_edges,
             sides: around.sides,
-            p: meet(line, w, self.tol)?,
-            q: meet(line, a, self.tol)?,
+            p: corner(w)?,
+            q: corner(a)?,
             curve: None,
             stop: None,
         })
@@ -1552,31 +1629,261 @@ fn around(
     }))
 }
 
-/// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it or
-/// the point found is not on the plane within `tol`.
+/// Where `line` meets `plane` as a flip's corner. A line that runs along the plane but for rounding (two
+/// parallels turned in space) meets it 1e15 away: no corner, as where the two are parallel to the last bit. So
+/// where it leaves the plane by no more than `tol` over `reach`, how far the edges round the flip run from its
+/// new ends `at_ends`, the corner is one only within that of an end. Where on the plane its given point lies, and
+/// which end comes first, is no part of it.
+fn corner_near(
+    line: (Point3, Vec3),
+    plane: (Point3, Vec3),
+    (at_ends, reach): ([Point3; 2], f64),
+    tol: f64,
+) -> Option<Point3> {
+    let p = meet(line, plane, tol)?;
+    let (along, across) = (line.1, plane.1);
+    let leaves = dot3(&vec3(along), &vec3(across)).quotient(&Expansion::of(1.0));
+    let runs_along = leaves.abs() * reach <= tol * along.length() * across.length();
+    (!runs_along || at_ends.iter().any(|at| p.distance(*at) <= reach)).then_some(p)
+}
+
+/// Whether the moved corner `v` of the short edge `e`, now at `p`, is within the resolution of an
+/// edge that runs past it from `still`, the corner that stood still, along one of the two flat
+/// faces `sides` of `e`. The face is thinner than the resolution there and goes (D190), so its
+/// two edges end in the still corner, though `e` itself is longer. Only where that corner is
+/// within the resolution of every plane that meets at `v`. `vertices` are the new places and `flat` a
+/// face's new plane. A unit for each face at `v` and each edge at `still`.
+///
+/// # Errors
+///
+/// The stop, or the budget spent; an entity the body lacks.
+fn beside_a_rim(
+    body: &Brep,
+    flat: impl Fn(FaceId) -> Result<Option<(Point3, Vec3)>, LocalError>,
+    (e, sides): (EdgeId, [FaceId; 2]),
+    (v, p): (VertexId, Point3),
+    (still, vertices): (VertexId, &BTreeMap<VertexId, Point3>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let vertex = |v: VertexId| body.vertex(v).ok_or_else(|| absent(v.into()));
+    let (moved, still) = (vertex(v)?, vertex(still)?);
+    let from = still.point();
+    for f in moved.edges().flat_map(|x| x.fins().map(|f| f.face)) {
+        crate::seams::turn(budget, stop)?;
+        let Some((at, n)) = flat(f)? else {
+            return Ok(false);
+        };
+        if (from - at).dot(n).abs() > zone {
+            return Ok(false);
+        }
+    }
+    for x in still.edges() {
+        crate::seams::turn(budget, stop)?;
+        let mut fins = x.fins().map(|f| f.face);
+        let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        if x.id() == e || !sides.contains(&f) && !sides.contains(&g) {
+            continue;
+        }
+        let (Some((_, n)), Some((_, m))) = (flat(f)?, flat(g)?) else {
+            continue;
+        };
+        let end = if x.start().id() == still.id() {
+            x.end()
+        } else {
+            x.start()
+        };
+        let end = vertices
+            .get(&end.id())
+            .copied()
+            .unwrap_or_else(|| end.point());
+        if thin_beside([from, p, end], [n, m], res) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p` is less than the resolution off the line on which the planes of the normals `n` and `m` meet, from
+/// `from` toward `end`, and `end` lies further on. The nearer the two planes are to parallel, the less their
+/// normals' roundings tell of the line's direction: what it may turn by ([`TURNS`]) is taken off both answers.
+fn thin_beside([from, p, end]: [Point3; 3], [n, m]: [Vec3; 2], res: Resolution) -> bool {
+    let across = n.cross(m);
+    let Some(rim) = across.normalized() else {
+        return false;
+    };
+    let rim = rim.as_vec();
+    let turns = TURNS * n.length() * m.length() / across.length();
+    let (to, run) = (p - from, end - from);
+    let size = [
+        p.x.abs().max(from.x.abs()),
+        p.y.abs().max(from.y.abs()),
+        p.z.abs().max(from.z.abs()),
+    ];
+    let on = to.dot(rim);
+    let past = run.dot(rim) * on.signum() - on.abs();
+    let off = to - rim * on;
+    // What stands exactly the resolution off stays.
+    let least = if off == Vec3::ZERO {
+        Some(res.zone())
+    } else {
+        least_apart_along(res, off, size)
+    };
+    least.is_some_and(|d| off.length() + turns * to.length() < d.mm())
+        && past - turns * (run.length() + to.length()) > res.zone().mm()
+}
+
+/// A plane as a point of it and a normal, of any length.
+type PlaneAt = (Point3, Vec3);
+
+/// Whether `at` is less than the resolution off the line on which the two planes meet: the strip between them
+/// that ends in `at` is then thinner than the resolution and goes (D190); one exactly that wide stays, and so does
+/// one a rounding of the coordinates under it (`ends`, the places of the edge that the strip is read at).
+///
+/// The planes are read as they are stored and the distance is held against the limit squared, by exact products: a
+/// plane given by another of its points, however far off, by the opposite normal or as the other of the two has
+/// the same answer (PF11477). Surfaces that lie up to `off` from their planes move the line by both together over
+/// the sine between them at most: that comes off the limit, every step of it rounded towards the smaller limit.
+fn thinner_than_res(
+    at: Point3,
+    planes: [PlaneAt; 2],
+    off: [f64; 2],
+    ends: [Point3; 2],
+    res: Resolution,
+) -> bool {
+    let [(o, n), (q, m)] = planes;
+    let finite = [at, o, q].iter().all(|p| p.is_finite()) && n.is_finite() && m.is_finite();
+    if !finite {
+        return false;
+    }
+    let (n, m) = (vec3(n), vec3(m));
+    let (x, y) = (dot3(&difference3(o, at), &n), dot3(&difference3(q, at), &m));
+    let (nn, nm, mm) = (dot3(&n, &n), dot3(&n, &m), dot3(&m, &m));
+    // The square of the sine between the two normals, times those of their lengths.
+    let sine = nn.mul(&mm).sub(&nm.mul(&nm));
+    if sine.sign() <= 0 {
+        return false;
+    }
+    let leans = (sine.enclosure() / nn.mul(&mm).enclosure()).sqrt();
+    if leans.lo <= TURNS {
+        return false;
+    }
+    // The step from `at` to the line, square to it: `(a n + b m) / sine` meets both planes.
+    let (a, b) = (mm.mul(&x).sub(&nm.mul(&y)), nn.mul(&y).sub(&nm.mul(&x)));
+    // Its length times `sine`, squared, is `(a x + b y) sine`.
+    let far = a.mul(&x).add(&b.mul(&y));
+    let flat = off == [0.0; 2];
+    if far.sign() == 0 && flat {
+        return true;
+    }
+    let step = |n: &Expansion, m: &Expansion| nearest_ratio(&a.mul(n).add(&b.mul(m)), &sine);
+    let ([n0, n1, n2], [m0, m1, m2]) = (&n, &m);
+    let (Some(i), Some(j), Some(k)) = (step(n0, m0), step(n1, m1), step(n2, m2)) else {
+        return false;
+    };
+    let [p, q] = ends;
+    let most = |of: fn(Point3) -> f64| of(at).abs().max(of(p).abs()).max(of(q).abs());
+    let size = [most(|p| p.x), most(|p| p.y), most(|p| p.z)];
+    let to = Vec3::new(i, j, k);
+    let least = if to == Vec3::ZERO {
+        Some(res.zone())
+    } else {
+        least_apart_along(res, to, size)
+    };
+    let Some(least) = least.map(Length::mm) else {
+        return false;
+    };
+    let limit = if flat {
+        least
+    } else {
+        let [f, g] = off.map(Ivl::from);
+        (Ivl::from(least) - (f + g) / leans).lo
+    };
+    let most = Expansion::of(limit.max(0.0));
+    far.sub(&most.mul(&most).mul(&sine)).sign() < 0
+}
+
+/// What the roundings of two stored unit directions may turn the one by against the other.
+const TURNS: f64 = 8.0 * f64::EPSILON;
+
+/// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it, by no
+/// more than the two directions' roundings tell ([`TURNS`]), or the point found is not on the plane
+/// within `tol`.
+///
+/// Read from the stored doubles exactly and rounded once, to the point's own coordinates: the same
+/// plane given by another of its points, however far off, or by the opposite normal has the same
+/// point to the last bit (row PF11477).
 pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Option<Point3> {
     let ((o, d), (q, n)) = (line, plane);
-    let across = d.dot(n);
-    if across == 0.0 {
+    if !(o.is_finite() && d.is_finite() && q.is_finite() && n.is_finite()) {
         return None;
     }
-    let p = o + d * ((q - o).dot(n) / across);
-    (p.is_finite() && (p - q).dot(n).abs() <= tol * n.length()).then_some(p)
+    let (along, normal) = (vec3(d), vec3(n));
+    let across = dot3(&along, &normal);
+    let leaves = across.quotient(&Expansion::of(1.0)).abs();
+    if across.sign() == 0 || leaves <= TURNS * d.length() * n.length() {
+        return None;
+    }
+    let run = dot3(&difference3(q, o), &normal);
+    let at = |o: f64, d: &Expansion| {
+        nearest_ratio(&Expansion::of(o).mul(&across).add(&d.mul(&run)), &across)
+    };
+    let [x, y, z] = &along;
+    let p = Point3::new(at(o.x, x)?, at(o.y, y)?, at(o.z, z)?);
+    let off = dot3(&difference3(p, q), &normal);
+    let most = Expansion::of(tol * n.length());
+    (off.sub(&most).sign() <= 0 && off.add(&most).sign() >= 0).then_some(p)
+}
+
+/// The double nearest `a / b`, the even one of two as near, `None` beyond the doubles' range.
+/// [`Expansion::quotient`] reads the terms of its two values, and one value has several sums; held
+/// against the doubles beside it exactly, the answer is told by the values alone.
+fn nearest_ratio(a: &Expansion, b: &Expansion) -> Option<f64> {
+    let near = a.quotient(b);
+    // `|a - x b|`, as a sum whose sign is known.
+    let off = |x: f64| {
+        let r = a.sub(&b.mul(&Expansion::of(x)));
+        if r.sign() < 0 { r.neg() } else { r }
+    };
+    let mut best = near.is_finite().then(|| (near, off(near)))?;
+    for x in [near.next_down(), near.next_up()] {
+        if !x.is_finite() {
+            continue;
+        }
+        let by = off(x);
+        let nearer = by.sub(&best.1).sign();
+        if nearer < 0 || nearer == 0 && x.to_bits() % 2 == 0 {
+            best = (x, by);
+        }
+    }
+    // One zero, whichever side it was read from.
+    Some(best.0 + 0.0)
 }
 
 /// Writes the reshape into `draft`: each squeezed edge's vertices merged, and each flip's
 /// edges rewired and its new edge put into its sides' loops. The gone edges are already
 /// removed with their uses.
-pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalError> {
+///
+/// The merges are paid for, a unit for each vertex and for each run of a crossing read there.
+pub(super) fn build(
+    draft: &mut Draft,
+    reshape: &Reshape,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    let mut merges = Vec::with_capacity(reshape.squeezed.len());
     for &(_, keep, gone) in &reshape.squeezed {
         if keep == gone {
             continue;
         }
         rewire(draft, gone, keep, None)?;
-        draft
-            .merge_vertex(gone, keep)
-            .ok_or_else(|| absent(gone.into()))?;
+        merges.push((gone, keep));
     }
+    crate::merge::pairs(draft, &merges, budget, stop)?;
     for f in &reshape.flips {
         let [v0, v1] = f.ends;
         rewire(draft, v1, v0, Some(f.wall_edges[1]))?;
@@ -1680,6 +1987,8 @@ pub(super) fn place(
 #[cfg(test)]
 mod tests {
     use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
@@ -1692,6 +2001,404 @@ mod tests {
     /// A plane by its axes just as given.
     fn given(at: Point3, x: Vec3, z: Vec3) -> Sheet {
         Sheet::of(&Plane::new(Frame::from_axes(at, x, z).unwrap()))
+    }
+
+    /// Review 1390E. The line along x meets the plane, 1e-3 off and leaning by 1e-9, at x = 1e6: over the 1 the
+    /// edges run that is no corner, wherever on the plane its point is given and whichever end comes first.
+    /// Leaning by 1e-3 it meets it at 1, and that is one.
+    #[test]
+    fn a_flip_s_corner_is_told_by_the_edges_and_not_by_the_plane_s_origin() {
+        let line = (Point3::ORIGIN, Vec3::X);
+        let ends = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)];
+        for (lean, want) in [(1e-9, None), (1e-3, Some(1.0)), (0.0, None)] {
+            let n = Vec3::new(-lean, 1.0, 0.0).normalized().unwrap().as_vec();
+            let along = n.cross(Vec3::Z);
+            for (up, out) in [(0.0, 0.0), (1e5, 0.0), (-1e5, 0.0), (0.0, 1e5), (3e4, -7e4)] {
+                let at = Point3::new(0.0, 1e-3, 0.0) + Vec3::Z * up + along * out;
+                for ends in [ends, [ends[1], ends[0]]] {
+                    let n = [n, -n];
+                    let got = n.map(|n| corner_near(line, (at, n), (ends, 1.0), 2e-5));
+                    for p in got {
+                        assert_eq!(p.is_some(), want.is_some(), "{lean} {up} {out}: {p:?}");
+                        if let (Some(p), Some(x)) = (p, want) {
+                            assert!((p.x + x).abs() < 1e-6, "{p:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 1392E. `(k, 1, 1)`'s two equal parts keep the plane the same to the last bit where its point goes by
+    /// `(0, h, -h)`, and the line along x meets it at `x`. The verdict and the corner are the same for each `h`,
+    /// either normal and either order of the ends.
+    #[test]
+    fn a_plane_moved_within_itself_has_the_same_corner() {
+        let ends = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)];
+        for (k, x, want) in [
+            (1e-9, 2.999, true),
+            (1e-9, 3.001, false),
+            (1e-9, 0.25, true),
+            (scx_num::fmath::powi(2.0, -48), 100.0, false),
+            (scx_num::fmath::powi(2.0, -48), 0.25, true),
+            (1e-3, 0.25, true),
+            // Leaning by less than two stored directions tell, it has none.
+            (scx_num::fmath::powi(2.0, -50), 0.25, false),
+        ] {
+            let n = Vec3::new(k, 1.0, 1.0).normalized().unwrap().as_vec();
+            for h in [0.0, 1e5, -1e5, 1e6, 0.1] {
+                let q = Point3::new(x, h, -h);
+                for n in [n, -n] {
+                    for d in [Vec3::X, -Vec3::X] {
+                        for ends in [ends, [ends[1], ends[0]]] {
+                            let line = (Point3::ORIGIN, d);
+                            let got = corner_near(line, (q, n), (ends, 2.0), 2e-5);
+                            let want = want.then_some(Point3::new(x, 0.0, 0.0));
+                            assert_eq!(got, want, "{k:e} {x} {h}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Planes at random, each moved within itself by up to 1e6 (proved exactly: the step is square to the stored
+    /// normal), its normal turned round, the line run either way and the ends exchanged: the same bits, or no
+    /// corner in any of them. A corner there is lies on the line and on the plane.
+    #[test]
+    fn planes_moved_within_themselves_have_the_same_corners() {
+        let mut rng = scx_base::Rng::new(1392);
+        let mut whole = |most: f64| (rng.next_signed_unit() * most).round();
+        let bits = |p: Option<Point3>| p.map(|p| [p.x, p.y, p.z].map(f64::to_bits));
+        let (mut some, mut none, mut far) = (0, 0, 0.0_f64);
+        for case in 0..4000 {
+            let turn = |v: [f64; 3]| {
+                let at = |i: usize| v[(i + case) % 3];
+                Vec3::new(at(0), at(1), at(2))
+            };
+            // Each part a whole number of its own power of two: the steps below are exact.
+            let lean = scx_num::fmath::powi(2.0, -[0, 6, 14, 22, 30][case % 5]);
+            let (k, a, b) = (whole(9.0) * lean, whole(9.0), whole(9.0));
+            let n = turn([k, a, b]);
+            let d = [
+                turn([1.0, 0.0, 0.0]),
+                turn([whole(99.0), whole(99.0) * lean, whole(99.0) * lean]),
+                turn([whole(99.0), b * whole(9.0), -a * whole(9.0)]),
+            ][case / 5 % 3];
+            let Some(d) = d.normalized() else {
+                continue;
+            };
+            let d = d.as_vec();
+            let small = scx_num::fmath::powi(2.0, -10);
+            let o = Point3::ORIGIN + turn([whole(4e4), whole(4e4), whole(4e4)]) * small;
+            let (x, y) = (whole(4e3), whole(4e3));
+            let q = o + turn([x, b * y, -a * y]) * small;
+            let reach = 1.0 + whole(20.0).abs();
+            let ends = [o, o + d * (reach / 2.0)];
+            let first = corner_near((o, d), (q, n), (ends, reach), 2e-5);
+            for _ in 0..8 {
+                let (s, t) = (whole(1.1e5), whole(1.1e5));
+                let step = turn([0.0, b, -a]) * s + turn([a, -k, 0.0]) * t;
+                let to = q + step;
+                if dot3(&difference3(to, q), &vec3(n)).sign() != 0 {
+                    continue;
+                }
+                far = far.max(to.distance(q));
+                for (n, d, ends) in [
+                    (n, d, ends),
+                    (-n, d, ends),
+                    (n, -d, ends),
+                    (-n, -d, [ends[1], ends[0]]),
+                ] {
+                    let got = corner_near((o, d), (to, n), (ends, reach), 2e-5);
+                    assert_eq!(bits(got), bits(first), "case {case}: {got:?} for {first:?}");
+                }
+                if first.is_some() {
+                    some += 1;
+                } else {
+                    none += 1;
+                }
+            }
+            if let Some(p) = first {
+                assert!(
+                    (p - o).cross(d).length() < 1e-8,
+                    "case {case}: {p:?} off the line"
+                );
+                assert!(
+                    Expansion::height(q, n, p).mag() < 2e-5,
+                    "case {case}: {p:?} off the plane"
+                );
+            }
+        }
+        assert!(
+            some > 1000 && none > 1000 && far > 9e5,
+            "{some} {none} {far}"
+        );
+    }
+
+    /// The double nearest an exact ratio, whatever sum its terms are: a tie goes to the even one.
+    #[test]
+    fn a_ratio_is_told_by_its_values() {
+        let of = Expansion::of;
+        let half = f64::EPSILON / 2.0;
+        let up = 1.0 + f64::EPSILON;
+        for (a, want) in [
+            (of(1.0).add(&of(half)), 1.0),
+            (of(up).add(&of(half)), up + f64::EPSILON),
+            (of(1.0).add(&of(half)).add(&of(1e-300)), up),
+            (of(1.0).add(&of(half)).sub(&of(1e-300)), 1.0),
+        ] {
+            for den in [1.0, 3.0, 0.1, -7.0] {
+                let den = of(den);
+                let got = nearest_ratio(&a.mul(&den), &den);
+                assert_eq!(got.map(f64::to_bits), Some(want.to_bits()));
+                let got = nearest_ratio(&a.neg().mul(&den), &den);
+                assert_eq!(got.map(f64::to_bits), Some((-want).to_bits()));
+            }
+        }
+        assert_eq!(nearest_ratio(&of(f64::MAX), &of(0.5)), None);
+    }
+
+    /// Two planes a rounding from parallel do not tell which way their line runs, and beside it is nothing. From
+    /// 2e-12 apart they tell it to 1e-3: a place 0.9e-5 off is beside it 1.5e-5 along, and not known to be 0.02 along.
+    #[test]
+    fn a_rim_of_planes_all_but_parallel_is_none() {
+        let res = Resolution::default();
+        let from = Point3::ORIGIN;
+        for (lean, near, far) in [
+            (1e-15, false, false),
+            (1e-13, false, false),
+            (2e-12, true, false),
+            (1e-9, true, true),
+            (1e-3, true, true),
+        ] {
+            let m = Vec3::new(0.0, lean, 1.0);
+            for (along, want) in [(1.5e-5, near), (0.02, far)] {
+                let p = Point3::new(along, 0.9e-5, 0.0);
+                for x in [10.0, -10.0] {
+                    let end = Point3::new(x, 0.0, 0.0);
+                    for normals in [[Vec3::Z, m], [m, Vec3::Z], [-m, Vec3::Z]] {
+                        let got = thin_beside([from, p, end], normals, res);
+                        assert_eq!(got, want && x > 0.0, "{lean} {along} {x}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What two planes that meet leave beside a point: thinner than the resolution goes, exactly that stays,
+    /// however the planes lean and wherever their points are given.
+    #[test]
+    fn a_strip_thinner_than_the_resolution_is_told_by_its_width() {
+        let res = Resolution::default();
+        for angle in [0.02_f64, 0.5, 1.0, 1.5] {
+            let (s, c) = (scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
+            let lean = Vec3::new(s, 0.0, c);
+            for (wide, want) in [(0.0, true), (9.99e-6, true), (1e-5, false), (1.1e-5, false)] {
+                for far in [0.0, 30.0] {
+                    let deck = (Point3::new(-far, far, 0.0), Vec3::Z);
+                    let lid = (Point3::new(-wide, far, 0.0), lean);
+                    for planes in [[deck, lid], [lid, deck], [(deck.0, -deck.1), lid]] {
+                        let got = thinner_than_res(
+                            Point3::ORIGIN,
+                            planes,
+                            [0.0; 2],
+                            [Point3::ORIGIN; 2],
+                            res,
+                        );
+                        assert_eq!(got, want, "{angle} {wide} {far}");
+                    }
+                }
+            }
+        }
+        // Parallel planes meet nowhere.
+        let flat = (Point3::ORIGIN, Vec3::Z);
+        assert!(!thinner_than_res(
+            Point3::ORIGIN,
+            [flat, flat],
+            [0.0; 2],
+            [Point3::ORIGIN; 2],
+            res
+        ));
+    }
+
+    /// The strip's width is the planes' alone: whichever of its points gives a plane, however far off, whichever way
+    /// its normal looks and however long it is, and whichever plane comes first, what is thinner than the resolution
+    /// goes and exactly that stays (PF11477).
+    #[test]
+    fn a_strip_is_as_wide_whichever_point_gives_its_planes() {
+        let res = Resolution::default();
+        // Each square to `(c, 0, -a)` and to y: the line is the y axis, and each step below is exact.
+        for (a, c) in [(1.0, 1.0), (1.0, -3.0), (1.0, 1024.0), (512.0, 1.0)] {
+            let lean = Vec3::new(a, 0.0, c);
+            for (wide, want) in [
+                (0.0, true),
+                (9e-6, true),
+                (9.999_999e-6, true),
+                (1e-5, false),
+                (1.1e-5, false),
+                (1.4e-5, false),
+            ] {
+                let at = Point3::new(wide, 0.0, 0.0);
+                let mut told = 0;
+                for k in [0.0, 1.0, -1024.0, 1024.0, 274_877_906_944.0] {
+                    for y in [0.0, 3.0, -1_048_577.0] {
+                        let deck = (Point3::new(k, y, 0.0), Vec3::Z);
+                        let lid = (Point3::new(c * k, y, -a * k), lean);
+                        assert_eq!(
+                            dot3(&difference3(lid.0, Point3::ORIGIN), &vec3(lean)).sign(),
+                            0
+                        );
+                        let turned = (lid.0, -lid.1);
+                        let long = (lid.0, lid.1 * 4.0);
+                        for planes in [[deck, lid], [lid, deck], [turned, deck], [deck, long]] {
+                            let got = thinner_than_res(at, planes, [0.0; 2], [at; 2], res);
+                            assert_eq!(got, want, "{a} {c} {wide} {k} {y}");
+                            told += 1;
+                        }
+                    }
+                }
+                assert_eq!(told, 60);
+            }
+        }
+        // What a surface may leave its plane by comes off the limit: 1e-6 at a right angle, twice that at 30 degrees.
+        let deck = (Point3::ORIGIN, Vec3::Z);
+        let at = Point3::new(8.5e-6, 0.0, 0.0);
+        for (lean, want) in [
+            (Vec3::X, true),
+            (Vec3::new(1.0, 0.0, 3.0_f64.sqrt()), false),
+        ] {
+            let got = thinner_than_res(
+                at,
+                [deck, (Point3::ORIGIN, lean)],
+                [1e-6, 0.0],
+                [at; 2],
+                res,
+            );
+            assert_eq!(got, want, "{lean:?}");
+        }
+        // A corner at zero of an edge 10 long: a rounding of the 10 under the resolution is still it.
+        let ends = [Point3::ORIGIN, Point3::new(10.0, 0.0, 10.0)];
+        for (wide, want) in [(1e-5 - 2e-15, false), (1e-5 - 1e-12, true)] {
+            let wall = (Point3::new(wide, 0.0, 0.0), Vec3::X);
+            let got = thinner_than_res(Point3::ORIGIN, [deck, wall], [0.0; 2], ends, res);
+            assert_eq!(got, want, "{wide}");
+        }
+    }
+
+    /// What a net may leave its plane by comes off the limit rounded to the safe side: a net waved by 2e-13 beside a
+    /// wall whose distance and that are the resolution but for 1e-22 keeps the strip, though the nearest double of the
+    /// difference is the distance; one clearly thinner goes (PF11477).
+    #[test]
+    fn a_net_beside_a_strip_of_the_resolution_keeps_it() {
+        let res = Resolution::default();
+        let poles = [-1.0, 0.0, 1.0].iter().flat_map(|&i| {
+            [-1.0, 0.0, 1.0].map(|j| [i, j, if i == 0.0 { j * 2e-13 } else { 0.0 }])
+        });
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::from_homogeneous(
+            knots(),
+            knots(),
+            Net::new(3, 3, poles.collect()).unwrap(),
+            Net::new(3, 3, vec![1.0; 9]).unwrap(),
+        )
+        .unwrap();
+        let domain = net.domain();
+        let read = Implicit::planar(&Surface::Nurbs(std::sync::Arc::new(net)), &domain);
+        let (o, n, off) = read.and_then(|i| i.plane()).unwrap();
+        assert!(off > 1.9e-13 && off < 2.1e-13, "{off}");
+        let wide = 9.999_999_800_000_001e-6;
+        // The nearest double of the limit is the very distance, and it is too much.
+        assert_eq!(res.zone().mm() - off, wide);
+        for (wall, x, want) in [
+            (wide, 0.0, false),
+            (wide, 1e-22, false),
+            (9.9e-6, 0.0, true),
+            (9.9e-6, 1e-22, true),
+        ] {
+            let at = Point3::new(x, 0.0, 0.0);
+            let ends = [at, Point3::new(x, 0.0, 1.5e-5)];
+            let wall = (Point3::new(wall, 0.0, 0.0), Vec3::X);
+            for (planes, offs) in [([(o, n), wall], [off, 0.0]), ([wall, (o, n)], [0.0, off])] {
+                let got = thinner_than_res(at, planes, offs, ends, res);
+                assert_eq!(got, want, "{wall:?} {x}");
+            }
+        }
+    }
+
+    /// A pyramid of `n` sides cut low: its tip is where `n` edges meet, and each is paid for before it is read,
+    /// as the faces at the moved corner are. A grant one short, and a stop, end the walk.
+    #[test]
+    fn the_edges_at_a_still_corner_are_paid_for() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut spent = Vec::new();
+        for n in [12_usize, 24] {
+            let mut points: Vec<Point3> = (0..n)
+                .map(|i| {
+                    let t = core::f64::consts::TAU * i as f64 / n as f64;
+                    let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+                    Point3::new(10.0 * c, 10.0 * s, 0.0)
+                })
+                .collect();
+            points.push(Point3::new(0.0, 0.0, 10.0));
+            let mut loops: Vec<Vec<usize>> = vec![(0..n).rev().collect()];
+            loops.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+            let made = scx_make::polyhedron(&points, &loops, &mut own.cx(&doc));
+            let body = made.unwrap().body;
+            let tip = body.vertices().find(|v| v.edges().count() == n).unwrap();
+            let e = tip.edges().next().unwrap();
+            let mut faces = e.fins().map(|f| f.face);
+            let sides = [faces.next().unwrap(), faces.next().unwrap()];
+            let foot = if e.start().id() == tip.id() {
+                e.end()
+            } else {
+                e.start()
+            };
+            // Down the edge itself, more than the resolution from the others.
+            let down = (foot.point() - tip.point()).normalized().unwrap().as_vec();
+            let p = tip.point() + down * 0.01;
+            let read = |budget: &mut Budget, stop: &Stop| {
+                // The base passes the tip, as what closes there does.
+                let flat = |f: FaceId| {
+                    let s = body.face(f).unwrap().surface();
+                    Ok(plane(s).map(|(at, n)| {
+                        if n.z.abs() > 0.99 {
+                            (tip.point(), n)
+                        } else {
+                            (at, n)
+                        }
+                    }))
+                };
+                let same = BTreeMap::new();
+                let still = (tip.id(), &same);
+                beside_a_rim(
+                    &body,
+                    flat,
+                    (e.id(), sides),
+                    (foot.id(), p),
+                    still,
+                    budget,
+                    stop,
+                )
+            };
+            let mut budget = Budget::unlimited();
+            assert!(!read(&mut budget, &Stop::new()).unwrap());
+            // Three edges of two faces at the foot, and the tip's.
+            assert_eq!(budget.used(), 6 + n as u64);
+            spent.push(budget.used());
+            for grant in 0..budget.used() {
+                let got = read(&mut Budget::new(grant), &Stop::new());
+                assert!(matches!(got, Err(e) if e.spent()), "{grant}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(
+                read(&mut Budget::unlimited(), &stop),
+                Err(LocalError::Stopped)
+            ));
+        }
+        assert_eq!(spent, [18, 30]);
     }
 
     /// An edge along the wall at one end only is none, whichever end is given first: here the ends
@@ -2068,10 +2775,7 @@ mod tests {
             let to = Vec3::new(1.0, 0.0, turn);
             let moved = Frame::new(Point3::new(now, 0.0, 1.0), to, Vec3::Y).unwrap();
             let new = BTreeMap::from([(wall, Surface::Plane(Plane::new(moved)))]);
-            let (mut budget, stop) = (
-                scx_num::budget::Budget::unlimited(),
-                scx_num::budget::Stop::new(),
-            );
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut work = super::super::reach_extent_tests::beside_open(
                 &body,
                 new,

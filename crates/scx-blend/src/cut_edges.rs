@@ -94,7 +94,8 @@ pub(crate) fn noted(
         made: &made.made,
     };
     let found = cuts(bodies, asks, &mut budget, cx.stop);
-    let work = budget.used().saturating_sub(spent);
+    // the charge a budget ends at is recorded, and was not granted
+    let work = (budget.used().min(budget.limit())).saturating_sub(spent);
     cx.scratch.note_charged(work);
     let found = found.map_err(|_| InsertError::Stopped)?;
     let report = &mut made.done.report;

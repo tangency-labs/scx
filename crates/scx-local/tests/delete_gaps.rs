@@ -1581,3 +1581,358 @@ fn a_rim_closed_on_a_short_grant_is_exhausted() {
         assert!(run(total).0.is_ok());
     }
 }
+
+#[test]
+fn an_annular_cut_merges_the_surrounding_plane_and_its_island() {
+    for (bore, inner, outer, depth) in [(0., 3., 5., 1.), (1., 4., 5., 3.), (1., 2., 6., 0.25)] {
+        let b = turned(polygon(&[
+            [bore, 0.],
+            [8., 0.],
+            [8., 10.],
+            [outer, 10.],
+            [outer, 10. - depth],
+            [inner, 10. - depth],
+            [inner, 10.],
+            [bore, 10.],
+        ]));
+        let g = faces_in(&b, [-outer, -outer, 10. - depth], [outer, outer, 10.])
+            .into_iter()
+            .filter(|&f| b.face(f).unwrap().bounding_box().unwrap().min().z < 10. - depth / 2.)
+            .collect::<Vec<_>>();
+        assert_eq!(g.len(), 3);
+        let done = healed(&b, &g, PI * (64. - bore * bore) * 10.);
+        for &id in &g {
+            assert!(done.changes.faces.kept(id).is_empty());
+        }
+        let top = faces_in(&b, [-8., -8., 10.], [8., 8., 10.]);
+        assert_eq!(top.len(), 2);
+        let kept = done.changes.faces.kept(top[0]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept, done.changes.faces.kept(top[1]));
+        assert!(delete(&b, &g[..2]).is_err());
+    }
+}
+
+/// The faces of a ring cut or raised between a flat and an island: all that are neither on the flats
+/// at `top`, the bottom at 0, nor on a cylinder of one of the radii `keep`.
+fn ring_of(b: &Brep, top: f64, keep: &[f64]) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => !keep.contains(&c.radius().mm()),
+            Surface::Plane(_) => {
+                let e = f.bounding_box().unwrap();
+                let flat = |z: f64| (e.min().z - z).abs() < 0.1 && (e.max().z - z).abs() < 0.1;
+                !flat(0.0) && !flat(top)
+            }
+            _ => true,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+fn refused(b: &Brep, faces: &[FaceId], what: &str) {
+    let done = delete(b, faces);
+    assert!(
+        matches!(done, Err(LocalError::Refused(_))),
+        "{what}: {done:?}"
+    );
+}
+
+fn carried(b: &Brep, by: &[scx_num::math::Affine]) -> Brep {
+    by.iter().fold(b.clone(), |b, a| {
+        let mut d = b.edit();
+        d.transform(a, &doc()).unwrap();
+        d.finish(&doc()).unwrap().0
+    })
+}
+
+/// A step between the flat and its island that is exactly the resolution stays, up or down and
+/// wherever the numbers round it: the ring is refused as at any higher step. What is under the
+/// resolution is one flat rounded apart, and the body is healed within it.
+#[test]
+fn an_island_a_resolution_higher_or_lower_is_not_the_same_flat() {
+    for (top, bore) in [(10.0, 0.0), (0.0, 0.0), (10.0, 1.0)] {
+        for up in [0.5e-5, -0.5e-5, 1e-5, -1e-5, 2e-5, -2e-5, 0.1] {
+            let b = turned(polygon(&[
+                [bore, top - 10.0],
+                [8.0, top - 10.0],
+                [8.0, top],
+                [5.0, top],
+                [5.0, top - 1.0],
+                [3.0, top - 1.0],
+                [3.0, top + up],
+                [bore, top + up],
+            ]));
+            let g = b
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Cylinder(c) => [3.0, 5.0].contains(&c.radius().mm()),
+                    _ => (f.bounding_box().unwrap().mid().z - top + 1.0).abs() < 0.1,
+                })
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>();
+            assert_eq!(g.len(), 3);
+            if up.abs() < 1e-5 {
+                let done = delete(&b, &g).unwrap();
+                assert_eq!(class(&done.body), Class::Solid);
+                let want = PI * (64.0 - bore * bore) * 10.0;
+                assert!((vol(&done.body) - want).abs() <= PI * 9.0 * up.abs() + 1e-9);
+            } else {
+                refused(&b, &g, &format!("{up:e} at {top}"));
+            }
+        }
+    }
+}
+
+/// A ring exactly the resolution wide, and up to twice as wide, is a ring as any wider one is.
+#[test]
+fn a_ring_as_narrow_as_the_resolution_is_healed() {
+    for inner in [0.5, 3.0, 50.0] {
+        for width in [1e-5, 1.5e-5, 2e-5, 1e-3] {
+            // (the sum may round under the width asked, which is then no side of a section)
+            let sum: f64 = inner + width;
+            let outer = if sum - inner < width {
+                sum.next_up()
+            } else {
+                sum
+            };
+            let rim = inner + 5.0;
+            let b = turned(polygon(&[
+                [0.0, 0.0],
+                [rim, 0.0],
+                [rim, 10.0],
+                [outer, 10.0],
+                [outer, 9.0],
+                [inner, 9.0],
+                [inner, 10.0],
+                [0.0, 10.0],
+            ]));
+            let g = ring_of(&b, 10.0, &[rim]);
+            assert_eq!(g.len(), 3);
+            healed(&b, &g, PI * rim * rim * 10.0);
+        }
+    }
+}
+
+/// A ring's width is read in its plane: far out along its axis it is healed as at home, a wide one and one
+/// a little over the resolution, whichever way the faces are picked. Far out to the side too.
+#[test]
+fn a_ring_far_out_along_its_axis_is_as_wide_as_at_home() {
+    use scx_num::math::Affine;
+    for outer in [5.0, 3.0000102] {
+        let b = turned(polygon(&[
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 10.0],
+            [outer, 10.0],
+            [outer, 9.0],
+            [3.0, 9.0],
+            [3.0, 10.0],
+            [0.0, 10.0],
+        ]));
+        let g = ring_of(&b, 10.0, &[8.0]);
+        assert_eq!(g.len(), 3);
+        let back: Vec<_> = g.iter().rev().copied().collect();
+        let exp = |e: f64| fmath::exp2(e);
+        for out in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::Z * exp(24.0),
+            Vec3::Z * exp(26.0),
+            Vec3::Z * exp(27.0),
+            Vec3::X * exp(24.0),
+        ] {
+            let there = carried(&b, &[Affine::translation(out)]);
+            for picks in [&g, &back] {
+                healed(&there, picks, PI * 640.0);
+            }
+        }
+    }
+}
+
+/// The recess's walls need not be cylinders for what stands in the island to be told clear of it:
+/// a V, a trapezoid, a dovetail and a round groove about a bored island.
+#[test]
+fn a_ring_with_any_walls_about_a_bored_island_is_healed() {
+    let grooves: [&[[f64; 2]]; 3] = [
+        &[[5.0, 10.0], [4.0, 9.0], [3.0, 10.0]],
+        &[[6.0, 10.0], [5.0, 9.0], [4.0, 9.0], [3.0, 10.0]],
+        &[[5.0, 10.0], [6.0, 9.0], [2.0, 9.0], [3.0, 10.0]],
+    ];
+    for groove in grooves {
+        let mut pts = vec![[1.0, 0.0], [9.0, 0.0], [9.0, 10.0]];
+        pts.extend(groove);
+        pts.push([1.0, 10.0]);
+        let b = turned(polygon(&pts));
+        healed(&b, &ring_of(&b, 10.0, &[1.0, 9.0]), PI * 80.0 * 10.0);
+    }
+    let ring = with_cx(|cx| scx_make::torus(&frame_at([0.0, 0.0, 20.0]), mm(8.0), mm(2.0), cx));
+    let b = minus(
+        &minus(
+            &block_at([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]),
+            &ring.unwrap().body,
+        ),
+        &cylinder_at([1.0, 0.0, -1.0], 2.0, 30.0),
+    );
+    let g = tori(&b);
+    healed(&b, &g, 32000.0 - PI * 4.0 * 20.0);
+}
+
+/// A ring 5 deep between radii 6 and 10 about z, in a block 40 x 40 x 20.
+fn ringed_block() -> Brep {
+    let ring = minus(
+        &cylinder_at([0.0, 0.0, 15.0], 10.0, 6.0),
+        &cylinder_at([0.0, 0.0, 14.0], 6.0, 8.0),
+    );
+    minus(&block_at([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]), &ring)
+}
+
+/// The island keeps what stands on it and in it, and it may stand off the ring's middle.
+#[test]
+fn an_island_with_a_pocket_or_off_the_middle_is_kept() {
+    let pocket = minus(
+        &ringed_block(),
+        &block_at([-3.0, -3.0, 12.0], [6.0, 6.0, 9.0]),
+    );
+    let walls = |b: &Brep| {
+        b.faces()
+            .filter(|f| {
+                let e = f.bounding_box().unwrap();
+                matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 2.5)
+                    || (e.max().z - 15.0).abs() < 0.1
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    healed(&pocket, &walls(&pocket), 32000.0 - 36.0 * 8.0);
+    let ring = minus(
+        &cylinder_at([0.0, 0.0, 15.0], 10.0, 6.0),
+        &cylinder_at([4.0, 0.0, 14.0], 5.0, 8.0),
+    );
+    let b = minus(
+        &minus(&block_at([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]), &ring),
+        &cylinder_at([4.0, 1.0, -1.0], 2.0, 30.0),
+    );
+    assert_eq!(walls(&b).len(), 3);
+    healed(&b, &walls(&b), 32000.0 - PI * 4.0 * 20.0);
+}
+
+/// Turned and carried far out, the rounded circles no longer share one axis to the last bit.
+#[test]
+fn a_ring_turned_and_far_out_is_healed() {
+    use scx_num::math::Affine;
+    let b = ringed_block();
+    let g = ring_of(&b, 20.0, &[]);
+    let g: Vec<FaceId> = g
+        .into_iter()
+        .filter(|&f| {
+            let e = b.face(f).unwrap().bounding_box().unwrap();
+            e.max().x < 19.0 && e.min().x > -19.0
+        })
+        .collect();
+    assert_eq!(g.len(), 3);
+    for far in [1e3, 1e5] {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 1.234).unwrap();
+        let out = Affine::translation(Vec3::new(far, 0.3 * far, -far));
+        let there = carried(&b, &[turn, out]);
+        let done = delete(&there, &g).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert!((vol(&done.body) - 32000.0).abs() < 1e-9 * 32000.0);
+        assert_eq!(done.body.faces().len(), 6);
+    }
+}
+
+/// A bored island, turned: the rim's frame and its wall's round apart, and the bore is still told clear.
+#[test]
+fn a_ring_about_a_bored_island_is_healed_whichever_way_it_is_turned() {
+    use scx_num::math::Affine;
+    let b = turned(polygon(&[
+        [1.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 10.0],
+        [5.0, 10.0],
+        [5.0, 9.0],
+        [3.0, 9.0],
+        [3.0, 10.0],
+        [1.0, 10.0],
+    ]));
+    let g = ring_of(&b, 10.0, &[1.0, 8.0]);
+    assert_eq!(g.len(), 3);
+    for (axis, angle) in [
+        (Vec3::X, 0.5),
+        (Vec3::new(1.0, 2.0, 3.0), 1.234),
+        (Vec3::new(-0.3, 0.7, 0.2), 2.5),
+    ] {
+        let turn = Affine::rotation(Point3::ORIGIN, axis, angle).unwrap();
+        healed(&carried(&b, &[turn]), &g, PI * 63.0 * 10.0);
+    }
+}
+
+/// A flat beside the ring at a height it reaches is clear of what is filled: a ledge along one side
+/// and one all round, whose own hole holds the axis. A washer loose in the ring is not, though its
+/// flats too go round the axis.
+#[test]
+fn a_ledge_beside_the_ring_is_clear_and_a_washer_in_it_is_not() {
+    let ring = |b: &Brep| {
+        b.faces()
+            .filter(|f| {
+                let e = f.bounding_box().unwrap();
+                matches!(f.surface(), Surface::Cylinder(c) if [6.0, 10.0].contains(&c.radius().mm()))
+                    || (e.max().z - 15.0).abs() < 0.1
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>()
+    };
+    let b = ringed_block();
+    let side = minus(&b, &block_at([11.0, -30.0, 18.0], [30.0, 60.0, 30.0]));
+    healed(&side, &ring(&side), 32000.0 - 9.0 * 40.0 * 2.0);
+    let round = minus(
+        &block_at([-30.0, -30.0, 17.0], [60.0, 60.0, 30.0]),
+        &block_at([-10.5, -11.0, 0.0], [21.0, 22.0, 60.0]),
+    );
+    let stepped = minus(&b, &round);
+    healed(&stepped, &ring(&stepped), 1600.0 * 17.0 + 21.0 * 22.0 * 3.0);
+    let washer = minus(
+        &cylinder_at([0.0, 0.0, 16.0], 9.0, 2.0),
+        &cylinder_at([0.0, 0.0, 15.5], 7.0, 4.0),
+    );
+    let both = with_cx(|cx| boolean(&b, &washer, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    assert_eq!(both.faces().len(), b.faces().len() + 4);
+    assert!(delete(&both, &ring(&both)).is_err());
+}
+
+/// Any grant short of what the ring's deletion takes is a spent budget, never a refusal or a body.
+#[test]
+fn a_ring_about_an_island_on_a_short_grant_is_exhausted() {
+    let b = minus(
+        &ringed_block(),
+        &block_at([11.0, -30.0, 18.0], [30.0, 60.0, 30.0]),
+    );
+    let b = minus(&b, &cylinder_at([1.0, 0.0, -1.0], 2.0, 30.0));
+    let g: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            let e = f.bounding_box().unwrap();
+            matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 2.5)
+                || (e.max().z - 15.0).abs() < 0.1
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    let run = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &g, cx)));
+        (out.map(|_| ()), budget.used())
+    };
+    let (out, total) = run(u64::MAX);
+    out.unwrap();
+    for limit in 0..total {
+        let e = run(limit).0.unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit} of {total}: {e}"
+        );
+    }
+    assert!(run(total).0.is_ok());
+}

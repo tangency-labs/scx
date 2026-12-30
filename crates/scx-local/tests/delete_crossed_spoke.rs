@@ -126,3 +126,90 @@ fn a_spoke_arc_whose_ends_cross_is_refused_before_it_runs_the_long_way_round() {
         }
     }
 }
+
+use scx_num::{
+    frame::Frame,
+    vector3d::{Point3, Vec3},
+};
+use scx_surface::Surface;
+
+fn frame(x: f64, y: f64, z: f64) -> Frame {
+    Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap()
+}
+fn sliver(at: f64, slope: f64, phase: f64, cx: &mut scx_brep::op::Cx<'_>) -> Brep {
+    let mut b = scx_make::block(&frame(-6., -1.6, -6.), [mm(12.), mm(0.6), mm(12.)], cx)
+        .unwrap()
+        .body;
+    for side in [-1., 1.] {
+        let f = Frame::new(
+            Point3::new(8. * side, 0., -8.),
+            Vec3::Z,
+            Vec3::new(cos(phase), scx_num::fmath::sin(phase), 0.),
+        )
+        .unwrap();
+        let c = scx_make::cylinder(&f, mm(10.), mm(16.), cx).unwrap().body;
+        b = scx_boolean::boolean(&b, &c, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+    }
+    for s in [-1., 1.] {
+        let n = Vec3::new(0., slope, s);
+        let f = Frame::new(
+            Point3::new(-8., at, 0.) - Vec3::new(0., s, -slope) * 16.,
+            n,
+            Vec3::X,
+        )
+        .unwrap();
+        let c = scx_make::block(&f, [mm(16.), mm(32.), mm(16.)], cx)
+            .unwrap()
+            .body;
+        b = scx_boolean::boolean(&b, &c, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    b
+}
+
+// The walls of the lens meet at y = -6 and +6. A short arc through
+// the nearer meeting runs backwards. A ridge between the two planes
+// is valid only if it ends before the other meeting.
+#[test]
+fn the_second_meeting_of_two_walls_can_cross_a_repaired_end() {
+    with_cx(|cx| {
+        let slope = 0.25;
+        for phase in [0., 1.4, core::f64::consts::PI] {
+            for at in [2.5, 8.] {
+                let b = sliver(at, slope, phase, cx);
+                let id = b
+                    .faces()
+                    .find(|f| {
+                        let Surface::Plane(p) = f.surface() else {
+                            return false;
+                        };
+                        p.frame().z().as_vec().y.abs() > 0.99999
+                            && (p.frame().origin().y + 1.).abs() < 1e-8
+                    })
+                    .unwrap()
+                    .id();
+                let result = delete_faces(&b, &[id], cx);
+                if at > 6. {
+                    assert!(result.as_ref().is_err_and(passed));
+                    continue;
+                }
+                let body = result.unwrap().body;
+                let check = scx_check::check(&body, cx, scx_check::Scope::Full).unwrap();
+                assert!(check.is_clean() && check.class == Class::Solid);
+                // Integrate the product of width 2(sqrt(100-y²)-8)
+                // and height 2 slope (at-y) from -1.6 to at.
+                let integral = |y: f64| {
+                    let r = (100. - y * y).sqrt();
+                    4. * slope
+                        * (at * (0.5 * (y * r + 100. * asin(y / 10.)) - 8. * y)
+                            + r * r * r / 3.
+                            + 4. * y * y)
+                };
+                assert!((vol(&body) - (integral(at) - integral(-1.6))).abs() < 1e-8);
+            }
+        }
+    });
+}

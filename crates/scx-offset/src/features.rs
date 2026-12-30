@@ -73,6 +73,10 @@
 //! under the cap, with a ramp of `A` rising beside the rim, needs it, and so does a sloping
 //! opening beside a level cap.
 //!
+//! What it covers besides is the mitre again, long where the wall leans far. Of that, a piece whose
+//! intersection with the lump grown by `t` to round edges, all its faces moved, comes out empty stays
+//! (row `PF11498`, [`over_caps`]). Any other is taken whole, with what of it no wall asks for.
+//!
 //! The cap of an open face moves too, to run past the opening, but for a step's: where the lump
 //! runs on past the plane of the one open face (row `PF10193`), a cap moved out would pass the
 //! tangent edge as above. It stays by the same reading of walls and joins, and only its rim needs
@@ -155,7 +159,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, PartError,
     RegionId, UvSide,
@@ -896,6 +900,18 @@ fn split(
             made = less_on(made, &back.body, look, cx)?;
         }
         let Some(Turns::Meet { flanks, bands }) = read else {
+            if join == Join::Extend && unbacked.is_empty() {
+                let work = &mut CapWork {
+                    budget: &mut *look,
+                    stop,
+                };
+                let caps = moved_caps(&b, &came, &stay, work)?;
+                if stands_past(&made.body, &caps, work)? {
+                    let lump = (&b, b_asks.as_slice(), &came);
+                    made = over_caps(made, lump, &caps, &mouths, look, cx)?;
+                    continue;
+                }
+            }
             made = take_off(made, &b_asks, look, cx)?;
             if !unbacked.is_empty() {
                 let mut asks = b_asks;
@@ -1059,6 +1075,276 @@ fn behind(
         budget,
         cx,
     )
+}
+
+/// The closed flat caps of the lump `b` that move, by its records `came` and the faces that `stay`, each
+/// with its plane. A round one is none: what it grows by is asked for by more than a plane.
+/// One that is a wall of the pocket too, under a boss over the mouth, is: that wall's own thickness is a piece
+/// that the round growth meets.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget: every record is paid for.
+fn moved_caps(
+    b: &Brep,
+    came: &BTreeMap<FaceId, Came>,
+    stay: &BTreeSet<FaceId>,
+    work: &mut CapWork<'_>,
+) -> Result<BTreeMap<FaceId, (Point3, Vec3)>, OffsetError> {
+    let mut caps = BTreeMap::new();
+    for (&f, c) in came {
+        pay(work, 1)?;
+        let cap = !c.caps.is_empty() && !c.open && !stay.contains(&f);
+        if cap && let Some(plane) = b.face(f).and_then(outward_plane) {
+            caps.insert(f, plane);
+        }
+    }
+    Ok(caps)
+}
+
+/// Whether the cavity `made` may stand past the plane of one of `caps`: the first face of it that is
+/// not known to stay within ends the search.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn stands_past(
+    made: &Brep,
+    caps: &BTreeMap<FaceId, (Point3, Vec3)>,
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = made.resolution().zone().mm();
+    for &(at, n) in caps.values() {
+        for f in made.faces() {
+            if reach(f, at, n, work)?.is_none_or(|[_, hi]| hi > zone) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The lump `b` with its faces `asks` moved out to sharp edges, or by one distance to round ones, on `budget`.
+fn grown(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    counted(
+        budget,
+        cx,
+        |cx| {
+            let grown = offset_body_by(b, asks, join, cx)?;
+            crate::apex::capped(b, asks, join, grown, cx)
+        },
+        |d| Some(&d.report),
+    )?
+}
+
+/// The cavity `made` less the lump `b` grown by its `asks`, the closed flat faces `caps` among them, past
+/// one of which the cavity stands (module docs, **Caps**, row `PF11498`); `came` are the lump's records.
+///
+/// What the growth takes besides that with the caps standing is read in pieces ([`excused`]). Where one
+/// may stay, the growth with the caps standing is taken off, and every other piece whole. Otherwise,
+/// and where that reading is refused, the whole growth is. Either way `mouths` are asked about all that is taken
+/// ([`under_opening`]): with a piece taken, every cap that moved may have given it.
+///
+/// perf: beside the growth and the Boolean of any lump: two offsets and one Boolean, one more Boolean for each
+/// piece, and one for each piece taken; where no piece stays, one more. All of it is on `budget`. A shell of 27 faces
+/// with one piece takes 119 M instructions, and 61 M with the whole growth taken off unread. Of more pieces each adds
+/// some 14 M where it stays and 25 M where it is taken.
+///
+/// # Errors
+///
+/// [`ShellWhy::OpeningLost`]; a refusal of the growth or of a subtraction; a stop, an exhausted budget
+/// or a defect of any step.
+fn over_caps(
+    made: Done<Offset>,
+    (b, asks, came): (&Brep, &[(FaceId, Length)], &BTreeMap<FaceId, Came>),
+    caps: &BTreeMap<FaceId, (Point3, Vec3)>,
+    mouths: &[Mouth],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    let stop = cx.stop;
+    let all = grown(b, asks, Join::Extend, budget, cx)?;
+    let read = excused(&made.body, (b, asks, &all), caps, budget, cx)?;
+    let lump = match &read {
+        Some(x) if x.takes.is_empty() => (b, x.asks.as_slice(), &x.low.body),
+        _ => (b, asks, &all.body),
+    };
+    if let Some(face) = under_opening(mouths, came, lump, &mut CapWork { budget, stop })? {
+        return Err(Unsplit::Named(ShellWhy::OpeningLost { face }));
+    }
+    let Some(Excused {
+        low,
+        rest,
+        takes,
+        said,
+        ..
+    }) = read
+    else {
+        let mut made = less_on(made, &all.body, budget, cx)?;
+        made.report.extend(on_balance(all.report));
+        return Ok(made);
+    };
+    let mut made = made.then(rest);
+    made.report.extend(on_balance(low.report));
+    less_excused(made, said, &takes, budget, cx)
+}
+
+/// What a lump's growth takes over its caps, told apart ([`excused`]).
+struct Excused {
+    /// The lump's faces that move while its flat caps stand.
+    asks: Vec<(FaceId, Length)>,
+    /// The lump grown by those.
+    low: Done<Offset>,
+    /// The cavity less that, its work on the balance already.
+    rest: Done<Offset>,
+    /// The pieces that are taken off besides.
+    takes: Vec<Brep>,
+    /// What the steps that told the pieces apart said.
+    said: Report<Offset>,
+}
+
+/// The pieces that `all`, the lump `b` grown by its `asks`, takes from the cavity `made` and the growth with
+/// `caps` standing does not. One stays where its intersection with the lump grown to round edges, all faces
+/// moved, is made and has no solid: that is read to the resolution, by the kernel's own decisions, and proves no
+/// distance. Every other one is taken whole, also what of it is clear of the wall, and one of which that is not told
+/// too. `None` where no piece stays, or a step refuses.
+///
+/// # Errors
+///
+/// A stop, an exhausted budget or a defect of a step.
+fn excused(
+    made: &Brep,
+    (b, asks, all): (&Brep, &[(FaceId, Length)], &Done<Offset>),
+    caps: &BTreeMap<FaceId, (Point3, Vec3)>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Excused>, OffsetError> {
+    let stop = cx.stop;
+    let mut less = Vec::new();
+    for &(f, by) in asks {
+        pay(&mut CapWork { budget, stop }, 1)?;
+        if !caps.contains_key(&f) {
+            less.push((f, by));
+        }
+    }
+    let Some(&(_, by)) = asks.first() else {
+        return Ok(None);
+    };
+    let Some(low) = grown(b, &less, Join::Extend, budget, cx).map_or_else(kept, |d| Ok(Some(d)))?
+    else {
+        return Ok(None);
+    };
+    // The caps that stay move here too: with a face standing, the round growth lacks what is near it.
+    let mut round = Vec::new();
+    for f in b.faces() {
+        pay(&mut CapWork { budget, stop }, 1)?;
+        round.push((f.id(), by));
+    }
+    let Some(ball) =
+        grown(b, &round, Join::Round, budget, cx).map_or_else(kept, |d| Ok(Some(d)))?
+    else {
+        return Ok(None);
+    };
+    let two = |a: &Brep, t: &Brep, op: BooleanOp, budget: &mut Budget, cx: &mut Cx<'_>| {
+        let made = counted(budget, cx, |cx| boolean(a, t, op, cx), |d| Some(&d.report))?;
+        made.map_or_else(|e| kept(OffsetError::Boolean(e)), |d| Ok(Some(d)))
+    };
+    let rest = counted(
+        budget,
+        cx,
+        |cx| solid_boolean(made, &low.body, BooleanOp::Subtract, cx),
+        |d| Some(&d.report),
+    )?;
+    let Some(mut rest) = rest.map_or_else(|e| kept(OffsetError::Boolean(e)), |d| Ok(Some(d)))?
+    else {
+        return Ok(None);
+    };
+    let Some(besides) = two(&rest.body, &all.body, BooleanOp::Intersect, budget, cx)? else {
+        return Ok(None);
+    };
+    rest.report = on_balance(rest.report);
+    let lumps = lumps_of(&besides.body, &mut CapWork { budget, stop })?;
+    let mut takes = Vec::new();
+    let mut said = (all.report.clone()).then(besides.report.kind());
+    let read = each_piece(
+        &besides.body,
+        &lumps,
+        (cx.doc, stop),
+        budget,
+        |part, budget| {
+            let met = two(&part, &ball.body, BooleanOp::Intersect, budget, cx)?;
+            if let Some(met) = met
+                && lumps_of(&met.body, &mut CapWork { budget, stop })?.is_empty()
+            {
+                said.extend(debts(met.report.kind()));
+            } else {
+                takes.push(part);
+            }
+            Ok(())
+        },
+    );
+    match read {
+        Ok(()) => {}
+        Err(Unsplit::Step(e)) => return kept(e),
+        Err(_) => return Ok(None),
+    }
+    if takes.len() == lumps.len() {
+        return Ok(None);
+    }
+    said.extend(debts(ball.report));
+    Ok(Some(Excused {
+        asks: less,
+        low,
+        rest: rest.kind(),
+        takes,
+        said,
+    }))
+}
+
+/// What a step that only decided something leaves unproven: its body is in no result, so what it says of its
+/// faces besides is no one's.
+fn debts(report: Report<Offset>) -> Report<Offset> {
+    let owed = |w: &Warning| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled { .. }
+                | WarningKind::Deferred { .. }
+                | WarningKind::Decided { .. }
+        )
+    };
+    let mut warnings = report.warnings;
+    warnings.retain(owed);
+    Report {
+        warnings,
+        ..Report::empty(0)
+    }
+}
+
+/// The cavity `made`, less a lump grown with its caps standing, less the pieces `takes` over them. What the
+/// steps that told the pieces apart `said` is the cavity's once, however many are taken, and with none
+/// too: they let the others stay. The faces they used up are not the cavity's.
+fn less_excused(
+    mut made: Done<Offset>,
+    said: Report<Offset>,
+    takes: &[Brep],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    let closed = Vec::new();
+    (made.report).extend(Report {
+        closed,
+        ..on_balance(said)
+    });
+    for part in takes {
+        made = less_on(made, part, budget, cx)?;
+    }
+    Ok(made)
 }
 
 /// The lumps of `body`, each region paid for before it is looked at.
@@ -1421,10 +1707,13 @@ fn net_of(s: &Surface) -> usize {
     }
 }
 
-/// Pays for one reading of the edges and control points of `f`.
+/// Pays for one reading of the edges and control points of `f`, loop by loop.
 fn pay_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
-    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net_of(f.surface());
-    pay(work, u64::try_from(read).unwrap_or(u64::MAX))
+    let units = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    for l in f.loops() {
+        pay(work, units(l.uses().len()))?;
+    }
+    pay(work, units(net_of(f.surface())))
 }
 
 impl<'a> Piece<'a> {
@@ -1857,8 +2146,9 @@ fn height(p: Point3, from: Point3, u: Vec3) -> Ivl {
     (Ivl::from(sum) + rest) / size(u.map(Ivl::from))
 }
 
-/// Bounds on the [`height`] of every point of `f`, rounded outward, paid for by the edges and control points it reads. `None`
-/// where the face is of a kind not read, or a height is not finite.
+/// Bounds on the [`height`] of every point of `f`, rounded outward. `None` where the face is of a kind not read,
+/// or a height is not finite. Paid for by the edges and control points it reads, and on a net by what the trim
+/// takes that tells the part of it the face is on: its curves may hold far more points than the net.
 fn reach(
     f: Face<'_>,
     from: Point3,
@@ -1867,7 +2157,8 @@ fn reach(
 ) -> Result<Option<[f64; 2]>, OffsetError> {
     pay_for(f, work)?;
     let mut read = true;
-    let found = extent_by(f, u, true, |p| {
+    let cover = f.net_cover_past_within(|n| pay(work, n))?;
+    let found = extent_by(f, cover, u, true, |p| {
         let h = height(p, from, u);
         read &= h.is_finite();
         let mid = h.mid();
@@ -2573,7 +2864,7 @@ mod bands;
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::f64::consts::PI;
     use std::slice;
@@ -2583,6 +2874,7 @@ mod tests {
     use scx_curve::{Circle, Curve};
     use scx_mass::{RelAccuracy, volume};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector3d::{Point3, Vec3};
@@ -2590,6 +2882,7 @@ mod tests {
     use scx_surface::Plane;
 
     use super::*;
+    use crate::between::tests::{Told, long_trim};
     use crate::consumed::extent_from;
     use crate::error::OffsetDefect;
 
@@ -2867,6 +3160,287 @@ mod tests {
                 (got - want).abs() < 1e-5,
                 "wall {t}: {got}, by hand {want}, thin {thin}"
             );
+        }
+    }
+
+    /// A block on [`leaning_pocket`]'s top, its corner and size along x and y: 0.04 past the leaning wall.
+    const BESIDE: [f64; 4] = [32.29, 25.0, 6.0, 8.0];
+    /// One over the edge of the mouth at y = 24, by 2: its underside there is one face with the pocket's cap.
+    const OVER: [f64; 4] = [26.0, 20.0, 4.0, 6.0];
+
+    /// Row PF11498: a block 60 x 60 x 20 with a pocket from (22.25, 24) to (32.25, 33.5) in its top, 7.75 deep, whose
+    /// wall at x = 32.25 leans out below the top by 1 in 2, so that its cap moves under a wall of 0.75. Beside it
+    /// may stand a round `post` over the near corner, 0.816 from it once inset, and a `block` from z = 20 on.
+    /// The mitre of the grown pocket runs into the post over the top, which no wall asks for; the
+    /// thickness of the leaning wall runs into the block over the top, and is asked for.
+    fn leaning_pocket(post: bool, square: Option<[f64; 4]>, cx: &mut Cx<'_>) -> Brep {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let cube = |x: f64, y: f64, z: f64, size: [f64; 3], cx: &mut Cx<'_>| {
+            let made = scx_make::block(&at(x, y, z), size.map(mm), cx).unwrap();
+            made.body
+        };
+        let two = |a: &Brep, b: &Brep, op, cx: &mut Cx<'_>| boolean(a, b, op, cx).unwrap().body;
+        let mut body = cube(0.0, 0.0, 0.0, [60.0, 60.0, 20.0], cx);
+        if post {
+            let post = scx_make::cylinder(&at(19.0, 22.0, 20.0), mm(3.75), mm(3.75), cx).unwrap();
+            body = two(&body, &post.body, BooleanOp::Union, cx);
+        }
+        if let Some([x, y, long, wide]) = square {
+            let square = cube(x, y, 20.0, [long, wide, 3.75], cx);
+            body = two(&body, &square, BooleanOp::Union, cx);
+        }
+        let tool = cube(22.25, 24.0, 12.25, [16.0, 9.5, 7.75], cx);
+        // the stock past the leaning wall
+        let out = Vec3::new(2.0, 0.0, 1.0).normalized().unwrap().as_vec();
+        let from = Point3::new(32.25, 0.0, 20.0) - Vec3::Y.cross(out) * 50.0;
+        let lean = Frame::new(from, out, Vec3::Y.cross(out)).unwrap();
+        let past = scx_make::block(&lean, [100.0, 60.0, 50.0].map(mm), cx).unwrap();
+        let tool = two(&tool, &past.body, BooleanOp::Subtract, cx);
+        two(&body, &tool, BooleanOp::Subtract, cx)
+    }
+
+    /// Row PF11498: the cavity of [`leaning_pocket`] by hand, with the post, a block, or both. The mitre
+    /// takes nothing of the post over the top. Below the top it takes the corner, as any mitre does. Of the
+    /// block beside, all is taken that is nearer than the wall to the leaning wall; of the one over the
+    /// mouth, the wall over its underside. All steps are on the shell's one balance, where a piece stays
+    /// and where none does.
+    #[test]
+    fn a_mitre_past_a_moved_cap_takes_no_cavity() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let t = 0.75;
+        let off = t * 1.25_f64.sqrt();
+        // the grown pocket from z = 11.5 to 19.25, 8.5 to 0.75 under the top
+        let pocket = 11.0 * ((10.0 + t + off) * 7.75 + (8.5 * 8.5 - t * t) / 4.0);
+        // the disc of radius 3 past u = 2.5 and v = 1.25
+        let end = (9.0 - 1.25 * 1.25_f64).sqrt();
+        let under = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * fmath::asin(u / 3.0));
+        let corner = under(end) - under(2.5) - 1.25 * (end - 2.5);
+        // what the mitre took above the top
+        assert!(corner * t > 0.03);
+        // the wall behind the leaning one, in the block's inset from z = 19.25 up
+        let deep = off - 0.79 + t / 2.0;
+        for (post, square) in [
+            (true, None),
+            (true, Some(BESIDE)),
+            (false, Some(BESIDE)),
+            (true, Some(OVER)),
+        ] {
+            let mut want = 58.5 * 58.5 * 18.5 - pocket;
+            if post {
+                want += PI * 9.0 * 3.75 - corner * t;
+            }
+            if square == Some(BESIDE) {
+                want += 6.5 * (4.5 * 3.75 - deep * deep);
+            }
+            if square == Some(OVER) {
+                want += 2.5 * (4.5 * 3.75 - 2.0 * 1.5);
+            }
+            let body = leaning_pocket(post, square, cx);
+            let mut ask = |limit: u64| {
+                let look = &mut Budget::new(limit);
+                let made = cavity(&body, &BTreeSet::new(), mm(-t), Join::Extend, look, cx);
+                (made, look.used())
+            };
+            let (made, all) = ask(u64::MAX);
+            let got = volume(
+                &made.unwrap().unwrap().body,
+                RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!((got - want).abs() < 1e-6, "{got}, by hand {want}");
+            let (exact, spent) = ask(all);
+            assert!(matches!(exact, Ok(Some(_))), "{exact:?}");
+            assert_eq!(spent, all);
+            for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
+                    "{limit} of {all}: {short:?}"
+                );
+                assert!(spent > limit, "{limit} of {all}: {spent}");
+            }
+        }
+    }
+
+    /// Row PF11498: a wall of the cavity on a net of four poles whose trim has 10,000 points, beside the same wall with a
+    /// plain trim; the net ends 1e-9 short of the wall all round. The look whether the cavity stands past a cap pays for all that it reads of the trim, on a
+    /// box that is read already too. A grant that is short ends it wherever it runs out, before the box is found and
+    /// in the test of the box's sides, and a stop before anything is read.
+    #[test]
+    fn a_long_trim_is_paid_for_where_a_cavity_is_looked_at() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let block = scx_make::block(&Frame::WORLD, [4.0, 3.0, 2.0].map(mm), &mut plain.cx(&doc));
+        let nets = scx_bodyq::nurbs_twin(&block.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let wall = nets.faces().next().unwrap();
+        let Surface::Nurbs(net) = wall.surface() else {
+            panic!("no net")
+        };
+        let (wall, d, by) = (wall.id(), net.domain(), 1e-9);
+        let short = Extent2d::from_bounds(
+            d.x_min() + by,
+            d.y_min() + by,
+            d.x_max() - by,
+            d.y_max() - by,
+        );
+        let short = net.restrict(&short.unwrap()).unwrap();
+        let mut draft = nets.edit();
+        draft.face_mut(wall).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(short));
+        let nets = draft.finish(&doc).unwrap().0;
+        let caps = BTreeMap::from([(wall, (Point3::new(0.0, 0.0, 2.5), Vec3::Z))]);
+        let look = |b: &Brep, grant: u64, stop: &Stop| {
+            let budget = &mut Budget::new(grant);
+            let past = stands_past(b, &caps, &mut CapWork { budget, stop });
+            (past, budget.used())
+        };
+        let long = || long_trim(&nets, wall, 10_000);
+        let told = |b: &Brep| Told::of(b.face(wall).unwrap());
+        let (few, many) = (told(&nets), told(&long()));
+        assert!(many.outline - few.outline >= 9_998, "{few:?} {many:?}");
+        assert!(many.reach - few.reach >= 9_998, "{few:?} {many:?}");
+        let all = |b: &Brep| -> u64 {
+            let each = |f: Face<'_>| f.uses().count() as u64 + Told::of(f).hair();
+            b.faces().map(each).sum()
+        };
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        for (b, whole) in [(nets.clone(), all(&nets)), (long(), all(&long()))] {
+            for _ in 0..2 {
+                assert!(matches!(look(&b, whole, &go), (Ok(false), used) if used == whole));
+            }
+            let (short, _) = look(&b, whole - 1, &go);
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+        }
+        // The wall is looked at first: its four sides and poles, then its trim.
+        let found = 8 + many.outline + many.parts;
+        let cuts = |from: u64, over: u64| (0..6).map(move |k| from + over * k / 6);
+        let grants = cuts(0, found).chain([found - 1]);
+        for grant in grants.chain(cuts(found, many.reach)) {
+            let b = long();
+            let (short, used) = look(&b, grant, &go);
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+            assert!(used > grant, "{grant}: {used}");
+            let read = b.face(wall).unwrap().uv_box_is_read();
+            assert_eq!(read, grant >= found, "{grant} of {found}");
+        }
+        let b = long();
+        assert!(matches!(
+            look(&b, u64::MAX, &set),
+            (Err(OffsetError::Stopped), 0)
+        ));
+        assert!(!b.face(wall).unwrap().uv_box_is_read());
+    }
+
+    /// Row PF11498: the sides of a face are counted and paid for loop by loop, those of a hole after the outer ones.
+    #[test]
+    fn a_face_is_paid_for_loop_by_loop() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = holed(&mut plain.cx(&doc));
+        let top = body.faces().find(|f| f.loops().count() == 2).unwrap();
+        let sides: Vec<u64> = top.loops().map(|l| l.uses().len() as u64).collect();
+        let stop = &Stop::new();
+        for (grant, spent) in [(0, sides[0]), (sides[0], sides[0] + sides[1])] {
+            let budget = &mut Budget::new(grant);
+            let short = pay_for(top, &mut CapWork { budget, stop });
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+            assert_eq!(budget.used(), spent);
+        }
+    }
+
+    /// Row PF11498 beside PF10834: an opening whose surface a wall of the pocket lies on, past an edge of the
+    /// face over the pocket. With the cap standing nothing is taken under it. With a piece taken over the cap,
+    /// alone or beside one that stays, the shell is refused by the opening's name, as where the whole growth is.
+    #[test]
+    fn a_piece_taken_over_a_cap_is_asked_about_the_openings() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        for (post, square) in [(true, None), (true, Some(BESIDE)), (false, Some(BESIDE))] {
+            let body = leaning_pocket(post, square, cx);
+            let pocket = pockets(&body, cx).unwrap().remove(0).faces;
+            let filled = scx_local::delete_picks_alone(&body, &pocket, cx).unwrap();
+            let inner: Vec<_> = (filled.body.faces()).map(|f| (f.id(), mm(-0.75))).collect();
+            let inner = offset_body_by(&filled.body, &inner, Join::Extend, cx).unwrap();
+            let lump = boolean(&filled.body, &body, BooleanOp::Subtract, cx).unwrap();
+            let (b, stop) = (&lump.body, &Stop::new());
+            let budget = &mut Budget::unlimited();
+            let work = &mut CapWork { budget, stop };
+            let came = records(b, &lump.changes, &BTreeSet::new(), work).unwrap();
+            let caps = moved_caps(b, &came, &BTreeSet::new(), work).unwrap();
+            assert_eq!(caps.len(), 1);
+            assert!(stands_past(&inner.body, &caps, work).unwrap());
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(0.75))).collect();
+            let wall = (b.faces()).find(|f| !caps.contains_key(&f.id())).unwrap();
+            let past = (caps.keys().flat_map(|c| &came[c].caps))
+                .map(|&f| (f, None))
+                .collect();
+            let mouth = Mouth {
+                face: pocket[0],
+                on: wall.surface().clone(),
+                past,
+            };
+            let lump = (b, asks.as_slice(), &came);
+            let budget = &mut Budget::unlimited();
+            let got = over_caps(inner, lump, &caps, slice::from_ref(&mouth), budget, cx);
+            if square.is_some() {
+                assert!(matches!(
+                    got,
+                    Err(Unsplit::Named(ShellWhy::OpeningLost { face })) if face == pocket[0]
+                ));
+            } else {
+                assert!(got.is_ok());
+            }
+        }
+    }
+
+    /// Row PF11498: what let a piece stay is said of the cavity once, with none, one or two others taken, its
+    /// work not again. Of a step that only decided, what it left unproven is, and nothing else.
+    #[test]
+    fn what_lets_a_piece_stay_is_said_also_where_none_is_taken() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = three(cx);
+        let lumps: Vec<RegionId> = body.lumps().collect();
+        let takes: Vec<Brep> = (lumps[..2].iter())
+            .map(|&l| body.part(&[l], &doc).unwrap().0)
+            .collect();
+        let on = |kind| Warning {
+            entity: Entity::Region(RegionId::OUTSIDE),
+            kind,
+        };
+        let owed = on(WarningKind::Decided {
+            owed: Owed::PointClass,
+        });
+        let step = Report::new(
+            vec![owed, on(WarningKind::Coincident)],
+            Vec::new(),
+            Vec::new(),
+            1_000_000,
+        );
+        let said = debts(step);
+        assert_eq!((said.warnings.as_slice(), said.work), (&[owed][..], 0));
+        let said = said.plus_work(1_000_000);
+        for count in 0..=2 {
+            let made = Done::new(body.clone(), Changes::default(), Report::empty(7));
+            let budget = &mut Budget::unlimited();
+            let left = less_excused(made, said.clone(), &takes[..count], budget, cx)
+                .ok()
+                .unwrap();
+            assert_eq!(left.body.lumps().count(), 3 - count);
+            let told = left.report;
+            let times = told.warnings.iter().filter(|w| **w == owed).count();
+            assert_eq!((times, told.work), (1, 7), "{count}");
         }
     }
 

@@ -61,6 +61,7 @@ use crate::extent1d::Extent1d;
 use crate::extent3d::Extent3d;
 pub use crate::vector2d::{Point2, Vec2};
 pub use crate::vector3d::{Point3, UnitVec3, Vec3};
+use crate::wide::Wide;
 
 /// `SM_PI` (the upstream literal rounds to exactly this `f64`).
 pub const PI: f64 = core::f64::consts::PI;
@@ -381,12 +382,13 @@ impl Affine {
     /// not finite has a length not finite.
     #[must_use]
     pub fn axis_lengths(&self) -> [f64; 3] {
+        let squares = self.axes.map(|a| a.x * a.x + a.y * a.y + a.z * a.z);
+        // no short circuit: the three tests cost less together
+        let [x, y, z] = squares.map(crate::dense::squares_hold);
+        if x & y & z {
+            return squares.map(f64::sqrt);
+        }
         self.axes.map(|a| {
-            // perf: the test costs some 14 instructions an axis over the plain root
-            let squares = a.x * a.x + a.y * a.y + a.z * a.z;
-            if crate::dense::in_plain_range(squares) {
-                return squares.sqrt();
-            }
             // by a power of two, so that no square that counts leaves the range
             let scale = crate::dense::unit_scale(a.x.abs().max(a.y.abs()).max(a.z.abs()));
             let a = a * scale;
@@ -1236,77 +1238,6 @@ where
 {
     let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
     ([bc, ca, ab], one / a.dot(bc))
-}
-
-/// The number `m 2^e`, `|m|` in `[1, 2)` or `m` 0 or not finite (then `e` is 0). Each operation
-/// rounds as that of doubles does, but for an exponent without limit.
-#[derive(Clone, Copy)]
-struct Wide {
-    m: f64,
-    e: i32,
-}
-
-impl Wide {
-    /// `x 2^e`.
-    fn new(x: f64, e: i32) -> Self {
-        use crate::fmath::dd::{exponent, scale};
-        if x == 0.0 || !x.is_finite() {
-            return Self { m: x, e: 0 };
-        }
-        let k = exponent(x);
-        Self {
-            m: scale(x, -k),
-            e: e + k,
-        }
-    }
-
-    /// The double nearest `self * o`, infinite past their range. One rounding, as a product of
-    /// doubles has, also where the result is subnormal.
-    fn double_of_product(self, o: Self) -> f64 {
-        use crate::fmath::dd::scale;
-        // both factors are exact, and one of them holds what the other's exponent cannot
-        let e = self.e + o.e;
-        let near = e.clamp(-1022, 1023);
-        let far = (e - near).clamp(-1022, 1023);
-        scale(self.m, near) * scale(o.m, far)
-    }
-}
-
-impl Add for Wide {
-    type Output = Self;
-    fn add(self, o: Self) -> Self {
-        if self.m == 0.0 && o.m != 0.0 {
-            return o;
-        }
-        if o.m == 0.0 && self.m != 0.0 {
-            return self;
-        }
-        // a term 2^200 times smaller moves no rounding, whatever its size
-        let e = self.e.max(o.e);
-        let at = |x: Self| crate::fmath::dd::scale(x.m, (x.e - e).max(-200));
-        Self::new(at(self) + at(o), e)
-    }
-}
-
-impl Sub for Wide {
-    type Output = Self;
-    fn sub(self, o: Self) -> Self {
-        self + Self { m: -o.m, e: o.e }
-    }
-}
-
-impl Mul for Wide {
-    type Output = Self;
-    fn mul(self, o: Self) -> Self {
-        Self::new(self.m * o.m, self.e + o.e)
-    }
-}
-
-impl Div for Wide {
-    type Output = Self;
-    fn div(self, o: Self) -> Self {
-        Self::new(self.m / o.m, self.e - o.e)
-    }
 }
 
 /// Why [`box_extent_along`], [`axis_along_own_axes`] and [`plane_offset_square_to`] refuse.

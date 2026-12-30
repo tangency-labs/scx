@@ -3118,3 +3118,24 @@ fn an_end_on_the_limit_that_no_seam_cut_narrows_nothing() {
     let other = Cut::Seam(1, Some(turn(true, 0.25)));
     assert!(super::run_extent(&fe, &run[1..], [u, other]).is_err());
 }
+
+#[test]
+fn a_unique_field_needs_no_ranking_and_two_fields_keep_their_order() {
+    let (net, ne, plane, pe) = sides();
+    let cylinder = Surface::Cylinder(
+        Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
+    );
+    let cut = Extent2d::from_bounds(0.25, -0.5, 1.5, 0.75).unwrap();
+    // With two analytic forms the plane costs 1*(2+1) and the
+    // cylinder 2*(1+1). The trimmed net itself has no analytic form.
+    for (other, extent) in [(&net, &ne), (&net, &cut), (&cylinder, &cut)] {
+        for (pair, boxes, expected) in [
+            ([&plane, other], [&pe, extent], 0),
+            ([other, &plane], [extent, &pe], 1),
+        ] {
+            let (side, form) = super::field_side(pair, boxes, 1e-5).unwrap();
+            assert_eq!(side, expected);
+            assert_eq!(form.degree(), 1);
+        }
+    }
+}

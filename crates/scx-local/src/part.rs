@@ -23,7 +23,8 @@
 //!   orientation test, [`keeps_pinch`]); two lobes of the face meeting there keep their one
 //!   loop, and the face joins its fans as any face does.
 //!
-//! The split changes no geometry. The replacement then moves each side on its own, and every
+//! The split changes no geometry but one: a corner left to planes that all stay is put where they
+//! meet, which the touch had it off by up to the resolution ([`left_corner`]). The replacement then moves each side on its own, and every
 //! face that held a parted vertex is proved to bound a region ([`Judge::Proved`]): walls that
 //! stand within the zone of each other still, or cross, are refused.
 //!
@@ -44,12 +45,14 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::draft::out_side;
-use crate::error::LocalDefect;
+use crate::error::{LocalDefect, LocalError};
 use crate::loops::Turning;
+use crate::replace::left_corner;
+use crate::runs_on::Meter;
 
 /// A body with the touches of its replaced faces parted.
 pub(crate) struct Parted {
-    /// The body, its geometry as it was.
+    /// The body, its geometry as it was but for the corners put on their planes.
     pub(crate) body: Brep,
     /// How it came from the one it was made of.
     pub(crate) changes: Changes,
@@ -121,6 +124,12 @@ fn pairs(
         return None;
     }
     let fins: Vec<Fin> = edge.fins().collect();
+    across(body, &fins, grows < 0.0)
+}
+
+/// The `fins` of one edge, in radial order, paired across their material sectors, or across
+/// their voids. `None` where the two do not take turns about the edge.
+pub(crate) fn across(body: &Brep, fins: &[Fin], material: bool) -> Option<Vec<[Fin; 2]>> {
     let mut out = Vec::new();
     for (i, &fin) in fins.iter().enumerate() {
         let next = *fins.get((i + 1) % fins.len())?;
@@ -129,8 +138,7 @@ fn pairs(
             Sense::Forward => FaceSide::Front,
             Sense::Reversed => FaceSide::Back,
         };
-        let material = body.face(fin.face)?.shell(side).region().is_solid();
-        if material == (grows < 0.0) {
+        if body.face(fin.face)?.shell(side).region().is_solid() == material {
             out.push([fin, next]);
         }
     }
@@ -144,12 +152,59 @@ fn pairs(
 
 /// `body` with the touches parted that a replacement of its faces by `new` takes apart;
 /// `None` where it has none, or none that parts (module docs).
+///
+/// # Errors
+///
+/// The stop or the budget's exhaustion, while the corners left to planes that stay are put on them. What
+/// that costs is noted in the scratch, on either way out.
 pub(crate) fn part(
     body: &Brep,
     new: &BTreeMap<FaceId, Surface>,
     only: Option<&BTreeSet<VertexId>>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Parted>, LocalError> {
+    let Some(mut laid) = lay(body, new, only, cx) else {
+        return Ok(None);
+    };
+    let mut budget = cx.budget();
+    let put = left_corner::put(
+        body,
+        &mut laid.draft,
+        &laid.split,
+        &laid.ends,
+        new,
+        &mut Meter::new(&mut budget, cx.stop),
+    );
+    cx.scratch.note_charged(budget.used());
+    put?;
+    let Ok((body, changes)) = laid.draft.finish(cx.doc) else {
+        return Ok(None);
+    };
+    Ok(Some(Parted {
+        body,
+        changes,
+        shared: laid.shared,
+    }))
+}
+
+/// A body parted at its touches, and not finished yet.
+struct Laid {
+    draft: Draft,
+    /// For each vertex parted, it and those made from it.
+    split: Vec<Vec<VertexId>>,
+    /// The ends of every edge at them.
+    ends: BTreeMap<EdgeId, [VertexId; 2]>,
+    /// As [`Parted::shared`].
+    shared: BTreeSet<FaceId>,
+}
+
+/// [`part`], each vertex still where the touch was.
+fn lay(
+    body: &Brep,
+    new: &BTreeMap<FaceId, Surface>,
+    only: Option<&BTreeSet<VertexId>>,
     cx: &Cx<'_>,
-) -> Option<Parted> {
+) -> Option<Laid> {
     let mut touching: BTreeSet<EdgeId> = BTreeSet::new();
     let mut at: BTreeSet<VertexId> = BTreeSet::new();
     for &f in new.keys() {
@@ -211,7 +266,7 @@ pub(crate) fn part(
     }
     let mut split: Vec<Vec<VertexId>> = Vec::new();
     for &v in &at {
-        let fans = fans(body, v, &ends, &mut rings)?;
+        let fans = fans(body, v, &ends, &mut rings, true)?;
         if fans.len() < 2 {
             continue;
         }
@@ -258,10 +313,10 @@ pub(crate) fn part(
             ends.insert(kept, joined);
         }
     }
-    let (body, changes) = draft.finish(cx.doc).ok()?;
-    Some(Parted {
-        body,
-        changes,
+    Some(Laid {
+        draft,
+        split,
+        ends,
         shared,
     })
 }
@@ -337,11 +392,16 @@ fn passed_twice(body: &Brep, at: &BTreeSet<VertexId>) -> Option<BTreeSet<VertexI
 /// The fans of faces at `v`, each the edge ends they hold (module docs), the first edge's
 /// first. The loops of a face that passes `v` in more than one of them are joined again
 /// within each. `None` where such a face's passes do not pair up in a fan.
+///
+/// A cone's tip is no such place: its face stops at the tip's collapsed edge and goes on from
+/// it, two passes about one corner. With `cut` false no loop is cut: every corner of a face
+/// joins the edge ends beside it, as the face's own sector there does.
 pub(crate) fn fans(
     body: &Brep,
     v: VertexId,
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     rings: &mut BTreeMap<FaceId, Ring>,
+    cut: bool,
 ) -> Option<Vec<Vec<End>>> {
     let all: Vec<End> = ends
         .iter()
@@ -350,9 +410,13 @@ pub(crate) fn fans(
         .map(|(end, _)| end)
         .collect();
     let mut fan: Vec<usize> = (0..all.len()).collect();
-    let find = |end: End| all.iter().position(|&x| x == end);
+    // in order, as the map gave them
+    let find = |end: End| all.binary_search(&end).ok();
     let mut join = |a: End, b: End| -> Option<()> {
         let (a, b) = (*fan.get(find(a)?)?, *fan.get(find(b)?)?);
+        if a == b {
+            return Some(());
+        }
         for f in &mut fan {
             if *f == a.max(b) {
                 *f = a.min(b);
@@ -372,7 +436,13 @@ pub(crate) fn fans(
             seam |= !met.insert(end_of(a, false));
             seam |= !met.insert(end_of(b, true));
         }
-        if passes.len() > 1 && !seam && !keeps_pinch(body, f, ring, &passes) {
+        // the passes that stop at a collapsed edge's end only turn about the tip it stands at
+        let tips = passes
+            .iter()
+            .filter_map(|&i| body.edge(ring.uses.get(i)?.edge))
+            .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+            .count();
+        if cut && passes.len() > tips + 1 && !seam && !keeps_pinch(body, f, ring, &passes) {
             pinched.push((f, passes));
             continue;
         }
@@ -654,5 +724,85 @@ impl Ring {
             record.push(LoopRecord::new(uses?));
         }
         draft.edit_face(face, |r| r.loops = record)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
+    use scx_num::fmath;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A block with a leaning bar through one wall, whose corner touches the wall's lower edge, their one
+    /// vertex a third of the resolution off the bar's planes; and the floor's plane two resolutions down.
+    fn touched() -> (Brep, BTreeMap<FaceId, Surface>) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut block = |at: Point3, x: Vec3, z: Vec3, size: [f64; 3]| {
+            let at = Frame::new(at, z, x).unwrap();
+            let made = scx_make::block(&at, size.map(Length::from_mm), cx);
+            made.unwrap().body
+        };
+        let (sin, cos) = (fmath::sin(1.2), fmath::cos(1.2));
+        let (along, up) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
+        let base = block(Point3::new(0.0, 0.0, 1.0), Vec3::X, Vec3::Z, [20.0; 3]);
+        let bar = block(Point3::new(9.0, 9.0, 1.0), along, up, [7.0, 15.0, 3.0]);
+        let touch = boolean(&base, &bar, BooleanOp::Union, cx).unwrap().body;
+        let mut draft = touch.edit();
+        let at = Point3::new(9.0, 20.0, 1.0);
+        let shared = (touch.vertices())
+            .find(|v| v.point().distance(at) < 1e-6)
+            .unwrap();
+        assert_eq!(shared.edges().count(), 5);
+        draft.vertex_mut(shared.id()).unwrap().point.z -= 3e-6;
+        let body = draft.finish(&doc).unwrap().0;
+        let floor = (body.faces())
+            .find(|f| f.uses().all(|u| u.start().point().z < 1.1))
+            .unwrap()
+            .id();
+        let down = Frame::new(Point3::new(0.0, 0.0, 1.0 - 2e-5), -Vec3::Z, Vec3::X).unwrap();
+        let new = BTreeMap::from([(floor, Surface::Plane(Plane::new(down)))]);
+        (body, new)
+    }
+
+    /// A stop, or a grant that does not reach, while the corners are put on their planes is the answer, and
+    /// not a body with no touch, which would let another route go on.
+    #[test]
+    fn a_halt_at_the_corners_is_no_missing_touch() {
+        let (body, new) = touched();
+        let doc = Document::default();
+        let run = |grant: u64, stop: &Stop| {
+            let settings = Settings::new().with_budget(grant);
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let made = part(&body, &new, None, cx).map(|p| p.is_some());
+            (made, scratch.charged())
+        };
+        let (made, all) = run(u64::MAX, &Stop::new());
+        assert_eq!(made, Ok(true));
+        assert!(all > 0);
+        assert_eq!(run(all, &Stop::new()), (Ok(true), all));
+        for grant in 0..all {
+            let (short, _) = run(grant, &Stop::new());
+            assert_eq!(
+                short.unwrap_err().kind(),
+                ErrorKind::Exhausted,
+                "{grant} units"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(run(u64::MAX, &stop).0, Err(LocalError::Stopped));
     }
 }

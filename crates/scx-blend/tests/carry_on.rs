@@ -617,53 +617,45 @@ fn a_groove_top_written_as_a_nurbs_plane_blends_as_the_plane() {
         let v = mass(&out);
         assert!(rel(v, truth) < 1e-9, "{kind:?} {d}: {v} against {truth}");
         beside_the_kept_arcs(&grooved, &out, &truth_body, &format!("{kind:?} {d}"));
-        // with geometry promotion disabled the top is no plane: nothing is put on one, and the
-        // blend is refused as it was
-        let refused = with_promotion_disabled(|cx| blend(&top, &[ask(edges, kind, d)], cx));
-        let e = refused.map(|_| ()).unwrap_err();
-        assert_eq!(
-            e.kind(),
-            scx_num::error::ErrorKind::Unsupported,
-            "{kind:?} {d}: {e:?}"
+        // with geometry promotion disabled the top stays the net it is, blended to the same volume
+        let net = with_promotion_disabled(|cx| blend(&top, &[ask(edges, kind, d)], cx));
+        let v = mass(&net.unwrap().done.body);
+        assert!(
+            rel(v, truth) < 1e-9,
+            "net {kind:?} {d}: {v} against {truth}"
         );
     }
 }
 
 /// The arcs of the groove's chamfer on the top (z = 40), which the blend keeps: each is there in
-/// `out` on the circle it was on in `grooved`, between the plane top and the same wall, and the
-/// part within 1 of it is `truth`'s.
+/// `out` on the circle it was on in `grooved`, between the top and the same wall, and the
+/// part within 1 of it is `truth`'s. The top is the net it was given: beside the groove's curved
+/// chamfer the blend is built on it.
 fn beside_the_kept_arcs(grooved: &Brep, out: &Brep, truth: &Brep, what: &str) {
-    let arcs = |b: &Brep| -> Vec<(scx_curve::Circle, Point3, bool)> {
+    let arcs = |b: &Brep| -> Vec<(scx_curve::Circle, Point3)> {
         b.edges()
             .filter_map(|e| match e.shape() {
                 EdgeShape::Curve {
                     curve: scx_curve::Curve::Circle(c),
                     interval,
-                } => {
-                    let q = scx_curve::Curve::Circle(*c).point(interval.mid());
-                    let plane = e
-                        .fins()
-                        .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Plane(_)));
-                    Some((*c, q, plane))
-                }
+                } => Some((*c, scx_curve::Curve::Circle(*c).point(interval.mid()))),
                 _ => None,
             })
-            .filter(|(c, q, _)| {
+            .filter(|(c, q)| {
                 (q.z - 40.0).abs() < 1e-9 && (c.frame().origin().z - 40.0).abs() < 1e-9
             })
             .collect()
     };
     let (was, now) = (arcs(grooved), arcs(out));
     assert!(!was.is_empty(), "{what}: no arc on the top");
-    for (c, _, _) in &was {
-        let kept = now.iter().find(|(k, _, _)| {
+    for (c, _) in &was {
+        let kept = now.iter().find(|(k, _)| {
             (k.frame().origin() - c.frame().origin()).length() < 1e-9
                 && (k.radius().mm() - c.radius().mm()).abs() < 1e-9
         });
-        let Some((_, q, plane)) = kept else {
+        let Some((_, q)) = kept else {
             panic!("{what}: the arc {c:?} is gone: {now:?}");
         };
-        assert!(*plane, "{what}: the top beside the arc is no plane");
         let about = made::block(
             &Frame::new(p(q.x - 1.0, q.y - 1.0, 39.0), Vec3::Z, Vec3::X).unwrap(),
             [mm(2.0); 3],

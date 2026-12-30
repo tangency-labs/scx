@@ -20,12 +20,13 @@ use core::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 
 use crate::id::{EdgeId, FaceId, ShellId};
 use crate::meeting::Meetings;
 use crate::proof::ContractProof;
-use crate::record::FaceSide;
+use crate::record::{FaceRecord, FaceSide};
 use crate::table::Id;
 use crate::tables::Tables;
 
@@ -44,6 +45,40 @@ pub(crate) struct BodyCells {
     proof: OnceLock<ContractProof>,
     /// The curves its edges' faces meet in ([`Brep::edge_meeting`](crate::Brep::edge_meeting)).
     meetings: Meetings,
+    /// Where the uses of a face of many are, by the face's slot: filled for a face whose edges ask
+    /// for them. Here and not with the face's record, which a caller may copy, write and put into
+    /// another body: a finished body's loops stay as they are.
+    uses: OnceLock<Box<[OnceLock<UsesByEdge>]>>,
+}
+
+/// Where each edge's use in each sense stands first in one face's loops, sorted by edge.
+#[derive(Debug)]
+pub(crate) struct UsesByEdge(Box<[(EdgeId, bool, [usize; 2])]>);
+
+impl UsesByEdge {
+    fn of(rec: &FaceRecord) -> Self {
+        let mut all: Vec<_> = rec
+            .loops
+            .iter()
+            .enumerate()
+            .flat_map(|(l, lp)| {
+                let uses = lp.uses.iter().enumerate();
+                uses.map(move |(k, u)| (u.edge, u.sense == Sense::Forward, [l, k]))
+            })
+            .collect();
+        all.sort_unstable();
+        Self(all.into())
+    }
+
+    /// The loop and the place in it of the first use of `edge` in `sense`.
+    pub(crate) fn first(&self, edge: EdgeId, sense: Sense) -> Option<[usize; 2]> {
+        let key = (edge, sense == Sense::Forward);
+        let at = self.0.partition_point(|&(e, s, _)| (e, s) < key);
+        self.0
+            .get(at)
+            .filter(|&&(e, s, _)| (e, s) == key)
+            .map(|&(.., at)| at)
+    }
 }
 
 /// A base body's boxes, and the faces (sorted) whose box may differ in the new body: every
@@ -65,6 +100,7 @@ impl fmt::Debug for BodyCells {
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .field("proof", &self.proof.get().is_some())
             .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
+            .field("uses", &self.uses.get().is_some())
             .finish()
     }
 }
@@ -116,10 +152,22 @@ impl BodyCells {
         &self.meetings
     }
 
+    /// Where the uses of the face `id` of `t` are, built on first read.
+    pub(crate) fn uses_of(&self, t: &Tables, id: FaceId) -> Option<&UsesByEdge> {
+        let rec = t.faces.get(id)?;
+        self.uses
+            .get_or_init(|| (0..t.faces.slots()).map(|_| OnceLock::new()).collect())
+            .get(id.slot())
+            .map(|cell| cell.get_or_init(|| UsesByEdge::of(rec)))
+    }
+
     /// Whether nothing is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.adjacency.get().is_none() && self.boxes.get().is_none() && self.content.get().is_none()
+        self.adjacency.get().is_none()
+            && self.boxes.get().is_none()
+            && self.content.get().is_none()
+            && self.uses.get().is_none()
     }
 }
 

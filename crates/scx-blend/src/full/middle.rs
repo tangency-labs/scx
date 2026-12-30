@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! One full round over the patches of a split plane (issue 669).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EntityChanges, FaceId, UvSide};
@@ -77,6 +77,11 @@ pub(super) fn round(
     let faces = Named { sides, middle };
     let round = Full::read(&whole, faces, Some(&panels), budget, cx.stop)?;
     let beside = left_out(&whole, faces, budget, cx.stop)?;
+    // one with the middle all round it is inside the strip whatever the size: it is told before the edge
+    // builder, which meets it as an opening its rails cross and calls the round too large (PF11161)
+    if let Some(face) = enclosed(&whole, middle, &beside, budget, cx.stop)? {
+        return Err(FullError::MiddleStays { face });
+    }
     let mut result = build_on(&whole, vec![round], None, Some(&panels), budget, cx)?;
     // One left out inside the strip is no opening: the round would take it unasked.
     if !beside.is_empty() {
@@ -103,6 +108,41 @@ fn all_stay(
         }
     }
     Ok(())
+}
+
+/// The first of `beside` that no way leads out of but through `middle`: each of its neighbours is the
+/// middle, or another of `beside` that is so too.
+fn enclosed(
+    whole: &Brep,
+    middle: FaceId,
+    beside: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, FullError> {
+    let mut within: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut open = Vec::new();
+    for &face in beside {
+        let edges = outlines(whole, face, budget, stop)?;
+        let next = edges.iter().flatten().map(|e| across(e, face));
+        // an edge with no other face, or more than one, is no way through the middle
+        match next.collect::<Option<BTreeSet<_>>>() {
+            Some(next) if next.iter().all(|f| *f == middle || beside.contains(f)) => {
+                within.insert(face, next);
+            }
+            _ => open.push(face),
+        }
+    }
+    // what touches one with a way out has one too
+    while let Some(out) = open.pop() {
+        pay(within.len(), budget, stop)?;
+        let touching = within.iter().filter(|(_, next)| next.contains(&out));
+        let touching: Vec<_> = touching.map(|(&f, _)| f).collect();
+        for face in touching {
+            within.remove(&face);
+            open.push(face);
+        }
+    }
+    Ok(within.into_keys().next())
 }
 
 /// The faces beside the joined middle that run on in its plane and were not named.

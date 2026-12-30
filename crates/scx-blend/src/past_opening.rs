@@ -830,6 +830,22 @@ fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) ->
     })
 }
 
+/// Pays for `work` units before they are read, and hears the caller's stop.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] past the limit, and a stop.
+pub(crate) fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+    budget.charge(work).map_err(InsertError::Exhausted)?;
+    #[cfg(test)]
+    if tests::fails_here(cx.stop, "pay") {
+        cx.stop.set();
+    }
+    cx.stop
+        .check()
+        .map_err(|_| stopped(scx_num::error::ErrorKind::Cancelled, cx))
+}
+
 /// Edge `e`'s end at its vertex `v`: the vertex's point, the unit direction on past it along
 /// the edge's chord from a hundredth of the way back, and the edge curve's own end point (the
 /// pin's `plan_at`).
@@ -1693,13 +1709,16 @@ pub(crate) fn parted_picks(
 /// who answers: that each filling is empty is proved by a Boolean ([`columns`]), and one that is
 /// not is a refusal by name. `level` leaves out the edges square to the axis: a floor's, whole or
 /// cut by the part's side, or a narrower wall's farther in. What stands there has others.
+///
+/// Every edge is paid from `budget` before it is read, one left out by its level too.
 fn looks_clear(
     body: &Brep,
     (origin, axis, radius, tan): (Point3, Vec3, f64, f64),
     [a, b]: [Point3; 2],
     (reach, near): (f64, f64),
     level: bool,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let gap = b - a;
     let mid = a + gap * 0.5;
@@ -1710,9 +1729,9 @@ fn looks_clear(
         let (off, along) = about(p);
         p.distance(mid) <= within && off < radius + tan * along - near
     };
-    let mut budget = cx.budget();
-    let mut clear = Ok(true);
     for e in body.edges() {
+        // its two ends and its middle
+        pay(3, budget, cx)?;
         let read: Vec<Point3> = e
             .ends()
             .into_iter()
@@ -1727,25 +1746,17 @@ fn looks_clear(
             continue;
         }
         if read.into_iter().any(stands) {
-            clear = Ok(false);
-            break;
+            return Ok(false);
         }
-        match closest_to_point(body, &[], &[e.id()], mid, &mut budget, cx.stop) {
+        match closest_to_point(body, &[], &[e.id()], mid, budget, cx.stop) {
             Ok(Some(n)) if !stands(n.point) => {}
-            Err(x) if stops(x.kind()) => {
-                clear = Err(stopped(x.kind(), cx));
-                break;
-            }
+            Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
             // a pole's edge has no curve; its end is read above
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => {
-                clear = Ok(false);
-                break;
-            }
+            Ok(Some(_)) | Err(_) => return Ok(false),
         }
     }
-    cx.scratch.note_charged(budget.used());
-    clear
+    Ok(true)
 }
 
 /// An end of a picked edge on the wall of a round opening ([`parted_picks`]).
@@ -3517,7 +3528,7 @@ fn built(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -4336,38 +4347,110 @@ mod tests {
     /// call's own, so the tests running beside it read as they are.
     static INJECT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-    /// A step to fail: the stop (by address) of its call, its kind and how many of that kind go
-    /// first.
-    type Fail = (usize, &'static str, usize);
+    /// The steps to fail: for the stop (by address) of a call and a kind of step, how many of that kind
+    /// go first. One entry a call and kind, so that tests running beside each other keep their own.
+    static FAILS: std::sync::Mutex<BTreeMap<(usize, &'static str), usize>> =
+        std::sync::Mutex::new(BTreeMap::new());
 
-    /// The metered step past a column that fails with a defect (row PF10879).
-    static FAILS: std::sync::Mutex<Option<Fail>> = std::sync::Mutex::new(None);
-
-    /// Has the step of kind `what` after `after` more of the call with `stop` fail.
-    pub(super) fn fail_after(stop: &Stop, (what, after): (&'static str, usize)) {
-        *FAILS.lock().unwrap() = Some((key(stop), what, after));
+    /// A step asked to fail ([`fail_after`]). It holds the call's stop, so no other call has its address
+    /// meanwhile, and dropping it asks no more.
+    #[must_use]
+    pub(crate) struct Failing<'a> {
+        stop: &'a Stop,
+        what: &'static str,
     }
 
-    /// Whether the step asked for by [`fail_after`] was not reached; nothing fails after.
-    pub(super) fn none_failed() -> bool {
-        FAILS.lock().unwrap().take().is_some()
+    impl Failing<'_> {
+        /// How many steps would still go first, `None` where the step has failed.
+        fn left(&self) -> Option<usize> {
+            let fails = FAILS.lock().unwrap();
+            fails.get(&(key(self.stop), self.what)).copied()
+        }
+
+        /// Whether the step was not reached.
+        pub(super) fn waits(&self) -> bool {
+            self.left().is_some()
+        }
+    }
+
+    impl Drop for Failing<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut fails) = FAILS.lock() {
+                fails.remove(&(key(self.stop), self.what));
+            }
+        }
+    }
+
+    /// Has the step of kind `what` after `after` more of the call with `stop` fail.
+    pub(crate) fn fail_after<'a>(
+        stop: &'a Stop,
+        (what, after): (&'static str, usize),
+    ) -> Failing<'a> {
+        let before = FAILS.lock().unwrap().insert((key(stop), what), after);
+        assert_eq!(before, None, "{what} is asked to fail already in this call");
+        Failing { stop, what }
+    }
+
+    /// How many steps of kind `what` the call `f` with `stop` takes.
+    pub(crate) fn steps(stop: &Stop, what: &'static str, f: impl FnOnce()) -> usize {
+        let count = fail_after(stop, (what, usize::MAX));
+        f();
+        // a count that is gone is this test's failure, not none left
+        usize::MAX - count.left().unwrap()
     }
 
     /// Whether this step of kind `what` is the one to fail.
-    pub(super) fn fails_here(stop: &Stop, what: &str) -> bool {
+    pub(super) fn fails_here(stop: &Stop, what: &'static str) -> bool {
         let mut fails = FAILS.lock().unwrap();
-        let Some((k, kind, left)) = &mut *fails else {
-            return false;
-        };
-        if *k != key(stop) || *kind != what {
-            return false;
+        let at = (key(stop), what);
+        match fails.get_mut(&at) {
+            None => false,
+            Some(0) => fails.remove(&at).is_some(),
+            Some(left) => {
+                *left -= 1;
+                false
+            }
         }
-        if *left > 0 {
-            *left -= 1;
-            return false;
-        }
-        *fails = None;
-        true
+    }
+
+    /// Two calls that count and fail the same kind of step at once each see their own, whichever comes
+    /// first, on one thread and on several (t2's review 1393I).
+    #[test]
+    fn calls_that_overlap_count_and_fail_their_own_steps() {
+        let (a, b) = (Stop::new(), Stop::new());
+        let counted = steps(&a, "pay", || {
+            assert!(!fails_here(&a, "pay"));
+            let other = fail_after(&b, ("pay", 1));
+            assert!(!fails_here(&a, "pay") && !fails_here(&b, "pay"));
+            assert!(other.waits());
+            assert!(fails_here(&b, "pay") && !other.waits());
+            assert!(!fails_here(&a, "pay") && !fails_here(&a, "make"));
+        });
+        assert_eq!(counted, 3);
+        // asked no more once dropped, reached or not
+        drop(fail_after(&b, ("pay", 0)));
+        assert!(!fails_here(&b, "pay"));
+        let together = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for n in 1..=8 {
+                let together = &together;
+                s.spawn(move || {
+                    let stop = Stop::new();
+                    for _ in 0..200 {
+                        together.wait();
+                        let counted = steps(&stop, "pay", || {
+                            for _ in 0..n {
+                                assert!(!fails_here(&stop, "pay"));
+                            }
+                        });
+                        assert_eq!(counted, n);
+                        let step = fail_after(&stop, ("pay", n));
+                        assert!((0..n).all(|_| !fails_here(&stop, "pay")));
+                        assert!(fails_here(&stop, "pay") && !step.waits());
+                    }
+                });
+            }
+        });
     }
 
     pub(super) fn boolean_defect(body: &Brep) -> scx_boolean::BooleanError {

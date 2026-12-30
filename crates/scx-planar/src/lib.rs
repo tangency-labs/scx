@@ -176,7 +176,10 @@ pub use reach::{ReachError, reach_lower, reach_lower_along};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
-pub use region::{InnerLine, Loop, Place, Polycurve, Region, touching_pairs};
+pub use region::{
+    InnerLine, Loop, Place, Polycurve, Region, bounds_region, loops_hold, separation_error,
+    touching_pairs,
+};
 pub use scx_num::frame::Sense;
 pub use scx_profile::{
     Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError,

@@ -126,7 +126,16 @@ fn sides(b: &Brep) -> Vec<FaceId> {
 
 fn drafted(b: &Brep, faces: &[FaceId], angle: f64) -> Result<Done<Drafted>, OffsetError> {
     let floor = Plane::new(Frame::WORLD);
-    with_cx(|cx| draft_faces(b, faces, &floor, UnitVec3::Z, angle, cx))
+    with_cx(|cx| {
+        draft_faces(
+            b,
+            faces,
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
 }
 
 fn assert_solid(what: &str, b: &Brep, want: f64) {

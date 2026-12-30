@@ -46,10 +46,9 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve, recognize};
 
 use super::{
-    Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
-    closed_near, cut_at, enclose, extend, face_curves, grown_reach, growth, nth, open_arc,
-    out_reversed, own_seam, placed, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth,
-    within,
+    Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, closed_near,
+    cut_at, enclose, extend, face_curves, grown_reach, growth, nth, open_arc, out_reversed,
+    own_seam, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth, within,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent};
@@ -381,7 +380,7 @@ fn hull(c: &Curve, a: f64, b: f64) -> Result<Vec<Point3>, LocalError> {
     let mut out = Vec::new();
     let mut t = a;
     while t < b - 0.5 * step {
-        out.extend(box_corners(&enclose(c, t, t + step)?));
+        out.extend(enclose(c, t, t + step)?.corners());
         t += step;
     }
     Ok(out)
@@ -1068,8 +1067,7 @@ fn heal(
             pairs.push((c.seam, c.curve.clone()));
         }
     }
-    let prior = placed(plan);
-    let Some(extended) = extend(work, &pairs, &places.moved, &prior)? else {
+    let Some(extended) = extend(work, &pairs, &places.moved, &*plan)? else {
         return Ok(None);
     };
     if !laid.is_empty() {
@@ -1620,9 +1618,7 @@ fn only_corners(
             .surface_of(nth(&laid.mouth.walls, other.wall)?.face)?
             .clone();
         let around = Extent3d::hull(arc.hull()?).ok_or(LocalDefect::NoBox)?;
-        let Ok(corners) = <[Point3; 8]>::try_from(box_corners(&around)) else {
-            return Err(LocalDefect::NoBox.into());
-        };
+        let corners = around.corners();
         let over = work.extent(&wall, &corners)?;
         let (Some(a), Some(b)) = (arc.stops.first(), arc.stops.last()) else {
             return Err(LocalDefect::Boundary.into());
@@ -1863,9 +1859,7 @@ fn mouth_curve(
     }
     let r = nth(&m.walls, i)?;
     let around = Extent3d::hull(points).ok_or(LocalDefect::NoBox)?;
-    let Ok(corners) = <[Point3; 8]>::try_from(box_corners(&around)) else {
-        return Err(LocalDefect::NoBox.into());
-    };
+    let corners = around.corners();
     let e = bound_use(body, nth(&r.bounds, 0)?)?.edge;
     let pieces = match work.section(e, on, r.face, &corners) {
         Ok(NewCurve::Pieces(p, _)) => p,
@@ -2114,9 +2108,7 @@ fn seam_crossings(
                 work.surface_of(wall)?.clone(),
                 Extent3d::hull(arc.hull()?).ok_or(LocalDefect::NoBox)?,
             );
-            let Ok(corners) = <[Point3; 8]>::try_from(box_corners(&around)) else {
-                return Err(LocalDefect::NoBox.into());
-            };
+            let corners = around.corners();
             let over = work.extent(&wall, &corners)?;
             work.calls += 1;
             let hits = intersect_curve(

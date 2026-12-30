@@ -7,7 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::ThreadId;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{
@@ -32,12 +33,14 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Torus};
 
 use super::Held;
+use super::eaten::{Bounds, eats_flat, judged};
 use super::flat::Flat;
+use super::slide::tests::{Step, enter, with_errors};
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
-    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
-    read_as, surface_pieces, within,
+    Band, Bound, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
+    beyond_fill, bounds_region, changed_uses, held_toward, in_cone, in_tube, keeps_out,
+    misses_boxes, nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam,
+    only_joints, outside_trim, plane_apart, planning, read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
@@ -1147,51 +1150,385 @@ fn the_middle_of_a_curved_rim_can_meet_the_reach() {
     }
 }
 
-/// A cell beside a square face clears its trim for one unit of work a face use. One unit
-/// short is an exhausted budget, never a face that is met.
+/// How many uses, points and faces the walks that say so ([`visits`]) have read, by the thread of the
+/// test that asked for a count ([`counted`]).
+static VISITS: Mutex<Vec<(ThreadId, usize)>> = Mutex::new(Vec::new());
+
+/// A walk of `n` uses, points or faces is made here.
+pub(super) fn visits(n: usize) {
+    let me = std::thread::current().id();
+    let mut all = VISITS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, seen)) = all.iter_mut().find(|(of, _)| *of == me) {
+        *seen += n;
+    }
+}
+
+/// What `f` answers, and how much the walks it makes on this thread read.
+fn counted<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let me = std::thread::current().id();
+    let all = || VISITS.lock().unwrap_or_else(PoisonError::into_inner);
+    all().push((me, 0));
+    let out = f();
+    let mut all = all();
+    let at = all.iter().position(|(of, _)| *of == me).unwrap();
+    (out, all.swap_remove(at).1 as u64)
+}
+
+/// Sets the stop where a test asks for it at the work done so far ([`Step::Charged`]).
+pub(super) fn before_paying(work: &Work<'_, '_>) {
+    if enter(work.stop, Step::Charged(work.budget.used())).is_some() {
+        work.stop.set();
+    }
+}
+
+/// A cell beside a square face clears its trim for the work of reading its uses and its region. A
+/// grant short of that is an exhausted budget, never a face that is met.
 #[test]
 fn a_trim_scan_cut_short_is_exhausted_not_a_contact() {
     let doc = Document::default();
-    let body = scx_make::block(
-        &upright(),
-        [mm(1.0), mm(1.0), mm(1.0)],
+    let body = scx_make::block(&upright(), [mm(1.0); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let top = top_of(&body, 1.0);
+    let cell = Extent3d::hull([Point3::new(2.0, 0.0, 0.5), Point3::new(3.0, 1.0, 1.5)]).unwrap();
+    let run = |limit| trim_read(&body, top, &cell, limit, &Stop::new());
+    let (out, total) = run(u64::MAX);
+    assert!(matches!(out, Ok(true)), "{out:?}");
+    assert!((4..100).contains(&total), "{total}");
+    for limit in 0..total {
+        let (out, _) = run(limit);
+        assert!(ran_out(&out, limit), "{limit}: {out:?}");
+    }
+    // a boundary read before costs what the first read did
+    let (out, used) = run(total);
+    assert!(matches!(out, Ok(true)) && used == total);
+}
+
+/// The face of `body` whose edges are all at height `z`.
+fn top_of(body: &Brep, z: f64) -> FaceId {
+    let mut all = body.faces();
+    all.find(|f| f.uses().all(|u| (u.start().point().z - z).abs() < 1e-12))
+        .unwrap()
+        .id()
+}
+
+/// [`outside_trim`] of `cell` for no more work than `limit`, and the work done.
+fn trim_read(
+    body: &Brep,
+    face: FaceId,
+    cell: &Extent3d,
+    limit: u64,
+    stop: &Stop,
+) -> (Result<bool, LocalError>, u64) {
+    let mut budget = Budget::new(limit);
+    let of = (body.resolution(), body.resolution().xsect().mm());
+    let mut work = planning(body, of, &mut budget, stop, Distances::Automatic);
+    let out = outside_trim(&mut work, face, Held::WORLD, cell);
+    (out, budget.used())
+}
+
+/// A square's side drawn as a spline of 65,536 spans is one use, and is paid for by its length before
+/// the region is read: a short grant and a stop leave the region unread.
+#[test]
+fn a_long_spline_trim_is_paid_for_before_it_is_read() {
+    const SPANS: u32 = 65_536;
+    let doc = Document::default();
+    let block = scx_make::block(&upright(), [mm(1.0); 3], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let top = top_of(&block, 1.0);
+    let mut d = block.into_draft();
+    let face = d.face_mut(top).unwrap();
+    let UseGeom::Pcurve { curve, interval } = &mut face.loops[0].uses[0].geom else {
+        unreachable!()
+    };
+    let ts: Vec<f64> = (0..=SPANS)
+        .map(|k| interval.evaluate(f64::from(k) / f64::from(SPANS)))
+        .collect();
+    let points = ts.iter().map(|&t| curve.point(t)).map(|p| [p.x, p.y]);
+    let points = points.collect();
+    let knots = [vec![ts[0]], ts.clone(), vec![ts[SPANS as usize]]].concat();
+    let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    *curve = Curve2::Nurbs(Arc::new(line));
+    let mut body = d.finish(&doc).unwrap().0;
+    body.shed_cells();
+    let body = body;
+    let seen = || body.face(top).unwrap().uv_box_is_read();
+    assert!(!seen(), "the region is read already");
+    let cell = Extent3d::hull([Point3::new(2.0, 0.0, 0.5), Point3::new(3.0, 1.0, 1.5)]).unwrap();
+    for limit in [0, 3, 4, 1000, 16_000] {
+        let (out, _) = trim_read(&body, top, &cell, limit, &Stop::new());
+        assert!(ran_out(&out, limit) && !seen(), "{limit}: {out:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (out, used) = trim_read(&body, top, &cell, u64::MAX, &stop);
+    assert!(matches!(out, Err(LocalError::Stopped)) && used == 0 && !seen());
+    let (out, cold) = trim_read(&body, top, &cell, u64::MAX, &Stop::new());
+    assert!(matches!(out, Ok(true)) && seen(), "{out:?}");
+    // (a unit is a pass over 16 stored numbers: the poles and the knots, each twice)
+    assert!(cold > u64::from(SPANS) / 4, "{cold}");
+    let (out, warm) = trim_read(&body, top, &cell, u64::MAX, &Stop::new());
+    assert!(matches!(out, Ok(true)) && warm == cold);
+}
+
+/// A flat with many holes round a stepped bore: that it is clear of what fills the bore's narrow part is
+/// read hole by hole, each read paid for before it is made. A grant ends it at the unit it is short
+/// of and a stop at the next one, up to the last hole; and faces of which none has an axis are paid for too.
+#[test]
+fn a_ledge_with_many_loops_is_paid_for_as_it_is_read() {
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = Point2::new;
+    let ring = |x: f64, y: f64, r: f64| vec![Segment::circle(p(x, y), r, Sense::Reversed)];
+    let corners = [p(-50., -50.), p(50., -50.), p(50., 50.), p(-50., 50.)];
+    let square: Vec<_> = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let mut holes = vec![ring(0., 0., 8.)];
+    holes.extend((0..40).map(|i| ring(-40. + 2. * f64::from(i), 30., 0.5)));
+    let layer = |holes, from: f64, to: f64| {
+        let region = Region::new(square.clone(), holes, doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(from), mm(to));
+        scx_make::extrude(&region, &upright(), span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let body = scx_boolean::boolean(
+        &layer(holes, 5., 10.),
+        &layer(vec![ring(0., 0., 5.)], 0., 5.),
+        scx_boolean::BooleanOp::Union,
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;
-    let top = body
-        .faces()
-        .find(|f| f.uses().all(|u| (u.start().point().z - 1.0).abs() < 1e-12))
+    let top = body.face(top_of(&body, 10.)).unwrap();
+    assert_eq!(top.loops().count(), 42);
+    let foot = body.face(top_of(&body, 0.)).unwrap();
+    let wall = (body.faces())
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 5.))
         .unwrap();
-    let uses = top.uses().count() as u64;
-    assert_eq!(uses, 4);
-    let cell = Extent3d::hull([Point3::new(2.0, 0.0, 0.5), Point3::new(3.0, 1.0, 1.5)]).unwrap();
-    let run = |limit| {
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let run = |faces: &[Face<'_>], limit: u64, at: Option<u64>| {
         let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let steps = at.map(|k| (Step::Charged(k), LocalError::Stopped));
+        let (out, seen) = with_errors(&stop, steps.into_iter().collect(), || {
+            let of = (res, res.xsect().mm());
+            let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+            let held: Vec<_> = faces
+                .iter()
+                .map(|f| {
+                    (
+                        *f,
+                        work.held.corners_over(&work.held.face(*f, zone).unwrap()),
+                    )
+                })
+                .collect();
+            counted(|| beyond_fill(&mut work, top, &held, res.xsect().mm()))
+        });
+        (out, budget.used(), seen)
+    };
+    let gone = [wall, wall];
+    let (out, total, seen) = run(&gone, u64::MAX, None);
+    assert!(matches!(out, Ok(true)), "{out:?}");
+    // the flat's rim twice (its records, its edges), the first face for its axis, and of both the
+    // points and the rims
+    let rim = top.uses().count() as u64;
+    let own: u64 = gone.iter().map(|f| f.uses().count() as u64).sum();
+    assert_eq!(seen, 2 * rim + 1 + 16 + 2 * own);
+    let mut heard = Vec::new();
+    for k in 0..total {
+        let (out, _, seen) = run(&gone, k, None);
+        assert!(ran_out(&out, k) && seen <= k, "{k}: {seen}, {out:?}");
+        match run(&gone, u64::MAX, Some(k)) {
+            (Err(LocalError::Stopped), used, seen) => {
+                assert!(used == k && seen <= k, "{k}: {used}, {seen}");
+                heard.push(k);
+            }
+            (out, ..) => assert!(matches!(out, Ok(true)), "{k}: {out:?}"),
+        }
+    }
+    // it is heard before every use of the flat's edges, the last one too
+    assert_eq!(heard.last(), Some(&(total - 1)));
+    assert!(heard.len() as u64 > 2 * rim);
+    // no face with an axis: each is paid for though none tells
+    let flats = vec![foot; 500];
+    assert!(matches!(run(&flats, u64::MAX, None), (Ok(false), 500, 500)));
+    let (out, _, seen) = run(&flats, 300, None);
+    assert!(ran_out(&out, 300) && seen == 300);
+    assert!(matches!(
+        run(&flats, u64::MAX, Some(499)),
+        (Err(LocalError::Stopped), 499, 499)
+    ));
+}
+
+/// The region a flat face of the made body bounds is read on the deletion's grant: its loop, its
+/// uses and the pieces, any shorter grant spent and a stop set by then told.
+#[test]
+fn the_region_a_flat_bounds_is_read_on_the_grant() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let f = body.faces().next().unwrap().id();
+    let run = |limit, set: bool| {
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if set {
+            stop.set();
+        }
         let res = doc.resolution();
-        let mut work = planning(
-            &body,
-            (res, res.xsect().mm()),
-            &mut budget,
-            &stop,
-            Distances::Automatic,
-        );
-        let out = outside_trim(&mut work, top.id(), Held::WORLD, &cell);
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let out = bounds_region(&mut work, &body, f);
         (out, budget.used())
     };
-    let (out, _) = run(uses - 1);
-    assert!(
-        matches!(
-            out,
-            Err(LocalError::Defect(LocalDefect::Curve(
-                CurveError::Exhausted(x)
-            ))) if x.limit == uses - 1
-        ),
-        "{out:?}"
-    );
-    let (out, used) = run(uses);
-    assert!(matches!(out, Ok(true)), "{out:?}");
-    assert_eq!(used, uses);
+    let (out, full) = run(u64::MAX, false);
+    assert!(matches!(out, Ok(Bounds::Region)), "{out:?}");
+    assert_eq!(full, 1 + 4 + 4);
+    for limit in 0..full {
+        let (out, _) = run(limit, false);
+        assert!(ran_out(&out, limit), "{limit}: {out:?}");
+    }
+    let (out, used) = run(full, true);
+    assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+    assert_eq!(used, 0);
+}
+
+/// A rail on splines marks its flat at the first arc, the arcs' records not held to each other,
+/// whether they are equal or part at the last pole. One circle in two arcs is still held to the new
+/// rail, and a flat it leaves more of is not marked.
+#[test]
+fn a_rail_on_splines_marks_its_flat_unread() {
+    let doc = Document::default();
+    let round = scx_make::cylinder(&upright(), mm(10.0), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let foot = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } if c.frame().origin().z.abs() < 1e-9 => Some((e.id(), *interval)),
+        _ => None,
+    };
+    let (rim, whole) = round.edges().find_map(|e| foot(&e)).unwrap();
+    let mut d = round.edit();
+    d.split_edge_at(rim, &[whole.mid()]).unwrap();
+    let arcs = d.finish(&doc).unwrap().0;
+    // Each arc on a record of its own, the second's last pole `off` out.
+    let splined = |off: f64| {
+        let mut d = arcs.edit();
+        let mut faces = BTreeSet::new();
+        for (k, e) in arcs.edges().filter(|e| foot(e).is_some()).enumerate() {
+            let Curve::Nurbs(n) = clamped_circle(0.0) else {
+                unreachable!()
+            };
+            let mut poles = n.points().to_vec();
+            if k == 1 {
+                poles.last_mut().unwrap()[0] += off;
+            }
+            let weights = n.weights().map(<[f64]>::to_vec);
+            let n = NurbsCurve::new(
+                KnotVector::new(2, n.knots().to_vec()).unwrap(),
+                poles,
+                weights,
+            )
+            .unwrap();
+            // The spline runs the circle's way round, from the same point.
+            let low = e.ends().map(|v| arcs.vertex(v).unwrap().point().x)[0] > 0.0;
+            let interval = if low { [0.0, 0.5] } else { [0.5, 1.0] };
+            d.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(n.into()),
+                interval: Extent1d::new(interval[0], interval[1]).unwrap(),
+            };
+            faces.extend(e.fins().map(|f| f.face));
+        }
+        for f in faces {
+            d.write_pcurves(f, &doc).unwrap();
+        }
+        d.finish(&doc).unwrap().0
+    };
+    let wider = Curve::Circle(Circle::new(upright(), mm(12.0), Sense::Forward).unwrap());
+    for (name, body, used, marks) in [
+        ("one circle", arcs.clone(), 2, false),
+        ("equal records", splined(0.0), 1, true),
+        ("last pole", splined(0.5_f64 / 536_870_912.0), 1, true),
+    ] {
+        let f = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| u.start().point().z.abs() < 1e-9)
+            })
+            .unwrap();
+        let bounds: Vec<Bound> = f.record().loops[0]
+            .uses
+            .iter()
+            .enumerate()
+            .map(|(pos, u)| {
+                let [from, to] = body.edge(u.edge).unwrap().ends();
+                Bound {
+                    face: f.id(),
+                    lp: 0,
+                    pos,
+                    sense: u.sense,
+                    from,
+                    to,
+                }
+            })
+            .collect();
+        assert_eq!(bounds.len(), 2, "{name}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = doc.resolution();
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let mut plan = Plan::default();
+        eats_flat(&mut work, (&bounds[0], &bounds[1..]), &wider, &mut plan).unwrap();
+        assert_eq!(plan.rings.contains(&f.id()), marks, "{name}");
+        assert_eq!(budget.used(), used, "{name}");
+    }
+}
+
+/// A stop set while the region is made ends the deletion, whether its loops hold or not.
+#[test]
+fn a_stop_set_while_a_region_is_made_is_told_before_its_answer() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let square = |far: f64| {
+        let at = [[0.0, 0.0], [far, 0.0], [far, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+        let side = |i: usize| scx_planar::Segment::line(at[i], at[(i + 1) % 4]);
+        (0..4).map(side).collect::<Vec<_>>()
+    };
+    for (hole, says) in [(2.0, Bounds::Crossed), (0.0, Bounds::Region)] {
+        for set in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let at = (res, res.xsect().mm());
+            let work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+            let holes = if hole > 0.0 {
+                vec![square(hole)]
+            } else {
+                vec![]
+            };
+            let out = judged(&work, || {
+                let made = scx_planar::Region::drawn(square(4.0), holes, res);
+                assert_eq!(made.is_ok(), says == Bounds::Region);
+                if set {
+                    stop.set();
+                }
+                made
+            });
+            if set {
+                assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+            } else {
+                assert!(matches!(out, Ok(b) if b == says), "{out:?}");
+            }
+        }
+    }
 }
 
 /// Whether `out` says that `limit` units of work ran out.
@@ -3572,7 +3909,7 @@ fn met_on(
         .into_iter()
         .collect();
     let corners = work.work_box(&BTreeSet::new()).unwrap();
-    let prior = apart
+    let prior: BTreeMap<_, _> = apart
         .iter()
         .map(|(from, to)| {
             let mut all = body.vertices();
@@ -4578,4 +4915,73 @@ fn groups_taken_off_in_turn_keep_what_each_says() {
         let said = said.filter(|w| w.kind == WarningKind::FeatureRemoved { how });
         assert_eq!(said.count(), 1, "{:?}", done.report.warnings);
     }
+}
+
+/// PF10639. Every plane a flat heal is held against is paid for by itself, whether the heal keeps to
+/// one side of it or not: each edge, use and control point read. A grant one short of the last plane
+/// is spent, and a stop in its walk is heard.
+#[test]
+fn each_plane_a_heal_is_held_against_is_paid_for() {
+    use super::slide::tests::{Step, with_errors};
+    let doc = Document::default();
+    let up = |r: f64, h: f64| Frame::new(Point3::new(r, r, h), Vec3::Z, Vec3::X).unwrap();
+    let mut cx = PlainCx::new();
+    let block = scx_make::block(&up(0.0, 0.0), [mm(10.0); 3], &mut cx.cx(&doc)).unwrap();
+    let rod = scx_make::cylinder(&up(5.0, -1.0), mm(2.0), mm(12.0), &mut cx.cx(&doc)).unwrap();
+    let op = scx_boolean::BooleanOp::Subtract;
+    let flat = scx_boolean::boolean(&block.body, &rod.body, op, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| -> Vec<FaceId> {
+        let round = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        b.faces().filter(round).map(Face::id).collect()
+    };
+    let gone = wall(&flat);
+    assert_eq!(gone.len(), 1);
+    let net = scx_bodyq::nurbs_twin_of(&flat, &gone).unwrap().body;
+    let mut costs = Vec::new();
+    for body in [&flat, &net] {
+        // Four sides clear of the hole, and the two ends it opens in.
+        let planes: Vec<FaceId> = body
+            .faces()
+            .map(Face::id)
+            .filter(|f| !gone.contains(f))
+            .collect();
+        assert_eq!(planes.len(), 6);
+        let run = |rounds: usize, limit: u64, at: Option<u64>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let steps = at.map(|k| (Step::Paid(k), LocalError::Stopped));
+            let out = with_errors(&stop, steps.into_iter().collect(), || {
+                let res = doc.resolution();
+                let of = (res, res.xsect().mm());
+                let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+                let tips = [Point3::new(5.0, 5.0, 5.0)];
+                let mut clear = 0;
+                for &f in planes.iter().cycle().take(6 * rounds) {
+                    clear += usize::from(plane_apart(&mut work, f, &gone, &tips, 1e-6)?);
+                }
+                Ok::<_, LocalError>(clear)
+            });
+            (out, budget.used())
+        };
+        let (out, once) = run(1, u64::MAX, None);
+        assert_eq!(out.unwrap(), 4);
+        assert_eq!(once % 6, 0, "every plane costs the same");
+        for rounds in [2, 5, 20] {
+            let (out, full) = run(rounds, u64::MAX, None);
+            assert_eq!((out.unwrap(), full), (4 * rounds, once * rounds as u64));
+            assert!(run(rounds, full, None).0.is_ok());
+            for limit in [0, full / 2, full - once / 6, full - 1] {
+                assert!(run(rounds, limit, None).0.unwrap_err().spent(), "{limit}");
+            }
+            let (out, used) = run(rounds, u64::MAX, Some(full - 1));
+            assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+            assert_eq!(used, full - 1);
+        }
+        costs.push(once);
+    }
+    assert!(
+        costs[1] > costs[0],
+        "the net's points are paid for: {costs:?}"
+    );
 }

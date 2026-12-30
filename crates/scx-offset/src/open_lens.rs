@@ -56,7 +56,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, PcurveWriteError, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -515,11 +515,13 @@ fn turn_from(t: f64, from: f64, turn: f64) -> f64 {
 /// [`OffsetUnsupported::TopologyChanges`] naming a parting lens's three faces where its
 /// shape is not one this rewires (the face-by-face offset refuses it so too);
 /// [`OffsetDefect::Pcurve`] or [`OffsetDefect::Finish`] where the rewired faces' pcurves or
-/// the body cannot be written.
+/// the body cannot be written; [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] in the
+/// merge of a lens's ends or the fit of a pcurve, both charged to `budget`, the caller's own.
 pub(crate) fn rewired(
     body: &Brep,
     open: &BTreeSet<FaceId>,
     thickness: Length,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     if thickness.mm() >= 0.0 || open.is_empty() {
@@ -533,17 +535,22 @@ pub(crate) fn rewired(
     let mut draft = body.edit();
     let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
     for lens in &found {
-        changed.extend(rewire(&mut draft, body, lens, tol).ok_or_else(|| {
+        let mut halt = Ok(());
+        let made = rewire(&mut draft, body, lens, tol, &mut || {
+            halt = look(budget, cx.stop);
+            halt.is_ok().then_some(())
+        });
+        halt?;
+        changed.extend(made.ok_or_else(|| {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: vec![lens.open, lens.round, lens.column],
                 cause: None,
             })
         })?);
     }
-    let mut budget = cx.budget();
     for lens in &found {
         for f in [lens.open, lens.round, lens.column] {
-            write_rewired(&mut draft, f, &changed, cx, &mut budget).ok_or_else(|| {
+            write_rewired(&mut draft, f, &changed, cx, budget).ok_or_else(|| {
                 OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                     faces: vec![lens.open, lens.round, lens.column],
                     cause: None,
@@ -555,6 +562,12 @@ pub(crate) fn rewired(
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     Ok(Some(made))
+}
+
+/// One unit, after a look at the stop.
+fn look(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
 }
 
 /// Writes the pcurves of rewired face `f`: exact where every use has one. A use with none
@@ -595,7 +608,11 @@ fn write_rewired(
         cx.stop,
     ) {
         Ok(done) => done,
-        Err(e) => return Some(Err(pcurve(e))),
+        Err(e) => {
+            return Some(Err(
+                OffsetError::of_spent(e.kind()).unwrap_or_else(|| pcurve(e))
+            ));
+        }
     };
     if fitted.iter().any(|u| !u.proved || u.raise.is_some()) {
         return None;
@@ -707,8 +724,14 @@ impl Chain {
 
 /// One lens rewired in `draft` (module docs), with the two edges whose curves it changed (the
 /// line run on, the column's last edge run round); `None` where its shape is not one this
-/// builds.
-fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Option<[EdgeId; 2]> {
+/// builds. `look` is asked before the vertex merged and before each run of a crossing read there.
+fn rewire(
+    draft: &mut scx_brep::Draft,
+    body: &Brep,
+    lens: &Lens,
+    tol: f64,
+    look: &mut impl FnMut() -> Option<()>,
+) -> Option<[EdgeId; 2]> {
     let [a, b] = lens.ends;
     let Chain {
         tangent: [la, lb],
@@ -849,7 +872,7 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
     })?;
     draft.remove_edge(e)?;
     draft.merge_edge(lb, la)?;
-    draft.merge_vertex(b, a)?;
+    (draft.merge_vertices(&[b], a, &mut || look().ok_or(())).ok())??;
     Some([la, last])
 }
 
@@ -902,5 +925,71 @@ mod tests {
             Cone::new(lean.unwrap(), Length::from_mm(4.0), 0.1, Sense::Forward).unwrap(),
         );
         assert!(column_radii(&c, open, [0.0, -1.0], wall, tol).is_none());
+    }
+
+    /// The merge of a lens's ends is on the caller's balance: a unit, and one for each run of another
+    /// point brought, left there where it ends well, a unit short, or at a stop.
+    #[test]
+    fn a_lens_is_paid_from_the_callers_balance() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        const SPENT: u64 = 700;
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        // a box, its top edge at y = 7.15 rounded 3.3, and a boss across the round's edge on the top
+        let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let size = [23.9, 14.3, 11.0].map(mm);
+        let block = scx_make::block(&at(11.2, -7.15, 0.0), size, &mut cx).unwrap();
+        let on = |p: Point3| (p.z - 11.0).abs() < 1e-9 && (p.y - 7.15).abs() < 1e-9;
+        let rim = |e: &scx_brep::Edge<'_>| on(e.start().point()) && on(e.end().point());
+        let ask = scx_blend::BlendAsk {
+            edges: vec![block.body.edges().find(rim).unwrap().id()],
+            size: scx_blend::Size::Radius(mm(3.3)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let round = scx_blend::blend(&block.body, &[ask], &mut cx).unwrap();
+        let boss = scx_make::cylinder(&at(16.5, 0.0, 10.5), mm(4.3), mm(9.3), &mut cx).unwrap();
+        let body = boolean(&round.done.body, &boss.body, BooleanOp::Union, &mut cx).unwrap();
+        let body = body.body;
+        let flat = |f: &scx_brep::Face<'_>| {
+            matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5
+                && (p.frame().origin().z - 11.0).abs() < 1e-9)
+        };
+        let open = BTreeSet::from([body.faces().find(flat).unwrap().id()]);
+        let wall = mm(-1.1);
+        let [lens] = lenses(&body, &open, wall, &cx)[..] else {
+            unreachable!("one lens")
+        };
+
+        let run = |i: u32| {
+            let wall = |x: f64, r: f64| Cylinder::new(at(x, 0.0, 0.0), mm(r), Sense::Forward);
+            let walls = [wall(0.0, 5.0).unwrap(), wall(f64::from(i), 4.0).unwrap()];
+            scx_brep::CrossingRun::new(Point3::new(1.0, 2.0, 3.0), walls, mm(1e-4)).unwrap()
+        };
+        for runs in [0, 1000] {
+            let mut d = body.edit();
+            for v in lens.ends {
+                let runs = (1..=runs).map(run).collect();
+                d.vertex_mut(v).unwrap().set_crossing_runs(runs);
+            }
+            let body = d.finish(&doc).unwrap().0;
+            let units = 1 + u64::from(runs);
+            let mut made = |grant: u64, stop: &Stop| {
+                let mut left = Budget::new(grant);
+                left.record(SPENT);
+                let cx = own.cx_stopping(&doc, stop);
+                let got = rewired(&body, &open, wall, &mut left, &cx);
+                (got.map(|b| b.is_some()), left.used() - SPENT)
+            };
+            let (free, set) = (Stop::new(), Stop::new());
+            set.set();
+            assert_eq!(made(SPENT + units, &free), (Ok(true), units));
+            let short = made(SPENT + units - 1, &free);
+            assert_eq!(short, (Err(OffsetError::Exhausted), units));
+            let (ended, took) = made(u64::MAX, &set);
+            assert!(!matches!(ended, Ok(true)) && took == 0, "{ended:?}");
+        }
     }
 }

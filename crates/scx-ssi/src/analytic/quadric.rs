@@ -75,9 +75,19 @@ use super::crossing;
 use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
+/// What a closed form's answer is, besides the answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Told {
+    /// That of two cylinders given as the ellipses that cross in two nodes, and by no other route.
+    pub(super) nodes: bool,
+    /// That of a ring torus and a cylinder with a thin lens read as one touch, whose place against
+    /// the faces' sides was asked at five places of it (`ring_rod`).
+    pub(super) sides: bool,
+}
+
 /// Two curved surfaces off one axis (module docs), `ra` and `rb` their revolutions and
-/// `clip` their extents: `General` for every other pair. `nodes` is set where the answer is that of
-/// two cylinders given as the ellipses that cross in two nodes, and by no other route.
+/// `clip` their extents: `General` for every other pair. `told` is set to what the answer is besides
+/// ([`Told`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair, its extents, how it is read and what it was given as"
@@ -90,7 +100,7 @@ pub(super) fn pair(
     tol: f64,
     zone: f64,
     lens: ThinLens,
-    nodes: &mut bool,
+    told: &mut Told,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
         return answer;
@@ -115,6 +125,10 @@ pub(super) fn pair(
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {
         return answer;
     }
+    if let Some((answer, sampled)) = super::ring_rod::touch(ra, rb, clip, tol, zone, lens) {
+        told.sides = sampled;
+        return answer;
+    }
     if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol) {
         return answer;
     }
@@ -130,7 +144,7 @@ pub(super) fn pair(
             })
         }
         (Surface::Cylinder(_), Surface::Cylinder(_)) => {
-            cylinders((a, ae), [ra, rb], clip, tol, nodes)
+            cylinders((a, ae), [ra, rb], clip, tol, &mut told.nodes)
         }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {

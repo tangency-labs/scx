@@ -61,7 +61,7 @@ impl Across {
             // record of the rim and a zone.
             HeldBy::Box(b) => {
                 let by = (Ivl::from(read.at.rim.max(read.at.ends)) + zone).hi;
-                let corners = super::box_corners(&b);
+                let corners = b.corners();
                 let at = corners.into_iter().map(|p| self.at(p, by));
                 (at.reduce(Ivl::hull), Ivl::from(0.0))
             }

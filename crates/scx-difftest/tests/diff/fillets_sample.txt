@@ -5,7 +5,7 @@
 15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections differs=1e-4
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
-24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=NurbsEdgeFoot
+24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=TraceMargin
 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 built - pin=built -
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 built - pin=built -
 31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -

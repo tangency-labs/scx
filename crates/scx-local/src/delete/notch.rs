@@ -25,7 +25,7 @@ use super::{
     Approach, Arc, BTreeMap, BTreeSet, Brep, Contact, Curve, EdgeShape, EdgeUse, Extent1d, FaceId,
     FaceSide, Ins, Ivl, Length, LocalDefect, LocalError, NewCurve, NewLoop, Plan, Point3, Reach,
     Run, Sense, Surface, Vec3, Work, absent, bound_use, circle_along, collapse_runs, exact, extend,
-    from_on, mouths, nth, out_reversed, outer_loop, placed, run_parameters,
+    from_on, mouths, nth, out_reversed, outer_loop, run_parameters,
 };
 
 /// One step of a walk over a loop's uses, a rim's parts or a vertex's
@@ -216,9 +216,7 @@ fn rim(
     let Some(bx) = work.held.face(recess, work.res.zone().mm()) else {
         return Ok(None);
     };
-    let Ok(corners) = <[Point3; 8]>::try_from(work.held.corners(&bx)) else {
-        return Ok(None);
-    };
+    let corners = work.held.corners(&bx);
     let NewCurve::Pieces(pc, _) = work.section(*nth(old, 0)?, top, cut, &corners)? else {
         return Ok(None);
     };
@@ -656,7 +654,7 @@ pub(super) fn close(
         };
         seams.push((id, curve.clone()));
     }
-    let Some(run) = extend(work, &seams, &moved, &placed(plan))? else {
+    let Some(run) = extend(work, &seams, &moved, &*plan)? else {
         return Ok(None);
     };
     changed.extend(run);

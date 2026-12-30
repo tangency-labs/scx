@@ -23,7 +23,6 @@ use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error, Param};
 use scx_planar::{CurveRegion, Segment, regions_in_frame, regions_in_frame_paid};
 
-use crate::build::MAX_BOUNDS;
 use crate::curves::{self, Bound, MAX_CURVES};
 use crate::geom::bounded::Drawn;
 use crate::geom::{frame, point, vec};
@@ -35,6 +34,10 @@ use super::tree::Count;
 
 /// The most loops an area is read with: they are nested two by two.
 pub(crate) const MAX_LOOPS: usize = 2_000;
+/// The most bounds an area may list. Far more than [`MAX_LOOPS`], as not every bound is a loop here
+/// (a curve of the boundary, one vertex): a face of a body may list more
+/// ([`MAX_BOUNDS`](crate::MAX_BOUNDS)), an area gains nothing by it.
+const MAX_LISTED: usize = 10_000;
 
 /// The sine of the least angle between a direction and a plane it leads out of.
 const ALONG: f64 = 1e-9;
@@ -256,11 +259,11 @@ fn of_loop(
     Ok(())
 }
 
-/// The references of the list at `index` of `#id`, of no more than a face may list.
+/// The references of the list at `index` of `#id`, of no more than [`MAX_LISTED`].
 fn listed(id: u64, p: &[Param], index: usize, count: &mut Count<'_>) -> Result<Vec<u64>, P21Error> {
     let own = p.get(index).and_then(Param::as_list).map_or(0, <[_]>::len);
-    if own > MAX_BOUNDS {
-        return Err(too_many(id, Counted::Bounds, own, MAX_BOUNDS));
+    if own > MAX_LISTED {
+        return Err(too_many(id, Counted::Bounds, own, MAX_LISTED));
     }
     count.list(id, own)?;
     refs_while(id, p, index, || count.go_on())

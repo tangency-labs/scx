@@ -20,7 +20,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetUnsupported, direct, offset_faces};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -315,6 +315,434 @@ fn a_round_goes_with_what_a_second_pick_takes_of_its_wall() {
     let side = flat(&half, 1, 40., |_| true);
     let asks = [(top(&half), 7.), (side, 17.)];
     refused("far side", &half, &asks, "TopologyChanges");
+}
+
+/// #1394: the riser meets the wall x = 40 halfway along the round, at y = 20.
+fn step(k: f64, ledge: f64) -> Brep {
+    let high = block([0.; 3], [40., 40., 24.]);
+    let plane = Frame::new(
+        Point3::new(-60., 20. - 100. * k, 20.),
+        Vec3::Z,
+        Vec3::new(1., k, 0.),
+    )
+    .unwrap();
+    let cut = run(|cx| scx_make::block(&plane, [200., 100., 50.].map(mm), cx)).unwrap();
+    let stepped = op(&high, &cut.body, BooleanOp::Subtract);
+    let boss = block([40., 15., ledge - 10.], [48., 25., ledge]);
+    rounded(&joined(&[stepped, boss]), 40., ledge, 2.)
+}
+
+/// Check both ends of the surviving round as well as its contribution to the volume.
+fn backed(b: &Brep, asks: &[(FaceId, Length)], plain: f64, (lo, hi): (f64, f64)) {
+    let want = plain + fill((hi - lo).max(0.));
+    for proofs in MODES {
+        let how = format!("{proofs:?} {asks:?}, want {want}");
+        let made = under(proofs, |cx| offset_faces(b, asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{how}: {e:?}"));
+        let out = &made.body;
+        let full = under(proofs, |cx| {
+            scx_check::check(out, cx, scx_check::Scope::Full)
+        })
+        .unwrap();
+        assert!(
+            full.is_clean() && full.class == scx_check::Class::Solid,
+            "{how}: {full:?}"
+        );
+        let v = volume(out);
+        assert!((v - want).abs() < 1e-6, "{how}: got {v}");
+        if hi <= lo {
+            assert!(
+                out.faces()
+                    .all(|f| matches!(f.surface(), Surface::Plane(_))),
+                "{how}"
+            );
+            assert!(
+                made.warnings().iter().any(|w| {
+                    matches!(w.kind, WarningKind::FaceUsedUp { .. })
+                        && w.entity == scx_brep::Entity::Face(round(b))
+                }),
+                "{how}"
+            );
+        } else {
+            let face = out.face(round(out)).unwrap();
+            let ys = face.uses().map(|u| u.start().point().y);
+            let (a, z) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), y| {
+                (a.min(y), z.max(y))
+            });
+            assert!(
+                (a - lo).abs() < 1e-6 && (z - hi).abs() < 1e-6,
+                "{how}: {a}..{z}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slanted_riser_takes_the_round_up_to_its_new_edge() {
+    for k in [-0.1, 0.1, 0.01, 0.] {
+        for (ledge, down, retreats) in [(17.5, 3., &[3.][..]), (15., 7., &[1., 6.][..])] {
+            let b = step(k, ledge);
+            let low = (top(&b), mm(-down));
+            let riser = b
+                .faces()
+                .find(|f| {
+                    f.uses().all(|u| {
+                        let p = u.start().point();
+                        (p.y - 20. - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                    })
+                })
+                .unwrap()
+                .id();
+            // A normal offset d moves the intersection along the wall by d sqrt(1 + k²).
+            let plain = |shift| {
+                let area = 800. * (1. - k) - 40. * shift;
+                1600. * (20. - down) + (4. + down) * area + 800.
+            };
+            backed(&b, &[low], plain(0.), (15., 20.));
+            for &d in retreats {
+                let shift = d * (1. + k * k).sqrt();
+                let side = (riser, mm(-d));
+                for asks in [[low, side], [side, low]] {
+                    backed(&b, &asks, plain(shift), (15., 20. - shift));
+                }
+            }
+        }
+    }
+}
+
+/// A third face that moves with the two, the block's front or its back, says nothing of the
+/// round: it ends at the riser's new edge as without it, whichever is picked first.
+#[test]
+fn a_slanted_riser_takes_the_round_beside_a_third_pick_too() {
+    for k in [-0.1, 0.1] {
+        let b = step(k, 15.);
+        let riser = b
+            .faces()
+            .find(|f| {
+                f.uses().all(|u| {
+                    let p = u.start().point();
+                    (p.y - 20. - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let (low, side) = ((top(&b), mm(-7.)), (riser, mm(-1.)));
+        let shift = (1. + k * k).sqrt();
+        for (y, front) in [(0., 5.), (40., 0.)] {
+            let third = (flat(&b, 1, y, |_| true), mm(-5.));
+            // the low top at 13, the high strip from the front to the riser
+            let high = 800. * (1. - k) - 40. * (shift + front);
+            let plain = 40. * 35. * 13. + 11. * high + 800.;
+            for asks in [
+                [low, side, third],
+                [third, low, side],
+                [side, third, low],
+                [third, side, low],
+            ] {
+                backed(&b, &asks, plain, (15., 20. - shift));
+            }
+        }
+    }
+}
+
+/// A block 40 x 60 under two slanted planes through y = 22 and y = 38 at the wall x = 40, what
+/// is between them (`ridge`) or outside them 24 high and the rest 20, over a boss from y = 10 to
+/// 50 whose round ends at 17.
+fn two_risers([ka, kb]: [f64; 2], ridge: bool) -> Brep {
+    let side = |y: f64, k: f64, up: f64| {
+        let along = Vec3::new(1., k, 0.) * up;
+        let x = if up > 0. { -60. } else { 140. };
+        let at = Point3::new(x, y + k * (x - 40.), 20.);
+        let f = Frame::new(at, Vec3::Z, along).unwrap();
+        run(|cx| scx_make::block(&f, [200., 100., 50.].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let high = block([0.; 3], [40., 60., 24.]);
+    let cut = |b: &Brep, t: &Brep| op(b, t, BooleanOp::Subtract);
+    let stepped = if ridge {
+        cut(&cut(&high, &side(22., ka, -1.)), &side(38., kb, 1.))
+    } else {
+        let between = op(
+            &side(22., ka, 1.),
+            &side(38., kb, -1.),
+            BooleanOp::Intersect,
+        );
+        cut(&high, &between)
+    };
+    let boss = block([40., 10., 5.], [48., 50., 15.]);
+    rounded(&joined(&[stepped, boss]), 40., 15., 2.)
+}
+
+/// Two slanted risers that move by different distances, with the low ends beside them: the round
+/// keeps what the high part still backs, and the order of the picks changes neither the body nor
+/// what is said of it.
+#[test]
+fn two_slanted_risers_have_no_order() {
+    for ks in [[0.1, -0.1], [0.1, 0.1], [-0.05, 0.1]] {
+        for ridge in [true, false] {
+            let b = two_risers(ks, ridge);
+            let riser = |y: f64, k: f64| {
+                b.faces()
+                    .find(|f| {
+                        f.uses().all(|u| {
+                            let p = u.start().point();
+                            (p.y - y - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                        })
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let mut asks = vec![(riser(22., ks[0]), mm(-1.)), (riser(38., ks[1]), mm(-3.))];
+            let lows = b
+                .faces()
+                .filter(|f| f.uses().all(|u| (u.start().point().z - 20.).abs() < 1e-9));
+            asks.extend(lows.map(|f| (f.id(), mm(-7.))));
+            assert_eq!(asks.len(), if ridge { 4 } else { 3 });
+            let way = if ridge { 1. } else { -1. };
+            let [sa, sb] = [(ks[0], 1.), (ks[1], 3.)].map(|(k, d)| d * (1. + k * k).sqrt());
+            let (lo, hi) = (22. + way * sa, 38. - way * sb);
+            let between = 40. * (hi - lo) - 800. * (ks[1] - ks[0]);
+            let (high, runs) = if ridge {
+                (between, vec![(lo, hi)])
+            } else {
+                (2400. - between, vec![(10., lo), (hi, 50.)])
+            };
+            let left: f64 = runs.iter().map(|(a, z)| z - a).sum();
+            let want = 2400. * 13. + 11. * high + 3200. + fill(left);
+            let n = asks.len();
+            for proofs in MODES {
+                let mut first: Option<String> = None;
+                for turn in 0..2 * n {
+                    let mut picks = asks.clone();
+                    picks.rotate_left(turn % n);
+                    if turn >= n {
+                        picks.reverse();
+                    }
+                    let how = format!("{ks:?}, ridge {ridge}, {proofs:?}, {picks:?}");
+                    let made = under(proofs, |cx| offset_faces(&b, &picks, Join::Extend, cx))
+                        .unwrap_or_else(|e| panic!("{how}: {e:?}"));
+                    let full = under(proofs, |cx| {
+                        scx_check::check(&made.body, cx, scx_check::Scope::Full)
+                    })
+                    .unwrap();
+                    assert!(full.is_clean(), "{how}: {full:?}");
+                    let v = volume(&made.body);
+                    assert!((v - want).abs() < 1e-6, "{how}: {v} for {want}");
+                    let mut found: Vec<(f64, f64)> = made
+                        .body
+                        .faces()
+                        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+                        .map(|f| {
+                            f.uses()
+                                .map(|u| u.start().point().y)
+                                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), y| {
+                                    (a.min(y), z.max(y))
+                                })
+                        })
+                        .collect();
+                    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(found.len(), runs.len(), "{how}: {found:?}");
+                    for (f, r) in found.iter().zip(&runs) {
+                        let off = (f.0 - r.0).abs().max((f.1 - r.1).abs());
+                        assert!(off < 1e-6, "{how}: {found:?} for {runs:?}");
+                    }
+                    let faces: Vec<_> = made.body.faces().map(scx_brep::Face::id).collect();
+                    let told = format!("{faces:?} {:?} {:?}", made.changes.faces, made.warnings());
+                    assert_eq!(first.get_or_insert_with(|| told.clone()), &told, "{how}");
+                }
+            }
+        }
+    }
+}
+
+/// The riser of [`two_risers`] through `y` at the wall x = 40, slanted by `k`.
+fn riser_at(b: &Brep, y: f64, k: f64) -> FaceId {
+    b.faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                let p = u.start().point();
+                (p.y - y - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+            })
+        })
+        .unwrap()
+        .id()
+}
+
+/// The two low tops of [`two_risers`] with the ridge between them, the one at y = 0 first.
+fn two_lows(b: &Brep) -> [FaceId; 2] {
+    let low = |y: f64| flat(b, 2, 20., |p| (p.y - y).abs() < 39.);
+    [low(0.), low(60.)]
+}
+
+/// The offset of `asks`, in both modes and listed both ways: the volume, or the error.
+fn both_ways(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Result<f64, OffsetError>)> {
+    let mut out = Vec::new();
+    for proofs in MODES {
+        for back in [false, true] {
+            let mut picks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(-d))).collect();
+            if back {
+                picks.reverse();
+            }
+            let how = format!("{proofs:?} {picks:?}");
+            let made = under(proofs, |cx| {
+                let made = offset_faces(b, &picks, Join::Extend, cx)?;
+                let full = scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap();
+                assert!(full.is_clean(), "{how}: {full:?}");
+                Ok(volume(&made.body))
+            });
+            out.push((how, made));
+        }
+    }
+    out
+}
+
+/// Two risers that meet use up the ridge between them, and the low tops beside it are one face
+/// before they go down: it goes down once. So it does where the ridge is thinner than 1e-5. One of
+/// exactly 1e-5 stays: that body is not made yet, and is refused rather than made without it.
+#[test]
+fn two_tops_that_become_one_go_down_once() {
+    let b = two_risers([0.1, 0.1], true);
+    let lows = two_lows(&b);
+    let (ra, rb) = (riser_at(&b, 22., 0.1), riser_at(&b, 38., 0.1));
+    let q = 1.01_f64.sqrt();
+    let to_leave = |thick: f64| (16. / q - thick) / 2.;
+    let thin = to_leave(0.5e-5);
+    for (da, db) in [
+        (1., 3.),
+        (7.9, 8.),
+        (thin, thin),
+        (8. / q, 8. / q),
+        (8., 8.),
+        (10., 15.),
+    ] {
+        // What is left of the ridge along the wall, which carries that much of the round.
+        let w = (16. - q * (da + db)).max(0.);
+        let w = if w < 1e-5 { 0. } else { w };
+        let want = 2400. * 13. + 3200. + 440. * w + fill(w);
+        for (how, made) in both_ways(&b, &[(ra, da), (rb, db), (lows[0], 7.), (lows[1], 7.)]) {
+            let v = made.unwrap_or_else(|e| panic!("{how}: {e:?}"));
+            assert!((v - want).abs() < 1e-6, "{how}: {v} for {want}");
+        }
+    }
+    let least = to_leave(1e-5);
+    for (how, made) in both_ways(
+        &b,
+        &[(ra, least), (rb, least), (lows[0], 7.), (lows[1], 7.)],
+    ) {
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "{how}: {made:?}"
+        );
+    }
+}
+
+/// Where the two tops become one and are not both to go equally far, that face has no one
+/// distance: refused, by the names of the two, one of them not picked among the cases.
+#[test]
+fn two_tops_that_become_one_do_not_go_two_ways() {
+    let b = two_risers([0.1, 0.1], true);
+    let lows = two_lows(&b);
+    let (ra, rb) = (riser_at(&b, 22., 0.1), riser_at(&b, 38., 0.1));
+    for (da, db) in [(8., 8.), (10., 15.)] {
+        for downs in [
+            &[(lows[0], 7.), (lows[1], 5.)][..],
+            &[(lows[0], 5.), (lows[1], 7.)],
+            &[(lows[0], 7.)],
+            &[(lows[1], 7.)],
+        ] {
+            let asks = [&[(ra, da), (rb, db)], downs].concat();
+            for (how, made) in both_ways(&b, &asks) {
+                let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces, ..
+                })) = made
+                else {
+                    panic!("{how}: {made:?}");
+                };
+                assert!(lows.iter().all(|l| faces.contains(l)), "{how}: {faces:?}");
+            }
+        }
+    }
+}
+
+/// A face listed twice is refused as that, whichever distance comes first and whether they agree.
+#[test]
+fn a_face_asked_for_twice_is_refused_before_the_request_is_split() {
+    // With risers square to the wall, or none picked, every pick is square to its walls, and each
+    // went as often as it was listed.
+    for (k, risers) in [(0.1, true), (0.1, false), (0., true), (0., false)] {
+        let b = two_risers([k, k], true);
+        let lows = two_lows(&b);
+        let (ra, rb) = (riser_at(&b, 22., k), riser_at(&b, 38., k));
+        let mut asks = vec![(lows[0], 7.), (lows[1], 7.)];
+        let mut again = vec![(lows[1], 3.), (lows[1], 7.)];
+        if risers {
+            asks.extend([(ra, 1.), (rb, 3.)]);
+            again.extend([(ra, 2.), (ra, 1.)]);
+        }
+        for (face, d) in again {
+            let twice = [&asks[..], &[(face, d)]].concat();
+            for (how, made) in both_ways(&b, &twice) {
+                assert!(
+                    matches!(made, Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f })) if f == face),
+                    "{how}: {made:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A grant too small for the move ends it as spent, at whatever step it runs out.
+#[test]
+fn a_short_grant_ends_the_move_of_a_slanted_riser() {
+    let b = two_risers([0.1, -0.1], false);
+    let asks: Vec<_> = b
+        .faces()
+        .filter(|f| f.uses().all(|u| u.start().point().z >= 20. - 1e-9))
+        .filter(|f| f.uses().any(|u| u.start().point().z < 20. + 1e-9))
+        .map(|f| (f.id(), mm(-1.)))
+        .collect();
+    assert_eq!(asks.len(), 3);
+    let within = |settings: Settings| {
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        offset_faces(&b, &asks, Join::Extend, &mut cx).map(|d| d.report.work)
+    };
+    let whole = within(Settings::new()).unwrap();
+    let mut short = 0;
+    for part in 0..16 {
+        if let Err(e) = within(Settings::new().with_budget(whole * part / 16)) {
+            let kind = e.kind();
+            assert_eq!(kind, scx_num::error::ErrorKind::Exhausted, "{part}: {e:?}");
+            short += 1;
+        }
+    }
+    assert!(short > 1, "{short}");
+}
+
+#[test]
+fn a_side_pulled_along_the_round_takes_only_what_loses_its_wall() {
+    for k in [-0.1, 0.1, 0.01, 0.] {
+        let b = step(k, if k == 0. { 15. } else { 17.5 });
+        let front = flat(&b, 1, 0., |_| true);
+        for d in [14., 17.] {
+            // Integrate the remaining high strip. At k = 0.1 and d = 17 it is a triangle.
+            let right = 20. - d;
+            let left = right - 40. * k;
+            let area = if left < 0. {
+                right * right / (2. * k)
+            } else {
+                20. * (left + right)
+            };
+            let plain = 800. * (40. - d) + 4. * area + 800.;
+            backed(&b, &[(front, mm(-d))], plain, (d.max(15.), 25.));
+        }
+    }
 }
 
 /// A lip modelled on its own, with the shape a round without its wall would have, and a round

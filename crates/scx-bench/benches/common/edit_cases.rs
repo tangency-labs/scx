@@ -1683,7 +1683,7 @@ fn scx_edit(c: &Edit) -> Result<Brep, String> {
                     &faces,
                     &Plane::new(f),
                     pull,
-                    deg.to_radians(),
+                    scx_local::DraftAngle::FromFace(deg.to_radians()),
                     &mut cx,
                 )
                 .map(|d| d.body)

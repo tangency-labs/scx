@@ -1050,7 +1050,11 @@ impl<'a> Sewing<'a> {
         if let Some(v) = self.d.vertex_mut(keep) {
             v.accuracy = wider(v.accuracy.as_deref(), had.as_ref(), zone);
         }
-        self.d.merge_vertex(drop, keep).ok_or(Unsewn::Refused)?;
+        let (budget, stop) = (&mut *self.budget, self.stop);
+        let one = self.d.merge_vertices(&[drop], keep, &mut || {
+            pay(1, budget, stop).map_err(Unsewn::from)
+        })?;
+        one.ok_or(Unsewn::Refused)?;
         Ok(())
     }
 

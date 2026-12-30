@@ -871,9 +871,18 @@ fn drafted(b: &Brep, faces: &[FaceId], z: f64, degrees: f64) -> Brep {
     use scx_num::vector3d::{UnitVec3, Vec3};
     let plane = scx_surface::Plane::new(at([0.0, 0.0, z]));
     let up = UnitVec3::checked(Vec3::Z).unwrap();
-    with_cx(|cx| scx_offset::draft_faces(b, faces, &plane, up, degrees.to_radians(), cx))
-        .unwrap()
-        .body
+    with_cx(|cx| {
+        scx_offset::draft_faces(
+            b,
+            faces,
+            &plane,
+            up,
+            scx_local::DraftAngle::FromPull(degrees.to_radians()),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
 }
 
 /// An L with sides leaning in 1 degree and a round of 3 on a bottom edge that ends at the inner

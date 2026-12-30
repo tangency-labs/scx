@@ -16,23 +16,25 @@ use scx_brep::op::Scratch;
 use scx_check::Class;
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Loft, LoftEnd, Section, loft, loft_centerline, loft_sheet_with_ends, loft_to_point,
+    Loft, LoftEnd, Section, loft, loft_centerline, loft_rails, loft_sheet_with_ends, loft_to_point,
 };
-use scx_make::{PatchSide, Path, Piece, Turn, revolve_sheet};
+use scx_make::{PatchSide, Path, Piece, RailFit, Turn, revolve_sheet};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{asin, atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_planar::spline::{Closure, fit_beziers};
 use scx_surface::Surface;
 
 use crate::issue_kit::{
-    BOTH, Kit, Wrong, X, Y, Z, area_at, frame, misses, mm, p, polygon, short, volume, world,
+    BOTH, Kit, Wrong, X, Y, Z, area_at, circle, frame, misses, mm, p, polygon, short, volume, world,
 };
 
 /// The plane of a meridian, `x` the distance from the world's z axis and `y` the height.
@@ -273,10 +275,17 @@ fn a_slot_lofted_to_a_circle_along_a_straight_centerline_is_the_plain_loft() {
 /// area within the ring's edge, drawn in to the point.
 #[test]
 fn a_ring_of_teeth_lofted_to_a_point_is_cut_from_a_cone() {
-    let k = Kit(scx_brep::op::Proofs::Sample);
     let mut wrong = Wrong::default();
-    // the issue has 16 and 32 teeth as well
-    let (n, area) = (8u32, 38.8706);
+    for k in BOTH.map(Kit) {
+        for (n, area) in [(8, 38.8706), (16, 19.0530), (32, 9.4786)] {
+            ring_of_teeth(&mut wrong, k, n, area);
+        }
+    }
+    wrong.done();
+}
+
+/// `n` teeth cut at once; `area` is the profile's within the ring's edge.
+fn ring_of_teeth(wrong: &mut Wrong, k: Kit, n: u32, area: f64) {
     let pitch = 2.0 * PI / f64::from(n);
     let at = |r: f64, a: f64| p(r * cos(a * pitch), r * sin(a * pitch));
     let flank = |s: f64| {
@@ -317,7 +326,6 @@ fn a_ring_of_teeth_lofted_to_a_point_is_cut_from_a_cone() {
     // the area is given to four digits
     let by = f64::from(n) * 5e-5 * 37000.0 / (3.0 * 1936.0) + 1e-3;
     wrong.solid((&format!("{n} teeth"), k), r, (want, by), None);
-    wrong.done();
 }
 
 /// A closed outline of eight Beziers with a corner at (500, 0), and a shallow round pocket that
@@ -372,4 +380,82 @@ fn a_pocket_is_cut_a_hair_from_a_spline_outlines_corner() {
         }
     }
     wrong.done();
+}
+
+/// A circle, a slot and a circle lofted along one rail or along it and its mirror image (#302).
+/// Stretched towards the rails the loft stays as far out along y as without them; scaled
+/// evenly it grows along y as it does along x. The issue's other kernel reaches 80 with a rail.
+#[test]
+fn a_loft_through_a_slot_with_a_rail_stays_near_its_sections() {
+    let mut wrong = Wrong::default();
+    let up = |z: f64| frame([0.0, 0.0, z], Z, X);
+    let (r, h) = (3.0, 16.5);
+    let turn = |y: f64, a: f64| Segment::arc(p(0.0, y), p(a, y), p(-a, y), Sense::Forward);
+    let slot = vec![
+        Segment::line(p(r, -h), p(r, h)),
+        turn(h, r),
+        Segment::line(p(-r, h), p(-r, -h)),
+        turn(-h, -r),
+    ];
+    let sections = [
+        Section::new(up(-20.0), circle(1.5)),
+        Section::new(up(0.0), slot),
+        Section::new(up(22.0), circle(18.0)),
+    ];
+    let points = [[1.5, -20.0], [3.0, 0.0], [15.5, 13.0], [18.0, 22.0]].map(|[x, z]| p(x, z));
+    let pieces = fit_beziers(&points, Closure::Open).unwrap();
+    // the pieces end to end as one cubic
+    let rail = |side: f64| {
+        let at = |q: Point2| [side * q.x, 0.0, q.y];
+        let mut control = vec![at(pieces[0][0])];
+        for q in &pieces {
+            control.extend([at(q[1]), at(q[2]), at(q[3])]);
+        }
+        let mut knots = vec![0.0; 4];
+        for (i, _) in pieces.iter().enumerate().skip(1) {
+            knots.extend([f64::from(u8::try_from(i).unwrap()); 3]);
+        }
+        knots.extend([f64::from(u8::try_from(pieces.len()).unwrap()); 4]);
+        NurbsCurve::<3>::new(KnotVector::new(3, knots).unwrap(), control, None).unwrap()
+    };
+    let (a, b) = (rail(1.0), rail(-1.0));
+    let near = Accuracy::new(mm(0.01)).unwrap();
+    for k in BOTH.map(Kit) {
+        let free = k.cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+        reaches(&mut wrong, ("no rail", k), &free, 14_464.169, 21.1243);
+        for (what, rails) in [
+            ("one rail", vec![a.clone()]),
+            ("two rails", vec![a.clone(), b.clone()]),
+        ] {
+            for (fit, volume, y) in [
+                (RailFit::Stretch, 18_514.428, 21.1243),
+                (RailFit::Scale, 24_447.417, 33.5333),
+            ] {
+                let made = k.cx(|cx| {
+                    loft_rails(&sections, &Loft::new(), &rails, fit, near, cx).map(|m| m.body)
+                });
+                match made {
+                    Ok(b) => reaches(&mut wrong, (&format!("{what}, {fit:?}"), k), &b, volume, y),
+                    Err(e) => wrong.say(what, k, short(&e)),
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// `b` is one clean solid of `volume` that reaches `y` to both sides and 18 along x.
+fn reaches(wrong: &mut Wrong, (what, k): (&str, Kit), b: &Brep, volume: f64, y: f64) {
+    wrong.solid((what, k), Ok(b.clone()), (volume, 0.05), Some(6));
+    let e = k.cx(|cx| scx_bodyq::tight_body_box(b, cx).unwrap());
+    for (got, want) in [
+        (e.x_max(), 18.0),
+        (-e.x_min(), 18.0),
+        (e.y_max(), y),
+        (-e.y_min(), y),
+    ] {
+        if misses(got, want, 1e-3) {
+            wrong.say(what, k, format!("reaches {got}, not {want}"));
+        }
+    }
 }

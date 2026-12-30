@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 116 (116 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 122 (122 with a doc comment)
 
 ### Entry-point functions
 
@@ -103,8 +103,14 @@
 | `scx_qif::read::RuleFinding` | `enum RuleFinding` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | A problem with one particular rule reference. |
 | `scx_qif::read::RuleReference` | `struct RuleReference` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | A `QPIdFullReferenceType` identifying a set of rules. |
 | `RuleReference::check` | `fn check(&self, here: &PlanFile<'_>, others: &[PlanFile<'_>]) -> RuleCheck` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | Check just this role against the plan file and the other files the caller supplies. |
+| `scx_qif::read::SimpleStudy` | `struct SimpleStudy` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | A `SimpleStudyResults` in this document. |
+| `scx_qif::read::SimpleStudyPlan` | `struct SimpleStudyPlan` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | A `SimpleStudyPlan` in this document's `StatisticalStudyPlans`. |
 | `scx_qif::read::Skipped` | `enum Skipped` | [results.rs](../../crates/scx-qif/src/read/results.rs) | Something of the results that is not read. |
-| `scx_qif::read::Status` | `enum Status` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The verdict on a characteristic (`CharacteristicStatusEnumType`), an inspection or a part (`InspectionStatusEnumType`). |
+| `scx_qif::read::Status` | `enum Status` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The verdict on a characteristic, an inspection or part, or a statistical study. Each has its own vocabulary. A study can report `Pass`, `Fail`, `Informational`, `Undefined` or its own text. |
+| `scx_qif::read::StudyInput` | `enum StudyInput` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | One entry in `ResultsIds`. Only `Self::ResultSet` establishes a local link. |
+| `scx_qif::read::StudyInputs` | `enum StudyInputs` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | Which reports a study names. No address or other document is opened. |
+| `StudyInputs::is_complete` | `fn is_complete(&self) -> bool` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | Whether a nonempty list names exactly its declared number of distinct local reports. This does not evaluate the study, its sample count or any of the readings. |
+| `scx_qif::read::StudyPlanReference` | `enum StudyPlanReference` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | What a simple study's `StudyId` names. Only `Self::Simple` establishes a local link. |
 | `scx_qif::read::Unread` | `enum Unread` | [document.rs](../../crates/scx-qif/src/read/document.rs) | Why something in a document is not read. |
 | `scx_qif::read::UnreadPlanForm` | `enum UnreadPlanForm` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | A form retained without interpreting its contents. |
 | `scx_qif::read::Unreadable` | `enum Unreadable` | [results.rs](../../crates/scx-qif/src/read/results.rs) | Why a measured characteristic is not read. |
@@ -215,8 +221,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::RuleCheck` | `RuleCheck` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::RuleFinding` | `RuleFinding` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::RuleReference` | `RuleReference` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::SimpleStudy` | `SimpleStudy` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::SimpleStudyPlan` | `SimpleStudyPlan` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Skipped` | `Skipped` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Status` | `Status` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::StudyInput` | `StudyInput` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::StudyInputs` | `StudyInputs` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::StudyPlanReference` | `StudyPlanReference` | [studies.rs](../../crates/scx-qif/src/read/results/studies.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Unread` | `Unread` | [document.rs](../../crates/scx-qif/src/read/document.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::UnreadPlanForm` | `UnreadPlanForm` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Unreadable` | `Unreadable` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

@@ -4,6 +4,10 @@ use super::notch::{on_nets, put, shared};
 use super::*;
 
 fn rounded(x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
+    rounded_radius(0.3, x, z, sign, cx)
+}
+
+fn rounded_radius(radius: f64, x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
     let stock = scx_make::block(&frame(-10. + x, -12., -13.), [mm(26.); 3], cx)
         .unwrap()
         .body;
@@ -41,7 +45,7 @@ fn rounded(x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
         &b,
         &[BlendAsk {
             edges: vec![arc, side],
-            size: Size::Radius(mm(0.3)),
+            size: Size::Radius(mm(radius)),
             section: Section::Circle,
         }],
         cx,
@@ -1446,5 +1450,36 @@ fn the_sides_at_a_chamfer_tip_keep_clear_when_turned() {
             }
             faces.reverse();
         }
+    }
+}
+
+/// A check for the fault seen, a sharp trim where the rounds meet: a body given back unchanged would pass.
+#[test]
+fn tilting_a_flat_bar_does_not_return_a_sharp_trim_at_the_meeting_rounds() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = rounded_radius(1., 8.1, 0., 1., cx);
+    let cap = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(),Surface::Plane(p) if
+         (p.frame().origin().z-8.9).abs()<1e-8 && p.frame().z().as_vec().z.abs()>0.99)
+        })
+        .unwrap()
+        .id();
+    let tilt = Motion::Rotate {
+        point: Point3::new(-1., 1., 8.9),
+        axis: Vec3::X.normalized().unwrap(),
+        angle: 5_f64.to_radians(),
+    };
+    match direct::move_faces(&b, &[cap], tilt, cx) {
+        Ok(out) => {
+            valid(&out.body, cx);
+        }
+        Err(scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+            ..
+        })) => {}
+        Err(e) => panic!("{e:?}"),
     }
 }

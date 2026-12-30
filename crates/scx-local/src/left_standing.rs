@@ -32,7 +32,7 @@
 //! two different nets of one shape. So a face may be left standing and not be named; one that
 //! is named was. Nothing is refused for it.
 use core::f64::consts::{PI, TAU};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind};
@@ -443,6 +443,27 @@ fn along(
     edge.shared(&rim.carried(wall, out, rise)?, tol)
 }
 
+/// A picked face that went past a part still standing: the face the part is of, where the two
+/// meet, and how far the part stands over it.
+#[derive(Debug, Clone, Copy)]
+struct Past {
+    by: FaceId,
+    passed: FaceId,
+    at: Point3,
+    above: f64,
+}
+
+/// The one word for a part: of the faces that went past it the one farthest off, and of those within
+/// `zone` of the farthest the one with the least id, whichever was picked first. Ids are those of
+/// the body given: the same shape built another way may name the other of two equal ones.
+fn farthest(pasts: &[Past], zone: f64) -> Option<&Past> {
+    let most = pasts.iter().map(|p| p.above.abs()).fold(0., f64::max);
+    pasts
+        .iter()
+        .filter(|p| p.above.abs() >= most - zone)
+        .min_by_key(|p| (p.by, p.passed))
+}
+
 /// Says on `made` each face of `body` that a flat face of `asks` went past and that still
 /// stands ([`WarningKind::LeftStanding`]), for the public entry of an operation. What a step of
 /// it said of its own body is taken off: this reads the whole.
@@ -499,7 +520,7 @@ pub fn say_left_standing<K>(
         }
     }
     // The part that stands, the face it is of, the face that went past, and where.
-    let mut said: Vec<(FaceId, WarningKind, f64)> = Vec::new();
+    let mut said: BTreeMap<FaceId, Vec<Past>> = BTreeMap::new();
     let mut read = BTreeSet::new();
     for (i, face, height) in passed {
         let Some(end) = ways.get(i).and_then(|w| body.face(w.id)) else {
@@ -535,18 +556,13 @@ pub fn say_left_standing<K>(
                 })
             });
             let Some(at) = place else { continue };
-            let kind = WarningKind::LeftStanding {
-                at: [at.x, at.y, at.z].map(Mm::new),
-                above: Mm::new(above),
-                passed: face,
-                by: w.id,
-            };
-            // One word for each part: of several faces that went past it, the one farthest off.
-            match said.iter_mut().find(|s| s.0 == part) {
-                Some(s) if above.abs() > s.2.abs() + zone => *s = (part, kind, above),
-                Some(_) => {}
-                None => said.push((part, kind, above)),
-            }
+            let (passed, by) = (face, w.id);
+            said.entry(part).or_default().push(Past {
+                by,
+                passed,
+                at,
+                above,
+            });
         }
     }
     drop(ways);
@@ -556,9 +572,17 @@ pub fn say_left_standing<K>(
         made.report.work = made.report.work.saturating_add(used);
     }
     if !said.is_empty() {
-        let new = said.into_iter().map(|(part, kind, _)| Warning {
-            entity: Entity::Face(part),
-            kind,
+        let new = said.into_iter().filter_map(|(part, pasts)| {
+            let p = farthest(&pasts, zone)?;
+            Some(Warning {
+                entity: Entity::Face(part),
+                kind: WarningKind::LeftStanding {
+                    at: [p.at.x, p.at.y, p.at.z].map(Mm::new),
+                    above: Mm::new(p.above),
+                    passed: p.passed,
+                    by: p.by,
+                },
+            })
         });
         made.report.warnings.extend(new);
         made.report.warnings.sort();
@@ -581,6 +605,35 @@ mod tests {
     use super::*;
 
     const TOL: f64 = 2e-6;
+
+    /// The least id within the zone of the farthest is named, in whatever order they come: a
+    /// comparison one by one, each with the last, may stop at one that is not.
+    #[test]
+    fn of_faces_equally_far_off_the_least_is_named() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [Length::from_mm(1.); 3];
+        let block = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let mut ids: Vec<FaceId> = block.body.faces().map(Face::id).collect();
+        ids.sort_unstable();
+        let past = |i: usize, above: f64| Past {
+            by: ids[i],
+            passed: ids[5],
+            at: Point3::ORIGIN,
+            above,
+        };
+        // In steps of 0.8 of the zone: the first is not within it of the last.
+        let zone = 1e-5;
+        let mut three = [past(0, 1.), past(1, 1. + 0.8e-5), past(2, 1. + 1.6e-5)];
+        for turn in 0..6 {
+            three.rotate_left(1);
+            if turn == 3 {
+                three.reverse();
+            }
+            assert_eq!(farthest(&three, zone).unwrap().by, ids[1]);
+        }
+        assert_eq!(farthest(&three[..0], zone).map(|p| p.by), None);
+    }
 
     fn at(x: f64, y: f64, z: f64) -> Point3 {
         Point3::new(x, y, z)

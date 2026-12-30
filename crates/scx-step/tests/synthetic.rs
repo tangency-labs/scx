@@ -452,7 +452,8 @@ fn bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read() 
          #43=MANIFOLD_SOLID_BREP('Missing',#999);\
          #44=SHELL_BASED_SURFACE_MODEL('NoSurface',(#21));\
          #21=OPEN_SHELL('',(#22));#22=ADVANCED_FACE('',(),#999,.T.);\
-         #50=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#40,#41,#42,#43,#44),#100);",
+         #45=SHELL_BASED_SURFACE_MODEL('NoFace',(#23));#23=OPEN_SHELL('',(#998));\
+         #50=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#40,#41,#42,#43,#44,#45),#100);",
         context("#1,#2", ""),
         faces(11, 2),
         ids(11, 2),
@@ -463,14 +464,22 @@ fn bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read() 
     let names: Vec<&str> = got.bodies.iter().map(|b| b.name.as_str()).collect();
     // A solid on an OPEN_SHELL is read: whether its shell closes is the build's to say, from
     // its edges' uses (the pin's `Assembly::finish`, row PF3605).
-    assert_eq!(names, ["Good", "Open", "Facets"]);
+    assert_eq!(names, ["Good", "Open", "Facets", "NoSurface", "NoFace"]);
+    // A surface that is not in the file is the fault of its face, for the build to name: the
+    // body's other faces do not need it (row PF12146).
+    let face = &got.bodies[3].shells[0].faces[0];
+    assert_eq!((face.entity, face.surface), (22, 999));
+    assert_eq!(face.surface_kind, "");
+    assert!(face.reads);
+    // So is a face that is not in the file (row PF12200).
+    let face = &got.bodies[4].shells[0].faces[0];
+    assert_eq!((face.entity, face.reads), (998, false));
     assert_eq!(got.bodies[1].kind, SolidOrSheet::Solid);
     assert_eq!(got.bodies[2].kind, SolidOrSheet::Solid);
     let why: Vec<(u64, &SkipReason)> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
-    assert_eq!(why.len(), 2);
+    assert_eq!(why.len(), 1);
     assert_eq!(why[0].0, 43);
     assert!(matches!(why[0].1, SkipReason::Malformed(e) if e.name() == "missing"));
-    assert!(matches!(why[1].1, SkipReason::Malformed(e) if e.id().is_some()));
 }
 
 #[test]

@@ -210,6 +210,7 @@ pub fn fillet_lines(
         sys.curves
             .get(i)
             .filter(|c| c.len == 2 && c.shape == CurveShape::Through)
+            .filter(|c| sys.points.get(c.slots()).is_some())
             .map(|c| [c.first, c.first + 1])
     };
     let (Some(la), Some(lb)) = (line(a), line(b)) else {

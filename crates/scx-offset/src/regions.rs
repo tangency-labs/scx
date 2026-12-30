@@ -20,6 +20,9 @@
 //!   meridian half way round the body's turn.
 //! - **Prism**: every face a plane or cylinder along one direction, between two caps
 //!   across it. Read in the section across the direction.
+//! - **Drafted prism** ([`leaned`]): every side a plane or a cone leaning alike to that
+//!   direction, held to its own offset. Read in the section half way between the caps, and only
+//!   where the wall uses a corner up, which is told from the faces before any offset runs.
 //!
 //! **Certificate.** Every edge of such a body is a circle about the axis or a meridian
 //! curve (a line along the direction for a prism), so one section `P` of the body (the
@@ -70,6 +73,9 @@ use scx_surface::{Plane, Surface};
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Join, Offset, plane_loops_reading};
 use crate::shell::{Outer, Shelled, solid_boolean as boolean};
+
+mod leaned;
+pub(crate) use leaned::corner_used_up;
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -265,7 +271,7 @@ pub(crate) fn by_regions(
         };
         let sides = opened_arcs(&reading, sides, t, tol)?;
         // The cavity: the closed faces' sides moved by the wall.
-        match intersect(&sides, reading.bounds, Some(t), res, &mut budget, cx) {
+        match intersect(&sides, reading.bounds, Some(t), true, res, &mut budget, cx) {
             Ok(c) => c,
             Err(e) => return planar(e).map_or(Ok(None), Err),
         }
@@ -464,7 +470,7 @@ pub(crate) fn by_section(
             let Some(sides) = proved_sides(&reading, &right, d, res, &mut budget, cx)? else {
                 return Ok(None);
             };
-            match intersect(&sides, half, Some(d), res, &mut budget, cx) {
+            match intersect(&sides, half, Some(d), true, res, &mut budget, cx) {
                 Ok(c) => c,
                 Err(e) => return planar_err(e).map_or(Ok(None), Err),
             }
@@ -606,7 +612,7 @@ fn by_prism_section(
     let Some(sides) = proved_sides(&reading, &p, d, res, &mut budget, cx)? else {
         return Ok(None);
     };
-    let made = match intersect(&sides, reading.bounds, Some(d), res, &mut budget, cx) {
+    let made = match intersect(&sides, reading.bounds, Some(d), true, res, &mut budget, cx) {
         Ok(c) => c,
         Err(e) => return planar_err(e).map_or(Ok(None), Err),
     };
@@ -889,7 +895,7 @@ fn section_regions(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Sectioned>, OffsetError> {
     let res = body.resolution();
-    let (x, y, z) = (fr.x().as_vec(), fr.y().as_vec(), fr.z().as_vec());
+    let (x, z) = (fr.x().as_vec(), fr.z().as_vec());
     let Some(cut_frame) = Frame::new(at, z, x) else {
         return Ok(None);
     };
@@ -897,9 +903,24 @@ fn section_regions(
         Ok(cut) => cut,
         Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
-    let report = cut.report;
+    let regions = sheet_regions(&cut.body, fr, at, bounds, res, budget, cx)?;
+    Ok(regions.map(|regions| (regions, cut.report)))
+}
+
+/// The faces of `cut`, a plane section's sheet through `at` across `fr`, as regions in the frame's
+/// coordinates, clipped to `bounds`; `None` where one is not read.
+fn sheet_regions(
+    cut: &Brep,
+    fr: &Frame,
+    at: Point3,
+    bounds: [f64; 4],
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Region>>, OffsetError> {
+    let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
     let mut regions = Vec::new();
-    for face in cut.body.faces() {
+    for face in cut.faces() {
         let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm())) else {
             return Ok(None);
         };
@@ -924,7 +945,7 @@ fn section_regions(
         budget,
         cx.stop,
     ) {
-        Ok(p) => Ok(Some((p.into_iter().map(|p| p.region).collect(), report))),
+        Ok(p) => Ok(Some(p.into_iter().map(|p| p.region).collect())),
         Err(e) => planar_err(e).map_or(Ok(None), Err),
     }
 }
@@ -1037,7 +1058,7 @@ fn proved_sides(
                 }
             }
         }
-        let q = match intersect(&sides, reading.bounds, None, res, budget, cx) {
+        let q = match intersect(&sides, reading.bounds, None, true, res, budget, cx) {
             Ok(q) => q,
             Err(e) => match planar_err(e) {
                 Some(e) => return Err(e),
@@ -1392,11 +1413,14 @@ fn erode(
 }
 
 /// The intersection of the faces' sides in the box: every face's at offset zero
-/// (`wall: None`), or the closed faces' moved by the wall (`Some(t)`).
+/// (`wall: None`), or the closed faces' moved by the wall (`Some(t)`). The lines of a round's
+/// `rails` clip too, but where the caller has shown each to be the line of the wall beside it: a
+/// rounding apart, the two would leave a corner part of the way along that wall.
 fn intersect(
     sides: &[(Side, bool)],
     bounds: [f64; 4],
     wall: Option<f64>,
+    rails: bool,
     res: scx_num::units::Resolution,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
@@ -1437,8 +1461,9 @@ fn intersect(
                 // the wedge the disc of the moved radius bounds. A radius gone to zero or
                 // past it leaves the ends' lines alone: within a half turn every support
                 // line between them is then implied by theirs.
+                let ends = u.into_iter().filter(|_| rails);
                 let r = r + s;
-                for e in u {
+                for e in ends {
                     poly = clip(&poly, c, e, r, tol);
                     if poly.len() < 3 {
                         return Ok(Vec::new());

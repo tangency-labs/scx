@@ -125,7 +125,9 @@ pub enum SsiError {
     },
     /// The survey of the pair reached its own limit of work ([`SURVEY_WORK`]) with this region
     /// undecided: two surfaces a hair apart and nearly parallel over a wide stretch are halved
-    /// down to their gap there, and no proof is in reach. The limit is the method's own: a
+    /// down to their gap there, and no proof is in reach. Or the general method reached the most it
+    /// may spend on a ring and a rod that nearly touch, and their closed form declined the pair: the
+    /// region is then the whole ring (row PF11494). The limit is the method's own: a
     /// larger budget does not raise it (row PF7135).
     ///
     /// [`SURVEY_WORK`]: crate::general::SURVEY_WORK

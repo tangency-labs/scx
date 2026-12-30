@@ -68,9 +68,16 @@ fn rimmed(h: f64, deg: f64, size: Size, section: Section, proofs: Proofs) -> Bre
         if deg != 0.0 {
             let side = face_at(&b, middle);
             let floor = Plane::new(at([0.0; 3]));
-            b = draft_faces(&b, &[side], &floor, UnitVec3::Z, deg.to_radians(), cx)
-                .unwrap()
-                .body;
+            b = draft_faces(
+                &b,
+                &[side],
+                &floor,
+                UnitVec3::Z,
+                scx_local::DraftAngle::FromPull(deg.to_radians()),
+                cx,
+            )
+            .unwrap()
+            .body;
         }
         let top = face_at(&b, [10.0, 5.0, 10.0]);
         let rim: Vec<_> = b.face(top).unwrap().uses().map(|u| u.edge().id()).collect();

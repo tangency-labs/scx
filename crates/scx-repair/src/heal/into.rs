@@ -170,9 +170,11 @@ pub fn squeezed_into(
     }
     let floor = clusters.iter().map(|c| c.reach.mm()).fold(0.0, f64::max);
     let mut state = State::reaching(body, cx.stop, floor);
+    let mut last = (0, budget.used());
     for (item, c) in clusters.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
         let before = budget.used();
+        last = (item, before);
         let Some(spread) = state.spread_kept(c, &mut budget).map_err(heal_cause)? else {
             return Err(RepairError::Exhausted { item, work: before });
         };
@@ -194,8 +196,8 @@ pub fn squeezed_into(
             }),
         );
     }
+    let (squeezed, changes) = state.apply(*cx.doc, last, &mut budget)?;
     let work = budget.used();
-    let (squeezed, changes) = state.apply(*cx.doc)?;
     Ok(Done::new(
         squeezed,
         changes,

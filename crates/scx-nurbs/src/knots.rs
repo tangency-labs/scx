@@ -519,6 +519,7 @@ impl fmt::Display for KnotVector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_base::hash::Rng;
 
     fn kv(p: usize, k: &[f64]) -> KnotVector {
         KnotVector::new(p, k.to_vec()).unwrap()
@@ -714,5 +715,80 @@ mod tests {
         );
         assert_eq!(unclamped.span_indices().collect::<Vec<_>>(), [2, 3]);
         assert_eq!(unclamped.span_count(), 2);
+    }
+
+    /// Against their definitions on random knots, clamped and not, with inner knots repeated up
+    /// to `p + 1` times: each inner value once, with every one of its repeats, and each span
+    /// between two neighbouring values of the domain once.
+    #[test]
+    fn interior_breakpoints_and_span_indices_are_the_listed_ones() {
+        let mut rng = Rng::new(22);
+        let mut most_repeats = 0;
+        for i in 0..2000 {
+            let degree = 1 + i % 5;
+            let up_to = |rng: &mut Rng, n: usize| {
+                usize::try_from(rng.next_u64() % 1000).unwrap() * n / 1000
+            };
+            let mut knots = Vec::new();
+            let mut at = -2.0;
+            for _ in 0..4 + up_to(&mut rng, 8) {
+                let repeats = 1 + up_to(&mut rng, degree + 1);
+                knots.extend(core::iter::repeat_n(at, repeats));
+                at += 0.125 + rng.next_f64();
+            }
+            if i % 2 == 0 {
+                // clamped: whole runs of p + 1 at both ends
+                knots.splice(0..0, vec![-3.0; degree + 1]);
+                knots.extend(vec![at; degree + 1]);
+            }
+            let Ok(k) = KnotVector::new(degree, knots) else {
+                continue; // too few knots, or all of the domain on one
+            };
+            let (low, high) = k.ends();
+
+            let mut inner: Vec<f64> = k.knots().to_vec();
+            inner.retain(|&x| low < x && x < high);
+            let got: Vec<(f64, usize)> = k.interior_breakpoints().collect();
+            let spelled: Vec<f64> = got
+                .iter()
+                .flat_map(|&(x, n)| core::iter::repeat_n(x, n))
+                .collect();
+            assert_eq!(spelled, inner, "{k}");
+            assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "{k}");
+            most_repeats = got.iter().map(|&(_, n)| n).fold(most_repeats, usize::max);
+
+            // the spans run from end to end of the domain through each inner value
+            let mut values = vec![low];
+            values.extend(got.iter().map(|&(x, _)| x));
+            values.push(high);
+            let spans: Vec<[f64; 2]> = k
+                .span_indices()
+                .map(|s| [k.knots()[s], k.knots()[s + 1]])
+                .collect();
+            let want: Vec<[f64; 2]> = values.windows(2).map(|w| [w[0], w[1]]).collect();
+            assert_eq!(spans, want, "{k}");
+            assert_eq!(k.span_count(), spans.len(), "{k}");
+            // and each index is the one a parameter inside its span finds
+            for s in k.span_indices() {
+                let mid = 0.5 * (k.knots()[s] + k.knots()[s + 1]);
+                assert_eq!(k.span(mid, Approach::Above).unwrap(), s, "{k} at {mid}");
+            }
+        }
+        assert_eq!(most_repeats, 6, "a knot of multiplicity p + 1 was seen");
+    }
+
+    /// A value is one breakpoint only where its knots are equal: neighbours one bit apart are
+    /// two, the two zeros are one, and a knot one bit inside the domain is inside it.
+    #[test]
+    fn interior_breakpoints_part_values_one_bit_apart() {
+        let (next, last) = (1.0_f64.next_up(), 3.0_f64.next_down());
+        let k = kv(1, &[0.0, 0.0, 1.0, next, next, last, 3.0, 3.0]);
+        let got: Vec<(f64, usize)> = k.interior_breakpoints().collect();
+        assert_eq!(got, [(1.0, 1), (next, 2), (last, 1)]);
+        assert_eq!(k.span_count(), 4);
+
+        let zeros = kv(1, &[-1.0, -1.0, -0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(zeros.interior_breakpoints().collect::<Vec<_>>(), [(0.0, 2)]);
+        assert_eq!(zeros.span_count(), 2);
     }
 }

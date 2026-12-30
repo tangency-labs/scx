@@ -20,6 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor};
 
+use crate::procedural::Definition;
 use crate::{Surface, SurfaceError};
 
 /// The most steps of a walk, and the most halvings of one step.
@@ -73,6 +74,20 @@ impl Span {
             hi,
             turns,
             period,
+        }
+    }
+
+    /// This span ended at `lo` and `hi`, where they lie in it: short of a whole turn it no longer goes
+    /// round.
+    fn ending(self, lo: f64, hi: f64) -> Self {
+        if lo < self.lo || hi > self.hi || (lo == self.lo && hi == self.hi) {
+            return self;
+        }
+        Self {
+            lo,
+            hi,
+            turns: false,
+            period: 0.0,
         }
     }
 
@@ -255,13 +270,32 @@ fn newton(s: &Surface, at: Point2, p: Point3, sides: [Approach; 2]) -> Option<(P
 pub(crate) struct Parts<'a> {
     s: &'a Surface,
     poles: Vec<PoleFactor>,
+    /// Where a walk ends short of the surface's domain ([`Self::ending_at`]).
+    ends: Option<Extent2d>,
 }
 
 impl<'a> Parts<'a> {
     /// `s` with no pole read: a way that ends at one is not proved.
     pub(crate) const fn new(s: &'a Surface) -> Self {
         let poles = Vec::new();
-        Self { s, poles }
+        let ends = None;
+        Self { s, poles, ends }
+    }
+
+    /// These parts, for a walk from `at`: an offset is proved over the box it was made over and
+    /// nowhere past it, where its domain, its base's, goes on. A walk that starts in that box ends at its
+    /// sides, as at an open end of a net. One rounding past them nothing is proved, so a walk from
+    /// a corner of the box, where a face's own corner lies, would else come to no foot (PF11780).
+    fn ending_at(self, at: Point2) -> Self {
+        let made_over = match self.s {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Offset(o) => Some(o.over()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let ends = made_over.filter(|b| b.contains_point(at, 0.0));
+        Self { ends, ..self }
     }
 
     /// `s`, whose points are its net `n`'s, with its smooth poles, by the one rule of which sides are
@@ -286,12 +320,17 @@ impl<'a> Parts<'a> {
             NurbsSurfaceError::Stopped(_) => SurfaceError::Stopped,
             e => e.into(),
         })?;
-        Ok(Self { s, poles })
+        let ends = None;
+        Ok(Self { s, poles, ends })
     }
 
     fn spans(&self) -> [Span; 2] {
         let d = self.s.domain();
-        [Span::of(d.u), Span::of(d.v)]
+        let [u, v] = [Span::of(d.u), Span::of(d.v)];
+        self.ends.map_or([u, v], |b| {
+            let (lo, hi) = (b.min(), b.max());
+            [u.ending(lo.x, hi.x), v.ending(lo.y, hi.y)]
+        })
     }
 
     /// Where the coordinates of `uv` are in the one turn, each at the place its net is read at for it
@@ -690,13 +729,14 @@ pub(crate) fn part_foot(
     stop: &Stop,
 ) -> Result<Option<(Point2, f64)>, SurfaceError> {
     let parts = Parts::new(s);
-    let [u, v] = parts.spans();
     // over all the range the place may be in, where taking its turns off rounds
     let [x, y] = parts.seats(uv);
     let known = Point2::new(x.at, y.at);
     let Some(facing) = parts.facing(uv) else {
         return Ok(None);
     };
+    let parts = parts.ending_at(known);
+    let [u, v] = parts.spans();
     let Some(mut at) = parts.inside(known, budget, stop)? else {
         return Ok(None);
     };
@@ -794,7 +834,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        PcurveAim, PcurveFitError, PcurveStart, Sphere, pcurve_standing_from, spline_pcurve,
+        Offset, PcurveAim, PcurveFitError, PcurveStart, Procedural, Sphere, pcurve_standing_from,
+        spline_pcurve,
     };
 
     /// A flat strip whose x runs forward to u = 0.5 and back again.
@@ -837,6 +878,39 @@ mod tests {
         assert!((past.x - 0.75).abs() < 1e-9 && up(past) < 0.0, "{past:?}");
         // on the turn itself neither part is told
         assert_eq!(foot(0.5), None);
+    }
+
+    /// Row PF11780: an offset over a part of its base's domain, as a cropped face's is. At each corner
+    /// of its box a point a hair in or out along the surface has its foot, a point off by more than
+    /// the zone past the box has none, and the walk never ends outside the box.
+    #[test]
+    fn a_foot_at_the_corner_of_an_offset_s_box_is_found() {
+        let row = |x: f64| [[x, 0.0, x * x], [x, 1.0, x * x + 0.3], [x, 2.0, x * x]];
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 0.4, 1.1, 1.5].iter().flat_map(|&x| row(x)).collect();
+        let net = Net::new(4, 3, points).unwrap();
+        let base = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let over = Extent2d::from_bounds(0.21, 0.13, 0.77, 0.61).unwrap();
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let made = Offset::new(base, Length::from_mm(0.1), over, 1e-7, budget, &stop).unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
+        let tol = Length::from_mm(1e-5);
+        for (x, y) in [(0.21, 0.13), (0.77, 0.13), (0.77, 0.61), (0.21, 0.61)] {
+            let corner = Point2::new(x, y);
+            for by in [0.0, 1e-15, -1e-15, 1e-9, -1e-9] {
+                for (a, b) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0)] {
+                    let p = s.point(Point2::new(x + a * by, y + b * by));
+                    let at = s.foot_by(p, (corner, tol), budget, &stop).unwrap();
+                    let at = at.unwrap_or_else(|| panic!("{corner:?} {by} {a} {b}"));
+                    assert!(over.contains_point(at, 0.0), "{at:?}");
+                    assert!(s.point(at).distance(p) < 1e-8, "{at:?}");
+                }
+            }
+            let out = Point2::new(x + (x - 0.49).signum() * 1e-3, y);
+            let far = s.foot_by(s.point(out), (corner, tol), budget, &stop);
+            assert_eq!(far.unwrap(), None, "{corner:?}");
+        }
     }
 
     /// A point only the other part passes has no foot on the start's.
