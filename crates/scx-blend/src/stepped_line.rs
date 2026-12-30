@@ -21,7 +21,9 @@
 //! shown apart on a face they share: they are blended as they are without the step. Each run that holds
 //! a piece of a step has a pass of its own, and the picks left over one between them, so that nothing is
 //! to be chosen. Bands on a plane are apart where the strips they take of it are, all over the face
-//! ([`Band::clear_of`]), read along either edge; any other two on one face are not shown so. Where a run
+//! ([`Band::clear_of`]), read along either edge, or where one that a step ends stops short of the other's
+//! strip ([`Band::stops_short_of`]): a wall's upright corner stands square to a line up a step on that
+//! wall, and comes nowhere near its upper piece. Any other two on one face are not shown so. Where a run
 //! holds both pieces of a step the blend is left as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,6 +91,7 @@ pub(crate) fn passes(
         }
     }
     let mut steps: Vec<[usize; 2]> = Vec::new();
+    let mut ledges: BTreeSet<VertexId> = BTreeSet::new();
     let mut run: Vec<usize> = (0..picks.len()).collect();
     for (&v, here) in &at {
         walk.step()?;
@@ -98,6 +101,7 @@ pub(crate) fn passes(
             && steps_at(body, v, [a, b], tol, &mut walk)?
         {
             steps.push([i, j]);
+            ledges.insert(v);
             continue;
         }
         for w in here.windows(2) {
@@ -130,7 +134,7 @@ pub(crate) fn passes(
     if let Some(e) = unread {
         return Err(InsertError::Plan(e));
     }
-    join_near(body, &picks, &steps, &mut run, tol, &mut walk)?;
+    join_near(body, &picks, (&steps, &ledges), &mut run, tol, &mut walk)?;
     // the runs that hold a piece of a step
     let mut stepped: BTreeSet<usize> = BTreeSet::new();
     for pair in &steps {
@@ -270,13 +274,13 @@ fn in_line(
 }
 
 /// Joins in `run` the picks whose bands are not shown apart on a face they share, but for the pieces of
-/// one line that `steps` part.
+/// one line that `steps` part, at the vertices `ledges`.
 // perf: PF11986: read at a step only; on a face with picks of more than one line, each two of them,
 // each paid for
 fn join_near(
     body: &Brep,
     picks: &[Pick<'_>],
-    steps: &[[usize; 2]],
+    (steps, ledges): (&[[usize; 2]], &BTreeSet<VertexId>),
     run: &mut [usize],
     tol: f64,
     walk: &mut Walk<'_>,
@@ -308,7 +312,7 @@ fn join_near(
         for &i in here {
             walk.step()?;
             if let (None, Some(p)) = (bands.get(&i), picks.get(i)) {
-                bands.insert(i, band(body, p, tol, &mut outward, walk)?);
+                bands.insert(i, band(body, p, ledges, tol, &mut outward, walk)?);
             }
         }
         let plane = match normal_of(body, face, tol, &mut outward, walk)? {
@@ -323,7 +327,10 @@ fn join_near(
                 }
                 let clear = match (&plane, bands.get(&i), bands.get(&j)) {
                     (Some((normal, over)), Some(Some(a)), Some(Some(b))) => {
-                        a.clear_of(b, *normal, over, tol) || b.clear_of(a, *normal, over, tol)
+                        a.clear_of(b, *normal, over, tol)
+                            || b.clear_of(a, *normal, over, tol)
+                            || a.stops_short_of(b, *normal, over, tol)
+                            || b.stops_short_of(a, *normal, over, tol)
                     }
                     _ => false,
                 };
@@ -343,6 +350,8 @@ type Outward = BTreeMap<FaceId, Option<Vec3>>;
 /// line through `ends`, which stand in the order of their coordinates, whichever way the edge runs.
 struct Band {
     ends: [Point3; 2],
+    /// Which of the ends are at a step, whose ledge the blend does not pass.
+    stepped: [bool; 2],
     wide: f64,
 }
 
@@ -371,6 +380,42 @@ impl Band {
         // (an edge square to this one has no slope, and none of these holds)
         reach.is_finite() && (a.min(b) > reach || a.max(b) < -reach)
     }
+
+    /// Whether the strip this band takes of the plane with the unit `normal`, ended where its edge goes up
+    /// a step and else run on as far as the plane's face, all of it between `over`, lies on one side of the
+    /// strip `other` takes along the whole of its line, off it. Each edge lies within `tol` of its line. The
+    /// two may stand square to each other.
+    fn stops_short_of(&self, other: &Self, normal: Vec3, over: &[Point3; 8], tol: f64) -> bool {
+        if self.stepped == [false; 2] {
+            return false;
+        }
+        let [from, to] = self.ends;
+        let long = (to - from).length();
+        let along = (to - from) / long;
+        let side = normal.cross(along) * (self.wide + tol);
+        let [mut lo, mut hi] =
+            over.iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &c| {
+                    let t = (c - from).dot(along);
+                    [lo.min(t), hi.max(t)]
+                });
+        if self.stepped[0] {
+            lo = -tol;
+        }
+        if self.stepped[1] {
+            hi = long + tol;
+        }
+        let way = other.ends[1] - other.ends[0];
+        let across = normal.cross(way / way.length());
+        let reach = other.wide + tol;
+        let off = [lo, hi].map(|t| {
+            let at = (from + along * t - other.ends[0]).dot(across);
+            [at - side.dot(across).abs(), at + side.dot(across).abs()]
+        });
+        let least = off[0][0].min(off[1][0]);
+        let most = off[0][1].max(off[1][1]);
+        reach.is_finite() && (least > reach || most < -reach)
+    }
 }
 
 /// The band of the pick `p`; `None` where the edge is no line within `tol`, a face of it is not proved a
@@ -378,19 +423,29 @@ impl Band {
 fn band(
     body: &Brep,
     p: &Pick<'_>,
+    ledges: &BTreeSet<VertexId>,
     tol: f64,
     outward: &mut Outward,
     walk: &mut Walk<'_>,
 ) -> Result<Option<Band>, InsertError> {
-    let Some([(_, a), (_, b)]) = chord(body, p.edge, tol, walk)? else {
+    let Some([(v, a), (w, b)]) = chord(body, p.edge, tol, walk)? else {
         return Ok(None);
     };
     let order = (a.x.total_cmp(&b.x))
         .then(a.y.total_cmp(&b.y))
         .then(a.z.total_cmp(&b.z));
-    let ends = if order.is_le() { [a, b] } else { [b, a] };
+    let stepped = [v, w].map(|v| ledges.contains(&v));
+    let (ends, stepped) = if order.is_le() {
+        ([a, b], stepped)
+    } else {
+        ([b, a], [stepped[1], stepped[0]])
+    };
     let wide = setback(body, p, tol, outward, walk)?;
-    Ok(wide.map(|wide| Band { ends, wide }))
+    Ok(wide.map(|wide| Band {
+        ends,
+        stepped,
+        wide,
+    }))
 }
 
 /// The corners of a box that holds `face`, its uses and the poles of their curves paid for.
