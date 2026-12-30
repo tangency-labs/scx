@@ -3537,6 +3537,22 @@ fn pair<'n, 'b: 'n>(
             Err(reason) => return halt(reason, open, out),
         }
     }
+    if !check_contact
+        && tied.is_none()
+        && (shared.is_empty() || (apart && shared.len() == 1))
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Torus(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Torus(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::strip_end::prove(a, b, &shared, allowed, zone, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     // Strict separation of a cylinder from a plane or a spline on a
     // disjoint trim. Keep tangencies and inter-shell contact checks.
     if !check_contact

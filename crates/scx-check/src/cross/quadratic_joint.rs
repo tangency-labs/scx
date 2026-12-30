@@ -59,7 +59,7 @@ fn stencil<T: Copy, const N: usize>(mut get: impl FnMut(usize) -> Option<T>) -> 
 }
 
 #[derive(Copy, Clone)]
-struct H {
+pub(super) struct H {
     pub p: X,
     pub w: I,
 }
@@ -82,14 +82,14 @@ impl H {
             w: self.w + q.w,
         }
     }
-    fn q(self) -> X {
+    pub(super) fn q(self) -> X {
         self.p / self.w
     }
-    fn at(self, d: Self, t: I) -> Self {
+    pub(super) fn at(self, d: Self, t: I) -> Self {
         self.mul(iv(1.) - t).add(d.mul(t))
     }
 }
-fn iso(u: Use<'_>) -> Option<[[f64; 2]; 2]> {
+pub(super) fn iso(u: Use<'_>) -> Option<[[f64; 2]; 2]> {
     let UseGeom::Pcurve {
         curve: Curve2::Nurbs(p),
         interval,
@@ -232,7 +232,7 @@ fn mid(v: X) -> Option<X> {
             .map(iv),
     )
 }
-fn clip(p: [H; 3], s: I) -> [H; 3] {
+pub(super) fn clip(p: [H; 3], s: I) -> [H; 3] {
     let a = p[0].at(p[1], s);
     let b = p[1].at(p[2], s);
     [p[0], a, a.at(b, s)]

@@ -38,6 +38,7 @@ pub(super) fn scan(
 mod azimuth;
 pub(super) mod extremum;
 pub(super) mod linear;
+pub(super) mod strip_end;
 mod trace_strip;
 pub(super) mod transverse;
 
