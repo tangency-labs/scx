@@ -46,8 +46,8 @@ struct Place {
 }
 
 /// The part of the move `asks` to make first, where a wall of a body of planes passes more than one place on
-/// its way; `None` where it passes at most one or a tread, where two lie too close together, and where
-/// the faces that move do not lie on one plane.
+/// its way; `None` where it passes at most one or a tread, where two lie too close together, where
+/// the faces that move do not lie on one plane, and where the distance is not finite.
 ///
 /// # Errors
 ///
@@ -76,6 +76,10 @@ pub(crate) fn first(
         return Ok(None);
     }
     let (way, far) = (me.n * me.d.signum(), me.d.abs());
+    // No stage is the last one there. The offset refuses such a distance by name.
+    if !far.is_finite() {
+        return Ok(None);
+    }
     let from = me.h * me.d.signum();
     let height = |p: Vec3| way.dot(p) - from;
     let wall: BTreeSet<FaceId> = ins.iter().filter(|i| i.d != 0.0).map(|i| i.id).collect();
