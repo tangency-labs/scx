@@ -6256,6 +6256,7 @@ pub use sampled::{
 
 mod chart;
 mod compose;
+pub use compose::pcurve_pair_bound;
 mod cubic;
 mod nurbs;
 mod sampled;

@@ -1096,3 +1096,61 @@ fn only_a_point_argument_at_a_knot_selects_one_control() {
     let inside = at(Ivl::from(1.125));
     assert!(inside.lo <= 2.5 && inside.hi >= 2.5);
 }
+
+/// The bound must hold even when both trims are weighted and either can
+/// cross a knot line. Compare independent nets, in both orders.
+#[test]
+fn the_two_images_are_bounded_on_every_cell_pair() {
+    let weighted = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            vec![[1.9, 0.9], [2.05, 0.95], [2.1, 1.05]],
+            Some(vec![1., 0.85, 1.]),
+        )
+        .unwrap(),
+    ));
+    let cubic = uv_curve(vec![[1.8, 1.1], [1.95, 1.01], [2.05, 0.97], [2.15, 0.92]]);
+    for rat in [false, true] {
+        let a = net_over((2, 2), (1, 1), rat);
+        let b = net_over((3, 1), (2, 2), !rat);
+        for p in [&weighted, &cubic] {
+            for q in [&weighted, &cubic] {
+                for (lo, hi) in [(0., 1.), (0.25, 0.35), (0.55, 0.9)] {
+                    let bound = pcurve_pair_bound([&a, &b], [p, q], (lo, hi))
+                        .unwrap()
+                        .min(pcurve_pair_bound([&b, &a], [q, p], (lo, hi)).unwrap());
+                    let at = |n, c: &Curve2, t| {
+                        let uv = c.point(t);
+                        on(n, [uv.x, uv.y])
+                    };
+                    for i in 0..=256 {
+                        let t = lo + (hi - lo) * f64::from(i) / 256.;
+                        assert!((at(&a, p, t) - at(&b, q, t)).length() <= bound);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Crossing a trim knot or exceeding the degree limit must not silently
+/// substitute the polynomial on just one side.
+#[test]
+fn a_pair_without_a_single_piece_gets_no_bound() {
+    let n = net_over((3, 1), (3, 1), true);
+    let p = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0., 0., 0.4, 1., 1.]).unwrap(),
+            vec![[0., 0.], [0.2, 0.2], [0.3, 0.1]],
+            None,
+        )
+        .unwrap(),
+    ));
+    let high = uv_curve(vec![[0.1, 0.1]; 8]);
+    let pair = |c| pcurve_pair_bound([&n, &n], [&p, c], (0., 0.4));
+    assert!(pair(&p).unwrap() < 1e-10);
+    assert!(pair(&high).is_none());
+    for ab in [(0., 1.), (0., 0.), (1., 0.), (0., f64::INFINITY)] {
+        assert!(pcurve_pair_bound([&n, &n], [&p, &p], ab).is_none());
+    }
+}
