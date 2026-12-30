@@ -24,6 +24,7 @@ use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_p21::error::{Counted, EntityCause, Limit};
 use scx_p21::part42::geom::Curve as FileCurve;
@@ -31,15 +32,17 @@ use scx_p21::part42::read::Reader;
 use scx_p21::product::{ItemKind, ProductStructure};
 use scx_p21::{Exchange, P21Error, Param};
 
+use crate::geom::Recognize;
 pub use crate::geom::bounded::CurvePiece;
-use crate::geom::bounded::{self, Drawn, Feet, Written};
+use crate::geom::bounded::{self, Drawn, Feet, Refined, Written};
+use crate::geom::refined::Locals;
 use crate::presentation::{Style, curve_styles};
 use crate::products::World;
 use crate::skeleton::{boolean, get, reference, refs, refs_while, wrong};
 use crate::solids::ENTRIES;
 use crate::units::{Resolved, Uncertainty};
 use crate::unused::CURVES;
-use crate::{BuildError, ImportWarning};
+use crate::{BuildError, ImportWarning, Note};
 
 pub(crate) mod directrix;
 
@@ -183,6 +186,9 @@ pub struct CurveSet {
     pub points: Vec<FreePoint>,
     /// What of it was not made, each with its reason.
     pub left_out: Vec<(u64, BuildError)>,
+    /// What reading its curves lost: [`Note::CurveRefinementLost`] for each with a locally refined
+    /// curve in it.
+    pub notes: Vec<Note>,
 }
 
 /// A curve of a set.
@@ -343,7 +349,10 @@ impl Shared {
 
 /// The reader of one context.
 struct Source<'a> {
+    ex: &'a Exchange,
     reader: Reader<'a>,
+    /// What the reader was given of the locally refined curves; `None` where they are not read.
+    locals: Option<Locals>,
     plane: bool,
     /// Whether the lengths of the file are in another unit, so that each is rounded to millimetres.
     scaled: bool,
@@ -353,7 +362,9 @@ impl<'a> Source<'a> {
     /// That of the curves in space of `context`.
     fn of_space(ex: &'a Exchange, context: &Resolved) -> Self {
         Self {
+            ex,
             reader: Reader::new(ex, context.units),
+            locals: Some(Locals::default()),
             plane: false,
             scaled: context.units.len != 1.0,
         }
@@ -367,12 +378,32 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn curve(&mut self, id: u64) -> Result<Arc<FileCurve>, P21Error> {
-        if self.plane {
-            self.reader.plane_curve(id)
-        } else {
-            self.reader.curve(id)
-        }
+    /// The curve `id`, and the locally refined one it is made of, which may be moved by no more than
+    /// `near`.
+    fn curve(
+        &mut self,
+        id: u64,
+        near: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Arc<FileCurve>, Option<Refined>), BuildError> {
+        let Some(locals) = &mut self.locals else {
+            let read = if self.plane {
+                self.reader.plane_curve(id)
+            } else {
+                self.reader.curve(id)
+            };
+            return Ok((read?, None));
+        };
+        let accuracy = Accuracy::new(Length::from_mm(near)).unwrap_or(Accuracy::ZERO);
+        let mut rec = Recognize {
+            accuracy,
+            hull: None,
+            budget,
+            stop,
+        };
+        let (read, given) = locals.on_edge(self.ex, &mut self.reader, id, id, &mut rec)?;
+        Ok((read, given.curve()))
     }
 }
 
@@ -479,6 +510,7 @@ impl<'a> Work<'a> {
             curves: Vec::new(),
             points: Vec::new(),
             left_out: Vec::new(),
+            notes: Vec::new(),
         };
         if cx.stop.is_set() {
             out.left_out.push((set.entity, BuildError::Cancelled));
@@ -488,7 +520,9 @@ impl<'a> Work<'a> {
         let key = ([units.len, units.ang, near].map(f64::to_bits), set.plane);
         let (mut reader, mut pieces) = self.readers.remove(&key).unwrap_or_else(|| {
             let source = Source {
+                ex: self.ex,
                 reader: Reader::new(self.ex, units),
+                locals: (!set.plane).then(Locals::default),
                 plane: set.plane,
                 scaled: units.len != 1.0,
             };
@@ -533,6 +567,7 @@ impl<'a> Work<'a> {
                 _ => self
                     .pieces(id, &mut reader, &mut pieces, near, 0, cx)
                     .map(|of| {
+                        out.notes.extend(Refined::notes(id, of.written.iter()));
                         out.curves.push(FreeCurve {
                             entity: id,
                             name,
@@ -555,6 +590,7 @@ impl<'a> Work<'a> {
             // Not a part of a set: what was made before the stop would pass for all of it.
             out.curves.clear();
             out.points.clear();
+            out.notes.clear();
             out.left_out = vec![(set.entity, BuildError::Cancelled)];
         }
         (out, full)
@@ -687,6 +723,7 @@ impl<'a> Work<'a> {
             return Ok(out);
         }
         let (mut own, stop, scaled) = (cx.budget(), cx.stop, reader.scaled);
+        let mut refined = None;
         let pieces = if let Some(p) = e.record("EDGE_CURVE") {
             let curve = reference(id, p, 3)?;
             let up = boolean(id, p, 4)?;
@@ -694,8 +731,8 @@ impl<'a> Work<'a> {
                 self.vertex(reader, id, p, 1)?,
                 self.vertex(reader, id, p, 2)?,
             ];
-            let curve = reader.curve(curve)?;
-            self.follow(weight(bounded::drawn_with(&curve)))?;
+            let (curve, of) = self.curve(reader, curve, near, &mut own, stop)?;
+            refined = of;
             bounded::edge(
                 &curve,
                 ends,
@@ -715,8 +752,8 @@ impl<'a> Work<'a> {
                 self.vertex(reader, id, p, 1)?,
                 self.vertex(reader, id, p, 2)?,
             ];
-            let curve = reader.curve(curve)?;
-            self.follow(weight(bounded::drawn_with(&curve)))?;
+            let (curve, of) = self.curve(reader, curve, near, &mut own, stop)?;
+            refined = of;
             bounded::edge(
                 &curve,
                 ends,
@@ -735,17 +772,40 @@ impl<'a> Work<'a> {
                 &mut self.feet(&mut own, near, scaled, stop),
             )
         } else {
-            let curve = reader.curve(id)?;
-            self.follow(weight(bounded::drawn_with(&curve)))?;
+            let (curve, of) = self.curve(reader, id, near, &mut own, stop)?;
+            refined = of;
             bounded::pieces(&curve, &mut self.feet(&mut own, near, scaled, stop))
         };
-        pieces.map_err(|why| {
+        let mut pieces = pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {
                 BuildError::Cancelled
             } else {
                 why.at(id)
             })
-        })
+        })?;
+        if let Some(of) = refined {
+            for d in &mut pieces {
+                d.written.refined = Some(of);
+                // Its points are computed from the file's: they are those only where nothing is rounded.
+                d.written.curve &= of.moved == 0.0;
+            }
+        }
+        Ok(pieces)
+    }
+
+    /// The curve `id` as the file has it, counted for what drawing it takes.
+    fn curve(
+        &mut self,
+        reader: &mut Source<'a>,
+        id: u64,
+        near: f64,
+        own: &mut Budget,
+        stop: &Stop,
+    ) -> Made<(Arc<FileCurve>, Option<Refined>)> {
+        let budget = self.budget.as_mut().unwrap_or(own);
+        let (curve, refined) = reader.curve(id, near, budget, stop)?;
+        self.follow(weight(bounded::drawn_with(&curve)))?;
+        Ok((curve, refined))
     }
 
     /// Adds the pieces `of` a curve to `out`, run as they are or, not `up`, the other way, and counts them first.

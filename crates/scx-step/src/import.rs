@@ -158,13 +158,17 @@ impl fmt::Display for Blocked {
     }
 }
 
-/// Why a local basis cannot be converted to a rectangular net on the same parameters.
+/// Why a local basis cannot be converted to that of an ordinary spline on the same parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalSplineFault {
-    /// A form, degree or boundary condition outside the supported open patches of degrees one to three.
+    /// A form that is not one of the schema's, a degree past that of an ordinary spline, functions of
+    /// more than one degree along an axis, another entity in the same instance, or a patch that says it
+    /// crosses itself.
     Unsupported,
-    /// The grid or the work of expanding the terms exceeds the import limit.
+    /// The grid or the work of expanding the terms exceeds the import limit. The spline itself may be
+    /// valid: many functions of a high degree, each over much of the grid, are too much work also on a
+    /// grid that is small enough.
     Size,
     /// The knot pointers, multiplicities, domain or lists disagree.
     Support,
@@ -180,7 +184,7 @@ impl fmt::Display for LocalSplineFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => {
-                "expected an open bilinear, biquadratic or bicubic spline patch with explicit local products"
+                "expected one of the kinds of local refinement, of one degree along each axis and not crossing itself"
             }
             Self::Size => "common knot grid or expansion too large",
             Self::Support => "inconsistent local supports, parameter domain or lists",
@@ -202,6 +206,19 @@ pub enum BuildError {
         /// The patch.
         surface: u64,
         /// The STEP entity type, including whether the patch is rational.
+        entity_name: &'static str,
+        /// The file's local spline type.
+        form: String,
+        /// Why the conversion stopped.
+        cause: LocalSplineFault,
+    },
+    /// A locally refined curve that cannot safely be read as an ordinary spline.
+    LocalCurve {
+        /// The edge or the free curve that is on it, or the face whose surface is swept from it.
+        user: u64,
+        /// The curve.
+        curve: u64,
+        /// The STEP entity type, including whether the curve is rational.
         entity_name: &'static str,
         /// The file's local spline type.
         form: String,
@@ -424,6 +441,10 @@ impl BuildError {
                 cause: LocalSplineFault::Unsupported | LocalSplineFault::Size,
                 ..
             }
+            | Self::LocalCurve {
+                cause: LocalSplineFault::Unsupported | LocalSplineFault::Size,
+                ..
+            }
             | Self::Pending { .. } => ErrorKind::Unsupported,
             Self::Malformed(e) => e.kind(),
             Self::Geometry { cause, .. } => match cause {
@@ -436,6 +457,7 @@ impl BuildError {
                 | GeomCause::Unbounded => ErrorKind::Refused,
             },
             Self::LocalSpline { .. }
+            | Self::LocalCurve { .. }
             | Self::Degenerate { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
@@ -471,7 +493,7 @@ impl BuildError {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Self::LocalSpline { .. } => "step_local_spline",
+            Self::LocalSpline { .. } | Self::LocalCurve { .. } => "step_local_spline",
             Self::Pending { waits, .. } => waits.name(),
             Self::Malformed(e) => e.name(),
             Self::Geometry { .. } => "step_bad_geometry",
@@ -531,6 +553,13 @@ impl fmt::Display for BuildError {
                 f,
                 "face #{face}, {entity_name} #{surface} ({form}): {cause}"
             ),
+            Self::LocalCurve {
+                user,
+                curve,
+                entity_name,
+                form,
+                cause,
+            } => write!(f, "#{user}, {entity_name} #{curve} ({form}): {cause}"),
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }
@@ -978,6 +1007,18 @@ pub enum Note {
         /// The numbers of control points in u and v on the common grid.
         grid: [usize; 2],
         /// Bound in mm on the change due to conversion rounding, before recognition.
+        moved: f64,
+    },
+    /// A curve was expanded onto an ordinary knot vector, as a surface is for
+    /// [`Note::LocalRefinementLost`].
+    CurveRefinementLost {
+        /// The edge that is on the curve, or the face whose surface is swept from it.
+        user: u64,
+        /// The locally refined curve in the file.
+        curve: u64,
+        /// The number of its control points now.
+        points: usize,
+        /// Bound in mm on the change due to conversion rounding.
         moved: f64,
     },
     /// The face's `same_sense` disagreed with its loops (its outer loop runs clockwise about
@@ -1741,6 +1782,7 @@ impl scx_brep::Located for BuildError {
             Self::Mass { cause, .. } => cause.loci(),
             Self::Tree { cause, .. } => cause.loci(),
             Self::LocalSpline { .. }
+            | Self::LocalCurve { .. }
             | Self::Pending { .. }
             | Self::Malformed(..)
             | Self::Geometry { .. }

@@ -161,14 +161,10 @@ fn an_interior_cubic_has_exact_coefficients_at_repeated_knots() {
         3,
     );
     let knots = [0., 1., 3., 4., 5., 6., 7., 9., 13.];
-    let mut plan = insertion::Plan::new(knots.len(), 3);
-    for id in 901..=903 {
-        plan.include(ex.get(id).unwrap(), knots.len()).unwrap();
-    }
-    let axis = plan.axis(&knots);
+    let axis = grid(&ex, &[901, 902, 903], &knots, [0., 13.]).unwrap();
     assert_eq!(axis.mult, [4, 1, 2, 1, 1, 1, 3, 1, 4]);
     let got = axis
-        .coefficients(ex.get(901).unwrap(), &knots, |_| Ok::<_, Fault>(()))
+        .coefficients(ex.get(901).unwrap(), |_| Ok::<_, Fault>(()))
         .unwrap();
     let ratio = |a, b| Q::from_u128(a).try_div(&Q::from_u128(b)).unwrap();
     assert_eq!(
@@ -211,7 +207,7 @@ fn charge_the_expanded_cubic_grid_before_reading_any_control_point() {
 
     // 23 x 51 x 51 fits. Counting repeats gives 23 x 53 x 55, over
     // the product limit even though the net itself would fit.
-    let many = format!("({}1.)", "0.,".repeat(50));
+    let many = even(51);
     let large = data
         .replace("(0.,0.25,1.)", &many)
         .replace("(0.,0.5,1.)", &many)
@@ -254,19 +250,13 @@ fn cubic_refusals_identify_the_face_surface_form_and_reason() {
         (
             data.replace("LOCAL_B_SPLINE('',3,", "LOCAL_B_SPLINE('',4,"),
             1e-7,
-            Fault::Unsupported,
+            Fault::Support,
         ),
         (data.replace("0.09375", "0.0625"), 1e-7, Fault::Scaling),
         (
             data.replace("2.0,3.0,4.0,", "0.0,3.0,4.0,"),
             1e-7,
             Fault::Weight,
-        ),
-        // The first coarse weight gives 1.25 + 2^-53 after insertion.
-        (
-            data.replace("2.0,3.0,4.0,", "2.0000000000000004,3.0,4.0,"),
-            1e-7,
-            Fault::Rounding,
         ),
         (data.clone(), 0.0, Fault::Rounding),
     ] {
@@ -350,15 +340,15 @@ fn a_long_row_of_coefficients_is_paid_for_and_can_be_stopped() {
     let ex = file("#901=LOCAL_B_SPLINE('',3,(1,3),(4,1));", 3);
     let e = ex.get(901).unwrap();
     let run = |knots: [f64; 3], limit, stop: &Stop| {
-        let mut plan = insertion::Plan::new(knots.len(), 3);
-        plan.include(e, knots.len()).unwrap();
+        let axis = grid(&ex, &[901], &knots, [0.0, 1.0]).unwrap();
         let mut rec = Recognize {
             accuracy: Accuracy::ZERO,
             hull: None,
             budget: &mut Budget::new(limit),
             stop,
         };
-        along(&plan.axis(&knots), e, &knots, &mut rec).map(|c| c.len())
+        let mut left = MAX_EXTRA;
+        along(&axis, e, &mut rec, &mut left).map(|c| c.len())
     };
     let stop = Stop::new();
     assert!(matches!(run([0.0, 0.5, 1.0], 0, &stop), Ok(5)));

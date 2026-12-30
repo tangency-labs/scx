@@ -6,6 +6,7 @@
 use super::enclosure::{self, ChartSpan};
 use super::prepare::TensorNet;
 use super::*;
+use crate::view_queries::Projection;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs::NurbsCurve;
@@ -699,4 +700,128 @@ fn a_plane_tile_is_its_corners() {
                 .all(|(r, x)| r.lo <= x && x <= r.hi)
         );
     }
+}
+
+/// A 200 by 100 view with its corner at (10, 20), whose near plane is the world plane `z = 0`: a point's clip
+/// weight is its height.
+fn view() -> Projection {
+    Projection {
+        matrix: [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 0., 1.],
+            [0., 0., 0., 0.],
+        ],
+        origin: [10., 20.],
+        size: [200., 100.],
+    }
+}
+
+fn hull(proj: &Projection, controls: &[[f64; 4]]) -> Result<Option<Vec<[f64; 3]>>> {
+    project_hull(proj, controls.iter().copied())
+}
+
+fn refusal(proj: &Projection, controls: &[[f64; 4]]) -> &'static str {
+    match hull(proj, controls) {
+        Err(FormsError::Invalid { why, .. }) => why,
+        other => panic!("{controls:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_projected_hull_is_in_screen_points_with_its_clip_weights() {
+    // the middle, right and up of it, left and down of it, and twice as far with a weight of three
+    let controls = [
+        [0., 0., 1., 1.],
+        [0.5, 0.5, 1., 1.],
+        [-1., -1., 1., 1.],
+        [3., 3., 6., 3.],
+    ];
+    let got = hull(&view(), &controls).unwrap().unwrap();
+    let want = [
+        [110., 70., 1.],
+        [160., 45., 1.],
+        [10., 120., 1.],
+        [160. * 6., 45. * 6., 6.],
+    ];
+    assert_eq!(got, want);
+    // a view from elsewhere: its shift counts as often as the control's weight says
+    let moved = Projection {
+        matrix: [
+            view().matrix[0],
+            view().matrix[1],
+            view().matrix[2],
+            [2., 0., 0., 5.],
+        ],
+        ..view()
+    };
+    let got = hull(&moved, &[[1., 1., 2., 1.], [3., 3., 6., 3.]]);
+    let want = vec![[1070., 440., 7.], [3210., 1320., 21.]];
+    assert_eq!(got, Ok(Some(want)));
+}
+
+#[test]
+fn a_hull_behind_the_near_plane_is_none_and_one_across_it_is_refused() {
+    const ACROSS: &str = "the Form selection crosses the camera near plane; rotate or zoom out";
+    let at = |z: f64, w: f64| [0., 0., z * w, w];
+    let v = view();
+    assert_eq!(hull(&v, &[at(-1., 1.), at(-2., 1.)]), Ok(None));
+    assert_eq!(hull(&v, &[at(0., 1.), at(-2., 1.)]), Ok(None));
+    assert_eq!(refusal(&v, &[at(1., 1.), at(-1., 1.)]), ACROSS);
+    assert_eq!(refusal(&v, &[at(-1., 1.), at(1., 1.), at(1., 1.)]), ACROSS);
+    // the plane lies 1e-9 in front of the eye, whatever a control's own weight, and is behind itself
+    assert_eq!(hull(&v, &[at(1e-9, 1.); 2]), Ok(None));
+    for w in [1e-3, 1., 1e3] {
+        assert_eq!(hull(&v, &[at(0.5e-9, w); 2]), Ok(None), "{w}");
+        assert!(matches!(hull(&v, &[at(2e-9, w); 2]), Ok(Some(_))), "{w}");
+    }
+}
+
+#[test]
+fn a_hull_that_cannot_be_projected_is_refused() {
+    const INPUT: &str = "invalid Form curve projection input";
+    const OVERFLOW: &str = "Form curve projection overflowed";
+    let (v, on) = (view(), [0., 0., 1., 1.]);
+    assert!(matches!(hull(&v, &[on; 33]), Ok(Some(_))));
+    let least = f64::MIN_POSITIVE;
+    assert!(matches!(
+        hull(&v, &[on, [0., 0., least, least]]),
+        Ok(Some(_))
+    ));
+    for count in [0, 1, 34] {
+        assert_eq!(refusal(&v, &vec![on; count]), INPUT, "{count} controls");
+    }
+    for bad in [
+        [f64::NAN, 0., 1., 1.],
+        [0., f64::INFINITY, 1., 1.],
+        [0., 0., 1., 0.],
+        [0., 0., 1., -1.],
+        [0., 0., 1., f64::MIN_POSITIVE / 2.],
+        [0., 0., 1., f64::NAN],
+    ] {
+        assert_eq!(refusal(&v, &[on, bad]), INPUT, "{bad:?}");
+    }
+    let odd = |origin, size| Projection { origin, size, ..v };
+    for proj in [
+        odd([f32::NAN, 0.], v.size),
+        odd([0., f32::INFINITY], v.size),
+        odd(v.origin, [0., 100.]),
+        odd(v.origin, [200., -100.]),
+        odd(v.origin, [f32::INFINITY, 100.]),
+    ] {
+        assert_eq!(refusal(&proj, &[on; 2]), INPUT, "{proj:?}");
+    }
+    // past what a number holds in the clip coordinates, and only on the screen
+    let steep = Projection {
+        matrix: [[1e200, 0., 0., 0.], v.matrix[1], v.matrix[2], v.matrix[3]],
+        ..v
+    };
+    assert_eq!(refusal(&steep, &[on, [1e200, 0., 1., 1.]]), OVERFLOW);
+    assert_eq!(refusal(&v, &[on, [1e307, 0., 1., 1.]]), OVERFLOW);
+    // nor is a hull behind the eye whose clip weight is past it one that is not seen
+    let deep = Projection {
+        matrix: [v.matrix[0], v.matrix[1], [0., 0., 0., 1e200], v.matrix[3]],
+        ..v
+    };
+    assert_eq!(refusal(&deep, &[[0., 0., -1e200, 1.]; 2]), OVERFLOW);
 }

@@ -278,4 +278,213 @@ mod tests {
         assert_eq!(valid.cage.faces.len(), source.faces.len() + 6);
         assert_eq!(&valid.cage.points[..source.points.len()], &source.points);
     }
+
+    /// The flat square of side 2 about the origin, as `n` by `n` faces.
+    fn plane(n: usize) -> CageGeometry {
+        build(Primitive::Plane, [2.0; 3], [n, n, 1], [0.0; 2], &[]).unwrap()
+    }
+
+    fn at(cage: &CageGeometry, x: f64, y: f64) -> usize {
+        let p = Point3::new(x, y, 0.0);
+        cage.points.iter().position(|&q| q == p).unwrap()
+    }
+
+    fn lift(cage: &CageGeometry, selected: Selection<'_>) -> Result<Extrusion> {
+        extrude(&cage.points, &cage.faces, selected, Vec3::Z, false)
+    }
+
+    fn why(result: Result<Extrusion>) -> &'static str {
+        match result {
+            Err(CageError::Invalid { why, .. }) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Every edge is gone along at most once each way, so faces that share one agree on the side they show.
+    fn assert_sides_agree(cage: &CageGeometry) {
+        let mut seen = BTreeSet::new();
+        for edge in cage.faces.iter().flat_map(|f| edges(f)) {
+            assert!(seen.insert(edge), "{edge:?} twice in {:?}", cage.faces);
+        }
+    }
+
+    #[test]
+    fn a_control_inside_the_selected_faces_moves_with_them_and_keeps_its_index() {
+        let source = plane(2);
+        let centre = at(&source, 0.0, 0.0);
+        let out = lift(&source, Selection::Faces(&[0, 1, 2, 3])).unwrap();
+        assert_eq!(out.cage.points.len(), 9 + 8);
+        assert_eq!(out.cage.faces.len(), 4 + 8);
+        assert_eq!(out.cap.len(), 9);
+        for (v, &p) in source.points.iter().enumerate() {
+            assert_eq!(out.cage.points[out.cap[&v]], p + Vec3::Z);
+            if v == centre {
+                assert_eq!(out.cap[&v], v);
+            } else {
+                assert!(out.cap[&v] >= 9);
+                assert_eq!(out.cage.points[v], p);
+            }
+        }
+        assert_sides_agree(&out.cage);
+        // the lifted faces are the source's, corner by corner, and the open edge is the one it had
+        for (lifted, face) in out.cage.faces.iter().zip(&source.faces) {
+            let want: Vec<_> = face.iter().map(|v| out.cap[v]).collect();
+            assert_eq!(lifted, &want);
+        }
+        assert_eq!(
+            boundary_of(out.cage.faces.iter())
+                .into_values()
+                .flatten()
+                .count(),
+            8
+        );
+        for wall in &out.walls {
+            assert!(edges(&out.cage.faces[wall.face]).any(|e| e == wall.base));
+            assert_eq!(wall.cap, wall.base.map(|v| out.cap[&v]));
+        }
+    }
+
+    #[test]
+    fn free_edges_grow_a_strip_that_shows_the_same_side() {
+        let source = plane(2);
+        let [a, b, c] = [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0)].map(|(x, y)| at(&source, x, y));
+        let d = at(&source, -1.0, 0.0);
+        // one edge, either way round, one that its face goes along from the higher index to the lower, and two
+        // that share a control
+        for (picked, points, base) in [
+            (&[[a, b]][..], 2, vec![[a, b]]),
+            (&[[b, a]][..], 2, vec![[a, b]]),
+            (&[[a, d]][..], 2, vec![[d, a]]),
+            (&[[c, b], [a, b]][..], 3, vec![[a, b], [b, c]]),
+        ] {
+            let out = lift(&source, Selection::Boundary(picked)).unwrap();
+            assert_eq!(out.cage.points.len(), 9 + points, "{picked:?}");
+            assert_eq!(out.cage.points[..9], source.points);
+            assert_eq!(out.cage.faces[..4], source.faces);
+            let bases: Vec<_> = out.walls.iter().map(|w| w.base).collect();
+            assert_eq!(bases, base, "{picked:?}");
+            for (i, wall) in out.walls.iter().enumerate() {
+                assert_eq!(wall.face, 4 + i);
+                let ([a, b], [u, v]) = (wall.base, wall.cap);
+                assert_eq!(out.cage.faces[wall.face], [b, a, u, v]);
+                assert_eq!(out.cage.points[u], source.points[a] + Vec3::Z);
+                assert_eq!(out.cage.points[v], source.points[b] + Vec3::Z);
+            }
+            assert_sides_agree(&out.cage);
+        }
+    }
+
+    #[test]
+    fn edges_that_are_not_free_or_named_twice_are_refused() {
+        const DISTINCT: &str = "select distinct free evaluator edges to extrude";
+        const FREE: &str = "extrusion requires a true free evaluator edge";
+        const TWICE: &str = "duplicate extrusion edge";
+        let source = plane(2);
+        let [a, b, centre] =
+            [(-1.0, -1.0), (0.0, -1.0), (0.0, 0.0)].map(|(x, y)| at(&source, x, y));
+        for (picked, reason) in [
+            (&[][..], DISTINCT),
+            (&[[a, b]; 10][..], DISTINCT),
+            (&[[a, b], [a, b]][..], TWICE),
+            (&[[a, b], [b, a]][..], TWICE),
+            // between two faces, across a face, and to no control at all
+            (&[[b, centre]][..], FREE),
+            (&[[a, b], [a, centre]][..], FREE),
+            (&[[a, 99]][..], FREE),
+        ] {
+            assert_eq!(
+                why(lift(&source, Selection::Boundary(picked))),
+                reason,
+                "{picked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn faces_whose_inner_control_holds_another_face_are_refused() {
+        let mut source = plane(2);
+        let centre = at(&source, 0.0, 0.0);
+        // a face standing on the middle of the square, met by the others at that one control
+        let new = source.points.len();
+        source
+            .points
+            .extend([[1.0, 1.0], [0.0, 2.0], [-1.0, 1.0]].map(|[x, z]| Point3::new(x, 0.0, z)));
+        source.faces.push(vec![centre, new, new + 1, new + 2]);
+        let all = lift(&source, Selection::Faces(&[0, 1, 2, 3]));
+        assert_eq!(why(all), "extrusion selection branches at a control");
+        // with that control on the rim it stays with the face that stands on it
+        let out = lift(&source, Selection::Faces(&[0, 1])).unwrap();
+        assert_eq!(out.cage.faces[4], source.faces[4]);
+        assert_eq!(out.cage.points[centre], source.points[centre]);
+    }
+
+    #[test]
+    fn a_displacement_is_real_and_stays_within_the_limits() {
+        const REAL: &str = "extrusion needs a finite nonzero displacement";
+        const WITHIN: &str = "extrusion coordinates must remain within 100000 mm";
+        let source = plane(1);
+        let moved = |delta, influence| {
+            let faces = Selection::Faces(&[0]);
+            extrude(&source.points, &source.faces, faces, delta, influence)
+        };
+        for delta in [Vec3::ZERO, Vec3::Z * 0.9e-9] {
+            assert_eq!(why(moved(delta, false)), REAL);
+            // only to replay the topology of an influence
+            let replayed = moved(delta, true).unwrap();
+            assert_eq!(replayed.cage.faces.len(), 5);
+            assert_eq!(
+                replayed.cage.faces,
+                moved(Vec3::Z, false).unwrap().cage.faces
+            );
+        }
+        assert!(moved(Vec3::Z * 1e-9, false).is_ok());
+        for influence in [false, true] {
+            assert_eq!(why(moved(Vec3::Z * f64::NAN, influence)), REAL);
+            for sign in [1.0, -1.0] {
+                // the square reaches 1 from the origin along X
+                assert!(moved(Vec3::X * (sign * 99_999.0), influence).is_ok());
+                assert_eq!(why(moved(Vec3::X * (sign * 99_999.5), influence)), WITHIN);
+            }
+        }
+    }
+
+    #[test]
+    fn faces_that_are_not_there_or_named_twice_are_refused_and_so_is_a_cage_that_is_no_quads() {
+        const DISTINCT: &str = "select distinct existing faces";
+        const QUADS: &str = "stable extrusion requires an all-quad evaluator";
+        let source = plane(2);
+        for picked in [&[][..], &[0, 0], &[4], &[0, 1, 2, 3, 4]] {
+            let got = lift(&source, Selection::Faces(picked));
+            assert_eq!(why(got), DISTINCT, "{picked:?}");
+        }
+        for odd in [vec![0, 1, 2], vec![0, 1, 2, 3, 4], vec![0, 1, 2, 9]] {
+            let mut cage = source.clone();
+            cage.faces[3] = odd;
+            assert_eq!(why(lift(&cage, Selection::Faces(&[0]))), QUADS, "{cage:?}");
+        }
+        for (points, faces) in [
+            (vec![], source.faces.clone()),
+            (source.points.clone(), vec![]),
+        ] {
+            let cage = CageGeometry { points, faces };
+            let got = lift(&cage, Selection::Faces(&[0]));
+            assert_eq!(why(got), "editable cage budget exceeded");
+        }
+    }
+
+    #[test]
+    fn a_cage_grows_up_to_the_most_controls_and_no_further() {
+        let mut source = plane(1);
+        let few = source.points.clone();
+        for (spare, fits) in [(MAX_POINTS - 8, true), (MAX_POINTS - 7, false)] {
+            source.points = few.clone();
+            source.points.resize(4 + spare, Point3::ORIGIN);
+            let out = lift(&source, Selection::Faces(&[0]));
+            if fits {
+                assert_eq!(out.unwrap().cage.points.len(), MAX_POINTS);
+            } else {
+                assert_eq!(out, Err(CageError::TooLarge { op: "cage" }));
+            }
+        }
+    }
 }

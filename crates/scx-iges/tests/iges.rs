@@ -17,7 +17,7 @@
 use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_iges::{
     Body, IgesError, UnitNote, WriteOptions, Written, import, read, to_step, write_bodies,
@@ -607,6 +607,78 @@ fn a_trimmed_plane_with_a_hole_reads_as_a_sheet_of_its_area() {
     let built = import_text(&f.text());
     assert_eq!(built.len(), 1);
     close(surface_area(&built[0].1), 256.0 - 9.0 * PI, 1e-9);
+}
+
+/// A plate of 2 x 2 inches with a hole of half an inch about its middle, in inches and in millimetres
+/// (issue 704): 50.8 x 50.8 less the disc of diameter 12.7, `2453.963130` mm². The hole is two half arcs, and
+/// each is written from either of its ends: an arc of the format runs counter-clockwise in its own plane, so the
+/// one that runs back is turned over by its placement. Whichever way each of the two runs, and whichever way
+/// round the hole goes, it is the same hole.
+#[test]
+fn a_plate_with_a_hole_in_inches_is_the_one_in_millimetres_whichever_way_its_arcs_run() {
+    let want = 50.8 * 50.8 - PI * 12.7 * 12.7 / 4.0;
+    close(want, 2453.963130, 1e-9);
+    let reals = Iges::reals;
+    for (units, inch) in [("1,2HIN", 1.0), ("2,2HMM", 25.4)] {
+        for run_back in 0..8_u8 {
+            let [lower_back, upper_back, lower_first] = [0, 1, 2].map(|k| run_back >> k & 1 == 1);
+            let what = format!("{units}, lower {lower_back}, upper {upper_back}, {lower_first}");
+            let mut f = Iges::default();
+            let (s, r) = (inch, 0.25 * inch);
+            let c = [[-s, -s, 0.0], [s, -s, 0.0], [s, s, 0.0], [-s, s, 0.0]];
+            let base = f.patch([c[0], c[1], c[3], c[2]]);
+            let sides: Vec<i64> = (0..4).map(|k| f.line(c[k], c[(k + 1) % 4])).collect();
+            // A half turn about x: what ran counter-clockwise over the top runs clockwise under it.
+            let turned = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+            let turned = f.add(124, 0, 0, &reals(&turned));
+            // The half from `(from, 0)` over y > 0 (`up`) or y < 0 to `(-from, 0)`.
+            let half = |f: &mut Iges, from: f64, up: bool| {
+                let placed = if (from > 0.0) == up { 0 } else { turned };
+                f.add(
+                    100,
+                    0,
+                    placed,
+                    &reals(&[0.0, 0.0, 0.0, from, 0.0, -from, 0.0]),
+                )
+            };
+            // Clockwise the lower half runs from +x to -x, and the upper one back. Each may be written
+            // the other way, and either may come first.
+            let lower = half(&mut f, if lower_back { -r } else { r }, false);
+            let upper = half(&mut f, if upper_back { r } else { -r }, true);
+            let halves = if lower_first {
+                [lower, upper]
+            } else {
+                [upper, lower]
+            };
+            let curve = |f: &mut Iges, pieces: &[i64]| {
+                let mut p = vec![pieces.len().to_string()];
+                p.extend(pieces.iter().map(i64::to_string));
+                let whole = f.add(102, 0, 0, &p);
+                let on = [1, base, 0, whole, 2].map(|x| x.to_string());
+                f.add(142, 0, 0, &on)
+            };
+            let (outer, hole) = (curve(&mut f, &sides), curve(&mut f, &halves));
+            f.add(144, 0, 0, &[base, 1, 1, outer, hole].map(|x| x.to_string()));
+            let text = f.text_with_units(units, "1.0E-6");
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let tr = to_step(&read(&text, 1 << 20).unwrap()).unwrap();
+                assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+                assert_eq!(tr.open_gaps, 0, "{what}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::default(), Stop::new());
+                let doc = doc();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let imp = scx_step::import(&tr.exchange, &ReadOptions::default(), &mut cx).unwrap();
+                assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
+                assert_eq!(imp.built.len(), 1, "{what}");
+                let sheet = &imp.built[0].body;
+                assert_eq!(sheet.faces().count(), 1, "{what}");
+                close(surface_area(sheet), want, 1e-9);
+                let found = &imp.built[0].findings;
+                assert!(found.is_clean(), "{what}: {found:?}");
+            }
+        }
+    }
 }
 
 /// Whether `text` is refused (or every face skipped) with `name`.

@@ -27,6 +27,7 @@
 //! [`section_runs`]: super::section_runs
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 
@@ -111,8 +112,11 @@ pub fn loft_open_space_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let rows = matched(sections, rules, cx)?;
-    sheet(&rows, false, MAX_DEGREE, None, rules, cx)
+    let mut budget = cx.budget();
+    let rows = matched(sections, rules, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let rows = rows?;
+    sheet(&rows, false, MAX_DEGREE, None, rules, &mut budget, cx)
 }
 
 /// The open `sections` of [`loft_open_space`] matched, each as one curve with its pieces (or runs)
@@ -140,7 +144,7 @@ pub fn open_space_curves_by(
     rules: LoftRules,
     cx: &Cx<'_>,
 ) -> Result<Vec<CurveSection>, MakeError> {
-    let rows = matched(sections, rules, cx)?;
+    let rows = matched(sections, rules, &mut cx.budget(), cx)?;
     let planes = sections.iter().map(|s| match s {
         OpenSection::Flat(f) => Some((f.frame.origin(), f.frame.z())),
         OpenSection::Space(_) => None,
@@ -263,6 +267,7 @@ impl Drawn {
 pub(super) fn matched(
     sections: &[OpenSection],
     rules: LoftRules,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Row>, MakeError> {
     let count = sections.len();
@@ -274,19 +279,32 @@ pub(super) fn matched(
         OpenSection::Flat(f) => f.segments.len(),
         OpenSection::Space(s) => s.sides.len(),
     };
-    let most = sections.iter().map(given).max().unwrap_or(0);
-    few_enough(most.saturating_mul(count))?;
+    let given = sections.iter().map(given).max().unwrap_or(0);
+    few_enough(given.saturating_mul(count))?;
     let runs = sections.iter().any(|s| match s {
         OpenSection::Flat(f) => f.joins.is_some(),
         OpenSection::Space(s) => s.joins.is_some(),
     });
-    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    let mut read: Vec<Drawn> = Vec::with_capacity(count);
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
-        let mut d = match s {
-            OpenSection::Flat(f) => Drawn::Flat(Open::new(section, f, zone)?),
+        read.push(match s {
+            OpenSection::Flat(f) => {
+                let kept = f.without_points(zone, budget, cx.stop)?;
+                Drawn::Flat(Open::new(section, &kept, zone)?)
+            }
             OpenSection::Space(s) => Drawn::Space(Spaced::new(section, s, zone)?),
-        };
+        });
+    }
+    // A curve left out, one point, has no column.
+    let pieces = |d: &Drawn| match d {
+        Drawn::Flat(o) => o.placed.pieces.len(),
+        Drawn::Space(s) => s.pieces.len(),
+    };
+    let most = read.iter().map(pieces).max().unwrap_or(0);
+    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    for mut d in read {
+        cx.stop.check()?;
         if !runs {
             match &mut d {
                 Drawn::Flat(o) => {

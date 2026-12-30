@@ -53,6 +53,7 @@ mod shells_near;
 mod shells_touch;
 mod since;
 mod slits;
+mod spline_wall_gaps;
 mod structure;
 mod surface_health;
 mod tp_kernel_placement;

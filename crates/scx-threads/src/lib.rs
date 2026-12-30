@@ -50,6 +50,7 @@ pub(crate) mod ratio;
 pub mod square;
 pub mod sti;
 pub mod tap_drills;
+mod text;
 pub mod trapezoidal;
 pub mod types;
 pub mod unified;

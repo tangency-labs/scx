@@ -90,7 +90,9 @@ fn a_groove_that_opens_by_a_hair_is_clean() {
 #[test]
 fn a_groove_open_to_the_bore_from_its_outer_contact_is_clean() {
     let doc = Document::default();
-    for (size, offset) in [(1.0, 5.0), (10.0, 50.0), (10.0, 50.000_000_26)] {
+    // At 4.5 mm the bore falls half a millimetre short of the outer lip. At 5 mm
+    // it just reaches it, the repeated whole-edge reads in the crossing check (#2385).
+    for (size, offset) in [(1.0, 4.5), (1.0, 5.0), (10.0, 50.0), (10.0, 50.000_000_26)] {
         let (_, found) = groove(size, offset, doc);
         assert!(found.is_clean(), "offset {offset:?}: {found:?}");
     }
