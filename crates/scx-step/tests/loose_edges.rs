@@ -124,7 +124,59 @@ impl File {
         self.add(format!("CYLINDRICAL_SURFACE('',#{axes},{r:?})"))
     }
 
-    /// A face on `surface` within `loops`, its normal the surface's where `same`.
+    /// `kind`, a ball or a cone, about the upright through `c`, `sizes` its radius and half angle.
+    fn round(&mut self, kind: &str, c: P, sizes: &[f64]) -> usize {
+        let axes = self.axes(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let sizes: Vec<String> = sizes.iter().map(|x| format!("{x:?}")).collect();
+        self.add(format!("{kind}('',#{axes},{})", sizes.join(",")))
+    }
+
+    /// The level flat patch over the square from the origin to `side` at height `z`, as a spline.
+    fn patch(&mut self, side: f64, z: f64) -> usize {
+        let at = [[0.0, 0.0], [0.0, side], [side, 0.0], [side, side]];
+        let [a, b, c, d] = at.map(|[x, y]| self.triple("CARTESIAN_POINT", [x, y, z]));
+        self.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{a},#{b}),(#{c},#{d})),.UNSPECIFIED.,.F.,.F.,.F.,\
+             (2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)"
+        ))
+    }
+
+    /// The arc of the circle of radius `r` about `c` from `a` to `b`, about the axis `z`.
+    fn arc(&mut self, [a, c, b]: [P; 3], r: f64, z: P) -> usize {
+        let [v, w] = [a, b].map(|p| self.vertex(p));
+        let axes = self.axes(c, z, [0, 1, 2].map(|k| (a[k] - c[k]) / r));
+        let c = self.add(format!("CIRCLE('',#{axes},{r:?})"));
+        self.add(format!("EDGE_CURVE('',#{v},#{w},#{c},.T.)"))
+    }
+
+    /// A face on the upright round `surface` between the circles `low` and `high`, whose vertices
+    /// are `ends`, with its seam between them; `out` where it looks away from its axis.
+    fn barrel(
+        &mut self,
+        surface: usize,
+        [low, high]: [usize; 2],
+        [from, to]: [P; 2],
+        out: bool,
+    ) -> usize {
+        let uses = vec![
+            self.used(low, out),
+            self.line(from, to),
+            self.used(high, !out),
+            self.line(to, from),
+        ];
+        self.face(surface, out, vec![uses])
+    }
+
+    /// A face on `surface`, looking up or down, within the circle `outer` and round `hole`.
+    fn level(&mut self, surface: usize, up: bool, outer: usize, hole: Option<usize>) -> usize {
+        let mut loops = vec![vec![self.used(outer, up)]];
+        if let Some(h) = hole {
+            loops.push(vec![self.used(h, !up)]);
+        }
+        self.face(surface, true, loops)
+    }
+
+    /// A face on `surface`, its normal the surface's where `same`.
     fn face(&mut self, surface: usize, same: bool, loops: Vec<Vec<usize>>) -> usize {
         let mut bounds = Vec::new();
         for (k, uses) in loops.into_iter().enumerate() {
@@ -137,10 +189,10 @@ impl File {
         self.add(format!("ADVANCED_FACE('',{bounds},#{surface},.{sense}.)"))
     }
 
-    /// The faces of the box from the origin to `high`: bottom, top, then the sides. The plane of
-    /// the side at `high[0]` stands `off` past its edges. `holes` are more loops of the bottom and
+    /// The faces of the box from the origin to `high`: bottom, top, then the sides. The planes of
+    /// the sides at `high[0]` and `high[1]` stand `off` past their edges. `holes` are more loops of the bottom and
     /// the top.
-    fn boxed(&mut self, high: P, off: f64, holes: [Vec<Vec<usize>>; 2]) -> Vec<usize> {
+    fn boxed(&mut self, high: P, off: [f64; 2], holes: [Vec<Vec<usize>>; 2]) -> Vec<usize> {
         let [x, y, z] = high;
         let round = [[0.0, 0.0], [x, 0.0], [x, y], [0.0, y]];
         let at = |k: usize, z: f64| [round[k % 4][0], round[k % 4][1], z];
@@ -166,8 +218,8 @@ impl File {
         ];
         for (k, n) in out.into_iter().enumerate() {
             let mut o = at(k, 0.0);
-            if k == 1 {
-                o[0] += off;
+            if let Some(a) = [1, 2].iter().position(|&side| side == k) {
+                o[a] += off[a];
             }
             let side = self.plane(o, n);
             let uses = vec![
@@ -322,7 +374,7 @@ fn a_rod_farther_off_its_rims_is_refused() {
 fn an_edge_no_longer_than_the_gap_refuses_the_body() {
     for (thick, built) in [(1.0, true), (0.3, false)] {
         let mut f = File::default();
-        let faces = f.boxed([20.0, 20.0, thick], 0.4, [vec![], vec![]]);
+        let faces = f.boxed([20.0, 20.0, thick], [0.4, 0.0], [vec![], vec![]]);
         let imp = f.read(&faces, true);
         if built {
             let b = solid(&imp);
@@ -345,7 +397,11 @@ fn a_gap_that_runs_into_a_hole_refuses_the_body() {
         let rims = [f.circle(c(0.0), 2.0), f.circle(c(10.0), 2.0)];
         let low = f.used(rims[0], true);
         let high = f.used(rims[1], false);
-        let mut faces = f.boxed([20.0, 20.0, 10.0], 0.4, [vec![vec![low]], vec![vec![high]]]);
+        let mut faces = f.boxed(
+            [20.0, 20.0, 10.0],
+            [0.4, 0.0],
+            [vec![vec![low]], vec![vec![high]]],
+        );
         let ends = [0.0, 10.0].map(|z| [20.0 - between, 10.0, z]);
         // the wall faces into the hole: the rod's loop the other way round
         let uses = vec![
@@ -382,7 +438,7 @@ fn a_floor_and_the_face_above_it_are_not_joined() {
     let c = [150.0, 150.0, 20.0];
     let rim = f.circle(c, 50.0);
     let hole = f.used(rim, false);
-    let mut faces = f.boxed([300.0, 300.0, 20.0], 0.0, [vec![], vec![vec![hole]]]);
+    let mut faces = f.boxed([300.0, 300.0, 20.0], [0.0; 2], [vec![], vec![vec![hole]]]);
     let floor = f.plane([150.0, 150.0, 14.5], [0.0, 0.0, 1.0]);
     let inside = f.used(rim, true);
     faces.push(f.face(floor, true, vec![vec![inside]]));
@@ -395,9 +451,276 @@ fn a_floor_and_the_face_above_it_are_not_joined() {
 #[test]
 fn a_sheet_is_refused_as_before() {
     let mut f = File::default();
-    let mut faces = f.boxed([10.0; 3], 0.1, [vec![], vec![]]);
+    let mut faces = f.boxed([10.0; 3], [0.1, 0.0], [vec![], vec![]]);
     faces.remove(1);
     let (gap, blocked) = refused(&f.read(&faces, false));
     assert!((0.1 - 1e-9..0.1 + 1e-5).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// A box 20 x 20 x 10 with two sides next to each other 0.1 and 0.3 off all their edges: the edge
+/// between them is off both, and its warning names the larger gap.
+#[test]
+fn a_box_with_two_sides_off_is_a_solid() {
+    let mut f = File::default();
+    let faces = f.boxed([20.0, 20.0, 10.0], [0.1, 0.3], [vec![], vec![]]);
+    let imp = f.read(&faces, true);
+    let b = solid(&imp);
+    let mut gaps: Vec<f64> = wide(b).iter().map(|n| n.1).collect();
+    gaps.sort_by(f64::total_cmp);
+    assert_eq!(gaps.len(), 7);
+    for (g, off) in gaps.iter().zip([0.1, 0.1, 0.1, 0.3, 0.3, 0.3, 0.3]) {
+        assert!((off - 1e-9..off + 1e-5).contains(g), "{gaps:?}");
+    }
+    let v = vol(&b.body);
+    assert!(
+        (4000.0 - 1e-6..20.1 * 20.3 * 10.0 + 1e-6).contains(&v),
+        "{v}"
+    );
+}
+
+/// A block 30 x 20 x 10 with one long edge rounded by 5 and its top 0.05 off its edges, more than a
+/// thousandth of the size: the round runs into the top smoothly, so no angle tells where they meet,
+/// but it bends away from it, and the block is a solid.
+#[test]
+fn a_round_that_runs_smoothly_into_a_plane_off_it_is_kept() {
+    let mut f = File::default();
+    let end = |x: f64| [[x, 0.0, 5.0], [x, 5.0, 5.0], [x, 5.0, 10.0]];
+    let away = [-1.0, 0.0, 0.0];
+    let arcs = [0.0, 30.0].map(|x| f.arc(end(x), 5.0, away));
+    let at = |x: f64| {
+        [
+            [x, 0.0, 0.0],
+            [x, 20.0, 0.0],
+            [x, 20.0, 10.0],
+            [x, 5.0, 10.0],
+            [x, 0.0, 5.0],
+        ]
+    };
+    let (l, h) = (at(0.0), at(30.0));
+    let mut faces = Vec::new();
+    for (k, x, z) in [(0, l, away), (1, h, [1.0, 0.0, 0.0])] {
+        let plane = f.plane(x[0], z);
+        let round = f.used(arcs[k], k == 0);
+        let uses = if k == 0 {
+            vec![
+                f.line(x[0], x[4]),
+                round,
+                f.line(x[3], x[2]),
+                f.line(x[2], x[1]),
+                f.line(x[1], x[0]),
+            ]
+        } else {
+            vec![
+                f.line(x[0], x[1]),
+                f.line(x[1], x[2]),
+                f.line(x[2], x[3]),
+                round,
+                f.line(x[4], x[0]),
+            ]
+        };
+        faces.push(f.face(plane, true, vec![uses]));
+    }
+    let flats = [
+        ([0.0; 3], [0.0, 0.0, -1.0], [l[0], l[1], h[1], h[0]]),
+        (l[1], [0.0, 1.0, 0.0], [l[1], l[2], h[2], h[1]]),
+        ([0.0, 0.0, 10.05], [0.0, 0.0, 1.0], [l[3], h[3], h[2], l[2]]),
+        ([0.0; 3], [0.0, -1.0, 0.0], [l[0], h[0], h[4], l[4]]),
+    ];
+    for (o, z, p) in flats {
+        let plane = f.plane(o, z);
+        let uses = (0..4).map(|k| f.line(p[k], p[(k + 1) % 4])).collect();
+        faces.push(f.face(plane, true, vec![uses]));
+    }
+    let axes = f.axes([0.0, 5.0, 5.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let round = f.add(format!("CYLINDRICAL_SURFACE('',#{axes},5.)"));
+    let uses = vec![
+        f.line(l[4], h[4]),
+        f.used(arcs[1], true),
+        f.line(h[3], l[3]),
+        f.used(arcs[0], false),
+    ];
+    faces.push(f.face(round, true, vec![uses]));
+    let imp = f.read(&faces, true);
+    let b = solid(&imp);
+    assert_eq!(wide(b).len(), 4);
+    let least = 30.0 * (200.0 - 25.0 + 25.0 * PI / 4.0);
+    let v = vol(&b.body);
+    assert!(
+        (least - 1e-6..least + 30.0 * 20.0 * 0.05).contains(&v),
+        "{v} {least}"
+    );
+}
+
+/// The floor of a pocket 5.5 under a domed face: a drum 300 wide whose top is a ball of 1000. The
+/// floor's plane meets the ball 66 mm from the rim.
+#[test]
+fn a_floor_under_a_dome_is_not_joined_to_it() {
+    let mut f = File::default();
+    let high = |r: f64| (1e6 - r * r).sqrt();
+    let c = 20.0 - high(150.0);
+    let rims = [(150.0, 0.0), (150.0, 20.0), (50.0, c + high(50.0))];
+    let [low, top, rim] = rims.map(|(r, z)| f.circle([0.0, 0.0, z], r));
+    let ground = f.plane([0.0; 3], [0.0, 0.0, -1.0]);
+    let wall = f.cylinder([0.0; 3], 150.0);
+    let dome = f.round("SPHERICAL_SURFACE", [0.0, 0.0, c], &[1000.0]);
+    let floor = f.plane([0.0, 0.0, rims[2].1 - 5.5], [0.0, 0.0, 1.0]);
+    let ends = [[150.0, 0.0, 0.0], [150.0, 0.0, 20.0]];
+    let faces = [
+        f.level(ground, false, low, None),
+        f.barrel(wall, [low, top], ends, true),
+        f.level(dome, true, top, Some(rim)),
+        f.level(floor, true, rim, None),
+    ];
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((5.5 - 1e-9..5.5 + 1e-5).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// The block with a pocket above, its top and the floor written as flat splines, which never meet.
+#[test]
+fn a_floor_under_a_spline_is_not_joined_to_it() {
+    let mut f = File::default();
+    let rim = f.circle([150.0, 150.0, 20.0], 50.0);
+    let hole = f.used(rim, false);
+    let mut faces = f.boxed([300.0, 300.0, 20.0], [0.0; 2], [vec![], vec![vec![hole]]]);
+    let round = [
+        [0.0, 0.0, 20.0],
+        [300.0, 0.0, 20.0],
+        [300.0, 300.0, 20.0],
+        [0.0, 300.0, 20.0],
+    ];
+    let (roof, floor) = (f.patch(300.0, 20.0), f.patch(300.0, 14.5));
+    let outer = (0..4)
+        .map(|k| f.line(round[k], round[(k + 1) % 4]))
+        .collect();
+    faces[1] = f.face(roof, true, vec![outer, vec![hole]]);
+    faces.push(f.level(floor, true, rim, None));
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((5.5 - 1e-9..5.5 + 1e-5).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// A bore of 50 through half a drum and a cone of 1 degree, 55 wide where it starts, through the
+/// rest, the step between them left out: the two walls run beside each other and are not joined.
+#[test]
+fn two_bores_without_the_step_between_them_are_not_joined() {
+    let mut f = File::default();
+    let angle: f64 = PI / 180.0;
+    let wide = 55.0 + 10.0 * scx_num::fmath::tan(angle);
+    let rims = [
+        (150.0, 0.0),
+        (150.0, 20.0),
+        (50.0, 0.0),
+        (50.0, 10.0),
+        (wide, 20.0),
+    ];
+    let [low, top, start, step, end] = rims.map(|(r, z)| f.circle([0.0, 0.0, z], r));
+    let on = |k: usize| [rims[k].0, 0.0, rims[k].1];
+    let ground = f.plane([0.0; 3], [0.0, 0.0, -1.0]);
+    let roof = f.plane([0.0, 0.0, 20.0], [0.0, 0.0, 1.0]);
+    let wall = f.cylinder([0.0; 3], 150.0);
+    let bore = f.cylinder([0.0; 3], 50.0);
+    let cone = f.round("CONICAL_SURFACE", [0.0, 0.0, 10.0], &[55.0, angle]);
+    let faces = [
+        f.level(ground, false, low, Some(start)),
+        f.level(roof, true, top, Some(end)),
+        f.barrel(wall, [low, top], [on(0), on(1)], true),
+        f.barrel(bore, [start, step], [on(2), on(3)], false),
+        f.barrel(cone, [step, end], [on(3), on(4)], false),
+    ];
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((4.99..5.01).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// A rod with a ring 0.1 wide round the foot of a thinner one, its wall 0.2 off its rims: the
+/// ring's circles are long, but it would vanish in the gap, and the body is refused.
+#[test]
+fn a_ring_thinner_than_the_gap_refuses_the_body() {
+    let mut f = File::default();
+    let rims = [(5.0, 0.0), (5.0, 10.0), (4.9, 10.0), (4.9, 20.0)];
+    let [low, high, foot, top] = rims.map(|(r, z)| f.circle([0.0, 0.0, z], r));
+    let on = |k: usize| [rims[k].0, 0.0, rims[k].1];
+    let ground = f.plane([0.0; 3], [0.0, 0.0, -1.0]);
+    let ring = f.plane([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    let roof = f.plane([0.0, 0.0, 20.0], [0.0, 0.0, 1.0]);
+    let wall = f.cylinder([0.0; 3], 5.2);
+    let thin = f.cylinder([0.0; 3], 4.9);
+    let faces = [
+        f.level(ground, false, low, None),
+        f.barrel(wall, [low, high], [on(0), on(1)], true),
+        f.level(ring, true, high, Some(foot)),
+        f.barrel(thin, [foot, top], [on(2), on(3)], true),
+        f.level(roof, true, top, None),
+    ];
+    let (gap, _) = refused(&f.read(&faces, true));
+    assert!((0.2 - 1e-9..0.2 + 1e-5).contains(&gap), "{gap}");
+}
+
+/// An upright bar 200 thick and 300 long with a flat pocket in its side, 40 wide, its floor 5.5 below
+/// the long edges of the outline and its wall left out: floor and bar cross 18 mm beyond
+/// those edges.
+#[test]
+fn a_flat_floor_in_a_round_side_is_not_joined_to_it() {
+    let mut f = File::default();
+    let x = -(1e4f64 - 400.0).sqrt();
+    let p = [
+        [x, 20.0, 100.0],
+        [x, -20.0, 100.0],
+        [x, -20.0, 200.0],
+        [x, 20.0, 200.0],
+    ];
+    let up = [0.0, 0.0, 1.0];
+    let below = f.arc([p[0], [0.0, 0.0, 100.0], p[1]], 100.0, up);
+    let above = f.arc([p[3], [0.0, 0.0, 200.0], p[2]], 100.0, up);
+    let rims = [0.0, 300.0].map(|z| f.circle([0.0, 0.0, z], 100.0));
+    let seam = [0.0, 300.0].map(|z| [100.0, 0.0, z]);
+    let bar = f.cylinder([0.0; 3], 100.0);
+    let round = vec![
+        f.used(rims[0], true),
+        f.line(seam[0], seam[1]),
+        f.used(rims[1], false),
+        f.line(seam[1], seam[0]),
+    ];
+    let hole = vec![
+        f.used(below, false),
+        f.line(p[0], p[3]),
+        f.used(above, true),
+        f.line(p[2], p[1]),
+    ];
+    let inside = vec![
+        f.used(below, true),
+        f.line(p[1], p[2]),
+        f.used(above, false),
+        f.line(p[3], p[0]),
+    ];
+    let ground = f.plane([0.0; 3], [0.0, 0.0, -1.0]);
+    let roof = f.plane([0.0, 0.0, 300.0], up);
+    let floor = f.plane([x + 5.5, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let faces = [
+        f.face(bar, true, vec![round, hole]),
+        f.level(ground, false, rims[0], None),
+        f.level(roof, true, rims[1], None),
+        f.face(floor, true, vec![inside]),
+    ];
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((5.5 - 1e-9..8.24).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// Two halves of balls of one radius, one shifted sideways by 0.1: they bend alike and leave a step
+/// round most of their edge.
+#[test]
+fn two_halves_of_shifted_balls_are_not_joined() {
+    let mut f = File::default();
+    let rim = f.circle([0.0; 3], 5.0);
+    let halves = [0.0, 0.1].map(|x| f.round("SPHERICAL_SURFACE", [x, 0.0, 0.0], &[5.0]));
+    let faces = [
+        f.level(halves[0], false, rim, None),
+        f.level(halves[1], true, rim, None),
+    ];
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((0.099..0.1001).contains(&gap), "{gap}");
     assert_eq!(blocked, None);
 }

@@ -1701,6 +1701,8 @@ impl<'a> Assembler<'a> {
         let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
+        // The shortest edge of each face at an edge with a wide gap ([`wide`]).
+        let mut shortest = BTreeMap::new();
         for (((entity, id, curve, interval, owed), per), owe) in
             edges.into_iter().zip(found).zip(owes)
         {
@@ -1728,7 +1730,15 @@ impl<'a> Assembler<'a> {
                     && self.meet_on_one_surface(faces, (&curve, interval), gap)
                 {
                     self.kept_on_one.push(past);
-                } else if gap > allowance && self.keeps_wide(&per, gap, size) {
+                } else if gap > allowance
+                    && self.keeps_wide(
+                        &per,
+                        (&curve, interval),
+                        [gap, size],
+                        &mut shortest,
+                        (&mut *budget, stop),
+                    )
+                {
                     self.kept_wide.push(past);
                     self.notes.push(Note::WideGap {
                         edge: entity,

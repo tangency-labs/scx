@@ -13,14 +13,21 @@
 //! - its gap is at most the body's size over [`WIDEST`];
 //! - it and every other edge of its faces are longer than the gap (each one's box is, so a small
 //!   closed circle is as short as it is wide);
-//! - its faces' surfaces come together there: two planes, or two round ones of one kind, cross
-//!   within the widest gap of it, as the floor of a pocket and the face above it do not;
+//! - its faces' surfaces come together there ([`come_together`]): by their angle and their bends at
+//!   points along it they meet within the widest gap, as the floor of a pocket and the face above
+//!   it do not;
 //! - the import's check of the whole body is then clean (`blocked` in `build.rs`): the edge, that
 //!   wide, runs into nothing else.
 //!
 //! Any other such edge refuses the body as [`BuildError::GapPastBody`](crate::BuildError::GapPastBody).
 
+use std::collections::BTreeMap;
+
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{Assembler, SolidOrSheet, edge_in_box};
@@ -28,88 +35,126 @@ use super::{Assembler, SolidOrSheet, edge_in_box};
 /// The body's size over the widest gap an edge of a solid is kept with.
 pub(super) const WIDEST: f64 = 50.0;
 
+/// The most faces round an edge that is kept: two, or four where two lumps touch along it.
+const MOST_FACES: usize = 4;
+
+/// Where along an edge its faces' angle and bends are read, as shares of its range: its ends and
+/// between them, not evenly, so that no quarter turn of a circle repeats another.
+const READ_AT: [f64; 5] = [0.0, 0.23, 0.48, 0.71, 1.0];
+
 impl Assembler<'_> {
-    /// Whether an edge between the faces of `per`, each with the edge's gap from it past the zone,
-    /// is kept though `gap`, the widest of them, is past a thousandth of the body's `size`.
-    pub(super) fn keeps_wide(&self, per: &[(usize, Option<f64>)], gap: f64, size: f64) -> bool {
+    /// Whether the edge `curve` over `over` between the faces `faces` is kept though `gap`, the widest
+    /// of its gaps from them, is past a thousandth of the body's `size`. `shortest` keeps each face's
+    /// [`Self::shortest_side`], read once however many edges ask.
+    pub(super) fn keeps_wide(
+        &self,
+        faces: &[(usize, Option<f64>)],
+        (curve, over): (&Curve, Extent1d),
+        [gap, size]: [f64; 2],
+        shortest: &mut BTreeMap<usize, f64>,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> bool {
         let widest = size / WIDEST;
-        if self.kind != SolidOrSheet::Solid || per.len() < 2 || gap > widest {
+        if self.kind != SolidOrSheet::Solid
+            || !(2..=MOST_FACES).contains(&faces.len())
+            || gap > widest
+        {
             return false;
         }
-        let faces: Option<Vec<_>> = per
-            .iter()
-            .map(|&(fi, g)| self.faces.get(fi).map(|f| (f, g.unwrap_or(0.0))))
-            .collect();
-        let Some(faces) = faces else {
-            return false;
-        };
-        let long = |e| {
-            self.edges
-                .by_id(e)
-                .and_then(edge_in_box)
-                .map(|b| b.size())
-                .is_some_and(|s| s.x.max(s.y).max(s.z) > gap)
-        };
-        let uses = |f: &super::FaceIn| f.loops.iter().flatten().all(|&(e, _)| long(e));
-        faces.iter().all(|&(f, _)| uses(f))
-            && faces.iter().enumerate().all(|(k, &(f, g))| {
-                faces
-                    .iter()
-                    .skip(k + 1)
-                    .all(|&(o, h)| come_together(&f.surface, &o.surface, g + h, size))
+        let mut surfaces = Vec::with_capacity(faces.len());
+        for &(fi, _) in faces {
+            let Some(f) = self.faces.get(fi) else {
+                return false;
+            };
+            let short = shortest.entry(fi).or_insert_with(|| self.shortest_side(fi));
+            if *short <= gap {
+                return false;
+            }
+            surfaces.push(&f.surface);
+        }
+        READ_AT.into_iter().all(|share| {
+            let t = over.min() + share * (over.max() - over.min());
+            let side = if share < 1.0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let Some(along) = curve.tangent_dir(t, side) else {
+                return false;
+            };
+            let at = curve.point(t);
+            let stands: Option<Vec<_>> = surfaces
+                .iter()
+                .map(|s| Stand::of(s, at, along.as_vec(), budget, stop))
+                .collect();
+            stands.is_some_and(|stands| {
+                stands.iter().enumerate().all(|(k, a)| {
+                    let others = stands.iter().skip(k + 1);
+                    others.into_iter().all(|b| come_together(a, b, widest))
+                })
             })
+        })
+    }
+
+    /// The longest side of the box of the face's shortest edge, by that side; 0 where an edge has no
+    /// box, or there is no such face.
+    fn shortest_side(&self, face: usize) -> f64 {
+        let Some(face) = self.faces.get(face) else {
+            return 0.0;
+        };
+        let side = |e| {
+            let b = self.edges.by_id(e).and_then(edge_in_box)?;
+            let s = b.size();
+            Some(s.x.max(s.y).max(s.z))
+        };
+        let sides = face.loops.iter().flatten();
+        sides.fold(f64::INFINITY, |least, &(e, _)| {
+            least.min(side(e).unwrap_or(0.0))
+        })
     }
 }
 
-/// Whether `a` and `b`, whose distances from one edge are `gaps` together, can meet beside it. Two
-/// planes meet no farther from it than `gaps` over the sine of their angle, and that must be within the
-/// widest gap of a body of `size`. So must two round surfaces of one kind, by the widest angle they can
-/// cross at, and neither may lie inside the other ([`rounds_meet`]). Other pairs are taken to
-/// meet: a round that runs into a plane smoothly is off it by the gap as often as it cuts it.
-fn come_together(a: &Surface, b: &Surface, gaps: f64, size: f64) -> bool {
-    let widest = size / WIDEST;
-    let sine = |u: Vec3, v: Vec3| u.cross(v).length();
-    // How far `q` is from the line through `p` along the unit `u`.
-    let off = |p: Point3, u: Vec3, q: Point3| (q - p).cross(u).length();
-    match (a, b) {
-        (Surface::Plane(p), Surface::Plane(q)) => {
-            gaps <= widest * sine(*p.frame().z(), *q.frame().z())
-        }
-        (Surface::Cylinder(p), Surface::Cylinder(q)) => {
-            let (f, g) = (p.frame(), q.frame());
-            // Axes at an angle part along the body.
-            let apart = off(f.origin(), *f.z(), g.origin()) + sine(*f.z(), *g.z()) * size;
-            rounds_meet(apart, [p.radius().mm(), q.radius().mm()], gaps, widest)
-        }
-        (Surface::Sphere(p), Surface::Sphere(q)) => {
-            let apart = (p.frame().origin() - q.frame().origin()).length();
-            rounds_meet(apart, [p.radius().mm(), q.radius().mm()], gaps, widest)
-        }
-        (Surface::Cone(p), Surface::Cone(q)) => {
-            let (f, g) = (p.frame(), q.frame());
-            // The angle between their sides, both read along the first's axis, and what their axes'
-            // distance adds to it across the body.
-            let along = f.z().dot(*g.z()).signum();
-            let turn = sine(*f.z(), *g.z()) + (p.half_angle() - along * q.half_angle()).abs();
-            let across = off(f.origin(), *f.z(), g.origin()) / size;
-            gaps <= widest * (turn + across)
-        }
-        (Surface::Torus(p), Surface::Torus(q)) => {
-            let (f, g) = (p.frame(), q.frame());
-            // How far the middles of their tubes part at most.
-            let apart = (f.origin() - g.origin()).length()
-                + (p.major().mm() - q.major().mm()).abs()
-                + sine(*f.z(), *g.z()) * p.major().mm();
-            rounds_meet(apart, [p.minor().mm(), q.minor().mm()], gaps, widest)
-        }
-        _ => true,
+/// How a surface stands beside a point of an edge: the point of it nearest that one, its normal
+/// there, and how it bends across the edge about that normal.
+struct Stand {
+    foot: Point3,
+    normal: Vec3,
+    bend: f64,
+}
+
+impl Stand {
+    /// `None` where the surface has no nearest point, normal or bend there, or the edge runs along
+    /// its normal.
+    fn of(s: &Surface, at: Point3, along: Vec3, budget: &mut Budget, stop: &Stop) -> Option<Self> {
+        let foot = s.invert(at, None, None, budget, stop).ok()?.into_foot();
+        let side = [Approach::Above; 2];
+        let normal = s.normal(foot.at, side)?.as_vec();
+        let bend = s
+            .normal_curvature(foot.at, side, along.cross(normal))?
+            .along;
+        Some(Self {
+            foot: s.point(foot.at),
+            normal,
+            bend,
+        })
     }
 }
 
-/// Whether two rounds of `radii` with their middles `apart` at most can meet within `widest` of an edge
-/// that is `gaps` from them together: neither lies inside the other by more than the gaps, and at the
-/// widest angle they can cross at, whose sine is `apart` over the larger radius, they do so within
-/// `widest`. Two all but equal rounds touch at next to no angle, and a band stays open beside the edge.
-fn rounds_meet(apart: f64, [r, s]: [f64; 2], gaps: f64, widest: f64) -> bool {
-    apart + gaps >= (r - s).abs() && gaps * r.max(s) <= widest * apart
+/// Whether `a` and `b` meet within `widest` of the edge they are read beside. A step `t` across the
+/// edge brings two surfaces nearer by their angle's sine times `t` and by half the difference of
+/// their bends times `t` squared, so that at `widest` must make up for how far apart they stand.
+/// Two parallel planes, or two all but equal rounds, never do. A round that runs into a plane
+/// smoothly is off it by its gap whether it cuts it or not: its bend is what tells it from a floor
+/// below a lid.
+fn come_together(a: &Stand, b: &Stand, widest: f64) -> bool {
+    let between = a.foot - b.foot;
+    let apart = between.dot(a.normal).abs().max(between.dot(b.normal).abs());
+    let sine = a.normal.cross(b.normal).length();
+    let turned = if a.normal.dot(b.normal) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let bends = (a.bend - turned * b.bend).abs();
+    apart <= widest * sine + 0.5 * bends * widest * widest
 }
