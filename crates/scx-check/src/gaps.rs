@@ -337,6 +337,22 @@ pub(crate) fn trim_bound_until<'r>(
     })
 }
 
+/// The share of the zone the lift of a use [`left_to_samples`] is searched to where a face's room
+/// is what is left of it ([`searched_gap`]): a choice of method, as [`LIFT_WIDTH`]. A screw wall
+/// `3.181e-6` off its edges, whose net takes `6.361e-6` of an allowance of `1e-5`, has `4.6e-7`
+/// left, less than [`JOINT_WIDTH`] adds.
+const GAP_WIDTH: f64 = 0.01;
+
+/// [`trim_bound_until`] with no record, searched to [`GAP_WIDTH`].
+pub(crate) fn searched_gap(u: Use<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    raised(u, [], zone, |_| {
+        let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+        let found = lift_in(u, GAP_WIDTH * zone, &mut own, stop);
+        budget.record(own.used().max(1));
+        found
+    })
+}
+
 /// Whether use `u`'s trim is proved within `limit` of its edge's curve, at the same parameter: by its
 /// [`allowance`], or else by the search [`trim_bound_charged`] makes, which here only decides `limit`,
 /// to within the same width. `false` where that is not proved, a search `budget` cuts short among
@@ -446,6 +462,13 @@ fn round_on_ball(surface: &Surface, pc: &Curve2, curve: &Curve, over: &Extent1d)
     // Twice the half ulp, for the few roundings of `turns` itself.
     let lifted = 8.0 * whole * f64::EPSILON * turns;
     Some(least.max(most) + apart + lifted + 64.0 * f64::EPSILON * size)
+}
+
+/// The use's own record where the gap site left it to samples ([`Basis::Deferred`] owing
+/// [`Owed::PcurveEdgeGap`]): the largest distance seen, doubled, and no proved bound.
+pub(crate) fn left_to_samples(u: Use<'_>) -> Option<&Recorded> {
+    u.bound()
+        .filter(|r| r.basis.deferred() == Some(Owed::PcurveEdgeGap))
 }
 
 /// [`trim_bound`] with the lift as `measure` reads it, given the allowance, where it is read.
@@ -2316,6 +2339,35 @@ mod trim_tests {
         ] {
             let b = b.unwrap();
             assert!(b >= truth && b <= z, "{b:e} vs {truth:e}");
+        }
+    }
+
+    /// A gap searched for a face's room is within a hundredth of the zone of the truth: a screw
+    /// wall 0.318 zones off its edges, its net taking 0.636, has 0.046 left.
+    #[test]
+    fn a_gap_searched_for_a_faces_room_is_close() {
+        let z = zone();
+        // One control point `off` out stands the cubic off by 4/9 of it at most.
+        for gap in [0.29, 0.3, 0.31, 0.319, 0.33, 0.35, 0.37, 0.4] {
+            let off = gap * z * 9.0 / 4.0;
+            let (body, f, id) = with_bump(off, Some(2.0 * gap * z), None, |l, a, b, side| {
+                let h = (b - a) / 3.0;
+                let pts = [
+                    l.point(a),
+                    l.point(a + h) + side,
+                    l.point(a + 2.0 * h),
+                    l.point(b),
+                ]
+                .map(|p| [p.x, p.y]);
+                let knots = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+                NurbsCurve::new(knots, pts.to_vec(), None).unwrap()
+            });
+            let e = body.edge(id).unwrap();
+            let u = e.uses().find(|x| x.face().id() == f).unwrap();
+            let truth = sampled(u);
+            let mut budget = Budget::new(1_000_000);
+            let b = searched_gap(u, z, &mut budget, &Stop::new()).unwrap();
+            assert!(b >= truth && b <= (gap + 0.0101) * z, "{gap}: {b:e}");
         }
     }
 

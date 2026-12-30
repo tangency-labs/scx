@@ -2790,6 +2790,8 @@ struct RimRecord {
 struct Rim {
     /// The face accuracy from its uses and their edges, the same for every pair.
     accuracy: Option<Accuracy>,
+    /// [`searched_accuracy`], once a pair asks it.
+    searched: OnceCell<Option<Accuracy>>,
     /// Only edges and vertices with records. The test against a pair's
     /// overlap and its two surfaces stays with that pair.
     records: Vec<RimRecord>,
@@ -2839,6 +2841,7 @@ impl Rim {
             edges,
             at,
             accuracy: face.accuracy(),
+            searched: OnceCell::new(),
             records,
         }
     }
@@ -2847,6 +2850,41 @@ impl Rim {
     fn has(&self, v: VertexId) -> bool {
         self.at.contains_key(&v)
     }
+}
+
+/// A face's accuracy from its uses with every gap its build left to samples
+/// ([`crate::gaps::left_to_samples`]: the distance seen, doubled) searched instead, kept in its
+/// `rim`; `None` where it has no such gap.
+// perf: one lift search a use so recorded, once a face, asked only for a pair that would be
+// refused for that record.
+fn searched_accuracy(
+    face: Face<'_>,
+    rim: &Rim,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Accuracy>, Halt> {
+    if let Some(&kept) = rim.searched.get() {
+        return Ok(kept);
+    }
+    let sampled = |u| crate::gaps::left_to_samples(u).is_some();
+    let mut most = face.uses().any(sampled).then_some(0.0_f64);
+    if most.is_some() {
+        for u in face.uses() {
+            spend(budget, stop)?;
+            let Some(r) = u.bound() else { continue };
+            let gap = if sampled(u) {
+                crate::gaps::searched_gap(u, zone, budget, stop)
+            } else {
+                Some(r.acc.length().mm())
+            };
+            most = most.zip(gap).map(|(m, g)| m.max(g));
+        }
+        // A search the budget cut short leaves it run out, and is not kept.
+        spend(budget, stop)?;
+    }
+    let most = most.and_then(|m| Accuracy::new(Length::from_mm(m)));
+    Ok(*rim.searched.get_or_init(|| most))
 }
 
 /// Whether the vertex `id` of one face's rim, recorded `acc`, may reach the pair: where it may
@@ -3597,6 +3635,24 @@ fn pair<'n, 'b: 'n>(
         };
         let nets = [net_a, net_b];
         let pads = [pad_a, pad_b];
+        // A face whose accuracy on its net reaches the allowance is refused below. Where that
+        // accuracy is a gap its build left to samples, stated at twice what they saw, the gap is
+        // searched first: the refusal is then for how far its trims stand, not for the doubling.
+        let mut accs = accs;
+        if !shared.is_empty() || !corners_of().is_empty() {
+            for ((acc, pad), (face, rim)) in accs.iter_mut().zip(pads).zip(rimmed) {
+                let own = rim.accuracy == Some(*acc) && near.is_none_or(|n| n < *acc);
+                if pad > 0.0 && own && net_accuracy(acc.length().mm(), pad) >= allowed {
+                    match searched_accuracy(face, rim, zone, budget, stop) {
+                        Ok(Some(found)) if found < *acc => {
+                            *acc = near.filter(|&n| n > found).unwrap_or(found);
+                        }
+                        Ok(_) => {}
+                        Err(h) => return halt(h, open, out),
+                    }
+                }
+            }
+        }
         // A procedural face's net is within its bound of the face's surface (module doc,
         // "Procedural faces as their nets"): each face's accuracy as asked carries it. A face whose
         // grown accuracy is no accuracy is refused as its surface would be (PF1632).

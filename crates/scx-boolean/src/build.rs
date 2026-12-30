@@ -6854,7 +6854,9 @@ fn apply_join(
     // Seeded from the faces as they stand, before the kept edge takes the joined curve.
     for &f in &faces {
         if let Entry::Vacant(e) = uses.entry(f) {
-            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+            let kept = m.draft.kept_uses_under(f, &doc, m.proofs);
+            let kept = kept.ok_or_else(defect)?;
+            e.insert(kept);
         }
     }
     let (shape, ends, accuracy) = {

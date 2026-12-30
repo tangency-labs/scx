@@ -12,7 +12,8 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
-use scx_num::frame::Frame;
+use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -21,6 +22,11 @@ use scx_planar::{Region, Segment};
 
 /// The thread of `turns` turns and the shaft, united, and the import check's findings.
 fn thread(turns: f64) -> (Brep, scx_check::Findings) {
+    thread_under(turns, Proofs::Prove)
+}
+
+/// [`thread`] united under `proofs`; the check proves whatever that left.
+fn thread_under(turns: f64, proofs: Proofs) -> (Brep, scx_check::Findings) {
     let doc = Document::default();
     let p = |x: f64, y: f64| Point2::new(x, y);
     let c = [p(47.0, -2.5), p(50.0, -0.4), p(50.0, 0.4), p(47.0, 2.5)];
@@ -49,11 +55,14 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
     )
     .unwrap()
     .body;
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let u = boolean(&shaft, &thread, BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
+    let plain = Settings::new();
+    let mut cx = Cx::new(&doc, &plain, &mut scratch, &stop, &NoTrace);
     let f = scx_check::check(&u, &mut cx, Scope::Import).unwrap();
     (u, f)
 }
@@ -71,6 +80,47 @@ fn a_two_turn_thread_on_its_shaft_is_one_clean_solid_checked_in_little_work() {
     assert!(f.spent.work <= 3000, "{:?}", f.spent);
 }
 
+/// The uses of `b` by whether their bound is certified, and those whose gap was read at the
+/// pin's samples.
+fn bounds(b: &Brep) -> (usize, usize) {
+    let sampled = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let uses: Vec<_> = b
+        .edges()
+        .flat_map(|e| e.uses().collect::<Vec<_>>())
+        .collect();
+    let count = |f: &dyn Fn(Basis) -> bool| {
+        let bases = uses.iter().filter_map(|u| u.bound().map(|r| r.basis));
+        bases.filter(|&b| f(b)).count()
+    };
+    (
+        count(&|b| matches!(b, Basis::Certified(_))),
+        count(&|b| b == sampled),
+    )
+}
+
+/// Under `Proofs::Sample` the thread's edges, joined where the shaft's seam cut them, take their
+/// gaps from their faces at the pin's samples as every other trim the Boolean sets does: the
+/// join resolved the uses of each face it rewrote under Prove, and the certified search of a
+/// helix's gap from its screw wall was over two thirds of the whole union.
+#[test]
+fn a_thread_joined_under_sample_reads_its_edges_gaps_at_samples() {
+    let ((p, fp), (s, fs)) = (
+        thread_under(2.0, Proofs::Prove),
+        thread_under(2.0, Proofs::Sample),
+    );
+    let counts = |b: &Brep| [b.faces().len(), b.edges().len(), b.vertices().len()];
+    assert_eq!(counts(&p), counts(&s));
+    for f in [&fp, &fs] {
+        assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+    }
+    // Fewer certified than under Prove: with the join proving, as many (4 each).
+    let (p, s) = (bounds(&p), bounds(&s));
+    assert_eq!(p.1, 0, "a gap left to samples under Prove");
+    assert!(s.0 < p.0 && s.1 > 0, "searched under Sample: {s:?}, {p:?}");
+}
+
 #[test]
 #[ignore = "slow tier: a 16-turn thread; cargo test -p scx-paths -- --ignored"]
 fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
@@ -85,4 +135,63 @@ fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
     assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     // 18296 units here (about 1150 a turn, as at 2 turns); main before PF34 spent 93596.
     assert!(f.spent.work <= 21_000, "{:?}", f.spent);
+}
+
+/// A coil of round wire (radius 2.5, its centre at 75.5, pitch 10, two turns) joined through the
+/// wall of a cylinder of radius 76 under `Proofs::Sample`. The coil's wall lies 3.2e-6 off its
+/// edges and its net as far off the wall, which leaves the check room; the gaps are recorded at
+/// twice that, which leaves none, so it refused the wall against both bands of the cylinder
+/// without asking. It searches such gaps first. The truth: beyond the cylinder the join adds the
+/// screw sweep of the wire's segment past the wall, `turns * 2 pi * integral of r dA`.
+#[test]
+fn a_coil_joined_through_a_wall_under_sample_is_decided() {
+    use scx_mass::{MassSpec, RelAccuracy, mass};
+    let doc = Document::default();
+    let (wire, at, wall, turns, height) = (2.5_f64, 75.5_f64, 76.0_f64, 2.0_f64, 40.0_f64);
+    let mm = Length::from_mm;
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let circle = Segment::circle(Point2::new(at, 0.0), wire, Sense::Forward);
+    let region = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
+    let o = Point3::new(0.0, 0.0, 10.0);
+    let plane = Frame::new(o, Vec3::new(0.0, -1.0, 0.0), x).unwrap();
+    let h = Helix {
+        pitch: 10.0,
+        turns,
+        law: &[],
+    };
+    let coil = sweep_helix(&region, &plane, o, z, &h, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let rod = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(wall),
+        mm(height),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let u = boolean(&rod, &coil, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let plain = Settings::new();
+    let mut cx = Cx::new(&doc, &plain, &mut scratch, &stop, &NoTrace);
+    let f = scx_check::check(&u, &mut cx, Scope::Full).unwrap();
+    assert_eq!(f.class, Class::Solid);
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+
+    let chord = wall - at;
+    let half = (wire * wire - chord * chord).sqrt();
+    let area = wire * wire * scx_num::fmath::acos(chord / wire) - chord * half;
+    let moment = at * area + 2.0 / 3.0 * half * half * half;
+    let tau = std::f64::consts::TAU;
+    let truth = 0.5 * tau * wall * wall * height + turns * tau * moment;
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let volume = mass(&u, &spec, &mut scratch, &mut budget, &stop)
+        .unwrap()
+        .volume;
+    assert!((volume - truth).abs() < 1e-7 * truth, "{volume} vs {truth}");
 }
