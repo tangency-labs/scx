@@ -396,3 +396,70 @@ fn a_flat_loop_that_crosses_itself_is_refused() {
         }
     }
 }
+
+/// Four lines round the corner (6, 6) that points in, the last one ending `gap` short of the
+/// first one's start. The gap runs along the last line, so the area inside is 120 with any gap.
+fn open_at_the_last_join(gap: f64) -> [Side; 4] {
+    let mut sides = lines([[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]]);
+    sides[3] = Side::Line([0.0, 20.0], [0.0, gap]);
+    sides
+}
+
+/// The loop, which has a gap at the join of its last side and its first only, is refused for the
+/// last and the first curve not meeting, with the gap: in each place, whichever way round the
+/// loop and each of its curves is given.
+fn misses_at_the_last_join(sides: &[Side; 4], want: f64) {
+    for place in places() {
+        for over in [false, true] {
+            let mut run = *sides;
+            if over {
+                run.reverse();
+                run = run.map(back);
+            }
+            for turned in 0..16 {
+                let given = core::array::from_fn(|k| {
+                    if turned >> k & 1 == 1 {
+                        back(run[k])
+                    } else {
+                        run[k]
+                    }
+                });
+                let what = format!("{place:?}, over {over}, turned {turned:04b}");
+                let e = through(&given, &place).map(|(_, f)| f).expect_err(&what);
+                // the last side is the first v-curve (2), the first side the first u-curve (0)
+                let BridgeError::Miss { a: 2, b: 0, gap } = e else {
+                    panic!("{what}: {e:?}");
+                };
+                assert!((gap.mm() - want).abs() < 1e-9, "{what}: {gap:?}");
+            }
+        }
+    }
+}
+
+/// A gap at the one join between the last side and the first is refused as any other gap is,
+/// also in a loop with a corner that points in: no region is read from an open loop.
+#[test]
+fn a_flat_loop_open_only_at_its_last_join_names_the_two_curves_and_the_gap() {
+    misses_at_the_last_join(&open_at_the_last_join(1.0), 1.0);
+}
+
+/// The same with a tangent corner, at (20, 0) between the first line and a cubic, in place of
+/// one that points in.
+#[test]
+fn a_loop_with_a_tangent_corner_open_only_at_its_last_join_names_the_two_curves_and_the_gap() {
+    let sides = [
+        Side::Line([0.0, 0.0], [20.0, 0.0]),
+        Side::Cubic([[20.0, 0.0], [30.0, 0.0], [20.0, 14.0], [14.0, 14.0]]),
+        Side::Line([14.0, 14.0], [0.0, 20.0]),
+        Side::Line([0.0, 20.0], [0.0, 1.0]),
+    ];
+    misses_at_the_last_join(&sides, 1.0);
+}
+
+/// A gap at the last join within the resolution's zone of 1e-5 is none: the loop is the face
+/// inside it. One past the zone is refused.
+#[test]
+fn a_gap_at_the_last_join_within_the_resolution_is_closed() {
+    is_its_region(&open_at_the_last_join(0.7e-5), 120.0, 2e-4, true);
+    misses_at_the_last_join(&open_at_the_last_join(1.3e-5), 1.3e-5);
+}
