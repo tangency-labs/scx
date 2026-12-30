@@ -8,6 +8,7 @@ Surfacing features: smoothing faces, patching holes, and bridging, ruling and ex
 - Holes patched by a surface that meets its neighbours in position, tangent or curvature, with a
   crown or points to pass through.
 - Bridges between two boundaries, and surfaces through boundary curves.
+- Lofts from an edge chain over several faces, a strip for each edge tangent to its own face.
 - Ruled strips along an edge chain, and sheets extended by a length, to a surface or to a body.
 - Tensor patches laid side by side, sewn into one sheet.
 
@@ -17,6 +18,7 @@ Surfacing features: smoothing faces, patching holes, and bridging, ruling and ex
 - `fill::patch_edges` with `fill::PatchSpec`.
 - `bridge::blend_between`, `bridge::loft_blend`, `bridge::boundary_patch`,
   `bridge::boundary_surface`.
+- `bridge::loft_chain`, `bridge::stitch_loft` and `bridge::face_changes`.
 - `ruled::ruled_strip`, `law::law_extend`, `law::law_up_to`, `law::law_up_to_body`.
 - `patches::patch_sheet`.
 - `Finished`: a proved solid, or a sheet. A sheet has no contract to prove.

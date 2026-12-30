@@ -142,11 +142,11 @@ pub use sewn::{
 };
 pub use sheet::{SheetFaces, sheet, sheet_joined};
 pub use sheet_blend::{
-    BlendSide, ChainLine, ChainPoint, Contact, CornerLeave, EdgeBlend, Fillet, FilletCrossing,
-    FilletSheets, Leave, Round, Seam, SeamGap, SectionBlendDefinition, SheetBlendError,
-    SheetBlendRefusal, SheetBlendUnsupported, SheetSide, blend_edges, fillet_crossing,
-    fillet_sheets, open_section_turns, point_frames, section_frames, section_frames_across,
-    section_frames_outward, section_positions,
+    BlendSide, ChainLine, ChainPoint, Contact, CornerLeave, EdgeBlend, FaceChange, Fillet,
+    FilletCrossing, FilletSheets, Leave, Round, Seam, SeamGap, SectionBlendDefinition,
+    SectionCorner, SectionLine, SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported,
+    SheetSide, blend_edges, fillet_crossing, fillet_sheets, open_section_turns, point_frames,
+    section_frames, section_frames_across, section_frames_outward, section_positions,
 };
 pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};

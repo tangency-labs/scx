@@ -479,18 +479,25 @@ impl On<'_> {
     }
 }
 
+/// A stretch of a curve read by arc length, the way a chain runs along it.
+#[derive(Debug, Clone)]
+pub(super) struct Stretch {
+    pub(super) curve: Curve,
+    pub(super) interval: Extent1d,
+    /// Whether the chain runs against the curve's direction.
+    pub(super) backwards: bool,
+    /// The arc length at each piece's end, from the stretch's start in the chain's direction.
+    lengths: [f64; PIECES],
+}
+
 /// One edge of a walked chain.
 #[derive(Debug, Clone)]
 pub(super) struct Run {
     pub(super) edge: EdgeId,
-    pub(super) curve: Curve,
-    pub(super) interval: Extent1d,
-    /// Whether the chain runs against the edge's direction.
-    pub(super) backwards: bool,
+    /// The edge's curve.
+    pub(super) on: Stretch,
     /// The faces bounding this edge, in id order.
     faces: Vec<FaceId>,
-    /// The arc length at each piece's end, from the run's start in the chain's direction.
-    lengths: [f64; PIECES],
 }
 
 /// A station of a chain: its run, the edge's parameter and the point.
@@ -593,18 +600,15 @@ impl Walk {
             let run = Run {
                 faces: own,
                 edge: e,
-                curve: curve.clone(),
-                interval: *interval,
-                backwards,
-                lengths: piece_lengths(curve, *interval, backwards),
+                on: Stretch::new(curve.clone(), *interval, backwards),
             };
-            length += run.length();
+            length += run.on.length();
             runs.push(run);
         }
         let faces = faces.unwrap_or_default();
         let start = edge_of(first)?.ends();
         let start = match runs.first() {
-            Some(r) if r.backwards => start[1],
+            Some(r) if r.on.backwards => start[1],
             _ => start[0],
         };
         Ok(Self {
@@ -627,8 +631,8 @@ impl Walk {
             .runs
             .first()
             .map_or((0.0, Point3::new(0.0, 0.0, 0.0)), |r| {
-                let t = 0.5 * (r.interval.min() + r.interval.max());
-                (t, r.curve.point(t))
+                let t = r.on.middle();
+                (t, r.on.curve.point(t))
             });
         Station { run: 0, t, p }
     }
@@ -696,11 +700,11 @@ impl Walk {
         let r = self.runs.get(run).ok_or(SheetBlendError::Defect {
             why: "a station's run",
         })?;
-        let t = 0.5 * (r.interval.min() + r.interval.max());
+        let t = r.on.middle();
         let middle = Station {
             run,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
         };
         self.support(uses, &r.faces, &middle, leave, min_in_plane)
     }
@@ -724,7 +728,7 @@ impl Walk {
             #[allow(clippy::cast_precision_loss)] // a count of stations
             let want = total * i as f64 / last;
             while let Some(r) = self.runs.get(run) {
-                let l = r.lengths.last().copied().unwrap_or(0.0);
+                let l = r.on.length();
                 if walked + l < want && run + 1 < self.runs.len() {
                     walked += l;
                     run += 1;
@@ -736,16 +740,16 @@ impl Walk {
                 why: "a station past the chain",
             })?;
             let t = if i == 0 {
-                r.chain_start()
+                r.on.chain_start()
             } else if i + 1 == count {
-                r.chain_end()
+                r.on.chain_end()
             } else {
-                r.parameter_at(want - walked)
+                r.on.parameter_at(want - walked)
             };
             out.push(Station {
                 run,
                 t,
-                p: r.curve.point(t),
+                p: r.on.curve.point(t),
             });
         }
         Ok(out)
@@ -804,7 +808,7 @@ impl Walk {
         let (uv, within) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
                 let most = self.order.conditions() - 1;
-                let within = KeptSide::at(f.surface(), curve, run.interval, sense, s.t, most)
+                let within = KeptSide::at(f.surface(), curve, run.on.interval, sense, s.t, most)
                     .map_err(|_| refused(SheetBlendRefusal::NoWay))?;
                 (curve.point(s.t), within)
             }
@@ -813,21 +817,42 @@ impl Walk {
         Ok(On {
             surface: f.surface(),
             uv,
-            tangent: run.direction(s.t) * sense.sign(),
+            tangent: run.on.direction(s.t) * sense.sign(),
             sense: sense.sign(),
             within,
         })
     }
 }
 
-impl Run {
-    /// The curve's derivative at `t`, read inside the edge's interval: at its upper end from
-    /// below, as the curve may go on past it another way.
+impl Stretch {
+    pub(super) fn new(curve: Curve, interval: Extent1d, backwards: bool) -> Self {
+        let lengths = piece_lengths(&curve, interval, backwards);
+        Self {
+            curve,
+            interval,
+            backwards,
+            lengths,
+        }
+    }
+
+    /// The parameter in the middle of the interval.
+    fn middle(&self) -> f64 {
+        0.5 * (self.interval.min() + self.interval.max())
+    }
+
+    /// The curve's derivative at `t`, read inside the interval: at its upper end from below, as
+    /// the curve may go on past it another way.
     pub(super) fn direction(&self, t: f64) -> Vec3 {
         self.curve.jet::<1>(t, self.inside(t)).d[0]
     }
 
-    /// The side of `t` that lies inside the edge's interval.
+    /// [`Stretch::direction`] turned the way the chain runs.
+    pub(super) fn heading(&self, t: f64) -> Vec3 {
+        let d = self.direction(t);
+        if self.backwards { -d } else { d }
+    }
+
+    /// The side of `t` that lies inside the interval.
     fn inside(&self, t: f64) -> Approach {
         if t >= self.interval.max() {
             Approach::Below
@@ -841,7 +866,7 @@ impl Run {
         self.lengths.last().copied().unwrap_or(0.0)
     }
 
-    /// The arc length from its chain start to the parameter `t` ([`Run::parameter_at`]'s
+    /// The arc length from its chain start to the parameter `t` ([`Stretch::parameter_at`]'s
     /// inverse).
     pub(super) fn length_to(&self, t: f64) -> f64 {
         let mut before = 0.0;
@@ -871,7 +896,7 @@ impl Run {
         }
     }
 
-    /// The parameter `length` along the run from its chain start.
+    /// The parameter `length` along it from its chain start.
     pub(super) fn parameter_at(&self, length: f64) -> f64 {
         let piece = self
             .lengths

@@ -40,11 +40,12 @@ mod error;
 mod fillet;
 mod frames;
 mod nurbs_face;
+mod section;
 mod side;
 mod trim;
 mod uses;
 
-pub use chain::{ChainLine, ChainPoint, CornerLeave};
+pub use chain::{ChainLine, ChainPoint, CornerLeave, FaceChange};
 pub use crossing::{FilletCrossing, SheetSide, fillet_crossing};
 pub use definition::SectionBlendDefinition;
 pub use edges::{BlendSide, EdgeBlend, Seam, SeamGap, blend_edges};
@@ -54,6 +55,7 @@ pub use frames::{
     Leave, open_section_turns, point_frames, section_frames, section_frames_across,
     section_frames_outward, section_positions,
 };
+pub use section::{SectionCorner, SectionLine};
 
 #[cfg(test)]
 mod knot_tests;

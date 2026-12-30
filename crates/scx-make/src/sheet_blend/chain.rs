@@ -97,6 +97,25 @@ pub struct CornerLeave {
     turns: [Turn; 2],
 }
 
+/// A joint of a chain where the face beside it changes ([`ChainLine::face_changes`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FaceChange {
+    /// Where.
+    pub at: ChainPoint,
+    /// The edge before it and the one after.
+    pub edges: [EdgeId; 2],
+    /// The face beside each.
+    pub faces: [FaceId; 2],
+    /// The angle between the two faces' tangent planes there, in radians.
+    pub angle: f64,
+    /// How far the chain itself turns there, in radians.
+    pub turn: f64,
+    /// How a blend leaves both faces there, and how far apart their curvatures are along it;
+    /// `None` where no direction leaves both ([`ChainLine::corner`]).
+    pub leave: Option<CornerLeave>,
+}
+
 /// A chain of edges read by arc length, and the support faces a blend leaves it by.
 pub struct ChainLine<'b> {
     body: &'b Brep,
@@ -137,6 +156,11 @@ fn unit(v: Vec3) -> Result<Vec3, SheetBlendError> {
     v.normalized()
         .map(Vec3::from)
         .ok_or(refused(SheetBlendRefusal::NoSupport))
+}
+
+/// The angle between two vectors of some length, in radians.
+fn angle(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 
 impl<'b> ChainLine<'b> {
@@ -202,7 +226,7 @@ impl<'b> ChainLine<'b> {
                 Some(f) => f,
                 None => walk.own_support(&mut uses, run, toward, min_in_plane)?,
             });
-            total += r.length();
+            total += r.on.length();
             starts.push(total);
         }
         let out = match leave {
@@ -248,12 +272,12 @@ impl<'b> ChainLine<'b> {
     /// None but a bug's.
     pub fn start(&self) -> Result<ChainPoint, SheetBlendError> {
         let r = self.walk.runs.first().ok_or(why("a chain of no edge"))?;
-        let t = r.chain_start();
+        let t = r.on.chain_start();
         Ok(ChainPoint {
             along: 0.0,
             run: 0,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
             joint: self.closed.then(|| self.walk.runs.len() - 1),
         })
     }
@@ -268,12 +292,12 @@ impl<'b> ChainLine<'b> {
             return self.start();
         }
         let r = self.walk.runs.last().ok_or(why("a chain of no edge"))?;
-        let t = r.chain_end();
+        let t = r.on.chain_end();
         Ok(ChainPoint {
             along: self.length(),
             run: self.walk.runs.len() - 1,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
             joint: None,
         })
     }
@@ -285,12 +309,12 @@ impl<'b> ChainLine<'b> {
             return self.start();
         }
         let r = self.walk.runs.get(after).ok_or(why("a joint's edge"))?;
-        let t = r.chain_start();
+        let t = r.on.chain_start();
         Ok(ChainPoint {
             along: self.starts.get(after).copied().unwrap_or(0.0),
             run: after,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
             joint: Some(before),
         })
     }
@@ -321,12 +345,13 @@ impl<'b> ChainLine<'b> {
             run += 1;
         }
         let r = self.walk.runs.get(run).ok_or(why("a point's edge"))?;
-        let t = r.parameter_at(s - self.starts.get(run).copied().unwrap_or(0.0));
+        let t =
+            r.on.parameter_at(s - self.starts.get(run).copied().unwrap_or(0.0));
         Ok(ChainPoint {
             along: s,
             run,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
             joint: None,
         })
     }
@@ -374,10 +399,10 @@ impl<'b> ChainLine<'b> {
         let r = self.walk.runs.get(edge).ok_or(why("a point's edge"))?;
         let start = self.starts.get(edge).copied().unwrap_or(0.0);
         self.settled(ChainPoint {
-            along: start + r.length_to(t),
+            along: start + r.on.length_to(t),
             run: edge,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
             joint: None,
         })
     }
@@ -395,8 +420,7 @@ impl<'b> ChainLine<'b> {
     /// The chain's derivative at a station, in the chain's direction.
     fn tangent(&self, s: &Station) -> Result<Vec3, SheetBlendError> {
         let r = self.walk.runs.get(s.run).ok_or(why("a station's run"))?;
-        let d = r.direction(s.t);
-        Ok(if r.backwards { -d } else { d })
+        Ok(r.on.heading(s.t))
     }
 
     /// The stations either side of the joint `at`: the end of the edge before it and the start
@@ -406,13 +430,29 @@ impl<'b> ChainLine<'b> {
             return Ok(None);
         };
         let r = self.walk.runs.get(before).ok_or(why("a joint's edge"))?;
-        let t = r.chain_end();
+        let t = r.on.chain_end();
         let ends = Station {
             run: before,
             t,
-            p: r.curve.point(t),
+            p: r.on.curve.point(t),
         };
         Ok(Some([ends, at.station()]))
+    }
+
+    /// The joints of the chain's edges in its order, the start of a closed chain first.
+    ///
+    /// # Errors
+    ///
+    /// None but a bug's.
+    pub fn joints(&self) -> Result<Vec<ChainPoint>, SheetBlendError> {
+        let mut out = Vec::new();
+        if self.closed {
+            out.push(self.start()?);
+        }
+        for before in 0..self.walk.runs.len() - 1 {
+            out.push(self.joint(before)?);
+        }
+        Ok(out)
     }
 
     /// The corners the chain turns, in its order: joints of its edges whose tangents are not
@@ -424,15 +464,7 @@ impl<'b> ChainLine<'b> {
     /// None but a bug's.
     pub fn corners(&self) -> Result<Vec<ChainPoint>, SheetBlendError> {
         let mut out = Vec::new();
-        let last = self.walk.runs.len() - 1;
-        let mut joints: Vec<ChainPoint> = Vec::new();
-        if self.closed {
-            joints.push(self.start()?);
-        }
-        for before in 0..last {
-            joints.push(self.joint(before)?);
-        }
-        for at in joints {
+        for at in self.joints()? {
             let Some([a, b]) = self.sides(&at)? else {
                 continue;
             };
@@ -444,6 +476,49 @@ impl<'b> ChainLine<'b> {
             {
                 out.push(at);
             }
+        }
+        Ok(out)
+    }
+
+    /// The support face of each of the chain's edges, in its order.
+    #[must_use]
+    pub fn faces(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// The joints where the support face changes, in the chain's order, and how a blend leaves
+    /// each ([`ChainLine::corner`] at `min_in_plane`). A face divided by a seam or an edge is
+    /// another face there with no angle between the two.
+    ///
+    /// The curvatures are read to the order given to [`ChainLine::new`]: G2 for their
+    /// difference, G3 for that of their change ([`CornerLeave::apart`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`section_frames`](crate::section_frames).
+    pub fn face_changes(&self, min_in_plane: f64) -> Result<Vec<FaceChange>, SheetBlendError> {
+        let mut out = Vec::new();
+        for at in self.joints()? {
+            let (Some([a, b]), Some(edges)) = (self.sides(&at)?, self.edges_at(&at)) else {
+                continue;
+            };
+            let face = |s: &Station| self.faces.get(s.run).copied().ok_or(why("a run's face"));
+            let faces = [face(&a)?, face(&b)?];
+            if faces[0] == faces[1] {
+                continue;
+            }
+            let seats = [self.seat(&a)?, self.seat(&b)?];
+            // a surface's own normal may point to either side of its face; this one is on the
+            // same side of both
+            let up = |s: &Seat<'_>| s.own.cross(s.ahead);
+            out.push(FaceChange {
+                at,
+                edges,
+                faces,
+                angle: angle(up(&seats[0]), up(&seats[1])),
+                turn: angle(self.tangent(&a)?, self.tangent(&b)?),
+                leave: self.corner(&at, min_in_plane)?,
+            });
         }
         Ok(out)
     }
@@ -500,16 +575,16 @@ impl<'b> ChainLine<'b> {
                     continue;
                 }
                 let a = if start >= lo.along {
-                    r.chain_start()
+                    r.on.chain_start()
                 } else {
                     lo.t
                 };
-                let b = if stop <= end { r.chain_end() } else { hi.t };
+                let b = if stop <= end { r.on.chain_end() } else { hi.t };
                 if a == b {
                     continue;
                 }
                 let over = Extent1d::new(a.min(b), a.max(b)).ok_or(why("a piece's interval"))?;
-                out.push((r.edge, &r.curve, over));
+                out.push((r.edge, &r.on.curve, over));
             }
         }
         if backwards {

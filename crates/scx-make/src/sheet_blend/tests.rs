@@ -8,6 +8,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::op::Cx;
 use scx_brep::op::{NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -23,7 +24,7 @@ use scx_surface::blend::{Fullness, Section, Size, SmoothOrder};
 use scx_surface::{Cylinder, Definition, KeptSide, NetProof, Plane, Surface, SurfaceError};
 
 use super::*;
-use crate::{Bound, EndOrder, SectionFrame, block, face, sheet};
+use crate::{Bound, EndOrder, PatchSide, SectionFrame, block, face, sheet};
 
 fn doc() -> Document {
     Document::default()
@@ -324,7 +325,7 @@ fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
     close(area_of(&f.made.body), want, 1e-7);
     // The contacts: the circles r = 15 at z = 0 and r = 10 at z = 5.
     let radius = |c: &Contact| match &c.curve {
-        scx_curve::Curve::Circle(k) => (k.radius().mm(), k.frame().origin().z),
+        Curve::Circle(k) => (k.radius().mm(), k.frame().origin().z),
         _ => panic!("not a circle"),
     };
     let [ca, cb] = &f.contacts;
@@ -2051,5 +2052,89 @@ fn choosing_a_chain_s_side_is_charged_and_stops() {
     assert!(matches!(
         ask(&mut Budget::unlimited(), &stop),
         Err(SheetBlendError::Surface(SurfaceError::Stopped))
+    ));
+}
+
+// ---- a section given as curves ----
+
+/// The segment from `a` to `b`.
+fn segment(a: Point3, b: Point3) -> PatchSide {
+    PatchSide::new(
+        Curve::Line(scx_curve::Line::new(a, b - a).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// Two segments of lengths 5 and 2 in a line and one of 3 square to them, given in mixed ways
+/// round: lengths, points, ends and corners by hand, both ways along.
+#[test]
+fn a_section_of_curves_is_read_by_its_length() {
+    let [a, b, c, d] = [
+        p(0.0, 0.0, 0.0),
+        p(3.0, 4.0, 0.0),
+        p(4.2, 5.6, 0.0),
+        p(4.2, 5.6, 3.0),
+    ];
+    let curves = [segment(b, a), segment(b, c), segment(d, c)];
+    let line = SectionLine::new(&curves, doc().resolution()).unwrap();
+    for (s, want) in line.starts().iter().zip([0.0, 5.0, 7.0, 10.0]) {
+        close(*s, want, 1e-12);
+    }
+    assert_eq!(line.starts().len(), 4);
+    assert!(line.ends()[0].distance(a) < 1e-12 && line.ends()[1].distance(d) < 1e-12);
+    assert!(line.point(2.5).distance(p(1.5, 2.0, 0.0)) < 1e-12);
+    assert!(line.point(8.0).distance(p(4.2, 5.6, 1.0)) < 1e-12);
+    // the first joint runs straight on
+    let corners = line.corners();
+    assert_eq!(corners.len(), 1);
+    close(corners[0].along, 7.0, 1e-12);
+    assert!(corners[0].at.distance(c) < 1e-12);
+    let zone = res();
+    close(line.settled(7.0 + 0.5 * zone), line.starts()[2], 0.0);
+    close(line.settled(7.0 + 2.0 * zone), 7.0 + 2.0 * zone, 0.0);
+    let frames = line.frames(4.0, 8.0, 5).unwrap();
+    for (f, want) in frames.iter().zip([4.0, 5.0, 6.0, 7.0, 8.0]) {
+        assert!(f.p.distance(line.point(want)) < 1e-12);
+    }
+    let pieces = line.pieces(4.0, 8.0);
+    let spans = [[p(2.4, 3.2, 0.0), b], [b, c], [c, p(4.2, 5.6, 1.0)]];
+    assert_eq!(pieces.len(), 3);
+    for ((curve, over), [from, to]) in pieces.iter().zip(spans) {
+        let mut ends = [curve.point(over.min()), curve.point(over.max())];
+        if ends[0].distance(from) > ends[1].distance(from) {
+            ends.reverse();
+        }
+        assert!(ends[0].distance(from) < 1e-12 && ends[1].distance(to) < 1e-12);
+    }
+    assert_eq!(line.pieces(5.0, 7.0).len(), 1);
+    let back = line.reversed();
+    close(back.starts()[1], 3.0, 1e-12);
+    for s in [0.0, 1.0, 3.0, 6.0, 10.0] {
+        assert!(back.point(s).distance(line.point(10.0 - s)) < 1e-12);
+    }
+    close(back.corners()[0].along, 3.0, 1e-12);
+}
+
+#[test]
+fn curves_that_are_no_section_are_refused() {
+    let (a, b, c) = (p(0.0, 0.0, 0.0), p(3.0, 4.0, 0.0), p(9.0, 4.0, 0.0));
+    let why = |curves: &[PatchSide]| match SectionLine::new(curves, doc().resolution()) {
+        Err(SheetBlendError::Refused(r)) => r,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(why(&[]), SheetBlendRefusal::NoChain);
+    let off = segment(p(3.0, 4.0, 10.0 * res()), c);
+    assert_eq!(
+        why(&[segment(a, b), off]),
+        SheetBlendRefusal::NotChained { at: 1 }
+    );
+    let dot = segment(b, p(3.0 + 0.5 * res(), 4.0, 0.0));
+    assert_eq!(why(&[segment(a, b), dot]), SheetBlendRefusal::NotFinite);
+    let line = SectionLine::new(&[segment(a, b)], doc().resolution()).unwrap();
+    assert!(matches!(
+        line.frames(0.0, 5.0, 1),
+        Err(SheetBlendError::Refused(SheetBlendRefusal::Stations {
+            count: 1
+        }))
     ));
 }

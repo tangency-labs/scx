@@ -24,6 +24,7 @@
 //! | `bridge::boundary_gap` | [`boundary_gap`]: the certified distance both ways between the chains and the blend surface's boundary rows, not the pin's 257 samples; [`blend_between`] refines its stations until it is within the zone, else refuses [`BridgeError::GapPastZone`], and [`stitch_blend`] sews within it, unpadded (row PF3068) |
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
 //! | `loft_blend::loft_blend` | [`loft_blend`] over [`scx_make::section_blend`] (replaced by scx design: interior sections are interpolated by the skin, not given finite-difference rows) |
+//! | none: its loft from a chain over several faces is one face | [`loft_chain`] and [`stitch_loft`]: a strip for each edge of the chain, each held by its own face; [`face_changes`] says where the face changes |
 //! | `loft_blend::section_frames` | [`scx_make::section_frames`] (duplicate) |
 //! | `boundary_network::boundary_surface` | [`boundary_surface`]: Coons (two curves each way) and Gordon (more), G0; a loft through curves in one direction is `scx_make::loft_curves`, its first and last curve held G1 or G2 against an edge's face `scx_make::loft_curves_across` (row `PT37c`, Sampled [`Owed::BoundaryContinuity`](scx_num::cert::Owed::BoundaryContinuity)); an edge chain is `scx_make::chain_side`; a network's first and last curves held G1 or G2 `scx_make::gordon_across` (row `PT37d`, the cross curves kept exact; held both ways G1, #23840) |
 //! | `boundary_network::boundary_join` | [`boundary_join`] |
@@ -34,6 +35,8 @@
 //! held against a face owes a proof ([`Owed::BoundaryContinuity`](scx_num::cert::Owed::BoundaryContinuity), its continuity is the
 //! fit's at samples). The pairing of two closed chains is a choice,
 //! not an accuracy.
+
+mod loft;
 
 use core::fmt;
 
@@ -60,6 +63,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{CurveRegionsError, region_of_curves};
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::{Aim, Bracket, GapError, curve_curve_gap, partials_flat};
+
+pub use loft::{Loft, LoftStrip, SectionFault, face_changes, loft_chain, stitch_loft};
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
 pub const MAX_SAMPLES: usize = 512;
@@ -257,6 +262,13 @@ pub enum BridgeError {
         /// The arc length between the two places.
         length: Length,
     },
+    /// A section of a loft from an edge chain that no strip runs to ([`loft_chain`]).
+    Section {
+        /// Its place among the sections given.
+        section: usize,
+        /// Why.
+        fault: SectionFault,
+    },
     /// The work of pairing the chains' corners ran out of budget.
     Exhausted(Exhausted),
     /// The caller stopped the pairing of the chains' corners.
@@ -297,6 +309,9 @@ pub enum BridgeUnsupported {
         /// The boundaries.
         sides: usize,
     },
+    /// A loft from a chain that closes, a strip for each edge ([`loft_chain`]): two closed chains
+    /// are blended by [`blend_between`].
+    ClosedLoft,
 }
 
 impl BridgeError {
@@ -306,6 +321,7 @@ impl BridgeError {
         match self {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Frames(e) => e.kind(),
+            Self::Section { fault, .. } => fault.kind(),
             Self::Blend(e) => e.kind(),
             Self::Patch(e) => e.kind(),
             Self::Make(e) => e.kind(),
@@ -330,6 +346,9 @@ impl fmt::Display for BridgeUnsupported {
                 f,
                 "a patch through {sides} boundaries needs a Gregory-type corner"
             ),
+            Self::ClosedLoft => {
+                f.write_str("a loft from a closed chain with a strip for each of its edges")
+            }
         }
     }
 }
@@ -461,6 +480,7 @@ impl fmt::Display for BridgeError {
                 at.y,
                 at.z
             ),
+            Self::Section { section, fault } => write!(f, "section {section} of the loft: {fault}"),
             Self::Exhausted(e) => write!(f, "the pairing of the chains' corners: {e}"),
             Self::Stopped(e) => write!(f, "the pairing of the chains' corners: {e}"),
             Self::Seam(e) => write!(f, "the seam point's foot on its chain: {e}"),
@@ -1555,29 +1575,41 @@ fn chain_lines<'b>(
     );
     // one budget for the two sides: they are chosen in one step
     let mut budget = cx.budget();
-    let mut line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
-        // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
-        let (to, how, none) = match s.align {
-            Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
-            None => (other, Leave::Across, BridgeError::Coincide),
-        };
-        let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
-        let res = cx.doc.resolution();
-        ChainLine::new(
-            s.body,
-            s.chain,
-            closed,
-            toward,
-            how,
-            MIN_IN_PLANE,
-            s.order,
-            res,
-            &mut budget,
-            cx.stop,
-        )
-        .map_err(BridgeError::Frames)
+    Ok((
+        chain_line(a, closed, [ma, mb], &mut budget, cx)?,
+        chain_line(b, closed, [mb, ma], &mut budget, cx)?,
+    ))
+}
+
+/// One chain read by arc length, leaving from the first of `middles`, its own, towards its
+/// `align` point, or towards the second where it has none.
+fn chain_line<'b>(
+    s: &ChainSide<'b>,
+    closed: bool,
+    middles: [Point3; 2],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<ChainLine<'b>, BridgeError> {
+    let [own, other] = middles;
+    // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
+    let (to, how, none) = match s.align {
+        Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
+        None => (other, Leave::Across, BridgeError::Coincide),
     };
-    Ok((line(a, ma, mb)?, line(b, mb, ma)?))
+    let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
+    ChainLine::new(
+        s.body,
+        s.chain,
+        closed,
+        toward,
+        how,
+        MIN_IN_PLANE,
+        s.order,
+        cx.doc.resolution(),
+        budget,
+        cx.stop,
+    )
+    .map_err(BridgeError::Frames)
 }
 
 /// How the blend leaves each chain at a cut that is a corner of it.
@@ -1595,29 +1627,79 @@ fn corner_leaves(
         if !*of(&cut.corner, i) || of(&sides, i).order == EndOrder::G0 {
             continue;
         }
-        let at = of(&cut.at, i);
-        let refuse = |fault: CornerFault| BridgeError::ChainCorner {
-            side: i,
-            edges: of(&lines, i).edges_at(at),
-            at: at.point(),
-            fault,
-        };
-        let c = of(&lines, i)
-            .corner(at, MIN_IN_PLANE)?
-            .ok_or_else(|| refuse(CornerFault::NoDirection))?;
-        // two curves whose curvatures (changes of curvature) differ part by the difference
-        // times the length squared over 2 (cubed over 6), over the blend's own reach here
-        let held = of(&sides, i).order.conditions();
-        let part = [
-            c.apart[0] * chord * chord / 2.0,
-            c.apart[1] * chord * chord * chord / 6.0,
-        ];
-        if part.iter().take(held - 2).any(|&d| d > zone) {
-            return Err(refuse(CornerFault::Curvature));
-        }
-        *leave = Some(c);
+        let line = *of(&lines, i);
+        let (at, order) = (of(&cut.at, i), of(&sides, i).order);
+        *leave = Some(corner_leave(line, i, at, order, chord, zone)?);
     }
     Ok(out)
+}
+
+/// How a blend that holds `order` (past G0) leaves the joint `at` of `line`, chain `side` of it,
+/// and reaches `chord` from there.
+fn corner_leave(
+    line: &ChainLine<'_>,
+    side: usize,
+    at: &ChainPoint,
+    order: EndOrder,
+    chord: f64,
+    zone: f64,
+) -> Result<CornerLeave, BridgeError> {
+    let refuse = |fault: CornerFault| BridgeError::ChainCorner {
+        side,
+        edges: line.edges_at(at),
+        at: at.point(),
+        fault,
+    };
+    let c = line
+        .corner(at, MIN_IN_PLANE)?
+        .ok_or_else(|| refuse(CornerFault::NoDirection))?;
+    // two curves whose curvatures (changes of curvature) differ part by the difference times
+    // the length squared over 2 (cubed over 6), over the blend's own reach here
+    let part = [
+        c.apart[0] * chord * chord / 2.0,
+        c.apart[1] * chord * chord * chord / 6.0,
+    ];
+    if part
+        .iter()
+        .take(order.conditions().saturating_sub(2))
+        .any(|&d| d > zone)
+    {
+        return Err(refuse(CornerFault::Curvature));
+    }
+    Ok(c)
+}
+
+/// The stations of a run that is `share` of its whole chain, of `samples` for all of it.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn shared_out(samples: usize, share: f64) -> usize {
+    (((samples - 1) as f64 * share).round() as usize + 1)
+        .clamp(*BETWEEN_STATIONS.start(), *BETWEEN_STATIONS.end())
+}
+
+/// More stations than `stations` for a blend that strays by `gap` from its runs, a run fitted
+/// at degree `p`: they stay where they were, more between them, but for the most, where the
+/// count is held and they move (each blend is fitted afresh).
+///
+/// A fit of degree `p` through even stations strays as the `(p + 1)`th power of their spacing,
+/// so the spacing is divided by the `(p + 1)`th root of how far past the zone the gap is at
+/// least, rounded up. Where the gap is decided past the zone the root is past 1 and its ceiling
+/// at least 2, except where it rounds to 1 for a gap within an ulp or so of the zone: at least
+/// halved, so every step takes more stations.
+fn refined(stations: usize, gap: &Bracket, p: usize, zone: f64) -> usize {
+    let most = *BETWEEN_STATIONS.end();
+    #[allow(clippy::cast_precision_loss)]
+    let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let split = root.ceil().clamp(2.0, most as f64) as usize;
+    ((stations - 1) * split + 1).min(most)
 }
 
 /// One face's run of the two chains.
@@ -1644,7 +1726,7 @@ impl Run<'_, '_> {
         cx: &mut Cx<'_>,
     ) -> Result<BetweenFace, BridgeError> {
         let zone = cx.doc.resolution().zone().mm();
-        let (least, most) = (*BETWEEN_STATIONS.start(), *BETWEEN_STATIONS.end());
+        let most = *BETWEEN_STATIONS.end();
         let mut share = 0.0_f64;
         let mut pieces = [Vec::new(), Vec::new()];
         for (i, out) in pieces.iter_mut().enumerate() {
@@ -1653,12 +1735,7 @@ impl Run<'_, '_> {
             share = share.max(length / line.length());
             *out = line.pieces(of(&self.from, i), of(&self.to, i), *of(&self.backwards, i))?;
         }
-        #[allow(
-            clippy::cast_precision_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss
-        )]
-        let mut stations = (((samples - 1) as f64 * share).round() as usize + 1).clamp(least, most);
+        let mut stations = shared_out(samples, share);
         let runs: [Vec<(&Curve, Extent1d)>; 2] = [0, 1].map(|i| {
             of(&pieces, i)
                 .iter()
@@ -1704,23 +1781,8 @@ impl Run<'_, '_> {
                 });
             }
             // perf: a blend refined past its stations is fitted and its gap read again (SD393)
-            // A fit of degree p through even stations strays as the (p + 1)th power of their
-            // spacing, so the spacing is divided by the (p + 1)th root of how far past the zone
-            // the gap is at least, rounded up. The gap is decided past the zone, so the root is
-            // past 1 and its ceiling at least 2, except where it rounds to 1 for a gap within an
-            // ulp or so of the zone: at least halved, so every step takes more stations.
             let p = blended.surface.degree(ParamAxis::V);
-            #[allow(clippy::cast_precision_loss)]
-            let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                clippy::cast_precision_loss
-            )]
-            let split = root.ceil().clamp(2.0, most as f64) as usize;
-            // a run's stations stay where they were, more between them; at the most the
-            // count is clamped and they move (each blend is fitted afresh)
-            stations = ((stations - 1) * split + 1).min(most);
+            stations = refined(stations, &gap, p, zone);
         }
     }
 }
@@ -1811,9 +1873,13 @@ pub fn stitch_blend(
         let made = f.blend.made.as_ref();
         bodies.push(&made.map_err(|e| BridgeError::Make(e.clone()))?.body);
     }
-    let reach = Length::from_mm(between.gap.upper());
-    let gathered = gather(&bodies, cx).map_err(BridgeError::Stitch)?;
-    sew_within(&gathered.body, reach, want, cx)
+    sewn(&bodies, &between.gap, want, cx)
+}
+
+/// `bodies` sewn where their edges are within `gap` of each other.
+fn sewn(bodies: &[&Brep], gap: &Bracket, want: Want, cx: &mut Cx<'_>) -> Result<Brep, BridgeError> {
+    let gathered = gather(bodies, cx).map_err(BridgeError::Stitch)?;
+    sew_within(&gathered.body, Length::from_mm(gap.upper()), want, cx)
         .map(|s| s.done.body)
         .map_err(BridgeError::Stitch)
 }
@@ -1861,13 +1927,23 @@ fn rows_gap(
     surface: &NurbsSurface<3>,
     cx: &mut Cx<'_>,
 ) -> Result<Bracket, BridgeError> {
+    let (lo, hi) = surface.knot_vector(ParamAxis::U).ends();
+    lines_gap(runs.iter().zip([lo, hi]), surface, cx)
+}
+
+/// [`boundary_gap`] between lines of constant `u` of `surface` and the curves each stands for,
+/// the largest over the lines.
+fn lines_gap<'r, 'c: 'r>(
+    lines: impl IntoIterator<Item = (&'r Vec<(&'c Curve, Extent1d)>, f64)>,
+    surface: &NurbsSurface<3>,
+    cx: &mut Cx<'_>,
+) -> Result<Bracket, BridgeError> {
     let zone = cx.doc.resolution().zone().mm();
     let aim = Aim::near(zone);
     let mut budget = cx.budget();
     let stop = cx.stop;
-    let (lo, hi) = surface.knot_vector(ParamAxis::U).ends();
     let mut worst = [0.0_f64; 2];
-    for (edges, u) in runs.iter().zip([lo, hi]) {
+    for (edges, u) in lines {
         let row = surface.iso(ParamAxis::U, u).map_err(BridgeError::Row)?;
         let knots = row.knots().to_vec();
         let row_over = row.domain();
@@ -2663,6 +2739,7 @@ impl scx_brep::Located for BridgeError {
                 out
             }
             Self::Seam(c0) => c0.loci(),
+            Self::Section { fault, .. } => fault.loci(),
             Self::Frames(c0) => c0.loci(),
             Self::Patch(c0) => c0.loci(),
             Self::Make(c0) => c0.loci(),

@@ -121,7 +121,7 @@ impl Walk {
                 };
                 // `tangent x n` summed over the piece: its chord the way the use runs, whatever
                 // the curve's speed
-                let chord = r.curve.point(b) - r.curve.point(a);
+                let chord = r.on.curve.point(b) - r.on.curve.point(a);
                 let part = (chord * on.sense).cross(n).dot(toward);
                 sum += part;
                 size += part.abs();
@@ -137,7 +137,7 @@ impl Read<'_> {
     /// [`TURN`] over a piece (module docs). In no order.
     fn pieces(&mut self, work: &mut Work<'_>) -> Result<Vec<[f64; 2]>, SheetBlendError> {
         let mut left = spans(self.r, work)?;
-        let middle = 0.5 * (self.r.interval.min() + self.r.interval.max());
+        let middle = 0.5 * (self.r.on.interval.min() + self.r.on.interval.max());
         self.coned = half_angle(self.f.surface(), self.u.geom(), [middle; 2], work)?.is_some();
         let most = MOST[0] * left.len() + MOST[1];
         let mut out = Vec::with_capacity(left.len());
@@ -161,7 +161,7 @@ impl Read<'_> {
     /// Whether `piece` is read at its middle as it is.
     fn settled(&self, piece: &Piece, work: &mut Work<'_>) -> Result<bool, SheetBlendError> {
         let [a, b] = piece.ends;
-        let cone = self.r.curve.tangent_cone(a, b);
+        let cone = self.r.on.curve.tangent_cone(a, b);
         let straight = cone.is_some_and(|c| c.half_angle <= TURN);
         if straight {
             let level = if self.coned {
@@ -174,7 +174,7 @@ impl Read<'_> {
                 return Ok(true);
             }
         }
-        let across = self.r.curve.enclose_over(a, b);
+        let across = self.r.on.curve.enclose_over(a, b);
         let wide = [across.x, across.y, across.z].map(|c| c.hi - c.lo);
         Ok(wide.iter().all(|w| *w <= self.least))
     }
@@ -196,7 +196,7 @@ fn station(run: usize, r: &Run, t: f64) -> Station {
     Station {
         run,
         t,
-        p: r.curve.point(t),
+        p: r.on.curve.point(t),
     }
 }
 
@@ -243,8 +243,8 @@ fn spans_under(curve: &Curve2, [a, b]: [f64; 2]) -> usize {
 
 /// The run's interval cut at its curve's knots.
 fn spans(r: &Run, work: &mut Work<'_>) -> Result<VecDeque<Piece>, SheetBlendError> {
-    let (lo, hi) = (r.interval.min(), r.interval.max());
-    let knots = match &r.curve {
+    let (lo, hi) = (r.on.interval.min(), r.on.interval.max());
+    let knots = match &r.on.curve {
         Curve::Nurbs(n) => {
             let ks = n.knots();
             ks.get(ks.partition_point(|&k| k <= lo)..ks.partition_point(|&k| k < hi))
