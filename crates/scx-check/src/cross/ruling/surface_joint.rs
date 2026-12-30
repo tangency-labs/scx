@@ -98,26 +98,48 @@ fn slope(w: Face<'_>, rail: Use<'_>, sign: f64) -> Option<(I, I)> {
 fn with_joins(endpoint: I, k: I, largest_gap: I) -> I {
     endpoint + iv(0.5) * k * largest_gap
 }
-fn outside(f: Face<'_>, lo: f64, hi: f64, at: f64, other: f64) -> Option<(I, I)> {
-    let mut leak = 0f64;
-    let mut ratio = 0f64;
-    let width = iv(other) - iv(at);
-    let mut feed = |x: I, y: I| {
-        let v = (y - iv(at)) / width;
-        let err = (iv(lo) - x).hi.max((x - iv(hi)).hi).max(0.);
-        if v.lo <= 0. {
-            leak = leak.max(err);
-        } else {
-            ratio = ratio.max((iv(err) / iv(v.lo)).hi);
+// On the entire bounded chart, dist(u,[lo,hi]) <= leak + ratio * v,
+// where v is the signed fraction from the rail toward the other side.
+// These two affine inequalities extend from control hulls to the trims,
+// across any straight joins, then into the face. At nonpositive v add
+// the full excursion below zero so opposite signs cannot cancel the
+// bound when their convex combination reaches v = 0.
+#[derive(Default)]
+struct Overhang {
+    leak: f64,
+    below: f64,
+    ratio: f64,
+}
+impl Overhang {
+    fn include(&mut self, u: I, v: I, lo: f64, hi: f64) -> Option<()> {
+        if !v.is_finite() || !u.is_finite() {
+            return None;
         }
-    };
+        let err = (iv(lo) - u).hi.max((u - iv(hi)).hi).max(0.);
+        if v.lo <= 0. {
+            self.below = self.below.max(-v.lo);
+            self.leak = self.leak.max(err);
+        } else {
+            self.ratio = self.ratio.max((iv(err) / iv(v.lo)).hi);
+        }
+        Some(())
+    }
+    fn bound(&self) -> Option<(I, I)> {
+        let fixed = iv(self.leak) + iv(self.below) * iv(self.ratio);
+        (fixed.is_finite() && self.ratio.is_finite()).then_some((fixed, iv(self.ratio)))
+    }
+}
+pub(super) fn outside(f: Face<'_>, lo: f64, hi: f64, at: f64, other: f64) -> Option<(I, I)> {
+    let mut overhang = Overhang::default();
+    let width = iv(other) - iv(at);
+    let mut feed = |x: I, y: I| overhang.include(x, (y - iv(at)) / width, lo, hi);
     for u in f.uses() {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             return None;
         };
         let (r, a, b) = line(u)?;
-        feed(a.x, a.y);
-        feed(b.x, b.y);
+        feed(a.x, a.y)?;
+        feed(b.x, b.y)?;
         match curve {
             Curve2::Nurbs(q)
                 if q.degree() > 1
@@ -126,13 +148,40 @@ fn outside(f: Face<'_>, lo: f64, hi: f64, at: f64, other: f64) -> Option<(I, I)>
                     && q.domain().max() >= interval.max() =>
             {
                 for &[x, y] in q.points() {
-                    feed(iv(x), iv(y));
+                    feed(iv(x), iv(y))?;
                 }
             }
-            _ => feed(r.x, r.y),
+            _ => feed(r.x, r.y)?,
         }
     }
-    Some((iv(leak), iv(ratio)))
+    overhang.bound()
+}
+#[cfg(test)]
+mod overhang_tests {
+    use super::*;
+    #[test]
+    fn a_slanted_trim_can_pass_the_edge_end_even_at_zero_height() {
+        let mut h = Overhang::default();
+        h.include(iv(0.), iv(-1.), 0., 1.).unwrap();
+        h.include(iv(3.), iv(1.), 0., 1.).unwrap();
+        let (leak, ratio) = h.bound().unwrap();
+        // Halfway is (1.5, 0), hence a slope alone is not enough.
+        assert!(leak.hi >= 0.5);
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.;
+            let slack = leak + ratio * iv(2. * t - 1.);
+            assert!(slack.hi >= (3. * t - 1.).max(0.));
+        }
+    }
+    #[test]
+    fn a_shortened_rail_requires_a_nonzero_end_bound() {
+        let mut h = Overhang::default();
+        for x in [0., 1.] {
+            h.include(iv(x), iv(0.), 0.125, 0.75).unwrap();
+        }
+        let (leak, _) = h.bound().unwrap();
+        assert!(leak.hi >= 0.25 && leak.hi < 0.251);
+    }
 }
 struct Cell {
     lo: f64,
@@ -148,8 +197,8 @@ fn apart(a: X, b: X) -> bool {
         .iter()
         .any(|d| d.mig() > 0. && d.is_finite())
 }
-// Limit speculative work and leave the general search untouched on
-// small budgets. The outer scan checks cancellation on every return.
+// Cap speculative work without changing the order of proofs on small
+// grants. Forward an overrun of the caller’s remaining work to scan.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -160,13 +209,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !allowed.is_finite() || allowed <= 0. {
+    if !allowed.is_finite() || allowed <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = trial(a, b, id, allowed, zone, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|_| share.used() <= WORK).map(|_| ())
+    ok.filter(|_| share.used() <= share.limit()).map(|_| ())
 }
 fn trial(
     a: Face<'_>,
@@ -540,3 +589,6 @@ mod join_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ends;
