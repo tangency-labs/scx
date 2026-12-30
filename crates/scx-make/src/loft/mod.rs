@@ -9,6 +9,7 @@
 //! itself (task PF1635). [`loft_sheet_planar_g1`] is the sheet through two closed sections that
 //! leaves one tangent to the step between them (task PF1636).
 
+mod along_rail;
 mod apart;
 mod build;
 mod centerline;
@@ -37,6 +38,7 @@ mod pair;
 mod passes;
 mod pierce;
 mod points;
+mod rail_turns;
 mod rails;
 mod reverse;
 mod rolled;

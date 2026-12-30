@@ -101,6 +101,7 @@ use super::held::HeldSections;
 use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
+use super::rail_turns::Rows;
 use super::rails::Crossing;
 use super::rolled::Rolled;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -126,6 +127,11 @@ pub const SQUARE_MOST_ORDER: usize = 3;
 pub const DRAFT_MOST_ANGLE: f64 = 85.0 * core::f64::consts::PI / 180.0;
 
 /// How a loft leaves an end section.
+///
+/// Along one rail that turns a corner, or that runs straight and then round a bend, an end that is not free is
+/// taken only where the rail runs straight and square from the section to the turn, and the section is to be
+/// left square: the loft does that by itself, to any order. Else it is refused
+/// ([`LoftRefusal::EndAtTurn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum LoftEnd {
     /// As the skin through the sections takes it.
@@ -1313,6 +1319,12 @@ pub(super) struct Plan {
     /// The plain loft along rails across sections some of whose neighbours are equal
     /// ([`held`](super::held)).
     pub(super) held: Option<HeldSections>,
+    /// The sections given and those laid in where the one rail turns between them
+    /// ([`rail_turns`](super::rail_turns)); `None` where none are.
+    pub(super) rows: Option<Rows>,
+    /// The shares of the corners the plain loft turns ([`turned_sections`](super::guide::turned_sections)),
+    /// where `rows` has them.
+    pub(super) turned: Option<Vec<(usize, f64)>>,
     /// Where across the sections the whole wall comes down to one point, in order, once
     /// [`crossing`] has read the skin: the loft is a lobe on either side of each, and the two
     /// share a vertex there and nothing else (PF7206). They stay one lump of one shell, as
@@ -1568,6 +1580,8 @@ impl Plan {
             warnings,
             corners: to.corners.to_vec(),
             held: None,
+            rows: None,
+            turned: None,
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
@@ -1603,6 +1617,58 @@ impl Plan {
             corners,
             self.res,
         )
+    }
+
+    /// Lays the sections of `rows` in between those given: the plain loft is through them all.
+    pub(super) fn lay_in(&mut self, rows: Rows, stop: &Stop) -> Result<(), LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        self.curves = rows.curves(&self.curves)?;
+        for (k, laid) in rows.laid() {
+            let curve = self.curves.curve(*k).ok_or(bad)?;
+            let across = points_of(&curve)
+                .into_iter()
+                .find_map(|p| (p - laid.at).normalized())
+                .ok_or(bad)?
+                .as_vec();
+            let a = (across - laid.normal * across.dot(laid.normal))
+                .normalized()
+                .ok_or(bad)?
+                .as_vec();
+            if *k > self.placed.len() {
+                return Err(bad);
+            }
+            // (no pieces: a row laid in is met on its curve)
+            self.placed.insert(
+                *k,
+                Placed {
+                    origin: laid.at,
+                    a,
+                    s: laid.normal.cross(a),
+                    n: laid.normal,
+                    pieces: Vec::new(),
+                },
+            );
+        }
+        self.rows = Some(rows);
+        self.relaid(stop)
+    }
+
+    /// Makes the plain loft again, through the sections and with the ends there are now.
+    pub(super) fn relaid(&mut self, stop: &Stop) -> Result<(), LoftError> {
+        let (v, plain, by_height) = plain_loft(
+            &self.curves,
+            &self.placed,
+            self.apex,
+            self.ends,
+            &self.drafts,
+            &[],
+            self.across,
+            self.res,
+            stop,
+        )?;
+        (self.v, self.plain) = (v, plain);
+        self.owed.extend(by_height);
+        Ok(())
     }
 
     /// The plain loft through the sections laid out as `curves` without the turns of `rolled`

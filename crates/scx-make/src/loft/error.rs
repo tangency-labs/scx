@@ -809,6 +809,20 @@ pub enum LoftRefusal {
         /// Else refused on doubt: it was not proved within the tolerance, nor past it.
         shown: bool,
     },
+    /// The one rail turns between two sections more tightly than the loft reaches across: a section put
+    /// where the turn begins or ends, or across its corner, would cut through the next one, and the loft
+    /// would fold over itself there. Or the two themselves cut each other.
+    TurnsWithin {
+        /// The first of the two sections.
+        span: usize,
+    },
+    /// The one rail turns a corner, or runs straight and then round a bend, and the loft is to leave this end
+    /// square or drafted where it does not go straight on from it by itself: the skin with such an end runs
+    /// smooth through every section, and would lose the turn.
+    EndAtTurn {
+        /// The end section.
+        section: usize,
+    },
     /// A loft that bends with its sections (PF11321) round so far a turn that
     /// [`MAX_WIRES`](super::MAX_WIRES) wires are too few to follow it, though every rail is held
     /// within the tolerance.
@@ -1011,6 +1025,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
+            Self::Refused(LoftRefusal::TurnsWithin { .. }) => "loft_turns_within",
+            Self::Refused(LoftRefusal::EndAtTurn { .. }) => "loft_end_at_turn",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1555,6 +1571,14 @@ impl fmt::Display for LoftError {
                 "the rail {} the corner at section {section} by a step {long} mm long{}: it needs a section across each end of the step, or a rail that turns there at one point"
                 , if *shown { "cuts" } else { "may cut" },
                 if *shown { "" } else { ", not proved to be within the tolerance" }
+            ),
+            Self::Refused(LoftRefusal::TurnsWithin { span }) => write!(
+                f,
+                "after section {span} the rail turns more tightly than the loft is wide there: the loft would fold over itself; it needs a wider turn or a narrower section"
+            ),
+            Self::Refused(LoftRefusal::EndAtTurn { section }) => write!(
+                f,
+                "the loft is to leave section {section} square or drafted, and would run smooth past the turn of its rail: it needs a free end there, or a section of the same shape square across the straight part of the rail"
             ),
             Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
                 f,

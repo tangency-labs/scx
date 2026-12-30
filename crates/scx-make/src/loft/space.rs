@@ -29,7 +29,9 @@
 //! moves a section by are counted in the certificate's `through`), and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
-//! central difference of its rows' middles); each is faced as [`section_normals`] faces them.
+//! central difference of its rows' middles); each is faced as [`section_normals`](super::rails::section_normals) faces them.
+//! A straight section lies in many planes and is drawn on one of them: it is taken on the one that faces along
+//! the one rail where it meets it, or along the loft (`met_planes`).
 //!
 //! A rail meets a planar section where it crosses the plane, the nearest point of the curve
 //! within the larger of the resolution and the loft's tolerance (`PF2320`; the pin holds it
@@ -81,6 +83,7 @@ use scx_nurbs_surface::{Net, ParamAxis};
 use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
 
+use super::along_rail::AlongRail;
 use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
@@ -90,9 +93,10 @@ use super::guide::{
     smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
+use super::rail_turns::{Along, COARSE};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
-    loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
+    loft_side, may_straddle, met_on, normals_faced, one_way, owe_choices, slab_between,
 };
 use super::rolled::Rolled;
 use super::runs::{Unified, unify_column};
@@ -180,7 +184,7 @@ pub struct SpaceLoft {
     pub skin: SpaceSkin,
     /// How it was made and proved.
     pub certificate: LoftCertificate,
-    /// The sections of a tube along one rail that may stand across a corner of it, run through smooth
+    /// The sections along one rail that may stand across a corner of it, run through smooth
     /// ([`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)).
     pub warnings: Vec<Warning>,
 }
@@ -385,7 +389,7 @@ fn held(
     // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let Unified { curves, moved } = unify_column(&curves)?;
+    let Unified { mut curves, moved } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -445,7 +449,7 @@ fn held(
         .iter()
         .map(|r| Rail::Nurbs(Arc::new(r.clone())))
         .collect();
-    let drawn = met_planes(
+    let (drawn, faced) = met_planes(
         sections,
         &curves,
         &on_curves,
@@ -456,7 +460,9 @@ fn held(
         stop,
     )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
-    let normals = section_normals(&planes, |k| direction_at(&plain, &v, k))?;
+    let normals = normals_faced(&planes, &faced, |k| direction_at(&plain, &v, k))?;
+    let mut planes = planes;
+    let mut normals = normals;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
     let mut anchors = Vec::with_capacity(rails.len());
@@ -558,25 +564,93 @@ fn held(
             a.u = (a.u - s).rem_euclid(1.0);
         }
     }
-    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
+    // Where the one rail turns between two sections, sections are laid in ([`rail_turns`](super::rail_turns)).
+    let mut v = v;
+    let mut rows = None;
+    if let ([rail], [per]) = (rails, anchors.as_mut_slice()) {
+        let met: Vec<f64> = per.iter().map(|a| a.t).collect();
+        let tol = tolerance.length().mm();
+        if any_lean(&normals) {
+            let middles = middles(&curves, budget, stop)?;
+            if let Some(refusal) = wide_step(rail, &met, &normals, &middles, tol, budget, stop)? {
+                return Err(LoftError::Refused(refusal).into());
+            }
+        }
+        rows = Along {
+            rail,
+            met: &met,
+            planes: &planes,
+            curves: &compatible,
+            tol,
+            res,
+            up: None,
+        }
+        .rows(budget, stop)?;
+        if let Some(found) = &rows {
+            compatible = found.curves(&compatible)?;
+            for (k, laid) in found.laid() {
+                let c = compatible
+                    .curve(*k)
+                    .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+                let point = point_at(rail, laid.t)?;
+                let foot = nearest(&Curve::Nurbs(Arc::new(c.clone())), point, budget, stop)?;
+                let hit = Hit {
+                    t: laid.t,
+                    point,
+                    foot,
+                };
+                let foot = if closed {
+                    on_seam(&c, &hit, res)?
+                } else {
+                    foot
+                };
+                reach.meet(0, *k, foot.distance)?;
+                let k = (*k).min(per.len());
+                per.insert(
+                    k,
+                    Anchor {
+                        t: laid.t,
+                        u: foot.at,
+                        on: foot.point,
+                        nudge: foot.point - point,
+                    },
+                );
+                planes.insert(k, Some(laid.normal));
+                normals.insert(k, laid.normal);
+                curves.insert(k, c);
+            }
+            v = parameters(&compatible)?;
+            plain = skin_of(&compatible, &v, &[])?.surface;
+        }
+    }
+    let through = |e: LoftError| match &rows {
+        Some(rows) => rows.named(e),
+        None => e,
+    };
+    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)). Those of a
+    // sheet that goes round with its one rail do too, though its one face runs smooth through the stations
+    // beside the corner: smooth themselves, they bow the straight runs up to it.
+    let turns = closed || (rails.len() == 1 && any_lean(&normals));
     let mut shares = Vec::new();
     let mut warnings = Vec::new();
-    if closed {
+    if turns {
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
         let tol = tolerance.length().mm();
-        shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        shares = turned_sections(rails, rows.as_ref(), v.len(), met, tol, budget, stop)?;
         if let ([rail], [met]) = (rails, anchors.as_slice()) {
             let met: Vec<f64> = met.iter().map(|a| a.t).collect();
             if any_lean(&normals) {
                 let middles = middles(&curves, budget, stop)?;
-                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
-                if let Some(refusal) = step {
-                    return Err(LoftError::Refused(refusal).into());
-                }
                 let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
-                let smooth =
-                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
-                warnings.extend(smooth.into_iter().map(may_straddle));
+                let shown = if rows.is_some() { COARSE * tol } else { tol };
+                let smooth = smooth_corners(
+                    rail, &met, &normals, &middles, &turned, tol, shown, budget, stop,
+                )?;
+                let named = smooth.into_iter().filter_map(|k| match &rows {
+                    Some(rows) => rows.section(k),
+                    None => Some(k),
+                });
+                warnings.extend(named.map(may_straddle));
             }
         }
         if !shares.is_empty() {
@@ -584,14 +658,22 @@ fn held(
         }
     }
     // Equal neighbours keep their shape between them ([`held`](super::held)).
-    let keeps = HeldSections::of(&compatible, &v, &shares, budget, stop)?;
+    let legs = rows.as_ref().map_or(Vec::new(), |r| r.legs().to_vec());
+    let keeps = HeldSections::of(&compatible, &v, &shares, &legs, budget, stop)?;
     if let Some(keeps) = &keeps {
         plain = keeps.plain(&compatible, &v, budget, stop)?.surface;
     }
     let corners = match (rails, anchors.as_slice()) {
-        ([rail], [met]) if closed => {
+        ([rail], [met]) if turns => {
             let met: Vec<f64> = met.iter().map(|a| a.t).collect();
-            rail_corners(rail, &met, tolerance.length().mm(), budget, stop)?
+            rail_corners(
+                rail,
+                rows.as_ref(),
+                &met,
+                tolerance.length().mm(),
+                budget,
+                stop,
+            )?
         }
         _ => Vec::new(),
     };
@@ -604,6 +686,8 @@ fn held(
         Parts {
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
+            turned: (rows.is_some() || !closed).then(|| shares.clone()),
+            legs,
             rails,
             crossed,
             plain,
@@ -613,7 +697,7 @@ fn held(
             fit,
             pieces: 1,
             closed,
-            sections: sections.len(),
+            sections: v.len(),
             res,
             within: reach.within,
             held,
@@ -623,7 +707,8 @@ fn held(
         &lay,
         budget,
         stop,
-    )?;
+    )
+    .map_err(through)?;
     let count = v.len();
     let mut start = Vec::with_capacity(count);
     for (k, &vk) in v.iter().enumerate() {
@@ -659,7 +744,21 @@ fn held(
         }
         skin_of(wires, v, corners)
     };
-    let mut done = rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop)?;
+    let mut done =
+        rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop).map_err(through)?;
+    if let Some(rows) = &rows {
+        let given = |k: usize| rows.section(k).is_some();
+        done.sections = core::mem::take(&mut done.sections)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, v)| given(k).then_some(v))
+            .collect();
+        done.held.retain_mut(|h| {
+            let section = rows.section(h.section);
+            h.section = section.unwrap_or(h.section);
+            section.is_some()
+        });
+    }
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();
     }
@@ -678,6 +777,9 @@ fn held(
 /// no plane.
 const SQUARE_TO_LINE: f64 = 1e-6;
 
+/// A point and the normal of each section's plane, `None` for one in space.
+type MetPlanes = Vec<Option<(Point3, Vec3)>>;
+
 /// The planes the rails meet `sections` in (SolidCraft's `section_planes`, #4056), as a
 /// point and a normal, `None` for a section in space. A section whose curve lies along one
 /// line (within `tol`, [`Curve::line_within`]) lies in every plane through that line, so the
@@ -685,11 +787,14 @@ const SQUARE_TO_LINE: f64 = 1e-6;
 /// crosses it): it takes the plane through its line (the chord between its ends, which a
 /// section straight only within `tol` bows off; the pin's goes through its middle, which
 /// agrees for a true line, PF3557; moved to the deepest foot on the section of a rail end past
-/// the chord on the loft's side, [`past_chord`]), facing most nearly as the nearest section with a plane that is not straight faces, or along the loft (to the next
-/// section's middle, the last from the one before) when there is none. A curved section's
+/// the chord on the loft's side, [`past_chord`]). With one rail it faces along the rail where it meets it
+/// ([`AlongRail::faces`], tangency-labs/scx#3217). With more, or where the one rail runs almost along the
+/// section, it faces most nearly as the nearest section with a plane that is not straight faces, or along the
+/// loft (to the next section's middle, the last from the one before) when there is none. A curved section's
 /// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
 /// turns square to its line past [`SQUARE_TO_LINE`]. A rail that runs in the plane taken is
 /// met at the end of its run on the section ([`meeting_at`], PF3556).
+/// With each plane, whether the rail says which way it faces: its normal goes on along the loft then.
 ///
 /// A straight section keeps its drawn plane instead where the rails met on the turned plane
 /// leave the slab between it and a section beside it, and met on the drawn plane do not
@@ -715,7 +820,7 @@ fn met_planes(
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Option<(Point3, Vec3)>>, LoftError> {
+) -> Result<(MetPlanes, Vec<bool>), LoftError> {
     let lines: Vec<Option<(Point3, Vec3)>> = on
         .iter()
         .zip(curves)
@@ -742,6 +847,11 @@ fn met_planes(
         within,
         res,
     };
+    let mut one = match rails {
+        [Rail::Nurbs(rail)] => Some(AlongRail::new(rail, curves, on, within, res)),
+        _ => None,
+    };
+    let mut faced = vec![false; sections.len()];
     // Each section's plane, a straight one's turned (`met`), and the drawn plane of each that
     // turned it (`redrawn`).
     let mut redrawn = Vec::with_capacity(sections.len());
@@ -774,13 +884,22 @@ fn met_planes(
                 None => None,
             },
         };
+        let by_rail = match &mut one {
+            Some(rail) => rail.faces(i, d, budget, stop)?,
+            None => None,
+        };
+        if let Some(faced) = faced.get_mut(i) {
+            *faced = by_rail.is_some();
+        }
         // The first way to face that is not along the line itself, turned square to it.
-        let square = [facing, along]
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
-            .map(|r| r - d * r.dot(d))
-            .find(|n| n.length() > SQUARE_TO_LINE);
+        let square = by_rail.or_else(|| {
+            [facing, along]
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
+                .map(|r| r - d * r.dot(d))
+                .find(|n| n.length() > SQUARE_TO_LINE)
+        });
         // The plane holds the chord (the section's ends, exactly), not the middle: a
         // section straight only within `tol` has its middle off the chord, and a plane
         // through it can miss a rail's end at the section's end (loft-review-1 R2, PF3557).
@@ -809,9 +928,12 @@ fn met_planes(
             && let Some(m) = met.get_mut(i)
         {
             *m = Some(drawn);
+            if let Some(faced) = faced.get_mut(i) {
+                *faced = false;
+            }
         }
     }
-    Ok(met)
+    Ok((met, faced))
 }
 
 /// The point the turned plane of the straight section `i` (normal `n`) goes through: its
@@ -1128,10 +1250,10 @@ fn seam_at(
 
 /// A rail's point at its parameter `t`, and the section's nearest point to it.
 #[derive(Debug, Clone, Copy)]
-struct Hit {
-    t: f64,
+pub(super) struct Hit {
+    pub(super) t: f64,
     point: Point3,
-    foot: Foot,
+    pub(super) foot: Foot,
 }
 
 /// The nearest point of `section` to `p`.
@@ -1158,7 +1280,7 @@ fn inversion(e: CurveError) -> LoftError {
 
 /// Where `rail` passes nearest `section` (`curve`, on `[0, 1]`), searched as the
 /// [module](self) says within `reach` of it.
-fn space_hit(
+pub(super) fn space_hit(
     rail: &NurbsCurve<3>,
     section: &Curve,
     curve: &NurbsCurve<3>,
@@ -1526,6 +1648,17 @@ mod tests {
     }
 
     fn planes_of(sections: &[CurveSection]) -> Vec<Option<(Point3, Vec3)>> {
+        planes_along(sections, &[])
+    }
+
+    fn planes_along(
+        sections: &[CurveSection],
+        rails: &[NurbsCurve<3>],
+    ) -> Vec<Option<(Point3, Vec3)>> {
+        let rails: Vec<Rail> = rails
+            .iter()
+            .map(|r| Rail::Nurbs(Arc::new(r.clone())))
+            .collect();
         let curves: Vec<NurbsCurve<3>> = sections.iter().map(|s| s.curve.clone()).collect();
         let on: Vec<Curve> = curves
             .iter()
@@ -1536,13 +1669,14 @@ mod tests {
             sections,
             &curves,
             &on,
-            &[],
+            &rails,
             1e-3,
             1e-5,
             &mut budget,
             &Stop::new(),
         )
         .unwrap()
+        .0
     }
 
     /// SolidCraft's `section_planes` (#4056): a straight section drawn on XZ takes the plane
@@ -1577,6 +1711,114 @@ mod tests {
         let mut space = straight(0.0);
         space.plane = None;
         assert_eq!(planes_of(&[space, curved])[0], None);
+    }
+
+    /// Upright lines 10 high through `at`, drawn in the plane x.
+    fn uprights<const N: usize>(at: [[f64; 3]; N]) -> [CurveSection; N] {
+        at.map(|[x, y, z]| CurveSection {
+            curve: line_through(&[[x, y, z], [x, y, z + 10.0]]),
+            plane: Some((Point3::new(x, y, z), UnitVec3::X)),
+        })
+    }
+
+    fn normals_along(sections: &[CurveSection], rails: &[NurbsCurve<3>]) -> Vec<Vec3> {
+        let met = planes_along(sections, rails).into_iter();
+        met.map(|m| m.unwrap().1.normalized().unwrap().as_vec())
+            .collect()
+    }
+
+    #[track_caller]
+    fn faces(got: &[Vec3], right: &[[f64; 3]]) {
+        assert_eq!(got.len(), right.len());
+        for (k, (n, r)) in got.iter().zip(right).enumerate() {
+            let r = Vec3::from_array(*r).normalized().unwrap().as_vec();
+            assert!((*n - r).length() < 1e-7, "{k}: {n:?} for {r:?}");
+        }
+    }
+
+    /// The quarter of a circle of 30 from the origin, up the y axis and over to the left, at the height `z`.
+    fn quarter(z: f64) -> NurbsCurve<3> {
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0, z], [0.0, 30.0, z], [-30.0, 30.0, z]],
+            Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap()
+    }
+
+    /// tangency-labs/scx#3217: with one rail a straight section faces along it where it meets it, at an end
+    /// and on the way, whichever way the rail runs and whatever faces the other sections have. With two
+    /// rails, or a rail that does not reach it, it faces along the loft as before.
+    #[test]
+    fn a_straight_section_faces_along_the_one_rail_where_it_meets_it() {
+        let r = 30.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let three = uprights([[0.0; 3], [r - 30.0, r, 0.0], [-30.0, 30.0, 0.0]]);
+        let along = [[0.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        for z in [0.0, 5.0, 10.0] {
+            faces(&normals_along(&three, &[quarter(z)]), &along);
+        }
+        let back = normals_along(&three, &[quarter(10.0).reversed()]);
+        faces(&back, &along);
+        // One of them curved: it keeps its own plane, and the others do not take it.
+        let mut bowed = three.clone();
+        bowed[2].curve =
+            line_through(&[[-30.0, 30.0, 0.0], [-30.0, 32.0, 5.0], [-30.0, 30.0, 10.0]]);
+        faces(
+            &normals_along(&bowed, &[quarter(10.0)]),
+            &[along[0], along[1], [1.0, 0.0, 0.0]],
+        );
+        let chords = [[r - 30.0, r, 0.0], [-r, 30.0 - r, 0.0], [-r, 30.0 - r, 0.0]];
+        faces(
+            &normals_along(&three, &[quarter(0.0), quarter(10.0)]),
+            &chords,
+        );
+        faces(&normals_along(&three, &[quarter(10.5)]), &chords);
+    }
+
+    /// On a corner of the rail a section between two others halves it, and the first and the last face along
+    /// the leg the loft goes on, though the rail runs on past them.
+    #[test]
+    fn a_straight_section_on_a_corner_of_the_rail_halves_it() {
+        let rail = line_through(&[
+            [40.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 30.0, 0.0],
+            [-30.0, 30.0, 0.0],
+            [-30.0, 90.0, 0.0],
+        ]);
+        let three = uprights([[0.0; 3], [0.0, 30.0, 0.0], [-30.0, 30.0, 0.0]]);
+        let along = [[0.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        faces(&normals_along(&three, core::slice::from_ref(&rail)), &along);
+        faces(&normals_along(&three, &[rail.reversed()]), &along);
+    }
+
+    /// A rail that runs almost along the section where it meets it does not say how it faces: the section
+    /// faces along the loft as before. One that climbs less steeply does, square to the section's line.
+    #[test]
+    fn a_rail_almost_along_a_straight_section_does_not_turn_it() {
+        let two = uprights([[0.0; 3], [40.0, 30.0, 0.0]]);
+        let (chord, along_y) = ([40.0, 30.0, 0.0], [0.0, 1.0, 0.0]);
+        // the sine of the angle it leaves the first section at, up its line and off it along y
+        for (off, right) in [
+            (0.0_f64, chord),
+            (0.04, chord),
+            (0.06, along_y),
+            (0.5, along_y),
+        ] {
+            let up = (1.0 - off * off).sqrt();
+            let rail = NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![
+                    [0.0, 0.0, 5.0],
+                    [0.0, 10.0 * off, 5.0 + 10.0 * up],
+                    [40.0, 30.0, 5.0],
+                ],
+                None,
+            )
+            .unwrap();
+            let first = normals_along(&two, &[rail])[0];
+            faces(&[first], &[right]);
+        }
     }
 
     /// PF3557 (loft-review-1 R2): a section straight only within the tolerance (a quadratic

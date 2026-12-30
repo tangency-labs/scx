@@ -22,6 +22,12 @@
 //! ends the loft goes on turning up to its last section. Where no two neighbours are equal, or all
 //! are, there is nothing to hold and the one curve stays: round a bend it follows the bend more
 //! closely.
+//!
+//! So is a leg, a span that the one rail runs straight along beside one it turns in
+//! ([`rail_turns`](super::rail_turns)), though the loft grows along it: the sections where a bend begins and
+//! ends are close together, and one curve through them all would bow the leg beside them. Beside an equal
+//! span too the leg's way is the one at the section between them, as equal sections round a bend go the
+//! bend's way there. The loft comes into a corner straight along a leg, whatever it does on the other side.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
@@ -41,15 +47,24 @@ const PLACED: f64 = 64.0 * f64::EPSILON;
 /// ([`rolled`](super::rolled)).
 pub(super) const LAID: f64 = 1024.0 * f64::EPSILON;
 
+/// What a span asks of the loft; the one that asks for more has the way at a section between two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hold {
+    Free,
+    /// Its two sections are equal.
+    Equal,
+    /// It is a leg.
+    Leg,
+}
+
 /// The plain loft across sections with equal neighbours (the [module](self)).
 pub(super) struct HeldSections {
     /// The derivatives of each section's control points in homogeneous space, as the loft comes in
     /// and as it leaves.
     slopes: Vec<[Across<3>; 2]>,
-    /// Of each span, whether it runs straight between two equal sections.
+    /// Of each span, whether it runs straight between two equal sections, or on a leg.
     straight: Vec<bool>,
-    /// Of each span, whether its two sections are equal.
-    equal: Vec<bool>,
+    holds: Vec<Hold>,
     /// The sections it turns a corner at, each with its share.
     corners: Vec<(usize, f64)>,
 }
@@ -62,16 +77,18 @@ type Row<'a> = (&'a [[f64; 3]], Option<&'a [f64]>);
 
 impl HeldSections {
     /// The loft through `sections` at `v` that turns at each of `corners` the share given with it
-    /// ([`skin_turned`](scx_nurbs_surface::skin::skin_turned)'s: 1 comes in and leaves straight);
-    /// `None` where no two neighbours are equal and only shifted, or all of them are.
+    /// ([`skin_turned`](scx_nurbs_surface::skin::skin_turned)'s: 1 comes in and leaves straight).
+    /// The spans `legs` run straight, between unequal sections too. `None` where there are none, and no two
+    /// neighbours are equal and only shifted or all of them are.
     pub(super) fn of(
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
+        legs: &[bool],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
-        Self::within(sections, v, corners, PLACED, budget, stop)
+        Self::within(sections, v, corners, legs, PLACED, budget, stop)
     }
 
     /// [`HeldSections::of`] of sections whose equal ones are equal within `placed` of their coordinates.
@@ -80,27 +97,35 @@ impl HeldSections {
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
+        legs: &[bool],
         placed: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
         let rows = rows(sections);
         let width = sections.knot_vector().point_count();
-        let mut equal = Vec::with_capacity(rows.len());
-        for w in rows.windows(2) {
+        let mut holds = Vec::with_capacity(rows.len());
+        for (span, w) in rows.windows(2).enumerate() {
             pay(width, budget, stop)?;
-            equal.push(matches!(w, [a, b] if only_shifted(a, b, placed)));
+            holds.push(if legs.get(span) == Some(&true) {
+                Hold::Leg
+            } else if matches!(w, [a, b] if only_shifted(a, b, placed)) {
+                Hold::Equal
+            } else {
+                Hold::Free
+            });
         }
-        if !equal.contains(&true) || equal.iter().all(|e| *e) {
+        let all = |hold: Hold| holds.iter().all(|h| *h == hold);
+        if all(Hold::Free) || all(Hold::Equal) {
             return Ok(None);
         }
-        let (ways, sides) = ways_through(&rows, v, &equal, corners, budget, stop)?;
+        let (ways, sides) = ways_through(&rows, v, &holds, corners, budget, stop)?;
         let straight = ways
             .iter()
-            .zip(&equal)
+            .zip(&holds)
             .zip(sides.windows(2))
-            .map(|((way, &e), w)| {
-                e && matches!(w, [[_, a], [b, _]] if a.along(way) && b.along(way))
+            .map(|((way, &hold), w)| {
+                hold > Hold::Free && matches!(w, [[_, a], [b, _]] if a.along(way) && b.along(way))
             })
             .collect();
         Ok(Some(Self {
@@ -110,7 +135,7 @@ impl HeldSections {
                 .map(|(sides, row)| sides.each_ref().map(|way| way.homogeneous(row)))
                 .collect(),
             straight,
-            equal,
+            holds,
             corners: corners.to_vec(),
         }))
     }
@@ -217,7 +242,7 @@ impl HeldSections {
             let bad = LoftError::Defect(LoftDefect::Matching);
             let sections: Vec<Row<'_>> = at.iter().filter_map(|&k| rows.get(k).copied()).collect();
             let v: Vec<f64> = at.iter().filter_map(|&k| v.get(k).copied()).collect();
-            let (_, sides) = ways_through(&sections, &v, &self.equal, &self.corners, budget, stop)?;
+            let (_, sides) = ways_through(&sections, &v, &self.holds, &self.corners, budget, stop)?;
             for (span, a, b) in bare {
                 let (Some([_, on]), Some([into, _])) = (sides.get(span), sides.get(span + 1))
                 else {
@@ -261,12 +286,12 @@ fn section_runs(at: &[usize], runs: &[bool], k: usize) -> bool {
 }
 
 /// The straight ways between the sections `rows` at `v`, and the ways the loft comes into and leaves each
-/// by, whose neighbours are `equal` or not and that turns the shares `corners` of a corner. The rows are
+/// by, whose spans ask for `holds` and that turns the shares `corners` of a corner. The rows are
 /// paid for twice.
 fn ways_through(
     rows: &[Row<'_>],
     v: &[f64],
-    equal: &[bool],
+    holds: &[Hold],
     corners: &[(usize, f64)],
     budget: &mut Budget,
     stop: &Stop,
@@ -281,9 +306,9 @@ fn ways_through(
     let bad = LoftError::Defect(LoftDefect::Matching);
     let inner = |k: usize| -> Result<Way, LoftError> {
         let (a, b) = (ways.get(k - 1).ok_or(bad)?, ways.get(k).ok_or(bad)?);
-        let part = match (equal.get(k - 1), equal.get(k)) {
-            (Some(true), Some(false)) => [1.0, 0.0],
-            (Some(false), Some(true)) => [0.0, 1.0],
+        let part = match (holds.get(k - 1), holds.get(k)) {
+            (Some(a), Some(b)) if a > b => [1.0, 0.0],
+            (Some(a), Some(b)) if a < b => [0.0, 1.0],
             _ => shares(a, b),
         };
         Ok(Way::through(a, b, part))
@@ -293,10 +318,15 @@ fn ways_through(
         let through = inner(k)?;
         let turned = corners.binary_search_by_key(&k, |&(c, _)| c).ok();
         Ok(match turned.and_then(|i| corners.get(i)) {
-            Some(&(_, s)) => [
-                through.toward(ways.get(k - 1).ok_or(bad)?, s),
-                through.toward(ways.get(k).ok_or(bad)?, s),
-            ],
+            Some(&(_, s)) => {
+                // (a leg is straight up to the corner)
+                let side = |span: usize| {
+                    let leg = holds.get(span) == Some(&Hold::Leg);
+                    let way = ways.get(span).ok_or(bad)?;
+                    Ok::<_, LoftError>(through.toward(way, if leg { 1.0 } else { s }))
+                };
+                [side(k - 1)?, side(k)?]
+            }
             None => [through.clone(), through],
         })
     };
@@ -542,7 +572,7 @@ mod tests {
     fn held(rings: &[Ring], v: &[f64]) -> Option<Skinned<3>> {
         let s = sections(rings);
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-        let held = HeldSections::of(&s, v, &[], budget, stop).unwrap()?;
+        let held = HeldSections::of(&s, v, &[], &[], budget, stop).unwrap()?;
         Some(held.plain(&s, v, budget, stop).unwrap())
     }
 
@@ -566,10 +596,10 @@ mod tests {
         let s = sections(&[at(0.0), at(63.0), square(0.7, [11.0, 0.0, 82.0])]);
         let v = [0.0, 0.75, 1.0];
         let free = (&mut Budget::unlimited(), &Stop::new());
-        let held = HeldSections::of(&s, &v, &[], free.0, free.1)
+        let held = HeldSections::of(&s, &v, &[], &[], free.0, free.1)
             .unwrap()
             .unwrap();
-        let find: &Ask = &|b, stop| Ok(HeldSections::of(&s, &v, &[], b, stop)?.is_some());
+        let find: &Ask = &|b, stop| Ok(HeldSections::of(&s, &v, &[], &[], b, stop)?.is_some());
         let plain: &Ask = &|b, stop| held.plain(&s, &v, b, stop).map(|_| true);
         let places = [(0, 0.0), (1, 0.0), (1, 1.0)];
         let skin: &Ask = &|b, stop| Ok(held.skin(&s, &v, &[], &places, 1e-5, b, stop)?.is_some());
@@ -597,6 +627,60 @@ mod tests {
             let mut ran = 0;
             let got = paid(5, &mut Budget::new(grant), &stop, || ran += 1);
             assert_eq!((got.is_ok(), ran), (runs == 1, runs), "{grant}");
+        }
+    }
+
+    // Squares 0, 10, 12 and 30 along z, the middle two 2 apart and half as large: held as legs the first and
+    // the last span are ruled, from square to square, and the way between them goes on from both. Nothing is
+    // held of the same squares with no leg, for no two neighbours are equal.
+    #[test]
+    fn a_leg_is_ruled_though_its_sections_differ() {
+        let rings = [(1.0, 0.0), (0.5, 10.0), (0.4, 12.0), (1.0, 30.0)];
+        let rings = rings.map(|(k, z)| square(k, [0.0, 0.0, z]));
+        let (s, v) = (sections(&rings), [0.0, 1.0 / 3.0, 0.4, 1.0]);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        assert!(
+            HeldSections::of(&s, &v, &[], &[], budget, stop)
+                .unwrap()
+                .is_none()
+        );
+        let legs = [true, false, true];
+        let held = HeldSections::of(&s, &v, &[], &legs, budget, stop)
+            .unwrap()
+            .unwrap();
+        let loft = held.plain(&s, &v, budget, stop).unwrap();
+        for i in 0..=4 {
+            let t = f64::from(i) / 4.0;
+            let first = square(1.0 - 0.5 * t, [0.0, 0.0, 10.0 * t]);
+            assert!(off(&loft, v[1] * t, &first) < 1e-12, "{t}");
+            let last = square(0.4 + 0.6 * t, [0.0, 0.0, 12.0 + 18.0 * t]);
+            assert!(off(&loft, v[2] + (1.0 - v[2]) * t, &last) < 1e-12, "{t}");
+        }
+    }
+
+    // Beside two equal squares, that would go on straight themselves, the leg's way is the one at the square
+    // between them; and at a corner a leg goes straight up to it, by whatever share the rail turns there.
+    #[test]
+    fn a_leg_goes_before_equal_sections_and_up_to_a_corner() {
+        let rings = [(1.0, 0.0), (0.5, 10.0), (0.5, 20.0)].map(|(k, z)| square(k, [0.0, 0.0, z]));
+        let (s, v) = (sections(&rings), [0.0, 0.5, 1.0]);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let half = square(0.75, [0.0, 0.0, 5.0]);
+        for (legs, corners, ruled) in [
+            (&[true, false][..], &[][..], true),
+            (&[true, false], &[(1, 0.3)], true),
+            (&[], &[], false),
+            (&[], &[(1, 0.3)], false),
+        ] {
+            let held = HeldSections::of(&s, &v, corners, legs, budget, stop)
+                .unwrap()
+                .unwrap();
+            let loft = held.plain(&s, &v, budget, stop).unwrap();
+            assert_eq!(
+                off(&loft, 0.25, &half) < 1e-12,
+                ruled,
+                "{legs:?}, {corners:?}"
+            );
         }
     }
 
