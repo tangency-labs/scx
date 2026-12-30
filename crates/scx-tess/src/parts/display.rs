@@ -27,6 +27,7 @@ fn remaining(other: usize) -> usize {
 /// Requests with a minimum angle or a size field always run from scratch.
 #[derive(Clone, Debug, Default)]
 pub struct DisplayCache {
+    pub(crate) wires: crate::edge::Wires,
     last: Option<Arc<Snapshot>>,
     other: Option<(Arc<Snapshot>, SampleGrids)>,
     reused: usize,
@@ -34,6 +35,7 @@ pub struct DisplayCache {
     triangle_checks: usize,
     lattice_points: usize,
     available: usize,
+    finer: Option<f64>,
     reused_edges: usize,
     reused_edge_points: usize,
     grids: SampleGrids,
@@ -112,9 +114,26 @@ impl DisplayCache {
         let keep = last
             .retainable
             .then(|| (Arc::clone(last), Arc::clone(&self.grids)));
-        if let Some((round, grids)) = self.other.take().filter(|(s, _)| s.spec == *spec) {
-            self.last = Some(round);
-            self.grids = grids;
+        if let Some((round, grids)) = self.other.as_ref() {
+            if round.spec == *spec {
+                self.last = Some(Arc::clone(round));
+                self.grids = Arc::clone(grids);
+            } else if round.sites > last.sites && round.spec.chord().mm() < last.spec.chord().mm() {
+                // A moving trim can also change the display chord. Retain
+                // the denser history for the same net when the boundary
+                // changes. The new edge walk and grid still use the most
+                // recent frame, never a merely similar specification.
+                if body.faces().any(|f| {
+                    let i=f.id().index();
+                    let Some(part)=round.parts.get(i) else {return false};
+                    let Some(checks) = part.as_ref().and_then(|p| p.notes.checks.as_ref()) else {return false};
+
+                    let Some(v) = last.parts.get(i).and_then(Option::as_ref).and_then(|p|p.notes.checks.as_ref()) else {return false};
+                    if checks.len() <= v.len() {return false;}
+
+                    matches!(round.body.face(f.id()), Some(old) if matches!(f.surface(),Surface::Nurbs(_)) && f.same_surface(old) && !f.same_content(old))
+                }) { return; }
+            }
         }
         self.other = keep;
     }
@@ -126,6 +145,7 @@ impl DisplayCache {
         body: &Brep,
         spec: &'a TessSpec,
         grids: &'a crate::grid::Grids,
+        executor: Option<&dyn scx_algo::executor::Executor>,
     ) -> impl FnMut(Face<'_>) + 'a {
         self.select(body, spec);
         self.reused_grids = 0;
@@ -136,17 +156,53 @@ impl DisplayCache {
             .as_ref()
             .filter(|s| s.body.resolution() == body.resolution());
         let (kept, next) = (&mut self.reused_grids, &mut self.grids);
-        move |f| {
-            if !eligible || !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-                return;
-            }
+        let can_plan =
+            |f: Face<'_>| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
+        let build = move |f: Face<'_>| {
             let prev = prior
                 .and_then(|s| s.body.face(f.id()))
-                // Grid::sampled rechecks the trimmed parameter box. A
-                // different inner loop need not invalidate the net itself.
                 .filter(|before| f.same_surface(*before))
                 .and_then(|_| old.get(&f.id()));
-            if let Some((grid, reused)) = grids.prepare(f, spec, prev) {
+            grids.prepare(f, spec, prev)
+        };
+        // Full control nets are independent. Prime them once with their
+        // old grid, then publish the results in face order. A dropped
+        // task falls back to the ordinary walk for its own empty slot.
+        if eligible && let Some(exec) = executor {
+            let jobs: Vec<_> = body.faces().filter(|&f| can_plan(f)).collect();
+            if jobs.len() >= 2 {
+                let ready: Vec<_> = jobs.iter().map(|_| std::sync::OnceLock::new()).collect();
+                // Submit large support nets early but keep all results in
+                // input order and in individual once-initialised slots.
+                let mut rank: Vec<_> = (0..jobs.len()).collect();
+                rank.sort_unstable_by_key(|&i| {
+                    let weight = match jobs.get(i).map(|f| f.surface()) {
+                        Some(Surface::Nurbs(n)) => n.points().points().len(),
+                        _ => 0,
+                    };
+                    (core::cmp::Reverse(weight), i)
+                });
+                exec.scope(jobs.len(), &|j| {
+                    if let Some(&i) = rank.get(j)
+                        && let Some(slot) = ready.get(i)
+                        && let Some(&job) = jobs.get(i)
+                    {
+                        slot.get_or_init(|| build(job));
+                    }
+                });
+                for (face, slot) in jobs.into_iter().zip(ready) {
+                    if let Some(Some((grid, reused))) = slot.into_inner() {
+                        *kept += usize::from(reused);
+                        Arc::make_mut(next).insert(face.id(), grid);
+                    }
+                }
+            }
+        }
+        move |f| {
+            if eligible
+                && can_plan(f)
+                && let Some((grid, reused)) = build(f)
+            {
                 *kept += usize::from(reused);
                 Arc::make_mut(next).insert(f.id(), grid);
             }
@@ -154,6 +210,7 @@ impl DisplayCache {
     }
 
     pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
+        self.wires.advance();
         self.reused_edges = 0;
         self.reused_edge_points = 0;
         if spec.min_angle().is_some()
@@ -252,9 +309,31 @@ impl DisplayCache {
         self.lattice_points
     }
 
+    pub(crate) fn interior_allowance(&self) -> usize {
+        self.available.min(SITES)
+    }
+
     pub(crate) fn prepare_interior(&self, face: Face<'_>, points: &mut Points) {
-        points.interior.allowance = self.available.min(SITES);
+        points.interior.allowance = self.interior_allowance();
         let last = self.last.as_ref();
+        let last = if let Some(chord) = self.finer
+            && matches!(face.surface(), Surface::Nurbs(_))
+        {
+            self.other
+                .as_ref()
+                .map(|(s, _)| s)
+                .filter(|s| {
+                    s.body.face(face.id()).is_some_and(|f| face.same_surface(f))
+                        && s.parts
+                            .get(face.id().index())
+                            .and_then(Option::as_ref)
+                            .and_then(|p| p.notes.checks.as_ref())
+                            .is_some_and(|c| c.relevant(chord))
+                })
+                .or(last)
+        } else {
+            last
+        };
         let prior = last
             .and_then(|s| s.parts.get(face.id().index()))
             .and_then(Option::as_ref);
@@ -288,9 +367,16 @@ impl DisplayCache {
         lines: &Lines<'_>,
         parts: &mut Parts,
     ) {
+        if spec.min_angle().is_none() && spec.size_field().is_none() {
+            parts.saving.resize_with(body.face_slots(), || None);
+        }
         self.reused = 0;
         self.replayed = 0;
         self.triangle_checks = 0;
+        self.finer = matches!((&self.last,&self.other),(Some(prev),Some((dense,_))) if
+            dense.sites>prev.sites && dense.spec.chord().mm()<prev.spec.chord().mm() &&
+            spec.chord().mm()<prev.spec.chord().mm())
+        .then(|| spec.chord().mm());
         self.lattice_points = 0;
         // Bound the additional history independently of the face count.
         self.available = if spec.min_angle().is_none() && spec.size_field().is_none() {
@@ -359,6 +445,15 @@ impl DisplayCache {
             let Some(prior) = old.body.face(f.id()) else {
                 continue;
             };
+            // Comparing two spline trims may walk their entire control
+            // nets. A changed wire already prevents reuse. Check for
+            // this cheap veto first, keeping the complete content check
+            // below for every candidate that survives it.
+            if f.uses()
+                .any(|u| !matches!(stable.get(u.edge().id().index()), Some(Some(_))))
+            {
+                continue;
+            }
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
@@ -444,14 +539,14 @@ impl DisplayCache {
         mesh: &Mesh,
         lines: &Lines<'_>,
         points: &Points,
-        parts: &Parts,
+        parts: &mut Parts,
     ) {
         // Quality refinement can change later decisions even if the
         // samples around a face agree. Do not retain such a round.
         if spec.min_angle().is_some() || spec.size_field().is_some() {
             return;
         }
-        let mut saved = Vec::new();
+        let mut saved = core::mem::take(&mut parts.saving);
         saved.resize_with(body.face_slots(), || None);
         for m in &parts.made {
             if m.notes.made.is_err()
@@ -461,9 +556,14 @@ impl DisplayCache {
                 || m.end.stations != m.at.stations
                 || m.at.flat != m.end.flat
             {
+                if let Some(slot) = saved.get_mut(m.face.index()) {
+                    *slot = None;
+                }
                 continue;
             }
-            if let Some(slot) = saved.get_mut(m.face.index()) {
+            if let Some(slot) = saved.get_mut(m.face.index())
+                && slot.is_none()
+            {
                 *slot = Part::of(m.clone(), mesh, points);
             }
         }
@@ -509,6 +609,22 @@ fn ordered_on(boundary: &mut Vec<u32>, moved: &[Option<u32>]) -> bool {
         };
         y != u32::MAX && prev.replace(y).is_none_or(|p| p < y)
     })
+}
+
+impl DisplayCache {
+    pub(crate) fn fits(&self, p: &Points) -> bool {
+        p.interior.checks.as_ref().map_or(0, |x| x.len())
+            + p.interior.made.as_ref().map_or(0, |x| x.len())
+            <= self.available
+    }
+}
+
+impl DisplayCache {
+    pub(crate) fn absorb_samples(&mut self, job: &Self) {
+        self.wires.absorb(&job.wires);
+        self.reused_edges += job.reused_edges;
+        self.reused_edge_points += job.reused_edge_points;
+    }
 }
 
 #[cfg(test)]

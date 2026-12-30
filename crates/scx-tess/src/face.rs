@@ -10,6 +10,9 @@
 //! and a closed body gives a closed mesh by construction. NURBS and procedural faces are
 //! meshed through their nets with a proved bound ([`crate::grid`]).
 
+mod forecast;
+mod look;
+
 use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
@@ -190,7 +193,7 @@ fn mesh_all(
                 face: face_index(face),
             }));
         }
-        let met = meet(body, spec, ids, jobs, false, run, budget, stop);
+        let met = meet(body, spec, ids, jobs, false, run, budget, stop, None);
         whole(run, met)
     };
     Ok(rounds(body, spec, Capture::default(), on, budget, meshed, met)?.mesh)
@@ -324,9 +327,27 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     proofs: Proofs,
+    cache: Option<&mut crate::DisplayCache>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Mesh, PlanStats, Captured), TessError> {
+    plan_using(
+        body, spec, stations, guides, uv, quality, proofs, cache, budget, stop, None,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_using(
+    body: &Brep,
+    spec: &TessSpec,
+    stations: &[Vec<f64>],
+    guides: &[FaceGuides],
+    uv: Capture,
+    quality: Quality,
+    proofs: Proofs,
     mut cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
+    executor: Option<&dyn scx_algo::executor::Executor>,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
@@ -334,7 +355,7 @@ pub(crate) fn plan_run(
     let mut jobs = Vec::with_capacity(body.faces().len());
     let mut prepare = cache
         .as_deref_mut()
-        .map(|c| c.plan_grids(body, spec, &grids));
+        .map(|c| c.plan_grids(body, spec, &grids, executor));
     for face in body.faces() {
         if let Some(plan) = &mut prepare {
             plan(face);
@@ -364,6 +385,7 @@ pub(crate) fn plan_run(
     drop(prepare);
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
     let wired = wire_levels_for(
+        executor,
         body,
         spec,
         |f| kept(&keep, f),
@@ -400,10 +422,12 @@ pub(crate) fn plan_run(
     }
     let display = grids.most().is_finite();
     let mut made = plan_all(
+        executor,
         body,
         spec,
         &jobs,
         display,
+        false,
         &keep,
         uv,
         Lenient::No,
@@ -472,10 +496,12 @@ pub(crate) fn plan_run(
         if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, budget, stop)? {
             on = mended;
             made = plan_all(
+                None,
                 body,
                 spec,
                 &jobs,
                 display,
+                false,
                 &keep,
                 uv,
                 Lenient::No,
@@ -519,10 +545,12 @@ pub(crate) fn plan_run(
             )?
         };
         made = plan_all(
+            None,
             body,
             spec,
             &jobs,
             display,
+            false,
             &keep,
             uv,
             Lenient::Yes,
@@ -531,6 +559,72 @@ pub(crate) fn plan_run(
             budget,
             stop,
         );
+    }
+    // If matched stations still leave a fold, try independent
+    // visibility cuts, also on corners outside the cusp strips.
+    // Accept only a completely verified replacement on a common wire.
+    if display
+        && budget.limit() == u64::MAX
+        && guides.is_empty()
+        && spec.size_field().is_none()
+        && spec.min_angle().is_none()
+        && !uv.corners
+        && !uv.written
+        && stats.unsampled_edges.is_empty()
+        && let Ok((_, round, ..)) = &made
+        && !round.unmeshed.is_empty()
+        && jobs
+            .iter()
+            .any(|(_, w)| matches!(w, Work::Grid(g, None) if !g.creases.is_empty()))
+        && stats.relaxed_faces.is_empty()
+        && round.unmeshed.iter().all(|r| {
+            let folded = match &r.reason {
+                TessError::Defect(TessDefect::Refinement { cell, .. }) => {
+                    matches!(cell.check, crate::error::RefinementCheck::Fold)
+                }
+                TessError::Defect(TessDefect::Folded { .. }) => true,
+                _ => false,
+            };
+            folded
+                && body
+                    .face(face_id(r.face))
+                    .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        })
+    {
+        let other = wire_levels_for(
+            executor,
+            body,
+            spec,
+            |f| kept(&keep, f),
+            &grids,
+            stations,
+            None,
+            proofs,
+            None,
+            budget,
+            stop,
+        )?;
+        let mut wire = (other.mesh, other.params);
+        let candidate = plan_all(
+            executor,
+            body,
+            spec,
+            &jobs,
+            display,
+            true,
+            &keep,
+            uv,
+            Lenient::No,
+            None,
+            &mut wire,
+            budget,
+            stop,
+        );
+        match candidate {
+            Ok(valid) if valid.1.unmeshed.is_empty() => made = Ok(valid),
+            Err(e) if e.ends_run() => return Err(e),
+            _ => {}
+        }
     }
     let (mut mesh, round, written, _) = made?;
     // A collapsed edge (a sphere's or a cone's pole) is not drawn: a display mesh has no
@@ -566,14 +660,60 @@ pub(crate) fn plan_run(
     Ok((mesh, stats, written))
 }
 
+/// A sampled corner on a narrow strip. `near` lies across the short
+/// side, `chord` runs away from that side, and `split` is the proposed
+/// visibility cut, possibly on the opposite rail.
+#[derive(Clone, Copy)]
+struct TipChord {
+    near: usize,
+    chord: [usize; 2],
+    ends: [u32; 2],
+    split: Option<Split>,
+}
+
+/// Match the station of one cusp rail on its neighbour. Project only
+/// along a common advancing parameter. This is a proposal, not a
+/// certificate: the cutter evaluates the actual 3D curves, merges
+/// requests and checks spacing before either face is triangulated.
+fn paired_station(uv: &[Point2], a: TipChord, b: TipChord) -> Option<Split> {
+    let station = a.split?;
+    if a.chord[0] == b.chord[0]
+        || (a.near != b.near && a.near != b.chord[0] && b.near != a.chord[0])
+    {
+        return None;
+    }
+    let (from, to) = if station.ends == a.ends {
+        (a, b)
+    } else if station.ends == b.ends {
+        (b, a)
+    } else {
+        return None;
+    };
+    let [a, b] = from.chord;
+    let [p, q] = [*uv.get(a)?, *uv.get(b)?];
+    let [a, b] = to.chord;
+    let [s, t] = [*uv.get(a)?, *uv.get(b)?];
+    let horizontal = (q.x - p.x).abs() > (q.y - p.y).abs();
+    let axis = |u: Point2| if horizontal { u.x } else { u.y };
+    let stride = axis(q) - axis(p);
+    let extent = axis(t) - axis(s);
+    if stride.signum() != extent.signum() || extent == 0. || stride == 0. {
+        return None;
+    }
+    let at = (axis(p) + stride * station.at - axis(s)) / extent;
+    (0. < at && at < 1.).then_some(Split { ends: to.ends, at })
+}
+
 /// The mesh of those of `jobs` that are kept and can be meshed on the wireframe `on`, how each
 /// was meshed or why not, and the count of the mesh's first points that are the wireframe's.
 /// Leaves the mesh's polylines' parameters in `on`.
 fn plan_all(
+    executor: Option<&dyn scx_algo::executor::Executor>,
     body: &Brep,
     spec: &TessSpec,
     jobs: &[(Face<'_>, Work<'_>)],
     display: bool,
+    repair: bool,
     keep: &[bool],
     uv: Capture,
     lenient: Lenient,
@@ -583,16 +723,530 @@ fn plan_all(
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured, usize), TessError> {
     let mut scratch = FaceScratch::default();
+    let mut forecast = true;
+    let mut unsolved = Vec::new();
+    let mut try_corner = true;
+    let mut seq = look::Sequence::default();
+    let concurrent = std::sync::atomic::AtomicBool::new(false);
+    let future = std::sync::Mutex::new(look::Sequence::default());
+    let mut narrow = Vec::new();
+    let mut revised = Vec::new();
     let meshed = |mesh: &mut Mesh,
                   lines: &Lines<'_>,
                   points: &mut Points,
                   parts: &mut Parts,
                   budget: &mut Budget| {
+        if points.walk.is_none()
+            && display
+            && budget.limit() == u64::MAX
+            && spec.size_field().is_none()
+            && spec.min_angle().is_none()
+            && jobs.iter().any(|(_, work)| {
+                matches!(work, Work::Grid(g, None) if g.is_sampled() && !g.creases.is_empty())
+            })
+        {
+            points.walk = Some(std::sync::Arc::default());
+        }
+        // A station on a cusp strip is determined by the two chains
+        // alone. Ask for these wire cuts before tessellating independent
+        // spans, which would otherwise be immediately discarded. Keep
+        // the normal route for shaped, guided and budget-limited runs.
+        if core::mem::take(&mut forecast)
+            && display
+            && points.cut_folds
+            && budget.limit() == u64::MAX
+            && spec.size_field().is_none()
+            && spec.min_angle().is_none()
+            && !uv.corners
+            && !uv.written
+            && jobs
+                .iter()
+                .any(|(_, w)| matches!(w,Work::Grid(g,None) if !g.creases.is_empty()))
+        {
+            let mut probe = Points::default();
+            probe.vertices = points.vertices;
+            probe.tol = points.tol;
+            let mut pending = Vec::new();
+            let mut tips = Vec::new();
+            for &(f, ref job) in jobs {
+                let Work::Grid(grid, None) = job else {
+                    continue;
+                };
+                if keep.get(f.id().index()) != Some(&true)
+                    || !matches!(f.surface(), Surface::Nurbs(_))
+                    || !grid.creases.is_empty()
+                {
+                    continue;
+                }
+                stop.check()?;
+                if let Err(e) = gather(
+                    mesh,
+                    lines,
+                    f,
+                    &mut probe,
+                    grid.zone,
+                    &|a, b| grid.pole_steps(a, b),
+                    budget,
+                    stop,
+                ) {
+                    if e.ends_run() {
+                        return Err(e);
+                    }
+                    continue;
+                }
+                probe.unresolved.extend(crate::curved::unresolved(&probe));
+                probe.unresolved.sort_unstable();
+                probe.unresolved.dedup();
+                if !probe.strips.is_empty()
+                    || f.uses()
+                        .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+                    || probe.segments.iter().any(|&[a, b]| {
+                        let (Some(&x), Some(&y)) =
+                            (probe.at.get(a as usize), probe.at.get(b as usize))
+                        else {
+                            return false;
+                        };
+                        (x - y).length() < grid.zone * 2. * crate::shape::SHORTEST
+                    })
+                {
+                    narrow.push(f.id());
+                }
+                // At a cusp a long chord meeting a transverse side
+                // too short to divide can tilt a corner triangle past
+                // the same lean test used by the join. Subdivide the
+                // long side together with a station on the other rail.
+                let requests = tips.len();
+                let mut chords = Vec::new();
+                if repair || !probe.strips.is_empty() {
+                    for (&[a, b], &[d, c]) in probe
+                        .segments
+                        .iter()
+                        .zip(probe.segments.iter().cycle().skip(1))
+                    {
+                        if b != d {
+                            continue;
+                        }
+                        let (p, v, q) = (a as usize, b as usize, c as usize);
+                        let (Some(&x), Some(&y), Some(&z), Some(&uv)) = (
+                            probe.at.get(p),
+                            probe.at.get(v),
+                            probe.at.get(q),
+                            probe.uv.get(v),
+                        ) else {
+                            continue;
+                        };
+                        let (e, h) = (x - y, z - y);
+                        let (other, small, large) = if e.length_squared() > h.length_squared() {
+                            (p, h, e)
+                        } else {
+                            (q, e, h)
+                        };
+                        let shortest = grid.zone * crate::shape::SHORTEST;
+                        let usual = !probe.strips.is_empty()
+                            && small.length() <= shortest
+                            && large.length() > probe.tol.max(2. * shortest);
+                        let extra = small.length() <= probe.tol && large.length() > 4. * shortest;
+                        if !usual && !extra {
+                            continue;
+                        }
+                        let Some(m) = f.surface().normal(uv, [scx_nurbs::Approach::Above; 2])
+                        else {
+                            continue;
+                        };
+                        let normal = small.cross(large);
+                        let regular = usual
+                            && normal.length_squared() > 0.
+                            && crate::curved::leans(normal.dot(m.as_vec()), normal);
+                        if (regular || extra)
+                            && let (Some(&Some(a)), Some(&Some(b))) =
+                                (probe.mesh.get(v), probe.mesh.get(other))
+                        {
+                            let far = if other == p { q } else { p };
+                            let station = crate::curved::biased_tip(
+                                &probe,
+                                f.surface(),
+                                v,
+                                far,
+                                other,
+                                grid.zone,
+                            );
+                            if !repair {
+                                chords.push(TipChord {
+                                    near: far,
+                                    chord: [v, other],
+                                    ends: [a, b],
+                                    split: station,
+                                });
+                            }
+                            if regular || station.is_some() {
+                                tips.extend(station);
+                                tips.push(Split {
+                                    ends: [a, b],
+                                    at: 0.5,
+                                });
+                            }
+                        }
+                    }
+                }
+                // Two blind bisections with no visible station can be
+                // the start of many successive boundary refinements.
+                if tips.len() - requests >= 2 && chords.iter().all(|tip| tip.split.is_none()) {
+                    unsolved.push(f.id());
+                }
+                for &a in &chords {
+                    if a.split.is_some() {
+                        tips.extend(
+                            chords
+                                .iter()
+                                .filter_map(|&b| paired_station(&probe.uv, a, b)),
+                        );
+                    }
+                }
+                pending.extend(crate::curved::stations(&probe, grid.zone));
+            }
+            // A station on another face cannot improve the visibility
+            // of a cusp on this edge. Carry all requested stations to
+            // the normal wire cutter. It orders the fractions, rejects
+            // points too close together and acts on both uses.
+            pending.extend(tips);
+            if !pending.is_empty() {
+                points.unresolved = probe.unresolved;
+                points.stations = pending;
+                drop_unresolved(mesh, points);
+                if !points.stations.is_empty() {
+                    return Ok((Vec::new(), PlanStats::default()));
+                }
+            }
+        }
+        // Use the final station layout once, before the first full
+        // triangulation. A recursive forecast could fan a true fold.
+        if !narrow.is_empty() && points.cut_folds {
+            let ids = core::mem::take(&mut narrow);
+            let hits = forecast::initial(
+                jobs, keep, &ids, mesh, lines, points, budget, stop, executor,
+            );
+            if let Some(hits) = hits
+                && !hits.is_empty()
+            {
+                if !points.unresolved.is_empty() {
+                    revised = ids;
+                }
+                points.splits = hits;
+                return Ok((Vec::new(), PlanStats::default()));
+            }
+        }
+        // The revised wire can expose another unresolved section
+        // inside a narrow strip. Record its exact forbidden chords
+        // before any face reads them, so a later cut need not discard
+        // a whole round merely because a late face extended the set.
+        if !revised.is_empty() {
+            let ids = core::mem::take(&mut revised);
+            let mut probe = Points::default();
+            probe.vertices = points.vertices;
+            probe.tol = points.tol;
+            for &(f, ref work) in jobs {
+                if !ids.contains(&f.id()) {
+                    continue;
+                }
+                let Work::Grid(grid, None) = work else {
+                    continue;
+                };
+                stop.check()?;
+                if let Err(e) = gather(
+                    mesh,
+                    lines,
+                    f,
+                    &mut probe,
+                    grid.zone,
+                    &|a, b| grid.pole_steps(a, b),
+                    budget,
+                    stop,
+                ) {
+                    if e.ends_run() {
+                        return Err(e);
+                    }
+                    continue;
+                }
+                points.unresolved.extend(crate::curved::unresolved(&probe));
+            }
+            points.unresolved.sort_unstable();
+            points.unresolved.dedup();
+        }
+        // Visibility can be inconclusive on both rails of a narrow
+        // chart. Let that chart request its necessary boundary samples
+        // before generating the adjacent large surfaces. The usual
+        // checks still run on the resulting wire in the complete pass.
+        if !unsolved.is_empty() && points.cut_folds {
+            let mut probe = Points::default();
+            probe.vertices = points.vertices;
+            probe.tol = points.tol;
+            probe.fan = points.fan;
+            probe.cut_folds = true;
+            probe.unresolved.clone_from(&points.unresolved);
+            let mut wire = mesh.clone();
+            for id in core::mem::take(&mut unsolved) {
+                stop.check()?;
+                let Some((face, work)) = jobs.iter().find(|(f, _)| f.id() == id) else {
+                    continue;
+                };
+                match mesh_face(
+                    &mut wire,
+                    lines,
+                    *face,
+                    work,
+                    &mut scratch,
+                    &mut probe,
+                    spec,
+                    budget,
+                    stop,
+                ) {
+                    Err(e) if e.ends_run() => return Err(e),
+                    Err(_) => {
+                        probe.awaiting.clear();
+                        break;
+                    }
+                    Ok(()) => {}
+                }
+            }
+            if !probe.awaiting.is_empty()
+                && probe.unresolved == points.unresolved
+                && probe.splits.iter().chain(&probe.stations).all(|s| {
+                    s.ends
+                        .iter()
+                        .all(|&id| (id as usize) < mesh.positions.len())
+                })
+            {
+                drop_unresolved(mesh, &mut probe);
+                if !probe.splits.is_empty() || !probe.stations.is_empty() {
+                    unsolved = probe.awaiting;
+                    points.splits = probe.splits;
+                    points.stations = probe.stations;
+                    return Ok((Vec::new(), PlanStats::default()));
+                }
+            }
+        }
+        // Do not consume the display cache until the complete pass.
         let mut first = cache.take();
         let wire = mesh.positions.len();
         if let Some((c, most)) = first.as_mut() {
             c.begin(body, spec, *most, mesh, lines, parts);
         }
+
+        let mut delayed = Vec::new();
+        let defer_cuts = first.is_some();
+        let mut spare;
+        if let Some(exec) = executor
+            && display
+            && budget.limit() == u64::MAX
+            && spec.size_field().is_none()
+            && spec.min_angle().is_none()
+            && !uv.corners
+            && !uv.written
+            && !stop.is_set()
+        {
+            let cache = if let Some((c, _)) = first.as_mut() {
+                &mut **c
+            } else {
+                spare = crate::DisplayCache::default();
+                if concurrent.load(std::sync::atomic::Ordering::Relaxed) {
+                    future
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(
+                            body, spec, mesh, lines, points, jobs, parts, &mut spare, keep, exec,
+                            stop,
+                        );
+                    seq.get(
+                        body, spec, mesh, lines, points, jobs, parts, &mut spare, keep, exec, stop,
+                    );
+                }
+                &mut spare
+            };
+            // Prioritize long boundaries first, bounding duplicate wire
+            // storage independently of the face count. Results are put
+            // back into the original order before consuming any cache.
+            let mut pending: Vec<_> = jobs
+                .iter()
+                .filter(|(face, work)| {
+                    keep.get(face.id().index()) == Some(&true)
+                        && !parts.ready(face.id())
+                        && !matches!(work, Work::Grid(_, Some(_)))
+                })
+                .map(|job| {
+                    let count = job
+                        .0
+                        .uses()
+                        .filter_map(|u| {
+                            let line = *lines.line_of.get(u.edge().id().index())?;
+                            // Parameters count the interior samples only. Even
+                            // a short edge contributes its corner to the ring.
+                            Some(lines.params.get(line)?.len().saturating_add(1))
+                        })
+                        .sum::<usize>();
+                    let net = job
+                        .0
+                        .surface()
+                        .exact_net()
+                        .map_or(0, |n| n.points().points().len() / 8);
+                    (std::cmp::Reverse(count.saturating_add(net)), job)
+                })
+                .collect();
+            let cap = (262144 / mesh.positions.len().max(1)).min(16);
+            pending.sort_by_key(|x| x.0);
+            if pending.len() >= 2 && cap >= 2 {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                // Bound concurrent copies of the wire independently of
+                // the job count. The executor may run serially or omit
+                // work. Only complete parts can replace a normal job.
+                let assists: Vec<_> = pending
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (_, job))| {
+                        let (face, work) = *job;
+                        let surface = face.surface();
+                        let eligible = match (surface, work) {
+                            (Surface::Nurbs(n), Work::Grid(grid, None)) => {
+                                grid.is_sampled()
+                                    && !grid.ask().is_set()
+                                    && (n.points().points().len() >= 512
+                                        || grid.lattice_sites() >= 384)
+                            }
+                            (Surface::Torus(t), Work::Curved(rules)) => {
+                                t.pole().is_none() && rules.is_apart()
+                            }
+                            _ => false,
+                        };
+                        eligible.then(|| {
+                            (
+                                i,
+                                surface,
+                                work,
+                                std::sync::Arc::new(crate::curved::Assist::default()),
+                            )
+                        })
+                    })
+                    .take(4)
+                    .collect();
+                let cursor = AtomicUsize::new(0);
+                let outputs: Vec<_> = pending.iter().map(|_| std::sync::OnceLock::new()).collect();
+                let limit = budget.remaining();
+                let cut = points.cut_folds;
+                let slots = if assists.is_empty() {
+                    pending.len()
+                } else {
+                    pending.len().saturating_add(assists.len() * 2)
+                };
+                // Executor also admits serial, single-worker, and threadless targets.
+                // Only prepare future wires if face workers actually overlapped.
+                let busy = AtomicUsize::new(0);
+                let overlap = std::sync::atomic::AtomicBool::new(false);
+                exec.scope(cap.min(slots), &|_| {
+                    if busy.fetch_add(1, Ordering::Relaxed) != 0 {
+                        overlap.store(true, Ordering::Relaxed);
+                    }
+                    let mut reusable = None;
+                    loop {
+                        if !stop.is_set()
+                            && assists.iter().any(|(_, surface, work, h)| match work {
+                                Work::Grid(grid, None) => h.help(surface, grid),
+                                Work::Curved(rules) => h.help_round(surface, rules),
+                                _ => false,
+                            })
+                        {
+                            continue;
+                        }
+                        let i = cursor.fetch_add(1, Ordering::Relaxed);
+                        if stop.is_set() {
+                            break;
+                        }
+                        if i >= pending.len() {
+                            // Only an already-running independent face can be
+                            // awaited. The owner never calls the executor or
+                            // waits for a helper, including on early return.
+                            if assists.iter().any(|(_, _, _, h)| h.await_job()) {
+                                continue;
+                            }
+                            break;
+                        }
+                        let owner = assists.iter().find(|e| e.0 == i).map(|e| &e.3);
+                        let _pending = owner.map(|h| h.begin());
+
+                        // Each successful part only appends vertices, triangles and
+                        // their attributes. Restore the worker's immutable wire prefix
+                        // between jobs, exactly as for a serial face rollback.
+                        let m = reusable.get_or_insert_with(|| mesh.clone());
+                        m.positions.truncate(mesh.positions.len());
+                        m.triangles.truncate(mesh.triangles.len());
+                        m.normals.truncate(mesh.normals.len());
+                        m.face_of.truncate(mesh.face_of.len());
+                        m.chord_bound.truncate(mesh.chord_bound.len());
+                        let mut p = Points::default();
+                        p.assist = owner.cloned();
+                        p.walk.clone_from(&points.walk);
+                        p.unresolved.clone_from(&points.unresolved);
+                        p.fan = spec.pole_angle();
+                        p.cut_folds = cut;
+                        p.tol = spec.chord().mm();
+                        p.vertices = body.vertices().len();
+                        let Some((_, (face, work))) = pending.get(i).copied() else {
+                            break;
+                        };
+                        let mut local = Parts::default();
+                        let mut left = Budget::new(limit);
+                        cache.prepare_interior(*face, &mut p);
+                        let mut scratch = FaceScratch::default();
+                        if local
+                            .face(m, &mut p, face.id(), &mut left, |mesh, points, budget| {
+                                mesh_face(
+                                    mesh,
+                                    lines,
+                                    *face,
+                                    work,
+                                    &mut scratch,
+                                    points,
+                                    spec,
+                                    budget,
+                                    stop,
+                                )
+                            })
+                            .is_ok()
+                        {
+                            if let Some(data) = local.prepare(m, &p)
+                                && let Some(slot) = outputs.get(i)
+                            {
+                                slot.set(data).ok();
+                            }
+                        } else {
+                            reusable = None;
+                        }
+                    }
+                    busy.fetch_sub(1, Ordering::Relaxed);
+                });
+                if overlap.into_inner() {
+                    concurrent.store(true, Ordering::Relaxed);
+                }
+                let mut ordered: Vec<_> = pending.into_iter().zip(outputs).collect();
+                ordered.sort_by_key(|((_, job), _)| job.0.id().index());
+                for ((_, (face, _)), out) in ordered {
+                    if let Some(built) = out.into_inner() {
+                        if defer_cuts && built.awaiting_cut() {
+                            // A pending face formerly ran in the serial walk.
+                            // Charge its cache allowance at the same point.
+                            let index = face.id().index();
+                            if delayed.len() <= index {
+                                delayed.resize_with(index + 1, || None);
+                            }
+                            if let Some(slot) = delayed.get_mut(index) {
+                                *slot = Some(built);
+                            }
+                        } else {
+                            parts.adopt(built, cache);
+                        }
+                    }
+                }
+            }
+        }
+        parts.reserve_prepared(mesh);
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in jobs {
@@ -617,6 +1271,12 @@ fn plan_all(
                 mesh.face_of.truncate(t);
                 mesh.chord_bound.truncate(c);
             };
+            if let Some(item) = delayed.get_mut(face.id().index()).and_then(Option::take)
+                && let Some((c, _)) = first.as_mut()
+                && item.fits_walk(points, c, budget)
+            {
+                parts.adopt(item, c);
+            }
             let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 points.interior = crate::curved::Interior::default();
                 if let Some((c, _)) = first.as_ref() {
@@ -697,6 +1357,54 @@ fn plan_all(
         if let Some((c, most)) = first {
             c.finish(body, spec, most, wire, mesh, lines, points, parts);
         }
+        if display
+            && points.cut_folds
+            && points.awaiting.is_empty()
+            && points.splits.is_empty()
+            && points.stations.is_empty()
+            && points.flat.is_empty()
+            && !points.beside.is_empty()
+        {
+            let folds = folded(mesh, points);
+            // If both splines flag the very same chord, asking either
+            // to move interior points first can repeat a long sequence
+            // of refinements against the old chord. Split their common
+            // boundary in the ordinary wire pass, then check both faces.
+            // Predict only once. Repeating this step can multiply folded
+            // elements before a local repair can move interior points.
+            if try_corner
+                && !folds.is_empty()
+                && folds.len() <= 64
+                && folds.iter().all(|a| {
+                    a.side.iter().all(|&i| (i as usize) < wire)
+                        && {
+                            let [i, j] = a.side;
+                            let (Some(&p), Some(&q)) = (
+                                mesh.positions.get(i as usize),
+                                mesh.positions.get(j as usize),
+                            ) else {
+                                return false;
+                            };
+                            points.unresolved.binary_search(&side_key(p, q)).is_err()
+                                && (p - q).length()
+                                    > crate::shape::SHORTEST * spec.resolution().zone().mm()
+                        }
+                        && body
+                            .face(a.face)
+                            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                        && folds.iter().any(|b| b.face != a.face && b.side == a.side)
+                })
+            {
+                try_corner = false;
+                points.splits.extend(folds.iter().map(|f| Split {
+                    ends: f.side,
+                    at: 0.5,
+                }));
+            }
+        }
+        if concurrent.load(std::sync::atomic::Ordering::Relaxed) {
+            seq.note(points);
+        }
         Ok((ids, round))
     };
     let met = |run: &mut Run<(Vec<FaceId>, PlanStats)>, budget: &mut Budget| {
@@ -730,7 +1438,10 @@ fn plan_all(
             .copied()
             .filter(|f| lenient.iter().all(|l| l.face != face_index(*f)))
             .collect();
-        let met = meet(body, spec, &held, jobs, display, run, budget, stop);
+        let mender = executor
+            .filter(|_| display && concurrent.load(std::sync::atomic::Ordering::Relaxed))
+            .map(|e| (e, &future));
+        let met = meet(body, spec, &held, jobs, display, run, budget, stop, mender);
         let (_, round) = &mut run.out;
         // A face whose mend refused is out of the mesh already ([`mend`]): out of the round's
         // faces too, named as a face that failed in its round is.
@@ -904,7 +1615,7 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     if let Surface::Plane(plane) = surface {
         Some(Work::Plane(plane, grids.plane_fill()))
     } else if let Some(rules) = if grids.most().is_finite() {
-        Rules::of(surface, spec)
+        Rules::for_display(face, spec)
     } else {
         Rules::for_face(face, spec)
     } {
@@ -1743,6 +2454,7 @@ fn meet<T>(
     run: &mut Run<T>,
     budget: &mut Budget,
     stop: &Stop,
+    executor: Option<look::Mender<'_>>,
 ) -> Result<Vec<Again>, TessError> {
     // A point in a plane would leave its two triangles where they were: curved faces alone.
     let curved = |face: &FaceId| {
@@ -1821,7 +2533,7 @@ fn meet<T>(
         // perf: a face meshed again only where a chord lies on an edge, two faces share one, or
         // two fold on each other.
         let again = asked(&asks, from);
-        mend(body, spec, again, jobs, run, budget, stop)?;
+        mend(body, spec, again, jobs, run, budget, stop, executor)?;
     }
     Ok(Vec::new())
 }
@@ -2010,6 +2722,7 @@ fn mend<T>(
     run: &mut Run<T>,
     budget: &mut Budget,
     stop: &Stop,
+    executor: Option<look::Mender<'_>>,
 ) -> Result<(), TessError> {
     // The last face first: a face's place in the mesh moves only those after it.
     again.sort_by_key(|a| (a.face, a.side));
@@ -2018,6 +2731,39 @@ fn mend<T>(
         line_of: &line_of,
         params: &run.params,
     };
+    // Interior is scratch for a *single* face. A repair has its own
+    // triangulation and does not publish an initial display history.
+    // The last ordinary job may even belong to an unrelated surface.
+    // Its site allowance and cached reads must not affect repair order
+    // or select a different algorithm in the parallel and serial paths.
+    run.points.interior = crate::curved::Interior::default();
+    let mut ready = Parts::default();
+    if let Some((exec, future)) = executor
+        && budget.limit() == u64::MAX
+        && run.points.cut_folds
+        && run.points.corners.is_none()
+        && run.points.written.is_none()
+        && spec.size_field().is_none()
+        && spec.min_angle().is_none()
+        && !stop.is_set()
+    {
+        look::repairs(
+            body,
+            spec,
+            &again,
+            jobs,
+            &lines,
+            &run.mesh,
+            run.wire_points,
+            &run.points,
+            &mut ready,
+            exec,
+            stop,
+            &mut future
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
     let mut scratch = FaceScratch::default();
     for group in again.chunk_by(|a, b| a.face == b.face).rev() {
         let Some((face, work)) = group
@@ -2056,17 +2802,27 @@ fn mend<T>(
                 mesh.triangles.len(),
                 mesh.chord_bound.len(),
             ];
-            let made = mesh_face(
-                mesh,
-                &lines,
-                *face,
-                work,
-                &mut scratch,
-                &mut run.points,
-                spec,
-                budget,
-                stop,
-            );
+            let mut compute = |mesh: &mut Mesh, points: &mut Points, budget: &mut Budget| {
+                mesh_face(
+                    mesh,
+                    &lines,
+                    *face,
+                    work,
+                    &mut scratch,
+                    points,
+                    spec,
+                    budget,
+                    stop,
+                )
+            };
+            let made = if ready.ready(id) {
+                run.points.folded = false;
+                run.points.flat_areas = None;
+                run.points.structured = None;
+                ready.face(mesh, &mut run.points, id, budget, compute)
+            } else {
+                compute(mesh, &mut run.points, budget)
+            };
             match made {
                 Err(e) if !e.ends_run() => {
                     // Out of the mesh, as a face that fails in its round is: its points and
@@ -2651,12 +3407,21 @@ fn grid_face(
     )?;
     let first = s.uv.len();
     let on = grid.on_face(surface);
-    let plain = |c: &Corners| on.check(c);
+    let shaping = s.shape.is_some();
+    let walk = s.walk.clone();
+    let reuse = walk
+        .as_ref()
+        .filter(|_| !shaping && grid.is_sampled() && !grid.creases.is_empty() && guides.is_none())
+        .and_then(|walk| walk.for_face(id.index()));
+    let plain = |c: &Corners| match &reuse {
+        Some(table) => table.check(c, &on.tests, || on.check_for(c, shaping)),
+        None => on.check_for(c, shaping),
+    };
     let sized = |c: &Corners| {
         if let Some(over) = grid.ask().long_corners(c.at, SLACK) {
             Err(Miss::field(over))
         } else {
-            on.check(c)
+            on.check_for(c, shaping)
         }
     };
     let bound: &dyn Fn(&Corners) -> Result<Held, Miss> =
@@ -2721,6 +3486,12 @@ fn grid_face(
     // The refinement cap's bound site (PF4324, PF4476): a sampled lattice, thinned or not, is
     // refined by at most the pin's `MAX_REFINE` points where the mode takes the site.
     let (most, basis) = grid.refine_cap();
+    // A disk with V vertices and B boundary sides has 3V-2B-3
+    // interior sides. Cap the estimate conservatively for other trims.
+    // The table may still grow; no decision depends on its capacity.
+    let sites = s.uv.len();
+    let boundary = s.segments.len().min(sites);
+    on.prepare_sides(sites.saturating_sub(boundary.saturating_mul(2) / 3));
     let measure = |c: &Corners| on.measured(c);
     let cap = most.map(|most| Capping {
         most,
@@ -2734,7 +3505,7 @@ fn grid_face(
         chord,
         bound,
         &side,
-        None,
+        grid.is_sampled().then_some(&on.tests),
         grid.is_sampled(),
         grid.zone,
         None,
@@ -3111,6 +3882,55 @@ mod tests {
     use scx_testkit::bodies::made::block;
 
     use super::*;
+
+    #[test]
+    fn cusp_station_uses_the_same_parameter_on_unequal_rails() {
+        let uv = [
+            Point2::new(0., 4.),
+            Point2::new(0., 2.),
+            Point2::new(1., 4.),
+            Point2::new(1., 3.),
+        ];
+        let a = TipChord {
+            near: 2,
+            chord: [0, 1],
+            ends: [4, 5],
+            split: Some(Split {
+                ends: [4, 5],
+                at: 0.25,
+            }),
+        };
+        let b = TipChord {
+            near: 0,
+            chord: [2, 3],
+            ends: [7, 9],
+            split: None,
+        };
+        let paired = Split {
+            ends: [7, 9],
+            at: 0.5,
+        };
+        assert_eq!(paired_station(&uv, a, b), Some(paired));
+        let other = TipChord {
+            split: Some(paired),
+            ..a
+        };
+        assert_eq!(paired_station(&uv, other, b), a.split);
+        let transpose = uv.map(|p| Point2::new(p.y, p.x));
+        assert_eq!(paired_station(&transpose, a, b), Some(paired));
+        // A station must be interior to the neighbour's own segment.
+        let mut shorter = uv;
+        shorter[3].y = 3.5;
+        assert_eq!(paired_station(&shorter, a, b), None);
+        shorter[3].y = 4.;
+        assert_eq!(paired_station(&shorter, a, b), None);
+        // No companion request on the same side or an unrelated rail.
+        assert_eq!(paired_station(&uv, a, a), None);
+        let distant = TipChord { near: 3, ..a };
+        let unrelated = TipChord { near: 1, ..b };
+        assert_eq!(paired_station(&uv, distant, unrelated), None);
+    }
+
     use crate::curved::Beside;
 
     #[test]
@@ -3557,7 +4377,7 @@ mod tests {
             for _ in 0..2 {
                 let [a, b, _] = run.mesh.triangles[0];
                 let ask = vec![Again::split(&run.mesh, id, [a.min(b), a.max(b)])];
-                mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
+                mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop, None).unwrap();
             }
             // Read off the mesh that stands: a triangle against its surface's normal, at its
             // corners' own.
@@ -3597,7 +4417,7 @@ mod tests {
                 assert!(round.folds_held.contains(&other));
                 assert_eq!(round.over_chord, [over(other)], "{id:?} {stale}");
                 let ask = vec![Again::split(&run.mesh, id, [0, 1])];
-                mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
+                mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop, None).unwrap();
             }
         }
         assert!(seen[0] > 0 && seen[1] == 1, "{seen:?}");

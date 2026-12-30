@@ -1600,3 +1600,110 @@ fn a_crease_a_hair_inside_a_side_meshes_closed() {
         }
     }
 }
+
+/// Changing both trim and resolution must leave the mesh and charge identical
+/// to a cold, serial calculation, including across a failed operation.
+#[test]
+fn parallel_display_replays_the_serial_budget_and_mesh() {
+    use scx_algo::executor::{Executor, Scoped, Serial};
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_parallel};
+
+    let scoped = Scoped::new(4.try_into().unwrap());
+    for dispatcher in [&Serial as &dyn Executor, &scoped] {
+        let mut cache = DisplayCache::default();
+        for body in [
+            bumped().0,
+            nurbs_one_wall(Kind::Cylinder),
+            nurbs_one_wall(Kind::Sphere),
+            bumped().0,
+        ] {
+            for share in [1e-2, 1e-3, 1e-2] {
+                let tolerance = spec(scx_tess::extent(&body) * share);
+                let mut baseline = Budget::unlimited();
+                let stop = Stop::new();
+                let expected = display_mesh(&body, &tolerance, &mut baseline, &stop).unwrap();
+                assert!(expected.1.unmeshed.is_empty());
+                let charge = baseline.used();
+                let cancelled = Stop::new();
+                cancelled.set();
+                for (limit, signal) in [
+                    (u64::MAX, &stop),
+                    (charge, &stop),
+                    (charge.saturating_sub(1), &stop),
+                    (charge, &cancelled),
+                    (u64::MAX, &stop),
+                    (charge, &stop),
+                ] {
+                    let mut budget = Budget::new(limit);
+                    let actual = display_mesh_parallel(
+                        dispatcher,
+                        &body,
+                        &tolerance,
+                        &mut cache,
+                        &mut budget,
+                        signal,
+                    );
+                    if limit < charge || signal.is_set() {
+                        let mut reference = Budget::new(limit);
+                        assert_eq!(
+                            actual.unwrap_err(),
+                            display_mesh(&body, &tolerance, &mut reference, signal).unwrap_err()
+                        );
+                        assert_eq!(budget.used(), reference.used());
+                    } else {
+                        assert_eq!(actual.as_ref(), Ok(&expected));
+                        assert_eq!(budget.used(), charge);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A reproducible timing probe that also runs unchanged on the previous API.
+#[test]
+#[ignore = "release display timing"]
+#[allow(clippy::disallowed_types)] // Release measurement only.
+fn display_of_alternating_nurbs_resolutions() {
+    use scx_tess::{DisplayCache, display_mesh_cached};
+    use std::{hint::black_box, time::Instant};
+
+    let cases = [
+        ("bump", bumped().0),
+        ("cylinder", nurbs_one_wall(Kind::Cylinder)),
+        ("sphere", nurbs_one_wall(Kind::Sphere)),
+    ];
+    for (name, body) in &cases {
+        let size = scx_tess::extent(body);
+        let tolerances = [spec(size * 1e-3), spec(size * 2e-3)];
+        for cold in [true, false] {
+            let mut cache = DisplayCache::default();
+            let mut timings = Vec::new();
+            for i in 0..31 {
+                if cold {
+                    cache = DisplayCache::default();
+                }
+                let now = Instant::now();
+                let (display, stats) = display_mesh_cached(
+                    body,
+                    &tolerances[i % 2],
+                    &mut cache,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let elapsed = now.elapsed();
+                assert!(stats.unmeshed.is_empty());
+                black_box(display);
+                if i != 0 {
+                    timings.push(elapsed);
+                }
+            }
+            timings.sort_unstable();
+            eprintln!(
+                "{name} cold={cold} median={:?} p95={:?}",
+                timings[15], timings[28]
+            );
+        }
+    }
+}
