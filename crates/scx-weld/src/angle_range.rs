@@ -385,7 +385,7 @@ impl<'a> Along<'a> {
 
     /// The range from its two ends: the greatest cosine is the least angle.
     fn answer(&self, [most, least]: [Best; 2], proved: bool) -> Result<AngleRange, JointError> {
-        let angle = |cosine: f64| fmath::acos(cosine.min(1.0).max(-1.0));
+        let angle = |cosine: f64| fmath::acos(cosine.clamp(-1.0, 1.0));
         let place = |b: Best| AngleAt {
             angle: angle(b.cosine),
             point: self.curve.point(b.at),
@@ -432,14 +432,14 @@ impl<'a> Along<'a> {
     fn cosine(&self, faces: &Formulas, a: f64, b: f64) -> Ivl {
         let here = |t: f64| {
             let p = self.curve.point_over(Ivl::from(t));
-            self.product(faces, p, still(Vec3::ZERO)).map(|c| c.0)
+            Self::product(faces, p, still(Vec3::ZERO)).map(|c| c.0)
         };
         if a >= b {
             return here(a).unwrap_or_else(Ivl::whole);
         }
         let j = self.curve.enclose_jet_over(a, b);
         let [d] = j.d;
-        let Some((over, rate)) = self.product(faces, j.point, d) else {
+        let Some((over, rate)) = Self::product(faces, j.point, d) else {
             return Ivl::whole();
         };
         // the mean value theorem about the middle
@@ -451,7 +451,7 @@ impl<'a> Along<'a> {
     }
 
     /// `-o1 . o2` and its rate where the joint's point is `point`, moving at `rate`.
-    fn product(&self, faces: &Formulas, point: Point3<Ivl>, rate: Vec3<Ivl>) -> Option<(Ivl, Ivl)> {
+    fn product(faces: &Formulas, point: Point3<Ivl>, rate: Vec3<Ivl>) -> Option<(Ivl, Ivl)> {
         let &[(n1, s1), (n2, s2)] = faces;
         let sign = Ivl::from(-s1 * s2);
         let (value, slope) = match (n1, n2) {
