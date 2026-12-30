@@ -138,7 +138,17 @@ impl RimFillet {
         executor: &dyn Executor,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, Error> {
-        self.0.run(radii, Shape::Round, executor, cx)
+        self.0.run(radii, Shape::Round, true, executor, cx)
+    }
+
+    // Only the gesture may publish this result, after its full check.
+    pub(crate) fn build_from_stock(
+        &mut self,
+        radii: &[Length],
+        executor: &dyn Executor,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, Error> {
+        self.0.run(radii, Shape::Round, false, executor, cx)
     }
 }
 
@@ -242,13 +252,24 @@ impl RimChamfer {
         executor: &dyn Executor,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, Error> {
-        self.run(widths, Shape::Chamfer, executor, cx)
+        self.run(widths, Shape::Chamfer, true, executor, cx)
+    }
+
+    // Only the gesture may publish this result, after its full check.
+    pub(crate) fn build_from_stock(
+        &mut self,
+        widths: &[Length],
+        executor: &dyn Executor,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, Error> {
+        self.run(widths, Shape::Chamfer, false, executor, cx)
     }
 
     fn run(
         &mut self,
         widths: &[Length],
         shape: Shape,
+        commit: bool,
         executor: &dyn Executor,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, Error> {
@@ -264,7 +285,11 @@ impl RimChamfer {
         }
         charged(cx, |budget, cx| {
             pay(widths.len(), budget, cx.stop)?;
-            let previous = self.current.as_ref().map(|(_, rims)| rims);
+            let previous = self
+                .current
+                .as_ref()
+                .filter(|_| commit)
+                .map(|(_, rims)| rims);
             let mut work = Vec::new();
             for (i, (plan, width)) in self.plans.iter().zip(widths).enumerate() {
                 let old = previous.and_then(|v| v.get(i));
@@ -281,7 +306,7 @@ impl RimChamfer {
             let mut rims: Vec<_> = (0..widths.len())
                 .map(|i| previous.and_then(|v| v.get(i)).cloned())
                 .collect();
-            let mut draft = self.current().edit();
+            let mut draft = if commit { self.current() } else { &self.stock }.edit();
             for (_, i, plan, size, old) in work {
                 let rails = if shape == Shape::Round {
                     let ask = crate::BlendAsk {
@@ -354,6 +379,11 @@ impl RimChamfer {
             let (body, changes) = draft
                 .finish(cx.doc)
                 .map_err(|e| Error::Unsupported(format!("{:?}", e.cause)))?;
+            if !commit {
+                pay(0, budget, cx.stop)?;
+                let report = reported(&body, budget.used());
+                return Ok(Done::new(body, changes, report));
+            }
             let found = cx
                 .metered(budget, |cx| {
                     scx_check::check(&body, cx, scx_check::Scope::Full)

@@ -498,3 +498,70 @@ fn curved_wall_rounds_require_both_proofs_and_are_schedule_independent() {
         );
     }
 }
+
+#[test]
+fn previews_keep_stock_history_and_only_release_checked_output() {
+    use crate::{RimPreview, RimProfile};
+    use scx_algo::executor::{Executor, Scoped};
+    struct Miss;
+    impl Executor for Miss {
+        fn scope(&self, _: usize, run: &(dyn Fn(usize) + Sync)) {
+            run(1);
+        }
+    }
+    let doc = Document::default();
+    let stock = specimen(false, doc);
+    let ends = rings(&stock);
+    let pool = Scoped::new(2.try_into().unwrap());
+    for kind in [RimProfile::Round, RimProfile::Chamfer] {
+        let mut plain = PlainCx::new();
+        let mut edit = RimPreview::new(&stock, &ends, kind, &mut plain.cx(&doc)).unwrap();
+        let small = [0.25, 1.25].map(Length::from_mm);
+        let other = [0.75, 0.4].map(Length::from_mm);
+        let before = plain.charged();
+        let (first, count) = edit
+            .preview_with(&small, &pool, &pool, &mut plain.cx(&doc), |b| {
+                b.faces().len()
+            })
+            .unwrap();
+        assert_eq!(first.report.work, plain.charged() - before);
+        assert_eq!(count, first.body.faces().len());
+        assert_eq!(first.changes.faces.created.len(), 2);
+        let changed = edit.preview(&other, &Serial, &mut plain.cx(&doc)).unwrap();
+        assert_eq!(changed.changes.faces.created.len(), 2);
+        assert!(!changed.body.same_content(&first.body));
+        assert!(edit.preview(&[], &pool, &mut plain.cx(&doc)).is_err());
+        assert!(
+            edit.preview(&small, &pool, &mut PlainCx::with_budget(1).cx(&doc))
+                .is_err()
+        );
+        assert!(
+            edit.preview_with(&small, &Serial, &Miss, &mut plain.cx(&doc), |_| true)
+                .is_err()
+        );
+        let stop = Stop::new();
+        assert!(matches!(
+            edit.preview_with(
+                &small,
+                &Serial,
+                &Serial,
+                &mut plain.cx_stopping(&doc, &stop),
+                |_| stop.set()
+            ),
+            Err(RimChamferError::Cancelled)
+        ));
+        let before = plain.charged();
+        let back = edit.preview(&small, &Serial, &mut plain.cx(&doc)).unwrap();
+        assert_eq!(back.report.work, plain.charged() - before);
+        assert_eq!(back.report.work, first.report.work);
+        assert!(back.body.same_content(&first.body));
+        assert_eq!(back.changes, first.changes);
+        // Finite grants partition the proof budget before the cost of each question is known.
+        let mut finite = PlainCx::with_budget(100_000_000);
+        let paid = edit.preview(&small, &Serial, &mut finite.cx(&doc)).unwrap();
+        assert_eq!(paid.report.work, finite.charged());
+        assert!(paid.body.same_content(&first.body));
+        let short = &mut PlainCx::with_budget(paid.report.work - 1);
+        assert!(edit.preview(&small, &Serial, &mut short.cx(&doc)).is_err());
+    }
+}
