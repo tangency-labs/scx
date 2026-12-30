@@ -109,8 +109,8 @@ fn chart(f: Face<'_>, edge: Use<'_>) -> Option<(f64, f64, I)> {
     }
     found.then_some((s, h, bounds))
 }
-// Charge both trims and both nets to the same limited scan. Short
-// grants retain the normal search. A miss cannot spend its reserve.
+// Charge both trims and both nets to the same limited scan. A short
+// grant follows the same sequence of proofs up to its limit.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -121,13 +121,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !limit.is_finite() || limit <= 0. {
+    if !limit.is_finite() || limit <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = trial(a, b, shared, limit, zone, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|_| share.used() <= WORK).map(|_| ())
+    ok.filter(|_| share.used() <= share.limit()).map(|_| ())
 }
 fn trial(
     a: Face<'_>,
