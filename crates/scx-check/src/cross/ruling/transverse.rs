@@ -635,3 +635,6 @@ mod local_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod bevel;
