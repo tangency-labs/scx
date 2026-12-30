@@ -490,7 +490,7 @@ pub(crate) fn stating(b: &Brep, e: EdgeId, mm: Option<f64>) -> Brep {
 }
 
 /// `b` with its sheet, put in place by `m`, on a plane.
-fn on_plane(b: &Brep, m: &Affine) -> Brep {
+pub(crate) fn on_plane(b: &Brep, m: &Affine) -> Brep {
     let far = EdgeId::from_raw(1);
     let sheet = b
         .faces()

@@ -691,6 +691,7 @@ mod small_round_on_lid;
 mod small_turn;
 mod smooth_end_crease;
 mod smooth_end_twice;
+mod smooth_end_under_round;
 mod smooth_point_vertex;
 mod smooth_rail;
 mod sphere_box_every_edge;

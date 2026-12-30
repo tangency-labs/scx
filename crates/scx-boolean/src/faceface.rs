@@ -78,6 +78,7 @@ use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
     Taken, Traced, refit_keeping,
 };
+use scx_surface::corner_touch::touches_at;
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceError, SurfaceKind, curve_point_past,
     curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
@@ -9891,6 +9892,25 @@ fn pairs<'o>(
             if undecided(budget)?.is_none() {
                 continue;
             }
+            // A round that runs on over the end of a curvature-continuous one touches the plane both
+            // leave at one corner of its own, and only there (issue 3558, `scx_surface::corner_touch`): where
+            // stage 2 has the merged point there, nothing is left to trace.
+            let touches_at_a_corner =
+                |read: &crate::tangent_along::NetRead<'_>,
+                 (other, other_uv): (&Surface, &Extent2d)| {
+                    let (Surface::Nurbs(net), Surface::Plane(plane), Some(gap)) =
+                        (read.net(), other, read.strayed())
+                    else {
+                        return false;
+                    };
+                    let net = (&**net, read.uv(), gap);
+                    touches_at(net, (plane, other_uv), reach).is_some_and(|p| {
+                        ix.through(fa, fb)
+                            .iter()
+                            .filter_map(|&i| found.points.get(i))
+                            .any(|q| q.at.distance(p) <= reach)
+                    })
+                };
             // A NURBS face standing on the plane of its own rim with the other face wholly
             // on the plane's far side meets it only along that rim, which stage 2's
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
@@ -9920,6 +9940,7 @@ fn pairs<'o>(
                 };
                 Ok(
                     crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some()
+                        || touches_at_a_corner(&read, (other, &other_uv))
                         || !ix.crossed_by(net, wall, budget, stop)?
                             && crate::tangent_wall::stands_clear(&read, (other, 0.0), reach),
                 )

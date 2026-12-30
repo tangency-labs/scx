@@ -865,6 +865,7 @@ use scx_ssi::general::{
     self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced, Withheld,
 };
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
+use scx_surface::corner_touch::touches_at;
 use scx_surface::{
     Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
     point_curve_gap, recognize_kinds,
@@ -3343,6 +3344,25 @@ fn pair<'n, 'b: 'n>(
         )
     {
         return Ok(());
+    }
+    // A net that touches the plane at one of its own corners and leaves it slowly from there
+    // (`scx_surface::corner_touch`, issue 3558): one place with a vertex the two share, as the boolean
+    // read it.
+    // perf: a point of each corner of the net, for a plane and a net that share a vertex and no edge.
+    if !check_contact && shared.is_empty() {
+        let sides = [(&side_a, &ea, side_pad_a), (&side_b, &eb, side_pad_b)];
+        let touch = |(net, uv, pad): (&Surface, &Extent2d, f64),
+                     (plane, at): (&Surface, &Extent2d)| {
+            let (Surface::Nurbs(net), Surface::Plane(plane)) = (net, plane) else {
+                return None;
+            };
+            touches_at((net, uv, pad), (plane, at), allowed)
+        };
+        let [(sa, ua, pa), (sb, ub, pb)] = sides;
+        let at = touch((sa, ua, pa), (sb, ub)).or_else(|| touch((sb, ub, pb), (sa, ua)));
+        if at.is_some_and(|p| corners_of().iter().any(|k| k.at.distance(p) <= allowed)) {
+            return Ok(());
+        }
     }
     // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
     // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the

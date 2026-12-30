@@ -108,6 +108,7 @@ mod chart_check;
 mod closed;
 mod common;
 mod cone;
+pub mod corner_touch;
 mod cover;
 mod cylinder;
 pub mod datum;
