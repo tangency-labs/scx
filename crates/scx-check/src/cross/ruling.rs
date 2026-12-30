@@ -729,8 +729,8 @@ fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
     let bound = (rho * (one + Ivl::new(-delta.hi, delta.hi))).sqrt() * Ivl::from(c.radius().mm());
     (bound.is_finite() && bound.lo > 0.).then_some(bound)
 }
-// Reserve the main intersection path's work for small grants. A
-// speculative miss pays for the scan but cannot consume a second grant.
+// Keep the same proof order for every grant. Cap only this scan,
+// and let the caller report exhaustion of the pair budget.
 const CYLINDER_WORK: u64 = 1 << 12;
 pub(super) fn far_cylinder(
     a: Face<'_>,
@@ -739,10 +739,7 @@ pub(super) fn far_cylinder(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * CYLINDER_WORK {
-        return None;
-    }
-    let mut share = Budget::new(CYLINDER_WORK);
+    let mut share = Budget::new(budget.remaining().min(CYLINDER_WORK));
     let (w, f) = if matches!(a.surface(), Surface::Cylinder(_)) {
         (a, b)
     } else {
@@ -754,7 +751,7 @@ pub(super) fn far_cylinder(
         _ => None,
     };
     budget.record(share.used().min(CYLINDER_WORK));
-    ok.filter(|()| share.used() <= CYLINDER_WORK)
+    ok.filter(|()| share.used() <= share.limit())
 }
 
 #[cfg(test)]
