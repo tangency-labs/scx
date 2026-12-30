@@ -1137,6 +1137,43 @@ mod tests {
             .body
     }
 
+    /// A small leading part is left out where its mirror image across the characteristic lies on the
+    /// face ([`slips_back`]). The cube of #3500: the face x = 14 leads at its corner (14, 0.29, 2)
+    /// alone, and that corner comes back at (14, 0.3096, 1.9971). A notch from y = 0.305 on, 0.1 deep,
+    /// takes that place from the face, so the part stays in the front; the same notch from y = 0.5 on
+    /// does not reach it.
+    #[test]
+    fn a_small_leading_part_whose_way_back_misses_the_face_is_kept() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let (o, k) = (
+            Point3::ORIGIN,
+            Vec3::new(-0.05, 0.15, 1.0).normalized().unwrap().as_vec(),
+        );
+        for (notch, left_out) in [(None, true), (Some(0.305), false), (Some(0.5), true)] {
+            let mut outline = vec![[0.29, -1.0], [3.29, -1.0], [3.29, 2.0]];
+            if let Some(y) = notch {
+                outline.extend([[1.0, 2.0], [1.0, 1.9], [y, 1.9], [y, 2.0]]);
+            }
+            outline.push([0.29, 2.0]);
+            let n = outline.len();
+            let corners: Vec<Point3> = [11.0, 14.0]
+                .iter()
+                .flat_map(|&x| outline.iter().map(move |&[y, z]| Point3::new(x, y, z)))
+                .collect();
+            let mut rings = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+            rings.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+            let body = crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let (fronts, _) = front_parts(&body, o, k, zone).unwrap();
+            let on: Vec<_> = fronts.iter().filter(|f| f.n.x > 0.5).collect();
+            assert_eq!(on.len(), 1, "{notch:?}");
+            assert!(on[0].cut.is_some(), "{notch:?}");
+            assert_eq!(slips_back(on[0], k, zone), left_out, "{notch:?}");
+        }
+    }
+
     /// The refusing branch of [`meets_once`]: the creased bar's whole front about `z` (its
     /// wholly front faces and its cut faces' front pieces, joined into one sheet) is met
     /// twice by orbits just past its outer face, so it is not certified whole; [`once_met`]
