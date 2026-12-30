@@ -47,6 +47,14 @@
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
+//! **A sloping rim.** A hollow's floor goes up past the lowest place of its rim where a chamfer or a round leads down
+//! to that rim. There the moved plane meets the chamfer over the floor, and what the space has in front of it would
+//! stand outside the part as a wedge. Beside a flat wall the replacement ends the floor on the chamfer, or the lip is
+//! said ([`crate::runs_on`]). A round wall has neither, and the move is refused by name ([`past_rim`], row PF12012).
+//! A floor level with the start of a round is one smooth face with it, which ends nothing: refused beside a flat wall too.
+//! Not so a floor that has come out whole, a boss by then, nor one that stands as a dam across a groove: the groove
+//! goes down on its far side, to a fold below the moved plane.
+//!
 //! **A wall passed whole.** A flat wall beside the face may end before the face does: a block's
 //! underside goes in past the underside of a rib along its side, or the rib's goes out past the
 //! block's. The replacement would turn the wall between them inside out, so where every far edge of
@@ -123,7 +131,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    BodyqError, Convexity, Tangency, convex_mid, proof_reads, tangent_all_along, tangent_sampled,
+    BodyqError, Convexity, Tangency, convex_mid, principal_curvatures, proof_reads,
+    tangent_all_along, tangent_sampled,
 };
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, StepBudget, Warning, WarningKind};
@@ -1693,7 +1702,8 @@ fn stands_in(body: &Brep, end: Face<'_>) -> Option<Extent3d> {
 
 /// Whether the face across `edge` runs the way the moved face goes: into the material where the
 /// move cuts (`add` false), out of it where it adds. One that cannot be read counts as doing so.
-fn runs_along(body: &Brep, edge: EdgeId, add: bool) -> bool {
+#[must_use]
+pub fn runs_along(body: &Brep, edge: EdgeId, add: bool) -> bool {
     match convex_mid(body, edge, SMOOTH) {
         Ok(Convexity::Convex) => !add,
         Ok(Convexity::Concave) => add,
@@ -1747,6 +1757,7 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// [`replace_faces`](crate::replace_faces)) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
+/// [`MoveRefusal::PastRim`] where a hollow's floor would go past the lowest place of a sloping rim,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
 /// wall at its outline that is no boss's,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
@@ -1933,7 +1944,7 @@ fn in_turn<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, &stands, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// Whether the step `done` leaves an edge of one of the faces `later` of `on` no longer than the section
@@ -2361,7 +2372,7 @@ fn through<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, &stands, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// The cut ones of `spaces` without the lumps of `body` loose in the air outside that no face of
@@ -2500,8 +2511,8 @@ fn summed<K>(
 }
 
 /// `made`, `body` with the faces of `with` moved by their `spaces`, where it is one body that
-/// does not meet itself, with the webs on its record. `past` where [`summed`] found the end of a
-/// hole passed. What `made` cost is noted in the scratch where it is not the answer, as no report
+/// does not meet itself, with the webs on its record. `stands` is what [`summed`] found standing
+/// of their sides on walls. What `made` cost is noted in the scratch where it is not the answer, as no report
 /// carries it.
 ///
 /// # Errors
@@ -2510,28 +2521,43 @@ fn summed<K>(
 fn sound<K>(
     body: &Brep,
     made: Done<K>,
-    past: bool,
+    stands: &Stands,
     with: &[(FaceId, Surface)],
     spaces: &[Space],
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
     let work = made.report.work;
-    held(body, made, past, with, spaces, cx).inspect_err(|_| cx.scratch.note_unreported(work))
+    held(body, made, stands, with, spaces, cx).inspect_err(|_| cx.scratch.note_unreported(work))
 }
 
 /// [`sound`], what `made` cost left out of the scratch.
 fn held<K>(
     body: &Brep,
     made: Done<K>,
-    past: bool,
+    stands: &Stands,
     with: &[(FaceId, Surface)],
     spaces: &[Space],
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
     let faces = || with.iter().map(|w| w.0).collect::<BTreeSet<_>>();
-    if past {
+    if stands.past() {
         return Err(MoveRefusal::PassesEnd {
             faces: faces().into_iter().collect(),
+        }
+        .into());
+    }
+    let mut read = cx.budget();
+    let rim = past_rim(
+        &made.body,
+        &stands.fills,
+        with,
+        &mut Meter::new(&mut read, cx.stop),
+    );
+    cx.scratch.note_unreported(read.used());
+    if let Some(rim) = rim? {
+        return Err(MoveRefusal::PastRim {
+            faces: faces().into_iter().collect(),
+            rim,
         }
         .into());
     }
@@ -2552,6 +2578,184 @@ fn held<K>(
         .into());
     }
     webs_gone(made, with, spaces, cx)
+}
+
+/// The face of `made` that leads down to the rim of a hollow whose floor has gone past the rim's lowest place, with
+/// a part of the floor still under it (module docs, "A sloping rim"). `fills` are the sides of the added spaces that
+/// stand over an opening of a wall; the floor is a flat face beside one, on a plane of `with`. The caller accounts
+/// for what `meter` spends.
+///
+/// The face slopes the way the floor went and does not come up again ([`falls`]), and shares a corner with the floor
+/// and the side, or a flat side next to it: a slot's round end may lie past the rim whole, and the rim's end between
+/// its flat walls. Beside a flat side alone it is read only where the floor has come level with where a round starts,
+/// one smooth face with it, or a cove, upright there: nothing ends the floor on them. A floor come out whole has
+/// sides of its own all round, and no such corner.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], the budget's exhaustion, and the defects of the body read.
+pub fn past_rim(
+    made: &Brep,
+    fills: &BTreeSet<FaceId>,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<Option<FaceId>, LocalError> {
+    let zone = made.resolution().zone().mm();
+    let is_moved = |f: FaceId| {
+        flat(made, f).is_some_and(|p| {
+            let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+            with.iter().any(|(_, to)| {
+                let Surface::Plane(q) = to else {
+                    return false;
+                };
+                let n = q.frame().z().as_vec();
+                (same_way(z, n) || same_way(z, -n)) && (o - q.frame().origin()).dot(z).abs() <= zone
+            })
+        })
+    };
+    for &side in fills {
+        let curved = flat(made, side).is_none();
+        let next = beside(made, side);
+        let (floors, rims): (Vec<FaceId>, Vec<FaceId>) =
+            next.difference(fills).partition(|&&f| is_moved(f));
+        let sides = || core::iter::once(&side).chain(next.intersection(fills));
+        for floor in floors {
+            let (Some(way), Some(at)) = (outward(made, floor)?, flat(made, floor)) else {
+                continue;
+            };
+            for &rim in &rims {
+                let Some(tip) = sides().find_map(|&s| shared(made, [s, floor, rim])) else {
+                    continue;
+                };
+                let level = |n: &Vec3| same_way(*n, way);
+                let slopes = match flat(made, rim) {
+                    Some(_) => outward(made, rim)?
+                        .is_some_and(|n| curved && !level(&n) && n.dot(way) > SMOOTH),
+                    None => {
+                        let beside = |f: FaceId| f == floor || fills.contains(&f);
+                        match falls(made, (rim, tip), beside, way, meter)? {
+                            Falls::Round(n) => curved || level(&n),
+                            Falls::Cove { upright } => curved || upright,
+                            Falls::Not => false,
+                        }
+                    }
+                };
+                if slopes && !goes_up_again(made, rim, (fills, floor), (at, way), meter)? {
+                    return Ok(Some(rim));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A corner of all three faces.
+fn shared(body: &Brep, [a, b, c]: [FaceId; 3]) -> Option<Point3> {
+    let corners = |f: FaceId| -> BTreeSet<VertexId> {
+        let uses = body.face(f).into_iter().flat_map(Face::loops);
+        uses.flat_map(Loop::uses)
+            .flat_map(|u| [u.start().id(), u.end().id()])
+            .collect()
+    };
+    let (b, c) = (corners(b), corners(c));
+    let all = corners(a);
+    let v = all.iter().find(|v| b.contains(v) && c.contains(v))?;
+    Some(body.vertex(*v)?.point())
+}
+
+/// How a curved face goes on from a corner of the floor ([`falls`]).
+enum Falls {
+    /// Not down, or up again further on.
+    Not,
+    /// Down, and it bends nowhere out of its material: its normal at the corner.
+    Round(Vec3),
+    /// Down, and it is hollow; whether it stands upright at the corner.
+    Cove { upright: bool },
+}
+
+/// Whether the curved face `rim` goes down from `tip`, away from the way `way`. One that bends nowhere out of its
+/// material, a round, does where it leans. A hollow one, a cove, may stand upright at `tip` and lean only lower
+/// down, and may come up again: it does not where it ends in convex edges all round, those with a face `beside` it
+/// aside, and leans to the one side at the middle of each. One that leans both ways is a groove, which the floor
+/// closes with a dam.
+fn falls(
+    body: &Brep,
+    (rim, tip): (FaceId, Point3),
+    beside: impl Fn(FaceId) -> bool,
+    way: Vec3,
+    meter: &mut Meter<'_>,
+) -> Result<Falls, LocalError> {
+    let mut read =
+        |at: Point3| meter.read(|budget, stop| principal_curvatures(body, rim, at, budget, stop));
+    let Some(k) = read(tip)? else {
+        return Ok(Falls::Not);
+    };
+    let (n, up) = (k.normal, k.normal.dot(way));
+    if k.k2 >= -k.k1.abs() * READ {
+        return Ok(if up > SMOOTH {
+            Falls::Round(n)
+        } else {
+            Falls::Not
+        });
+    }
+    if up < -SMOOTH {
+        return Ok(Falls::Not);
+    }
+    let (lean, mut down) = (n - way * up, up > SMOOTH);
+    for u in body
+        .face(rim)
+        .into_iter()
+        .flat_map(Face::loops)
+        .flat_map(Loop::uses)
+    {
+        let e = u.edge();
+        if e.fins().any(|x| beside(x.face)) {
+            continue;
+        }
+        let convex = convex_mid(body, e.id(), SMOOTH).is_ok_and(|c| c == Convexity::Convex);
+        let (true, Some(mid)) = (convex, e.middle()) else {
+            return Ok(Falls::Not);
+        };
+        let Some(there) = read(mid)?.map(|k| k.normal) else {
+            return Ok(Falls::Not);
+        };
+        if there.dot(lean) < -SMOOTH {
+            return Ok(Falls::Not);
+        }
+        down |= there.dot(way) > SMOOTH;
+    }
+    let upright = up <= SMOOTH;
+    Ok(if down {
+        Falls::Cove { upright }
+    } else {
+        Falls::Not
+    })
+}
+
+/// Whether the face `rim` ends at a fold below the plane `at` of the floor, whose way is `way`, from which the part
+/// goes up again: a groove's side, that the floor's own side closes like a dam.
+fn goes_up_again(
+    body: &Brep,
+    rim: FaceId,
+    (fills, floor): (&BTreeSet<FaceId>, FaceId),
+    (at, way): (&Plane, Vec3),
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let up = at.frame().z().as_vec().dot(way) > 0.0;
+    let outline = body.face(rim).and_then(|f| f.loops().next());
+    for u in outline.into_iter().flat_map(Loop::uses) {
+        let e = u.edge();
+        if e.fins().any(|x| x.face == floor || fills.contains(&x.face))
+            || !convex_mid(body, e.id(), SMOOTH).is_ok_and(|c| c == Convexity::Concave)
+        {
+            continue;
+        }
+        let low = ahead(body, e.id(), [at, at], up, meter)?;
+        if low.is_none_or(|[h, _]| h.least.lo < 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `a` with the space `s` added or cut.

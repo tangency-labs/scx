@@ -134,6 +134,23 @@ impl<'a> Meter<'a> {
         Ok(walk(self.budget, self.stop)?)
     }
 
+    /// Runs a query of a body on the budget; none where it is refused there.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
+    pub fn read<T>(
+        &mut self,
+        query: impl FnOnce(&mut Budget, &Stop) -> Result<T, BodyqError>,
+    ) -> Result<Option<T>, LocalError> {
+        match query(self.budget, self.stop) {
+            Ok(x) => Ok(Some(x)),
+            Err(BodyqError::Refused(_)) => Ok(None),
+            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(e) => Err(LocalDefect::Query(e).into()),
+        }
+    }
+
     /// The normal out of the material of `f` at the place on its surface nearest to `p`; none where it has none, or
     /// the query is refused there.
     ///
@@ -147,12 +164,8 @@ impl<'a> Meter<'a> {
         p: Point3,
     ) -> Result<Option<Vec3>, LocalError> {
         self.spend(1)?;
-        match outward_normal_near(body, f, p, self.budget, self.stop) {
-            Ok(n) => Ok(n),
-            Err(BodyqError::Refused(_)) => Ok(None),
-            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-            Err(e) => Err(LocalDefect::Query(e).into()),
-        }
+        let normal = self.read(|budget, stop| outward_normal_near(body, f, p, budget, stop))?;
+        Ok(normal.flatten())
     }
 }
 

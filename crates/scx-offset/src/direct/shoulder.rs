@@ -806,13 +806,73 @@ fn stands(made: &Done<Moved>, sides: &BTreeSet<FaceId>) -> bool {
         || faces.merged.iter().any(|m| m.taken.iter().any(of))
 }
 
+/// Asks whether the end `end`, the floor of a hollow, goes up onto `to` past the lowest place of a rim that a chamfer
+/// or a round leads down to ([`scx_local::past_rim`]), in `made`, the body with `tool` added.
+///
+/// # Errors
+///
+/// [`scx_local::MoveRefusal::PastRim`] where it does; [`OffsetError::Stopped`] and the budget's exhaustion.
+// perf: only where a wall round the end goes on past it, the faces beside that wall in `made`.
+fn past_rim(
+    b: &Brep,
+    (end, to): (Face<'_>, &Surface),
+    tool: &Prism,
+    made: &Done<Moved>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(), OffsetError> {
+    let along = end
+        .uses()
+        .filter(|u| scx_local::runs_along(b, u.edge().id(), true));
+    let walls: BTreeSet<FaceId> = along
+        .flat_map(|u| u.edge().fins())
+        .map(|x| x.face)
+        .filter(|&f| f != end.id())
+        .collect();
+    if walls.is_empty() {
+        return Ok(());
+    }
+    let sides: BTreeSet<FaceId> = tool
+        .body
+        .faces()
+        .map(Face::id)
+        .filter(|f| !tool.caps.contains(f))
+        .collect();
+    let of = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if sides.contains(f));
+    let faces = &made.changes.faces;
+    let mut fills: BTreeSet<FaceId> = walls.iter().flat_map(|&w| faces.kept(w)).collect();
+    fills.extend(
+        faces
+            .created
+            .iter()
+            .filter(|c| c.1.iter().any(of))
+            .map(|c| c.0),
+    );
+    let with = [(end.id(), to.clone())];
+    let spent = budget.used();
+    let mut meter = scx_local::Meter::new(budget, cx.stop);
+    let rim = scx_local::past_rim(&made.body, &fills, &with, &mut meter);
+    cx.scratch.note_charged(budget.used() - spent);
+    match rim.map_err(OffsetError::Local)? {
+        Some(rim) => Err(OffsetError::Local(
+            scx_local::LocalRefusal::Move(scx_local::MoveRefusal::PastRim {
+                faces: vec![end.id()],
+                rim,
+            })
+            .into(),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// [`advance`] over `outline`, in the support's plane, for the support's
 /// own. The gaps of it with a corner in `spared` have something standing in them that touches their walls.
 ///
 /// # Errors
 ///
-/// The Booleans, and [`scx_local::MoveRefusal::PassesEnd`] where the sweep would leave a post under a
-/// hole of the end or a pit over a boss on it.
+/// The Booleans, [`scx_local::MoveRefusal::PassesEnd`] where the sweep would leave a post under a
+/// hole of the end or a pit over a boss on it, and [`scx_local::MoveRefusal::PastRim`] where the floor of a hollow
+/// would go past the lowest place of a sloping rim.
 pub(super) fn advance_over(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
@@ -874,6 +934,9 @@ pub(super) fn advance_over(
     // a boss only past its top.
     if stands(&made, &left) {
         return Err(passes_end(id));
+    }
+    if distance > 0. {
+        past_rim(b, (face, &plane), &tool, &made, cx, budget)?;
     }
     // The end is what the cap left, by its lineage: another face of the
     // body may lie in the same plane.
