@@ -145,6 +145,9 @@ struct Part {
     beside: Vec<Beside>,
     flat: Vec<FaceId>,
     searched: Vec<FaceIndex>,
+    // Ready results on an exact wire may request a new cut. Never
+    // retain such a frame after the wire advances (see Parts::keep).
+    awaiting: Option<FaceId>,
     notes: Notes,
 }
 
@@ -187,6 +190,7 @@ impl Part {
             beside: span(&points.beside, a.beside, e.beside)?,
             flat: span(&points.flat, a.flat, e.flat)?,
             searched: span(&points.searched, a.searched, e.searched)?,
+            awaiting: None,
             notes: m.notes,
         })
     }
@@ -218,7 +222,12 @@ impl Part {
     /// Puts the part onto `mesh` and `points` as its meshing left them, its own points from the
     /// mesh's end: what it left beside them; `None` where they would pass what a mesh indexes
     /// (nothing put).
-    fn put(mut self, mesh: &mut Mesh, points: &mut Points) -> Option<Notes> {
+    fn put(
+        mut self,
+        mesh: &mut Mesh,
+        points: &mut Points,
+        save: Option<&mut Option<Part>>,
+    ) -> Option<Notes> {
         let start = u32::try_from(mesh.positions.len()).ok()?;
         start.checked_add(u32::try_from(self.positions.len()).ok()?)?;
         let from = self.from;
@@ -236,8 +245,19 @@ impl Part {
         }
         points.beside.extend_from_slice(&self.beside);
         points.flat.extend_from_slice(&self.flat);
+        points.awaiting.extend(self.awaiting);
         points.searched.extend_from_slice(&self.searched);
-        let notes = self.notes;
+        // Renumbered triangles now address this round's mesh. The
+        // successful span has exactly the values Part::of would copy
+        // out again at the end of the walk, before any mend or cut.
+        let notes = if let Some(slot) = save {
+            self.from = start;
+            let notes = self.notes.clone();
+            *slot = Some(self);
+            notes
+        } else {
+            self.notes
+        };
         points.splits.extend_from_slice(&notes.splits);
         points.stations.extend_from_slice(&notes.stations);
         points.unshaped = notes.unshaped;
@@ -256,6 +276,9 @@ pub(crate) struct Parts {
     /// The last round's, by face slot: each face none of whose edges was cut, renumbered onto
     /// this round's wireframe.
     kept: Vec<Option<Part>>,
+    /// First display round only. Transfer existing face buffers
+    /// into the snapshot instead of allocating them a second time.
+    saving: Vec<Option<Part>>,
 }
 
 impl Parts {
@@ -277,8 +300,8 @@ impl Parts {
             .and_then(Option::take)
             // If it would exhaust, run the real face so that even the
             // failing charge and the reported spend match the fresh run.
-            .filter(|part| part.notes.work <= budget.remaining())
-            .and_then(|part| part.put(mesh, points));
+            .filter(|part| part.notes.unresolved == points.unresolved.len() && part.notes.work <= budget.remaining())
+            .and_then(|part| part.put(mesh, points, self.saving.get_mut(face.index())));
         let (made, notes) = match put {
             Some(notes) => {
                 #[cfg(test)]
@@ -316,6 +339,7 @@ impl Parts {
     /// Meshes every face again in the next round: the round's mesh was mended after it was
     /// made, so its spans no longer hold the faces' parts.
     pub(crate) fn clear(&mut self) {
+        self.saving.clear();
         self.made.clear();
         self.kept.clear();
     }
@@ -393,6 +417,110 @@ impl Parts {
                 *k = Some(part);
             }
         }
+    }
+}
+
+impl Parts {
+    pub(crate) fn reserve_prepared(&self, mesh: &mut Mesh) {
+        // No face that needs repair is included in this estimate.
+        let mut points = 0;
+        let mut triangles = 0;
+        for p in self.kept.iter().flatten() {
+            points += p.positions.len();
+            triangles += p.triangles.len();
+        }
+        mesh.positions.reserve(points);
+        mesh.triangles.reserve(triangles);
+        mesh.normals.reserve(triangles);
+        mesh.face_of.reserve(triangles);
+    }
+
+    pub(crate) fn ready(&self, f: FaceId) -> bool {
+        self.kept.get(f.index()).is_some_and(Option::is_some)
+    }
+    pub(crate) fn prepare(self, mesh: &Mesh, points: &Points) -> Option<Prepared> {
+        // The worker has already computed the pending cuts on this
+        // exact wire. Replay them in the owner's face order if every
+        // endpoint still belongs to the immutable wire prefix. Only an
+        // explicit request by this face may accompany the pending work.
+        // Parts::keep and DisplayCache::finish will not carry a pending
+        // face over a change of wire or a new display request.
+        let retry = points.cut_folds
+            && !points.folded
+            && self.made.last().is_some_and(|m| {
+                (!m.notes.splits.is_empty() || !m.notes.stations.is_empty())
+                    && m.end.awaiting == m.at.awaiting + 1
+                    && m.notes
+                        .splits
+                        .iter()
+                        .chain(&m.notes.stations)
+                        .all(|cut| cut.ends.iter().all(|&i| (i as usize) < m.at.positions))
+            });
+        self.on_wire(mesh, points, retry)
+    }
+
+    pub(crate) fn on_wire(mut self, mesh: &Mesh, points: &Points, retry: bool) -> Option<Prepared> {
+        let m = self.made.pop()?;
+        let idx = m.face.index();
+        if m.notes.made.is_err()
+            || m.at.unresolved != m.end.unresolved
+            || (!retry && (!m.notes.splits.is_empty() || !m.notes.stations.is_empty()))
+        {
+            return None;
+        }
+        let awaiting = match points.awaiting.get(m.at.awaiting..m.end.awaiting)? {
+            [] => None,
+            [id] if retry && *id == m.face => Some(*id),
+            _ => return None,
+        };
+        let mut part = Part::of(m, mesh, points)?;
+        part.awaiting = awaiting;
+        Some(Prepared {
+            idx,
+            part,
+            samples: points.interior.samples,
+            allowance: points.interior.allowance,
+        })
+    }
+    pub(crate) fn adopt(&mut self, fresh: Prepared, cache: &mut DisplayCache) {
+        let Prepared {
+            idx, part, samples, ..
+        } = fresh;
+        let mut points = Points::default();
+        points.interior.samples = samples;
+        points.interior.checks.clone_from(&part.notes.checks);
+        points.interior.made.clone_from(&part.notes.interior);
+        if !cache.fits(&points) {
+            return;
+        }
+        if self.kept.len() <= idx {
+            self.kept.resize_with(idx + 1, || None);
+        }
+        cache.charge_interior(&points);
+        if let Some(slot) = self.kept.get_mut(idx) {
+            *slot = Some(part);
+        }
+    }
+}
+
+// Worker output contains only data local to the face, never a copy
+// of the common wire. A face that needs repair stays on the usual walk.
+pub(crate) struct Prepared {
+    idx: usize,
+    part: Part,
+    samples: usize,
+    allowance: usize,
+}
+
+impl Prepared {
+    pub(crate) fn awaiting_cut(&self) -> bool {
+        self.part.awaiting.is_some()
+    }
+
+    pub(crate) fn fits_walk(&self, points: &Points, cache: &DisplayCache, budget: &Budget) -> bool {
+        self.part.notes.unresolved == points.unresolved.len()
+            && self.part.notes.work <= budget.remaining()
+            && self.allowance == cache.interior_allowance()
     }
 }
 

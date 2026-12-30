@@ -35,6 +35,7 @@ pub struct DisplayCache {
     triangle_checks: usize,
     lattice_points: usize,
     available: usize,
+    finer: Option<f64>,
     reused_edges: usize,
     reused_edge_points: usize,
     grids: SampleGrids,
@@ -113,9 +114,26 @@ impl DisplayCache {
         let keep = last
             .retainable
             .then(|| (Arc::clone(last), Arc::clone(&self.grids)));
-        if let Some((round, grids)) = self.other.take().filter(|(s, _)| s.spec == *spec) {
-            self.last = Some(round);
-            self.grids = grids;
+        if let Some((round, grids)) = self.other.as_ref() {
+            if round.spec == *spec {
+                self.last = Some(Arc::clone(round));
+                self.grids = Arc::clone(grids);
+            } else if round.sites > last.sites && round.spec.chord().mm() < last.spec.chord().mm() {
+                // A moving trim can also change the display chord. Retain
+                // the denser history for the same net when the boundary
+                // changes. The new edge walk and grid still use the most
+                // recent frame, never a merely similar specification.
+                if body.faces().any(|f| {
+                    let i=f.id().index();
+                    let Some(part)=round.parts.get(i) else {return false};
+                    let Some(checks) = part.as_ref().and_then(|p| p.notes.checks.as_ref()) else {return false};
+
+                    let Some(v) = last.parts.get(i).and_then(Option::as_ref).and_then(|p|p.notes.checks.as_ref()) else {return false};
+                    if checks.len() <= v.len() {return false;}
+
+                    matches!(round.body.face(f.id()), Some(old) if matches!(f.surface(),Surface::Nurbs(_)) && f.same_surface(old) && !f.same_content(old))
+                }) { return; }
+            }
         }
         self.other = keep;
     }
@@ -291,9 +309,31 @@ impl DisplayCache {
         self.lattice_points
     }
 
+    pub(crate) fn interior_allowance(&self) -> usize {
+        self.available.min(SITES)
+    }
+
     pub(crate) fn prepare_interior(&self, face: Face<'_>, points: &mut Points) {
-        points.interior.allowance = self.available.min(SITES);
+        points.interior.allowance = self.interior_allowance();
         let last = self.last.as_ref();
+        let last = if let Some(chord) = self.finer
+            && matches!(face.surface(), Surface::Nurbs(_))
+        {
+            self.other
+                .as_ref()
+                .map(|(s, _)| s)
+                .filter(|s| {
+                    s.body.face(face.id()).is_some_and(|f| face.same_surface(f))
+                        && s.parts
+                            .get(face.id().index())
+                            .and_then(Option::as_ref)
+                            .and_then(|p| p.notes.checks.as_ref())
+                            .is_some_and(|c| c.relevant(chord))
+                })
+                .or(last)
+        } else {
+            last
+        };
         let prior = last
             .and_then(|s| s.parts.get(face.id().index()))
             .and_then(Option::as_ref);
@@ -327,9 +367,16 @@ impl DisplayCache {
         lines: &Lines<'_>,
         parts: &mut Parts,
     ) {
+        if spec.min_angle().is_none() && spec.size_field().is_none() {
+            parts.saving.resize_with(body.face_slots(), || None);
+        }
         self.reused = 0;
         self.replayed = 0;
         self.triangle_checks = 0;
+        self.finer = matches!((&self.last,&self.other),(Some(prev),Some((dense,_))) if
+            dense.sites>prev.sites && dense.spec.chord().mm()<prev.spec.chord().mm() &&
+            spec.chord().mm()<prev.spec.chord().mm())
+        .then(|| spec.chord().mm());
         self.lattice_points = 0;
         // Bound the additional history independently of the face count.
         self.available = if spec.min_angle().is_none() && spec.size_field().is_none() {
@@ -398,6 +445,15 @@ impl DisplayCache {
             let Some(prior) = old.body.face(f.id()) else {
                 continue;
             };
+            // Comparing two spline trims may walk their entire control
+            // nets. A changed wire already prevents reuse. Check for
+            // this cheap veto first, keeping the complete content check
+            // below for every candidate that survives it.
+            if f.uses()
+                .any(|u| !matches!(stable.get(u.edge().id().index()), Some(Some(_))))
+            {
+                continue;
+            }
             if !f.same_content(prior) || flipped(f) != flipped(prior) {
                 continue;
             }
@@ -483,14 +539,14 @@ impl DisplayCache {
         mesh: &Mesh,
         lines: &Lines<'_>,
         points: &Points,
-        parts: &Parts,
+        parts: &mut Parts,
     ) {
         // Quality refinement can change later decisions even if the
         // samples around a face agree. Do not retain such a round.
         if spec.min_angle().is_some() || spec.size_field().is_some() {
             return;
         }
-        let mut saved = Vec::new();
+        let mut saved = core::mem::take(&mut parts.saving);
         saved.resize_with(body.face_slots(), || None);
         for m in &parts.made {
             if m.notes.made.is_err()
@@ -500,9 +556,14 @@ impl DisplayCache {
                 || m.end.stations != m.at.stations
                 || m.at.flat != m.end.flat
             {
+                if let Some(slot) = saved.get_mut(m.face.index()) {
+                    *slot = None;
+                }
                 continue;
             }
-            if let Some(slot) = saved.get_mut(m.face.index()) {
+            if let Some(slot) = saved.get_mut(m.face.index())
+                && slot.is_none()
+            {
                 *slot = Part::of(m.clone(), mesh, points);
             }
         }
@@ -548,6 +609,14 @@ fn ordered_on(boundary: &mut Vec<u32>, moved: &[Option<u32>]) -> bool {
         };
         y != u32::MAX && prev.replace(y).is_none_or(|p| p < y)
     })
+}
+
+impl DisplayCache {
+    pub(crate) fn fits(&self, p: &Points) -> bool {
+        p.interior.checks.as_ref().map_or(0, |x| x.len())
+            + p.interior.made.as_ref().map_or(0, |x| x.len())
+            <= self.available
+    }
 }
 
 impl DisplayCache {

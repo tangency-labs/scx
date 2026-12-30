@@ -1709,3 +1709,31 @@ fn display_of_alternating_nurbs_resolutions() {
         }
     }
 }
+
+/// Report the actual sampled display on a range of nets and creased trims.
+/// The largest sag is the mesh's reported display reading in millimetres.
+#[test]
+#[ignore = "display counts and largest measured sag"]
+fn display_counts_and_sag() {
+    let bodies = [
+        ("bump", bumped().0),
+        ("cylinder", nurbs_one_wall(Kind::Cylinder)),
+        ("sphere", nurbs_one_wall(Kind::Sphere)),
+        ("crease", creased_pair(1e-4).0),
+        ("close", creased_pair(1e-6).0),
+    ];
+    for (name, body) in &bodies {
+        for share in [1e-2, 1e-3, 2e-3] {
+            let tol = spec(scx_tess::extent(body) * share);
+            let mut work = Budget::unlimited();
+            let (m, stats) = scx_tess::display_mesh(body, &tol, &mut work, &Stop::new()).unwrap();
+            let largest = m.sag().iter().map(|(_, v)| v.mm()).fold(0., f64::max);
+            eprintln!(
+                "{name} {share} triangles={} sag={largest:.10} work={} refused={}",
+                m.triangles().len(),
+                work.used(),
+                stats.unmeshed.len()
+            );
+        }
+    }
+}

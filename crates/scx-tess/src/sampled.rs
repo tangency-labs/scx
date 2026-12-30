@@ -1068,7 +1068,7 @@ impl core::hash::Hash for SideKey {
         state.write_u64(k[5] ^ k[6].rotate_left(23));
     }
 }
-pub(crate) type Sides = std::sync::Mutex<HashMap<SideKey, Option<(f64, f64)>, WordState>>;
+pub(crate) type Sides = std::sync::Mutex<HashMap<SideKey, Option<(f64, f64, f64)>, WordState>>;
 
 /// A face's jets read through one [`scx_surface::SurfaceJets`]: a NURBS face's basis in each direction is
 /// computed once per parameter, and every jet is [`Surface::jet`]'s bit for bit (PF4162: a
@@ -1121,6 +1121,7 @@ pub(crate) fn sag_read(
     }
     // `x` of the corners `on` (the bend) and of the corners `at` (shown), read at the middle.
     let x = |[a, b, c]: [Point3; 3]| a + ((b - a) + (c - a)) / 3.0;
+    let mut side_sum = 0.;
     let (bend, shown) = match middle_jet {
         Some(jet) => off_jet(jet, x(on), moved.then(|| x(t.at)))?,
         None => off_both(
@@ -1170,7 +1171,7 @@ pub(crate) fn sag_read(
             on: y,
             at: ay,
         };
-        let (bend, shown) = match kept {
+        let (bend, shown, middle_bend) = match kept {
             Some(kept) => {
                 let key = SideKey(side_key(&a, &b));
                 // The table belongs to a single face. Computing a
@@ -1184,8 +1185,40 @@ pub(crate) fn sag_read(
             }
             None => side_sag(surface, jets, a, b, side_at),
         }?;
+        side_sum += middle_bend;
         most.bend = most.bend.max(bend);
         most.shown = most.shown.max(shown);
+    }
+    // For a quadratic with zero residual at the vertices, the signed
+    // residual at the centroid equals four ninths of the sum at the
+    // three midpoints. A larger absolute value, even after allowing
+    // all midpoint signs, indicates an unresolved interior bend.
+    // Probe the three half-medians before accepting that estimate.
+    // This remains a sampled display estimate. No proof is inferred.
+    if !t.pole.contains(&true)
+        && !t.rim.contains(&true)
+        && bend * 9. > side_sum * 4.
+        && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_))
+    {
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            let mid = |p: [Point3; 3]| {
+                let [a, b, c] = [*p.get(i)?, *p.get(j)?, *p.get(k)?];
+                Some(a + ((b - a) + (c - a)) * 0.25)
+            };
+            let [a, b, c] = [*t.uv.get(i)?, *t.uv.get(j)?, *t.uv.get(k)?];
+            let q = a + ((b - a) + (c - a)) * 0.25;
+            let (inside, visible) = off_both(
+                surface,
+                jets,
+                q,
+                mid(on)?,
+                if moved { Some(mid(t.at)?) } else { None },
+            )?;
+            most.bend = most.bend.max(inside);
+            most.shown = most.shown.max(visible.unwrap_or(inside));
+        }
     }
     most.edge = most.edge.max(rims);
     Some(most)
@@ -1200,7 +1233,13 @@ pub(crate) fn sag_read(
 /// at most a quarter of `tol`; between, split only where the centroid of those points is past
 /// `tol` from the surface at the triangle's `uv` middle. A side that does not evaluate is passed
 /// over.
-pub(crate) fn pin_split(surface: &Surface, t: &Corners, tol: f64, len: [f64; 3]) -> Option<usize> {
+pub(crate) fn pin_split(
+    surface: &Surface,
+    jets: Option<&Jets<'_>>,
+    t: &Corners,
+    tol: f64,
+    len: [f64; 3],
+) -> Option<usize> {
     let shortest = tol * SHORTEST;
     let on = t.on.unwrap_or(t.at);
     let [qa, qb, qc] = t.uv;
@@ -1221,7 +1260,7 @@ pub(crate) fn pin_split(surface: &Surface, t: &Corners, tol: f64, len: [f64; 3])
         if m == p || m == q {
             continue;
         }
-        let Some((d, _)) = off_both(surface, None, m, x + (y - x) * 0.5, None) else {
+        let Some((d, _)) = off_both(surface, jets, m, x + (y - x) * 0.5, None) else {
             continue;
         };
         if worst.is_none_or(|(_, w)| d > w) {
@@ -1236,7 +1275,7 @@ pub(crate) fn pin_split(surface: &Surface, t: &Corners, tol: f64, len: [f64; 3])
         return None;
     }
     let x = (a + (b - a) / 3.0) + (c - a) / 3.0;
-    let (d, _) = off_both(surface, None, middle(t.uv, t.pole), x, None)?;
+    let (d, _) = off_both(surface, jets, middle(t.uv, t.pole), x, None)?;
     (d > tol).then_some(k)
 }
 
@@ -1279,18 +1318,58 @@ fn side_sag(
     a: End,
     b: End,
     side_at: &[f64],
-) -> Option<(f64, f64)> {
+) -> Option<(f64, f64, f64)> {
     let (a, b) = if a.bits() <= b.bits() { (a, b) } else { (b, a) };
     let off = a.on != a.at || b.on != b.at;
     let (mut bend, mut shown) = (0.0_f64, 0.0_f64);
-    for &f in side_at {
+    let mut middle_bend = 0.;
+    let read = |f: f64| {
         let q = along(a.uv, b.uv, a.pole, b.pole, f);
         let x = a.on + (b.on - a.on) * f;
-        let (d, s) = off_both(surface, jets, q, x, off.then(|| a.at + (b.at - a.at) * f))?;
-        bend = bend.max(d);
-        shown = shown.max(s.unwrap_or(d));
+        signed_off_jet(
+            &jet_at(surface, jets, q),
+            x,
+            off.then(|| a.at + (b.at - a.at) * f),
+        )
+    };
+    let mut signed = [0.; 3];
+    for (i, &f) in side_at.iter().enumerate() {
+        let (d, s) = read(f)?;
+        if let Some(slot) = signed.get_mut(i) {
+            *slot = d;
+        }
+        if f == 0.5 {
+            middle_bend = d.abs();
+        }
+        bend = bend.max(d.abs());
+        shown = shown.max(s.unwrap_or(d).abs());
     }
-    Some((bend, shown))
+    if side_at == SIDE_AT
+        && !a.pole
+        && !b.pole
+        && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_))
+    {
+        // The signed normal deviation of the chord vanishes at its
+        // on-surface ends. Evaluate the quartic through these ends and
+        // the three measured values at each remaining eighth. Use it only
+        // to request additional measurements, never as an error bound.
+        let [l, m, r] = signed;
+        let estimated = [
+            70. * l - 35. * m + 14. * r,
+            30. * l + 45. * m - 10. * r,
+            30. * r + 45. * m - 10. * l,
+            70. * r - 35. * m + 14. * l,
+        ];
+        let peak = 64. * bend;
+        for (f, guess) in [0.125, 0.375, 0.625, 0.875].into_iter().zip(estimated) {
+            if guess.abs() > peak {
+                let (d, s) = read(f)?;
+                bend = bend.max(d.abs());
+                shown = shown.max(s.unwrap_or(d).abs());
+            }
+        }
+    }
+    Some((bend, shown, middle_bend))
 }
 
 /// Where along each side [`sag`] reads, as parts of it: the middle, which sees the whole of a
@@ -1346,6 +1425,15 @@ fn off_both(
 
 /// [`off_both`] at the point whose jet is `jet`.
 fn off_jet(jet: &SurfaceJet<Vec3, 1>, x: Point3, y: Option<Point3>) -> Option<(f64, Option<f64>)> {
+    let (a, b) = signed_off_jet(jet, x, y)?;
+    Some((a.abs(), b.map(f64::abs)))
+}
+
+fn signed_off_jet(
+    jet: &SurfaceJet<Vec3, 1>,
+    x: Point3,
+    y: Option<Point3>,
+) -> Option<(f64, Option<f64>)> {
     let unit = match (jet.get(1, 0), jet.get(0, 1)) {
         (Some(su), Some(sv)) => {
             let n = su.cross(sv);
@@ -1356,7 +1444,7 @@ fn off_jet(jet: &SurfaceJet<Vec3, 1>, x: Point3, y: Option<Point3>) -> Option<(f
     };
     let gap = |x: Point3| {
         let d = jet.point() - x.to_vec();
-        let along = unit.map_or_else(|| d.length(), |(n, len)| d.dot(n).abs() / len);
+        let along = unit.map_or_else(|| d.length(), |(n, len)| d.dot(n) / len);
         along.is_finite().then_some(along)
     };
     Some((
@@ -1378,6 +1466,41 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
+
+    /// A quartic whose chord height peaks between the half and third
+    /// quarter. All three original samples lie below the safety factor.
+    #[test]
+    fn asymmetric_quartic_checks_its_shifted_peak() {
+        let u = KnotVector::new(4, vec![0., 0., 0., 0., 0., 1., 1., 1., 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let heights = [0., 0.225, 1.36, 1.44, 0.];
+        let mut pts = vec![];
+        for (i, z) in heights.into_iter().enumerate() {
+            for y in [0., 1.] {
+                pts.push([25. * i as f64, y, z]);
+            }
+        }
+        let net = Net::new(5, 2, pts).unwrap();
+        let s = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let uv = |f| Point2::new(f, 0.5);
+        let at = |f| Point3::new(100. * f, 0.5, 0.);
+        let end = |f| End {
+            uv: uv(f),
+            at: at(f),
+            on: at(f),
+            pole: false,
+        };
+        for f in SIDE_AT {
+            assert!(off(&s, uv(f), at(f)).unwrap() < SEEN);
+        }
+        let target = off(&s, uv(0.625), at(0.625)).unwrap();
+        assert!(target > 1.);
+        for (a, b) in [(0., 1.), (1., 0.)] {
+            let (bend, shown, middle) = side_sag(&s, None, end(a), end(b), &SIDE_AT).unwrap();
+            assert!(bend >= target && shown >= target);
+            assert!(middle < SEEN);
+        }
+    }
 
     /// The bilinear patch over the unit square with corners `(0, 0, 0)`, `(4, 0, 0)`,
     /// `(0, 3, 0)` and `(4, 3, z)`: `S(u, v) = (4u, 3v, z u v)`.

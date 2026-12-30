@@ -357,7 +357,11 @@ impl<'a, const M: usize, const N: usize> Cache<'a, M, N> {
         quotient(h, u, v, self.s.weights().is_some())
     }
 }
-use scx_num::{jet::SurfaceJet, vector2d::Point2, vector3d::Vec3};
+use scx_num::{
+    jet::SurfaceJet,
+    vector2d::Point2,
+    vector3d::{UnitVec3, Vec3},
+};
 use scx_surface::{Surface, SurfaceJets};
 type J = SurfaceJet<Vec3, 1>;
 trait Eval: Send {
@@ -456,6 +460,13 @@ impl<'a> Reader<'a> {
             return scx_num::vector3d::Point3::new(p[0], p[1], p[2]);
         }
         self.surface.point(q)
+    }
+    pub(crate) fn normal(&mut self, q: Point2, side: [Approach; 2]) -> Option<UnitVec3> {
+        if self.quick.is_none() {
+            return self.surface.normal(q, side);
+        }
+        let j = self.jet(q, side);
+        j.get(1, 0)?.cross(j.get(0, 1)?).normalized()
     }
 }
 
