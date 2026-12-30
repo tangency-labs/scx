@@ -212,6 +212,7 @@ impl Cached {
 pub(super) mod iso;
 
 mod join;
+pub(crate) use join::upper as joint_upper;
 mod straight;
 mod trace;
 

@@ -4,7 +4,7 @@ use super::{Budget, D, NurbsSurface, Stop, ii, trace::Trace};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsCurve;
 
-pub(super) fn upper(
+pub(crate) fn upper(
     w: &NurbsSurface<3>,
     c: &NurbsCurve<3>,
     pc: &NurbsCurve<2>,
