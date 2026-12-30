@@ -1060,7 +1060,10 @@ fn replica_curve(parent: &Curve, o: &scx_p21::product::Operator) -> Result<Curve
 /// with the kernel's cause. `corners` are the face's vertices, and `reach` its box, taken back
 /// into the parent's space for its own reading (the box as the hull of its corners' images,
 /// which holds the image of the box under the affine map); a recognized parent's deviation is
-/// scaled by the map's largest stretch.
+/// scaled by the map's largest stretch. The accuracy goes back the same way, by that stretch
+/// (of nested replicas, by each one's in turn): the parent is read in its own units, so a
+/// length there is `stretch` times as long in the file, and one 0.00086 long on a replica 4096
+/// times as large is 3.5, not nothing (#2692).
 fn replica_surface(
     parent: &geom::Surface,
     o: &scx_p21::product::Operator,
@@ -1082,9 +1085,13 @@ fn replica_surface(
             ))
         }))
     });
-    let (s, deviation) = cornered(parent, rec, &local, local_reach.as_ref())?;
-    let (image, _) = s.transformed(&a).map_err(surface_err)?;
     let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
+    let stated = rec.accuracy;
+    rec.accuracy = Accuracy::new(Length::from_mm(stated.length().mm() / stretch)).unwrap_or(stated);
+    let made = cornered(parent, rec, &local, local_reach.as_ref());
+    rec.accuracy = stated;
+    let (s, deviation) = made?;
+    let (image, _) = s.transformed(&a).map_err(surface_err)?;
     Ok((image, deviation.map(|d| Length::from_mm(d.mm() * stretch))))
 }
 

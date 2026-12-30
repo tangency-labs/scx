@@ -1076,7 +1076,20 @@ fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
 /// radius 5 at z = 3: from a floor of radius 2 at z = 0, or, with `tip`, from the apex. Its side
 /// is on a cone written by `(origin z, axis z, radius, semi-angle)`, or, with `moved`, on a
 /// `SURFACE_REPLICA` of that cone 7 mm lower, moved up.
-fn cone_stated(tip: bool, moved: bool, (z, up, radius, angle): (f64, f64, f64, f64)) -> Exchange {
+fn cone_stated(tip: bool, moved: bool, stated: (f64, f64, f64, f64)) -> Exchange {
+    let replicas: &[(f64, bool)] = if moved { &[(1.0, false)] } else { &[] };
+    cone_replicated(tip, replicas, stated, 1e-7)
+}
+
+/// [`cone_stated`] with its side on `SURFACE_REPLICA`s in one another, the outermost first:
+/// each `scale` times as large as its parent, mirrored in x with `mirror`, and moved up by 7.
+/// The cone is written where they take it to the side's. The file states `accuracy`.
+fn cone_replicated(
+    tip: bool,
+    replicas: &[(f64, bool)],
+    (z, up, radius, angle): (f64, f64, f64, f64),
+    accuracy: f64,
+) -> Exchange {
     let mut w = W::default();
     let (x, k) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     let low = if tip {
@@ -1101,28 +1114,32 @@ fn cone_stated(tip: bool, moved: bool, (z, up, radius, angle): (f64, f64, f64, f
     }
     around.extend([w.oe(seam, true), w.oe(rim, false), w.oe(seam, false)]);
     let bound = w.bound(&around, true, true);
-    let a = w.axis(
-        [0.0, 0.0, if moved { z - 7.0 } else { z }],
-        [0.0, 0.0, up],
-        x,
-    );
+    let (z, radius) = replicas.iter().fold((z, radius), |(z, r), (scale, _)| {
+        ((z - 7.0) / scale, r / scale)
+    });
+    let a = w.axis([0.0, 0.0, z], [0.0, 0.0, up], x);
     let mut cone = w.add(format!(
         "CONICAL_SURFACE('',#{a},{},{})",
         real(radius),
         real(angle)
     ));
-    if moved {
-        let op = operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None);
+    let mut outward = true;
+    for &(scale, mirror) in replicas.iter().rev() {
+        let axes = [Some([-1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0]), Some(k)];
+        let axes = if mirror { axes } else { [None; 3] };
+        let op = operator(&mut w, axes, [0.0, 0.0, 7.0], Some(scale));
         cone = w.add(format!("SURFACE_REPLICA('',#{cone},#{op})"));
+        // A mirrored cone's own normal points into it.
+        outward ^= mirror;
     }
-    faces.push(w.face(&[bound], cone, true));
+    faces.push(w.face(&[bound], cone, outward));
     let o = w.oe(rim, true);
     let bound = w.bound(&[o], true, true);
     let lid = w.plane([0.0, 0.0, 3.0], k, x);
     faces.push(w.face(&[bound], lid, true));
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('cone',#{shell})"));
-    w.file(&[solid])
+    w.file_in(&[solid], accuracy, false)
 }
 
 /// A `CONICAL_SURFACE` is both nappes, and a file may place it so that the face is on the one
@@ -1161,6 +1178,64 @@ fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
             near(vol(&s), want);
         }
     }
+}
+
+/// The cones of [`a_cone_written_from_past_its_apex_reads_as_the_same_solid`] on replicas that
+/// scale, in a file accurate to 0.001: what is past the apex is told in the file's units. In
+/// the parent's, on a replica 4096 times as large, the widest corner is only 0.00086 past it,
+/// and 3.5 in the file. Small and large, mirrored, nested, and nested with scales that cancel.
+#[test]
+fn a_cone_written_from_past_its_apex_reads_the_same_on_a_replica_of_any_scale() {
+    let a = PI / 4.0;
+    let mut nests: Vec<Vec<(f64, bool)>> = Vec::new();
+    for scale in [1.0 / 4096.0, 0.125, 1.0, 2.0, 1024.0, 4096.0, 65536.0] {
+        nests.extend([vec![(scale, false)], vec![(scale, true)]]);
+    }
+    for (outer, inner) in [
+        (64.0, 64.0),
+        (1024.0, 64.0),
+        (4096.0, 1.0 / 4096.0),
+        (1.0 / 4096.0, 4096.0),
+    ] {
+        nests.extend([
+            vec![(outer, false), (inner, false)],
+            vec![(outer, true), (inner, false)],
+            vec![(outer, true), (inner, true)],
+        ]);
+    }
+    let mut wrong = Vec::new();
+    for replicas in &nests {
+        for tip in [false, true] {
+            let (want, sides) = if tip {
+                (125.0 * PI / 3.0, 2)
+            } else {
+                (39.0 * PI, 3)
+            };
+            for stated in [
+                // From the face's side.
+                (0.0, 1.0, 2.0, a),
+                (0.0, -1.0, 2.0, -a),
+                // From past the apex.
+                (-6.0, -1.0, 4.0, a),
+                (-6.0, 1.0, 4.0, -a),
+            ] {
+                let right =
+                    try_built(&cone_replicated(tip, replicas, stated, 1e-3)).is_ok_and(|s| {
+                        s.findings.class == Class::Solid
+                            && s.findings.list.is_empty()
+                            && s.findings.undecided.is_empty()
+                            && s.notes.is_empty()
+                            && counts(&s)[2] == sides
+                            && cones_and_cylinders(&s) == [1, 0]
+                            && (vol(&s) - want).abs() < 1e-7 * want
+                    });
+                if !right {
+                    wrong.push((replicas, tip, stated));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
 /// A `VERTEX_LOOP` at a point of the cone that is not its apex takes nothing from the cone (row
