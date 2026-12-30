@@ -2,7 +2,7 @@
 //! First-round parts across consecutive display requests. Recheck the
 //! wireframe and run the ordinary closure and repair passes every time.
 
-use super::{Part, Parts};
+use super::{FaceParts, Part, Parts};
 use crate::curved::{Lines, Points, Rules};
 use crate::face::flipped;
 use crate::{EdgePolyline, Mesh, TessSpec};
@@ -52,7 +52,7 @@ struct Snapshot {
     positions: Vec<Point3>,
     edges: Vec<EdgePolyline>,
     params: Vec<Vec<f64>>,
-    parts: Vec<Option<Part>>,
+    parts: FaceParts,
 }
 
 impl Snapshot {
@@ -350,7 +350,7 @@ impl DisplayCache {
         let Ok(wire) = u32::try_from(mesh.positions.len()) else {
             return;
         };
-        parts.kept.resize_with(body.face_slots(), || None);
+        parts.kept.reset(body);
         for f in body.faces() {
             let i = f.id().index();
             let Some(part) = old.parts.get(i).and_then(Option::as_ref) else {
@@ -451,8 +451,8 @@ impl DisplayCache {
         if spec.min_angle().is_some() || spec.size_field().is_some() {
             return;
         }
-        let mut saved = Vec::new();
-        saved.resize_with(body.face_slots(), || None);
+        let mut saved = FaceParts::default();
+        saved.reset(body);
         for m in &parts.made {
             if m.notes.made.is_err()
                 || m.notes.unresolved != 0
@@ -471,6 +471,7 @@ impl DisplayCache {
         // awaiting repairs can spend working space without entering the
         // snapshot. Leave room for a full round at the other quality.
         let sites = saved
+            .slots
             .iter()
             .flatten()
             .map(|p| {
@@ -481,7 +482,7 @@ impl DisplayCache {
         let retainable = sites <= SITES
             && mesh.positions.len() <= 65536
             && mesh.triangles.len() <= 131072
-            && saved.len() <= 65536
+            && body.face_slots() <= 65536
             && mesh.edges.len() <= 65536
             && lines.params.iter().any(|p| !p.is_empty());
         self.last = Some(Arc::new(Snapshot {
@@ -558,6 +559,59 @@ mod tests {
         assert!(!ordered_on(&mut vec![1, 0], &map));
         assert!(!ordered_on(&mut vec![2, 3], &map));
         assert!(!ordered_on(&mut vec![4, 5], &map));
+    }
+
+    #[test]
+    fn sparse_display_keys_survive_sibling_edits_and_compaction() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let base = cylinder(&Frame::WORLD, mm(3.), mm(8.), &doc).unwrap().body;
+        // Move one cap to a high id. The other cap and the wall still
+        // have their original ids, but their ranks depend on the edit.
+        let sibling = |id| {
+            let mut edit = base.edit();
+            let mut pick = id;
+            for _ in 0..256 {
+                let cap = edit.remove_face(pick).unwrap();
+                pick = edit.add_face(cap).unwrap();
+            }
+            edit.finish(&doc).unwrap().0
+        };
+        let mut caps = base
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)));
+        let a = sibling(caps.next().unwrap().id());
+        let b = sibling(caps.next().unwrap().id());
+        let compact = a.compact().0;
+        let mut cache = DisplayCache::default();
+        let stop = Stop::new();
+        for (body, chord) in [
+            (&base, 0.01),
+            (&a, 0.01),
+            (&b, 0.01),
+            (&a, 0.0025),
+            (&b, 0.0025),
+            (&a, 0.01),
+            (&compact, 0.01),
+        ] {
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let mut cold = Budget::unlimited();
+            let want = display_mesh(body, &spec, &mut cold, &stop).unwrap();
+            for attempt in 0..2 {
+                let mut warm = Budget::new(cold.used());
+                let got = display_mesh_cached(body, &spec, &mut cache, &mut warm, &stop).unwrap();
+                assert_eq!(got, want);
+                assert_eq!(warm.used(), cold.used());
+                if attempt == 1 {
+                    assert_eq!(cache.reused_faces(), body.faces().len());
+                }
+                let parts = &cache.last.as_ref().unwrap().parts;
+                assert_eq!(parts.slots.len(), body.faces().len());
+                for face in body.faces() {
+                    assert!(parts.get(face.id().index()).unwrap().is_some());
+                }
+            }
+        }
     }
 
     #[test]

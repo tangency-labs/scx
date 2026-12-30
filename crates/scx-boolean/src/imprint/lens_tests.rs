@@ -361,6 +361,85 @@ fn lenses_apart_marks_no_pair_on_opposite_sides_or_crossing() {
     }
 }
 
+/// A cut `d` under the edge's ends that heads up at once and arches `2` over it, the edge `4e-6` off
+/// the face: near either vertex the cut passes under the edge without touching it.
+///
+/// By hand: the cut is over the edge from `x = 5 d / 4` on, so on the face above the edge the cap
+/// between the two is one cycle and what is left over the cut the other.
+#[test]
+fn a_cut_that_passes_under_a_rim_off_the_face_is_over_it_from_there() {
+    let d = 2.5 * Document::default().resolution().zone().mm();
+    let off = 4e-6;
+    for far_first in [false, true] {
+        let doc = Document::default();
+        let (a, other) = (unit(doc), unit(doc));
+        let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+        let v = |b: &mut Build<'_>, x: f64, y: f64| {
+            let p = Point3::new(x, y, 0.0);
+            (b.draft.add_vertex(VertexRecord::new(p)).unwrap(), p)
+        };
+        let (p0, p1) = if far_first {
+            let p1 = v(&mut b, L, 0.0);
+            (v(&mut b, 0.0, 0.0), p1)
+        } else {
+            let p0 = v(&mut b, 0.0, 0.0);
+            (p0, v(&mut b, L, 0.0))
+        };
+        let (t0, t1) = (v(&mut b, -5.0, 10.0), v(&mut b, L + 5.0, 10.0));
+        let raised = |p: Point3| Point3::new(p.x, p.y, off);
+        let rim = Line::through(raised(p0.1), raised(p1.1)).unwrap();
+        let rim = add(
+            &mut b,
+            (Curve::Line(rim), Extent1d::new(0.0, 1.0).unwrap()),
+            [p0.0, p1.0],
+        );
+        let arch = 8.0 / 3.0;
+        let cut = bezier(
+            [[0.0, -d], [L / 3.0, arch], [2.0 * L / 3.0, arch], [L, -d]],
+            false,
+        );
+        let cut = add(&mut b, cut, [p0.0, p1.0]);
+        let round = [
+            rim,
+            line(&mut b, p1, t1),
+            line(&mut b, t1, t0),
+            line(&mut b, t0, p0),
+        ];
+        let mut halves: Vec<Half> = Vec::new();
+        for e in round {
+            halves.push(b.half(e, Sense::Forward, Role::Rim).unwrap());
+        }
+        for sense in [Sense::Forward, Sense::Reversed] {
+            halves.push(b.half(cut, sense, Role::Cut).unwrap());
+        }
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let got = b
+            .walked_cycles(
+                &plane,
+                &halves,
+                &Poles::default(),
+                Operand::from_raw(0),
+                FaceId::from_raw(0),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        // the rim and the cut back; the cut out and round over the top
+        assert_eq!(
+            got,
+            Some(vec![vec![0, 5], vec![1, 2, 3, 4]]),
+            "far first {far_first}"
+        );
+    }
+}
+
 /// The cycles the walk gives on a face's corner at `C = (len, 0)` between its base, along `y =
 /// 0`, and its slanted side, from `C` up through `(0, h)` to `T` over `(-10, 0)`, where a
 /// merged point `M` at the origin is held on both and a section leaves it (PF4064): the base

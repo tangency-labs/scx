@@ -39,6 +39,7 @@ use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{R40, R40Tie, r40_step, r40_value};
+use crate::text::without_spaces;
 use crate::types::{Limits, Provenance, RestsOn, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1220,7 +1221,7 @@ impl Thread {
     /// [`ThreadError::NotFound`] for text that names no thread of the plan.
     pub fn from_designation(text: &str) -> Result<Thread> {
         let missing = || not_found(Sought::TrapezoidalDesignation);
-        let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let squeezed = without_spaces(text);
         let rest = squeezed
             .get(..2)
             .filter(|p| p.eq_ignore_ascii_case("Tr"))

@@ -1701,18 +1701,22 @@ fn bad_open_sections_are_refused() {
             curve: 0
         }
     );
-    let stop = level(5.0, &[[0.0, 0.0], [4.0, 0.0], [4.0, 0.0], [10.0, 0.0]]);
-    assert_eq!(
-        open_refused(&[line(0.0), stop]),
-        LoftRefusal::Degenerate {
-            section: 1,
-            segment: 1
-        }
-    );
     assert_eq!(
         open_refused(&[line(0.0), line(0.0)]),
         LoftRefusal::SectionsTogether { section: 1 }
     );
+}
+
+/// A corner drawn twice, a segment from a point to itself, is left out as in a closed section and
+/// one in space (issue 1477; it was refused): the rectangle of 10 by 5, one face of the line below
+/// and the first and third of the lines above.
+#[test]
+fn an_open_section_leaves_out_a_corner_drawn_twice() {
+    let line = level(0.0, &[[0.0, 0.0], [10.0, 0.0]]);
+    let twice = level(5.0, &[[0.0, 0.0], [4.0, 0.0], [4.0, 0.0], [10.0, 0.0]]);
+    let m = opened(&[line, twice]);
+    near(area_of(&m.body), 50.0, 1e-13);
+    assert_eq!(traced(&m, 2), [[0, 2, 4]]);
 }
 
 /// The `n`-point Gauss-Legendre rule on `[-1, 1]` by Newton's method on the Legendre

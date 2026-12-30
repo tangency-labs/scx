@@ -41,9 +41,10 @@ pub enum PrimitiveCause {
     BoundaryNeeded,
 }
 
+/// The record of a primitive, with what it is placed by in `w`; none for any other solid.
 /// The primitive itself is not a representation item of the shape. Only the enclosing
 /// `CSG_SOLID` carries the body's name and identity. The sizes are in mm and radians.
-fn root(w: &mut Writer, solid: &Solid) -> Result<Option<u64>, P21Error> {
+pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, P21Error> {
     use Param::Real;
 
     let (kind, args) = match *solid {
@@ -122,7 +123,13 @@ fn root(w: &mut Writer, solid: &Solid) -> Result<Option<u64>, P21Error> {
         ),
         _ => return Ok(None),
     };
-    w.add(Instance::simple(kind, args)).map(Some)
+    Ok(Some(Instance::simple(kind, args)))
+}
+
+/// The primitive as the root of a tree. Equal ones are one record.
+fn root(w: &mut Writer, solid: &Solid) -> Result<Option<u64>, P21Error> {
+    let of = record(w, solid)?;
+    of.map(|of| w.add(of)).transpose()
 }
 
 /// Try the actual records in isolation first. This also applies the reader's checks

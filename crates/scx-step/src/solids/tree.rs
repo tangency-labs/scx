@@ -380,6 +380,47 @@ fn nodes(
     Ok(tree)
 }
 
+/// A node of a tree as the writer takes it.
+pub(crate) struct Listed {
+    /// The entity.
+    pub entity: u64,
+    /// What the file says there; none for a solid by its faces.
+    pub solid: Option<Solid>,
+    /// The places of those it is made of among the nodes before it, in the order the file has them.
+    pub of: Vec<usize>,
+}
+
+/// The nodes of the tree whose root is `#root`, within the limits of [`read()`].
+///
+/// # Errors
+///
+/// As [`read()`].
+pub(super) fn listed(
+    ex: &Exchange,
+    root: u64,
+    context: &Resolved,
+    count: &mut Count<'_>,
+) -> Result<Vec<Listed>, P21Error> {
+    let tree = nodes(ex, root, context, count)?;
+    let reader = Reader::new(ex, context.units);
+    let mut out = Vec::with_capacity(tree.nodes.len());
+    for node in &tree.nodes {
+        count.charge(ENTRIES)?;
+        let solid = match node.what {
+            What::Shells(_) => None,
+            _ => Some(reader.solid(node.entity)?),
+        };
+        out.push(Listed {
+            entity: node.entity,
+            solid,
+            of: node.what.operands().collect(),
+        });
+    }
+    // How deep it is counts as in the build, operations of one kind once.
+    tree.joined(count)?;
+    Ok(out)
+}
+
 /// The shells of the solid `#id`, where it is one by its faces: each of them, and each list of the bounds
 /// of a face, counted before one is read.
 fn shells(
@@ -463,6 +504,17 @@ impl Tree {
     fn add(&mut self, entity: u64, what: What) -> usize {
         self.nodes.push(Node { entity, what });
         self.nodes.len() - 1
+    }
+
+    /// The tree of a trial, whose areas pay for what they are read and joined by.
+    pub(super) fn priced(mut self) -> Self {
+        for node in &mut self.nodes {
+            if let What::Solid(Plan::Extruded(area, _) | Plan::Revolved(area, ..)) = &mut node.what
+            {
+                area.priced = true;
+            }
+        }
+        self
     }
 
     /// Whether a disc swept along a curve is one of the nodes.

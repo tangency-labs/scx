@@ -164,7 +164,14 @@ impl Turn {
 /// its turn, in millimetres at `scale` to one unit, and the limit under which the arc is a circle
 /// its writer did not close ([`closing_limit`]). Both readers ask this.
 pub(crate) fn gap_and_limit(radius: f64, left_out: f64, scale: f64) -> (f64, f64) {
-    let gap = 2.0 * radius * fmath::sincosd(left_out * 0.5).0 * scale;
+    // The diameter need not fit. Apply a shrinking scale first, but when both factors
+    // exceed one let a short chord reduce the radius before multiplying by the scale.
+    let chord = 2.0 * fmath::sind(left_out * 0.5);
+    let gap = if radius > 1.0 && scale > 1.0 {
+        radius * chord * scale
+    } else {
+        radius * scale * chord
+    };
     (gap, closing_limit(left_out))
 }
 
@@ -221,16 +228,20 @@ impl<'a> Round<'a> {
         self.halves(0.0, 360.0, [start, start])
     }
 
-    /// Whether the start, middle and end of an arc over a half turn, its ends `chord` apart, hold
-    /// its centre and plane to `tol`. The ends' rounding turns the chord between them, and the
+    /// Whether the start, middle and end of an arc over a half turn hold its centre and plane
+    /// to `HELD` mm. The ends' rounding turns the chord between them, and the
     /// circle about its middle point with it: by twice the rounding over the chord, at the
     /// diameter's distance.
-    fn held_by_three(&self, chord: f64, tol: f64) -> bool {
+    fn held_by_three(&self, left_out: f64, scale: f64) -> bool {
         let largest = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
         // The frame's origin is added to a point last, so its size counts as the centre's does.
-        let size = largest(self.centre) + self.radius + largest(self.frame.origin());
+        let size = largest(self.centre) * scale
+            + self.radius * scale
+            + largest(self.frame.origin()) * scale;
         let rounding = POINT_ROUNDING * f64::EPSILON * size;
-        rounding * 2.0 * self.radius <= tol * chord
+        // The chord is the diameter times this sine. Cancel the diameter before comparing
+        // in millimetres: otherwise both products can overflow and compare equal.
+        rounding <= HELD * fmath::sind(left_out * 0.5)
     }
 }
 
@@ -291,10 +302,10 @@ pub fn arc_pieces(
         if gap < limit {
             return whole(Some(ClosedGap { gap, limit, ends }));
         }
-        let chord = 2.0 * radius * fmath::sincosd(turn.left_out * 0.5).0;
         // Asked of the points as rounded: three with their ends in one place hold no circle.
-        let ends_lost = start.distance(end) * scale < MEET;
-        if ends_lost || !round.held_by_three(chord, HELD / scale) {
+        // Scale their difference before squaring it: a tiny drawing can be enlarged.
+        let ends_lost = ((start - end) * scale).length() < MEET;
+        if ends_lost || !round.held_by_three(turn.left_out, scale) {
             let halves = round.halves(from, sweep, ends).ok_or(NoArc::BadValue)?;
             return Ok(ArcPieces::Halves { halves, ends_lost });
         }

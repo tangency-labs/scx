@@ -102,8 +102,13 @@ pub enum ImportWarning {
     LocalSplineInFirstEdition {
         /// The first face with such a surface.
         face: u64,
-        /// Its surface.
+        /// The locally refined surface that its surface is, or is made from.
         surface: u64,
+    },
+    /// The file declares AP242 Edition 1 but has a locally refined curve.
+    LocalCurveInFirstEdition {
+        /// The first in the file.
+        curve: u64,
     },
     /// The file lists no body of a part that this crate reads or skips, and holds none outside
     /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers))
@@ -391,6 +396,10 @@ impl core::fmt::Display for ImportWarning {
             Self::LocalSplineInFirstEdition { face, surface } => write!(
                 f,
                 "face #{face} uses locally refined surface #{surface}, absent from AP242 Edition 1"
+            ),
+            Self::LocalCurveInFirstEdition { curve } => write!(
+                f,
+                "the file has the locally refined curve #{curve}, absent from AP242 Edition 1"
             ),
             Self::NoBodies => f.write_str("the file lists no body"),
             Self::OnlyMeshes { meshes } => {

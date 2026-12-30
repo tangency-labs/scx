@@ -74,24 +74,30 @@ impl Search {
 impl FaceIndex {
     pub(super) fn test_ball(
         &self,
+        solid: &BrepSolid,
         boxes: &[Extent3d],
         ball: &mut super::threshold::Ball,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), Error> {
         let walked = self.0.visit_pruned(
-            ball,
+            &mut (ball, budget),
             |_, _| false,
-            |ball, b| {
+            |(ball, budget), b| {
                 if let Err(e) = scx_field::charge(budget, stop, 1) {
                     return Break(Err(e));
                 }
                 Continue(ball.keep(b))
             },
-            |ball, i| match boxes.get(i) {
-                None => Break(Err(Error::Defect)),
-                Some(b) if ball.visit(b) => Break(Ok(())),
-                Some(_) => Continue(()),
+            |(ball, budget), i| {
+                let Some(b) = boxes.get(i) else {
+                    return Break(Err(Error::Defect));
+                };
+                match ball.visit(b, |p, r| solid.round_clear(i, p, r, budget, stop)) {
+                    Ok(true) => Break(Ok(())),
+                    Ok(false) => Continue(()),
+                    Err(e) => Break(Err(e)),
+                }
             },
         );
         match walked {

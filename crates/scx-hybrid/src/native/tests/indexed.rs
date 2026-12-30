@@ -741,7 +741,71 @@ fn threshold_on_closed_balls_preserves_ties_and_shared_work() -> Result<(), Erro
 }
 
 #[test]
-fn threshold_matches_point_bounds_in_one_walk() -> Result<(), Error> {
+fn threshold_inside_a_bore_checks_the_wall_and_both_rims() -> Result<(), Error> {
+    let mut src = drilled_plate()?;
+    let stop = Stop::new();
+    // The radial gap alone would also clear a ball at either mouth.
+    // A rim box there spans the bore. Check the leaf directly so the
+    // planar end face cannot mask a missed rim check.
+    let wall = src
+        .body
+        .faces()
+        .position(|f| {
+            matches!(f.surface(), scx_surface::Surface::Cylinder(c)
+                if c.frame().origin().x == 28. && c.frame().origin().y == 28.)
+        })
+        .ok_or(Error::Defect)?;
+    for z in [0., 3.5, 7.] {
+        let p = Point3::new(28., 28., z);
+        let clear = src.round_clear(wall, p, 0.25, &mut Budget::unlimited(), &stop)?;
+        assert_eq!(clear, z == 3.5);
+    }
+    for indexed in [true, false] {
+        if !indexed {
+            src.index = None;
+        }
+        for z in [1., 3.5, 6.] {
+            // The bore is centred on (28, 28) with radius one. Its
+            // full box contains this centre, the steel is 0.75 away.
+            let p = Point3::new(28., 28.25, z);
+            let run = |r, work: &mut Budget| {
+                src.distance_threshold_at(p, Length::from_mm(r), work, &stop)
+            };
+            let mut work = Budget::unlimited();
+            assert_eq!(run(0.5, &mut work)?, Threshold::Farther);
+            assert_eq!(
+                run(0.5, &mut Budget::new(work.used() - 1)),
+                Err(Error::Limit)
+            );
+            for r in [0.75_f64.next_down(), 0.75, 0.75_f64.next_up()] {
+                assert_ne!(run(r, &mut Budget::unlimited())?, Threshold::Farther);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn threshold_in_a_spherical_pocket_still_checks_the_material_side() -> Result<(), Error> {
+    let src = clipped_sphere(false)?;
+    let check = |p, r| {
+        src.distance_threshold_at(
+            p,
+            Length::from_mm(r),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    // The removed ball has radius two and centre (4, 4, 7).
+    let p = Point3::new(3.5, 4.5, 6.5);
+    assert_eq!(check(p, 0.125)?, Threshold::Farther);
+    assert_ne!(check(p, 1.25)?, Threshold::Farther);
+    assert_eq!(check(Point3::new(2.5, 5.5, 6.5), 0.05)?, Threshold::Within);
+    Ok(())
+}
+
+#[test]
+fn threshold_preserves_point_bound_decisions_in_one_walk() -> Result<(), Error> {
     let stop = Stop::new();
     for side in [32, 64, 128, 256] {
         let src = BrepSolid::metered_only(plate_of_side(side)?.body)?;
@@ -768,7 +832,16 @@ fn threshold_matches_point_bounds_in_one_walk() -> Result<(), Error> {
                 Threshold::Undecided
             };
             let got = src.distance_threshold_at(p, Length::from_mm(r), &mut compared, &stop)?;
-            assert_eq!(got, expected, "{side} {p:?} {r}");
+            // At an integer grid point strictly inside a bore the
+            // centre is on its axis, one millimetre from the wall.
+            // Both plate ends must be clear of the ball as well.
+            let on_axis = |v: f64| v >= 4. && v < f64::from(side) && v % 8. == 4.;
+            if on_axis(p.x) && on_axis(p.y) && p.z > r && 7. - p.z > r && r < 1. {
+                assert_eq!(expected, Threshold::Undecided);
+                assert_eq!(got, Threshold::Farther, "{side} {p:?} {r}");
+            } else {
+                assert_eq!(got, expected, "{side} {p:?} {r}");
+            }
         }
         eprintln!(
             "threshold side {side} one walk {} bounds {}",
