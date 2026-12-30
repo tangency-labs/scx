@@ -212,6 +212,9 @@ type P = Point2<Ivl>;
 /// A face's boundary tree and the uv box of its region.
 #[derive(Debug, Clone)]
 pub(crate) struct Boundary {
+    /// The uncropped cover, including proved reaches beyond open ends.
+    /// This belongs to the immutable record, not to an edit's individual loop seeds.
+    pub(crate) cover: std::sync::OnceLock<Option<Extent2d>>,
     uv_box: Option<Extent2d>,
     tree: Option<Tree>,
     /// Every piece is enclosed and the area's sign showed: the tree answers queries.
@@ -531,6 +534,7 @@ impl Boundary {
         let window = window(&rec.surface);
         let Some(mut tree) = Tree::build(rec, seed, ends, &mut pay) else {
             return Self {
+                cover: std::sync::OnceLock::new(),
                 uv_box: None,
                 tree: None,
                 decided: false,
@@ -549,6 +553,7 @@ impl Boundary {
         let decided = sign.is_some();
         let uv_box = uncut(&tree, decided, window).map(|b| within_domain(&rec.surface, b));
         Self {
+            cover: std::sync::OnceLock::new(),
             uv_box,
             tree: Some(tree),
             decided,

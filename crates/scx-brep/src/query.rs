@@ -895,6 +895,12 @@ impl<S: Stage> Face<'_, S> {
     /// enclosures once more where one is not proved to stay; nothing for any other face.
     #[must_use]
     pub fn uv_whole(self) -> Option<Extent2d> {
+        *Boundary::of(self.rec)
+            .cover
+            .get_or_init(|| self.measure_whole())
+    }
+
+    fn measure_whole(self) -> Option<Extent2d> {
         let over = self.uv_cover()?;
         let domain = self.rec.surface.domain();
         let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
@@ -1421,6 +1427,22 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_whole_face_read_caches_the_cover_past_open_ends() {
+        for high in [16_f64.next_down(), 16., 16_f64.next_up(), 18.] {
+            let ring = [(0., 0.), (high, 0.), (high, 1.), (0., 1.)].map(|(x, y)| Point2::new(x, y));
+            let (body, id) = face_on(flat_net(0., 16.), &ring);
+            let f = body.face(id).unwrap();
+            let expected = f.measure_whole();
+            let cover = &Boundary::of(f.record()).cover;
+            assert!(cover.get().is_none());
+            assert!(expected.is_some_and(|b| b.x_max() >= high));
+            assert_eq!(f.uv_whole(), expected);
+            assert_eq!(cover.get(), Some(&expected));
+            assert_eq!(f.uv_whole(), expected);
+        }
     }
 
     /// An eighth of the span past either end, over the widest span whose length is a number and
