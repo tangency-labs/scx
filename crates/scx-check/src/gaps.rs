@@ -372,6 +372,10 @@ pub(crate) fn trim_within(
     };
     let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
     let surface = u.face().surface();
+    if compose::iso::upper(u, limit, &mut own, stop).is_some() {
+        budget.record(own.used());
+        return Ok(true);
+    }
     let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, &mut own, stop);
     budget.record(own.used().max(1));
     match found {
@@ -571,6 +575,11 @@ fn lift_bracket(
     stop: &Stop,
 ) -> Option<Result<Bracket, GapError>> {
     let surface = u.face().surface();
+    if let Some(b) =
+        compose::iso::upper(u, width, budget, stop).and_then(|gap| Bracket::new(0.0, gap))
+    {
+        return Some(Ok(b));
+    }
     Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
             let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
@@ -1300,6 +1309,11 @@ fn use_gap(
         }
     };
     let first = rb.min(re);
+    if let Some(b) =
+        compose::iso::upper(u, first, budget, stop).and_then(|gap| Bracket::new(0.0, gap))
+    {
+        return Ok(Verdict::Clean(b));
+    }
     let v = verdict(run(first, budget), rb)?;
     if first < rb
         && let Verdict::Open(..) = v

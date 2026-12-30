@@ -10,7 +10,7 @@ use scx_nurbs_surface::ParamAxis;
 // Leave extensions beyond the knots to the general measurement.
 // At an internal knot either incident formula is valid by continuity.
 // Across an open periodic cut no such conclusion is valid.
-fn cell(w: &NurbsSurface<3>, axis: ParamAxis, r: I) -> Option<usize> {
+pub(super) fn cell(w: &NurbsSurface<3>, axis: ParamAxis, r: I) -> Option<usize> {
     let k = w.knot_vector(axis);
     let (a, b) = k.ends();
     if !r.is_finite()
