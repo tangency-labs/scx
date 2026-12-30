@@ -1611,7 +1611,7 @@ impl<'a> Piece<'a> {
 /// ([`Origin::Face`], itself where it kept its id) and the body's ([`Origin::Operand`]). A wall of a
 /// pocket and a cap in one plane are one face there, which keeps the cap's id and has no origins:
 /// what it took in is in the merges alone.
-fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
+pub(crate) fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
     let faces = &made.faces;
     let origins = faces.origins(f);
     let kept = origins.is_none().then_some(Origin::Face(f));

@@ -344,7 +344,7 @@ fn dropping(
     if join != Join::Extend || d.mm() >= 0.0 {
         return Ok(None);
     }
-    let dropped = crate::drop::dropped(body, asks, cx)?;
+    let dropped = crate::drop::dropped(body, asks, cx)?.with_feet(body, &BTreeSet::new());
     if dropped.is_empty() {
         return Ok(None);
     }

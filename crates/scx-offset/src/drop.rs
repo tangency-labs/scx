@@ -72,6 +72,7 @@ use scx_surface::{
 };
 
 use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
+use crate::boss_foot::Foot;
 use crate::capped::RunOn;
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy,
@@ -704,9 +705,21 @@ pub(crate) struct Dropped {
     /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
     /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
     pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
+    /// The feet of bosses among [`Self::first`] that are put back in the cavity (`crate::boss_foot`).
+    pub(crate) feet: Vec<Foot>,
 }
 
 impl Dropped {
+    /// With the feet of `body` that go because an upright round of [`Self::faces`] does, or a corner of
+    /// theirs has none (`crate::boss_foot`), each deleted before the uprights that stand on it.
+    pub(crate) fn with_feet(mut self, body: &Brep, opened: &BTreeSet<FaceId>) -> Self {
+        self.feet = crate::boss_foot::feet(body, opened, &self.faces);
+        let rounds: Vec<FaceId> = self.feet.iter().flat_map(Foot::faces).collect();
+        self.first.extend(&rounds);
+        self.faces.extend(rounds);
+        self
+    }
+
     /// Whether nothing is dropped.
     pub(crate) fn is_empty(&self) -> bool {
         self.faces.is_empty() && self.run_on.is_none()
@@ -742,6 +755,7 @@ pub(crate) fn dropped(
         first,
         run_on: None,
         strips: BTreeMap::new(),
+        feet: Vec::new(),
     })
 }
 
@@ -829,7 +843,8 @@ pub(crate) fn offset_dropped(
 ) -> Result<Done<Offset>, OffsetError> {
     let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
     let changes = deleted.then(other.changes, &other.body, |o| o);
-    Ok(Done::new(other.body, changes, other.report))
+    let other = Done::new(other.body, changes, other.report);
+    crate::boss_foot::put_back(other, &dropped.feet, -distance.mm(), cx)
 }
 
 /// The offset of `delete(body, dropped)` by `distance`, every face asked but `opened`, apexes
@@ -860,6 +875,7 @@ fn delete(
             first: dropped.first.clone(),
             run_on: None,
             strips: BTreeMap::new(),
+            feet: Vec::new(),
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -879,6 +895,9 @@ fn delete(
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
     let step = scx_local::delete_picks_alone(body, &first, cx).map_err(OffsetError::Local)?;
     let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
+    if rest.is_empty() {
+        return Ok(step);
+    }
     let next = scx_local::delete_picks_alone(&step.body, &rest, cx).map_err(OffsetError::Local)?;
     Ok(step.then(next))
 }
@@ -999,6 +1018,7 @@ pub(crate) fn hollow_dropped(
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
     other.changes = deleted.then(other.changes, &other.body, |o| o);
+    let other = crate::boss_foot::put_back(other, &dropped.feet, -thickness.mm(), cx)?;
     // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
     // find: the cavity's begins above a low cut.
     let (on_each_other, read) = match (&dropped.run_on, outer.joined) {

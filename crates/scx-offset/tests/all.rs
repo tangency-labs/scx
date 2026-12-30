@@ -18,6 +18,7 @@ mod bevel_run_past;
 mod bevel_under_foot;
 mod blend_history;
 mod blunt_end;
+mod boss_rounded_foot;
 mod cap_meets_ball;
 mod capsule_wall;
 mod cavity_past_zone;

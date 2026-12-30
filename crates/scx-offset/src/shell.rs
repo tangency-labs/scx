@@ -1597,6 +1597,8 @@ pub(crate) fn hollow_on(
         // An open flat that cuts an open dome off is no wall's end: the cavity is that of the
         // dome run on over it (Brett, D126, `crate::capped`).
         dropped.run_on = crate::capped::run_on(body, &opened, cx)?;
+        // The foot of a boss goes with the rounds of its uprights and is put back in the cavity.
+        let dropped = dropped.with_feet(body, &opened);
         if !dropped.is_empty() {
             return hollow_dropped(
                 body,

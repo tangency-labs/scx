@@ -91,6 +91,25 @@ pub(crate) struct Corner {
     pub(crate) blocked: bool,
 }
 
+/// How far, in section tolerances, a vertex may stand from where [`cornered`] looks for it. A mitre shorter
+/// than that has no place for an apex of its own.
+pub(crate) const NEAR: f64 = 10.0;
+
+/// The tip of a round about an arc whose tube passes the arc's axis, between the two cylinders it is
+/// tangent to: what [`cornered`] puts in, at the rim of a pinched corner and in the cavity of a boss's foot
+/// ([`crate::boss_foot`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tip {
+    /// The centre of the arc the tube is about.
+    pub(crate) centre: Point3,
+    /// Along the axis (unit), to the flat the round ends on.
+    pub(crate) out: Vec3,
+    /// The arc's ends.
+    pub(crate) ends: [Point3; 2],
+    /// The arc's radius, mm.
+    pub(crate) rho: f64,
+}
+
 /// The apex height `h* = sqrt(d^2 - rho^2)` over the rim, `0` where `d < rho`.
 fn apex_height(rho: f64, d: f64) -> f64 {
     (d * d - rho * rho).max(0.0).sqrt()
@@ -106,7 +125,7 @@ fn radial(p: Point3, c: Point3, a: Vec3) -> Option<Vec3> {
 
 /// The sharp corner `K` the arc of radius `rho` about `c` from direction `u0` to `u1` rounds:
 /// where the lines tangent at its ends meet.
-fn sharp_corner(c: Point3, rho: f64, u0: Vec3, u1: Vec3) -> Point3 {
+pub(crate) fn sharp_corner(c: Point3, rho: f64, u0: Vec3, u1: Vec3) -> Point3 {
     c + (u0 + u1) * (rho / (1.0 + u0.dot(u1)))
 }
 
@@ -219,7 +238,7 @@ fn pinched_corner(body: &Brep, w: FaceId, d: f64, tol: f64) -> Option<Corner> {
             let [pa, pb] = edge_ends(body, arc)?;
             let on = |line: EdgeId, p: Point3| {
                 edge_ends(body, line)
-                    .is_some_and(|ends| ends.iter().any(|v| v.distance(p) <= 10.0 * tol))
+                    .is_some_and(|ends| ends.iter().any(|v| v.distance(p) <= NEAR * tol))
             };
             let ends = if on(s0.0, pa) && on(s1.0, pb) {
                 [pa, pb]
@@ -424,7 +443,17 @@ pub(crate) fn with_pinched_rims(
         done = done.then(Done::new(made, changes, Report::empty(0)));
     }
     if !corners.is_empty() {
-        let Some((made, changes)) = cornered(&done.body, &corners, d, *cx.doc, cx.stop) else {
+        let tips: Vec<Tip> = (corners.iter())
+            .flat_map(|c| {
+                c.rims.iter().map(|rim| Tip {
+                    centre: rim.centre,
+                    out: rim.out,
+                    ends: rim.ends,
+                    rho: c.rho,
+                })
+            })
+            .collect();
+        let Some((made, changes, _)) = cornered(&done.body, &tips, d, *cx.doc, cx.stop) else {
             return Ok(Pinched::FellBack);
         };
         done = done.then(Done::new(made, changes, Report::empty(0)));
@@ -519,12 +548,12 @@ fn cut_towards(
     Some((nv, if start == v { edge } else { ne }))
 }
 
-/// The vertex of `edge` away from its end `v` where it lies within `10 tol` of `at`; `None`
-/// where it does not.
+/// The vertex of `edge` away from its end `v` where it lies within [`NEAR`] `tol` of `at`;
+/// `None` where it does not.
 fn far_end_at(draft: &Draft, edge: EdgeId, v: VertexId, at: Point3, tol: f64) -> Option<VertexId> {
     let [x, y] = draft.edge(edge)?.ends();
     let far = if x == v { y } else { x };
-    (draft.vertex(far)?.point().distance(at) <= 10.0 * tol).then_some(far)
+    (draft.vertex(far)?.point().distance(at) <= NEAR * tol).then_some(far)
 }
 
 /// A circular arc edge from `from` to `to` about `centre`, of radius `r`, in the plane square
@@ -551,218 +580,218 @@ fn arc_edge(
 /// `o` (the outset of the sharpened body) with each corner's region added (module notes):
 /// per rim, the top's offset takes the short arc of radius `rho` at height `d` in place of its
 /// square corner, each cylinder the end meridian in place of its part past the arc's end, the
-/// cylinders' common edge is cut at the apex, and the torus patch closes the three. `None`
-/// where any part of it is not found or the body does not finish.
+/// cylinders' common edge is cut at the apex, and the torus patch closes the three. With it the patch of
+/// each tip, in order. `None` where any part of it is not found or the body does not finish.
+///
+/// Which side of the tube the material is on is not asked: the patch takes its sides from the top's.
 #[allow(clippy::too_many_lines)] // one construction, in order
-fn cornered(
+pub(crate) fn cornered(
     o: &Brep,
-    corners: &[Corner],
+    tips: &[Tip],
     d: f64,
     doc: Document,
     stop: &Stop,
-) -> Option<(Brep, Changes)> {
+) -> Option<(Brep, Changes, Vec<FaceId>)> {
     let tol = o.resolution().xsect().mm();
     let mut draft = o.edit();
-    for c in corners {
-        let rho = c.rho;
+    let mut patches = Vec::new();
+    for rim in tips {
+        let rho = rim.rho;
         let h_star = apex_height(rho, d);
         // the meridians' turn from the top to the apex, `v* - pi / 2`
         let dip = fmath::asin((rho / d).min(1.0));
-        for rim in &c.rims {
-            let a = rim.out;
-            let u0 = radial(rim.ends[0], rim.centre, a)?;
-            let u1 = radial(rim.ends[1], rim.centre, a)?;
-            let kk = sharp_corner(rim.centre, rho, u0, u1) + a * d;
-            let ends = [rim.ends[0] + a * d, rim.ends[1] + a * d];
-            let centre = rim.centre + a * d;
-            let apex = rim.centre + a * h_star;
-            // the vertex at the sharp corner of the top's offset and its three edges
-            let vk = draft
-                .vertices()
-                .find(|v| v.point().distance(kk) <= 10.0 * tol)?
-                .id();
-            let at_k: Vec<(EdgeId, Point3)> = draft
-                .vertex(vk)?
-                .edges()
-                .filter_map(|e| {
-                    let [x, y] = e.ends();
-                    let other = if x == vk { y } else { x };
-                    Some((e.id(), draft.vertex(other)?.point()))
-                })
-                .collect();
-            if at_k.len() != 3 {
-                return None;
-            }
-            // the lines along the top run from K' towards the arc's ends; the third edge, the
-            // cylinders' common one, runs down
-            let mut lines: [Option<EdgeId>; 2] = [None, None];
-            let mut down = None;
-            for &(e, p) in &at_k {
-                let dir = p - kk;
-                if dir.dot(a).abs() <= 10.0 * tol {
-                    for (slot, end) in lines.iter_mut().zip(ends) {
-                        let (Some(x), Some(y)) = ((end - kk).normalized(), dir.normalized()) else {
-                            continue;
-                        };
-                        if x.as_vec().dot(y.as_vec()) > 1.0 - 1e-9 {
-                            *slot = Some(e);
-                        }
+        let a = rim.out;
+        let u0 = radial(rim.ends[0], rim.centre, a)?;
+        let u1 = radial(rim.ends[1], rim.centre, a)?;
+        let kk = sharp_corner(rim.centre, rho, u0, u1) + a * d;
+        let ends = [rim.ends[0] + a * d, rim.ends[1] + a * d];
+        let centre = rim.centre + a * d;
+        let apex = rim.centre + a * h_star;
+        // the vertex at the sharp corner of the top's offset and its three edges
+        let vk = draft
+            .vertices()
+            .find(|v| v.point().distance(kk) <= NEAR * tol)?
+            .id();
+        let at_k: Vec<(EdgeId, Point3)> = draft
+            .vertex(vk)?
+            .edges()
+            .filter_map(|e| {
+                let [x, y] = e.ends();
+                let other = if x == vk { y } else { x };
+                Some((e.id(), draft.vertex(other)?.point()))
+            })
+            .collect();
+        if at_k.len() != 3 {
+            return None;
+        }
+        // the lines along the top run from K' towards the arc's ends; the third edge, the
+        // cylinders' common one, runs down
+        let mut lines: [Option<EdgeId>; 2] = [None, None];
+        let mut down = None;
+        for &(e, p) in &at_k {
+            let dir = p - kk;
+            if dir.dot(a).abs() <= NEAR * tol {
+                for (slot, end) in lines.iter_mut().zip(ends) {
+                    let (Some(x), Some(y)) = ((end - kk).normalized(), dir.normalized()) else {
+                        continue;
+                    };
+                    if x.as_vec().dot(y.as_vec()) > 1.0 - 1e-9 {
+                        *slot = Some(e);
                     }
-                } else if dir.dot(a) < 0.0 {
-                    down = Some(e);
                 }
+            } else if dir.dot(a) < 0.0 {
+                down = Some(e);
             }
-            let ([Some(l0), Some(l1)], Some(bis)) = (lines, down) else {
+        }
+        let ([Some(l0), Some(l1)], Some(bis)) = (lines, down) else {
+            return None;
+        };
+        // the faces: the top's offset (on both lines) and each line's cylinder
+        let faces_of = |e: EdgeId| -> Vec<FaceId> {
+            match draft.edge(e) {
+                Some(e) => e.fins().map(|f| f.face).collect(),
+                None => Vec::new(),
+            }
+        };
+        let (f0, f1) = (faces_of(l0), faces_of(l1));
+        let &top = f0.iter().find(|f| f1.contains(f))?;
+        let &cyl0 = f0.iter().find(|&&f| f != top)?;
+        let &cyl1 = f1.iter().find(|&&f| f != top)?;
+        // the top's sides: its outward normal is `a`
+        let (top_sides, top_front_out) = {
+            let face = draft.face(top)?;
+            let Surface::Plane(p) = face.surface() else {
                 return None;
             };
-            // the faces: the top's offset (on both lines) and each line's cylinder
-            let faces_of = |e: EdgeId| -> Vec<FaceId> {
-                match draft.edge(e) {
-                    Some(e) => e.fins().map(|f| f.face).collect(),
-                    None => Vec::new(),
-                }
-            };
-            let (f0, f1) = (faces_of(l0), faces_of(l1));
-            let &top = f0.iter().find(|f| f1.contains(f))?;
-            let &cyl0 = f0.iter().find(|&&f| f != top)?;
-            let &cyl1 = f1.iter().find(|&&f| f != top)?;
-            // the top's sides: its outward normal is `a`
-            let (top_sides, top_front_out) = {
-                let face = draft.face(top)?;
-                let Surface::Plane(p) = face.surface() else {
-                    return None;
-                };
-                (face.record().sides, p.frame().z().as_vec().dot(a) > 0.0)
-            };
-            // cut the lines at the arc's ends and the common edge at the apex
-            let (e0, p0) = cut_towards(&mut draft, l0, ends[0], vk)?;
-            let (e1, p1) = cut_towards(&mut draft, l1, ends[1], vk)?;
-            // at `d == rho` the apex is the common edge's far end (`h* = 0`, where the moved
-            // sides meet on the axis): nothing of it is left past the apex and the whole edge
-            // goes, as the pin's `piece_from` leaves none and its swap drops the edge (PF4824)
-            let (va, q) = match far_end_at(&draft, bis, vk, apex, tol) {
-                Some(v) => (v, bis),
-                None => cut_towards(&mut draft, bis, apex, vk)?,
-            };
-            // the new edges: the top's arc from the first end to the second, the meridians
-            // from each end down to the apex
-            let turn = fmath::acos(u0.dot(u1).clamp(-1.0, 1.0));
-            let arc = arc_edge(
-                &mut draft,
-                centre,
-                u0.cross(u1),
-                rho,
-                (ends[0], e0),
-                e1,
-                turn,
-            )?;
-            let m0 = arc_edge(
-                &mut draft,
-                rim.ends[0],
-                u0.cross(a),
-                d,
-                (ends[0], e0),
-                va,
-                dip,
-            )?;
-            let m1 = arc_edge(
-                &mut draft,
-                rim.ends[1],
-                u1.cross(a),
-                d,
-                (ends[1], e1),
-                va,
-                dip,
-            )?;
-            // the top: the arc in place of the two pieces at K'
-            let (li, i, p0_first) = pair_at(&draft, top, p0, p1)?;
-            let top_sense = if p0_first {
+            (face.record().sides, p.frame().z().as_vec().dot(a) > 0.0)
+        };
+        // cut the lines at the arc's ends and the common edge at the apex
+        let (e0, p0) = cut_towards(&mut draft, l0, ends[0], vk)?;
+        let (e1, p1) = cut_towards(&mut draft, l1, ends[1], vk)?;
+        // at `d == rho` the apex is the common edge's far end (`h* = 0`, where the moved
+        // sides meet on the axis): nothing of it is left past the apex and the whole edge
+        // goes, as the pin's `piece_from` leaves none and its swap drops the edge (PF4824)
+        let (va, q) = match far_end_at(&draft, bis, vk, apex, tol) {
+            Some(v) => (v, bis),
+            None => cut_towards(&mut draft, bis, apex, vk)?,
+        };
+        // the new edges: the top's arc from the first end to the second, the meridians
+        // from each end down to the apex
+        let turn = fmath::acos(u0.dot(u1).clamp(-1.0, 1.0));
+        let arc = arc_edge(
+            &mut draft,
+            centre,
+            u0.cross(u1),
+            rho,
+            (ends[0], e0),
+            e1,
+            turn,
+        )?;
+        let m0 = arc_edge(
+            &mut draft,
+            rim.ends[0],
+            u0.cross(a),
+            d,
+            (ends[0], e0),
+            va,
+            dip,
+        )?;
+        let m1 = arc_edge(
+            &mut draft,
+            rim.ends[1],
+            u1.cross(a),
+            d,
+            (ends[1], e1),
+            va,
+            dip,
+        )?;
+        // the top: the arc in place of the two pieces at K'
+        let (li, i, p0_first) = pair_at(&draft, top, p0, p1)?;
+        let top_sense = if p0_first {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        replace_pair(&mut draft, top, (li, i), arc, top_sense, doc)?;
+        // each cylinder: its meridian in place of its line's piece and the common edge's
+        for (cyl, p, m) in [(cyl0, p0, m0), (cyl1, p1, m1)] {
+            let (li, i, p_first) = pair_at(&draft, cyl, p, q)?;
+            let sense = if p_first {
                 Sense::Forward
             } else {
                 Sense::Reversed
             };
-            replace_pair(&mut draft, top, (li, i), arc, top_sense, doc)?;
-            // each cylinder: its meridian in place of its line's piece and the common edge's
-            for (cyl, p, m) in [(cyl0, p0, m0), (cyl1, p1, m1)] {
-                let (li, i, p_first) = pair_at(&draft, cyl, p, q)?;
-                let sense = if p_first {
-                    Sense::Forward
-                } else {
-                    Sense::Reversed
-                };
-                replace_pair(&mut draft, cyl, (li, i), m, sense, doc)?;
-            }
-            for e in [p0, p1, q] {
-                if draft.edge(e)?.fins().len() != 0 {
-                    return None;
-                }
-                draft.remove_edge(e);
-            }
-            draft.remove_vertex(vk);
-            // the torus patch: the apple of the spindle torus about the axis, its tube the
-            // circle of radius d about the arc
-            let frame = Frame::new(rim.centre, a, u0)?;
-            let part = SpindlePart::new(
-                &frame,
-                Length::from_mm(rho),
-                Length::from_mm(d),
-                TorusPart::Apple,
-            )
-            .ok()?;
-            let surface = Surface::Procedural(Arc::new(part.surface().clone()));
-            // its natural normal against the outward one (away from the tube's centre) at the
-            // arc's middle, half way down
-            let mid = (u0 + u1).normalized()?.as_vec();
-            let half = 0.5 * dip;
-            let probe =
-                rim.centre + mid * (rho - d * fmath::sin(half)) + a * (d * fmath::cos(half));
-            let uv = surface
-                .invert(probe, None, None, &mut Budget::unlimited(), stop)
-                .ok()?
-                .foot()
-                .at;
-            let n = surface.normal(uv, [Approach::Above; 2])?.as_vec();
-            let torus_front_out = n.dot(probe - (rim.centre + mid * rho)) > 0.0;
-            let outside = if top_front_out {
-                top_sides[0]
-            } else {
-                top_sides[1]
-            };
-            let inside = if top_front_out {
-                top_sides[1]
-            } else {
-                top_sides[0]
-            };
-            let sides = if torus_front_out {
-                [outside, inside]
-            } else {
-                [inside, outside]
-            };
-            // its loop: the arc the other way to the top's (read outward), down the meridian at
-            // the arc's far end, round the pole, up the other
-            let arc_sense = outward(
-                outward(top_sense, top_front_out).reversed(),
-                torus_front_out,
-            );
-            let pole = draft
-                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
-                .ok()?;
-            let (down_m, up_m) = if arc_sense == Sense::Forward {
-                (m1, m0)
-            } else {
-                (m0, m1)
-            };
-            let uses = vec![
-                (arc, arc_sense),
-                (down_m, Sense::Forward),
-                (pole, Sense::Forward),
-                (up_m, Sense::Reversed),
-            ];
-            let loops = draft.exact_loops(&surface, &[uses], &doc).ok()?;
-            draft
-                .add_face(FaceRecord::new(surface, sides, loops))
-                .ok()?;
+            replace_pair(&mut draft, cyl, (li, i), m, sense, doc)?;
         }
+        for e in [p0, p1, q] {
+            if draft.edge(e)?.fins().len() != 0 {
+                return None;
+            }
+            draft.remove_edge(e);
+        }
+        draft.remove_vertex(vk);
+        // the torus patch: the apple of the spindle torus about the axis, its tube the
+        // circle of radius d about the arc
+        let frame = Frame::new(rim.centre, a, u0)?;
+        let part = SpindlePart::new(
+            &frame,
+            Length::from_mm(rho),
+            Length::from_mm(d),
+            TorusPart::Apple,
+        )
+        .ok()?;
+        let surface = Surface::Procedural(Arc::new(part.surface().clone()));
+        // its natural normal against the outward one (away from the tube's centre) at the
+        // arc's middle, half way down
+        let mid = (u0 + u1).normalized()?.as_vec();
+        let half = 0.5 * dip;
+        let probe = rim.centre + mid * (rho - d * fmath::sin(half)) + a * (d * fmath::cos(half));
+        let uv = surface
+            .invert(probe, None, None, &mut Budget::unlimited(), stop)
+            .ok()?
+            .foot()
+            .at;
+        let n = surface.normal(uv, [Approach::Above; 2])?.as_vec();
+        let torus_front_out = n.dot(probe - (rim.centre + mid * rho)) > 0.0;
+        let outside = if top_front_out {
+            top_sides[0]
+        } else {
+            top_sides[1]
+        };
+        let inside = if top_front_out {
+            top_sides[1]
+        } else {
+            top_sides[0]
+        };
+        let sides = if torus_front_out {
+            [outside, inside]
+        } else {
+            [inside, outside]
+        };
+        // its loop: the arc the other way to the top's (read outward), down the meridian at
+        // the arc's far end, round the pole, up the other
+        let arc_sense = outward(
+            outward(top_sense, top_front_out).reversed(),
+            torus_front_out,
+        );
+        let pole = draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
+            .ok()?;
+        let (down_m, up_m) = if arc_sense == Sense::Forward {
+            (m1, m0)
+        } else {
+            (m0, m1)
+        };
+        let uses = vec![
+            (arc, arc_sense),
+            (down_m, Sense::Forward),
+            (pole, Sense::Forward),
+            (up_m, Sense::Reversed),
+        ];
+        let loops = draft.exact_loops(&surface, &[uses], &doc).ok()?;
+        let patch = draft.add_face(FaceRecord::new(surface, sides, loops));
+        patches.push(patch.ok()?);
     }
-    draft.finish(&doc).ok()
+    let (body, changes) = draft.finish(&doc).ok()?;
+    Some((body, changes, patches))
 }
