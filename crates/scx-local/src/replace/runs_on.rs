@@ -19,23 +19,31 @@
 //! second's are moved there only where each lands exactly on a double: moved onto the edge's
 //! parameter, which may lie anywhere, two walls' different knots can round to one (review 1299X). Any
 //! other edge keeps its curve, or is met by the section.
+//!
+//! An edge between one such wall and a plane, the side of a turned part's opening, is the wall's line
+//! too where that line lies in the plane, all of it (its controls do, within the tolerance). The section
+//! of the two is the same curve traced, and more: a wall run on to its axis is met there by the plane
+//! through the axis, where the trace does not resolve.
+//! Only where the faces that move at its ends are put on planes: a moved round crosses the line twice, and
+//! the section tells the side.
 
 use std::sync::Arc;
 
-use scx_brep::{EdgeId, EdgeShape, UseGeom};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve, deviation};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 use super::{LocalError, Work, absent};
 
 impl Work<'_, '_> {
     /// Unchanged edge `e` as a line of its walls' continued nets, run the edge's way on the first
     /// wall's parameter as far as both walls reach, with the edge's stretch of it. `None` where a face of the edge is not
-    /// continued, a use is no line of its net ([`line_of`]), or the lines are not proved one
+    /// continued and no plane the line lies in, a use is no line of its net ([`line_of`]), or the lines are not proved one
     /// ([`one_line`]): the edge keeps its curve.
     ///
     /// perf: only at an edge whose faces are all on continued nets: two iso lines and one bound of
@@ -45,15 +53,29 @@ impl Work<'_, '_> {
         let &[a, b] = around.as_slice() else {
             return Ok(None);
         };
-        if ![a, b].iter().all(|f| self.wide.contains_key(f)) {
+        let wide = [a, b].map(|f| self.wide.contains_key(&f));
+        // the wall whose line it is, and the plane beside it that has no line of its own
+        let (walls, side) = match wide {
+            [true, true] if a == b => (vec![a], None),
+            [true, true] => (vec![a, b], None),
+            [true, false] => (vec![a], Some(b)),
+            [false, true] => (vec![b], Some(a)),
+            [false, false] => return Ok(None),
+        };
+        let side = match side.map(|f| self.surface_of(f)).transpose()? {
+            None => None,
+            Some(Surface::Plane(p)) => Some(*p),
+            Some(_) => return Ok(None),
+        };
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        if side.is_some() && self.bent_at_an_end(edge) {
             return Ok(None);
         }
-        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return Ok(None);
         };
         let mut lines = Vec::with_capacity(2);
-        for f in if a == b { vec![a] } else { vec![a, b] } {
+        for f in walls {
             let Surface::Nurbs(n) = self.surface_of(f)? else {
                 return Ok(None);
             };
@@ -62,14 +84,23 @@ impl Work<'_, '_> {
                 let UseGeom::Pcurve { curve, .. } = used.geom() else {
                     return Ok(None);
                 };
-                let Some(line) = line_of(n, curve) else {
+                let line = match side {
+                    // the plane is not compared by its own line, so the wall's may lie between knots
+                    Some(_) => line_in(n, curve, Some(self.tol)),
+                    None => line_of(n, curve),
+                };
+                let Some(line) = line else {
                     return Ok(None);
                 };
                 lines.push(line);
             }
         }
-        let [a, b] = lines.as_slice() else {
-            return Ok(None);
+        let (a, b) = match (lines.as_slice(), &side) {
+            ([a, b], None) => (a, b),
+            ([a], Some(p)) if in_plane(&a.curve, p, self.tol) => (a, a),
+            _ => {
+                return Ok(None);
+            }
         };
         let Some((line, run)) = one_line(a, b, *interval, self.tol) else {
             return Ok(None);
@@ -80,6 +111,25 @@ impl Work<'_, '_> {
             .all(|&(t, at)| curve.point(t).distance(line.point(at)) <= self.tol);
         Ok(on.then_some((line, run)))
     }
+
+    /// Whether a face that comes to an end of `edge` is put on anything but a plane. Such a face can cross
+    /// the edge's line twice, and which of the two is the corner is read from the section (row `PF9483`).
+    fn bent_at_an_end(&self, edge: Edge<'_>) -> bool {
+        let bent = |f: &FaceId| {
+            let to = self.new.get(f);
+            to.is_some_and(|s| !matches!(s, Surface::Plane(_)))
+        };
+        [edge.start(), edge.end()]
+            .iter()
+            .any(|v| v.edges().any(|e| e.fins().any(|x| bent(&x.face))))
+    }
+}
+
+/// Whether curve `c` lies within `tol` of plane `p`: its controls do, and no weight is negative.
+fn in_plane(c: &NurbsCurve<3>, p: &Plane, tol: f64) -> bool {
+    let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+    let near = |q: &[f64; 3]| (Point3::new(q[0], q[1], q[2]) - o).dot(n).abs() <= tol;
+    c.points().iter().all(near) && c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0))
 }
 
 /// A line of a net, run the way of the edge on it, and where the edge's parameter `t` lies on it:
@@ -128,6 +178,12 @@ impl Line {
 /// exactly and the other runs evenly, and the row it holds is one of the net's own control rows, copied:
 /// at a clamped end or a knot of full multiplicity. `None` for any other pcurve.
 fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
+    line_in(n, p, None)
+}
+
+/// [`line_of`]; with `between`, a tolerance, the row may lie between the net's own too, where the
+/// rounding of its insertion stays under that ([`settled`]).
+fn line_in(n: &NurbsSurface<3>, p: &Curve2, between: Option<f64>) -> Option<Line> {
     let of = Expansion::of;
     // per coordinate where it is at 0 and its rate, both times `per`
     let (uv, [u, v], per) = match p {
@@ -159,7 +215,17 @@ fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
     // wall, before anything is compared. Only a row the net stores is the net's.
     let across = n.knot_vector(axis);
     let (first, last) = across.ends();
-    if held != first && held != last && across.multiplicity(held) < across.degree() {
+    // Beside a plane the net's end to rounding is its end: the whole line is compared with the plane after this.
+    // Between two walls it is not: a row a hair off a weighted net's end may lie far from it.
+    let near = |end: f64| {
+        between.is_some() && (held - end).abs() <= 4.0 * f64::EPSILON * end.abs().max(1.0)
+    };
+    let held = [first, last].into_iter().find(|&e| near(e)).unwrap_or(held);
+    if held != first
+        && held != last
+        && across.multiplicity(held) < across.degree()
+        && !between.is_some_and(|tol| settled(n, tol))
+    {
         return None;
     }
     let curve = n.iso(axis, held).ok()?;
@@ -175,6 +241,21 @@ fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
         rate,
         per,
     })
+}
+
+/// Whether a row inserted into `n` is within `tol` of its place: every new control is a mean of old ones,
+/// rounded by a part of the largest over the smallest weight.
+fn settled(n: &NurbsSurface<3>, tol: f64) -> bool {
+    let spread = n.weights().map_or(1.0, |w| {
+        let all = w.points().iter();
+        let (lo, hi) = all.fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| {
+            (lo.min(w), hi.max(w))
+        });
+        hi / lo
+    });
+    let far = n.points().points().iter().flatten();
+    let far = far.fold(0.0_f64, |m, x| m.max(x.abs()));
+    64.0 * f64::EPSILON * spread * far <= tol
 }
 
 /// `a` as far as `b` reaches too, with the stretch of it the edge's interval `old` is, where the two

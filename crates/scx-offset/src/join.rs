@@ -1559,7 +1559,10 @@ fn swept(
 }
 
 /// The plane each of `asks` moves onto, where they are all plane faces with an outward side.
-fn moved_planes(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Surface)>> {
+pub(crate) fn moved_planes(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+) -> Option<Vec<(FaceId, Surface)>> {
     asks.iter()
         .map(|&(f, d)| {
             let face = body.face(f)?;

@@ -1371,8 +1371,16 @@ fn read_beside(
         .map(|face| Pick {
             face,
             estimated: false,
+            stands: true,
         });
-    crate::read_nets::read(body, picks, cx).map_err(|c| LocalDefect::Finish(c).into())
+    let onto: Vec<(FaceId, scx_surface::Plane)> = with
+        .iter()
+        .filter_map(|(f, s)| match s {
+            Surface::Plane(p) => Some((*f, *p)),
+            _ => None,
+        })
+        .collect();
+    crate::read_nets::read(body, picks, &onto, cx)
 }
 
 /// The plain move `done` of `body` put right: a boss it cut open is whole again (PF8548), the
