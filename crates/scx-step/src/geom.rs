@@ -24,6 +24,7 @@ use scx_curve::{Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::Clamp;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
@@ -816,6 +817,38 @@ pub(crate) fn cone_datum(s: &geom::Surface) -> Option<Point3> {
     }
 }
 
+/// The frame of a written cone, turned where its face is on the nappe past its apex. A
+/// `CONICAL_SURFACE` is both nappes (ISO 10303-42: `v` is unbounded, and the radius
+/// `radius + v tan a` is negative past the apex); [`scx_surface::Cone`] is the one its radius is
+/// positive on, so a face on the other one has none of its edges on it (#2692). A cone is its
+/// own reflection through its apex, so there the frame is that reflection's: the origin
+/// `2 radius / tan a` back along the axis, the axis and the x direction reversed, the radius
+/// and the angle as written. The written normal, `(radius + v tan a)(D(u) - tan a Z)`, is the
+/// reflection's too, so the face's sense stands.
+///
+/// The nappe is the one the corner farthest from the axis is on. Within `clear` (mm) of the
+/// apex plane, or with no corners (the basis of an offset, whose corners are the offset's), the
+/// frame is as written.
+fn on_corners_nappe(
+    frame: Frame,
+    radius: f64,
+    semi_angle: f64,
+    corners: &[Point3],
+    clear: f64,
+) -> Frame {
+    let slope = fmath::tan(semi_angle);
+    let widest = corners
+        .iter()
+        .map(|&p| frame.to_local(p))
+        .max_by(|p, q| fmath::hypot(p.x, p.y).total_cmp(&fmath::hypot(q.x, q.y)));
+    match widest {
+        Some(p) if radius + slope * p.z < -clear => frame
+            .offset(-2.0 * radius / slope)
+            .map_or(frame, |f| f.half_turn_about_y()),
+        _ => frame,
+    }
+}
+
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
 /// one of them is made a pole there ([`poles_within`]). `reach` is a box certified to hold the
 /// face, where the caller has one ([`reaches`]): a swept surface unbounded along a direction
@@ -845,8 +878,9 @@ pub(crate) fn cornered(
             radius,
             semi_angle,
         } => {
+            let clear = rec.accuracy.length().mm();
             let w = Written::Cone {
-                frame: placed(position)?,
+                frame: on_corners_nappe(placed(position)?, *radius, *semi_angle, corners, clear),
                 radius: mm(*radius),
                 half_angle: *semi_angle,
                 sense: Sense::Forward,
