@@ -235,6 +235,27 @@ pub(super) fn plane_support(
     height.map(|_| ())
 }
 
+// A common point at height v can leave the trim along the same
+// generator before reaching the nearer box end. Any boundary it
+// encounters on that trip is between v and that end. Preserve the
+// complete periodic range and the closed ends of the height interval.
+fn end_strip(wall: Extent2d, h: Ivl, speed: Ivl) -> Option<(f64, Extent2d)> {
+    if !h.is_finite() || !speed.is_finite() {
+        return None;
+    }
+    let (a, b) = (wall.y_min(), wall.y_max());
+    let low = (h - Ivl::from(a)).hi;
+    let high = (Ivl::from(b) - h).hi;
+    let (lo, hi) = if low <= high {
+        (a, h.hi.max(a).min(b))
+    } else {
+        (h.lo.max(a).min(b), b)
+    };
+    let reach = (Ivl::from(low.min(high).max(0.)) * speed).hi;
+    let strip = Extent2d::from_bounds(wall.x_min(), lo, wall.x_max(), hi)?;
+    reach.is_finite().then_some((reach, strip))
+}
+
 /// Every point where a plane meets a cylinder has a height in this
 /// interval, independently of the face's periodic seam. Dot the
 /// cylinder equation with the normal formed from the plane's stored
@@ -242,16 +263,24 @@ pub(super) fn plane_support(
 /// midpoint pair, whose squared length is constant on that quarter.
 /// Account for the rounding of that pair, of the frame and of the
 /// projection. No exact orthogonality or alignment is assumed.
-pub(super) fn axial_rim([a, b]: [Face<'_>; 2], boxes: [Extent2d; 2]) -> Option<(usize, f64)> {
+pub(super) fn axial_rim(
+    [a, b]: [Face<'_>; 2],
+    boxes: [Extent2d; 2],
+) -> Option<(usize, f64, Extent2d)> {
     let (p, c, k) = match (a.surface(), b.surface()) {
         (Surface::Plane(p), Surface::Cylinder(c)) => (p, c, 1),
         (Surface::Cylinder(c), Surface::Plane(p)) => (p, c, 0),
         _ => return None,
     };
-    Some((k, axis_reach(p, c, *boxes.get(k)?)?))
+    let (reach, strip) = axis_reach(p, c, *boxes.get(k)?)?;
+    Some((k, reach, strip))
 }
 
-fn axis_reach(p: &scx_surface::Plane, c: &scx_surface::Cylinder, uv: Extent2d) -> Option<f64> {
+fn axis_reach(
+    p: &scx_surface::Plane,
+    c: &scx_surface::Cylinder,
+    uv: Extent2d,
+) -> Option<(f64, Extent2d)> {
     let (f, g) = (p.frame(), c.frame());
     let [u, v, x, y, z] = [f.x(), f.y(), g.x(), g.y(), g.z()].map(|ax| ax.as_vec().map(Ivl::from));
     let normal = u.cross(v);
@@ -265,12 +294,7 @@ fn axis_reach(p: &scx_surface::Plane, c: &scx_surface::Cylinder, uv: Extent2d) -
         * (scale * (normal.dot(x).square() + normal.dot(y).square())).sqrt();
     let h = (base + Ivl::new(-spread.hi, spread.hi)) / slope;
 
-    // A generator run to either end of the enclosing box leaves
-    // the trimmed region. The caller adds the lift-to-edge gap.
-    let low = (h - Ivl::from(uv.y_min())).hi;
-    let high = (Ivl::from(uv.y_max()) - h).hi;
-    let reach = (Ivl::from(low.min(high).max(0.)) * z.norm()).hi;
-    (h.is_finite() && reach.is_finite()).then_some(reach)
+    end_strip(uv, h, z.norm())
 }
 
 /// A cheap separating direction for disjoint planar faces in different
@@ -388,14 +412,17 @@ pub(super) fn separate_planes(
 ///
 /// Project the unpadded surface enclosure with the dual of the two
 /// stored axes. They need not be exactly unit or orthogonal.
-pub(super) fn at_plane_rim(faces: [Face<'_>; 2], boxes: [Extent2d; 2]) -> Option<(usize, f64)> {
+pub(super) fn at_plane_rim(
+    faces: [Face<'_>; 2],
+    boxes: [Extent2d; 2],
+) -> Option<(usize, f64, Extent2d)> {
     let [a, b] = faces;
     let (p, other, uv, k) = match (a.surface(), b.surface()) {
         (Surface::Plane(p), Surface::Nurbs(_) | Surface::Procedural(_)) => (p, b, boxes[0], 0),
         (Surface::Nurbs(_) | Surface::Procedural(_), Surface::Plane(p)) => (p, a, boxes[1], 1),
         _ => return None,
     };
-    Some((k, rim_reach(p.frame(), uv, other.surface_box()?)?))
+    Some((k, rim_reach(p.frame(), uv, other.surface_box()?)?, uv))
 }
 
 fn rim_reach(
@@ -464,8 +491,10 @@ pub(super) fn meets_near_sides_only(
     if pad == 0.
         && let (Some(heights), Some(uv)) = (rough.as_deref(), boxes.get(k))
         && SIDES.into_iter().any(|side| {
-            let Some((reach, strip)) = trimmed(s, n, *uv, heights, side) else {
-                return false;
+            let (reach, strip) = match trimmed(s, n, *uv, heights, side) {
+                Some(TrimContact::Apart) => return true,
+                Some(TrimContact::Rim(reach, strip)) => (reach, strip),
+                None => return false,
             };
             let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
             room >= 0. && fits(k, strip, room)
@@ -1317,6 +1346,11 @@ fn rows_may_clear(
     true
 }
 
+enum TrimContact {
+    Apart,
+    Rim(f64, Extent2d),
+}
+
 /// A side of the *trimmed* face can be many spans inside the net.
 /// A lower bound on each homogeneous row gives a scalar spline below
 /// the signed height numerator everywhere across it (positive basis).
@@ -1331,7 +1365,7 @@ fn trimmed(
     uv: Extent2d,
     heights: &[Ivl],
     side: Side,
-) -> Option<(f64, Extent2d)> {
+) -> Option<TrimContact> {
     let Side { axis, way, high } = side;
     let d = n.domain();
     let kv = n.knot_vector(axis);
@@ -1428,6 +1462,13 @@ fn trimmed(
         }
         Some(true)
     };
+    // When the far controls already clear the plane at the closed
+    // trim limit, the entire restricted surface lies strictly on one
+    // side. There is no common point requiring a boundary lift. Equality
+    // and inconclusive intervals still need the strip and its full proof.
+    if past(a)? {
+        return Some(TrimContact::Apart);
+    }
     // perf: at most 40 short triangles. Only a successful test
     // moves the upper bound. An inconclusive strip proves nothing.
     let mut lo = a;
@@ -1448,13 +1489,14 @@ fn trimmed(
     if !found {
         return None;
     }
-    strip_reach(
+    let (reach, strip) = strip_reach(
         s,
         n,
         axis,
         high,
         (a, hi, Ivl::from(hi).sub_ulp(Ivl::from(a)).hi),
-    )
+    )?;
+    Some(TrimContact::Rim(reach, strip))
 }
 
 /// How far in space a common point of the plane and `n` may lie from `side` of its domain
@@ -1818,14 +1860,37 @@ mod tests {
                     let origin = frame.origin() + z * (h * sense.sign());
                     let plane = Plane::new(Frame::new(origin, normal, Vec3::X).unwrap());
                     let uv = Extent2d::from_bounds(-10., 0., 40., 10.).unwrap();
-                    assert!(axis_reach(&plane, &cylinder, uv).unwrap() < 1e-5);
+                    let (reach, strip) = axis_reach(&plane, &cylinder, uv).unwrap();
+                    assert!(reach < 1e-5);
+                    assert_eq!(strip.x_interval(), uv.x_interval());
+                    assert!(strip.y_min() <= h && h <= strip.y_max());
+                    assert!(strip.y_max() - strip.y_min() < 1e-5);
                     let beyond = Extent2d::from_bounds(-10., -1e-4, 40., 10.0001).unwrap();
-                    assert!(axis_reach(&plane, &cylinder, beyond).unwrap() > 9.99e-5);
+                    assert!(axis_reach(&plane, &cylinder, beyond).unwrap().0 > 9.99e-5);
                     let tilted =
                         Plane::new(Frame::new(origin, z + Vec3::X * 0.2, Vec3::Y).unwrap());
-                    assert!(axis_reach(&tilted, &cylinder, uv).unwrap() > 0.99);
+                    assert!(axis_reach(&tilted, &cylinder, uv).unwrap().0 > 0.99);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generator_strip_follows_the_whole_trip_to_the_end() {
+        let wall = Extent2d::from_bounds(-2., 3., 12., 13.).unwrap();
+        for (lo, hi, start, end) in [
+            (3., 3., 3., 3.),
+            (2., 4., 3., 4.),
+            (4., 5., 3., 5.),
+            (10., 11., 10., 13.),
+            (12., 14., 12., 13.),
+            (13., 13., 13., 13.),
+            (2., 14., 3., 13.),
+        ] {
+            let (travel, strip) = end_strip(wall, Ivl::new(lo, hi), Ivl::from(1.)).unwrap();
+            assert!(travel >= end - start);
+            assert_eq!(strip.x_interval(), wall.x_interval());
+            assert_eq!((strip.y_min(), strip.y_max()), (start, end));
         }
     }
 
@@ -2003,6 +2068,9 @@ mod tests {
                 assert!(!check(0.45, true));
                 assert!(!check(0.5, false));
                 assert_eq!(check(0.5, true), !dips);
+                // Beyond the first contact, only the monotone patch
+                // is separated. The other crosses again inside the trim.
+                assert_eq!(check(0.55, false), !dips);
             }
         }
     }

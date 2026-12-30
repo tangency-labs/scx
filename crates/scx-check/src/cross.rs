@@ -3322,14 +3322,13 @@ fn pair<'n, 'b: 'n>(
         } else {
             side::axial_rim(faces, [ea, eb])
         };
-        if let Some((k, reach)) = at_rim
-            && let (Some(&face), Some(&uv), Some(&acc)) =
-                (faces.get(k), [ea, eb].get(k), accs_mm.get(k))
+        if let Some((k, reach, strip)) = at_rim
+            && let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k))
         {
             let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
             if room >= 0. {
                 match ruling::scan(budget, stop, |share| {
-                    side::boundary_within(face, uv, acc, zone, room, share).then_some(())
+                    side::boundary_within(face, strip, acc, zone, room, share).then_some(())
                 }) {
                     Ok(true) => return Ok(()),
                     Ok(false) => {}
