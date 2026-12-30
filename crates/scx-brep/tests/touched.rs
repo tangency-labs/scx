@@ -571,7 +571,7 @@ fn scheduled_long_spline_rims_keep_the_first_bad_use_in_walk_order() {
                 same_boxes(&x, &y, "split spline cap");
             }
             (true, Err(FinishCause::Geometry(x)), Err(FinishCause::Geometry(y))) => {
-                assert_eq!(x, y)
+                assert_eq!(x, y);
             }
             (_, x, y) => panic!("unexpected results {:?}, {:?}", x.err(), y.err()),
         }
