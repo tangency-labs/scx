@@ -285,7 +285,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-make`](api/scx-make.md) | 10 | Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role. | 593 |
 | [`scx-fabrication`](api/scx-fabrication.md) | 11 | Fabrication features: the cuts that let parts made separately fit together. This crate is the home of the fabrication family (FC1). Tab and slot and other joints land here later. | 36 |
 | [`scx-frames`](api/scx-frames.md) | 11 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`); plates over a joint of members (PF5076, `joint_plate`, `joint_lines`) and what an end plate asks of the wall behind it (`end_plate`). | 202 |
-| [`scx-local`](api/scx-local.md) | 11 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 284 |
+| [`scx-local`](api/scx-local.md) | 11 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 285 |
 | [`scx-mesh`](api/scx-mesh.md) | 11 | Triangle meshes (research 78 §3, task ME1). | 123 |
 | [`scx-prismatic`](api/scx-prismatic.md) | 11 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 76 |
 | [`scx-repair`](api/scx-repair.md) | 11 | Certified repair of bodies (research 75, tasks RP1-RP8): `heal` with items per defect, `sew` within a gap, `patch_holes`, `rebuild_analytic`, and `repair`'s list of steps; none needing Booleans. | 73 |
@@ -299,7 +299,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-surfacing`](api/scx-surfacing.md) | 12 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 85 |
 | [`scx-cadir`](api/scx-cadir.md) | 13 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 32 |
 | [`scx-iges`](api/scx-iges.md) | 13 | IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the pin's `iges_out.rs` and `iges_in.rs`). | 33 |
-| [`scx-offset`](api/scx-offset.md) | 13 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 79 |
+| [`scx-offset`](api/scx-offset.md) | 13 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 83 |
 | [`scx-qif`](api/scx-qif.md) | 13 | QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured. | 122 |
 | [`scx-gears-scx`](api/scx-gears-scx.md) | 14 | scx as the kernel of `scx-gears`: `Scx` implements `scx_gears::Kernel` over scx's bodies and operations (ruling D49, 12-17; research 107 §9.6 step 2). | 2 |
 | [`scx-plastic`](api/scx-plastic.md) | 14 | Plastic-part features: emboss and raised lips (research 86 §3, task FE5; research 88 PT27 and PT38; research 89). | 34 |

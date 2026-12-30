@@ -116,7 +116,8 @@ pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
 pub use sheets::{
-    DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, Rail, SheetFace, offset_sheets,
+    DefectCause, EdgeImage, NotJoined, OffsetSheets, OffsetSheetsError, Rail, SheetCorners,
+    SheetFace, offset_sheets, offset_sheets_with,
 };
 pub use shell::{Shelled, offset_sheet, shell};
 pub use surface::{Route, SurfaceOffset, offset_surface};

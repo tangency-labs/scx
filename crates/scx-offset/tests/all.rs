@@ -156,6 +156,7 @@ mod offset_run_rounds;
 mod offset_runaway_fit;
 mod offset_section;
 mod offset_sheets;
+mod offset_sheets_extended;
 mod offset_shell;
 mod offset_smooth;
 mod offset_split_corner;

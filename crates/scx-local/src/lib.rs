@@ -130,6 +130,7 @@ pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, loc
 pub use extend::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, Measure, MeetRefusal,
     MeetUnsupported, extend_each_other, extend_sheet, extend_sheet_to_cut, mate_sheet_edge,
+    mate_sheet_edges,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};

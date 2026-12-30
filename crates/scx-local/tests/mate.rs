@@ -44,7 +44,9 @@ use common::{
 };
 use scx_brep::Brep;
 use scx_brep::op::{Done, PlainCx};
-use scx_local::{ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge};
+use scx_local::{
+    ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge, mate_sheet_edges,
+};
 use scx_make::sheet;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -438,4 +440,42 @@ fn a_blend_sheet_s_end_mates_with_a_plane() {
     assert_eq!(class(&made.body), scx_check::Class::Sheet);
     let got = total_area(&made.body);
     assert!(rel(got, core::f64::consts::PI * 5.5) < 1e-6, "{got}");
+}
+
+/// Edges of one sheet moved at once ([`mate_sheet_edges`]): three sides of the square with a corner
+/// between each two, and the two arcs of a disc onto a wider cylinder, which run on into each
+/// other. Truth: closed form.
+#[test]
+fn edges_that_share_corners_move_together() {
+    let b = square();
+    let (right, top, left) = (
+        edge_through(&b, [10.0, 5.0, 0.0]),
+        edge_through(&b, [5.0, 10.0, 0.0]),
+        edge_through(&b, [0.0, 5.0, 0.0]),
+    );
+    let onto = [
+        (right, &plane([13.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+        (top, &plane([0.0, 8.0, 0.0], [0.0, 1.0, 0.0])),
+        (left, &plane([-2.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+    ];
+    let made = with_cx(|cx| mate_sheet_edges(&b, &onto, cx)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(rel(total_area(&made.body), 15.0 * 8.0) < 1e-12);
+
+    let p = Point2::new;
+    let half = |a, b| Segment::arc(p(0.0, 0.0), a, b, Sense::Forward);
+    let (e, w) = (p(5.0, 0.0), p(-5.0, 0.0));
+    let r = Region::new(vec![half(e, w), half(w, e)], Vec::new(), doc().resolution()).unwrap();
+    let disc = sheet(&[r], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let arcs = [[0.0, 5.0, 0.0], [0.0, -5.0, 0.0]].map(|at| edge_through(&disc, at));
+    let wide = Surface::Cylinder(Cylinder::new(plain(), mm(7.0), Sense::Forward).unwrap());
+    let both = arcs.map(|e| (e, &wide));
+    let made = with_cx(|cx| mate_sheet_edges(&disc, &both, cx)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(rel(total_area(&made.body), 49.0 * core::f64::consts::PI) < 1e-12);
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+
+    let none = with_cx(|cx| mate_sheet_edges(&b, &[], cx)).err();
+    let none_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NoEdges));
+    assert_eq!(none, Some(none_named));
 }

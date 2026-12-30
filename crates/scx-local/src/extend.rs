@@ -131,7 +131,9 @@
 //! edge's middle; only hits on that piece count. The face may shrink as well as grow: each
 //! neighbour is first cut back on its own curve where it crosses the surface between its
 //! ends (the nearest crossing to the moved corner), and only then followed forward as above.
-//! A corner already on the surface stays. The face's surface is one of the analytic kinds
+//! A corner already on the surface stays. [`mate_sheet_edges`] moves several edges at once, each
+//! onto a surface of its own: a corner between two of them is where their new curves meet.
+//! The face's surface is one of the analytic kinds
 //! above (its continuation is itself), or the NURBS surface of a one-face sheet that is its
 //! whole box, the edge one side of it: that face takes the pin's own route, its surface
 //! extended ruled past every side and its neighbours run on along their isos (`mate_net`,
@@ -614,27 +616,45 @@ pub fn mate_sheet_edge(
     mating: &Surface,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
+    mate_sheet_edges(sheet, &[(edge, mating)], cx)
+}
+
+/// Several of `sheet`'s boundary edges moved at once, each onto its own surface, as
+/// [`mate_sheet_edge`] moves one. Two of them that share a corner meet anew where their new curves
+/// do, so an edge that can't be moved without the one beside it is: two arcs of one rim, or a line
+/// that runs smoothly into an arc.
+///
+/// # Errors
+///
+/// As [`mate_sheet_edge`]; [`ExtendRefusal::NoEdges`] for no edge, and
+/// [`ExtendUnsupported::NotSide`] for more than one edge of a face on a NURBS surface or of a sheet
+/// of one procedural face.
+pub fn mate_sheet_edges(
+    sheet: &Brep,
+    onto: &[(EdgeId, &Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
     let res = cx.doc.resolution();
     if sheet.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
     }
-    let e = sheet.edge(edge).ok_or(ExtendRefusal::NoEdge(edge))?;
-    if e.fins().len() != 1 {
-        return Err(ExtendRefusal::NotBoundary(edge).into());
+    let mut on_net = one_procedural(sheet);
+    for &(edge, _) in onto {
+        let e = sheet.edge(edge).ok_or(ExtendRefusal::NoEdge(edge))?;
+        let (Some(fin), 1) = (e.fins().next(), e.fins().len()) else {
+            return Err(ExtendRefusal::NotBoundary(edge).into());
+        };
+        let f = sheet
+            .face(fin.face)
+            .ok_or_else(|| absent(fin.face.into()))?;
+        on_net = on_net || matches!(f.surface(), Surface::Nurbs(_));
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let face = e
-        .fins()
-        .next()
-        .ok_or(ExtendRefusal::NotBoundary(edge))?
-        .face;
-    let on_net = matches!(
-        sheet
-            .face(face)
-            .ok_or_else(|| absent(face.into()))?
-            .surface(),
-        Surface::Nurbs(_)
-    ) || one_procedural(sheet);
+    let mating: BTreeMap<EdgeId, Surface> = onto.iter().map(|&(e, s)| (e, s.clone())).collect();
+    let picked: BTreeSet<EdgeId> = mating.keys().copied().collect();
+    if picked.is_empty() {
+        return Err(ExtendRefusal::NoEdges.into());
+    }
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let mut x = Grow::new(
@@ -643,20 +663,26 @@ pub fn mate_sheet_edge(
         &mut budget,
         cx.stop,
         0.0,
-        Some(mating.clone()),
+        Some(mating),
         Measure::AllAlong,
     );
     let plan = if on_net {
+        let edge = one_pick(&picked)?;
+        let &(_, mating) = onto.first().ok_or(ExtendRefusal::NoEdges)?;
+        let fin = sheet.edge(edge).and_then(|e| e.fins().next());
+        let face = fin.ok_or(ExtendRefusal::NotBoundary(edge))?.face;
         x.mated_net(edge, face, mating)?
     } else {
-        // The work box reaches past the farther corner's distance from the surface.
-        for v in e.ends() {
-            let p = sheet.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-            let (_, dist) = x.work.foot(mating, p)?;
-            x.d = x.d.max(dist);
+        // The work box reaches past the farthest corner's distance from its edge's surface.
+        for &(edge, mating) in onto {
+            for v in sheet.edge(edge).ok_or_else(|| absent(edge.into()))?.ends() {
+                let p = sheet.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                let (_, dist) = x.work.foot(mating, p)?;
+                x.d = x.d.max(dist);
+            }
         }
         x.corners = x.corners()?;
-        x.plan(BTreeSet::from([edge]), cx.settings.proofs)?
+        x.plan(picked, cx.settings.proofs)?
     };
     let calls = x.work.calls;
     let owed = x.take_owed();
@@ -687,9 +713,9 @@ struct Grow<'a, 'b> {
     /// Edges moved by their own distance rather than `d`: a plane leg's edge beside a grown
     /// NURBS face, moved through the corner the face's seam runs on to ([`Grow::nurbs`]).
     through: BTreeMap<EdgeId, f64>,
-    /// The surface a mate moves the edges onto ([`mate_sheet_edge`]); `None` for an
+    /// The surface a mate moves each picked edge onto ([`mate_sheet_edges`]); `None` for an
     /// extension.
-    mating: Option<Surface>,
+    mating: Option<BTreeMap<EdgeId, Surface>>,
     /// The retries taken (a surface grown by a shorter ask, RD4), each with the face it grew:
     /// noted on the operation when it finishes (`Scratch::owe`).
     owed: Vec<Owing>,
@@ -999,7 +1025,7 @@ impl<'a, 'b> Grow<'a, 'b> {
         budget: &'b mut Budget,
         stop: &'b Stop,
         d: f64,
-        mating: Option<Surface>,
+        mating: Option<BTreeMap<EdgeId, Surface>>,
         measure: Measure,
     ) -> Self {
         Self {
@@ -1144,9 +1170,12 @@ impl Grow<'_, '_> {
                 if !seam {
                     continue;
                 }
-                if self.mating.is_some() {
+                if let Some(mating) = &mut self.mating {
+                    // onto the surface of the edge it goes on from
+                    let onto = mating.get(&e).ok_or_else(|| absent(e.into()))?.clone();
                     for n in boundary {
                         if picked.insert(n) {
+                            mating.insert(n, onto.clone());
                             queue.push(n);
                         }
                     }
@@ -1214,8 +1243,11 @@ impl Grow<'_, '_> {
             if faces.insert(face) {
                 self.lo1(face)?;
             }
-            let m = match self.mating.clone() {
-                Some(mating) => self.mated(e, face, mating)?,
+            let m = match &self.mating {
+                Some(mating) => {
+                    let onto = mating.get(&e).ok_or_else(|| absent(e.into()))?.clone();
+                    self.mated(e, face, onto)?
+                }
                 None => self.wall(e, face)?,
             };
             moved.insert(e, m);
@@ -1826,10 +1858,15 @@ impl Grow<'_, '_> {
         if let Some(side) = free {
             return self.run_free(v, side, picked, moved);
         }
-        // A mated corner already on the surface stays.
-        if let Some(mating) = self.mating.clone() {
-            let (_, dist) = self.work.foot(&mating, old)?;
-            if dist <= self.work.tol {
+        // A mated corner already on the surface of each picked edge there stays.
+        if self.mating.is_some() {
+            let mut stays = true;
+            for e in vx.edges().map(scx_brep::Edge::id) {
+                if let Some(m) = moved.get(&e) {
+                    stays = stays && self.work.foot(&m.wall, old)?.1 <= self.work.tol;
+                }
+            }
+            if stays {
                 return Ok(End::Moves(old));
             }
         }
@@ -1913,6 +1950,16 @@ impl Grow<'_, '_> {
             // Two picked edges meet where one's new curve crosses the other's wall.
             (&[a, b], &[], &[]) => {
                 let c = wall_of(a)?.curve.clone();
+                // Two mated edges that run on into each other smoothly, or along one curve, touch
+                // and don't cross: they meet beside the old corner, where both curves pass.
+                if self.mating.is_some() {
+                    let d = wall_of(b)?.curve.clone();
+                    let (on_c, on_d) = (self.foot_of(&c, old)?, self.foot_of(&d, old)?);
+                    let (p, q) = (c.point(on_c), d.point(on_d));
+                    if p.distance(q) <= self.work.tol {
+                        return Ok(End::Moves(p));
+                    }
+                }
                 let w = wall_of(b)?.wall.clone();
                 let corners = self.corners;
                 // Looked for from where a turn takes the corner: past a quarter turn the
