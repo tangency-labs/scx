@@ -2635,8 +2635,8 @@ fn is_point(s: &PatchSide, zone: f64) -> bool {
 
 /// Whether each of the loop's `sides` is run as it is given (`true`) or the other way, as the
 /// patch maker chains them (`scx_make::coons`): the first runs towards an end of the second,
-/// each next one on from where the one before it ends. `None` where an end meets nothing within
-/// the `zone` (the loop does not close).
+/// each next one on from where the one before it ends, and the last ends where the first starts.
+/// `None` where an end meets nothing within the `zone` (the loop does not close).
 fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
     let ends = |s: &PatchSide| {
         [
@@ -2651,7 +2651,7 @@ fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
     if !first_runs && near(a0) > zone {
         return None;
     }
-    let mut prev = if first_runs { a1 } else { a0 };
+    let (start, mut prev) = if first_runs { (a0, a1) } else { (a1, a0) };
     let mut runs = [first_runs; 4];
     for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
         let [p, q] = ends(s);
@@ -2663,7 +2663,7 @@ fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
             return None;
         }
     }
-    Some(runs)
+    (prev.distance(start) <= zone).then_some(runs)
 }
 
 /// A network with a first or last curve held G1 or G2 (`scx_make::gordon_across`, row
