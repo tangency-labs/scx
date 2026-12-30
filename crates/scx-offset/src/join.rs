@@ -743,6 +743,18 @@ fn looked(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    // A wall that passes several folds of a roof or a floor beside it passes them one by one, each by all that
+    // follows (row `PF11636`, `crate::planar::folds`). Read first: what closes on the way does not close on the
+    // body as given.
+    // perf: every offset of a body of planes reads the corners of the moved faces.
+    if join == Join::Extend && matches!(offsetting, Offsetting::Faces) {
+        let read = budget.used();
+        let first = crate::planar::folds::first(body, asks, budget, cx.stop);
+        cx.scratch.note_charged(budget.used() - read);
+        if let Some(at) = first? {
+            return crate::planar::folds::parted(body, asks, at, budget, cx).map(Gated::unpassed);
+        }
+    }
     // A hole through a round that follows the move is filled, the move made without it, and the
     // hole drilled again (the pin's #37621, `crate::bend_holes`).
     if join == Join::Extend

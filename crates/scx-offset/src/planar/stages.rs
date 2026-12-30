@@ -80,7 +80,7 @@ pub(super) enum Split {
 
 /// Contacts nearer than the zone are one, and ones this many zones apart leave room for a split:
 /// what the split leaves on either side is then several zones wide.
-const APART: f64 = 16.0;
+pub(super) const APART: f64 = 16.0;
 /// Where between two contacts the move is split. Anywhere will do; a plain fraction would meet
 /// other faces of a body of round measures.
 pub(crate) const BETWEEN: f64 = 0.618;

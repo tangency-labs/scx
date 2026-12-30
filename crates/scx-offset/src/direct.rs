@@ -1777,6 +1777,20 @@ fn walked(
     walked
 }
 
+/// Whether the wall that `asks` moves passes several folds of a roof or a floor beside it
+/// (`crate::planar::folds`), the reading charged as [`walked`]'s is.
+fn several_folds(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    remaining: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let used = remaining.used();
+    let first = crate::planar::folds::first(body, asks, remaining, cx.stop);
+    cx.scratch.note_charged(remaining.used() - used);
+    Ok(first?.is_some())
+}
+
 /// [`construct`], where no two flats of a bar are known to part.
 fn without_corners(
     body: &Brep,
@@ -1855,10 +1869,12 @@ fn without_corners(
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
-    // And so does a move that closes a flat face between others moved with it (row `PF10121`).
+    // And so does a move that closes a flat face between others moved with it (row `PF10121`), and a
+    // wall that passes several folds of a roof or a floor beside it (row `PF11636`).
     if let Some(asks) = levels(body, faces, request)
         && (walked(body, &asks, hairs, remaining, cx)?
-            || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
+            || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some()
+            || several_folds(body, &asks, remaining, cx)?)
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
@@ -2555,6 +2571,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let go = scx_num::budget::Stop::new();
     let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
     assert!(nothing.unwrap().shut.is_empty());
+    // And for the folds of a roof beside it, of which it passes none.
+    let folds = crate::planar::folds::first(&cut, &asks, &mut walk, &go);
+    assert!(folds.unwrap().is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
