@@ -617,6 +617,7 @@ fn boss(
         body,
         support,
         (which, &rim, true),
+        None,
         asked,
         foot,
         how,

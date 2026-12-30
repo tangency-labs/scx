@@ -7519,7 +7519,21 @@ fn blend_unstepped(
     };
     if let Some(kept) = kept {
         return on_the_rest(left, read, cx, |cx| {
-            crate::keep_features::blend_kept(body, asks, &kept, opts, cx)
+            if !kept.may_leave_beside() {
+                return crate::keep_features::blend_kept(body, asks, &kept, opts, cx);
+            }
+            // a cut with a boss across its mouth, where it is not kept after all: the blend as it is
+            // with the two on the body, where the fill does not go over the mouth
+            let mark = cx.scratch.owed_mark();
+            match crate::keep_features::blend_kept(body, asks, &kept, opts, cx) {
+                Err(e) if !crate::carry_on::stops(e.kind()) => {}
+                done => return done,
+            }
+            drop(cx.scratch.take_owed(mark));
+            match kept.without_beside() {
+                Some(rest) => crate::keep_features::blend_kept(body, asks, &rest, opts, cx),
+                None => blend_unsplit(body, asks, clean, opts, earlier, cx),
+            }
         });
     }
     if let Some(still) = still {

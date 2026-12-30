@@ -46,6 +46,7 @@ mod blend_ends;
 mod blend_under_plate;
 mod blob_rim_knots;
 mod bore_across_corner;
+mod boss_across_hole;
 mod boss_chamfer_position;
 mod boss_drawn_longer;
 mod boss_foot_cut;
