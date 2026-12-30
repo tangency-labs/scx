@@ -209,3 +209,6 @@ impl Cached {
         result
     }
 }
+
+mod chart;
+pub(crate) use chart::Chart;

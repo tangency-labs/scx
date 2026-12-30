@@ -1308,6 +1308,270 @@ mod major_tests {
         }
     }
 }
+// On an isoparametric end of a rational quadratic strip the normal
+// numerator restricts to the corresponding final Bernstein column.
+// Each coefficient has a strictly positive scale. Certify the same
+// open half-space for all of them, including both one-sided limits at
+// a knot. At a stationary corner a missing coefficient requires
+// proof from the trim that only an edge endpoint can reach it.
+pub(crate) fn boundary(
+    first_only_at_end: bool,
+    n: &NurbsSurface<3>,
+    side: scx_nurbs_surface::Boundary,
+    low: f64,
+    high: f64,
+    meets: impl Fn(X) -> bool,
+    budget: &mut Budget,
+) -> Option<()> {
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    if !std::ptr::eq(n, n.formula()) {
+        return None;
+    }
+    // The exact chart operations transpose or reverse both stored
+    // representations. The varying parameter and its range do not
+    // change. Each axis exchange or reversal flips the normal sign.
+    let other;
+    let (n, sign) = match side {
+        VMax => (n, 1.),
+        VMin | UMax | UMin => {
+            let size = n.points().points().len() as u64;
+            budget
+                .charge(if matches!(side, UMin) {
+                    size.saturating_mul(2)
+                } else {
+                    size
+                })
+                .ok()?;
+            let (value, sgn) = match side {
+                UMin => (n.swapped().reversed(V), 1.),
+                UMax => (n.swapped(), -1.),
+                VMin => (n.reversed(V), -1.),
+                VMax => return None,
+            };
+            other = value;
+            (&other, sgn)
+        }
+    };
+    let d = n.degree(U);
+    let len = n.points().nrows();
+    let k = n.knots(U);
+    if !std::ptr::eq(n, n.formula())
+        || n.weights().is_none()
+        || n.period(U).is_some()
+        || n.period(V).is_some()
+        || !n.knot_vector(U).is_clamped()
+        || !n.knot_vector(V).is_clamped()
+        || n.degree(V) != 2
+        || n.points().ncols() != 3
+        || !(1..=16).contains(&d)
+        || !(*k.get(d)? <= low && low <= high && high <= *k.get(len)?)
+        || !k
+            .get(1..k.len() - 1)?
+            .windows(d + 1)
+            .all(|p| p.first() < p.last())
+    {
+        return None;
+    }
+    budget.charge(len as u64).ok()?;
+    let mut seen = false;
+    for i in d..len {
+        let (start, end) = (*k.get(i)?, *k.get(i + 1)?);
+        if start == end || end < low || start > high {
+            continue;
+        }
+        let mut check = |form| {
+            let rows = net(n, i, budget, form, true)?;
+            // tensor() omits exactly the (0,5) coefficient when
+            // the first two poles agree in both representations
+            // and weights. swap_remove moves the *last* coefficient
+            // to (0,5), so the same stride visits all other terms.
+            // Away from u=0, the remaining Bernstein factors have
+            // positive sum. At u=0 the one-sided direction is that
+            // of the first remaining term, checked strictly below.
+            let regular = rows.len() == 18 * d;
+            let limit = first_only_at_end && i == d && low == start && rows.len() + 1 == 18 * d;
+            ((regular || limit)
+                && rows
+                    .into_iter()
+                    .skip(5)
+                    .step_by(6)
+                    .all(|p| meets(if sign > 0. { p } else { -p })))
+            .then_some(())
+        };
+        check(Form::Both).or_else(|| {
+            check(Form::Stored)?;
+            check(Form::Euclidean)
+        })?;
+        seen = true;
+    }
+    seen.then_some(())
+}
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    use scx_nurbs_surface::Net;
+
+    fn patch(reverse: bool, stall: bool, offset: f64) -> NurbsSurface<3> {
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..5 {
+            for j in 0..3 {
+                let x = if stall && i == 1 && j == 2 {
+                    0
+                } else if reverse && i > 2 {
+                    4 - i
+                } else {
+                    i
+                };
+                points.push([
+                    offset + f64::from(x),
+                    3. * offset + f64::from(j),
+                    -2. * offset,
+                ]);
+                weights.push(1. + f64::from(i) * 0.03125 + f64::from(j) * 0.05);
+            }
+        }
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 2., 2.]).unwrap(),
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            Net::new(5, 3, points).unwrap(),
+            Some(Net::new(5, 3, weights).unwrap()),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn both_limits_must_part_on_the_same_side_even_at_one_trim_endpoint() {
+        for shift in [0., 693000., -220500.] {
+            for reverse in [false, true] {
+                let n = patch(reverse, false, shift);
+                let test = |a, b| {
+                    boundary(
+                        false,
+                        &n,
+                        VMax,
+                        a,
+                        b,
+                        |p| p.z.lo > 0.,
+                        &mut Budget::unlimited(),
+                    )
+                    .is_some()
+                };
+                assert!(test(0., 1f64.next_down()));
+                assert_eq!(test(0., 1.), !reverse);
+                assert_eq!(test(0., 2.), !reverse);
+                assert!(!test(0., 2f64.next_up()));
+                assert!(
+                    boundary(
+                        false,
+                        &n,
+                        VMax,
+                        0.,
+                        0.9,
+                        |p| p.z.lo > 0.,
+                        &mut Budget::new(2)
+                    )
+                    .is_none()
+                );
+            }
+        }
+    }
+    #[test]
+    fn the_boundary_normal_requires_a_nonzero_first_coefficient() {
+        for shift in [0., 1e5] {
+            let n = patch(false, true, shift);
+            assert!(
+                boundary(
+                    false,
+                    &n,
+                    VMax,
+                    0.,
+                    0.9,
+                    |p| p.z.lo > 0.,
+                    &mut Budget::unlimited()
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_proved_terminal_stall_can_use_the_limit() {
+        for shift in [0., 693000., -220500.] {
+            for reverse in [false, true] {
+                let b = patch(reverse, true, shift);
+                let mut w = b.weights().unwrap().points().to_vec();
+                w[5] = w[2];
+                let n = NurbsSurface::new(
+                    b.knot_vector(U).clone(),
+                    b.knot_vector(V).clone(),
+                    b.points().clone(),
+                    Some(Net::new(5, 3, w).unwrap()),
+                )
+                .unwrap();
+                let test = |open, hi| {
+                    boundary(
+                        open,
+                        &n,
+                        VMax,
+                        0.,
+                        hi,
+                        |p| p.z.lo > 0.,
+                        &mut Budget::unlimited(),
+                    )
+                };
+                assert!(test(false, 0.9).is_none());
+                assert!(test(true, 0.9).is_some());
+                assert_eq!(test(true, 1.).is_some(), !reverse);
+                assert!(
+                    boundary(
+                        true,
+                        &n,
+                        VMax,
+                        0.,
+                        0.9,
+                        |p| p.z.hi < 0.,
+                        &mut Budget::unlimited()
+                    )
+                    .is_none()
+                );
+                assert!(
+                    boundary(
+                        true,
+                        &n,
+                        VMax,
+                        0.,
+                        0.9,
+                        |p| p.z.lo > 0.,
+                        &mut Budget::new(1)
+                    )
+                    .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn exact_axis_changes_preserve_and_reverse_the_normal_as_expected() {
+        let n = patch(false, false, 630000.);
+        for (m, side, pos) in [
+            (n.clone(), VMax, true),
+            (n.swapped(), UMax, false),
+            (n.reversed(V), VMin, false),
+            (n.swapped().reversed(U), UMin, true),
+        ] {
+            for positive in [false, true] {
+                let predicate = |p: X| if positive { p.z.lo > 0. } else { p.z.hi < 0. };
+                assert_eq!(
+                    boundary(false, &m, side, 0., 2., predicate, &mut Budget::unlimited())
+                        .is_some(),
+                    positive == pos
+                );
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod elevation_tests {
     use super::*;

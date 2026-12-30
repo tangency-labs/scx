@@ -35,6 +35,7 @@
 
 mod patches;
 mod sweep;
+pub(crate) use patches::boundary as boundary_normals;
 
 use scx_brep::{Brep, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
