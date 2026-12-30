@@ -45,6 +45,8 @@ pub(crate) struct BodyCells {
     proof: OnceLock<ContractProof>,
     /// The curves its edges' faces meet in ([`Brep::edge_meeting`](crate::Brep::edge_meeting)).
     meetings: Meetings,
+    /// Unseeded projections and analytic recognition on immutable NURBS supports.
+    pub(crate) supports: OnceLock<Box<crate::support_reads::Reads>>,
     /// Where the uses of a face of many are, by the face's slot: filled for a face whose edges ask
     /// for them. Here and not with the face's record, which a caller may copy, write and put into
     /// another body: a finished body's loops stay as they are.
@@ -100,6 +102,7 @@ impl fmt::Debug for BodyCells {
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .field("proof", &self.proof.get().is_some())
             .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
+            .field("supports", &self.supports.get().is_some())
             .field("uses", &self.uses.get().is_some())
             .finish()
     }

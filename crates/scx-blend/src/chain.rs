@@ -1057,7 +1057,7 @@ pub(crate) fn read(
         };
         budget.charge(1)?;
         // a spent budget or a stop is that, not a missing foot
-        let foot = match s.invert(p, None, None, budget, stop) {
+        let foot = match face.invert_support(p, budget, stop) {
             Ok(i) => i.foot().at,
             Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),

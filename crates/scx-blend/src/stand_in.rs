@@ -46,7 +46,7 @@ use crate::retried::Retried;
 
 /// Each face beside an asked edge of `edges` with the analytic surface it stands for (module
 /// docs). Each face is read once. Owes [`scx_num::cert::Owed::PinRetry`] where a
-/// recognition's refusal was read as no quadric ([`surface_stands_for`], RD14).
+/// recognition's refusal was read as no quadric ([`recognition`], RD14).
 ///
 /// # Errors
 ///
@@ -127,7 +127,7 @@ pub(crate) fn stands_for(
         Extent2d::from_bounds(u0, v0, u1, v1)
     });
     match over {
-        Some(over) => surface_stands_for(s, &over, acc, budget, stop),
+        Some(over) => recognition(face.support_stand_in(&over, acc, budget, stop)),
         None => Ok(Retried::clean(None)),
     }
 }
@@ -147,7 +147,7 @@ pub(crate) fn stands_for_whole(
         return Ok(Retried::clean(None));
     };
     if found.value.is_some() && face.uv_box() != Some(cover) {
-        found = surface_stands_for(s, &cover, acc, budget, stop)?;
+        found = recognition(face.support_stand_in(&cover, acc, budget, stop))?;
     }
     // past a bounded end there is no surface: only the loops' rounding is there
     let dom = s.domain();
@@ -174,14 +174,10 @@ pub(crate) fn stands_for_whole(
 /// => {}`), owing [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). The pin propagates its
 /// plane, cylinder and cone recognisers' refusals; scx's one recogniser cannot tell which
 /// kind refused, so every refusal is read as the pin reads the sphere's and the torus's.
-pub(crate) fn surface_stands_for(
-    s: &Surface,
-    over: &Extent2d,
-    acc: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
+fn recognition(
+    result: Result<Option<StandIn>, SurfaceError>,
 ) -> Result<Retried<Option<StandIn>>, PlanError> {
-    match StandIn::of(s, over, acc, budget, stop) {
+    match result {
         Ok(found) => Ok(Retried::clean(found)),
         Err(SurfaceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
@@ -203,6 +199,56 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_surface::Cylinder;
+
+    #[test]
+    fn a_support_read_belongs_to_one_body_and_exact_arguments() {
+        let doc = scx_brep::Document::default();
+        let stop = Stop::new();
+        for bow in [0.0, -2.0] {
+            let block = scx_testkit::bodies::spline_block(
+                (2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+                &[[0.0, 0.0], [8.0, bow], [16.0, 0.0]],
+                12.0,
+                [0.0, 5.0],
+                &doc,
+            )
+            .unwrap();
+            let body = block.draft.finish(&doc).unwrap().0;
+            let face = body.face(block.wall).unwrap();
+            let s = face.surface();
+            assert!(matches!(s, Surface::Nurbs(_)));
+            for u in [0.25, 0.75, 0.25] {
+                let p = s.point(Point2::new(u, 0.5));
+                let mut reference = Budget::unlimited();
+                let expected = s.invert(p, None, None, &mut reference, &stop).unwrap();
+                for _ in 0..2 {
+                    let mut b = Budget::unlimited();
+                    assert_eq!(face.invert_support(p, &mut b, &stop).unwrap(), expected);
+                    assert_eq!(b.used(), reference.used());
+                }
+                let over = Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
+                for within in [acc(), Accuracy::new(Length::from_mm(1e-5)).unwrap()] {
+                    let mut reference = Budget::unlimited();
+                    let expected = StandIn::of(s, &over, within, &mut reference, &stop).unwrap();
+                    for _ in 0..2 {
+                        let mut b = Budget::unlimited();
+                        let got = face.support_stand_in(&over, within, &mut b, &stop).unwrap();
+                        assert_eq!(got, expected);
+                        assert_eq!(b.used(), reference.used());
+                    }
+                }
+            }
+        }
+    }
+    fn surface_stands_for(
+        s: &Surface,
+        over: &Extent2d,
+        acc: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Retried<Option<StandIn>>, PlanError> {
+        recognition(StandIn::of(s, over, acc, budget, stop))
+    }
 
     fn acc() -> Accuracy {
         Accuracy::new(Length::from_mm(1e-6)).unwrap()
