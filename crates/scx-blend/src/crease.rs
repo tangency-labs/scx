@@ -14241,6 +14241,71 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
     (!walls.is_empty()).then_some(walls)
 }
 
+/// Whether the rail of the concave blend of `edge`, in `chain`, runs off the face `f` over a rim the
+/// blend is kept under whole ([`square_rim`]: a wall's dished top), so the crease trim takes it. A
+/// class that refuses every concave blend past its face does not (scx issue 1189).
+///
+/// # Errors
+///
+/// As [`section`].
+pub(crate) fn under_dished_top(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (chain, edge, f): (usize, EdgeId, FaceId),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(false);
+    };
+    let (Some(ask), Bend::Concave) = (asks.get(planned.ask()), planned.bend()) else {
+        return Ok(false);
+    };
+    let (nets, mut flats) = (Nets::default(), Flats::default());
+    let read = section(
+        body,
+        chain,
+        planned.ask(),
+        ask,
+        edge,
+        true,
+        &nets,
+        &mut flats,
+        budget,
+        cx,
+    )?;
+    let (Ok(r), Some(face)) = (read, body.face(f)) else {
+        return Ok(false);
+    };
+    let Some(k) = r.faces.iter().position(|&g| g == f) else {
+        return Ok(false);
+    };
+    if r.turned.is_some() {
+        return Ok(false);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    for u in face.uses() {
+        budget.charge(1)?;
+        let e = u.record().edge;
+        if e == r.edge {
+            continue;
+        }
+        let across = body
+            .edge(e)
+            .and_then(|x| x.fins().map(|x| x.face).find(|&g| g != f));
+        if let Some(g) = across
+            && matches!(
+                square_rim(body, &r, k, (e, g), tol),
+                Some(SquareRim::Wall(_))
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Row `PF5114`: the one wall about the flat face `f` beside `edge`, where every other edge of
 /// the face leads to it: a cylinder about an axis square to the face, its material inside.
 /// Topology and the surfaces' frames only, left at the first edge that leads elsewhere.

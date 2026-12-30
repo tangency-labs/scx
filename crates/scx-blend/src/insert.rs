@@ -22310,7 +22310,22 @@ fn once(
                     }
                     _ => false,
                 };
-                if !plate {
+                // nor of a rail over a wall's dished top, which the trim keeps the blend under (scx
+                // issue 1189)
+                let dished = match overflow {
+                    Overflow::Off { chain, edge, face } if !plate => {
+                        crate::crease::under_dished_top(
+                            body,
+                            plan,
+                            asks,
+                            (chain, edge, face),
+                            budget,
+                            cx,
+                        )?
+                    }
+                    _ => false,
+                };
+                if !plate && !dished {
                     return Err(refused);
                 }
                 drop(cx.scratch.take_owed(judged));
