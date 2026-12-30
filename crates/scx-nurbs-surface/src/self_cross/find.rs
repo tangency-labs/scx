@@ -63,15 +63,64 @@ impl Bounds {
     }
 }
 
+/// The mean of some ways, and the least cosine of any with it. What has no length has no way and is
+/// left out.
+#[derive(Clone, Copy)]
+struct Cone {
+    way: Vec3,
+    least: f64,
+}
+
+impl Cone {
+    fn of(way: Vec3) -> Self {
+        Self {
+            way: way.normalized().map_or(Vec3::ZERO, Vec3::from),
+            least: 1.0,
+        }
+    }
+
+    /// The angle of any way to the mean one is at most its half's own and that half's to it.
+    fn join(self, o: Self) -> Self {
+        let way = (self.way + o.way)
+            .normalized()
+            .map_or(Vec3::ZERO, Vec3::from);
+        let least = [self, o]
+            .into_iter()
+            .filter(|h| h.way != Vec3::ZERO || h.least < 1.0)
+            .map(|h| {
+                let c = h.way.dot(way).clamp(-1.0, 1.0);
+                let s = (1.0 - c * c).sqrt() * (1.0 - h.least * h.least).max(0.0).sqrt();
+                if c > 0.0 && h.least > 0.0 {
+                    c * h.least - s
+                } else {
+                    -1.0
+                }
+            })
+            .fold(1.0, f64::min);
+        Self { way, least }
+    }
+
+    /// Whether no way of the one is one of the other's or against one: more between the two means
+    /// than both reach together.
+    fn clear_of(self, o: Self) -> bool {
+        let reach = |c: Self| (1.0 - c.least * c.least).max(0.0).sqrt();
+        self.least > 0.0
+            && o.least > 0.0
+            && self.way != Vec3::ZERO
+            && o.way != Vec3::ZERO
+            && self.way.dot(o.way).abs() < self.least * o.least - reach(self) * reach(o)
+    }
+}
+
 /// A block of the mesh's cells, `[from, to)` each way, and what it holds.
 #[derive(Clone, Copy)]
 struct Block {
     range: [[usize; 2]; 2],
     bounds: Bounds,
-    /// The mean way its cells face, and the least cosine of any with it; a cell with no area
-    /// faces no way and is left out.
-    faces: Vec3,
-    least: f64,
+    /// The ways its cells face.
+    faces: Cone,
+    /// The ways its lines run, along `u` and along `v`.
+    runs: [Cone; 2],
     /// Its two halves in the list, where it is more than a cell.
     halves: Option<[usize; 2]>,
 }
@@ -103,8 +152,9 @@ pub(super) fn fits(net: &NurbsSurface<3>) -> bool {
         })
 }
 
-/// The pairs of cells of a mesh of `sheet` that cross, the most squarely first.
-pub(super) fn pairs(sheet: &Sheet<'_>, work: &mut Work<'_>) -> Result<Vec<Pair>> {
+/// The pairs of cells of a mesh of `sheet` that cross, the most squarely first. With `round` also
+/// those where the surface comes back on itself round a turn with all of it facing one way.
+pub(super) fn pairs(sheet: &Sheet<'_>, round: bool, work: &mut Work<'_>) -> Result<Vec<Pair>> {
     let Some(mut mesh) = Mesh::new(sheet, work)? else {
         return Ok(Vec::new());
     };
@@ -124,7 +174,8 @@ pub(super) fn pairs(sheet: &Sheet<'_>, work: &mut Work<'_>) -> Result<Vec<Pair>>
         let (Some(&a), Some(&b)) = (mesh.blocks.get(i), mesh.blocks.get(j)) else {
             continue;
         };
-        if a.bounds.apart(b.bounds) || mesh.touch(a, b) && one_way(a, b) {
+        let simple = if round { one_to_one } else { one_way };
+        if a.bounds.apart(b.bounds) || mesh.touch(a, b) && simple(a, b) {
             continue;
         }
         match (a.halves, b.halves) {
@@ -158,14 +209,15 @@ pub(super) fn pairs(sheet: &Sheet<'_>, work: &mut Work<'_>) -> Result<Vec<Pair>>
 
 /// Whether all cells of two blocks face one way, less than a right angle off it. Two such blocks
 /// side by side hold no fold, so what they hold does not come back on itself but round a turn of
-/// a ramp, which is not looked for.
+/// a ramp, which is not looked for: [`one_to_one`] is for that.
 fn one_way(a: Block, b: Block) -> bool {
-    let Some(way) = (a.faces + b.faces).normalized().map(Vec3::from) else {
+    let (a, b) = (a.faces, b.faces);
+    let Some(way) = (a.way + b.way).normalized().map(Vec3::from) else {
         return false;
     };
     // The angle to the common way is at most the block's own and that of its way to it.
-    let within = |x: Block| {
-        let c = x.faces.dot(way).clamp(-1.0, 1.0);
+    let within = |x: Cone| {
+        let c = x.way.dot(way).clamp(-1.0, 1.0);
         let (s, t) = (
             (1.0 - c * c).sqrt(),
             (1.0 - x.least * x.least).max(0.0).sqrt(),
@@ -173,6 +225,15 @@ fn one_way(a: Block, b: Block) -> bool {
         x.least > 0.0 && c > 0.0 && c * x.least - s * t > 0.0
     };
     within(a) && within(b)
+}
+
+/// Whether no two places of two blocks side by side are one point. From one place to another the
+/// surface goes a sum of its lines' ways along `u`, and one along `v`, each within a cone of less
+/// than a right angle about its mean and so not nothing. Where no way of the one is with or against
+/// one of the other the two do not cancel.
+fn one_to_one(a: Block, b: Block) -> bool {
+    let [[u, v], [s, t]] = [a.runs, b.runs];
+    u.join(s).clear_of(v.join(t))
 }
 
 impl<'a> Mesh<'a> {
@@ -290,12 +351,14 @@ impl<'a> Mesh<'a> {
         let made = if wide <= 1 && high <= 1 {
             let [p, q, r, s] = self.corners(range);
             let bounds = Bounds::of([p, q, r, s]);
-            let faces = (r - p).cross(s - q).normalized();
             Block {
                 range,
                 bounds,
-                faces: faces.map_or(Vec3::ZERO, Vec3::from),
-                least: 1.0,
+                faces: Cone::of((r - p).cross(s - q)),
+                runs: [
+                    Cone::of(q - p).join(Cone::of(r - s)),
+                    Cone::of(s - p).join(Cone::of(r - q)),
+                ],
                 halves: None,
             }
         } else {
@@ -313,28 +376,12 @@ impl<'a> Mesh<'a> {
             let (Some(&x), Some(&y)) = (self.blocks.get(i), self.blocks.get(j)) else {
                 return Ok(None);
             };
-            let faces = (x.faces + y.faces)
-                .normalized()
-                .map_or(Vec3::ZERO, Vec3::from);
-            // The angle of any cell to the mean way is at most its half's own and that half's to it.
-            let least = [x, y]
-                .into_iter()
-                .filter(|h| h.faces != Vec3::ZERO || h.least < 1.0)
-                .map(|h| {
-                    let c = h.faces.dot(faces).clamp(-1.0, 1.0);
-                    let s = (1.0 - c * c).sqrt() * (1.0 - h.least * h.least).max(0.0).sqrt();
-                    if c > 0.0 && h.least > 0.0 {
-                        c * h.least - s
-                    } else {
-                        -1.0
-                    }
-                })
-                .fold(1.0, f64::min);
+            let ([a, b], [c, d]) = (x.runs, y.runs);
             Block {
                 range,
                 bounds: x.bounds.join(y.bounds),
-                faces,
-                least,
+                faces: x.faces.join(y.faces),
+                runs: [a.join(c), b.join(d)],
                 halves: Some([i, j]),
             }
         };
@@ -380,7 +427,7 @@ impl<'a> Mesh<'a> {
             return None;
         }
         let size = |b: Block| (b.bounds.1 - b.bounds.0).length();
-        let sine = a.faces.cross(b.faces).length();
+        let sine = a.faces.way.cross(b.faces.way).length();
         Some(Pair {
             cells: [self.cell(a.range)?, self.cell(b.range)?],
             weight: sine * size(a).min(size(b)),

@@ -3,12 +3,15 @@
 //!
 //! **The search** is by samples (`find`): a mesh of the surface, finer where it turns, and the
 //! pairs of its cells that cross. Blocks of cells are passed over where their boxes are apart, or
-//! where they lie side by side and all face one way. A crossing smaller than a cell of the mesh may
-//! be missed, so finding none is no claim that there is none. The mesh, the pairs of blocks read,
-//! the pairs tried and the pieces enclosed for them are all limited by constants; a surface that
-//! reaches a limit gets the same answer as one where nothing is found. One with too many spans for
-//! the mesh is known by its knots, before anything is read ([`NurbsSurface::crosses_itself_anywhere`]
-//! searches it on fewer lines). Everything else is charged to the
+//! where they lie side by side and all face one way. Such a pair may still meet round a turn, as the
+//! two ends of a flat ring cut open that is more than a full turn: only
+//! [`NurbsSurface::crosses_itself_anywhere`] looks for that, and passes over blocks side by side
+//! where no way along `u` in them is with or against one along `v`. A crossing smaller than a cell
+//! of the mesh may be missed, so finding none is no claim that there is none. The mesh, the pairs
+//! of blocks read, the pairs tried and the pieces enclosed for them are all limited by constants; a
+//! surface that reaches a limit gets the same answer as one where nothing is found. One with too
+//! many spans for the mesh is known by its knots, before anything is read
+//! ([`NurbsSurface::crosses_itself_anywhere`] searches it on fewer lines). Everything else is charged to the
 //! caller's budget as it is done, and running out of that is an error, as a stop is.
 //!
 //! **A crossing** is what is proved at a pair (`cross::proved`): one sheet passes through a patch
@@ -135,7 +138,8 @@ impl NurbsSurface<3> {
     /// [`NurbsSurface::crosses_itself`] over all of a surface of any number of spans: where it has
     /// too many for the mesh, the mesh begins with lines spread evenly over the domain, not one on
     /// each knot line, and is finer where the surface turns as ever. The mesh covers the domain, and
-    /// may have no line in a span.
+    /// may have no line in a span. It also finds a surface that comes back through itself round a turn
+    /// with all of it facing one way.
     ///
     /// # Errors
     ///
@@ -185,7 +189,7 @@ impl NurbsSurface<3> {
         };
         let mut best: Option<Crossing> = None;
         let mut proved = 0;
-        for pair in find::pairs(&sheet, work)? {
+        for pair in find::pairs(&sheet, any, work)? {
             let [a, b] = pair.cells;
             if let Some(found) = settled(cross::proved(&sheet, a, b, work))? {
                 proved += 1;

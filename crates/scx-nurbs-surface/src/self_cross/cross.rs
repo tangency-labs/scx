@@ -40,7 +40,10 @@ pub(super) fn proved(
     b: Cell,
     work: &mut Work<'_>,
 ) -> Result<Crossing, Halt> {
-    let [p, q] = meet(s, a, b, work)?;
+    let [p, q] = match settled(meet(s, [a, b], [a, b].map(middle), work))? {
+        Some(met) => met,
+        None => meet(s, [a, b], nearest(s, a, b, work)?, work)?,
+    };
     let reach = [(a, p), (b, q)]
         .into_iter()
         .filter_map(|([u, v], at)| {
@@ -86,10 +89,38 @@ impl Jet {
     }
 }
 
-/// Two places near the middles of `a` and `b` with one image, about.
-fn meet(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2]; 2], Halt> {
-    let start = |c: Cell| c.map(|[lo, hi]| f64::midpoint(lo, hi));
-    let (mut p, mut q) = (start(a), start(b));
+fn middle(c: Cell) -> [f64; 2] {
+    c.map(|[lo, hi]| f64::midpoint(lo, hi))
+}
+
+/// The corners of `a` and `b` that are nearest in space. Where two sheets run into each other at
+/// their borders by far less than a cell, they meet beside these, and from the middles the steps
+/// end at the borders.
+fn nearest(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2]; 2], Halt> {
+    work.step(8 * s.units)?;
+    let corners = |[[u0, u1], [v0, v1]]: Cell| {
+        [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(|at| Some((at, Jet::at(s, at)?.point)))
+    };
+    let others = corners(b);
+    corners(a)
+        .into_iter()
+        .flatten()
+        .flat_map(|(p, x)| {
+            let to = move |(q, y): ([f64; 2], Vec3)| ((x - y).length(), [p, q]);
+            others.into_iter().flatten().map(to)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, at)| at)
+        .ok_or(Halt::Unproved)
+}
+
+/// Two places of the cells `a` and `b` or near them with one image, about, sought from `p` and `q`.
+fn meet(
+    s: &Sheet<'_>,
+    [a, b]: [Cell; 2],
+    [mut p, mut q]: [[f64; 2]; 2],
+    work: &mut Work<'_>,
+) -> Result<[[f64; 2]; 2], Halt> {
     // Each parameter measured by its cell's width.
     let wide = |c: Cell| c.map(|[lo, hi]| hi - lo);
     let (wp, wq) = (wide(a), wide(b));
@@ -152,7 +183,18 @@ fn through(
     let n = at.along[0].cross(at.along[1]).normalized();
     let n = Vec3::from(n.ok_or_else(no)?);
     let along = *other.along.get(k).ok_or_else(no)?;
-    let mut size = 0.5 * reach;
+    // No wider than there is room for: beside a border there may be far less of it than of a cell.
+    let room = |at: [f64; 2], d: Vec3, axis: usize| match (s.domain.get(axis), at.get(axis)) {
+        (Some(&[lo, hi]), Some(&t)) => 0.99 * (t - lo).min(hi - t) * d.length(),
+        _ => 0.0,
+    };
+    let mut size = (0.5 * reach)
+        .min(room(p, at.along[0], 0))
+        .min(room(p, at.along[1], 1))
+        .min(room(q, along, k));
+    if size.is_nan() || size <= 0.0 {
+        return Err(no());
+    }
     for _ in 0..HALVED {
         let h = at.along.map(|d| size / d.length());
         let rows = dual(at.along[0] * h[0], at.along[1] * h[1]).ok_or_else(no)?;
