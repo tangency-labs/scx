@@ -376,7 +376,7 @@ pub(super) fn turned_edges(
 pub(super) fn plan(
     draft: &Draft,
     (face, back): (FaceId, Option<&Surface>),
-    seams: &[SeamEdge],
+    (seams, speeds): (&[SeamEdge], &mut super::SeamSpeeds),
     skip: &[EdgeId],
     res: Resolution,
     budget: &mut Budget,
@@ -392,6 +392,7 @@ pub(super) fn plan(
         back: back.map(|_| res),
         loops: &f.record().loops,
         seams,
+        speeds,
         skip,
         zone: res.zone().mm(),
         owed: Vec::new(),
@@ -548,6 +549,7 @@ struct Reading<'a> {
     back: Option<Resolution>,
     loops: &'a [LoopRecord],
     seams: &'a [SeamEdge],
+    speeds: &'a mut super::SeamSpeeds,
     skip: &'a [EdgeId],
     zone: f64,
     /// What the readings so far owe, each once.
@@ -779,16 +781,18 @@ impl Reading<'_> {
     }
 
     fn read(
-        &self,
+        &mut self,
         seam: &SeamEdge,
         rail: &OnWall<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, SeamError> {
-        seam.piece.meets(rail, budget, stop).map_err(|e| match e {
-            Unread::Exhausted => self.unread(false),
-            Unread::Stopped => self.unread(true),
-        })
+        seam.piece
+            .meets_with(rail, budget, stop, self.speeds)
+            .map_err(|e| match e {
+                Unread::Exhausted => self.unread(false),
+                Unread::Stopped => self.unread(true),
+            })
     }
 
     /// Every place the face's loops meet `seam`, the piece numbered `i`, into `out`.
@@ -1608,7 +1612,15 @@ mod tests {
         let res = Document::default().resolution();
         let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let (a, owed) = plan(&d, (face, None), &seams, &[], res, &mut budget, &stop)?;
+        let (a, owed) = plan(
+            &d,
+            (face, None),
+            (&seams, &mut crate::seam::SeamSpeeds::default()),
+            &[],
+            res,
+            &mut budget,
+            &stop,
+        )?;
         Ok((a.map(|a| a.pieces.iter().map(|p| p.cuts.len()).sum()), owed))
     }
 

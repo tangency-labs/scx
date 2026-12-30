@@ -6757,6 +6757,7 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     let mut cut = false;
     let mut budget = cx.budget();
     let mark = cx.scratch.owed_mark();
+    let mut speeds = scx_brep::seam::SeamSpeeds::default();
     // perf: one read in the chart per edge of each such closed face and seam piece (PF7087)
     for f in faces
         .created
@@ -6764,14 +6765,21 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc, &mut budget, cx.stop)
-            .map_err(|cause| match cause {
-                scx_brep::seam::SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
-                scx_brep::seam::SeamError::Undecided { face, seam, edge } => {
-                    InsertError::SeamUndecided { face, seam, edge }
-                }
-                cause => InsertError::SeamAcross { face: f, cause },
-            })?;
+        let done = scx_brep::seam::cut_across_holes_with(
+            &mut draft,
+            f,
+            cx.doc,
+            &mut budget,
+            cx.stop,
+            &mut speeds,
+        )
+        .map_err(|cause| match cause {
+            scx_brep::seam::SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
+            scx_brep::seam::SeamError::Undecided { face, seam, edge } => {
+                InsertError::SeamUndecided { face, seam, edge }
+            }
+            cause => InsertError::SeamAcross { face: f, cause },
+        })?;
         cut |= done.cut;
         for owed in done.owed {
             cx.scratch.owe(owed, Some(Entity::Face(f)));

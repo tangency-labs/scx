@@ -51,7 +51,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -367,6 +367,126 @@ struct Speed {
     whole: f64,
     /// Along the seam's line, at least: the other partial's part square to this one.
     along: f64,
+    /// Its point enclosure has room to translate (see `WallKey`).
+    portable: bool,
+}
+
+type Boxes = BTreeMap<[u64; 4], Speed>;
+
+/// The input of an analytic wall's partials, except for its placement's origin.
+/// `Axes::at_in` adds the lifted origin with both partials zero. The axes, sense,
+/// sizes, arc domains and direction below therefore give the same partials to
+/// the bit. Only a proved enclosure is shared, never a sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WallKey {
+    kind: u8,
+    across: usize,
+    data: [u64; 10],
+}
+
+impl WallKey {
+    /// Leave room for the point check in `Patch::jet1`, including intermediate
+    /// additions at another origin. In `Axes::at_in` each component of the
+    /// point box contains every sum O + a X + b Y + c Z for the three local
+    /// intervals, independently. If both O and that box are within M in each
+    /// coordinate, every such (a,b,c) has norm at most 2 sqrt(3) M up to
+    /// frame rounding (the axes are unit and square). Each product is then
+    /// below 4 M. Three terms plus another origin within M cannot overflow.
+    /// All arithmetic before those additions is independent of the origin.
+    const ROOM: f64 = f64::MAX / 32.0;
+
+    fn of(wall: &Surface, across: usize) -> Option<Self> {
+        let (kind, frame, sense, a, b, d) = match wall {
+            Surface::Cylinder(s) => (0, s.frame(), s.sense(), s.radius().mm(), 0.0, 0.0),
+            Surface::Cone(s) => (
+                1,
+                s.frame(),
+                s.sense(),
+                s.radius().mm(),
+                s.slope(),
+                s.half_angle(),
+            ),
+            Surface::Sphere(s) => (2, s.frame(), s.sense(), s.radius().mm(), 0.0, 0.0),
+            Surface::Torus(s) => (3, s.frame(), s.sense(), s.major().mm(), s.minor().mm(), 0.0),
+            _ => return None,
+        };
+        let (o, x, z) = (frame.origin(), frame.x(), frame.z());
+        if [o.x, o.y, o.z].iter().any(|a| a.abs() > Self::ROOM) {
+            return None;
+        }
+        let data = [x.x, x.y, x.z, z.x, z.y, z.z, sense.sign(), a, b, d].map(f64::to_bits);
+        Some(Self { kind, across, data })
+    }
+}
+
+/// Scratch for a sequence of [`super::cut_across_holes_with`] calls. Only wall
+/// speeds are kept. Decisions, debts, sampling and budget charges stay local to
+/// each read. Space is bounded independently of the face count.
+#[derive(Debug, Default)]
+pub struct SeamSpeeds {
+    walls: BTreeMap<WallKey, Boxes>,
+}
+
+impl SeamSpeeds {
+    fn boxes(&mut self, wall: &Surface, across: usize) -> Option<&mut Boxes> {
+        const WALLS: usize = 4;
+        let key = WallKey::of(wall, across)?;
+        if self.walls.len() >= WALLS {
+            return self.walls.get_mut(&key);
+        }
+        Some(self.walls.entry(key).or_default())
+    }
+}
+
+/// The same pcurve boxes are walked against several copies of a seam. Share their
+/// speed enclosures within one reading, where the wall, direction and sampling flag
+/// stay the same. Even on a hit the walk takes and pays for exactly the same steps.
+struct Speeds<'a> {
+    piece: &'a SeamPiece,
+    across: usize,
+    sampled: &'a OnceLock<()>,
+    boxes: Mutex<ReadingBoxes<'a>>,
+}
+
+struct ReadingBoxes<'a> {
+    /// A bounded table from earlier readings, for translated analytic walls only.
+    shared: Option<&'a mut Boxes>,
+    /// Stays available on every kind and after the shared table fills.
+    local: Boxes,
+}
+
+impl Speeds<'_> {
+    /// Keep a bounded prefix. A long or highly subdivided curve cannot grow the
+    /// table without bound, and a miss simply reads the wall.
+    const LOCAL: usize = 256;
+    const SHARED: usize = 1024;
+
+    fn over(&self, c: Ivl, w: Ivl) -> Speed {
+        let key = [c.lo, c.hi, w.lo, w.hi].map(f64::to_bits);
+        let mut boxes = self
+            .boxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&speed) = boxes
+            .shared
+            .as_ref()
+            .and_then(|b| b.get(&key))
+            .or_else(|| boxes.local.get(&key))
+        {
+            return speed;
+        }
+        let speed = self.piece.speed(self.across, c, w, self.sampled);
+        if speed.portable
+            && self.sampled.get().is_none()
+            && let Some(shared) = &mut boxes.shared
+            && shared.len() < Self::SHARED
+        {
+            shared.insert(key, speed);
+        } else if boxes.local.len() < Self::LOCAL {
+            boxes.local.insert(key, speed);
+        }
+        speed
+    }
 }
 
 /// How far apart a wall's two ends stand at its cuts.
@@ -1012,6 +1132,7 @@ impl SeamPiece {
         let parts = |k: usize, x: Ivl| self.boxes_read(k, x);
         // The partials' hull over the box: any mean of them over a segment in it is in it too.
         let mut held: Option<[Vec3<Ivl>; 2]> = None;
+        let mut portable = true;
         let mut add = |su: Vec3<Ivl>, sv: Vec3<Ivl>| {
             let hull =
                 |p: Vec3<Ivl>, q: Vec3<Ivl>| Vec3::new(p.x.hull(q.x), p.y.hull(q.y), p.z.hull(q.z));
@@ -1025,8 +1146,17 @@ impl SeamPiece {
                     ((w0, w1), (c0, c1))
                 };
                 let read = Extent2d::from_bounds(u.0, v.0, u.1, v.1).and_then(|uv| {
-                    let first = self.wall.jet1_over(uv).map(|j| [j.su, j.sv]);
-                    first.or_else(|| self.wall.swept_jet_over(uv).map(|j| [j.su, j.sv]))
+                    // Only the first enclosure travels: if it failed, the fallback
+                    // might not be the route taken at a different origin.
+                    let first = self.wall.jet1_over(uv);
+                    portable &= first.is_some_and(|j| {
+                        [j.p.x, j.p.y, j.p.z]
+                            .iter()
+                            .all(|x| x.mag() <= WallKey::ROOM)
+                    });
+                    first
+                        .map(|j| [j.su, j.sv])
+                        .or_else(|| self.wall.swept_jet_over(uv).map(|j| [j.su, j.sv]))
                 });
                 let finite = |d: &Vec3<Ivl>| d.x.is_finite() && d.y.is_finite() && d.z.is_finite();
                 if let Some([su, sv]) = read.filter(|j| j.iter().all(finite)) {
@@ -1054,6 +1184,7 @@ impl SeamPiece {
                 off: Ivl::new(0.0, f64::INFINITY),
                 whole: f64::INFINITY,
                 along: 0.0,
+                portable: false,
             };
         };
         let (c, w) = if across == 0 { (su, sv) } else { (sv, su) };
@@ -1076,6 +1207,7 @@ impl SeamPiece {
             off,
             whole: whole.hi,
             along: square(whole),
+            portable,
         }
     }
 
@@ -1093,6 +1225,16 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, Unread> {
+        self.meets_with(rail, budget, stop, &mut SeamSpeeds::default())
+    }
+
+    pub(super) fn meets_with(
+        &self,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+        memo: &mut SeamSpeeds,
+    ) -> Result<Met, Unread> {
         let gap = rail.gap.value();
         if !(gap.is_finite() && gap >= 0.0) {
             let at = rail.curve.point(rail.over.mid());
@@ -1102,7 +1244,7 @@ impl SeamPiece {
             return Ok(Met::Miss);
         }
         let read = match &self.line {
-            Some(line) => self.meets_line(*line, rail, gap, budget, stop),
+            Some(line) => self.meets_line(*line, rail, gap, budget, stop, memo),
             None => self.meets_slanted(rail, budget, stop),
         };
         match read {
@@ -1132,6 +1274,7 @@ impl SeamPiece {
         gap: f64,
         budget: &mut Budget,
         stop: &Stop,
+        memo: &mut SeamSpeeds,
     ) -> Result<Met, Halt> {
         let at = rail.curve.point(rail.over.mid());
         // The seam's own evidence: the recorded bound where it is one, else it is measured.
@@ -1147,12 +1290,12 @@ impl SeamPiece {
             let proved = whole && proved && owed.is_none();
             found.answer(proved, owed, at, !(whole && known))
         };
-        match self.read(line, rail, Some([gap, own]), budget, stop) {
+        match self.read(line, rail, Some([gap, own]), budget, stop, memo) {
             Ok(read) => Ok(answer(read, true, at)),
             // perf: a curve not decided within its gap is read once more, as its pcurve, for
             // `Undecided::unproved`. That is never given as proved.
             Err(Halt::Undecided(at)) if gap > 0.0 || own > 0.0 => {
-                match self.read(line, rail, Some([0.0; 2]), budget, stop) {
+                match self.read(line, rail, Some([0.0; 2]), budget, stop, memo) {
                     Ok(read) => Ok(answer(read, false, at)),
                     Err(Halt::Undecided(_)) => Err(Halt::Undecided(at)),
                     Err(other) => Err(other),
@@ -1178,7 +1321,7 @@ impl SeamPiece {
         let Some(line) = self.line else {
             return Ok(false);
         };
-        match self.read(line, rail, None, budget, stop) {
+        match self.read(line, rail, None, budget, stop, &mut SeamSpeeds::default()) {
             Ok((Found::Miss, _)) => Ok(true),
             Ok((Found::Contacts(c), _)) => Ok(c.events.is_empty() && c.along.is_empty()),
             Err(Halt::Undecided(_)) => Ok(false),
@@ -1197,6 +1340,7 @@ impl SeamPiece {
         gaps: Option<[f64; 2]>,
         budget: &mut Budget,
         stop: &Stop,
+        memo: &mut SeamSpeeds,
     ) -> Result<(Found, Option<Owed>), Halt> {
         let [gap, own] = gaps.unwrap_or([0.0; 2]);
         let over = rail.over;
@@ -1216,6 +1360,15 @@ impl SeamPiece {
             }
         };
         let mut met = Contacts::NONE;
+        let speeds = Speeds {
+            piece: self,
+            across: line.across,
+            sampled: &sampled,
+            boxes: Mutex::new(ReadingBoxes {
+                local: Boxes::new(),
+                shared: memo.boxes(&self.wall, line.across),
+            }),
+        };
         for turn in first..=last {
             Halt::charge(budget, stop)?;
             let turn = turn as f64;
@@ -1237,7 +1390,7 @@ impl SeamPiece {
                 own,
                 chart: gaps.is_none(),
                 tight: Vec::new(),
-                sampled: &sampled,
+                speeds: &speeds,
             };
             // So many turns off that the seam's line is not told from one its reach away.
             let told = if gaps.is_none() {
@@ -1245,7 +1398,7 @@ impl SeamPiece {
             } else {
                 let ivl = |x: f64| Ivl::from(x);
                 let w = part(rail.pcurve.point(over.mid()), 1 - line.across);
-                let speed = self.speed(line.across, ivl(walk.at), ivl(w), &sampled);
+                let speed = speeds.over(ivl(walk.at), ivl(w));
                 (rounding(walk.at) + slack) * speed.whole <= self.reach
             };
             if !told {
@@ -1724,6 +1877,159 @@ mod tests {
             over(a, b),
             REACH,
         )
+    }
+
+    /// One circuit reads the same stretches against several copies of the line.
+    /// Both ends still have their own side and the walk still pays for each copy.
+    #[test]
+    fn one_turn_keeps_both_ends_and_charges_the_walk() {
+        let piece = seam(0.0, std::f64::consts::PI);
+        let rail = OnWall {
+            curve: &scx_curve::Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            pcurve: &Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap()
+                .into(),
+            over: over(0.0, std::f64::consts::TAU),
+            held: [Some(Stand::End(0)); 2],
+            gap: Bound::Proved(1e-9),
+        };
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let contacts = proved(piece.meets(&rail, &mut budget, &stop));
+        assert!(contacts.events.is_empty() && contacts.along.is_empty());
+        assert_eq!(
+            contacts.ends,
+            [1.0, -1.0].map(|side| Some(EndOn {
+                stand: Stand::End(0),
+                side,
+                on: true,
+            }))
+        );
+        let mut short = Budget::new(budget.used() - 1);
+        assert_eq!(
+            piece.meets(&rail, &mut short, &stop),
+            Err(Unread::Exhausted)
+        );
+        stop.set();
+        assert_eq!(piece.meets(&rail, &mut budget, &stop), Err(Unread::Stopped));
+    }
+
+    #[test]
+    fn only_a_translation_shares_analytic_wall_speeds() {
+        let placed = |p| Frame::new(p, Vec3::new(1.0, 2.0, -3.0), Vec3::X).unwrap();
+        let home = placed(Point3::ORIGIN);
+        let away = placed(Point3::new(6e9, -4e9, 1e9));
+        let huge = placed(Point3::new(f64::MAX, 0.0, 0.0));
+        let walls = |f, s, r| -> [Surface; 4] {
+            let r = Length::from_mm(r);
+            [
+                Cylinder::new(f, r, s).unwrap().into(),
+                scx_surface::Cone::new(f, r, 0.35, s).unwrap().into(),
+                Sphere::new(f, r, s).unwrap().into(),
+                scx_surface::Torus::new(f, r, Length::from_mm(0.5), s)
+                    .unwrap()
+                    .into(),
+            ]
+        };
+        let uv = Extent2d::from_bounds(0.2, 0.1, 0.4, 0.3).unwrap();
+        let partials = |w: &Surface| {
+            let j = w.jet1_over(uv).unwrap();
+            [j.su, j.sv].map(|v| [v.x, v.y, v.z].map(|q| [q.lo.to_bits(), q.hi.to_bits()]))
+        };
+        let keys = |f, s, r, k| walls(f, s, r).map(|w| WallKey::of(&w, k));
+        let a = keys(home, Sense::Forward, 2.0, 0);
+        assert!(a.iter().all(Option::is_some));
+        assert_eq!(a, keys(away, Sense::Forward, 2.0, 0));
+        assert_eq!(
+            walls(home, Sense::Forward, 2.0).each_ref().map(partials),
+            walls(away, Sense::Forward, 2.0).each_ref().map(partials)
+        );
+        for other in [
+            keys(home.half_turn_about_x(), Sense::Forward, 2.0, 0),
+            keys(home, Sense::Reversed, 2.0, 0),
+            keys(home, Sense::Forward, 2.0_f64.next_up(), 0),
+            keys(home, Sense::Forward, 2.0, 1),
+            keys(huge, Sense::Forward, 2.0, 0),
+        ] {
+            assert!(a.iter().zip(other).all(|(&x, y)| x != y));
+        }
+    }
+
+    #[test]
+    fn extreme_heights_never_supply_speeds_to_another_placement() {
+        let piece = seam(0.0, 1.0);
+        let mut memo = SeamSpeeds::default();
+        let sampled = OnceLock::new();
+        let c = Ivl::from(0.125);
+        let w = Ivl::from(f64::MAX / 2.0);
+        let speeds = Speeds {
+            piece: &piece,
+            across: 0,
+            sampled: &sampled,
+            boxes: Mutex::new(ReadingBoxes {
+                local: Boxes::new(),
+                shared: memo.boxes(&piece.wall, 0),
+            }),
+        };
+        let speed = speeds.over(c, w);
+        assert!(speed.whole.is_finite() && !speed.portable);
+        assert!(sampled.get().is_none());
+        assert!(memo.walls.values().all(Boxes::is_empty));
+    }
+
+    #[test]
+    fn translated_circuit_keeps_contacts_budget_and_stop() {
+        let read = |z: f64, memo: &mut SeamSpeeds, budget: &mut Budget, stop: &Stop| {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let wall = Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+            let piece = SeamPiece::new(
+                &wall.into(),
+                &Line::new(Point3::new(1.0, 0.0, z), Vec3::Z).unwrap().into(),
+                exact(
+                    &Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0))
+                        .unwrap()
+                        .into(),
+                ),
+                over(0.0, 1.5),
+                REACH,
+            );
+            let rail = OnWall {
+                curve: &scx_curve::Circle::new(frame, Length::from_mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                pcurve: &Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                    .unwrap()
+                    .into(),
+                over: over(0.0, std::f64::consts::TAU),
+                held: [Some(Stand::End(0)); 2],
+                gap: Bound::Proved(1e-9),
+            };
+            piece.meets_with(&rail, budget, stop, memo)
+        };
+        let stop = Stop::new();
+        let mut memo = SeamSpeeds::default();
+        let mut budget = Budget::unlimited();
+        let answer = read(0.0, &mut memo, &mut budget, &stop);
+        assert!(matches!(answer, Ok(Met::Contacts(_))));
+        let count = |memo: &SeamSpeeds| memo.walls.values().map(Boxes::len).sum::<usize>();
+        let held = count(&memo);
+        assert!(held > 0);
+        let mut warm = Budget::new(budget.used());
+        assert_eq!(read(32.0, &mut memo, &mut warm, &stop), answer);
+        assert_eq!(count(&memo), held);
+        assert_eq!(warm.used(), budget.used());
+        let mut short = Budget::new(warm.used() - 1);
+        assert_eq!(
+            read(32.0, &mut memo, &mut short, &stop),
+            Err(Unread::Exhausted)
+        );
+        stop.set();
+        assert_eq!(
+            read(32.0, &mut memo, &mut budget, &stop),
+            Err(Unread::Stopped)
+        );
     }
 
     /// A seam's two uses, one pcurve that is the curve and its lift.

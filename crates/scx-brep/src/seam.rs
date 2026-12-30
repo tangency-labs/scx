@@ -86,8 +86,9 @@ mod through;
 pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
 pub use read::{
-    Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece, SeamUse,
-    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges, seam_edges_paid,
+    Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece,
+    SeamSpeeds, SeamUse, Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
+    seam_edges_paid,
 };
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};
@@ -3049,7 +3050,15 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         return Err(Kept::Undecided { edge: first });
     };
     let of = (t.face, Some(&t.from));
-    match across::plan(draft, of, &seams, &skip, res, &mut budget, &stop) {
+    match across::plan(
+        draft,
+        of,
+        (&seams, &mut SeamSpeeds::default()),
+        &skip,
+        res,
+        &mut budget,
+        &stop,
+    ) {
         Ok((plan, owed)) if owed.is_empty() => Ok(plan),
         Err(SeamError::Undecided { edge, .. }) => Err(Kept::Undecided { edge: Some(edge) }),
         Ok(_) | Err(_) => Err(Kept::Undecided { edge: first }),
@@ -3338,6 +3347,22 @@ pub fn cut_across_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
+    cut_across_holes_with(draft, face, doc, budget, stop, &mut SeamSpeeds::default())
+}
+
+/// [`cut_across_holes`] sharing proved wall speeds between faces.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`].
+pub fn cut_across_holes_with(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    speeds: &mut SeamSpeeds,
+) -> Result<SeamCut, SeamError> {
     let uncut = |owed| SeamCut { cut: false, owed };
     let zone = doc.resolution().zone().mm();
     let Some(f) = draft.face(face) else {
@@ -3354,7 +3379,7 @@ pub fn cut_across_holes(
     let (a, owed) = across::plan(
         draft,
         (face, None),
-        &seams,
+        (&seams, speeds),
         &[],
         doc.resolution(),
         budget,
