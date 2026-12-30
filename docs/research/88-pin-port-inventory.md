@@ -179278,4 +179278,5 @@ Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_
 The three rounds of a tray's inside corner with their ball, or the rounds round a block's top with its uprights', shelled from below past their radius (#793, `scx_local` `delete::rebuild`). Two kinds of run leave a gap's cycle before it is read as neighbours that meet: an **end**, where a round ends on a third face that gets its corner back, and a **patch**, a run of one neighbour along a face no other borders.
 
 - **Order:** where neither a collapse nor a band closes the gap, before the extended surfaces. A band is exact and reads a bore beside the corner, so it goes first (the bored tower of PF7689).
+- **Left to the extended surfaces:** a gap where a flat strip along two neighbours, a chamfer, ends on a third face (the inset cubes of the replay), and an end where fewer than two of the three faces are planes. Which it is is read before anything is built.
 - Tests: scx-blend `delete_rounds_to_corners`, scx-offset `crown_past_its_rounds`. sampled: none. retries: none. slow-downs: one reading of the cycles before a refusal.

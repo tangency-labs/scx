@@ -7,7 +7,8 @@
 //! edges and take new edges for their runs.
 //!
 //! A round may also **end** on a third face (a block's upright round on the block's bottom, the three
-//! rounds of a tray's inside corner on its rim): that face gets its corner back.
+//! rounds of a tray's inside corner on its rim): that face gets its corner back. No deleted face that
+//! runs along neighbours is flat then, and two of the three faces at such a corner are planes.
 //!
 //! **The closure.** Each cycle is read the way out as runs, each of one neighbour `n` along one
 //! deleted face `g` (consecutive uses on one face are one run). Each such `g` must carry runs of
@@ -536,6 +537,14 @@ fn shape(
     if on.values().any(|s| s.len() != 2) {
         return Ok(None);
     }
+    // Only rounds end so: a flat strip that ends on a third face (a chamfer) is the extended surfaces'.
+    let flat = |g: &FaceId| {
+        let g = body.face(*g).map(scx_brep::Face::surface);
+        matches!(g, Some(Surface::Plane(_)))
+    };
+    if !ended.is_empty() && on.keys().any(flat) {
+        return Ok(None);
+    }
     // Then by neighbour across.
     let mut rings: Vec<(bool, Vec<Run>)> = Vec::new();
     for (whole, runs) in by_gap {
@@ -588,6 +597,10 @@ fn shape(
                 };
                 let new = ends.insert(run.from) && ends.insert(run.to);
                 let t = triple(a.n, b.n, c);
+                // Two of the three planes, as at a corner solved in closed form.
+                if t.iter().filter(|f| planes.contains_key(f)).count() < 2 {
+                    return Ok(None);
+                }
                 let end = End {
                     run,
                     spokes: [(s0, b.n), (s1, a.n)],
