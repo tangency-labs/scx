@@ -2806,17 +2806,34 @@ fn wind_paid<T>(
 }
 
 fn signed_area(l: &[Point2]) -> f64 {
-    let k = l.len();
-    (0..k)
-        .map(|i| {
-            let (a, b) = (
-                get(l, i, Point2::new(0.0, 0.0)),
-                get(l, (i + 1) % k, Point2::new(0.0, 0.0)),
-            );
-            a.x * b.y - a.y * b.x
-        })
-        .sum::<f64>()
-        * 0.5
+    use scx_num::{certified::gamma, expansion::Expansion};
+
+    // Fan from a loop vertex so an ordinary loop far from the origin
+    // needs only products of differences.
+    let [p, _, _, ..] = l else { return 0.0 };
+    let (mut twice, mut size) = (0.0, 0.0);
+    for (&a, &b) in l.iter().skip(1).zip(l.iter().skip(2)) {
+        let (u, v) = (a - *p, b - *p);
+        let (left, right) = (u.x * v.y, u.y * v.x);
+        twice += left - right;
+        size += left.abs() + right.abs();
+    }
+    // A very long, thin loop can lose its width in the subtractions
+    // themselves. Estimate rounding along the two differences, product,
+    // determinant and sum. If a quarter of the significant bits are at risk,
+    // sum the original shoelace products exactly and round just once.
+    // This selects arithmetic only. The area threshold is unchanged.
+    let relative = f64::EPSILON / f64::EPSILON.sqrt().sqrt();
+    if twice.abs() * relative > gamma(l.len() + 3) * size {
+        return 0.5 * twice;
+    }
+    let mut sum = Expansion::of(0.0);
+    for (a, b) in l.iter().zip(l.iter().cycle().skip(1)) {
+        let left = Expansion::of(a.x).mul(&Expansion::of(b.y));
+        let right = Expansion::of(a.y).mul(&Expansion::of(b.x));
+        sum = sum.add(&left.sub(&right));
+    }
+    sum.quotient(&Expansion::of(2.0))
 }
 
 /// A face's loops in the plane: the outer, its holes, and inside samples.
@@ -3500,6 +3517,27 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// Losing the short side in a subtraction must not make the loop
+    /// vanish or change its winding when its starting vertex changes.
+    #[test]
+    fn a_long_thin_loop_keeps_its_width_from_every_start() {
+        let far = 1e11;
+        let y = 1.00001;
+        let mut points = [
+            Point2::new(far, far),
+            Point2::new(1.0, y),
+            Point2::new(0.0, 0.0),
+        ];
+        let area = 0.5 * far * (y - 1.0);
+        for sign in [1.0, -1.0] {
+            for _ in 0..3 {
+                assert!((signed_area(&points) - sign * area).abs() <= area * f64::EPSILON);
+                points.rotate_left(1);
+            }
+            points.reverse();
+        }
+    }
 
     /// The winding number of one long outline is charged and polled as it is walked, not once before it.
     #[test]
