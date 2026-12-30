@@ -3424,24 +3424,79 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let (read, spent) = by_distance(body, asks, cx)?;
-    let Some(read) = read else {
-        return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
+    as_said(body, asks, cx, |asks, cx| blend_said(body, asks, opts, cx))
+}
+
+/// `blend` of `asks` in the measures the routes know ([`crate::by_radius`]): chamfers by a radius read
+/// as equal distances first, and rounds by a width as the radius they have where the blend is refused
+/// for want of one at a corner (scx issue 2698). What the radius builds stands only where no far edge
+/// had a say, and else the first refusal does.
+// perf: a second blend, on what is left of the budget, in place of that refusal alone
+fn as_said(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    blend: impl Fn(&[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let (mark, before) = (cx.scratch.owed_mark(), cx.scratch.charged());
+    let first = match read_and_blended(body, asks, false, cx, &blend) {
+        Ok(Some(made)) => return Ok(made),
+        Ok(None) => blend(asks, cx),
+        Err(e) => Err(e),
     };
-    after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
-        .map(|made| read.made(made, cx))
+    let refused = match first {
+        Err(e) if crate::by_radius::no_radius(&e) => e,
+        done => return done,
+    };
+    drop(cx.scratch.take_owed(mark));
+    let spent = cx.scratch.charged().saturating_sub(before);
+    let mut left = Budget::new(cx.settings.budget.saturating_sub(spent));
+    let again = cx.metered(&mut left, |cx| {
+        read_and_blended(body, asks, true, cx, &blend)
+    });
+    match again? {
+        Some(mut made) if !crate::by_radius::met_a_far_edge(&made) => {
+            made.done.report.work += spent;
+            Ok(made)
+        }
+        _ => {
+            drop(cx.scratch.take_owed(mark));
+            Err(refused)
+        }
+    }
+}
+
+/// `blend` of `asks` read in another measure ([`by_distance`]); `None` where none is.
+fn read_and_blended(
+    body: &Brep,
+    asks: &[BlendAsk],
+    widths: bool,
+    cx: &mut Cx<'_>,
+    blend: &impl Fn(&[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Option<Blended>, InsertError> {
+    let (read, spent) = by_distance(body, asks, widths, cx)?;
+    let Some(read) = read else {
+        if spent == 0 {
+            return Ok(None);
+        }
+        return after_spending(spent, cx, |cx| blend(asks, cx)).map(Some);
+    };
+    after_spending(spent, cx, |cx| blend(&read.asks, cx))
+        .map(|made| Some(read.made(made, cx)))
         .map_err(|e| read.refused(e))
 }
 
 /// `asks` with its chamfers by a radius read as the equal distances they are, where they are
-/// ([`crate::by_radius`]), and the work of it, for [`after_spending`].
+/// ([`crate::by_radius`]), rounds by a width as the radius they have where `widths` are read, and the
+/// work of it, for [`after_spending`].
 fn by_distance(
     body: &Brep,
     asks: &[BlendAsk],
+    widths: bool,
     cx: &mut Cx<'_>,
 ) -> Result<(Option<crate::by_radius::Read>, u64), InsertError> {
     let mut budget = cx.budget();
-    let read = crate::by_radius::read(body, asks, &mut budget, cx);
+    let read = crate::by_radius::read(body, asks, widths, &mut budget, cx);
     let spent = budget.used();
     match read {
         Ok(read) => Ok((read, spent)),
@@ -3507,13 +3562,7 @@ pub fn blend_step(
 ) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
-    let (read, spent) = by_distance(body, asks, cx)?;
-    let Some(read) = read else {
-        return after_spending(spent, cx, |cx| step_within(body, asks, opts, cx));
-    };
-    after_spending(spent, cx, |cx| step_within(body, &read.asks, opts, cx))
-        .map(|made| read.made(made, cx))
-        .map_err(|e| read.refused(e))
+    as_said(body, asks, cx, |asks, cx| step_within(body, asks, opts, cx))
 }
 
 /// The request as given, checked before any route is chosen and whatever style its ends have: each corner

@@ -47,6 +47,18 @@
 //! Edges that meet are read together, all of them or none, so that a corner or a chain has one
 //! kind of size.
 //!
+//! **A round by the width of its chord** (scx issue 2698) is read likewise, as the radius it has:
+//! [`Size::ChordWidth`] with [`Section::Circle`] at one angle `a` is the ball of radius
+//! `w / (2 cos(a/2))`, the same solid. The routes of corners and setbacks know that ball, and
+//! none for a ball whose radius follows the angle. The ball it is stands on the same two conditions:
+//! the angle is one all along, and no foot rolls on over a smooth edge, where the next face's angle
+//! would give another radius. Edges that meet are read so only where all of them get one radius
+//! ([`Reader::one_ball`]): a corner of edges at two angles keeps the width. A width is read so only
+//! where the blend as asked is refused at a corner because its size is no radius
+//! ([`crate::insert::as_said`]): every route that takes a width keeps it. What is built from the
+//! radius stands only where no far edge comes in: a round that keeps its width and one that keeps its
+//! radius end on such an edge at two sizes.
+//!
 //! What the blend answers is put back in the terms asked: each face names the ask given, and a
 //! refusal names radii ([`Read::refused`]).
 
@@ -84,13 +96,14 @@ mod sampled;
 /// asked; and how near two distances of one ask are to be built as one.
 const ONE_DISTANCE: f64 = 1e-3;
 
-/// The asks read as equal distances, and what puts the answer back (module docs).
+/// The asks read as equal distances or as radii, and what puts the answer back (module docs).
 pub(crate) struct Read {
     /// The asks to build.
     pub(crate) asks: Vec<BlendAsk>,
     /// Each one's index in the asks given.
     given: Vec<usize>,
-    /// The radius and the distance of each edge read so.
+    /// The size asked and the one built of each edge read so: a radius and a distance, or a width and
+    /// a radius.
     sizes: BTreeMap<EdgeId, [f64; 2]>,
     /// The edges asked and not read so, their sizes in the measure they were asked in.
     others: BTreeSet<EdgeId>,
@@ -102,20 +115,51 @@ pub(crate) struct Read {
 
 /// What the size named for an edge is measured in.
 enum Said {
-    /// The distance of a chamfer read from a radius: the two.
-    Distance([f64; 2]),
+    /// Another measure than the one asked: the size asked, and the one built.
+    Other([f64; 2]),
     /// As it was asked.
     Own,
     /// An edge of no ask, beside asks of more than one measure.
     Unknown,
 }
 
-/// Whether `ask` is a chamfer by one radius.
-fn by_radius(ask: &BlendAsk) -> Option<f64> {
-    match (&ask.size, ask.section) {
-        (Size::Radius(r), Section::Chord) if r.mm().is_finite() && r.mm() > 0.0 => Some(r.mm()),
-        _ => None,
+/// The two asks read in another measure (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A chamfer by a radius, read as an equal distance.
+    Chamfer,
+    /// A round by the width of its chord, read as a radius.
+    Width,
+}
+
+impl Kind {
+    /// The size and section asked for `x`.
+    const fn asked(self, x: f64) -> (Size, Section) {
+        let x = Length::from_mm(x);
+        match self {
+            Self::Chamfer => (Size::Radius(x), Section::Chord),
+            Self::Width => (Size::ChordWidth(x), Section::Circle),
+        }
     }
+
+    /// The size built for `x`.
+    const fn built(self, x: f64) -> Size {
+        let x = Length::from_mm(x);
+        match self {
+            Self::Chamfer => Size::Chamfer(Chamfer::Equal(x)),
+            Self::Width => Size::Radius(x),
+        }
+    }
+}
+
+/// Which of the two `ask` is, a width where `widths` are read, and its size; `None` for any other.
+fn other_measure(ask: &BlendAsk, widths: bool) -> Option<(Kind, f64)> {
+    let (kind, x) = match (&ask.size, ask.section) {
+        (Size::Radius(r), Section::Chord) => (Kind::Chamfer, r.mm()),
+        (Size::ChordWidth(w), Section::Circle) if widths => (Kind::Width, w.mm()),
+        _ => return None,
+    };
+    (x.is_finite() && x > 0.0).then_some((kind, x))
 }
 
 /// A face read as what it is over its whole region.
@@ -133,6 +177,8 @@ struct Side {
 /// What the edges of one request are read with.
 struct Reader<'a> {
     body: &'a Brep,
+    /// Whether rounds by a width are read too.
+    widths: bool,
     /// Half the resolution's zone, what the kernel builds to, mm.
     zone: f64,
     /// Each face read, once; `None` for one that is no plane, cylinder or cone.
@@ -173,10 +219,10 @@ const AXES: [ParamAxis; 2] = [ParamAxis::U, ParamAxis::V];
 /// The most numbers of each of two nets compared on one payment.
 const AT_ONCE: usize = 512;
 
-/// `asks` with each chamfer by a radius that is one of equal distances read as that; `None` where
-/// none is.
+/// `asks` with each chamfer by a radius that is one of equal distances read as that, and each round by a
+/// width that has one radius as that, where `widths` are read; `None` where none is.
 ///
-/// perf: PF11637: for a chamfer by a radius only, two normals an edge, the edges of its two faces
+/// perf: PF11637: for a chamfer by a radius or a round by a width only, two normals an edge, the edges of its two faces
 /// enclosed against it and the normals along those near it, and one recognition for each NURBS face
 /// beside one. A request without one costs nothing.
 ///
@@ -186,13 +232,34 @@ const AT_ONCE: usize = 512;
 pub(crate) fn read(
     body: &Brep,
     asks: &[BlendAsk],
+    widths: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Read>, InsertError> {
-    if asks.iter().all(|a| by_radius(a).is_none()) {
+    if asks.iter().all(|a| other_measure(a, widths).is_none()) {
         return Ok(None);
     }
-    Reader::new(body, budget, cx).asks(asks)
+    let mut reader = Reader::new(body, budget, cx);
+    reader.widths = widths;
+    reader.asks(asks)
+}
+
+/// Whether `e` refuses a corner of rounds because a size there is no one radius.
+pub(crate) const fn no_radius(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::ViaSetback {
+            why: crate::SetbackWhy::SizeNotRadius,
+            ..
+        }
+    )
+}
+
+/// Whether a far edge had a say in `made`: a ball that rests on one, or a pick not honoured as asked.
+pub(crate) fn met_a_far_edge(made: &Blended) -> bool {
+    use scx_brep::op::WarningKind::PickNotHonoured;
+    (made.made.iter()).any(|m| matches!(m.blend, crate::MadeBlend::OnEdge(_)))
+        || (made.done.report.warnings.iter()).any(|w| matches!(w.kind, PickNotHonoured { .. }))
 }
 
 /// `asks` with a chamfer's edge that an equal ask names already left out of the later one, and an ask
@@ -201,6 +268,7 @@ pub(crate) fn read(
 /// apart, the sizes of such an edge would be one, whichever came last.
 fn one_size_each(
     asks: &[BlendAsk],
+    widths: bool,
     pay: &mut impl FnMut(u64) -> Result<(), InsertError>,
 ) -> Result<Option<Vec<(usize, BlendAsk)>>, InsertError> {
     let mut first: BTreeMap<EdgeId, usize> = BTreeMap::new();
@@ -210,7 +278,7 @@ fn one_size_each(
         if ask.edges.is_empty() {
             return Ok(None);
         }
-        let ball = by_radius(ask).is_some();
+        let ball = other_measure(ask, widths).is_some();
         let mut edges = Vec::with_capacity(ask.edges.len());
         for &e in &ask.edges {
             pay(1)?;
@@ -256,6 +324,7 @@ impl<'a> Reader<'a> {
     fn new(body: &'a Brep, budget: &'a mut Budget, cx: &Cx<'a>) -> Self {
         Self {
             body,
+            widths: false,
             zone: cx.doc.resolution().approx().mm(),
             sides: BTreeMap::new(),
             sample: may_read(cx.settings.proofs),
@@ -283,37 +352,47 @@ impl<'a> Reader<'a> {
     fn asks(mut self, asks: &[BlendAsk]) -> Result<Option<Read>, InsertError> {
         let reader = &mut self;
         let body = reader.body;
-        let Some(asks) = one_size_each(asks, &mut |n| reader.pay(n))? else {
+        let Some(asks) = one_size_each(asks, reader.widths, &mut |n| reader.pay(n))? else {
             return Ok(None);
         };
         let mut sizes: BTreeMap<EdgeId, [f64; 2]> = BTreeMap::new();
         let mut others = BTreeSet::new();
-        let mut left = Vec::new();
+        let (mut left, mut widths) = (Vec::new(), Vec::new());
         for (_, ask) in &asks {
             reader.pay(1)?;
-            let r = by_radius(ask);
+            let asked = other_measure(ask, reader.widths);
             for &e in &ask.edges {
                 reader.pay(1)?;
-                let d = match r {
-                    Some(r) => reader.distance(e, r)?.map(|d| [r, d]),
+                let d = match asked {
+                    Some((kind, x)) => reader.built(e, kind, x)?.map(|d| [x, d]),
                     None => None,
                 };
                 if let Some(s) = d {
                     sizes.insert(e, s);
                 } else {
                     others.insert(e);
-                    if r.is_some() {
+                    if asked.is_some() {
                         left.push(e);
                     }
                 }
+                if d.is_some() && matches!(asked, Some((Kind::Width, _))) {
+                    widths.push(e);
+                }
             }
         }
-        // an edge that keeps the ball keeps it for every chamfer by a radius it meets, and theirs
+        // an edge that keeps the ball keeps it for every edge read here that it meets, and theirs
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
         for &e in sizes.keys() {
             reader.pay(1)?;
             for v in ends(body, e) {
                 at.entry(v).or_default().push(e);
+            }
+        }
+        for e in widths {
+            if !reader.one_ball(e, &sizes, &at)? {
+                sizes.remove(&e);
+                others.insert(e);
+                left.push(e);
             }
         }
         while let Some(e) = left.pop() {
@@ -334,6 +413,7 @@ impl<'a> Reader<'a> {
         let near = ONE_DISTANCE * reader.zone;
         let mut sampled = core::mem::take(&mut reader.on_samples);
         sampled.retain(|e| sizes.contains_key(e));
+        let widths = reader.widths;
         let mut out = Read {
             asks: Vec::with_capacity(asks.len()),
             given: Vec::with_capacity(asks.len()),
@@ -344,15 +424,12 @@ impl<'a> Reader<'a> {
         };
         for (i, ask) in asks {
             reader.pay(1 + ask.edges.len() as u64)?;
-            if by_radius(&ask).is_none() {
+            let Some((kind, _)) = other_measure(&ask, widths) else {
                 out.push(i, ask);
                 continue;
-            }
+            };
             for (d, edges) in by_size(&ask.edges, &out.sizes, near) {
-                let size = d.map_or_else(
-                    || ask.size.clone(),
-                    |d| Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-                );
+                let size = d.map_or_else(|| ask.size.clone(), |d| kind.built(d));
                 let section = ask.section;
                 out.push(
                     i,
@@ -593,9 +670,32 @@ impl Reader<'_> {
         Ok(Some(most))
     }
 
-    /// How far back from `e` the ball of radius `r` touches both its faces, where that is one
-    /// distance along straight sections all along the edge, and on those faces (module docs).
-    fn distance(&mut self, e: EdgeId, r: f64) -> Result<Option<f64>, InsertError> {
+    /// Whether every other edge read here that `e`, a round by a width, meets has its radius.
+    fn one_ball(
+        &mut self,
+        e: EdgeId,
+        sizes: &BTreeMap<EdgeId, [f64; 2]>,
+        at: &BTreeMap<VertexId, Vec<EdgeId>>,
+    ) -> Result<bool, InsertError> {
+        let near = ONE_DISTANCE * self.zone;
+        let Some(&[_, r]) = sizes.get(&e) else {
+            return Ok(true);
+        };
+        for v in ends(self.body, e) {
+            for met in at.get(&v).into_iter().flatten() {
+                self.pay(1)?;
+                if sizes.get(met).is_some_and(|&[_, q]| (q - r).abs() > near) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The size to build `e` with for the `asked` one of `kind`: how far back from it the ball touches
+    /// both its faces, or the ball's radius. Where that is one distance along straight sections all
+    /// along the edge, and on those faces (module docs).
+    fn built(&mut self, e: EdgeId, kind: Kind, asked: f64) -> Result<Option<f64>, InsertError> {
         let body = self.body;
         let Some(edge) = body.edge(e) else {
             return Ok(None);
@@ -630,10 +730,11 @@ impl Reader<'_> {
         };
         // the angle between the faces, in the part at an outer edge and in the open at an inner one
         let wedge = core::f64::consts::PI - fmath::atan2(n.cross(m).length(), n.dot(m));
-        let ball = Size::Radius(Length::from_mm(r));
-        let Ok(at) = ball.at_wedge(e, [f, g], wedge, Section::Chord) else {
+        let (size, section) = kind.asked(asked);
+        let Ok(at) = size.at_wedge(e, [f, g], wedge, section) else {
             return Ok(None);
         };
+        let r = at.offsets[0];
         let near = ONE_DISTANCE * self.zone;
         // faces that go on into each other, or fold onto each other, leave no distance
         let Some(d) = Some(at.setbacks[0]).filter(|d| d.is_finite() && *d > near) else {
@@ -644,9 +745,21 @@ impl Reader<'_> {
             // the nets off their forms, and the sections off straight lines
             let off = (s_off + t_off) / fmath::sin(wedge).abs() + bend * d * d;
             let half = fmath::sin(0.5 * wedge);
-            let left = near - off - moves(r, wedge, most).unwrap_or(f64::INFINITY);
+            // the feet of one ball, and the radius of one width
+            let moves = |most: f64| {
+                let feet = moves(r, wedge, most)?;
+                let hi = 0.5 * (wedge + most);
+                Some(match kind {
+                    Kind::Chamfer => feet,
+                    Kind::Width => feet.max(r * most * fmath::tan(hi)),
+                })
+            };
+            let left = near - off - moves(most).unwrap_or(f64::INFINITY);
             // half of what is left, shared by the two
-            let share = left * half * half / (4.0 * r);
+            let share = match kind {
+                Kind::Chamfer => left * half * half / (4.0 * r),
+                Kind::Width => left * half * half * fmath::cos(0.5 * wedge) / (4.0 * r),
+            };
             if !(left > 0.0 && share > 0.0) {
                 return Ok(None);
             }
@@ -656,7 +769,7 @@ impl Reader<'_> {
             let Some(b) = self.lean(g, share)? else {
                 return Ok(None);
             };
-            if !moves(r, wedge, most + a + b).is_some_and(|x| x + off <= near) {
+            if !moves(most + a + b).is_some_and(|x| x + off <= near) {
                 return Ok(None);
             }
         }
@@ -675,7 +788,10 @@ impl Reader<'_> {
         if on_samples {
             self.on_samples.insert(e);
         }
-        Ok(Some(d))
+        Ok(Some(match kind {
+            Kind::Chamfer => d,
+            Kind::Width => r,
+        }))
     }
 
     /// Whether both of `faces` are their own forms.
@@ -1161,7 +1277,7 @@ impl Read {
     /// way) is one of the asks', and is told where they all have one radius and one distance.
     fn said(&self, edge: EdgeId) -> Said {
         if let Some(s) = self.sizes.get(&edge) {
-            return Said::Distance(*s);
+            return Said::Other(*s);
         }
         if self.others.contains(&edge) {
             return Said::Own;
@@ -1169,7 +1285,7 @@ impl Read {
         let mut all = self.sizes.values();
         match all.next() {
             Some(&first) if self.others.is_empty() && all.all(|s| alike(*s, first)) => {
-                Said::Distance(first)
+                Said::Other(first)
             }
             _ => Said::Unknown,
         }
@@ -1178,14 +1294,14 @@ impl Read {
     /// `size`, named for `edge`, in the measure asked; 0 (no size named) where it can't be told.
     fn radius(&self, edge: EdgeId, size: f64) -> f64 {
         match self.said(edge) {
-            Said::Distance([r, d]) => size * r / d,
+            Said::Other([r, d]) => size * r / d,
             Said::Own => size,
             Said::Unknown => 0.0,
         }
     }
 
     /// `e` as the refusal of the asks given: each ask its index there, and each size it names for
-    /// an edge read as a distance a radius.
+    /// an edge read in another measure in the one asked.
     pub(crate) fn refused(&self, e: InsertError) -> InsertError {
         let mut e = asks_as_given(e, &self.given);
         self.radii(&mut e);
@@ -1237,15 +1353,15 @@ impl Read {
     }
 
     /// `size`, the asked one of `edge` in whatever measure the refusal has it (a distance, or the
-    /// offset of its ball), and `fits` beside it, as radii: the radius asked, and `fits` in
+    /// offset of its ball), and `fits` beside it, in the measure asked: the size asked, and `fits` in
     /// proportion.
     fn in_proportion(&self, edge: EdgeId, size: &mut f64, fits: &mut f64) {
         match self.said(edge) {
-            Said::Distance([r, _]) if *size > 0.0 => {
+            Said::Other([r, _]) if *size > 0.0 => {
                 *fits *= r / *size;
                 *size = r;
             }
-            Said::Distance(_) | Said::Own => {}
+            Said::Other(_) | Said::Own => {}
             Said::Unknown => *fits = 0.0,
         }
     }

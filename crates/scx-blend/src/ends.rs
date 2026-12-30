@@ -399,7 +399,7 @@ pub fn blend_ends(
 ) -> Result<Vec<BlendEnd>, InsertError> {
     let mut budget = cx.budget();
     // a chamfer by a radius ends as the chamfer of the distances it is built as
-    let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {
+    let out = crate::by_radius::read(body, asks, false, &mut budget, cx).and_then(|read| {
         let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
         ends_of(body, asks, opts, Openings::Read, &mut budget, cx)
     });
