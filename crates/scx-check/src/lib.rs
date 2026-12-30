@@ -163,7 +163,7 @@ pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 pub use loops::{LoopTouch, loops_cross_beside, loops_crossed, loops_touching};
 pub use nest::{Placed, ShellOutline, shell_side_of, shells_placed};
 pub use nest_loops::{loops_unnested, loops_unnested_paid};
-pub use preview::PreviewChecks;
+pub use preview::{Preview, PreviewChecks};
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;

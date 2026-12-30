@@ -21,6 +21,23 @@ pub struct PreviewChecks {
     last: Option<(Brep, Work)>,
 }
 
+/// A full check paired with dependent output such as a display mesh.
+/// Only a complete proof in proving mode can release the output.
+#[derive(Debug)]
+pub enum Preview<T> {
+    /// The caller can now inspect the dependent output before accepting the edit.
+    Proved {
+        /// Full diagnostics and work, as for [`PreviewChecks::inspect`].
+        findings: Findings,
+        /// The other job's result. It can itself be a `Result`.
+        value: T,
+    },
+    /// The body was not proved. The other job's result has been dropped.
+    Unproved(Findings),
+    /// The executor failed to dispatch exactly the two jobs.
+    Incomplete,
+}
+
 impl PreviewChecks {
     /// Like [`check`] with [`Scope::Full`], including the work charged.
     /// A finite budget or a non-proving context uses the ordinary check
@@ -30,16 +47,63 @@ impl PreviewChecks {
     ///
     /// As [`check`]. Cancellation also stops the comparison of the two bodies.
     pub fn inspect(&mut self, body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
+        let (result, work) = self.assess(body, cx)?;
+        self.remember(body, &result, work);
+        Ok(result)
+    }
+
+    /// Check the candidate and run an independent read of that same immutable
+    /// body through the caller's executor. For example, tessellate into a
+    /// temporary display cache with a separate budget. Keep all speculative
+    /// output in the return value of `read`. Do not publish from inside it.
+    ///
+    /// A proved body can warm the next check even if the caller discards the
+    /// output. The caller still checks whether this is the latest request and
+    /// whether the read succeeded. Use separate or reentrant executors when
+    /// the read itself schedules work. Neither job waits for the other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::inspect`]. A stop set before both jobs finish discards the
+    /// output and leaves the previous proof cache in place.
+    pub fn inspect_with<T: Send>(
+        &mut self,
+        body: &Brep,
+        cx: &mut Cx<'_>,
+        executor: &dyn scx_algo::executor::Executor,
+        read: impl FnOnce(&Brep) -> T + Send,
+    ) -> Result<Preview<T>, CheckError> {
+        cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+        let pair = scx_algo::executor::join(executor, || self.assess(body, cx), || read(body));
+        cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+        let Some((checked, value)) = pair else {
+            return Ok(Preview::Incomplete);
+        };
+        let (findings, work) = checked?;
+        if !cx.proves() || !findings.is_proved() || findings.ran_short() {
+            return Ok(Preview::Unproved(findings));
+        }
+        self.remember(body, &findings, work);
+        Ok(Preview::Proved { findings, value })
+    }
+
+    fn assess(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<(Findings, Option<Work>), CheckError> {
         if !cx.proves() || cx.settings.budget().limit() != u64::MAX {
-            return check(body, cx, Scope::Full);
+            return check(body, cx, Scope::Full).map(|result| (result, None));
         }
         cx.stop.check().map_err(|_| CheckError::Cancelled)?;
         let mut pass = Pass::new(body, self.last.as_ref(), cx.stop)?;
         let result = crate::findings::preview(body, cx, &mut pass)?;
-        if result.is_proved() && !result.ran_short() {
-            self.last = Some((body.clone(), pass.next));
+        Ok((result, Some(pass.next)))
+    }
+
+    fn remember(&mut self, body: &Brep, result: &Findings, work: Option<Work>) {
+        if let Some(work) = work
+            && result.is_proved()
+            && !result.ran_short()
+        {
+            self.last = Some((body.clone(), work));
         }
-        Ok(result)
     }
 }
 
@@ -244,6 +308,13 @@ mod tests {
             assert!(changed.edges.contains(&e.id()));
         }
         assert!(!compare(&mut session, &bad, doc).is_clean());
+        let candidate = session.inspect_with(
+            &bad,
+            &mut PlainCx::new().cx(&doc),
+            &scx_algo::executor::Serial,
+            |_| String::from("discard"),
+        );
+        assert!(matches!(candidate, Ok(Preview::Unproved(_))));
         let stop = Stop::new();
         stop.set();
         let other = plate_at(3, 0.0, doc);
@@ -314,5 +385,61 @@ mod tests {
         for body in [&last.0, &b, &b] {
             compare(&mut session, body, doc);
         }
+    }
+    #[test]
+    fn only_a_current_full_proof_can_release_the_other_read() {
+        use scx_algo::executor::{Executor, Scoped, Serial};
+        struct Miss;
+        impl Executor for Miss {
+            fn scope(&self, _: usize, f: &(dyn Fn(usize) + Sync)) {
+                f(1);
+            }
+        }
+        let doc = Document::default();
+        let a = plate_at(4, 0., doc);
+        let b = plate_at(4, 0.1, doc);
+        let mut checks = PreviewChecks::default();
+        let mut plain = PlainCx::new();
+        let pair = Scoped::new(2.try_into().unwrap());
+        for exec in [&Serial as &dyn Executor, &pair] {
+            let expected = check(&a, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            let start = plain.charged();
+            let result = checks
+                .inspect_with(&a, &mut plain.cx(&doc), exec, |candidate| {
+                    assert!(std::ptr::eq(candidate, std::ptr::from_ref(&a)));
+                    candidate.faces().len()
+                })
+                .unwrap();
+            let Preview::Proved { findings, value } = result else {
+                panic!()
+            };
+            assert_eq!(findings, expected);
+            assert_eq!(plain.charged() - start, findings.spent.work);
+            assert_eq!(value, a.faces().len());
+        }
+        let limited =
+            checks.inspect_with(&b, &mut PlainCx::with_budget(0).cx(&doc), &pair, |_| true);
+        assert!(matches!(
+            limited,
+            Ok(Preview::Unproved(_)) | Err(CheckError::Exhausted { .. })
+        ));
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut cx = plain.cx(&doc);
+        cx.settings = &settings;
+        assert!(matches!(
+            checks.inspect_with(&b, &mut cx, &Serial, |_| true),
+            Ok(Preview::Unproved(_))
+        ));
+        let miss = checks.inspect_with(&b, &mut plain.cx(&doc), &Miss, |_| true);
+        assert!(matches!(miss, Ok(Preview::Incomplete)));
+        let stop = Stop::new();
+        let mut cx = plain.cx_stopping(&doc, &stop);
+        let stopped = checks.inspect_with(&b, &mut cx, &Serial, |_| stop.set());
+        assert!(matches!(stopped, Err(CheckError::Cancelled)));
+        assert!(checks.last.as_ref().unwrap().0.same_content(&a));
+        assert!(matches!(
+            checks.inspect_with(&b, &mut plain.cx(&doc), &pair, |_| true),
+            Ok(Preview::Proved { value: true, .. })
+        ));
     }
 }
