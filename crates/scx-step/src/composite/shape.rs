@@ -284,6 +284,10 @@ impl<'a> Geometry<'a> {
         self.reader(context)?.placement(id)
     }
 
+    pub fn point(&mut self, context: Context, id: u64) -> Result<P3> {
+        self.reader(context)?.point(id)
+    }
+
     fn surface(&mut self, context: Context, id: u64) -> Result<Arc<Surface>> {
         self.charge(context, id)?;
         self.reader(context)?.surface(id)

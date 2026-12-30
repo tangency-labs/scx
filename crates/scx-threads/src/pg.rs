@@ -30,6 +30,7 @@ use core::fmt;
 use scx_num::units::Length;
 
 use crate::error::{Quantity, Result, Sought, ThreadError};
+use crate::text::without_spaces;
 use crate::types::checked_in_range;
 pub use crate::types::{Basis, Standing};
 
@@ -219,11 +220,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::PgDesignation,
         };
-        let squeezed: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase();
+        let squeezed = without_spaces(text).to_lowercase();
         let rest = squeezed
             .strip_prefix("pg")
             .ok_or_else(missing)?

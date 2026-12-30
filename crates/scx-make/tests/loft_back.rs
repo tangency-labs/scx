@@ -636,23 +636,29 @@ fn a_loft_that_goes_back_inside_itself_is_sound() {
 /// (row `PF7027`).
 #[test]
 fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
-    for refused in [HOLLOW_B.refused(), HOLLOW_B.capped().unwrap_err()] {
-        match refused {
+    let places =
+        [HOLLOW_B.refused(), HOLLOW_B.capped().unwrap_err()].map(|refused| match refused {
             MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
-                at: [_, v],
+                place,
                 how: Crossed::Centre,
                 ..
-            })) => assert!((v - 0.6274).abs() < 1e-4, "{v}"),
+            })) => place,
             e => panic!("{e:?}"),
-        }
-    }
+        });
     let folds = (1..=5).map(|k| k..5).collect();
     let b = made(&HOLLOW_B.sections(), &Loft::new().with_folds(folds));
     near(vol(&b), 174.43143140125875);
     let mut walls = b
         .faces()
         .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
-    let wall = walls.next().unwrap().id();
+    let wall = walls.next().unwrap();
+    // The point of the wall at v = 0.6274, to the last figure of that.
+    let near_v = |v: f64| wall.surface().point(Point2::new(0.0, v));
+    let step = near_v(0.6273).distance(near_v(0.6275));
+    for place in places {
+        assert!(place.distance(near_v(0.6274)) < step, "{place:?}");
+    }
+    let wall = wall.id();
     assert!(walls.next().is_none());
     let (mut plain, doc) = (PlainCx::new(), Document::default());
     let f = check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();

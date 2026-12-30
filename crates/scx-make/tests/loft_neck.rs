@@ -12,7 +12,7 @@
 use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId, Located, Locus};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
@@ -191,18 +191,69 @@ fn a_square_waist_that_runs_through_its_axis_is_refused() {
         assert!(narrowest(w) < -0.5, "{}", narrowest(w));
         for angle in [0.0, 0.3] {
             let got = squares(w, angle).err();
-            assert!(
-                matches!(
-                    got,
-                    Some(LoftRefusal::WallsCross {
-                        how: Crossed::Centre,
-                        ..
-                    })
-                ),
-                "{middle} {got:?}"
-            );
+            let Some(LoftRefusal::WallsCross {
+                how: Crossed::Centre,
+                place,
+                by,
+                ..
+            }) = got
+            else {
+                panic!("{middle} {got:?}");
+            };
+            // The centre, and as wide as the square is where it is turned over most, from corner
+            // to corner (issue 1477).
+            assert!(fmath::hypot(place.x, place.y) < 1e-6, "{middle} {place:?}");
+            let wide = -narrowest(w) * 2.0_f64.sqrt();
+            assert!((by - wide).abs() < 1e-2 * wide, "{middle}: {by} {wide}");
         }
     }
+}
+
+/// The same waist above a point: how wide the square is where it is turned over is read from the
+/// last section, the first having no width. The place is told as one, too.
+#[test]
+fn a_waist_above_a_point_says_how_wide_it_is_turned_over() {
+    let side = |a: Point3, b: Point3| {
+        let on = Extent1d::new(0.0, 1.0).unwrap();
+        PatchSide::new(Curve::Line(Line::new(a, b - a).unwrap()), on)
+    };
+    let ring = |z: f64, w: f64| {
+        let h = 0.5 * w;
+        let p = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point3::new(x, y, z));
+        (0..4)
+            .map(|i| side(p[i], p[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let depth = |sections: &[Vec<PatchSide>]| {
+        let doc = Document::default();
+        let e = loft_capped(sections, 3, &mut PlainCx::new().cx(&doc)).map(|m| m.body);
+        let e = e.unwrap_err();
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
+            how: Crossed::Centre,
+            place,
+            by,
+            ..
+        })) = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(e.loci(), [Locus::Point(place)]);
+        assert!(fmath::hypot(place.x, place.y) < 1e-6, "{place:?}");
+        by
+    };
+    // A point is a section 1e-7 wide.
+    let tip = |z: f64| ring(z, 1e-7);
+    let mut sections = [
+        tip(-20.0),
+        ring(0.0, 40.0),
+        ring(2.0, 4.0),
+        ring(40.0, 36.0),
+    ];
+    let by = depth(&sections);
+    // The same solid from the top down, measured from its wide end.
+    sections.reverse();
+    let want = depth(&sections);
+    assert!(by > 1.0 && (by - want).abs() < 1e-6 * want, "{by} {want}");
 }
 
 /// The width that comes down to 0 to the last digit, and goes up again on the same side: whether it

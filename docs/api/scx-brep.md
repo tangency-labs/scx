@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 842 (842 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 843 (843 with a doc comment)
 
 ### Entry-point functions
 
@@ -22,6 +22,7 @@
 | `scx_brep::iso_face::closed` | `fn closed(n: &NurbsSurface<3>, zone: f64) -> bool` | [iso_face.rs](../../crates/scx-brep/src/iso_face.rs) | Whether `n` is closed in a parameter: the iso-curves at the two ends of its domain in `u` or in `v` are one curve within `zone`, proved (as the seamed sheet reads it). |
 | `scx_brep::iso_face::iso_sheet` | `fn iso_sheet(surface: &Surface, nurbs: &NurbsSurface<3>, loops: Loops, boxed: bool, budget: &mut Budget, doc: Document) -> Result<(Brep, FaceId), IsoFaceError>` | [iso_face.rs](../../crates/scx-brep/src/iso_face.rs) | The sheet of one face on `surface` bounded by `loops` (iso-lines of `nurbs`, the exact NURBS image of `surface` in the same uv), front on the side of the surface's normal; its body and its face. |
 | `scx_brep::iso_face::plane_sheet` | `fn plane_sheet(nurbs: &NurbsSurface<3>, loops: Loops, budget: &mut Budget, doc: Document) -> Result<Option<(Brep, FaceId)>, IsoFaceError>` | [iso_face.rs](../../crates/scx-brep/src/iso_face.rs) | The sheet of one face bounded by `loops` on the plane of `nurbs`, where its whole control hull is proved to lie in one (`PlanarTensor::of`, read at the middle of the loops' hull; SolidCraft's `nurbs_region_sheet_with_planar_support`, whose plane is solidcore-ops' `face_surface::planar_tensor`). |
+| `scx_brep::knot_point` | `fn knot_point<const D: usize>(n: &scx_nurbs::NurbsCurve<D>, t: f64) -> Option<[Ivl; D]>` | [cells.rs](../../crates/scx-brep/src/cells.rs) | A certified polynomial curve value at an interpolating or C1 knot. |
 | `scx_brep::least_pole_reach` | `fn least_pole_reach(res: Resolution) -> f64` | [geometry.rs](../../crates/scx-brep/src/check/geometry.rs) | The least distance within which the check reads a use's end as at a surface's pole: the use's budget plus its edge's (`rb + re` in `use_check`'s call of `pole_check`), each at least the zone, so two zones when neither carries a recorded accuracy above it. |
 | `scx_brep::loop_chain::closed_chains` | `fn closed_chains<K: Copy + Ord>(ends: &[[K; 2]], fork: Fork) -> Option<Vec<Vec<usize>>>` | [loop_chain.rs](../../crates/scx-brep/src/loop_chain.rs) | The pieces `ends` (each where it starts and where it ends) as closed chains, by index: each chain from the first piece left, on to a piece that starts where the last one ends, until it is back at its start. |
 | `scx_brep::need::edge_need` | `fn edge_need(edge: Edge<'_>, res: Resolution, width: f64, budget: &mut Budget, stop: &Stop) -> Result<Option<f64>, Unsettled>` | [need.rs](../../crates/scx-brep/src/need.rs) | The accuracy `edge` needs on its stored geometry, its ends held by their vertices' reaches (see the module), each gap searched to `width`; `None` where a gap is not bounded (`face_gap`'s `None` for an edge with a use, or an end not finite). |
@@ -1015,6 +1016,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_brep::compound` | `compound` | [part.rs](../../crates/scx-brep/src/part.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::edge_too_short` | `edge_too_short` | [geometry.rs](../../crates/scx-brep/src/check/geometry.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::flat_surface_by` | `flat_surface_by` | [query.rs](../../crates/scx-brep/src/query.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::knot_point` | `knot_point` | [cells.rs](../../crates/scx-brep/src/cells.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::least_pole_reach` | `least_pole_reach` | [geometry.rs](../../crates/scx-brep/src/check/geometry.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::op::Proofs` | [`scx-num`](scx-num.md) `Proofs` | [cert.rs](../../crates/scx-num/src/cert.rs) | [op.rs](../../crates/scx-brep/src/op.rs) |
 | `scx_brep::pinched` | `pinched` | [pinch.rs](../../crates/scx-brep/src/pinch.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |

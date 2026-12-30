@@ -142,6 +142,78 @@ fn circles_loft_the_same_wherever_the_later_ones_start() {
     }
 }
 
+/// Issue 1477: a circle of radius 20 and one of 18, 40 above it and begun on the far side, make the
+/// frustum of 45406.486 mm3, whichever start either has.
+#[test]
+fn two_circles_begun_on_opposite_sides_make_the_frustum() {
+    let want = between(40.0, 20.0, 18.0, 0.0);
+    assert!((want - 45_406.486).abs() < 1e-3, "{want}");
+    for first in STARTS {
+        for second in STARTS {
+            holds(&made(&[at(0.0, 20.0, first), at(40.0, 18.0, second)]), want);
+        }
+    }
+}
+
+/// Issue 1477: circles of radius 20, 15 and 18 at z = 0, 20 and 40, any of them begun elsewhere (the
+/// last on the far side pulled the wall through a waist of 26868.945 mm3), are one solid of
+/// revolution: of the quadratic through the three at the parameters 0, `m` and 1. The skin takes
+/// `m` from the mean over the circles' control points of the first step's share of both
+/// (`loft/slab.rs`): the first point, which is the last again, and three more on the circle, and
+/// four corners of the square round it. That is 33739.329 mm3. The issue's 33741.347 is the same
+/// solid with `m` from the points on the circle alone.
+#[test]
+fn three_circles_begun_anywhere_are_one_solid_of_revolution() {
+    let (z, r) = ([0.0, 20.0, 40.0], [20.0, 15.0, 18.0]);
+    // Lagrange's weights on 0, m and 1, and their slopes.
+    let by = |m: f64| {
+        let at = |t: f64, q: [f64; 3]| {
+            q[0] * (t - m) * (t - 1.0) / m
+                + q[1] * t * (t - 1.0) / (m * (m - 1.0))
+                + q[2] * t * (t - m) / (1.0 - m)
+        };
+        let slope = |t: f64, q: [f64; 3]| {
+            q[0] * (2.0 * t - m - 1.0) / m
+                + q[1] * (2.0 * t - 1.0) / (m * (m - 1.0))
+                + q[2] * (2.0 * t - m) / (1.0 - m)
+        };
+        // A polynomial of degree 5 in t: Simpson's rule on 2000 steps is it to the rounding.
+        let n = 2000;
+        let sum: f64 = (0..=n)
+            .map(|k| {
+                let t = f64::from(k) / f64::from(n);
+                let w = match k {
+                    k if k == 0 || k == n => 1.0,
+                    k if k % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                w * PI * at(t, r) * at(t, r) * slope(t, z)
+            })
+            .sum();
+        sum / (3.0 * f64::from(n))
+    };
+    // The share of the first step, from the circles' points or the corners `out` times as far out.
+    let share = |out: f64| {
+        let [d0, d1] = [0, 1].map(|k| fmath::hypot(z[k + 1] - z[k], out * (r[k + 1] - r[k])));
+        d0 / (d0 + d1)
+    };
+    let (on, corner) = (share(1.0), share(2.0_f64.sqrt()));
+    assert!((by(on) - 33_741.347).abs() < 1e-3, "{}", by(on));
+    let want = by((5.0 * on + 4.0 * corner) / 9.0);
+    assert!((want - 33_739.329).abs() < 1e-3, "{want}");
+    for starts in [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 180.0],
+        [0.0, 180.0, 0.0],
+        [180.0, 0.0, 0.0],
+        [37.0, 217.0, 90.0],
+        [0.0, 1.0, 270.0],
+    ] {
+        let sections = [0, 1, 2].map(|k| at(z[k], r[k], starts[k]));
+        holds(&made(&sections), want);
+    }
+}
+
 /// The first circle keeps the start it was drawn with, and the wall's seam is the ruling through
 /// it, whether the second starts at angle 0, there or elsewhere.
 #[test]

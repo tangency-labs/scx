@@ -16,6 +16,7 @@
 mod composite {
     mod file;
     mod findings;
+    mod instructions;
     mod land;
     mod mesh;
     mod no_splice;
@@ -24,6 +25,7 @@ mod composite {
     mod review;
     mod validation;
     mod write;
+    mod write_instructions;
     mod write_land;
     mod write_no_splice;
     mod write_no_splice_again;

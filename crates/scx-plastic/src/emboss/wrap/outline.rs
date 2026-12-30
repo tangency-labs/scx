@@ -572,14 +572,7 @@ pub(super) fn lies(
     pay(count(loops) + region.outer().segments().len() as u64)?;
     let (face, own) = (extent(loops), [0, 1].map(|w| laid.region_extent(region, w)));
     let [across, up] = own;
-    // The laying keeps lengths, so no number it adds up is past this.
-    let far = own
-        .iter()
-        .flat_map(|&(lo, hi)| [lo, hi])
-        .fold(0.0, |m: f64, v| m.max(v.abs()))
-        + laid.at.length();
-    // `far` is not finite for a curve with no box.
-    if !far.is_finite() || ROUNDINGS * f64::EPSILON * far > tol {
+    if !readable(own, laid, tol) {
         return Ok(Lies::Unknown);
     }
     if up.0 > face.1.1 + tol || up.1 < face.1.0 - tol {
@@ -603,6 +596,19 @@ pub(super) fn lies(
         }
     }
     Ok(Lies::Unknown)
+}
+
+/// Whether a profile of the extents `own`, laid by `laid`, can be moved by whole turns and read to `tol`:
+/// its place is no number too large for that.
+pub(super) fn readable(own: [(f64, f64); 2], laid: &Laid, tol: f64) -> bool {
+    // The laying keeps lengths, so no number it adds up is past this.
+    let far = own
+        .iter()
+        .flat_map(|&(lo, hi)| [lo, hi])
+        .fold(0.0, |m: f64, v| m.max(v.abs()))
+        + laid.at.length();
+    // `far` is not finite for a curve with no box.
+    far.is_finite() && ROUNDINGS * f64::EPSILON * far <= tol
 }
 
 /// The first and the last whole turn, `turn` long, that can bring `region` within `tol` of `face`, both

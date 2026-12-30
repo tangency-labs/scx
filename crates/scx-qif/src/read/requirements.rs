@@ -132,11 +132,14 @@ struct Work<'d, 't, 'a> {
     letters: BTreeMap<u32, String>,
     /// Those letters.
     taken: BTreeSet<String>,
+    /// How often the datums of the parts read state each letters, whether they can be read themselves
+    /// or not. Digits alone are not among them: a target's label that is a number names no datum.
+    stated: BTreeMap<&'t str, usize>,
     /// The letters that several definitions have.
-    doubled: BTreeSet<String>,
-    /// The letters of the datum that lists each target, by the target's number; `None` where
-    /// two do.
-    listed: BTreeMap<u32, Option<String>>,
+    doubled: BTreeSet<&'t str>,
+    /// The datum that lists each target, by the target's number: its place among the definitions and
+    /// its letters, empty where they cannot be read. `None` where two list it.
+    listed: BTreeMap<u32, Option<(usize, &'t str)>>,
 }
 
 /// Reads the requirements of the document `root` into `out`, whose bodies are read. Of the `parts`
@@ -165,6 +168,7 @@ pub(super) fn read<'t, 'a>(
         items,
         letters: BTreeMap::new(),
         taken: BTreeSet::new(),
+        stated: BTreeMap::new(),
         doubled: BTreeSet::new(),
         listed: BTreeMap::new(),
     };
@@ -189,7 +193,13 @@ pub(super) fn read<'t, 'a>(
     let mut letters = BTreeSet::new();
     for l in datums.iter().filter_map(|e| e.child("DatumLabel")) {
         if !letters.insert(l.text()) {
-            w.doubled.insert(l.text().to_owned());
+            w.doubled.insert(l.text());
+        }
+    }
+    let labels = datums.iter().flat_map(|e| e.children());
+    for l in labels.filter(|c| c.name() == "DatumLabel").map(At::text) {
+        if !l.bytes().all(|c| c.is_ascii_digit()) {
+            *w.stated.entry(l).or_default() += 1;
         }
     }
     for e in datums.iter().copied() {
@@ -202,8 +212,8 @@ pub(super) fn read<'t, 'a>(
         }
     }
     let targets = list(&["DatumTargetDefinitions"])?;
-    for e in datums {
-        w.targets_of(e);
+    for (k, e) in datums.into_iter().enumerate() {
+        w.targets_of(k, e);
     }
     for (e, read) in w.targets(&targets) {
         if let Some((target, uuid)) = w.keep(e, read) {
@@ -329,10 +339,24 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         })
     }
 
-    /// Names a target that the datum `e` lists and that is no target of the document.
-    fn targets_of(&mut self, e: At<'t, 'a>) {
-        // The datum is named already if its list cannot be read.
-        for id in self.d.list(e, "DatumTargetIds").unwrap_or_default() {
+    /// Notes the targets that the datum `e`, the `k`-th, lists, and names one that is no target of the
+    /// document. What can be read of its list counts also where the rest or the datum itself cannot.
+    fn targets_of(&mut self, k: usize, e: At<'t, 'a>) {
+        let label = may(e, "DatumLabel").ok().flatten();
+        let letters = label.map_or("", At::text);
+        let lists = e.children().filter(|c| c.name() == "DatumTargetIds");
+        for r in lists.flat_map(At::children).filter(|r| r.name() == "Id") {
+            // Beyond the limit no target is read either.
+            if self.d.spend(1).is_err() {
+                return;
+            }
+            let Ok(id) = reference(r) else { continue };
+            self.listed
+                .entry(id)
+                .and_modify(|l| {
+                    l.take_if(|l| l.0 != k);
+                })
+                .or_insert(Some((k, letters)));
             let there = self.d.by_id.get(&id);
             if there.is_none_or(|t| t.name() != "DatumTarget") {
                 self.name(e, "DatumTargetIds", Unread::Reference(id));
@@ -439,7 +463,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         let letters = need(e, "DatumLabel")?.text().to_owned();
         // Which of two a drawing's letter means the document does not say.
-        if self.doubled.contains(&letters) {
+        if self.doubled.contains(letters.as_str()) {
             return Err(Unread::Undecided("DatumLabel"));
         }
         if letters.is_empty() || self.taken.contains(&letters) {
@@ -448,20 +472,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut seen = BTreeSet::new();
         let all = self.features(e)?.into_iter().flatten();
         let items = all.filter(|on| seen.insert(on.clone())).collect();
-        let targets = self.d.list(e, "DatumTargetIds")?;
+        // Whether it can be read: what it lists is noted for all datums together (`targets_of`).
+        self.d.list(e, "DatumTargetIds")?;
         let uuid = self.d.uuid(e, PERSISTENT_ID, persistent(e));
         // Only now: a frame or target may only name a datum that is read.
         self.taken.insert(letters.clone());
         self.letters.insert(id, letters.clone());
-        for t in targets {
-            let letters = self.d.copy(&letters)?;
-            self.listed
-                .entry(t)
-                .and_modify(|l| {
-                    l.take_if(|l| *l != letters);
-                })
-                .or_insert(Some(letters));
-        }
         Ok((Datum { letters, items }, uuid))
     }
 
@@ -1145,24 +1161,34 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             return Err(Unread::kind_of(e));
         }
         let label = need(e, "DatumTargetLabel")?.text();
-        // The datum that lists the target, or else the one its label begins with.
-        let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
-        let datum = match self.listed.get(&id) {
-            // Two datums list it, or the one that does is not the one it is named after.
-            Some(None) => return Err(Unread::Undecided("DatumTargetIds")),
-            Some(Some(d))
-                if d != letters
-                    && self.taken.contains(letters)
-                    && (!label.starts_with(d.as_str()) || letters.len() > d.len()) =>
+        // The datums it can be named after: their letters and then a number, or their letters alone
+        // where it is no such name.
+        self.d.spend(label.len())?;
+        let letters = label.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let mut named = Vec::new();
+        for n in letters.max(1)..=label.len() {
+            self.d.spend(n)?;
+            if (n < label.len() || named.is_empty())
+                && let Some((s, _)) = label.get(..n).and_then(|s| self.stated.get_key_value(s))
             {
-                return Err(Unread::Undecided("DatumTargetLabel"));
+                named.push(*s);
             }
-            Some(Some(d)) => self.d.copy(d)?,
-            None if self.doubled.contains(letters) => {
-                return Err(Unread::Undecided("DatumTargetLabel"));
-            }
-            None => self.taken.get(letters).cloned().ok_or(Unread::NoItems)?,
+        }
+        // The one that lists it, or else the one it is named after.
+        let datum = match (self.listed.get(&id), named.as_slice()) {
+            (Some(None), _) => return Err(Unread::Undecided("DatumTargetIds")),
+            (Some(&Some((_, d))), all) if all.is_empty() || all.contains(&d) => d,
+            (None, &[one]) if self.stated.get(one) == Some(&1) => one,
+            (None, []) => return Err(Unread::NoItems),
+            _ => return Err(Unread::Undecided("DatumTargetLabel")),
         };
+        let datum = self.d.copy(datum)?;
+        if self.doubled.contains(datum.as_str()) {
+            return Err(Unread::Undecided("DatumTargetLabel"));
+        }
+        if !self.taken.contains(&datum) {
+            return Err(Unread::NoItems);
+        }
         let own = label.strip_prefix(datum.as_str()).unwrap_or(label);
         if own.is_empty() {
             return Err(Unread::word(label));

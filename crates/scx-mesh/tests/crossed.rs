@@ -27,8 +27,8 @@ use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_mesh::stl::{self, Format};
 use scx_mesh::{
-    Fit, Form, NotCrossed, Proof, Recognised, Reconstructed, Short, TriMesh, Weld, crossed,
-    reconstruct, weld,
+    Fit, Form, MeshError, NotCrossed, Proof, Recognised, Reconstructed, Short, TriMesh, Weld,
+    crossed, reconstruct, weld,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -231,6 +231,35 @@ fn a_blind_bore_is_declined_by_name() {
     );
     let r = run(&mesh);
     assert!(!matches!(r.form, Form::Crossed { .. }));
+}
+
+/// A run that spends its budget says so wherever it was, also while the solid it has built is measured. It does not
+/// say that the mesh is no intersection of extrusions.
+#[test]
+fn a_spent_budget_is_not_told_as_a_mesh_that_is_not_crossed() {
+    let [frame, _] = frames();
+    let mesh = tessellated(&bored(&frame, true, true));
+    let fit = Fit { deviation: mm(FIT) };
+    let doc = doc();
+    let within = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        crossed(&mesh, fit, &mut cx)
+    };
+    let (mut short, mut enough) = (0, 1 << 25);
+    assert!(matches!(within(enough), Ok(Recognised::Found(_))));
+    while enough - short > 1 {
+        let limit = short + (enough - short) / 2;
+        match within(limit) {
+            Ok(Recognised::Found(_)) => enough = limit,
+            Err(MeshError::Exhausted(e)) => {
+                assert_eq!(e.limit, limit);
+                short = limit;
+            }
+            other => panic!("{limit}: {other:?}"),
+        }
+    }
 }
 
 /// The block `[0, 60] x [0, 40] x [0, 30]` in `frame`, bored along X at `(y, z) = (20, x_z)`
@@ -436,4 +465,101 @@ fn apart_bores_are_not_cut_at_their_wall_facets() {
         (v - truth).abs() <= 1e-6 * truth,
         "volume {v}, truth {truth}"
     );
+}
+
+fn solid_block(frame: &Frame, at: (f64, f64, f64), size: [f64; 3]) -> Brep {
+    block(
+        &along(frame, at, 'z'),
+        size.map(mm),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// Why the standalone recogniser declines `body`'s mesh.
+fn declined(body: &Brep) -> NotCrossed {
+    let mesh = tessellated(body);
+    match cx_run(|cx| crossed(&mesh, Fit { deviation: mm(FIT) }, cx).unwrap()) {
+        Recognised::NotRecognised { why } => why,
+        Recognised::Found(c) => panic!("found on {} axes", c.axes),
+    }
+}
+
+/// `body` drilled from the frame's point `at` along its `axis`, `r` in radius and `depth` deep.
+fn drilled(
+    body: &Brep,
+    frame: &Frame,
+    at: (f64, f64, f64),
+    axis: char,
+    r: f64,
+    depth: f64,
+) -> Brep {
+    let tool = cylinder(
+        &along(frame, at, axis),
+        mm(r),
+        mm(depth),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    minus(body, &tool)
+}
+
+/// The proof holds for a convex first section in one piece and round holes only: a square hole through a
+/// round bore, a channel whose largest section is a U, and two blocks apart in one mesh are declined for
+/// their sections.
+#[test]
+fn a_square_hole_a_channel_or_two_blocks_are_declined_for_their_sections() {
+    for frame in frames() {
+        let square = solid_block(&frame, (-5.0, 15.0, 10.0), [70.0, 10.0, 10.0]);
+        let body = minus(&bored(&frame, false, true), &square);
+        assert_eq!(declined(&body), NotCrossed::Sections);
+        let groove = solid_block(&frame, (20.0, 25.0, -5.0), [20.0, 20.0, 40.0]);
+        let body = minus(&bored(&frame, false, false), &groove);
+        assert_eq!(declined(&body), NotCrossed::Sections);
+        let apart = [0.0, 45.0].map(|x| solid_block(&frame, (x, 0.0, 0.0), [40.0, 40.0, 30.0]));
+        let body = cx_run(|cx| {
+            boolean(&apart[0], &apart[1], BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        });
+        assert_eq!(declined(&body), NotCrossed::Sections);
+    }
+}
+
+/// A boss on the top: the block's sections along X and Y still match end to end, and the boss stands out
+/// of them.
+#[test]
+fn a_boss_beyond_the_sections_is_declined_as_outside() {
+    for frame in frames() {
+        let boss = solid_block(&frame, (20.0, 10.0, 20.0), [20.0, 20.0, 15.0]);
+        let body = cx_run(|cx| {
+            boolean(&bored(&frame, false, false), &boss, BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        });
+        let mesh = tessellated(&body);
+        let NotCrossed::Outside { vertex } = declined(&body) else {
+            panic!("{:?}", declined(&body));
+        };
+        let p = mesh.positions()[vertex as usize];
+        let height = (p - frame.origin()).dot(frame.z().as_vec());
+        assert!((height - 35.0).abs() < 1e-9, "{height}");
+    }
+}
+
+/// Bored through along X, and along Y from both sides but not through: the ends along Y show a hole, and
+/// the wall of the bore along X runs across it with no vertex in it. A triangle of that wall is named,
+/// before the floors of the bores along Y are looked at.
+#[test]
+fn a_wall_across_a_hole_that_is_not_through_is_declined() {
+    for frame in frames() {
+        let mut body = bored(&frame, true, false);
+        for from in [-5.0, 35.0] {
+            body = drilled(&body, &frame, (30.0, from, 15.0), 'y', R, 10.0);
+        }
+        let why = declined(&body);
+        assert!(matches!(why, NotCrossed::InHole { .. }), "{why:?}");
+    }
 }
