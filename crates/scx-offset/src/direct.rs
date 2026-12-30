@@ -102,6 +102,8 @@ mod window;
 /// adjacent rounds. Use the same input for each sample of a drag.
 /// A plane moved rigidly with a round on it is the edit that puts both on the moved surfaces, as
 /// [`replace_faces`] takes it.
+/// A closed sheet that records the space it encloses moves as that space's solid, and stays a sheet
+/// ([`scx_local::with_sheet_filled`]).
 /// Each round or pole of a mixed corner picked with a support must follow the rigid
 /// motion itself. A nonzero normal offset of the singular corner
 /// has no certified replacement. Select the supports to reblend it.
@@ -119,6 +121,18 @@ mod window;
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
 /// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    scx_local::with_sheet_filled(body, cx, OffsetError::Local, |body, cx| {
+        moved(body, faces, by, cx)
+    })
+}
+
+/// [`move_faces`] of a body that says where its material is.
+fn moved(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,

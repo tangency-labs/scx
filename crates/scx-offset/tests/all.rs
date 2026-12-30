@@ -48,6 +48,7 @@ mod cut_round;
 mod delete_rim_of_two_radii;
 mod delete_round;
 mod direct;
+mod draft_closed_sheet;
 mod draft_comb_tips;
 mod draft_edge_flip;
 mod draft_from_the_face;

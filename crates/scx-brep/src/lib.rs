@@ -32,6 +32,7 @@ mod content;
 mod cross_proof;
 mod document;
 mod draft;
+mod enclosed;
 pub mod error;
 mod fill_shells;
 pub mod finish;
