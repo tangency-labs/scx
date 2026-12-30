@@ -608,6 +608,7 @@ pub(crate) fn run(
     open: OpenGaps,
     budget: &mut Budget,
     stop: &Stop,
+    pass: Option<&mut crate::preview::Pass<'_>>,
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
     let mut out = Found::default();
@@ -633,7 +634,7 @@ pub(crate) fn run(
         DeferredRecords::Prove
     };
     each_edge(
-        edges, res, scope, &by_edge, deferred, open, budget, stop, &mut out,
+        edges, res, scope, &by_edge, deferred, open, budget, stop, &mut out, pass,
     )?;
     Ok(out)
 }
@@ -659,6 +660,7 @@ pub(crate) fn run_on(
         budget,
         stop,
         &mut out,
+        None,
     )?;
     Ok(out)
 }
@@ -675,16 +677,25 @@ fn each_edge(
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
+    mut pass: Option<&mut crate::preview::Pass<'_>>,
 ) -> Result<(), CheckError> {
     let n = edges.len();
     for (i, edge) in edges.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
-        edge_gaps(
-            edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
-        )?;
+        let id = edge.id();
+        if let Some(known) = pass.as_ref().and_then(|p| p.gap(id, share)) {
+            sub = known;
+        } else {
+            let proofs = by_edge.get(&id).map_or(&[][..], Vec::as_slice);
+            edge_gaps(
+                edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
+            )?;
+        }
+        if let Some(p) = pass.as_deref_mut() {
+            p.keep_gap(id, sub);
+        }
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }
@@ -2077,6 +2088,7 @@ mod trim_tests {
             OpenGaps::Undecided,
             &mut Budget::unlimited(),
             &Stop::new(),
+            None,
         )
         .unwrap();
         assert!(
@@ -2114,8 +2126,17 @@ mod trim_tests {
     /// A block's first face's first use bumped `off` across its line in uv at one knot, its
     /// bound recorded `bound`; the use's edge and its ends recorded `edge` where given.
     fn bumped_block(off: f64, bound: f64, edge: Option<f64>) -> (Brep, FaceId, EdgeId) {
-        with_bump(off, Some(bound), edge, |l, a, b, side| {
-            let h = (b - a) / 8.0;
+        bumped_at(off, Some(bound), edge, 8.0)
+    }
+
+    fn bumped_at(
+        off: f64,
+        bound: Option<f64>,
+        edge: Option<f64>,
+        divisions: f64,
+    ) -> (Brep, FaceId, EdgeId) {
+        with_bump(off, bound, edge, |l, a, b, side| {
+            let h = (b - a) / divisions;
             let at = [a, a + h, a + 2.0 * h, a + 3.0 * h, b];
             let pts = at
                 .iter()
@@ -2165,6 +2186,28 @@ mod trim_tests {
             }
         }
         (fin(d), f, id)
+    }
+
+    #[test]
+    fn preview_rechecks_a_bumped_pcurve_on_an_unchanged_edge() {
+        use scx_brep::op::PlainCx;
+        let mut history = crate::PreviewChecks::default();
+        let doc = Document::default();
+        let clean = fin(generate(Kind::Block, 0, 1).unwrap().draft);
+        // Endpoints and the eight equal steps at finish agree. Only the
+        // pcurve changes, with an excursion between consecutive samples.
+        let (bad, _, id) = bumped_at(10.0 * zone(), None, None, 16.0 * 2.0);
+        let inspect =
+            |b: &Brep| crate::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(inspect(&clean).is_proved());
+        assert!(inspect(&bad).list.iter().any(|f| matches!(f,
+            Finding::PcurveOffEdge { edge, .. } if *edge == id)));
+        for b in [&clean, &bad, &clean] {
+            assert_eq!(
+                inspect(b),
+                history.inspect(b, &mut PlainCx::new().cx(&doc)).unwrap()
+            );
+        }
     }
 
     /// One cubic control point off the line by 1.2 zones gives a lift of

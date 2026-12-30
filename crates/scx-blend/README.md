@@ -30,6 +30,9 @@ Fillets and chamfers on the edges of a body, and rounds between walls that stand
     contacts at the ends. A tip too narrow is `TooNarrow`, a wall too short `TooShort`.
   - **Curved.** See [below](#contact-on-a-curved-full-round).
 - `blend_with`: the same with `BlendOptions`, for setbacks and corner choices.
+- [`RimChamfer`](src/rim_chamfer.rs) prepares a complete planar end loop on a
+  spline wall, or both ends. Each call to `apply` sets the distance on both
+  supports for each loop and reports changes from the last successful body.
 - `blend_between` fills the gap between two walls named by `BetweenAsk`.
 - `blend_open`: leaves the setback corners as holes and returns them.
 - `plan` and `classify`: what a blend would do at each corner, without building it.

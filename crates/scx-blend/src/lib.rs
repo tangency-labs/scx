@@ -230,7 +230,9 @@ mod region_writer;
 mod retried;
 mod rib_march;
 mod rim_after_rim;
+mod rim_chamfer;
 mod rim_cone;
+mod rim_preview;
 mod rims;
 mod rolled_end;
 pub mod rolling_corner;
@@ -360,7 +362,9 @@ pub use planar_fill::PlanarFillRefusal;
 pub use pole_fault::{DraftFault, PoleFault, PoleLink};
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use region_writer::RegionError;
+pub use rim_chamfer::{RimChamfer, RimChamferError, RimFillet, RimFilletError};
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
+pub use rim_preview::{RimPreview, RimProfile};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
