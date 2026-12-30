@@ -303,8 +303,14 @@ fn solids(mut file: File, want: &[(f64, usize)], inside_out: &[usize]) {
             let (v, faces) = sound(&b.body);
             assert!((v - volume).abs() <= 1e-9 * volume, "{v} vs {volume}");
             assert_eq!(faces, *count);
-            let shell_note = Note::TurnedShell { shell: *shell as u64 };
-            let notes = if turned.contains(shell) { vec![shell_note] } else { vec![] };
+            let shell_note = Note::TurnedShell {
+                shell: *shell as u64,
+            };
+            let notes = if turned.contains(shell) {
+                vec![shell_note]
+            } else {
+                vec![]
+            };
             assert_eq!(b.notes, notes);
         }
         assert_eq!(apart(&imp), [want.len()]);

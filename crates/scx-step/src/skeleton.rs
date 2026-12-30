@@ -694,7 +694,10 @@ fn edges_of(ex: &Exchange, id: u64, uses: &mut BTreeMap<u64, usize>) -> Option<b
     let mut whole = true;
     for bound in bounds {
         let bound = at(Some(bound));
-        let p = bound.and_then(|b| b.record("FACE_OUTER_BOUND").or_else(|| b.record("FACE_BOUND")));
+        let p = bound.and_then(|b| {
+            b.record("FACE_OUTER_BOUND")
+                .or_else(|| b.record("FACE_BOUND"))
+        });
         let used = match at(p.and_then(|p| p.get(1))).and_then(Loop::of) {
             Some(Loop::Edge(p)) => listed(p),
             Some(Loop::Vertex(_) | Loop::Poly(_)) => return None,
