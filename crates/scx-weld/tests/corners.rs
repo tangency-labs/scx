@@ -39,8 +39,8 @@ use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
 use scx_weld::{
-    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, Joint, Legs, OutsideCorner, Weld,
-    beads_with,
+    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, Joint, Legs, OutsideCorner,
+    OutsideCorners, Weld, Welds, beads_at, beads_with,
 };
 
 /// The legs of every bead (mm).
@@ -1319,5 +1319,202 @@ fn flat_beads_all_round_a_d_post_wrap_at_every_size() {
             (got - want).abs() < 1e-5 * want,
             "throat {throat}: {got} against {want}"
         );
+    }
+}
+
+/// The flat welds of `edges` of `part`, each with its equal legs, over `along`, every outside
+/// corner met as `outside` says for it, the part's bytes unchanged.
+fn try_welds_at(
+    part: &Brep,
+    edges: &[(EdgeId, f64)],
+    along: &BeadRun,
+    outside: &OutsideCorners,
+) -> Result<Welds, BeadsError> {
+    let before = scx_record::encode(part).unwrap();
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let joints: Vec<BeadJoint> = edges
+        .iter()
+        .map(|&(edge, l)| BeadJoint::Edge {
+            part: 0,
+            joint: Joint {
+                edge,
+                legs: Legs::Distances([mm(l), mm(l)]),
+                along: None,
+                across: None,
+            },
+        })
+        .collect();
+    let r = beads_at(&[part], &joints, Crown::Flat, along, outside, &mut cx);
+    assert_eq!(
+        scx_record::encode(part).unwrap(),
+        before,
+        "the part changed"
+    );
+    r
+}
+
+/// The plate of issue 3417, 40 x 25 standing on the floor, with its four joints of legs 3.
+fn plate() -> (Brep, Vec<(EdgeId, f64)>) {
+    let part = walls(&[(-20.0, -12.5), (20.0, -12.5), (20.0, 12.5), (-20.0, 12.5)]);
+    let edges = [
+        [0.0, -12.5, 0.0],
+        [20.0, 0.0, 0.0],
+        [0.0, 12.5, 0.0],
+        [-20.0, 0.0, 0.0],
+    ]
+    .map(|q| (pick(&part, q), 3.0));
+    (part, edges.to_vec())
+}
+
+/// The plate's corners by x, then y.
+const PLATE: [(f64, f64); 4] = [(-20.0, -12.5), (-20.0, 12.5), (20.0, -12.5), (20.0, 12.5)];
+
+/// A place on the floor.
+fn at(p: (f64, f64)) -> Point3 {
+    Point3::new(p.0, p.1, 0.0)
+}
+
+/// `picked` corners met as `how`, the others as `all`.
+fn choices(all: OutsideCorner, picked: &[(f64, f64)], how: OutsideCorner) -> OutsideCorners {
+    OutsideCorners {
+        all,
+        at: picked.iter().map(|&p| (at(p), how)).collect(),
+    }
+}
+
+/// A plate welded all round with legs of 3, its corners picked one by one (issue 3417).
+/// Wrapped, the weld is the section `3^2 / 2` along the perimeter of 130 and four quarter turns
+/// of it, one cone of `pi 3^3 / 3`. A mitred corner has `3^3 / 3` (two beads carried on by 3 and
+/// cut on the diagonal, `3^3 / 6` each) in place of its quarter `pi 3^3 / 12`. None, one, two
+/// opposite and all four mitred, picked out of wrapped ones and left over from mitred ones: one
+/// sound weld, every corner read back in its place.
+#[test]
+fn a_plate_s_corners_are_met_as_each_is_asked() {
+    let (part, edges) = plate();
+    let wrapped = 4.5 * 130.0 + 9.0 * PI;
+    let more = 9.0 - 27.0 * PI / 12.0;
+    for mitred in [
+        &[][..],
+        &[PLATE[3]][..],
+        &[PLATE[0], PLATE[3]][..],
+        &PLATE[..],
+    ] {
+        let rest: Vec<(f64, f64)> = PLATE.into_iter().filter(|p| !mitred.contains(p)).collect();
+        for outside in [
+            choices(OutsideCorner::Wrap, mitred, OutsideCorner::Mitre),
+            choices(OutsideCorner::Mitre, &rest, OutsideCorner::Wrap),
+        ] {
+            let got = try_welds_at(&part, &edges, &BeadRun::whole(), &outside).unwrap();
+            let [w] = &got.welds[..] else {
+                panic!("{outside:?}: {} welds", got.welds.len())
+            };
+            assert_eq!(w.joints(), vec![0, 1, 2, 3], "{outside:?}");
+            assert_eq!(class(w.body()), Class::Solid, "{outside:?}");
+            let count = f64::from(u32::try_from(mitred.len()).unwrap());
+            near(volume(w.body()), wrapped + count * more);
+            assert_eq!(got.corners.len(), 4, "{outside:?}");
+            for (read, p) in got.corners.iter().zip(PLATE) {
+                assert!(read.at.distance(at(p)) < 1e-9, "{:?} {p:?}", read.at);
+                let how = if mitred.contains(&p) {
+                    OutsideCorner::Mitre
+                } else {
+                    OutsideCorner::Wrap
+                };
+                assert_eq!(read.how, how, "{p:?}");
+                assert!(read.mitre_builds, "{p:?}");
+            }
+        }
+    }
+}
+
+/// One choice for all through `beads_at` gives `beads_with`'s welds, in their bytes.
+#[test]
+fn one_choice_for_all_gives_the_same_bytes() {
+    let (part, edges) = plate();
+    for how in [OutsideCorner::Wrap, OutsideCorner::Mitre] {
+        let all = try_welds_as(&part, &edges, 0.0, &BeadRun::whole(), how).unwrap();
+        let got = try_welds_at(&part, &edges, &BeadRun::whole(), &how.into()).unwrap();
+        let bytes = |ws: &[Weld]| -> Vec<_> {
+            ws.iter()
+                .map(|w| scx_record::encode(w.body()).unwrap())
+                .collect()
+        };
+        assert_eq!(bytes(&all), bytes(&got.welds), "{how:?}");
+    }
+}
+
+/// A place is a corner's within 0.01 mm. One further off is refused, and so is a corner named
+/// twice, by one choice or two, and a place of no outside corner: the middle of a joint, an
+/// inside corner, an outside corner the beads' spans stop short of.
+#[test]
+fn a_choice_that_names_no_corner_of_its_own_is_refused() {
+    let (part, edges) = plate();
+    let whole = BeadRun::whole();
+    let mitre = |picked: &[(f64, f64)]| choices(OutsideCorner::Wrap, picked, OutsideCorner::Mitre);
+    let near_by = mitre(&[(20.0, 12.509)]);
+    let got = try_welds_at(&part, &edges, &whole, &near_by).unwrap();
+    assert_eq!(got.corners[3].how, OutsideCorner::Mitre);
+
+    let none =
+        |part: &Brep, edges: &[(EdgeId, f64)], along: &BeadRun, p: (f64, f64)| match try_welds_at(
+            part,
+            edges,
+            along,
+            &mitre(&[p]),
+        ) {
+            Err(BeadsError::NoOutsideCorner { at: got }) => assert_eq!(got, at(p)),
+            other => panic!("{p:?}: {other:?}"),
+        };
+    none(&part, &edges, &whole, (20.0, 12.511));
+    none(&part, &edges, &whole, (0.0, 12.5));
+    let short = BeadRun::new(&[(0.2, 0.8)], [BeadEnd::Square; 2]).unwrap();
+    none(&part, &edges, &short, (20.0, 12.5));
+    let within = inside(90.0);
+    let js: Vec<_> = joints(&within, 90.0, false)
+        .iter()
+        .map(|&e| (e, L))
+        .collect();
+    none(&within, &js, &whole, (0.0, 0.0));
+
+    for second in [OutsideCorner::Mitre, OutsideCorner::Wrap] {
+        let mut twice = mitre(&[PLATE[3]]);
+        twice.at.push((at(PLATE[3]), second));
+        match try_welds_at(&part, &edges, &whole, &twice) {
+            Err(BeadsError::ChosenTwice { at: got }) => {
+                assert!(got.distance(at(PLATE[3])) < 1e-9);
+            }
+            other => panic!("{second:?}: {other:?}"),
+        }
+    }
+}
+
+/// Where a mitre does not build the corner says so and is wrapped: beads of legs 5 and 4, and
+/// beads on a wall that leans. A mitre asked there is refused as it is for the whole weld.
+#[test]
+fn a_corner_where_no_mitre_builds_says_so() {
+    let square = outside(90.0);
+    let e = joints(&square, 90.0, false);
+    let leaning = outside_leaning((0.05, 0.0));
+    let f = joints(&leaning, 90.0, false);
+    for (part, js, why) in [
+        (&square, [(e[0], L), (e[1], 4.0)], CornerWhy::LegsDiffer),
+        (&leaning, [(f[0], L), (f[1], L)], CornerWhy::WallNotSquare),
+    ] {
+        let whole = BeadRun::whole();
+        let got = try_welds_at(part, &js, &whole, &OutsideCorners::default()).unwrap();
+        let [read] = got.corners[..] else {
+            panic!("{why:?}: {} corners", got.corners.len())
+        };
+        assert_eq!(read.how, OutsideCorner::Wrap, "{why:?}");
+        assert!(!read.mitre_builds, "{why:?}");
+        let mitre = choices(OutsideCorner::Wrap, &[(0.0, 0.0)], OutsideCorner::Mitre);
+        match try_welds_at(part, &js, &whole, &mitre) {
+            Err(BeadsError::Corner { why: got, .. }) => assert_eq!(got, why),
+            other => panic!("{why:?}: {other:?}"),
+        }
     }
 }
