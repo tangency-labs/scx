@@ -3461,6 +3461,57 @@ mod self_chart {
             )
             .unwrap();
             assert!(bad.lower() > 1e-4, "{dst:?} {bad:?}");
+            if matches!(dst, Surface::Sphere(_) | Surface::Cone(_)) {
+                // In the old frame the original curve and the edge are
+                // different. Neither the own-chart nor the cubic pass
+                // applies. Compare with the ordinary field search directly.
+                let edge = quarter(&dest, 0.01);
+                let field = PcurveField {
+                    surface: &dst,
+                    pcurve: &pc,
+                    curve: &edge,
+                    arcs: arcs_of(&dst),
+                    lift: Lift::new(&dst, &pc, &edge, (0., 1.)),
+                };
+                let aim = Aim::near(1e-4);
+                let mut breaks = knots3(&edge);
+                breaks.extend(knots2(&pc));
+                let cuts = cuts_of(0., 1., &breaks);
+                let plain = |b: &mut Budget| distance(search(&field, &cuts, aim, b, &Stop::new()));
+                let mut reference = Budget::new(20000);
+                let direct = plain(&mut reference).unwrap();
+                assert!(direct.lower() > 1e-4);
+                let n = reference.used();
+                assert!(plain(&mut Budget::new(n)).is_ok());
+                assert!(plain(&mut Budget::new(n - 1)).is_err());
+                // Never hide the cost of the unsuccessful placement proof.
+                // With its four units available the same search must finish.
+                let mut exact = Budget::new(n + 4);
+                let rerun = pcurve_edge_gap(&dst, &pc, &edge, &span, aim, &mut exact, &Stop::new())
+                    .unwrap();
+                assert_eq!(rerun, direct);
+                assert_eq!(exact.used(), n + 4);
+                let short = pcurve_edge_gap(
+                    &dst,
+                    &pc,
+                    &edge,
+                    &span,
+                    aim,
+                    &mut Budget::new(n),
+                    &Stop::new(),
+                );
+                if let Ok(b) = short {
+                    assert!(b.lower() > 1e-4);
+                } else {
+                    assert!(matches!(
+                        short,
+                        Err(GapError::Undecided {
+                            why: Short::Exhausted(_),
+                            ..
+                        })
+                    ));
+                }
+            }
         }
     }
 

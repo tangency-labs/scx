@@ -907,6 +907,10 @@ pub(super) fn placed_chart(
     stop.check().ok()?;
     // Allow one unit per control for the comparison, plus one per
     // span for the original chart proof. A failed scan still pays.
+    // This is intentional even if the remaining field search would
+    // have fit by itself. Each span costs one bounded Bernstein tree
+    // (at most 15 enclosures at depth three), independent of the aim.
+    // A caller with only the old search budget can get Exhausted.
     let controls = u64::try_from(from.points().len()).ok()?;
     if controls.checked_add(spans)? > budget.remaining() {
         return None;
