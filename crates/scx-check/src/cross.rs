@@ -3289,8 +3289,8 @@ fn pair<'n, 'b: 'n>(
         )
     {
         match ruling::scan(budget, stop, |share| {
-            side::plane_support(a, b.surface(), accs_mm[0], allowed, share)
-                .or_else(|| side::plane_support(b, a.surface(), accs_mm[1], allowed, share))
+            side::plane_support(a, b.surface(), accs_mm[0], zone, allowed, share)
+                .or_else(|| side::plane_support(b, a.surface(), accs_mm[1], zone, allowed, share))
         }) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
