@@ -660,6 +660,11 @@ fn residual_arc(blend: &Blend, layout: Layout) -> bool {
     layout == Layout::Arc
         && matches!(blend.size(), Size::Constant(_))
         && !blend.touches()
+        // A second round reads the fitted net of the first as its wall.
+        // A positional bound alone can then admit a coarser section
+        // whose rail normals no longer agree with the direct fit.
+        // Keep the direct series for these sections on either side.
+        && !blend.supports().iter().any(|wall| wall.is_blend_net())
         && station::spline_offset(blend)
 }
 

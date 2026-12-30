@@ -6625,6 +6625,21 @@ fn cubic_bend() -> NurbsSurface<3> {
 }
 
 #[test]
+fn a_section_on_an_earlier_round_keeps_the_direct_fit() {
+    use super::{How, Layout, SectionMemo, knot, residual_arc};
+    let mut b = over_the_bend(cubic_bend(), 0.2, Vec3::Y, Vec3::X);
+    assert!(residual_arc(&b, Layout::Arc));
+    let [wall, plane] = b.supports().clone();
+    b.supports = [wall.of_blend_net(), plane];
+    assert!(!residual_arc(&b, Layout::Arc));
+    let mut memo = SectionMemo::new();
+    let k = knot(&b, Layout::Arc, 0., &mut memo, How::Certified).unwrap();
+    assert!(k.after.exact.as_ref().unwrap().high.is_some());
+    b.supports.swap(0, 1);
+    assert!(!residual_arc(&b, Layout::Arc));
+}
+
+#[test]
 fn residual_knots_recover_the_direct_bound_on_demand() {
     use super::{How, Layout, OFF_LINES, SectionMemo, knot, series_side};
     let mut memo = SectionMemo::new();
