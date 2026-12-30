@@ -12,8 +12,8 @@ use scx_num::{
 use scx_nurbs_surface::ParamAxis::{U, V};
 use scx_surface::{Cone, Surface};
 // Face pcurves only propose a correspondence. Bound the intersection
-// against the full three-dimensional edge, with the smaller of the
-// two reserves left to the general intersector.
+// against the full three-dimensional edge. A short grant must pay
+// for the same scan as an unlimited one.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -23,13 +23,13 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    if budget.remaining() < 2 * WORK || !allowed.is_finite() || allowed <= 0. {
+    if !allowed.is_finite() || allowed <= 0. {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    let mut share = Budget::new(budget.remaining().min(WORK));
     let ok = separate(a, b, id, allowed, &mut share, stop);
     budget.record(share.used().min(WORK));
-    ok.filter(|()| share.used() <= WORK)
+    ok.filter(|()| share.used() <= share.limit())
 }
 fn separate(
     a: Face<'_>,
