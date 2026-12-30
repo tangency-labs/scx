@@ -407,7 +407,7 @@ impl Search<'_, '_> {
         let [a, b] = [self.c[0].curve, self.c[1].curve];
         let ivl = natural(a).unwrap_or(self.c[0].over);
         let o_ivl = natural(b).unwrap_or(self.c[1].over);
-        let (mut best, worst) = if start.gap < end.gap {
+        let (orig_best, worst) = if start.gap < end.gap {
             (start, end)
         } else {
             (end, start)
@@ -420,7 +420,7 @@ impl Search<'_, '_> {
         };
         // only where the gap has a minimum inside, well below the better end's
         // (unless the better end is already within zero)
-        let best_zero = EFF_ZERO * (1.0 + a.point(best.t[0]).max_dimension());
+        let best_zero = EFF_ZERO * (1.0 + a.point(orig_best.t[0]).max_dimension());
         let mid = [dom1.mid(), dom2.mid()];
         let least = self.polished(
             Pair {
@@ -429,17 +429,43 @@ impl Search<'_, '_> {
             },
             [dom1, dom2],
         );
-        if best.gap >= best_zero {
-            if least.gap > best.gap / 10.0 {
+        let mut best = orig_best;
+        let mut polished = false;
+        if orig_best.gap >= best_zero {
+            if least.gap > orig_best.gap / 10.0 {
                 return (false, None);
             }
             best = least;
-        } else if least.gap < best.gap {
+            polished = true;
+        } else if least.gap < orig_best.gap {
             best = least;
+            polished = true;
         }
-        let delta = [worst.t[0] - best.t[0], worst.t[1] - best.t[1]];
-        if delta[0].abs() <= EFF_ZERO && delta[1].abs() <= EFF_ZERO {
+        if !self.tangent_side(best, worst, ivl, o_ivl) {
             return (false, None);
+        }
+        // When interior polishing moved `best` off `orig_best`, the range has a second side
+        // toward `orig_best` as well: a flat overlap on that side must stay a range rather than
+        // collapsing to a single tangency point.
+        let has_second_side = (orig_best.t[0] - best.t[0]).abs() > EFF_ZERO
+            || (orig_best.t[1] - best.t[1]).abs() > EFF_ZERO;
+        if polished
+            && has_second_side
+            && (orig_best.gap >= best_zero
+                || (a.point(orig_best.t[0]) - a.point(best.t[0])).length() > self.reach)
+            && !self.tangent_side(best, orig_best, ivl, o_ivl)
+        {
+            return (false, None);
+        }
+        (true, Some(best))
+    }
+
+    /// Whether the gap grows faster than linearly moving from `best` toward `toward`.
+    fn tangent_side(&self, best: Pair, toward: Pair, ivl: Extent1d, o_ivl: Extent1d) -> bool {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let delta = [toward.t[0] - best.t[0], toward.t[1] - best.t[1]];
+        if delta[0].abs() <= EFF_ZERO && delta[1].abs() <= EFF_ZERO {
+            return false;
         }
         let p0 = a.point(best.t[0]);
         let start_gap = b.point(best.t[1]) - p0;
@@ -499,11 +525,7 @@ impl Search<'_, '_> {
             degenerate =
                 delta[0].abs() < ivl.length() / 10.0 && delta[1].abs() < o_ivl.length() / 10.0;
         }
-        if degenerate {
-            (true, Some(best))
-        } else {
-            (false, None)
-        }
+        degenerate
     }
 }
 
@@ -1139,5 +1161,46 @@ mod tests {
         let (deg, pt) =
             s_short.tangent_range(at([0.0, 0.0], 0.0), at([0.5, 1.0], s_short.gap([0.5, 1.0])));
         assert!(deg && pt.is_some());
+    }
+
+    #[test]
+    fn a_flat_overlap_survives_interior_polishing() {
+        let whole = e(0.0, 1.0);
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let b = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.4, 0.4, 0.6, 0.6, 1.0, 1.0, 1.0]).unwrap(),
+                vec![
+                    [0.2, 8e-6, 0.0],
+                    [0.4, 0.0, 0.0],
+                    [0.6, 0.0, 0.0],
+                    [0.7, 0.0, 0.0],
+                    [0.8, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.2, 8e-6, 0.0],
+                ],
+                None,
+            )
+            .unwrap(),
+        ));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut search = Search {
+            c: [Ranged::new(&a, whole, 1e-5), Ranged::new(&b, whole, 1e-5)],
+            reach: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let s = crate::proximity::steer_foot(&b, (0.0, 1.0), a.point(1.0), 0.8);
+        let range = Sol::Range(
+            at([0.2, 0.0], search.gap([0.2, 0.0])),
+            at([1.0, s], search.gap([1.0, s])),
+        );
+        let result = search.classify_ranges(
+            vec![range],
+            &Frame {
+                whole: [whole, whole],
+            },
+        );
+        assert!(matches!(result[..], [Sol::Range(..)]), "{result:?}");
     }
 }
