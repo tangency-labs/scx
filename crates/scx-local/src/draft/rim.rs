@@ -282,12 +282,31 @@ pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Draf
     if others.is_empty() {
         return build_alone(body, rim, cx);
     }
-    let (bar, apart) = body.part(&[own], cx.doc).map_err(|_| not_rebuilt())?;
-    let (rest, _) = body.part(&others, cx.doc).map_err(|_| not_rebuilt())?;
-    // What the body left out before is on the bar's list: the join adds its operands' lists.
-    let mut rest = rest.edit();
-    rest.retain_removed(|_| false);
-    let (rest, _) = rest.finish(cx.doc).map_err(|_| not_rebuilt())?;
+    let (mut bar, apart) = body.part(&[own], cx.doc).map_err(|_| not_rebuilt())?;
+    let (mut rest, _) = body.part(&others, cx.doc).map_err(|_| not_rebuilt())?;
+    // Each feature the body left out before stays on one part, the one holding its contact where
+    // it names one, so the join lists each once without dropping a contact on the other lumps.
+    let count = body.removed().len();
+    if count > 0 {
+        let on_rest: Vec<bool> = (0..count)
+            .map(|i| rest.removed_on(i).is_some() && bar.removed_on(i).is_none())
+            .collect();
+        let any_on_rest = on_rest.iter().any(|&b| b);
+        let any_on_bar = (0..count).any(|i| bar.removed_on(i).is_some());
+        // When only `rest` holds contacts, carry the whole list on `rest` to keep its order.
+        let rest_keeps =
+            |i: usize| (!any_on_bar && any_on_rest) || on_rest.get(i).copied().unwrap_or(false);
+        if (0..count).any(rest_keeps) {
+            let mut d = bar.edit();
+            d.retain_removed(|i| !rest_keeps(i));
+            (bar, _) = d.finish(cx.doc).map_err(|_| not_rebuilt())?;
+        }
+        if (0..count).any(|i| !rest_keeps(i)) {
+            let mut d = rest.edit();
+            d.retain_removed(rest_keeps);
+            (rest, _) = d.finish(cx.doc).map_err(|_| not_rebuilt())?;
+        }
+    }
     let made = build_alone(&bar, rim, cx)?;
     let joined = match scx_boolean::boolean(&made.body, &rest, BooleanOp::Union, cx) {
         Ok(done) => done,

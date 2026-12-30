@@ -2948,3 +2948,143 @@ mod closing_arcs {
         }
     }
 }
+
+/// Drafting a bar's flat past its far rim beside another lump (`draft::rim`).
+mod rim_beside_lumps {
+    use super::*;
+    use scx_brep::op::{Removal, Removed};
+    use scx_brep::{EdgeId, LinePiece};
+
+    fn at(p: [f64; 3]) -> Frame {
+        Frame::new(Point3::new(p[0], p[1], p[2]), Vec3::Z, Vec3::X).unwrap()
+    }
+
+    fn join(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+        with_cx(|cx| boolean(a, b, op, cx)).unwrap().body
+    }
+
+    /// A cylinder of radius 5 and height 20 on `z = 0`, cut flat at `x = 3`.
+    fn flat_bar() -> Brep {
+        let rod = with_cx(|cx| scx_make::cylinder(&at([0.0; 3]), mm(5.0), mm(20.0), cx))
+            .unwrap()
+            .body;
+        let away = block_at([3.0, -9.0, -1.0], [9.0, 18.0, 40.0]).body;
+        join(&rod, &away, BooleanOp::Subtract)
+    }
+
+    /// The flat face on `x = 3`.
+    fn flat_face(b: &Brep) -> FaceId {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() < 1e-9)
+                    && f.uses().all(|u| (u.start().point().x - 3.0).abs() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// A straight edge on the block at `x = 50..55` (`y = 0..5, z = 0..5`).
+    fn block_edge(b: &Brep) -> (EdgeId, LinePiece) {
+        let e = b
+            .edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                p.x > 49.0 && q.x > 49.0 && (p.y - q.y).abs() < 1e-9 && (p.z - q.z).abs() < 1e-9
+            })
+            .unwrap();
+        let piece = LinePiece::new([e.start().point(), e.end().point()]).unwrap();
+        (e.id(), piece)
+    }
+
+    /// The bottom chord of the flat on `x = 3, z = 0`.
+    fn bar_chord(b: &Brep) -> (EdgeId, LinePiece) {
+        let e = b
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } = e.shape()
+                else {
+                    return false;
+                };
+                let (p, q) = (e.start().point(), e.end().point());
+                (p.x - 3.0).abs() < 1e-6
+                    && (q.x - 3.0).abs() < 1e-6
+                    && p.z.abs() < 1e-6
+                    && q.z.abs() < 1e-6
+            })
+            .unwrap();
+        let piece = LinePiece::new([e.start().point(), e.end().point()]).unwrap();
+        (e.id(), piece)
+    }
+
+    /// A collapsed-feature contact (`removed_on` / `removed_along`) recorded on an untouched lump
+    /// beside a bar drafted past its far rim must survive the part-and-union round trip and follow
+    /// the lump's edge lineage: alone alongside a plain removal, when both lumps carry contacts,
+    /// and with a plain removal alone (each listed once).
+    #[test]
+    fn a_bars_rim_draft_keeps_a_removed_contact_on_another_lump() {
+        let small = block_at([50.0, 0.0, 0.0], [5.0; 3]).body;
+        let both = join(&flat_bar(), &small, BooleanOp::Union);
+        let (edge, piece) = block_edge(&both);
+        let (chord, chord_piece) = bar_chord(&both);
+        let plain_removed = Removed {
+            how: Removal::Collapsed,
+            area: 1.5,
+            bound: 2e-6,
+            owed: None,
+        };
+        let contact_removed = Removed {
+            how: Removal::Collapsed,
+            area: 2.0,
+            bound: 3e-6,
+            owed: None,
+        };
+
+        // Case 1: plain removal + contact on the untouched lump -> exact order and contact kept.
+        let mut d = both.edit();
+        d.note_removed(plain_removed);
+        d.note_removed_along(contact_removed, piece, [edge]);
+        let body = d.finish(&doc()).unwrap().0;
+        assert_eq!(body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(body.removed_on(1), Some(piece));
+        assert_eq!(body.removed_along(1).collect::<Vec<_>>(), [edge]);
+
+        let flat = flat_face(&body);
+        let done = draft(&body, &[flat], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(done.body.removed_on(0), None);
+        assert_eq!(done.body.removed_on(1), Some(piece));
+        let kept = done.changes.edges.kept(edge);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(done.body.removed_along(1).collect::<Vec<_>>(), kept);
+
+        // Case 2: contacts on both the bar and the untouched lump -> each listed once and the
+        // untouched lump's contact kept.
+        let mut d = both.edit();
+        d.note_removed_along(plain_removed, chord_piece, [chord]);
+        d.note_removed_along(contact_removed, piece, [edge]);
+        let body = d.finish(&doc()).unwrap().0;
+        assert_eq!(body.removed_on(0), Some(chord_piece));
+        assert_eq!(body.removed_on(1), Some(piece));
+
+        let done = draft(&body, &[flat_face(&body)], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(done.body.removed_on(1), Some(piece));
+        let kept = done.changes.edges.kept(edge);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(done.body.removed_along(1).collect::<Vec<_>>(), kept);
+
+        // Case 3: plain removal only (no contacts on the other lump) -> still listed once.
+        let mut d = both.edit();
+        d.note_removed(plain_removed);
+        let body = d.finish(&doc()).unwrap().0;
+        let done = draft(&body, &[flat_face(&body)], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed]);
+        assert_eq!(done.body.removed_on(0), None);
+    }
+}
