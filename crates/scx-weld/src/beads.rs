@@ -376,6 +376,11 @@ pub enum BeadsError {
         /// The place given.
         at: Point3,
     },
+    /// A single corner is chosen at a place within the weld's fit of two outside corners.
+    BetweenCorners {
+        /// The place given.
+        at: Point3,
+    },
     /// Two of the single corners chosen are the same corner.
     ChosenTwice {
         /// The corner's point.
@@ -397,6 +402,7 @@ impl BeadsError {
             Self::Corner { .. } => "corner",
             Self::CornerBuild { .. } => "corner_build",
             Self::NoOutsideCorner { .. } => "no_outside_corner",
+            Self::BetweenCorners { .. } => "between_corners",
             Self::ChosenTwice { .. } => "chosen_twice",
             Self::Stopped => "stopped",
         }
@@ -459,6 +465,11 @@ impl core::fmt::Display for BeadsError {
             Self::NoOutsideCorner { at } => write!(
                 f,
                 "a choice is given at ({}, {}, {}), where these beads have no outside corner",
+                at.x, at.y, at.z
+            ),
+            Self::BetweenCorners { at } => write!(
+                f,
+                "the choice at ({}, {}, {}) is within the weld's fit of two outside corners",
                 at.x, at.y, at.z
             ),
             Self::ChosenTwice { at } => write!(
@@ -547,8 +558,9 @@ pub struct Welds {
 /// # Errors
 ///
 /// Those of [`beads_with`]; [`BeadsError::NoOutsideCorner`] for a place that is no outside
-/// corner of these beads (also one their spans do not reach), [`BeadsError::ChosenTwice`] for
-/// a corner given twice, and [`CornerWhy::WrapOfMany`] where a wrap is asked for one corner of
+/// corner of these beads (also one their spans do not reach), [`BeadsError::BetweenCorners`]
+/// for a place within the weld's fit of two of them, [`BeadsError::ChosenTwice`] for a corner
+/// given twice, and [`CornerWhy::WrapOfMany`] where a wrap is asked for one corner of
 /// three or more beads.
 pub fn beads_at(
     parts: &[&Brep],
@@ -939,22 +951,20 @@ fn planned_at(
     Ok(plan)
 }
 
-/// Refuses a place of `outside` that is none of the outside corners `reads`, or a corner two
-/// places name: the first such place.
+/// Refuses a place of `outside` that is none of the outside corners `reads` or is two of them,
+/// or a corner two places name: the first such place.
 fn chosen_places(outside: &OutsideCorners, reads: &[CornerRead]) -> Result<(), BeadsError> {
     let mut taken = vec![false; reads.len()];
     for &(at, _) in &outside.at {
-        let mut hit = false;
-        for (read, taken) in reads.iter().zip(&mut taken) {
-            if read.at.distance(at) <= MEET {
-                if *taken {
-                    return Err(BeadsError::ChosenTwice { at: read.at });
-                }
-                (*taken, hit) = (true, true);
-            }
-        }
-        if !hit {
+        let mut near = (reads.iter().zip(&mut taken)).filter(|(r, _)| r.at.distance(at) <= MEET);
+        let Some((read, taken)) = near.next() else {
             return Err(BeadsError::NoOutsideCorner { at });
+        };
+        if near.next().is_some() {
+            return Err(BeadsError::BetweenCorners { at });
+        }
+        if core::mem::replace(taken, true) {
+            return Err(BeadsError::ChosenTwice { at: read.at });
         }
     }
     Ok(())
@@ -1478,9 +1488,10 @@ impl scx_brep::Located for BeadsError {
         match self {
             Self::TwiceListed { edge, .. } => edge.loci(),
             Self::Joints(c0) => c0.loci(),
-            Self::Corner { at, .. } | Self::NoOutsideCorner { at } | Self::ChosenTwice { at } => {
-                at.loci()
-            }
+            Self::Corner { at, .. }
+            | Self::NoOutsideCorner { at }
+            | Self::BetweenCorners { at }
+            | Self::ChosenTwice { at } => at.loci(),
             Self::CornerBuild { at, cause, .. } => [at.loci(), cause.loci()].concat(),
             Self::NoJoints | Self::NoPart { .. } | Self::Stopped => Vec::new(),
         }

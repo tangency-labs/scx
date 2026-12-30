@@ -1549,6 +1549,43 @@ fn a_choice_that_names_no_corner_of_its_own_is_refused() {
     }
 }
 
+/// A corner cut off by 0.015 mm has two outside corners that far apart. A place within 0.01 mm of
+/// both names neither, whichever is nearer; at the outer end of one it names that one.
+#[test]
+fn a_choice_between_two_corners_is_refused() {
+    let c = 0.015 / 2.0_f64.sqrt();
+    let part = walls(&[
+        (-20.0, -12.5),
+        (0.0, -12.5),
+        (0.0, -c),
+        (-c, 0.0),
+        (-20.0, 0.0),
+    ]);
+    let edges = [
+        [0.0, -6.0, 0.0],
+        [-0.5 * c, -0.5 * c, 0.0],
+        [-10.0, 0.0, 0.0],
+    ]
+    .map(|q| (pick(&part, q), 3.0));
+    let whole = BeadRun::whole();
+    let ask = |p| {
+        let one = choices(OutsideCorner::Wrap, &[p], OutsideCorner::Wrap);
+        try_welds_at(&part, &edges, &whole, &one)
+    };
+    for t in [0.4, 0.5, 0.6] {
+        let p = (-t * c, (t - 1.0) * c);
+        match ask(p) {
+            Err(BeadsError::BetweenCorners { at: got }) => assert_eq!(got, at(p)),
+            other => panic!("{t}: {other:?}"),
+        }
+    }
+    // no longer a question of the place: 0.007 past the first corner is 0.0206 from the other
+    assert!(!matches!(
+        ask((0.0, -c - 0.007)),
+        Err(BeadsError::BetweenCorners { .. } | BeadsError::NoOutsideCorner { .. })
+    ));
+}
+
 /// Where a mitre does not build the corner says so and is wrapped: beads of legs 5 and 4, and
 /// beads on a wall that leans. A mitre asked there is refused as it is for the whole weld.
 #[test]

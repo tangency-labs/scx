@@ -332,11 +332,12 @@ pub struct CornerRead {
     pub at: Point3,
     /// How it was met. Three or more beads are mitred whichever is asked for all corners.
     pub how: OutsideCorner,
-    /// Whether a mitre builds there: its two beads have the same legs, their walls are square
-    /// to the floor, their ends turn into each other and their joints are straight between
-    /// planes. Read from the beads' ends; no mitre is built to find out. What a bead itself
-    /// refuses once mitred is not read: a leg past its flat face runs on over a round only on a
-    /// bead with no mitre.
+    /// Whether the checks before a mitre pass there: its two beads have the same legs, their
+    /// walls are square to the floor, their ends turn into each other and their joints are
+    /// straight between planes. Read from the beads' ends; no mitre is built to find out.
+    ///
+    /// One case is missed: a leg past its flat face runs on over a round only on a bead with no
+    /// mitre. This is `true` there, and a mitre asked for is refused with the bead's own error.
     pub mitre_builds: bool,
 }
 
