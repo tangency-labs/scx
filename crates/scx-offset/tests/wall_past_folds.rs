@@ -202,6 +202,47 @@ fn a_wall_moved_by_no_finite_distance_past_folds_is_refused() {
     }
 }
 
+/// The outer wall of a U goes in past its web, and past two folds that run almost along it over both legs. The legs
+/// come apart: the direct move refuses that by name, as it does under a level roof.
+#[test]
+fn a_direct_move_past_folds_that_parts_the_bar_is_refused_as_under_a_level_roof() {
+    let plan = [
+        [-12., 0.],
+        [-8., 0.],
+        [-8., 6.],
+        [6., 6.],
+        [6., 0.],
+        [10., 0.],
+        [10., 8.],
+        [-12., 8.],
+    ];
+    for roof in [&[(4.2, 0.0)][..], &[(4.2, 0.2), (5.0, -0.1)]] {
+        let bar = under(&plan, roof, 88_f64.to_radians());
+        let it = (false, -12.0, 0.0, RISING, -4.5);
+        let wall = wall_of(&bar, it);
+        let made = run(Proofs::Prove, |cx| {
+            direct::move_faces(&bar, &[wall], Motion::Offset(mm(it.4)), cx)
+        });
+        let error = format!("{:?}", made.map(|_| ()).unwrap_err());
+        assert!(error.contains("Separates"), "{roof:?}: {error}");
+    }
+}
+
+/// The wall goes in through the whole bar: what is said of that does not hang on the folds it passes first.
+#[test]
+fn a_wall_moved_past_folds_and_through_the_bar_leaves_no_solid() {
+    let name = |roof: Folds| {
+        let it = (false, -12.0, 0.3, roof, -9.0);
+        let given = body(it, Way::PlanFirst);
+        let wall = wall_of(&given, it);
+        let made = run(Proofs::Prove, |cx| {
+            offset_faces(&given, &[(wall, mm(it.4))], Join::Extend, cx)
+        });
+        made.map(|_| ()).unwrap_err().name()
+    };
+    assert_eq!(name(RISING), name(&[]));
+}
+
 /// A sloping top raised past both ends of the wall beside it leaves the top over that wall standing: it is no fold. All
 /// walls are upright, so 4 up adds 4 times the plan of 10 x 12.
 #[test]
