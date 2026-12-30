@@ -421,6 +421,21 @@ fn rounds(
                 }
                 let label = format!("{} seed {seed} size {size} round {round}", kind.name());
                 let touched = outcome(d.clone().finish(&doc));
+                // Deliberately leave some jobs to the caller, and complete
+                // the others in the opposite order to the validation walk.
+                let scheduled = outcome(d.clone().finish_scheduled(&doc, &|n, run| {
+                    for i in (0..n).rev().step_by(2) {
+                        run(i);
+                    }
+                }));
+                match (&touched, &scheduled) {
+                    (Ok(a), Ok(b)) => {
+                        assert!(a.same_content(b), "{label}");
+                        same_boxes(a, b, &label);
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a, b, "{label}"),
+                    _ => panic!("scheduling changed the outcome of {label}"),
+                }
                 let all = outcome(d.finish_checking_all(&doc));
                 match (touched, all) {
                     (Ok(a), Ok(b)) => {

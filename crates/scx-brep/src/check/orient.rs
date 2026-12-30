@@ -214,13 +214,22 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
         return Ok(());
     }
     let faces = shell_faces(t);
+    let mut reversed = BTreeMap::new();
     for (region, ids) in regions {
         let mut measured: Vec<(ShellId, Measured)> = Vec::with_capacity(ids.len());
         let mut judged = true;
         for &id in &ids {
-            let Some(m) = shell_measured(t, &faces, id) else {
-                judged = false;
-                break;
+            let m = if let Some(m) = reversed.remove(&id) {
+                m
+            } else {
+                let Some(m) = shell_measured(t, &faces, id) else {
+                    judged = false;
+                    break;
+                };
+                if let Some((other, reverse)) = mirrored(t, &faces, id, m) {
+                    reversed.insert(other, reverse);
+                }
+                m
             };
             measured.push((id, m));
         }
@@ -260,6 +269,48 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
         }
     }
     Ok(())
+}
+
+/// A solid shell and the surrounding void often read exactly the same faces
+/// from opposite sides. In the same order the support and extreme tests read
+/// the same data and only invert the final sign. The flux sum also changes
+/// sign term for term, with the same centre, error, scale and stopping rule.
+/// Keep ambiguous, flat, open and partial matches on the original path.
+fn mirrored(
+    t: &Tables,
+    faces: &ShellFaces,
+    id: ShellId,
+    measured: Measured,
+) -> Option<(ShellId, Measured)> {
+    let verdict = match measured.verdict {
+        Verdict::Positive => Verdict::Negative,
+        Verdict::Negative => Verdict::Positive,
+        Verdict::Flat | Verdict::Unknown => return None,
+    };
+    let parts = faces.get(id)?;
+    let &(first, side) = parts.first()?;
+    let other = t.faces.get(first)?.side(side.other());
+    let shell = t.shells.get(other)?;
+    let opposite = faces.get(other)?;
+    if other == id
+        || !shell.wires.is_empty()
+        || !shell.lone_vertices.is_empty()
+        || parts.len() != opposite.len()
+        || !parts
+            .iter()
+            .zip(opposite)
+            .all(|(&(f, a), &(g, b))| f == g && a.other() == b)
+    {
+        return None;
+    }
+    Some((
+        other,
+        Measured {
+            volume: -measured.volume,
+            error: measured.error,
+            verdict,
+        },
+    ))
 }
 
 /// The closed shell's side, by a support plane, an extreme point or the volume (in that
@@ -348,6 +399,246 @@ fn volume_of(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<Meas
     result
 }
 
+/// A single directed remainder for the projections of a net. This encloses
+/// the same Cartesian interval hull of both representations of a control
+/// point (stored p and h/w). An uncertain sign takes the pointwise walk.
+fn net_height(
+    w: &scx_nurbs_surface::NurbsSurface<3>,
+    n: [Ivl; 3],
+    k: Ivl,
+    slack: f64,
+) -> Option<Ivl> {
+    let points = w.points().points();
+    if points.len() < 64 || !k.is_finite() || n.iter().any(|a| !a.is_finite()) {
+        return None;
+    }
+    let one = Ivl::from;
+    let axis = n.map(Ivl::mid);
+    let offset = k.mid();
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut mag = [0f64; 3];
+    for p in points {
+        for (bound, &x) in mag.iter_mut().zip(p) {
+            *bound = bound.max(x.abs());
+        }
+        let v = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2] - offset;
+        if !v.is_finite() {
+            return None;
+        }
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    // A chain of at most six finite binary64 operations. Include
+    // subnormal rounding in addition to the relative-error bound.
+    let gamma = one(16. * f64::EPSILON);
+    let floor = one(1e-300);
+    let mut err = one((k - one(offset)).mag()) + one(offset.abs()) * gamma + floor;
+    for ((m, normal), a) in mag.into_iter().zip(n).zip(axis) {
+        err = err + one(m) * (one((normal - one(a)).mag()) + one(a.abs()) * gamma);
+    }
+    if let Some(weights) = w.weights() {
+        let weights = weights.points();
+        let weighted = w.weighted_points()?.points();
+        if weighted.len() != points.len() || weights.len() != points.len() {
+            return None;
+        }
+        let mut min_w = f64::INFINITY;
+        let mut max_w = 0f64;
+        let mut delta = [0f64; 3];
+        for ((p, h), &v) in points.iter().zip(weighted).zip(weights) {
+            if !(v > 0. && v.is_finite()) {
+                return None;
+            }
+            min_w = min_w.min(v);
+            max_w = max_w.max(v);
+            for ((bound, &x), &y) in delta.iter_mut().zip(p).zip(h) {
+                let d = (x * v - y).abs();
+                if !d.is_finite() {
+                    return None;
+                }
+                *bound = bound.max(d);
+            }
+        }
+        // |p*w - h| <= |fl(fl(p*w)-h)| (1+2 eps) + eps |p| w + floor.
+        for ((error, m), normal) in delta.into_iter().zip(mag).zip(n) {
+            let mismatch = one(error) * (one(1.) + gamma) + gamma * one(m) * one(max_w) + floor;
+            err = err + one(normal.mag()) * mismatch / one(min_w);
+        }
+    }
+    if !err.is_finite() || err.hi.partial_cmp(&slack) != Some(core::cmp::Ordering::Less) {
+        return None;
+    }
+    let h = Ivl::new(lo, hi) + Ivl::new(-err.hi, err.hi);
+    // Borderline planes are decided with the full interval arithmetic.
+    if !h.is_finite() || h.lo < -slack && h.hi > slack {
+        return None;
+    }
+    Some(h)
+}
+
+/// Try the plane against the convex hulls before replacing each face by
+/// a world-axis box. The two projections of a turned, tangent surface
+/// may differ considerably. A chart outside its knot rectangle must keep
+/// the usual continuation-aware path. A bound on the untrimmed net does
+/// not witness a point of the trim, so require a whole second face to
+/// be strictly apart, on the same side as the other hulls.
+fn projected_side(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    plane: &scx_surface::Plane,
+) -> Option<f64> {
+    use scx_num::interval::Ivl;
+    if !parts.iter().any(|&(id, _)| {
+        t.faces
+            .get(id)
+            .is_some_and(|r| matches!(r.surface, Surface::Nurbs(_)))
+    }) {
+        return None;
+    }
+    let (o, x, y) = plane_axes(plane);
+    let point = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+    let zero = point(o);
+    let k = o.dot(x.cross(y));
+    let (a, b) = (point(x), point(y));
+    let n = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let dot = |v: [Ivl; 3]| v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    let relative = |v: [Ivl; 3]| dot([v[0] - zero[0], v[1] - zero[1], v[2] - zero[2]]);
+    if !k.is_finite() {
+        return None;
+    }
+    // At most the existing support rule's slack, even for a loose hull.
+    let slack = 1e-9 * k.abs().max(1e-3);
+    let (mut low, mut high, mut least_hi, mut greatest_lo) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let mut charts = BTreeMap::new();
+    for &(id, _) in parts {
+        let rec = t.faces.get(id)?;
+        let h = match &rec.surface {
+            Surface::Plane(p) => {
+                let uv = closed_box(rec).or_else(|| Boundary::of(rec).uv_box())?;
+                let (min, max) = (uv.min(), uv.max());
+                let (q, u, v) = plane_axes(p);
+                relative(point(q))
+                    + Ivl::new(min.x, max.x) * dot(point(u))
+                    + Ivl::new(min.y, max.y) * dot(point(v))
+            }
+            Surface::Nurbs(w) => {
+                if !contained(rec, w) {
+                    let uv = Boundary::of(rec).uv_box()?;
+                    let (min, max) = (uv.min(), uv.max());
+                    let d = w.domain();
+                    if !(d.min().x <= min.x
+                        && max.x <= d.max().x
+                        && d.min().y <= min.y
+                        && max.y <= d.max().y)
+                    {
+                        return None;
+                    }
+                }
+                let supply = std::sync::Arc::as_ptr(w);
+                let mut out: Option<Ivl> = None;
+                if let Some(&known) = charts.get(&supply) {
+                    known
+                } else {
+                    if let Some(h) = net_height(w, n, dot(zero), slack) {
+                        out = Some(h);
+                    } else {
+                        for (i, p) in w.points().points().iter().enumerate() {
+                            let mut r = p.map(Ivl::from);
+                            if let Some(weights) = w.weights() {
+                                let wt = weights.points().get(i)?;
+                                if *wt <= 0. {
+                                    return None;
+                                }
+                                let h = w.weighted_points()?.points().get(i)?;
+                                for (bound, &value) in r.iter_mut().zip(h) {
+                                    *bound = bound.hull(Ivl::from(value) / Ivl::from(*wt));
+                                }
+                            }
+                            let height = relative(r);
+                            if !height.is_finite() {
+                                return None;
+                            }
+                            out = Some(out.map_or(height, |z| z.hull(height)));
+                        }
+                    }
+                    let q = out?;
+                    charts.insert(supply, q);
+                    q
+                }
+            }
+            _ => return None,
+        };
+        if !h.is_finite() {
+            return None;
+        }
+        low = low.min(h.lo);
+        high = high.max(h.hi);
+        if low < -slack && high > slack {
+            return None;
+        }
+        least_hi = least_hi.min(h.hi);
+        greatest_lo = greatest_lo.max(h.lo);
+    }
+    let apart = 1e3 * (1e-9 * (high - low).abs().max(k.abs()).max(1e-3));
+    if high <= slack && least_hi < -apart {
+        Some(1.)
+    } else if low >= -slack && greatest_lo > apart {
+        Some(-1.)
+    } else {
+        None
+    }
+}
+
+/// Every NURBS face lies in the support's knot rectangle, up to wrapping
+/// a direction for which the net has a proved period. As in
+/// `boundary::within_domain`, require a witness that the loop hull actually
+/// meets the rectangle. A line segment starting in the chart suffices.
+/// The complement and the undecided walk both include the natural window.
+/// Without a witness, take the ordinary boundary path.
+fn contained(rec: &FaceRecord, w: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
+    use scx_num::interval::Ivl;
+    let domain = w.domain();
+    let (a, b) = (domain.min(), domain.max());
+    let in_domain = |p: Point2| a.x <= p.x && p.x <= b.x && a.y <= p.y && p.y <= b.y;
+    let line = |start: f64, step: f64, t: Ivl| -> Ivl {
+        if step == 0. {
+            Ivl::from(start)
+        } else if start == 0. && step == 1. {
+            t
+        } else if start == 0. && step == -1. {
+            Ivl::new(-t.hi, -t.lo)
+        } else {
+            Ivl::from(start) + Ivl::from(step) * t
+        }
+    };
+    rec.loops
+        .iter()
+        .flat_map(|lp| &lp.uses)
+        .any(|u| match &u.geom {
+            UseGeom::Point(p) => in_domain(*p),
+            UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                interval: i,
+            } => {
+                let t = Ivl::from(i.mid());
+                let (o, d) = (l.origin(), l.direction());
+                let (x, y) = (line(o.x, d.x, t), line(o.y, d.y, t));
+                a.x <= x.lo && x.hi <= b.x && a.y <= y.lo && y.hi <= b.y
+            }
+            UseGeom::Pcurve { .. } => false,
+        })
+}
+
 /// Whether the shell's volume is positive, decided by a support plane: a planar face whose
 /// plane has the whole shell on one side of it (every face's range of the distance to the
 /// plane, enclosed by interval arithmetic over its region's uv extent, on one side). The
@@ -364,6 +655,13 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         tried += 1;
         if tried > SUPPORT_TRIES {
             break;
+        }
+        if let Some(outward) = projected_side(t, parts, plane) {
+            let away = match side {
+                FaceSide::Front => -1.0,
+                FaceSide::Back => 1.0,
+            };
+            return Some(away * outward > 0.0);
         }
         let (o, x, y) = plane_axes(plane);
         let n = x.cross(y);
@@ -1427,6 +1725,123 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
         }
     }
     Some(total)
+}
+
+/// A single spline rim may be split into many edge uses with no change in
+/// the parametrisation. Enclose its signed area directly from the control
+/// polygons, without materialising a tree for the trims. Real discontinuities,
+/// mixed traces, rational curves and unresolved signs take the ordinary path.
+fn closed_box(rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
+    use scx_num::{extent2d::Extent2d, interval::Ivl};
+    let [rim] = rec.loops.as_slice() else {
+        return None;
+    };
+    let first = rim.uses.first()?;
+    let UseGeom::Pcurve {
+        curve: Curve2::Nurbs(c),
+        ..
+    } = &first.geom
+    else {
+        return None;
+    };
+    let d = c.domain();
+    let pts = c.points();
+    let kv = c.knots();
+    let m = c.degree();
+    if c.knot_vector().check_continuous().is_err()
+        || c.is_rational()
+        || m == 0
+        || pts.first()? != pts.last()?
+        || kv.first() != kv.get(m)
+        || kv.last() != kv.get(pts.len())
+    {
+        return None;
+    }
+    let mut prev = None;
+    let mut turns = 0;
+    for u in &rim.uses {
+        let UseGeom::Pcurve {
+            curve: Curve2::Nurbs(q),
+            interval,
+        } = &u.geom
+        else {
+            return None;
+        };
+        if u.sense != first.sense
+            || interval.min() < d.min()
+            || interval.max() > d.max()
+            || interval.min() >= interval.max()
+            || (!std::sync::Arc::ptr_eq(c, q) && q != c)
+        {
+            return None;
+        }
+        let (a, b) = if first.sense == Sense::Forward {
+            (interval.min(), interval.max())
+        } else {
+            (interval.max(), interval.min())
+        };
+        if let Some(t) = prev
+            && t != a
+        {
+            return None;
+        }
+        prev = Some(if b == d.max() {
+            turns += 1;
+            d.min()
+        } else if b == d.min() {
+            turns += 1;
+            d.max()
+        } else {
+            b
+        });
+    }
+    let UseGeom::Pcurve { interval, .. } = &first.geom else {
+        return None;
+    };
+    if turns != 1
+        || prev?
+            != if first.sense == Sense::Forward {
+                interval.min()
+            } else {
+                interval.max()
+            }
+    {
+        return None;
+    }
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    for p in pts {
+        for ((a, b), &x) in min.iter_mut().zip(&mut max).zip(p) {
+            *a = a.min(x);
+            *b = b.max(x);
+        }
+    }
+    let bx = Extent2d::from_bounds(min[0], min[1], max[0], max[1])?;
+    let mid = Ivl::from(bx.mid().x);
+    let mut area = Ivl::from(0.);
+    for i in m..pts.len() {
+        let (a, b) = (*kv.get(i)?, *kv.get(i + 1)?);
+        if a == b {
+            continue;
+        }
+        // On this span only controls i-m..=i contribute to X. The p-1
+        // derivative spline of Y uses the corresponding m adjacent differences.
+        let mut x = Ivl::from(pts.get(i)?[0]);
+        let mut dy: Option<Ivl> = None;
+        for j in i - m..i {
+            x = x.hull(Ivl::from(pts.get(j)?[0]));
+            let span = Ivl::from(*kv.get(j + m + 1)?) - Ivl::from(*kv.get(j + 1)?);
+            if span.lo <= 0. {
+                return None;
+            }
+            let step = (Ivl::from(pts.get(j + 1)?[1]) - Ivl::from(pts.get(j)?[1])) / span;
+            dy = Some(dy.map_or(step, |v| v.hull(step)));
+        }
+        area = area + (x - mid) * dy? * (Ivl::from(b) - Ivl::from(a));
+    }
+    // The omitted positive common factor is the spline degree.
+    let sign = area * Ivl::from(first.sense.sign());
+    (sign.is_finite() && sign.lo > 0.).then_some(bx)
 }
 
 #[cfg(test)]

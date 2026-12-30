@@ -100,6 +100,7 @@ pub(crate) fn run_touched(
     res: Resolution,
     touched: &Touched,
     oriented: bool,
+    schedule: Option<&Schedule<'_>>,
 ) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
@@ -161,7 +162,12 @@ pub(crate) fn run_touched(
     }
     regions(t).map_err(s)?;
     let (edges, faces) = touched.geometry(t, &plan);
-    geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces)).map_err(FinishCause::Geometry)?;
+    if let Some(schedule) = schedule.filter(|_| edges.len().saturating_add(faces.len()) >= 64) {
+        geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
+    } else {
+        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces))
+            .map_err(FinishCause::Geometry)?;
+    }
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).
     let owed = radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
@@ -680,3 +686,6 @@ fn regions(t: &Tables) -> Result<(), StructureCause> {
         None => Ok(()),
     }
 }
+
+/// Caller-provided scope for independent geometry checks.
+pub type Schedule<'a> = dyn Fn(usize, &(dyn Fn(usize) + Sync)) + 'a;
