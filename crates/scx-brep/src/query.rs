@@ -1445,6 +1445,127 @@ mod tests {
         }
     }
 
+    // Boundary-only fixture, like face_on. Alternate stored directions
+    // and weights, with joins inside and across worker ranges.
+    fn many_uses(per_side: u32) -> (crate::Brep, crate::FaceId) {
+        use scx_nurbs::NurbsCurve;
+        let mut d = crate::Draft::new();
+        let solid = d.add_region(true).unwrap();
+        let sides = [crate::RegionId::OUTSIDE, solid]
+            .map(|r| d.add_shell(crate::ShellRecord::new(r)).unwrap());
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::new(0., 0., 0.)))
+            .unwrap();
+        let at = |i: u32| {
+            let t = f64::from(i % per_side) / f64::from(per_side);
+            match (i / per_side) % 4 {
+                0 => Point2::new(16. * t, 0.),
+                1 => Point2::new(16., t),
+                2 => Point2::new(16. * (1. - t), 1.),
+                _ => Point2::new(0., 1. - t),
+            }
+        };
+        let mut uses = Vec::new();
+        for i in 0..4 * per_side {
+            let edge = d
+                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .unwrap();
+            let (a, b, sense) = if i % 2 == 0 {
+                (at(i), at(i + 1), Sense::Forward)
+            } else {
+                (at(i + 1), at(i), Sense::Reversed)
+            };
+            let ctrl = (0..=7)
+                .map(|j| {
+                    let p = a + (b - a) * (f64::from(j) / 7.);
+                    [p.x, p.y]
+                })
+                .collect();
+            let weights = (i % 3 == 0).then(|| vec![1., 1., 0.9, 1., 1., 1., 1., 1.]);
+            let knots = KnotVector::new(7, [vec![0.; 8], vec![1.; 8]].concat()).unwrap();
+            let curve = NurbsCurve::new(knots, ctrl, weights).unwrap();
+            uses.push(crate::EdgeUse::new(
+                edge,
+                sense,
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                    interval: Extent1d::new(0., 1.).unwrap(),
+                },
+            ));
+        }
+        let id = d
+            .add_face(FaceRecord::new(
+                flat_net(0., 16.).into(),
+                sides,
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        (
+            d.finish_references_only(crate::Document::default())
+                .unwrap()
+                .0,
+            id,
+        )
+    }
+
+    #[test]
+    fn block_order_and_omissions_leave_the_same_boundary_and_charge() {
+        let read = |face: Face<'_>| {
+            let mut work = 0;
+            let uv = face
+                .uv_box_by(|n| {
+                    work += n;
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            let mut budget = Budget::unlimited();
+            face.read_region_within(&mut budget, &Stop::new()).unwrap();
+            let sides = [(0., 0.), (0.5, 0.5), (9., 0.2), (40., 0.5)]
+                .map(|(x, y)| face.contains_uv(Point2::new(x, y)));
+            (
+                work,
+                budget.used(),
+                uv,
+                face.uv_whole(),
+                face.bounding_box(),
+                sides,
+            )
+        };
+        for size in [1, 7, 10] {
+            let (plain, id) = many_uses(size);
+            let f = plain.face(id).unwrap();
+            let want = read(f);
+            assert!(want.0 > 0 && want.2.is_some() && want.3.is_some());
+            assert_eq!(want, read(f));
+            for omit in [false, true] {
+                let (body, id) = many_uses(size);
+                let f = body.face(id).unwrap();
+                assert!(!f.uv_box_is_read());
+                crate::prepare_face_boxes(&[f], &|n, job| {
+                    assert_eq!(n > 1, size >= 7);
+                    for i in (0..n).rev() {
+                        if !omit || i != n / 2 {
+                            job(i);
+                            job(i);
+                        }
+                    }
+                });
+                assert_eq!(read(f), want);
+                let stop = Stop::new();
+                let mut short = Budget::new(want.1 - 1);
+                assert!(f.read_region_within(&mut short, &stop).is_err());
+                let mut exact = Budget::new(want.1);
+                f.read_region_within(&mut exact, &stop).unwrap();
+                assert_eq!(exact.remaining(), 0);
+                stop.set();
+                assert!(
+                    f.read_region_within(&mut Budget::unlimited(), &stop)
+                        .is_err()
+                );
+            }
+        }
+    }
+
     /// An eighth of the span past either end, over the widest span whose length is a number and
     /// over one twice as wide, whose length is not.
     #[test]

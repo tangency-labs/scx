@@ -444,7 +444,7 @@ pub(crate) fn loop_signs(rec: &FaceRecord, loops: &[&[EdgeUse]]) -> Vec<Option<O
             if tree.runs.is_empty() {
                 return None;
             }
-            tree.area_sign(&one, None, &mut Free)
+            tree.area_sign(&one, None, &[], &mut Free)
         })
         .collect()
 }
@@ -457,7 +457,7 @@ pub(crate) fn is_bounded(rec: &FaceRecord, each: &mut impl FnMut(usize) -> bool)
     if tree.runs.is_empty() {
         return Some(false);
     }
-    let sign = tree.area_sign(rec, None, &mut pay)?;
+    let sign = tree.area_sign(rec, None, &[], &mut pay)?;
     Some(sign == Ordering::Greater)
 }
 
@@ -531,8 +531,7 @@ impl Boundary {
         pay: &mut impl Payer,
     ) -> Self {
         let mut pay = Counted::new(pay);
-        let window = window(&rec.surface);
-        let Some(mut tree) = Tree::build(rec, seed, ends, &mut pay) else {
+        let Some(tree) = Tree::build(rec, seed, ends, &mut pay) else {
             return Self {
                 cover: std::sync::OnceLock::new(),
                 uv_box: None,
@@ -541,11 +540,22 @@ impl Boundary {
                 work: pay.work,
             };
         };
+        Self::from_tree(rec, seed, tree, &[], &mut pay)
+    }
+
+    fn from_tree(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        mut tree: Tree,
+        first: &[Option<First>],
+        pay: &mut Counted<'_, impl Payer>,
+    ) -> Self {
+        let window = window(&rec.surface);
         let sign = if tree.runs.is_empty() {
             Some(Ordering::Less)
         } else {
             let seed = seed.filter(|s| s.c == centre(tree.hull));
-            tree.area_sign(rec, seed, &mut pay)
+            tree.area_sign(rec, seed, first, pay)
         };
         if sign == Some(Ordering::Greater) {
             tree.w_in = 1;
@@ -796,6 +806,166 @@ impl Boundary {
     }
 }
 
+type BoundaryJob<'a> = dyn Fn(usize) + Sync + 'a;
+
+/// Fill the same lazy face boxes as [`crate::Face::bounding_box`], through a
+/// caller's executor. Large single loops with many spline trims can share
+/// the work within one face. The order and grouping of calls are unspecified.
+/// The executor may skip or repeat jobs. Missing work is read lazily.
+///
+/// Like [`crate::Face::bounding_box`], this request has no budget. A later
+/// [`crate::Face::uv_box_by`] or [`crate::Face::read_region_within`] pays
+/// exactly the ordinary cached amount, including every enclosure in a block.
+pub fn prepare_face_boxes(faces: &[crate::Face<'_>], scope: &dyn Fn(usize, &BoundaryJob<'_>)) {
+    use crate::cells::FaceCell;
+    use std::sync::OnceLock;
+
+    let mut groups = Vec::new();
+    let mut jobs = Vec::new();
+    let mut simple = Vec::new();
+    for &f in faces {
+        let rec = f.record();
+        if let [lp] = rec.loops.as_slice()
+            && lp.uses.len() >= 24
+            && !rec.cells.can_seed()
+            && lp
+                .uses
+                .iter()
+                .filter(|u| {
+                    matches!(
+                        u.geom,
+                        UseGeom::Pcurve {
+                            curve: Curve2::Nurbs(_),
+                            ..
+                        }
+                    )
+                })
+                .nth(15)
+                .is_some()
+        {
+            let first = jobs.len();
+            for a in (0..lp.uses.len()).step_by(6) {
+                jobs.push((lp, a..(a + 6).min(lp.uses.len())));
+            }
+            groups.push((f, first..jobs.len()));
+        } else {
+            simple.push(f);
+        }
+    }
+    let mut slots: Vec<_> = jobs.iter().map(|_| OnceLock::new()).collect();
+    scope(jobs.len() + simple.len(), &|i| {
+        if let Some((lp, range)) = jobs.get(i) {
+            if let Some(slot) = slots.get(i) {
+                let _ = slot.get_or_init(|| block(lp, range.clone()));
+            }
+        } else if let Some(f) = simple.get(i - jobs.len()) {
+            let _ = f.bounding_box();
+        }
+    });
+    for (f, range) in groups {
+        let rec = f.record();
+        let slot = Boundary::slot(&rec.cells);
+        if slot.get().is_none()
+            && let Some(parts) = slots.get_mut(range)
+            && let Some(boundary) = join_blocks(rec, parts)
+        {
+            slot.get_or_init(|| Box::new(boundary));
+        }
+        let _ = f.bounding_box();
+    }
+}
+
+/// The two terms of the first area pass that don't depend on the
+/// centre of the entire loop. Keep the original operation order when
+/// the centre becomes available, even across a block boundary.
+struct First {
+    x: Ivl,
+    dy: Ivl,
+}
+
+impl First {
+    fn read(lp: &LoopRecord, piece: &Piece) -> Option<Self> {
+        let Src::Part { us, lo, hi, .. } = piece.src else {
+            return None;
+        };
+        let UseGeom::Pcurve {
+            curve: curve @ Curve2::Nurbs(_),
+            ..
+        } = &lp.uses.get(us as usize)?.geom
+        else {
+            return None;
+        };
+        let (a, b) = parts(lo, hi, 1).next()?;
+        let jet = curve.enclose_jet_over(a, b);
+        let [d] = jet.d;
+        Some(Self {
+            x: jet.point.x,
+            dy: d.y,
+        })
+    }
+}
+
+struct Block {
+    first: Vec<Option<First>>,
+    pieces: Vec<Piece>,
+    work: usize,
+}
+
+fn block(lp: &LoopRecord, range: core::ops::Range<usize>) -> Option<Block> {
+    let mut free = Free;
+    let mut pay = Counted::new(&mut free);
+    let mut pieces = Vec::new();
+    // Exactly one end overlaps the next block. Endpoints are stored reads,
+    // never charged as part enclosures, even at a block boundary.
+    let mut here = use_ends(lp.uses.get(range.start)?, &mut pay)?;
+    for i in range {
+        let next = use_ends(lp.uses.get((i + 1) % lp.uses.len())?, &mut pay)?;
+        Tree::append(
+            &mut pieces,
+            0,
+            i,
+            lp.uses.get(i)?,
+            &here,
+            next.ends.0,
+            &mut pay,
+        )?;
+        here = next;
+    }
+    Some(Block {
+        first: pieces.iter().map(|p| First::read(lp, p)).collect(),
+        pieces,
+        work: pay.work,
+    })
+}
+
+fn join_blocks(
+    rec: &FaceRecord,
+    blocks: &mut [std::sync::OnceLock<Option<Block>>],
+) -> Option<Boundary> {
+    let mut pieces = Vec::new();
+    let mut free = Free;
+    let mut pay = Counted::new(&mut free);
+    let mut first = Vec::new();
+    for block in blocks {
+        let part = block.take()??;
+        pay.takes(|| part.work);
+        first.extend(part.first);
+        pieces.extend(part.pieces);
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let run = Run {
+        first: 0,
+        end: u32::try_from(pieces.len()).ok()?,
+        root: 0,
+        lp: 0,
+        work: pay.work,
+    };
+    let tree = Tree::index(pieces, vec![run], &mut pay)?;
+    Some(Boundary::from_tree(rec, None, tree, &first, &mut pay))
+}
+
 impl Tree {
     /// The pieces and tree of `rec`'s loops; `None` when a piece cannot be enclosed. A
     /// loop `seed` kept takes its pieces (their boxes and starts are a function of the loop
@@ -853,50 +1023,15 @@ impl Tree {
                 kept.extend(ended.iter().map(|e| e.ends));
             }
             for (ui, u) in lp.uses.iter().enumerate() {
-                if let UseGeom::Pcurve { curve, interval } = &u.geom {
-                    let rev = u.sense == Sense::Reversed;
-                    let n = if matches!(curve, Curve2::Line(_)) {
-                        1
-                    } else {
-                        PARTS
-                    };
-                    let mut cut = Vec::new();
-                    let hold = ended.get(ui)?.hold;
-                    for (a, b) in parts(interval.min(), interval.max(), n) {
-                        let mut left = SPLIT_BUDGET;
-                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, &mut pay)?;
-                    }
-                    if rev {
-                        cut.reverse();
-                    }
-                    for (a, b, bx) in cut {
-                        let from = if rev { b } else { a };
-                        let more = point_work(curve, from);
-                        if more > 0 && !pay.takes(|| more) {
-                            return None;
-                        }
-                        pieces.push(Piece {
-                            start: at(curve, from)?,
-                            bx: hold.and_then(|h| bx.intersect(h)).unwrap_or(bx),
-                            src: Src::Part {
-                                lp: li as u32,
-                                us: ui as u32,
-                                lo: a,
-                                hi: b,
-                                rev,
-                            },
-                        });
-                    }
-                }
-                let end = ended.get(ui)?.ends.1;
-                let next = ended.get((ui + 1) % ended.len())?.ends.0;
-                if !same_point(end, next) {
-                    pieces.push(Piece {
-                        start: end,
-                        bx: uv_box(hull(end, next))?,
-                        src: Src::Gap,
-                    });
-                }
+                Self::append(
+                    &mut pieces,
+                    li,
+                    ui,
+                    u,
+                    ended.get(ui)?,
+                    ended.get((ui + 1) % ended.len())?.ends.0,
+                    &mut pay,
+                )?;
             }
             if pieces.len() > first {
                 runs.push(Run {
@@ -908,6 +1043,65 @@ impl Tree {
                 });
             }
         }
+        Self::index(pieces, runs, pay)
+    }
+
+    fn append(
+        pieces: &mut Vec<Piece>,
+        li: usize,
+        ui: usize,
+        u: &EdgeUse,
+        here: &Ended,
+        next: P,
+        pay: &mut impl Payer,
+    ) -> Option<()> {
+        if let UseGeom::Pcurve { curve, interval } = &u.geom {
+            let rev = u.sense == Sense::Reversed;
+            let n = if matches!(curve, Curve2::Line(_)) {
+                1
+            } else {
+                PARTS
+            };
+            let mut cut = Vec::new();
+            let hold = here.hold;
+            for (a, b) in parts(interval.min(), interval.max(), n) {
+                let mut left = SPLIT_BUDGET;
+                enclosed(curve, a, b, SPLITS, &mut left, &mut cut, pay)?;
+            }
+            if rev {
+                cut.reverse();
+            }
+            for (a, b, bx) in cut {
+                let from = if rev { b } else { a };
+                let more = point_work(curve, from);
+                if more > 0 && !pay.takes(|| more) {
+                    return None;
+                }
+                pieces.push(Piece {
+                    start: at(curve, from)?,
+                    bx: hold.and_then(|h| bx.intersect(h)).unwrap_or(bx),
+                    src: Src::Part {
+                        lp: li as u32,
+                        us: ui as u32,
+                        lo: a,
+                        hi: b,
+                        rev,
+                    },
+                });
+            }
+        }
+        let end = here.ends.1;
+        if !same_point(end, next) {
+            pieces.push(Piece {
+                start: end,
+                bx: uv_box(hull(end, next))?,
+                src: Src::Gap,
+            });
+        }
+        Some(())
+    }
+
+    fn index(mut pieces: Vec<Piece>, mut runs: Vec<Run>, pay: &mut impl Payer) -> Option<Self> {
         let mut nodes = Vec::new();
         // each level of the tree reads every box once
         let levels = || (pieces.len().max(1).ilog2() + 2) as usize;
@@ -944,6 +1138,7 @@ impl Tree {
         &mut self,
         rec: &FaceRecord,
         seed: Option<&Seed>,
+        first: &[Option<First>],
         pay: &mut impl Payer,
     ) -> Option<Ordering> {
         if !pay.stores(|| undone_work(rec)) {
@@ -956,7 +1151,7 @@ impl Tree {
             .flat_map(|(lp, uses)| uses.into_iter().map(move |us| (lp, us as u32)))
             .collect();
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
-            let a = self.area(rec, &undone, at, (k, taylor), seed, pay);
+            let a = self.area(rec, &undone, at, (k, taylor, first), seed, pay);
             let Some(a) = a else {
                 // Only whole refinements are kept. A part this cut leaves without an enclosure (its
                 // end beside a pole) is halved alone below.
@@ -1058,7 +1253,7 @@ impl Tree {
         rec: &FaceRecord,
         undone: &[(u32, u32)],
         at: usize,
-        (k, taylor): (usize, bool),
+        (k, taylor, first): (usize, bool, &[Option<First>]),
         seed: Option<&Seed>,
         pay: &mut impl Payer,
     ) -> Option<Ivl> {
@@ -1079,7 +1274,7 @@ impl Tree {
                 Some(kept) => kept,
                 None => {
                     let mut pay = Counted::new(&mut *pay);
-                    let a = self.run_area(rec, undone, run, c, (k, taylor), &mut pay)?;
+                    let a = self.run_area(rec, undone, run, c, (k, taylor, first), &mut pay)?;
                     (a, pay.work)
                 }
             };
@@ -1097,7 +1292,7 @@ impl Tree {
         undone: &[(u32, u32)],
         run: &Run,
         c: Ivl,
-        (k, taylor): (usize, bool),
+        (k, taylor, first): (usize, bool, &[Option<First>]),
         pay: &mut impl Payer,
     ) -> Option<Ivl> {
         if !pay.stores(|| 1 + (run.end - run.first) as usize / READ_PER_UNIT) {
@@ -1111,7 +1306,18 @@ impl Tree {
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
                         for (a, b) in parts(lo, hi, k) {
-                            sum = sum + paid_area(curve, [a, b], c, taylor, pay)?;
+                            let term = if k == 1
+                                && !taylor
+                                && let Some(Some(j)) = first.get(i as usize)
+                            {
+                                if !pay.takes(|| area_work(curve, a, b, false)) {
+                                    return None;
+                                }
+                                (Ivl::from(b) - Ivl::from(a)) * (j.x - c) * j.dy
+                            } else {
+                                paid_area(curve, [a, b], c, taylor, pay)?
+                            };
+                            sum = sum + term;
                         }
                         if rev { neg(sum) } else { sum }
                     }
