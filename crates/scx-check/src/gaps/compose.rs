@@ -211,6 +211,8 @@ impl Cached {
 }
 pub(super) mod iso;
 
+mod arc;
+mod ball;
 mod join;
 mod round;
 mod straight;
@@ -274,6 +276,18 @@ pub(super) fn upper(u: Use<'_>, limit: f64, budget: &mut Budget, stop: &Stop) ->
                 &mut trial,
                 stop,
             ),
+            _ => None,
+        },
+        (Curve::Circle(_) | Curve::Ellipse(_), Surface::Nurbs(w)) => match pc {
+            // The record is a cost hint only. For a request tighter
+            // than both the zone and the fit, use the ordinary search.
+            Curve2::Nurbs(_)
+                if u.face().resolution().is_some_and(|r| limit < r.zone().mm())
+                    && u.bound().is_some_and(|r| limit < r.acc.length().mm()) =>
+            {
+                None
+            }
+            Curve2::Nurbs(p) => arc::upper(w, curve, p, *over, limit, &mut trial, stop),
             _ => None,
         },
         _ => None,

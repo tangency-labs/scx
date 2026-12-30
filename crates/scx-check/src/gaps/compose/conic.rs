@@ -29,6 +29,35 @@ pub(super) fn cell(w: &NurbsSurface<3>, axis: ParamAxis, r: I) -> Option<usize> 
     let end = *k.knots().get(i + 1)?;
     (r.hi <= end || end == b).then_some(i)
 }
+pub(super) fn expansion(edge: &Curve, origin: [f64; 3], m: f64, h: I) -> Option<[Encl; 3]> {
+    let mut inv = [ii(1.); N];
+    let mut term = ii(1.);
+    for (j, v) in inv.iter_mut().enumerate().skip(1) {
+        term = term * h / ii(j as f64);
+        *v = term;
+    }
+    // For X(t) = C(t)-O on an ellipse, X''=-X. Bound the Taylor
+    // remainder by (|X(m)|+|X'(m)|) h^N / N! on both half intervals.
+    let j = edge.enclose_derivs_over::<1>(ii(m));
+    let p = j.point.to_array();
+    let t = j.d[0].to_array();
+    let mut image = [Encl::const_i(ii(0.)); 3];
+    for (((d, position), origin), y) in image.iter_mut().zip(p).zip(origin).zip(t) {
+        let x = position - ii(origin);
+        let mut cycle = [x, y, -x, -y, x, y, -x, -y];
+        for (c, i) in cycle.iter_mut().zip(inv) {
+            *c = *c * i;
+        }
+        let mut z = Encl::coeff(cycle);
+        let rem = (ii(x.mag()) + ii(y.mag())) * inv[D] * h / ii(N as f64);
+        if !rem.is_finite() {
+            return None;
+        }
+        z.0[0] = z.0[0] + I::new(-rem.hi, rem.hi);
+        *d = z;
+    }
+    Some(image)
+}
 fn verify(
     wall: &NurbsSurface<3>,
     pc: &Curve2,
@@ -65,12 +94,10 @@ fn verify(
     let f = basis(p.knots(), i, m, d)?;
     let h = ii((I::new(a, b) - ii(m)).mag());
     let mut pow = [ii(1.); N];
-    let mut inv = [ii(1.); N];
-    let (mut hpow, mut hinv) = (ii(1.), ii(1.));
-    for (j, (u, v)) in pow.iter_mut().zip(inv.iter_mut()).enumerate().skip(1) {
+    let mut hpow = ii(1.);
+    for u in &mut pow {
+        *u = hpow;
         hpow = hpow * h;
-        hinv = hinv * h / ii(j as f64);
-        (*u, *v) = (hpow, hinv);
     }
     let coordinate = |k: usize, x: f64| {
         let mut t = [ii(0.); N];
@@ -88,26 +115,9 @@ fn verify(
     let w = c.homogeneous(coordinate(0, c.x), coordinate(1, c.y));
     let den = w[3].range();
     if den.lo > 0. && den.is_finite() {
-        // For X(t) = C(t)-O on an ellipse, X''=-X. Bound the Taylor
-        // remainder by (|X(m)|+|X'(m)|) h^N / N! on both half intervals.
-        let j = edge.enclose_derivs_over::<1>(ii(m));
-        let p = j.point.to_array();
-        let t = j.d[0].to_array();
+        let image = expansion(edge, origin, m, h)?;
         let mut delta = [ii(0.); 3];
-        for ((((d, coord), position), origin), y) in
-            delta.iter_mut().zip(w).zip(p).zip(origin).zip(t)
-        {
-            let x = position - ii(origin);
-            let mut cycle = [x, y, -x, -y, x, y, -x, -y];
-            for (c, i) in cycle.iter_mut().zip(inv) {
-                *c = *c * i;
-            }
-            let mut z = Encl::coeff(cycle);
-            let rem = (ii(x.mag()) + ii(y.mag())) * inv[D] * h / ii(N as f64);
-            if !rem.is_finite() {
-                return None;
-            }
-            z.0[0] = z.0[0] + I::new(-rem.hi, rem.hi);
+        for ((d, coord), z) in delta.iter_mut().zip(w).zip(image) {
             *d = (coord - w[3] * z).range();
         }
         let bound = (Vec3::from_array(delta).norm() / den).hi;

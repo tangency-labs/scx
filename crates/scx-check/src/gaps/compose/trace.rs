@@ -80,12 +80,16 @@ fn weights(k: &[f64], i: usize, p: usize, x: E) -> Option<[E; WIDE]> {
     }
     Some(v)
 }
-fn cells(w: &NurbsSurface<3>, axis: ParamAxis, t: I) -> Option<Vec<(usize, I)>> {
+pub(super) fn cells(
+    w: &NurbsSurface<3>,
+    axis: ParamAxis,
+    t: I,
+    extend: bool,
+) -> Option<Vec<(usize, I)>> {
     let k = w.knot_vector(axis);
     let (a, b) = k.ends();
     if !t.is_finite()
-        || t.lo < a
-        || t.hi > b
+        || ((!extend || w.period(axis).is_some()) && (t.lo < a || t.hi > b))
         || (w.period(axis).is_some()
             && (!w.period_meets_knots(axis) || (w.steps_at_cut(axis) && (t.lo <= a || t.hi >= b))))
     {
@@ -109,7 +113,11 @@ fn cells(w: &NurbsSurface<3>, axis: ParamAxis, t: I) -> Option<Vec<(usize, I)>> 
             if jobs.len() >= WIDE {
                 return None;
             }
-            jobs.push((i, t.meet(I::new(x, y))?));
+            // Outside an open domain KnotVector::span continues
+            // the first and last polynomials. Never extend across a wrap.
+            let lo = if i == p { x.min(t.lo) } else { x };
+            let hi = if i == last { y.max(t.hi) } else { y };
+            jobs.push((i, t.meet(I::new(lo, hi))?));
         }
     }
     (!jobs.is_empty()).then_some(jobs)
@@ -144,15 +152,21 @@ fn surface(w: &NurbsSurface<3>, o: [f64; 3], i: usize, j: usize, [u, v]: [E; 2])
 // On this cell bound the rational difference at all common parameter
 // values. A subinterval may be dismissed only if its chart image
 // misses the closed cell, including the end knots.
-struct Difference {
-    d: [E; 3],
-    wt: E,
-    path: [E; 2],
-    cell: [I; 2],
-    limit: f64,
+pub(super) struct Difference {
+    pub(super) d: [E; 3],
+    pub(super) wt: E,
+    pub(super) path: [E; 2],
+    pub(super) cell: [I; 2],
+    pub(super) limit: f64,
 }
 impl Difference {
-    fn bound(&self, z: I, depth: usize, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    pub(super) fn bound(
+        &self,
+        z: I,
+        depth: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<f64> {
         stop.check().ok()?;
         budget.charge(1).ok()?;
         if self.path.iter().zip(self.cell).any(|(x, r)| {
@@ -228,8 +242,8 @@ impl Trace<'_> {
             }
             Wall::Spline(w) => w,
         };
-        let xs = cells(w, U, region[0])?;
-        let ys = cells(w, V, region[1])?;
+        let xs = cells(w, U, region[0], false)?;
+        let ys = cells(w, V, region[1], false)?;
         let mut max = 0f64;
         for (r, u) in xs {
             for &(s, v) in &ys {
