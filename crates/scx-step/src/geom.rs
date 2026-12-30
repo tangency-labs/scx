@@ -826,8 +826,9 @@ pub(crate) fn cone_datum(s: &geom::Surface) -> Option<Point3> {
 /// and the angle as written. The written normal, `(radius + v tan a)(D(u) - tan a Z)`, is the
 /// reflection's too, so the face's sense stands.
 ///
-/// The nappe is the one the corner farthest from the axis is on. Within `clear` (mm) of the
-/// apex plane, or with no corners (the basis of an offset, whose corners are the offset's), the
+/// The nappe is the one the corner farthest from the axis is on. Where the axis at its height is
+/// not `clear` (mm) past the cone, measured square to it (`cos a` times the radius there: at 89
+/// degrees a corner 1 off the cone is 57 off in that radius), or with no corners (the basis of an offset, whose corners are the offset's), the
 /// frame is as written.
 fn on_corners_nappe(
     frame: Frame,
@@ -842,7 +843,7 @@ fn on_corners_nappe(
         .map(|&p| frame.to_local(p))
         .max_by(|p, q| fmath::hypot(p.x, p.y).total_cmp(&fmath::hypot(q.x, q.y)));
     match widest {
-        Some(p) if radius + slope * p.z < -clear => frame
+        Some(p) if (radius + slope * p.z) * fmath::cos(semi_angle) < -clear => frame
             .offset(-2.0 * radius / slope)
             .map_or(frame, |f| f.half_turn_about_y()),
         _ => frame,
@@ -1583,6 +1584,60 @@ mod tests {
             self_intersect: Logical::Unknown,
             knot_spec: KnotSpec::Unspecified,
         }
+    }
+
+    /// A cone turned onto its other nappe ([`on_corners_nappe`]) only where its face is surely
+    /// there: a corner at the apex, off it along the axis by less than the accuracy, turns
+    /// nothing, on a steep cone or a very flat one. A nearly straight cone that is turned is not
+    /// read as its cylinder: its radius at the written origin is the written one negated.
+    #[test]
+    fn a_cone_turns_to_its_other_nappe_only_past_the_accuracy() {
+        let (radius, clear) = (4.0, 1e-3);
+        let up = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for degrees in [1.0f64, 45.0, 89.0] {
+            let a = degrees.to_radians();
+            let apex = -radius / fmath::tan(a);
+            let on = |below: f64| {
+                let corner = Point3::new(0.0, 0.0, apex - below / fmath::sin(a));
+                on_corners_nappe(up, radius, a, &[corner], clear)
+            };
+            assert_eq!(on(0.9 * clear), up, "{degrees}");
+            let turned = on(1.1 * clear);
+            assert_eq!(turned.z().as_vec(), Vec3::new(0.0, 0.0, -1.0), "{degrees}");
+            assert!((turned.origin().z - 2.0 * apex).abs() < 1e-12 * apex.abs());
+        }
+        // A band 1 high on the far nappe of a cone within 1e-6 of its cylinder over it.
+        let a = 1e-7;
+        let apex = -radius / fmath::tan(a);
+        let rim = |r: f64, z: f64| {
+            Curve::Circle(
+                scx_curve::Circle::new(up.offset(z).unwrap(), Length::from_mm(r), Sense::Forward)
+                    .unwrap(),
+            )
+        };
+        let (low, high) = (rim(radius, 2.0 * apex), rim(radius, 2.0 * apex + 1.0));
+        let corner = Point3::new(radius, 0.0, 2.0 * apex);
+        let frame = on_corners_nappe(up, radius, a, &[corner], clear);
+        assert_ne!(frame, up);
+        let cone = scx_surface::Cone::new(frame, Length::from_mm(radius), a, Sense::Forward);
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let band = |c, turns| round_cone::LoopBound {
+            curves: Some(vec![(c, whole)]),
+            turns: Some(turns),
+        };
+        let bound = round_cone::FaceBound {
+            loops: vec![band(&low, 1), band(&high, -1)],
+            points: Some(Vec::new()),
+        };
+        let read = |datum| round_cone::cylinder(&cone.unwrap(), datum, &bound, 0.0, 1e-3);
+        assert!(read(up.origin()).is_none());
+        // Written from the face's side it is that cylinder.
+        assert!(read(frame.origin()).is_some());
     }
 
     fn through(

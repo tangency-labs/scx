@@ -1074,8 +1074,9 @@ fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
 
 /// The solid inside the cone of apex (0, 0, -2) opening up z at 45 degrees, up to its lid of
 /// radius 5 at z = 3: from a floor of radius 2 at z = 0, or, with `tip`, from the apex. Its side
-/// is on a cone written by `(origin z, axis z, radius, semi-angle)`.
-fn cone_stated(tip: bool, (z, up, radius, angle): (f64, f64, f64, f64)) -> Exchange {
+/// is on a cone written by `(origin z, axis z, radius, semi-angle)`, or, with `moved`, on a
+/// `SURFACE_REPLICA` of that cone 7 mm lower, moved up.
+fn cone_stated(tip: bool, moved: bool, (z, up, radius, angle): (f64, f64, f64, f64)) -> Exchange {
     let mut w = W::default();
     let (x, k) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     let low = if tip {
@@ -1100,12 +1101,20 @@ fn cone_stated(tip: bool, (z, up, radius, angle): (f64, f64, f64, f64)) -> Excha
     }
     around.extend([w.oe(seam, true), w.oe(rim, false), w.oe(seam, false)]);
     let bound = w.bound(&around, true, true);
-    let a = w.axis([0.0, 0.0, z], [0.0, 0.0, up], x);
-    let cone = w.add(format!(
+    let a = w.axis(
+        [0.0, 0.0, if moved { z - 7.0 } else { z }],
+        [0.0, 0.0, up],
+        x,
+    );
+    let mut cone = w.add(format!(
         "CONICAL_SURFACE('',#{a},{},{})",
         real(radius),
         real(angle)
     ));
+    if moved {
+        let op = operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None);
+        cone = w.add(format!("SURFACE_REPLICA('',#{cone},#{op})"));
+    }
     faces.push(w.face(&[bound], cone, true));
     let o = w.oe(rim, true);
     let bound = w.bound(&[o], true, true);
@@ -1117,13 +1126,13 @@ fn cone_stated(tip: bool, (z, up, radius, angle): (f64, f64, f64, f64)) -> Excha
 }
 
 /// A `CONICAL_SURFACE` is both nappes, and a file may place it so that the face is on the one
-/// past its apex, where the written radius is negative (#2692). Each way to write the one cone
-/// reads as the same solid: from the floor `pi h (R^2 + R r + r^2) / 3 = 39 pi`, from the apex
-/// `pi R^2 5 / 3 = 125 pi / 3`.
+/// past its apex, where the written radius is negative (#2692). Each way to write the one cone,
+/// also as a replica, reads as the same solid: from the floor
+/// `pi h (R^2 + R r + r^2) / 3 = 39 pi`, from the apex `pi R^2 5 / 3 = 125 pi / 3`.
 #[test]
 fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
     let a = PI / 4.0;
-    for tip in [false, true] {
+    for (tip, moved) in [(false, false), (true, false), (false, true), (true, true)] {
         let want = if tip { 125.0 * PI / 3.0 } else { 39.0 * PI };
         for stated in [
             // From the face's side.
@@ -1136,11 +1145,19 @@ fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
             (-2.0, 1.0, 0.0, a),
             (-2.0, -1.0, 0.0, a),
         ] {
-            let s = built(&cone_stated(tip, stated));
-            assert_eq!(s.findings.class, Class::Solid, "{tip} {stated:?}");
-            assert_eq!(counts(&s)[2], if tip { 2 } else { 3 }, "{tip} {stated:?}");
-            assert_eq!(cones_and_cylinders(&s), [1, 0], "{tip} {stated:?}");
-            assert!(s.notes.is_empty(), "{tip} {stated:?}: {:?}", s.notes);
+            let s = built(&cone_stated(tip, moved, stated));
+            assert_eq!(s.findings.class, Class::Solid, "{tip} {moved} {stated:?}");
+            assert_eq!(
+                counts(&s)[2],
+                if tip { 2 } else { 3 },
+                "{tip} {moved} {stated:?}"
+            );
+            assert_eq!(cones_and_cylinders(&s), [1, 0], "{tip} {moved} {stated:?}");
+            assert!(
+                s.notes.is_empty(),
+                "{tip} {moved} {stated:?}: {:?}",
+                s.notes
+            );
             near(vol(&s), want);
         }
     }
