@@ -232,7 +232,7 @@ fn length(z: Vec3) -> Ivl {
 /// The work of one patch or piece of `net`: a unit for each 16 coefficients, as a
 /// [`Budget`]'s other callers charge theirs.
 fn units(net: &NurbsSurface<3>) -> u64 {
-    let of = |axis| net.knots(axis).degree() as u64 + 1;
+    let of = |axis| net.degree(axis) as u64 + 1;
     (of(ParamAxis::U) * of(ParamAxis::V)).div_ceil(16)
 }
 
@@ -289,7 +289,12 @@ pub fn touches_at(
         .filter(|(_, p)| (*p - o).dot(z).abs() <= bar)
         .find(|(c, _)| {
             let made = patches.get_or_insert_with(|| {
-                let spans = |axis| net.knots(axis).span_count() as u64;
+                let spans = |axis| {
+                    net.knots(axis)
+                        .windows(2)
+                        .filter(|w| w.first() < w.last())
+                        .count() as u64
+                };
                 let count = spans(ParamAxis::U).saturating_mul(spans(ParamAxis::V));
                 budget.charge(count.saturating_mul(each)).ok()?;
                 stop.check().ok()?;

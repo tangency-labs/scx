@@ -3467,7 +3467,7 @@ fn pair<'n, 'b: 'n>(
     if !check_contact && shared.is_empty() {
         let sides = [(&side_a, &ea, side_pad_a), (&side_b, &eb, side_pad_b)];
         let mut touch = |(net, uv, pad): (&Surface, &Extent2d, f64),
-                     (plane, at): (&Surface, &Extent2d)| {
+                         (plane, at): (&Surface, &Extent2d)| {
             let (Surface::Nurbs(net), Surface::Plane(plane)) = (net, plane) else {
                 return None;
             };
