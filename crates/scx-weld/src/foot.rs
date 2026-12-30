@@ -988,6 +988,31 @@ pub(crate) fn faces_angle(
     Ok(fmath::atan2(a.cross(b).length(), a.dot(b)))
 }
 
+/// The unit outward normals of `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` at the
+/// middle of `curve` over `interval`, where they meet in an inside corner: each out of its
+/// part's material, on the sides [`faces_meet`] reads.
+///
+/// # Errors
+///
+/// Those of [`faces_meet`].
+pub(crate) fn faces_outward(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    curve: &Curve,
+    interval: Extent1d,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<[Vec3; 2], BeadError> {
+    let joint = Joint::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (root, tangent) = joint
+        .root_at(0.5 * (joint.lo + joint.hi))
+        .ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+    let (_, _, a) = joint.read_support(0, root, tangent, None, zone, budget, cx)?;
+    let (_, _, b) = joint.read_support(1, root, tangent, None, zone, budget, cx)?;
+    Ok([a, b])
+}
+
 impl<'a> Joint<'a> {
     /// The joint between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along `curve`
     /// over `interval`, its sides read ([`bead_between`] says which errors).
