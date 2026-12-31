@@ -12,6 +12,11 @@
 //!   with their exact pcurves, grafted into the draft as new edges and vertices. The box is
 //!   a NURBS surface's own domain, and for an analytic surface the box of the old outer
 //!   loop in uv (the union of its trims' boxes, as the pin takes it).
+//! - **The whole surface** ([`Untrim::Whole`]) is the same with a larger box: where the surface
+//!   closes on itself the box takes a full period, from where the old one starts, so a hole
+//!   that stays lies in it as it did, and on a sphere it goes to both poles. A direction that
+//!   does not close keeps the old box: the length of a cylinder, a cone, whose apex is an end
+//!   on one side only, a plane.
 //! - **Holes taken away** go with their edges, unless another face uses an edge, and with
 //!   the vertices only those edges ended at.
 //! - **The rest of the body is not touched.** Only the face's record is written.
@@ -32,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId, Voids};
 use scx_make::{Bound, face};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_surface::Surface;
@@ -81,6 +87,13 @@ pub enum Untrim {
     /// The outer loop goes back to the surface's natural boundary, and the holes are taken
     /// away or kept as given.
     Outer {
+        /// The holes.
+        holes: Holes,
+    },
+    /// As [`Untrim::Outer`], and on a surface that closes on itself all of it: a piece of a
+    /// cylinder or cone goes all the way round over its own length, one of a sphere or a torus
+    /// becomes the whole of it.
+    Whole {
         /// The holes.
         holes: Holes,
     },
@@ -149,9 +162,10 @@ pub fn untrim(
     if rec.is_bounded_region() != Some(true) {
         return Err(LocalError::Refused(LocalRefusal::NoOuterLoop(face)));
     }
-    let (outer, holes) = match what {
-        Untrim::Outer { holes } => (true, holes),
-        Untrim::Holes(holes) => (false, holes),
+    let (outer, all_of_it, holes) = match what {
+        Untrim::Outer { holes } => (true, false, holes),
+        Untrim::Whole { holes } => (true, true, holes),
+        Untrim::Holes(holes) => (false, false, holes),
     };
     let n = rec.loops.len();
     let mut stay = BTreeSet::new();
@@ -176,6 +190,11 @@ pub fn untrim(
             _ => view
                 .uv_extent()
                 .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?,
+        };
+        let natural = if all_of_it {
+            closed_out(view.surface(), natural).unwrap_or(natural)
+        } else {
+            natural
         };
         Some(face_on(view.surface(), natural, cx)?)
     } else {
@@ -258,6 +277,20 @@ pub fn untrim(
         kept,
         copied_out,
     })
+}
+
+/// The box `span` of a face on `surface`, taken over a full period where the surface closes on itself and
+/// to both poles of a sphere.
+fn closed_out(surface: &Surface, span: Extent2d) -> Option<Extent2d> {
+    let domain = surface.domain();
+    let to = |d: ParamDomain, from: f64, to: f64| match (d, surface) {
+        (ParamDomain::Periodic { period, .. }, _) => [from, from + period],
+        (ParamDomain::Bounded(all), Surface::Sphere(_)) => [all.min(), all.max()],
+        _ => [from, to],
+    };
+    let (lo, hi) = (span.min(), span.max());
+    let ([u0, u1], [v0, v1]) = (to(domain.u, lo.x, hi.x), to(domain.v, lo.y, hi.y));
+    Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
 /// The sheet of one face on `surface` over `natural`, from `scx_make::face`.

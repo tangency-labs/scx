@@ -18,17 +18,20 @@ use scx_boolean::{Tool, split_faces};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
-use scx_local::{Holes, LocalError, LocalRefusal, LoopId, Untrim, Untrimmed, remove_faces, untrim};
+use scx_local::{
+    Holes, LocalCause, LocalError, LocalRefusal, LoopId, Untrim, Untrimmed, remove_faces, untrim,
+};
 use scx_make::{Bound, Span, extrude, face};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
-use scx_surface::{Cone, Cylinder, Plane, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 fn run(b: &Brep, f: FaceId, what: Untrim) -> Result<Untrimmed, LocalError> {
     with_cx(|cx| untrim(b, f, what, cx))
@@ -171,6 +174,183 @@ fn a_torus_face_cut_at_one_side_is_restored_whole() {
         back.done.body.face(face).unwrap().surface(),
         Surface::Torus(t) if (t.major().mm() - 10.0).abs() < 1e-12 && (t.minor().mm() - 3.0).abs() < 1e-12
     ));
+}
+
+/// A piece of a turned surface becomes all of it, wherever round the axis it starts, across the seam
+/// too: a quarter of a cylinder, a strip of a cone's side, less than a quarter of a ball between two
+/// heights and a patch of a torus. What does not close keeps its own length. The areas are the
+/// closed forms, `2 pi r h`, `pi (r + R) s`, `4 pi r^2` and `4 pi^2 R r`.
+#[test]
+fn a_piece_of_a_turned_surface_becomes_the_whole_of_it() {
+    let r: Length = mm(10.0);
+    let cylinder = Surface::Cylinder(Cylinder::new(plain(), r, Sense::Forward).unwrap());
+    let cone =
+        Surface::Cone(Cone::new(plain(), mm(10.0), -fmath::atan(0.5), Sense::Forward).unwrap());
+    let ball = Surface::Sphere(Sphere::new(plain(), r, Sense::Forward).unwrap());
+    let torus = Surface::Torus(Torus::new(plain(), r, mm(3.0), Sense::Forward).unwrap());
+    let whole = Untrim::Whole { holes: Holes::All };
+    for start in [0.0, 0.1, 0.9, -0.3] {
+        for (what, s, v, area) in [
+            ("cylinder", &cylinder, [0.0, 20.0], 400.0 * PI),
+            ("cone", &cone, [0.0, 10.0], 15.0 * PI * 125.0_f64.sqrt()),
+            ("ball", &ball, [0.3, 0.6], 400.0 * PI),
+            ("torus", &torus, [0.2, 0.55], 120.0 * PI * PI),
+        ] {
+            let what = format!("{what} from {start}");
+            let period = s.domain().u.period().unwrap();
+            let u = [start * period, (start + 0.25) * period];
+            let bound = Bound::Box(Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap());
+            let m = face(s, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
+            let piece = total_area(&m.body);
+            assert!(piece < 0.3 * area, "{what}: {piece}");
+            // to its own span, as ever
+            let span = run(&m.body, m.faces, outer()).unwrap();
+            assert!(rel(total_area(&span.done.body), piece) < 1e-9, "{what}");
+            let back =
+                run(&m.body, m.faces, whole.clone()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let got = total_area(&back.done.body);
+            assert!(rel(got, area) < 1e-9, "{what}: {got} vs {area}");
+            assert_eq!(class(&back.done.body), Class::Sheet, "{what}");
+            // once more, and the whole stays the whole
+            let again = run(&back.done.body, m.faces, whole.clone())
+                .unwrap_or_else(|e| panic!("{what}, again: {e:?}"));
+            assert!(rel(total_area(&again.done.body), area) < 1e-9, "{what}");
+        }
+    }
+}
+
+/// The shapes of issue 1540, a quarter of a ball and a piece of a cone's side: to their own span, and whole.
+#[test]
+fn a_quarter_of_a_ball_and_of_a_cones_side_go_to_their_span_or_whole() {
+    let ball = Surface::Sphere(Sphere::new(plain(), mm(10.0), Sense::Forward).unwrap());
+    let cone =
+        Surface::Cone(Cone::new(plain(), mm(10.0), -fmath::atan(0.5), Sense::Forward).unwrap());
+    let slant = 125.0_f64.sqrt();
+    for (what, s, v, area) in [
+        ("ball", &ball, [0.0, 1.0], 400.0 * PI),
+        ("cone", &cone, [0.0, 10.0], 15.0 * PI * slant),
+    ] {
+        let bound = Bound::Box(Extent2d::from_bounds(0.0, v[0], 0.25, v[1]).unwrap());
+        let m = face(s, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
+        let of = |how: Untrim| total_area(&run(&m.body, m.faces, how).unwrap().done.body);
+        let (span, whole) = (of(outer()), of(Untrim::Whole { holes: Holes::All }));
+        assert!(rel(span, area / 4.0) < 1e-9, "{what}: {span}");
+        assert!(rel(whole, area) < 1e-9, "{what}: {whole}");
+    }
+}
+
+/// A solid's face is copied out and then whole: the round wall of half a bar. The solid stays as it was. A
+/// sheet's face whose border another face shares is not torn off it.
+#[test]
+fn a_solids_wall_is_copied_out_whole_and_a_shared_border_is_kept() {
+    let half = vec![
+        Segment::arc(
+            Point2::new(0.0, 0.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(-10.0, 0.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(-10.0, 0.0), Point2::new(10.0, 0.0)),
+    ];
+    let region = Region::new(half, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(20.0));
+    let bar = extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let round = |b: &Brep| {
+        let mut all = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        all.next().unwrap().id()
+    };
+    let whole = Untrim::Whole { holes: Holes::All };
+    let back = run(&bar, round(&bar), whole.clone()).unwrap();
+    assert!(back.copied_out);
+    assert_eq!(class(&back.done.body), Class::Sheet);
+    assert!(rel(total_area(&back.done.body), 400.0 * PI) < 1e-9);
+    assert_eq!((class(&bar), bar.faces().len()), (Class::Solid, 4));
+
+    let flat = bar
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .next()
+        .unwrap();
+    let open = with_cx(|cx| remove_faces(&bar, &[flat], cx))
+        .unwrap()
+        .done
+        .body;
+    let e = run(&open, round(&open), whole).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Unsupported(LocalCause::SharedBoundary { .. })
+        ),
+        "{e:?}"
+    );
+}
+
+/// A hole that stays is where it was in the whole face, and a flat face, which closes nowhere, goes back to
+/// its own box.
+#[test]
+fn a_hole_stays_in_the_whole_cylinder_and_a_flat_face_keeps_its_box() {
+    let r = 10.0;
+    let cylinder = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
+    let turn = cylinder.domain().u.period().unwrap();
+    let rect = |[u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
+        let at = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(|[u, v]| Point2::new(u, v));
+        (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let window = [0.875 * turn, 1.125 * turn];
+    let region = Region::new(
+        rect([0.75 * turn, 1.25 * turn], [0.0, 20.0]),
+        vec![rect(window, [5.0, 12.0])],
+        doc().resolution(),
+    )
+    .unwrap();
+    let m = face(
+        &cylinder,
+        &Bound::Region(region),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let hole = 200.0 * PI - total_area(&m.body);
+    assert!(hole > 100.0, "{hole}");
+    let kept = Holes::Kept(LoopId::holes_of(&m.body, m.faces).unwrap());
+    let back = run(&m.body, m.faces, Untrim::Whole { holes: kept }).unwrap();
+    let got = total_area(&back.done.body);
+    assert!(rel(got, 400.0 * PI - hole) < 1e-9, "{got}, {hole}");
+    assert_eq!((back.kept.len(), holes(&back.done.body)), (1, 1));
+
+    // the same on a ball, away from its poles
+    let ball = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let region = Region::new(
+        rect([0.75, 1.25], [0.2, 0.8]),
+        vec![rect([0.9, 1.1], [0.4, 0.6])],
+        doc().resolution(),
+    )
+    .unwrap();
+    let m = face(
+        &ball,
+        &Bound::Region(region),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let span = Extent2d::from_bounds(0.75, 0.2, 1.25, 0.8).unwrap();
+    let full = face(&ball, &Bound::Box(span), &mut PlainCx::new().cx(&doc())).unwrap();
+    let hole = total_area(&full.body) - total_area(&m.body);
+    assert!(hole > 10.0, "{hole}");
+    let kept = Holes::Kept(LoopId::holes_of(&m.body, m.faces).unwrap());
+    let back = run(&m.body, m.faces, Untrim::Whole { holes: kept }).unwrap();
+    let got = total_area(&back.done.body);
+    assert!(rel(got, 400.0 * PI - hole) < 1e-9, "{got}, {hole}");
+    assert_eq!(class(&back.done.body), Class::Sheet);
+
+    let (b, top, _) = plate();
+    let back = run(&b, top, Untrim::Whole { holes: Holes::All }).unwrap();
+    assert!(rel(total_area(&back.done.body), 800.0) < 1e-12);
 }
 
 /// The saddle z = x y / 10 over 0..10 x 0..10, `x = 10 u`, `y = 10 v`: a bilinear patch.

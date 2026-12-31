@@ -180669,3 +180669,11 @@ between the two places, the section's and the seam's, and a face between them th
 - **Corners nearer than the resolution** (`extrude/tips.rs`). At a small draft, or a little above a touch, the corners that come out of one touch stand nearer to each other than 1e-5 mm at the end of the height: 3.4e-6 for a hole's point in the plate's corner at 0.00001 degrees over 5 mm. `Tips::of` reads the real distance of the places as stored, with the full check's bar (`least_apart_along`). Below it they are one corner, at their mean; an isolated pair exactly 1e-5 apart or more stays two. A group is joined first, and each member is then checked against the mean. The walls then share one straight edge from the touch up, in the order the region certified, as the straight extrusion of that outline has, and nothing is `Pinched`. The same for the two ends of a piece that a corner rule put in at a corner, which gave an edge too short to write. Refused by name (`CornerParts`): a chain of corners where the mean is too far from a member, and a curved seam that goes sideways by more than the resolution.
 - sampled: none. retries: none. slow-downs: a body whose section touches itself is walked once more for the warning, and the corners out of each touch are compared pair by pair, a unit each. splits: none.
 - Tests: `scx-taper/tests/opened_holes.rs`, `scx-taper/src/extrude/tips.rs`, `scx-planar/tests/offset.rs` (`past_a_touch_the_section_is_pinched`).
+
+## `Untrim::Whole`, as built (12-31): a piece of a turned surface goes back to all of it
+
+`Untrim::Outer` puts a face's outer loop back on the box of the old one. `Untrim::Whole` takes a larger box (#1540, `scx_local::untrim`).
+
+- **The box.** Where the surface closes on itself it takes a full period, from where the old box starts, so a hole that stays lies in it as it did. On a sphere it goes to both poles. A direction that does not close keeps the old box: the length of a cylinder, a cone, whose apex is an end on one side only, a plane.
+- **Everything else is as for `Outer`:** a solid's face is copied out, a border another face shares is refused (`SharedBoundary`), holes go or stay as given.
+- Tests: scx-local `sc_b23_untrim`, areas in closed form. sampled: none. retries: none. slow-downs: none.
