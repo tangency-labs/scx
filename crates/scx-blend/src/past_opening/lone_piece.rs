@@ -2450,6 +2450,8 @@ impl LoneEnd {
             frame,
             profile,
             levels,
+            cut_levels: [None; 2],
+            exits: BTreeSet::new(),
             stands: stands.into_iter().collect(),
             supports,
             lids,

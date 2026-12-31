@@ -11,8 +11,8 @@ budgets. It depends only on `scx-base` and names no curve, surface or body.
   the layers above build certificates on.
 - Exact predicates for orientation in the plane and in space and for the in-circle test, exact sums
   and rationals of bounded size.
-- Its own transcendental functions (`fmath`), so that sine, cosine and the rest give the same bits
-  on every platform.
+- [`scx-fmath`](../scx-fmath/README.md)'s elementary functions (`fmath`) and error-free
+  transformations (`eft`), re-exported while the crates above move to `scx_fmath`.
 - Typed lengths and tolerances, work budgets and stop flags.
 - Certificates: a claim, its bound, and how the bound was found.
 
@@ -32,7 +32,7 @@ Lengths are in millimetres and angles in radians throughout the kernel.
 
 ## How it fits
 
-Builds on [`scx-base`](../scx-base/README.md) alone.
+Builds on [`scx-base`](../scx-base/README.md) and [`scx-fmath`](../scx-fmath/README.md) alone.
 
 Used by most of the crates above it.
 

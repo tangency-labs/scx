@@ -749,7 +749,7 @@ fn a_move_in_two_steps_that_fails_tells_all_it_did() {
     let (whole, told, _) = run(u64::MAX, &Stop::new(), none);
     let whole = whole.unwrap();
     assert_eq!(told, 0);
-    for grant in [4200, 5000, 6000] {
+    for grant in [4700, 6000, 8000] {
         assert!(grant < whole, "{whole}");
         let (made, told, charged) = run(grant, &Stop::new(), none);
         assert!(

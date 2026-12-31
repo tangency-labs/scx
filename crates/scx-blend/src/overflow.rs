@@ -108,6 +108,8 @@ pub enum NoRoomWhy {
     /// side edges share its convexity, where the pin's end corner hands the end to its global
     /// merge (`make_nx1_corner_topology`): the pin's `OverflowWithGlobalMerge`, "the fillet
     /// ends on more than one face (not supported together)".
+    /// The blend runs on past such faces and is cut at each (row `PF13001`, pin #39523); this is
+    /// the answer where that is not built.
     OverflowWithGlobalMerge {
         /// The end's vertex.
         vertex: VertexId,
@@ -445,6 +447,12 @@ pub enum RollWhy {
         /// The face.
         face: FaceId,
     },
+    /// The blend would run on past an end of its edge on several faces, and `face` is not proved to
+    /// stand clear of its section there: a wall that leans back over it farther on (row `PF13001`).
+    Leans {
+        /// The face.
+        face: FaceId,
+    },
     /// Another chain's edge bounds a face the roll changes: their order is not settled.
     Interacts {
         /// The other chain.
@@ -722,6 +730,12 @@ impl fmt::Display for RollWhy {
             }
             Self::NoCrossing => write!(f, "the ball does not cross the face across once"),
             Self::Blocked { .. } => write!(f, "the new boundary on the face is blocked"),
+            Self::Leans { .. } => {
+                write!(
+                    f,
+                    "a face at the end may lean back over the blend run on past it"
+                )
+            }
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
             Self::CornerApart => {
@@ -3946,6 +3960,7 @@ impl scx_brep::Located for RollWhy {
             | Self::NetRing { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
+            | Self::Leans { face }
             | Self::Level { face }
             | Self::Folds { face }
             | Self::Outgrown { face, .. }

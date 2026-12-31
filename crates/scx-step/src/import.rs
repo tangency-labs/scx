@@ -1077,7 +1077,8 @@ pub enum Note {
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
-    /// between them", #26236).
+    /// between them", #26236). Or an edge from the end of a curve that closes only within the
+    /// allowance to its start, over the gap the curve leaves.
     SegmentBetweenVertices {
         /// The `EDGE_CURVE`.
         edge: u64,
@@ -1438,8 +1439,8 @@ pub enum Note {
     },
     /// The face is a wall no wider than the file's allowance (the pin's
     /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
-    /// one interval between the same two vertices, its other edges closed and proved within
-    /// the allowance of their vertex. It is left out, its closed edges left out of every other
+    /// one interval between the same two vertices, one of them at least used by another loop,
+    /// its other edges closed and proved within the allowance of their vertex. It is left out, its closed edges left out of every other
     /// loop, and its two sides made one edge (counted in the pin's "walls no wider than ...
     /// left out").
     HairpinDropped {

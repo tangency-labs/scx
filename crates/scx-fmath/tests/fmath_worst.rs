@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! SCX_CORE_MATH_DIR=<core-math checkout>/src/binary64 \
-//!     cargo test --release -p scx-num --test fmath_worst -- --ignored
+//!     cargo test --release -p scx-fmath --test fmath_worst -- --ignored
 //! ```
 
 #![allow(
@@ -24,7 +24,7 @@
     clippy::panic
 )]
 
-use scx_num::fmath;
+use scx_fmath::fmath;
 use scx_testkit::mp;
 
 /// One input line: `x` or `x,y`. Each number ends at the first blank, as CORE-MATH's

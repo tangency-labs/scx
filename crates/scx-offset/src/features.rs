@@ -3603,6 +3603,14 @@ mod tests {
             let (exact, spent) = ask(all);
             assert!(matches!(exact, Ok(Some(_))), "{exact:?}");
             assert_eq!(spent, all);
+            // Of any limit it runs out on, all is told; a step that sees it can't pay may end before it charges.
+            for limit in (0..all).step_by(13) {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted) && spent >= limit,
+                    "{limit} of {all}: {spent}, {short:?}"
+                );
+            }
             for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
                 let (short, spent) = ask(limit);
                 assert!(
@@ -4162,6 +4170,14 @@ mod tests {
             let (exact, spent) = ask(all);
             assert!(matches!(exact, Ok(true)), "{exact:?}");
             assert_eq!(spent, all);
+            // Of any limit it runs out on, all is told; a step that sees it can't pay may end before it charges.
+            for limit in (0..all).step_by(13) {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted) && spent >= limit,
+                    "{limit} of {all}: {spent}, {short:?}"
+                );
+            }
             for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
                 let (short, spent) = ask(limit);
                 assert!(

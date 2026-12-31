@@ -137,6 +137,7 @@ Shared base helpers, plain mathematics and geometry. Nothing here knows what a b
 | Crate | What it is for |
 |---|---|
 | [scx-base](crates/scx-base/README.md) | Shared non-numeric helpers: error kinds, fixed hashing, seeded RNG and disjoint sets |
+| [scx-fmath](crates/scx-fmath/README.md) | Elementary functions, correctly rounded, with the same bits on every platform, and error-free transformations |
 | [scx-num](crates/scx-num/README.md) | Vectors, transforms, intervals, exact predicates, units and work budgets |
 | [scx-algo](crates/scx-algo/README.md) | Root finding, solvers, triangulation and search trees |
 | [scx-nurbs](crates/scx-nurbs/README.md) | Knot vectors and NURBS curves |

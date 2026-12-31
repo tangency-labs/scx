@@ -34,8 +34,9 @@ use super::{Role, external, layer_roles, read, strip_comment};
 /// everything that needs. Not `scx-import-sc`: it reads solidcore's saved bodies, which is
 /// SolidCraft's concern, and moves there. Nor `scx-epoch`: a released version names its sources by
 /// itself, and SolidCraft keys its cache by its lock file.
-const PUBLISHED: [&str; 48] = [
+const PUBLISHED: [&str; 49] = [
     "scx-base",
+    "scx-fmath",
     "scx-cadir-model",
     "scx-num",
     "scx-profile",
@@ -770,7 +771,7 @@ mod tests {
     fn write_manifests(root: &Path) {
         assert_eq!(
             write(root).unwrap(),
-            "publish-manifests: 48 manifests changed"
+            "publish-manifests: 49 manifests changed"
         );
     }
 

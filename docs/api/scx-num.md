@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1151 (1151 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1111 (1111 with a doc comment)
 
 ### Entry-point functions
 
@@ -42,13 +42,6 @@
 | `scx_num::dense::least_squares` | `fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>>` | [dense.rs](../../crates/scx-num/src/dense.rs) | The `x` at which `\|A x - b\|` is least, by Householder QR: `None` for fewer rows than columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not finite, and where `A`'s columns are dependent (a diagonal entry of the triangle at most `tolerance` of the largest). |
 | `scx_num::dense::triangular_factor` | `fn triangular_factor(a: &Matrix) -> Option<Matrix>` | [dense.rs](../../crates/scx-num/src/dense.rs) | The upper triangle `R` of `A`'s QR factors, square: `\|R x\| = \|A x\|` for every `x`, so a least squares over the rows of `A` is one over the rows of `R`. |
 | `scx_num::domain::cut_rounding` | `fn cut_rounding(period: f64, at: f64) -> f64` | [domain.rs](../../crates/scx-num/src/domain.rs) | How far past a closed direction's cut at `at` an end that is on it may stand by rounding: a share of the turn no length is told by, and a few roundings of the parameter itself. |
-| `scx_num::eft::exact_product` | `fn exact_product(w: f64, p: f64, q: f64) -> bool` | [eft.rs](../../crates/scx-num/src/eft.rs) | Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of underflow, so a smaller product that is not zero by a zero factor is not shown to be. |
-| `scx_num::eft::fast_two_sum` | `fn fast_two_sum(a: f64, b: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | Dekker's fast two-sum: as `two_sum` with three operations instead of six, valid when `a` is zero or the exponent of `a` is at least that of `b` (`\|a\| >= \|b\|` is enough). |
-| `scx_num::eft::fma` | `fn fma(a: f64, b: f64, c: f64) -> f64` | [eft.rs](../../crates/scx-num/src/eft.rs) | `a * b + c` rounded once (round to nearest, ties to even): IEEE 754's fused multiply-add, the same bits on every target (a hardware instruction or a library `fma`). |
-| `scx_num::eft::less_product` | `fn less_product(h: f64, c: f64, w: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | `h - c * w` as `(x, err)`, the exact value within `err` of `x`: what a stored homogeneous coordinate `h = w P` is about the point `c` (its numerator `w (P - c)`, for weight `w`), and, for `c` its own control point, how far the two stand apart. |
-| `scx_num::eft::two_prod` | `fn two_prod(a: f64, b: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | Two-product: `(p, e)` with `p = fl(a * b)` and `a * b = p + e` exactly. |
-| `scx_num::eft::two_sum` | `fn two_sum(a: f64, b: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | Knuth's two-sum: `(s, e)` with `s = fl(a + b)` and `a + b = s + e` exactly, for finite `a` and `b` whose sum does not overflow and, when `\|a\| < \|b\|`, whose `s - a` does not either. |
-| `scx_num::eft::two_sum_error` | `fn two_sum_error(a: f64, b: f64, s: f64) -> f64` | [eft.rs](../../crates/scx-num/src/eft.rs) | The exact rounding error `(a + b) - s` of `s = fl(a + b)` (Knuth's two-sum), for a sum `s` that the caller has already formed. Valid under the same overflow conditions as `two_sum`. |
 | `scx_num::expansion::add3` | `fn add3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a + b`, componentwise, exactly. |
 | `scx_num::expansion::cross3` | `fn cross3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a × b`, exactly. |
 | `scx_num::expansion::difference3` | `fn difference3(p: Point3, q: Point3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | The exact displacement `p - q` between two finite points. |
@@ -57,39 +50,6 @@
 | `scx_num::expansion::scale3` | `fn scale3(a: &ExactVec3, s: &Expansion) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a * s`, componentwise, exactly. |
 | `scx_num::expansion::sub3` | `fn sub3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a - b`, componentwise, exactly. |
 | `scx_num::expansion::vec3` | `fn vec3(v: Vec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | The finite vector `v`, exactly. |
-| `scx_num::fmath::acos` | `fn acos(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The arccosine, in `[0, pi]`; NaN outside `[-1, 1]`. |
-| `scx_num::fmath::acosh` | `fn acosh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The inverse hyperbolic cosine (NaN below 1). |
-| `scx_num::fmath::asin` | `fn asin(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The arcsine, in `[-pi/2, pi/2]`; NaN outside `[-1, 1]`. |
-| `scx_num::fmath::asinh` | `fn asinh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The inverse hyperbolic sine. |
-| `scx_num::fmath::atan` | `fn atan(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The arctangent, in `[-pi/2, pi/2]`. |
-| `scx_num::fmath::atan2` | `fn atan2(y: f64, x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The angle of the point `(x, y)`, in `[-pi, pi]`. |
-| `scx_num::fmath::atanh` | `fn atanh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The inverse hyperbolic tangent (NaN outside `[-1, 1]`). |
-| `scx_num::fmath::cbrt` | `fn cbrt(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The cube root (negative for negative `x`). |
-| `scx_num::fmath::cos` | `fn cos(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The cosine, of any finite argument (reduced exactly). |
-| `scx_num::fmath::cosd` | `fn cosd(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The cosine of an angle in degrees, exact at every multiple of 90. |
-| `scx_num::fmath::cosh` | `fn cosh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The hyperbolic cosine. |
-| `scx_num::fmath::erfc` | `fn erfc(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `erfc(x) = 1 - erf(x)`, the complementary error function: twice the area under `e^(-t^2) / sqrt(pi)` past `x`. |
-| `scx_num::fmath::exp` | `fn exp(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `e^x`. |
-| `scx_num::fmath::exp2` | `fn exp2(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `2^x`. |
-| `scx_num::fmath::exp_m1` | `fn exp_m1(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `e^x - 1`, accurate for small `x` too. |
-| `scx_num::fmath::hypot` | `fn hypot(x: f64, y: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `sqrt(x^2 + y^2)`, without overflow or underflow on the way. |
-| `scx_num::fmath::ln` | `fn ln(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The natural logarithm. |
-| `scx_num::fmath::ln_1p` | `fn ln_1p(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `ln(1 + x)`, accurate for small `x` too. |
-| `scx_num::fmath::ln_gamma` | `fn ln_gamma(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `ln \|Gamma(x)\|`, the logarithm of the gamma function's magnitude, so `ln_gamma(n + 1)` is `ln(n!)`. |
-| `scx_num::fmath::log` | `fn log(x: f64, base: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The logarithm of `x` to `base`, rounded once: a whole power of the base gives the whole number (`log(1000, 10)` is 3, where `ln(1000) / ln(10)` in doubles is below it). |
-| `scx_num::fmath::log10` | `fn log10(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The base-10 logarithm. |
-| `scx_num::fmath::log2` | `fn log2(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The base-2 logarithm. |
-| `scx_num::fmath::powf` | `fn powf(x: f64, y: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `x^y`. |
-| `scx_num::fmath::powi` | `fn powi(x: f64, n: i32) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `x^n` for an integer `n`. Rounded once, not by repeated multiplication: for `n` other than `0`, `±1` and `2` this differs from `f64::powi` in the last bit now and then. |
-| `scx_num::fmath::sin` | `fn sin(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The sine, of any finite argument (reduced exactly). |
-| `scx_num::fmath::sin_cos` | `fn sin_cos(x: f64) -> (f64, f64)` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `(sin x, cos x)`, sharing one reduction. |
-| `scx_num::fmath::sin_cos_terms` | `fn sin_cos_terms(x: f64) -> ([f64; 3], [f64; 3])` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `(sin x, cos x)` of a finite `x`, each as three doubles whose exact sum is within `2^-150` of it (and is it at zero): for a comparison that a double's rounding leaves open. |
-| `scx_num::fmath::sincosd` | `fn sincosd(x: f64) -> (f64, f64)` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `(sind(x), cosd(x))`, sharing one reduction. |
-| `scx_num::fmath::sind` | `fn sind(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The sine of an angle in degrees, exact at every multiple of 90 and correctly rounded elsewhere (see the `degrees` module's notes). |
-| `scx_num::fmath::sinh` | `fn sinh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The hyperbolic sine. |
-| `scx_num::fmath::sinh_cosh` | `fn sinh_cosh(x: f64) -> (f64, f64)` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | `(sinh(x), cosh(x))`, the bits of `sinh` and `cosh`, for less than the cost of both. |
-| `scx_num::fmath::tan` | `fn tan(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The tangent. |
-| `scx_num::fmath::tanh` | `fn tanh(x: f64) -> f64` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The hyperbolic tangent. |
 | `scx_num::interval::cmax` | `fn cmax(a: f64, b: f64) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `std::max(a, b)`: `(a < b) ? b : a` (a NaN `a` is kept). |
 | `scx_num::interval::cmin` | `fn cmin(a: f64, b: f64) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `std::min(a, b)`: `(b < a) ? b : a` (a NaN `a` is kept). |
 | `scx_num::interval::norm3_upper` | `fn norm3_upper(v: [f64; 3]) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | An upper bound on the Euclidean length of `v`, or infinity where no finite bound is found (cad-geom `interval::rounded::norm3_upper`). |
@@ -1197,14 +1157,12 @@
 | `scx_num::de_casteljau` | [de_casteljau.rs](../../crates/scx-num/src/de_casteljau.rs) | In-place de Casteljau subdivision of Bézier control polygons and Bernstein coefficient lists. |
 | `scx_num::dense` | [dense.rs](../../crates/scx-num/src/dense.rs) | Two dense solvers for small systems that are not square: every solution of `A x = b` (`affine_solutions`, elimination with complete pivoting) and the least squares solution of an overdetermined one (`least_squares`, Householder QR; `triangular_factor` its triangle, for several over one matrix). |
 | `scx_num::domain` | [domain.rs](../../crates/scx-num/src/domain.rs) | Parameter domains, and finite working ranges for parameters that have no end. |
-| `scx_num::eft` | [eft.rs](../../crates/scx-num/src/eft.rs) | Error-free transformations: a sum or product of two doubles as the rounded result and its exact rounding error, `a ∘ b = s + e` exactly. |
 | `scx_num::error` | [error.rs](../../crates/scx-num/src/error.rs) | Why a layer-0 routine fails. |
 | `scx_num::exact_sum` | [exact_sum.rs](../../crates/scx-num/src/exact_sum.rs) | `TripleProducts`: an exact sum of triple products `a · (b × c)` of points, rounded once at the end, as a polyhedron's volume needs (six times it is such a sum over a fan of each face). |
 | `scx_num::expansion` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | Exact sums and products of doubles held as expansions (Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates", 1997): a value is the exact sum of nonoverlapping terms, smallest first, with zeros dropped (zero is the empty expansion). |
 | `scx_num::extent1d` | [extent1d.rs](../../crates/scx-num/src/extent1d.rs) | One-dimensional intervals (`[min, max]`, often a curve's parameter domain) with clamping, snapping, normalised evaluation/inversion, set operations, predicates, periodic wrapping/containment/intersection, and N-dimensional interval boxes. |
 | `scx_num::extent2d` | [extent2d.rs](../../crates/scx-num/src/extent2d.rs) | Axis-aligned 2D extents (`[min, max]` rectangles, usually a surface's `(u, v)` parameter domain): construction, growth, set operations, containment and boundary classification, periodic containment, normalised evaluation/inversion, line clipping and domain-to-domain mapping. |
 | `scx_num::extent3d` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Axis-aligned 3D extents (bounding boxes): construction, growth, set operations, distances, containment and classification predicates, and line clipping. |
-| `scx_num::fmath` | [mod.rs](../../crates/scx-num/src/fmath/mod.rs) | The transcendental functions, in plain `f64` arithmetic, so a result has the same bits on every platform (`docs/01-architecture.md` §8.3, `docs/07-conventions.md` §7 rule 9). |
 | `scx_num::frame` | [frame.rs](../../crates/scx-num/src/frame.rs) | A placement: an origin and a right-handed orthonormal basis. |
 | `scx_num::interval` | [interval.rs](../../crates/scx-num/src/interval.rs) | Rounded interval arithmetic for the G^n section's certificate: every result widened outward past its rounding error, so it holds the exact result of the operation on any numbers in the operands. |
 | `scx_num::invert` | [invert.rs](../../crates/scx-num/src/invert.rs) | The nearest point of a curve or surface to a query, as a value: a `Foot`, and an `Inversion` that says whether its parameter lies in the domain asked about (57 F6, without `Failed`; 63 D7). |
@@ -1268,8 +1226,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::cert::Stamp` | `Stamp` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | [cert.rs](../../crates/scx-num/src/cert.rs) |
 | `scx_num::cert::Unproved` | `Unproved` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | [cert.rs](../../crates/scx-num/src/cert.rs) |
 | `scx_num::coincident` | `coincident` | [units.rs](../../crates/scx-num/src/units.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
+| `scx_num::eft` | module of [`scx-fmath`](scx-fmath.md) | [eft.rs](../../crates/scx-fmath/src/eft.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
 | `scx_num::error::ErrorKind` | [`scx-base`](scx-base.md) `ErrorKind` | [error.rs](../../crates/scx-base/src/error.rs) | [error.rs](../../crates/scx-num/src/error.rs) |
 | `scx_num::error::chain` | [`scx-base`](scx-base.md) `chain` | [error.rs](../../crates/scx-base/src/error.rs) | [error.rs](../../crates/scx-num/src/error.rs) |
+| `scx_num::fmath` | module of [`scx-fmath`](scx-fmath.md) | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
 | `scx_num::jet::CurveJet` | `CurveJet` | [curve.rs](../../crates/scx-num/src/jet/curve.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::CurveJet2` | `CurveJet2` | [curve.rs](../../crates/scx-num/src/jet/curve.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::Jet2` | `Jet2` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |

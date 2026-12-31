@@ -271,6 +271,108 @@ pub fn met(
     }))
 }
 
+/// Whether the flat `flat`, moved by `d` along its normal with the round `near` that rests on it, uses up the wall
+/// `wall` between that round and the round `far`: what is left of it is less than the resolution, by the bar of
+/// [`SJoint::walled`]. Read of the section, before anything is made; false where the two rounds are not tangent, at
+/// their rails on `wall`, to one line square to the flat.
+///
+/// A test of the section only: it reads the two rails and not the surface of `wall`. The caller sees to it that
+/// `wall` is straight between them, a plane along the rounds or a cylinder about their axis. And it picks a way, no
+/// more: far out, where rounding hides the bar, it takes the resolution itself, where [`SJoint::rolled`] may still
+/// find the wall in doubt.
+///
+/// **Cost.** A step for each use of the two rounds.
+///
+/// # Errors
+///
+/// As [`met`].
+pub fn wall_used_up(
+    body: &Brep,
+    [near, wall, far]: [FaceId; 3],
+    (flat, d): (FaceId, f64),
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let faces = [near, far, flat].map(|f| body.face(f));
+    let [Some(a), Some(b), Some(flat)] = faces else {
+        return Ok(false);
+    };
+    let Some((plane, first, second)) = sections(a.surface(), b.surface(), zone) else {
+        return Ok(false);
+    };
+    // a point of each round's rail on the wall, and how far along the rounds they reach
+    let along = plane.x.cross(plane.y);
+    let mut long = first.0[0].max(second.0[0]);
+    let mut at = [0.0; 3];
+    let mut rails = [None; 2];
+    for (face, rail) in [a, b].into_iter().zip(&mut rails) {
+        for u in face.uses() {
+            let edge = u.edge();
+            meter.spend(edge_look(edge))?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            at = farthest_of(at, curve, interval);
+            if !is_rail(face.surface(), curve, zone) {
+                continue;
+            }
+            if !plane.turned {
+                for t in [interval.min(), interval.max()] {
+                    long = long.max((curve.point(t) - plane.o).dot(along).abs());
+                }
+            }
+            if edge.fins().any(|f| f.face == wall) {
+                *rail = Some(plane.put(curve.point(interval.min())));
+            }
+        }
+    }
+    let [Some(low), Some(top)] = rails else {
+        return Ok(false);
+    };
+    if plane.lean * long > zone - plane.lean * plane.apart {
+        return Ok(false);
+    }
+    let read = |face, s: &Surface, (centre, radius)| Section {
+        face,
+        surface: s.clone(),
+        centre,
+        radius,
+    };
+    let joint = SJoint {
+        near: read(near, a.surface(), first),
+        far: read(far, b.surface(), second),
+        joint: Vec::new(),
+        ends: Vec::new(),
+        beside: Vec::new(),
+        long,
+        at,
+        plane,
+        zone,
+    };
+    let Some(Line2 { n, .. }) = joint.line(flat).filter(|_| joint.rests_on(flat).is_some()) else {
+        return Ok(false);
+    };
+    // the wall square to the flat, each round tangent to it from its own side
+    let (c1, c2) = (first.0, second.0);
+    let t = [-n[1], n[0]];
+    let side = dot(t, less(low, c1)).signum();
+    let on = |rail, centre, radius: f64| {
+        let off = less(less(rail, centre), [t[0] * radius, t[1] * radius]);
+        dot(off, off).sqrt() <= zone
+    };
+    if !on(low, c1, side * first.1)
+        || !on(top, c2, -side * second.1)
+        || dot(t, less(top, low)).abs() > zone
+    {
+        return Ok(false);
+    }
+    let high = dot(n, less(top, low));
+    let up = joint.plane.way(n);
+    let bar = least_apart_along(body.resolution(), up, joint.at);
+    let bar = bar.map_or(zone, |bar| 0.5 * (zone + bar.mm()));
+    Ok(high.abs() - d * high.signum() < bar)
+}
+
 /// `at` with the ends of an edge along `curve` over `interval` counted in.
 fn farthest_of(at: [f64; 3], curve: &scx_curve::Curve, interval: &Extent1d) -> [f64; 3] {
     let ends = [interval.min(), interval.max()].map(|t| curve.point(t));

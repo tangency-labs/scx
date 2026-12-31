@@ -122,13 +122,18 @@ impl Plate {
     /// The plate over `line`, turned about `z` by `degrees`, which moves the seam of the arc's
     /// cylinder along the arc, and mirrored in `x` first if `mirror`.
     pub(crate) fn new(line: Vec<Point2>, degrees: f64, mirror: bool) -> Self {
+        Self::placed(line, degrees, mirror, Vec2::new(0.0, 0.0))
+    }
+
+    /// The plate of [`Self::new`], moved by `out` once it is turned.
+    pub(crate) fn placed(line: Vec<Point2>, degrees: f64, mirror: bool, out: Vec2) -> Self {
         let (s, c) = (
             fmath::sin(degrees.to_radians()),
             fmath::cos(degrees.to_radians()),
         );
         let q = |p: Point2| {
             let x = if mirror { -p.x } else { p.x };
-            Point2::new(x * c - p.y * s, x * s + p.y * c)
+            Point2::new(x * c - p.y * s, x * s + p.y * c) + out
         };
         let mut around: Vec<Point2> = line.iter().map(|&p| q(p)).collect();
         around.push(q(Point2::new(LONG, 12.0)));

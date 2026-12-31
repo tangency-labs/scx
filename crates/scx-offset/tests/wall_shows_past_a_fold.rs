@@ -488,7 +488,7 @@ const FALLS_AND_RISES: Folds = &[(0.0, -0.2), (2.0, 0.3)];
 
 /// The wall trims the whole roof, also what rises again behind the fold (D201). Under that part a lip would
 /// stay, bounded by the falling slope run on. It goes, with the fold on either side of the corner; in the
-/// pocket past a move of 2.4 too, where the corner of the walls leaves the block. A fold a ten-thousandth of a
+/// pocket past a move of 2.4 too, where the corner of the walls leaves the block. A fold two hundred-thousandths of a
 /// millimetre short of the corner is refused: two corners lie nearly together there.
 #[test]
 fn a_wall_that_goes_in_under_a_roof_that_rises_again_leaves_no_lip() {
@@ -497,7 +497,7 @@ fn a_wall_that_goes_in_under_a_roof_that_rises_again_leaves_no_lip() {
         for pocket in [false, true] {
             for by in [-1.3, -2.0, -2.3, -2.41, -6.0, -6.5, -7.9] {
                 let it = (pocket, -15.0, 0.12, roof, by);
-                if (0.0..=1e-4).contains(&x) {
+                if x == 2e-5 {
                     assert!(moved(it, 0.0).is_none(), "{it:?}");
                 } else {
                     right(it, 0.0, 1e-6);

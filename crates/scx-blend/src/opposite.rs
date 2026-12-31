@@ -344,7 +344,7 @@ pub(crate) fn turns(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::EdgeTurn;
     use scx_brep::op::PlainCx;
@@ -356,7 +356,7 @@ mod tests {
 
     /// A prism of `n` sides, and the asks of a round of its upright edges, no two of which meet: one
     /// ask each, or one for all.
-    fn uprights(n: u32, one: bool) -> (Brep, Vec<BlendAsk>) {
+    pub(crate) fn uprights(n: u32, one: bool) -> (Brep, Vec<BlendAsk>) {
         let at = |k: u32| {
             let turn = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
             let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));

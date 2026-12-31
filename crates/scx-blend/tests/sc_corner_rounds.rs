@@ -127,8 +127,8 @@ fn issue1557_vertical_after_bottom_rounds() {
 /// SolidCraft `blend_corner.rs::issue1557_connected_rounds_keep_their_radii`: the vertical
 /// edge rounded after the bottom rounds, at another radius, is the body all five make
 /// together with their own radii; the bottom rounds keep R2 away from the corner. A round's
-/// tangent boundary is no sharp edge to round, and the seam alone or with another radius
-/// than the vertical's is refused. The pin's R3 is [`issue1557_connected_r3_keeps_its_radius`].
+/// tangent boundary is no sharp edge to round, and the seam with another radius than the
+/// vertical's is refused; the seam alone is rounded, as in the pin. The pin's R3 is [`issue1557_connected_r3_keeps_its_radius`].
 #[test]
 fn issue1557_connected_rounds_keep_their_radii() {
     let (b, rounded, bottom, vertical) = bottom_rounded();
@@ -151,7 +151,12 @@ fn issue1557_connected_rounds_keep_their_radii() {
     // the R2 round's tangent boundary on the front face
     assert!(fillet(&rounded, &[p3(12.5, 0.0, 2.0)], 1.0).is_err());
     assert!(fillet_radii(&rounded, &[(vertical, 1.0), (seam, 2.0)]).is_err());
-    assert!(fillet_radii(&rounded, &[(seam, 2.0)]).is_err());
+    // the seam alone: a ball as wide as the rounds stands still in their corner, and takes off the room
+    // between it and the two rounds (row PF11307)
+    let alone = fillet_radii(&rounded, &[(seam, 2.0)]).unwrap();
+    full_clean(&alone, "the seam alone");
+    let took = vol(&rounded) - vol(&alone);
+    assert!((took - 8.0 * (2.0 / 3.0 - PI / 6.0)).abs() < 1e-6, "{took}");
 }
 
 /// SolidCraft `blend_corner.rs::issue1557_connected_rounds_keep_their_radii` at R3 (row

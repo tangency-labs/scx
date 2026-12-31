@@ -381,7 +381,7 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
         let both = [step.clone(), on(&b, 0, 0.)].concat();
         (b, step, both)
     };
-    for (w, one, two) in [(1.25, 704, 1201), (2.25, 746, 974)] {
+    for (w, one, two) in [(1.25, 1184, 1753), (2.25, 986, 1214)] {
         let (b, step, both) = part(w);
         assert_eq!(told_whole(&b, &step), one, "{w}");
         assert_eq!(told_whole(&b, &both), two, "{w}");

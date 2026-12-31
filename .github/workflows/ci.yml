@@ -373,10 +373,10 @@ jobs:
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
         run: cargo nextest run --target ${{ matrix.target }} -p scx-num --test fmath_pin -p scx-algo --test xplat_pin
-      - name: scx-base, scx-num and scx-algo unit tests # their dev-dependencies are built for the pins already
+      - name: scx-base, scx-fmath, scx-num and scx-algo unit tests # their dev-dependencies are built for the pins already
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
-        run: cargo nextest run --target ${{ matrix.target }} -p scx-base -p scx-num -p scx-algo --lib
+        run: cargo nextest run --target ${{ matrix.target }} -p scx-base -p scx-fmath -p scx-num -p scx-algo --lib
       - name: scx-epoch digest # the results epoch's hashing, pinned, on each host and target
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
@@ -801,7 +801,7 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target
 
-  # The 48 crates of crates.io as packages (docs/16-releases.md): packed, their manifests read, and a program built that
+  # The 49 crates of crates.io as packages (docs/16-releases.md): packed, their manifests read, and a program built that
   # uses every one of them. On main and the gate branches, so that a packing fault stops a join and not a release, and
   # on branches with `pack-check` in the name. It has no secret and uploads nothing to crates.io: a release commit's
   # packages and their checksums are left as an artifact for the tests against SolidCraft and for the publisher, who compares them.

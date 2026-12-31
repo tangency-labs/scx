@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: the analytic curves as plain data (research 63 §3).
 
-**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 678 (678 with a doc comment)
+**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 679 (679 with a doc comment)
 
 ### Entry-point functions
 
@@ -309,6 +309,7 @@
 | `Curve::tangent_cone` | `fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | A cone that holds every tangent direction of this curve over `[a, b]` (`a < b`), from its hull points. |
 | `Curve::hull_breaks` | `fn hull_breaks(&self, a: f64, b: f64) -> Option<Vec<f64>>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | The parameters that cut `[a, b]` so that each piece has one hull: a NURBS curve's knots, a circle or ellipse every quarter turn. |
 | `Curve::hull_points` | `fn hull_points(&self, a: f64, b: f64) -> Option<(Vec<Point3>, f64)>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | Points whose convex hull holds this curve over `[a, b]`, break by break (`Self::hull_breaks`): a NURBS curve's enclosed control points, a conic piece's ends and its tangent corner. |
+| `Curve::hull_controls` | `fn hull_controls(&self, a: f64, b: f64, about: Point3) -> Option<Vec<([Ivl; 3], Ivl)>>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | The control points `(w (p - about), w)` of this curve over `[a, b]`, a piece between two of its hull breaks (`Self::hull_breaks`), each enclosed: a NURBS curve's Bezier points there, a conic's ends and its tangent corner, a line's ends. |
 | `Curve::walk_hull` | `fn walk_hull(&self, a: f64, b: f64, budget: &mut Budget, stop: &Stop, mut piece: impl FnMut(&[Point3], f64) -> bool) -> Result<Option<bool>, CurveError>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | `Self::hull_points` piece by piece, each given to `piece` with its rounding as it is made and charged before: one unit for each cut there may be before any is listed, and `enclosure_units` for each piece, whether it has a hull or not. |
 | `Curve::farthest_from_segment` | `fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | An upper bound on how far any point of this curve over `[a, b]` lies from the segment from `p` to `q`: the largest distance from the segment of its hull points (`Self::hull_points`), each widened by its rounding. |
 | `Curve::near_segment` | `fn near_segment(&self, interval: &Extent1d, [p, q]: [Point3; 2], radius: f64, budget: &mut Budget, stop: &Stop) -> Result<Option<f64>, CurveError>` | [proximity.rs](../../crates/scx-curve/src/proximity.rs) | `Self::farthest_from_segment` where that is at most `radius`, a piece whose hull reaches farther halved until its halves' hulls do not: the largest of the pieces' bounds. |

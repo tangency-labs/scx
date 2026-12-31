@@ -324,7 +324,7 @@ impl Vec2 {
             return None;
         }
         if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
-            let (x, y) = crate::fmath::unit2(self.x, self.y);
+            let (x, y) = scx_fmath::internal::unit2(self.x, self.y);
             return Some(UnitVec2(Self::new(x, y)));
         }
         Some(UnitVec2(self))
@@ -341,7 +341,7 @@ impl Vec2 {
         if !self.is_finite() || self == Self::ZERO {
             return None;
         }
-        let (x, y) = crate::fmath::unit2(self.x, self.y);
+        let (x, y) = scx_fmath::internal::unit2(self.x, self.y);
         Some((self.length(), UnitVec2(Self::new(x, y))))
     }
 

@@ -5,7 +5,7 @@
 //! half an ulp of `r`, so an enclosure that reaches `r`'s neighbour on each side (or a bound
 //! the function cannot pass, as `[-1, 1]` for the sine) holds it.
 //!
-//! The inputs are CORE-MATH's worst cases (`data/core-math`, the ones `fmath_worst.rs`
+//! The inputs are CORE-MATH's worst cases (`scx-fmath`'s `tests/data/core-math`, the ones its `fmath_worst.rs`
 //! checks `fmath` on): each as a point interval and as the interval of its two neighbours,
 //! which holds it. Then the critical points of the sine and cosine, an overflowing `sinh`,
 //! and random intervals sampled inside.
@@ -83,14 +83,20 @@ fn sin_cos_file(text: &str, sine: bool) -> usize {
 
 #[test]
 fn sine_at_the_worst_cases() {
-    let tight = sin_cos_file(include_str!("data/core-math/sin.wc"), true);
+    let tight = sin_cos_file(
+        include_str!("../../scx-fmath/tests/data/core-math/sin.wc"),
+        true,
+    );
     // most of the file's inputs are huge, where the enclosure is [-1, 1]; the rest count
     assert!(tight > 100, "{tight}");
 }
 
 #[test]
 fn cosine_at_the_worst_cases() {
-    let tight = sin_cos_file(include_str!("data/core-math/cos.wc"), false);
+    let tight = sin_cos_file(
+        include_str!("../../scx-fmath/tests/data/core-math/cos.wc"),
+        false,
+    );
     assert!(tight > 100, "{tight}");
 }
 
@@ -98,7 +104,7 @@ fn cosine_at_the_worst_cases() {
 fn arc_tangent_at_the_worst_cases() {
     // atan x is the angle of (1, x): `atan2` over the box x by [1, 1]
     let mut bad = Vec::new();
-    for (x, _) in inputs(include_str!("data/core-math/atan.wc")) {
+    for (x, _) in inputs(include_str!("../../scx-fmath/tests/data/core-math/atan.wc")) {
         let Some(r) = mp::atan(x) else { continue };
         for i in around(x) {
             let a = <Ivl as Trig>::atan2(i, Ivl::new(1.0, 1.0));
@@ -107,7 +113,9 @@ fn arc_tangent_at_the_worst_cases() {
             }
         }
     }
-    for (y, x) in inputs(include_str!("data/core-math/atan2.wc")) {
+    for (y, x) in inputs(include_str!(
+        "../../scx-fmath/tests/data/core-math/atan2.wc"
+    )) {
         let Some(r) = mp::atan2(y, x) else { continue };
         for (iy, ix) in around(y).into_iter().zip(around(x)) {
             let a = <Ivl as Trig>::atan2(iy, ix);
@@ -122,7 +130,7 @@ fn arc_tangent_at_the_worst_cases() {
 #[test]
 fn hyperbolic_at_the_worst_cases() {
     let mut bad = Vec::new();
-    for (x, _) in inputs(include_str!("data/core-math/sinh.wc")) {
+    for (x, _) in inputs(include_str!("../../scx-fmath/tests/data/core-math/sinh.wc")) {
         let Some(r) = mp::sinh(x) else { continue };
         for i in around(x) {
             let s = Trig::sinh_cosh(i).0;
@@ -131,7 +139,7 @@ fn hyperbolic_at_the_worst_cases() {
             }
         }
     }
-    for (x, _) in inputs(include_str!("data/core-math/cosh.wc")) {
+    for (x, _) in inputs(include_str!("../../scx-fmath/tests/data/core-math/cosh.wc")) {
         let Some(r) = mp::cosh(x) else { continue };
         for i in around(x) {
             let c = Trig::sinh_cosh(i).1;

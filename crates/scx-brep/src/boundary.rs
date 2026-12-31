@@ -72,31 +72,29 @@ const PARTS: usize = 4;
 const SPLITS: u32 = 40;
 /// The most halvings of one part ([`SPLITS`]).
 const SPLIT_BUDGET: u32 = 1023;
-/// The further cuts of each part, in turn, until the signed area's sign shows (up to 256
-/// parts per use), and whether a smooth part takes the second-order form too
-/// ([`part_area`]): a loop whose sign shows at once does no more work than the mean value
-/// form's, and a thin one between curved edges gains the form whose width falls as the
-/// part's length cubed. The last two cuts are for a small loop of fitted NURBS pcurves,
-/// whose knots keep the first-order form (a sliver on a torus that the 64th parts leave
-/// at `[-1.8e-4, 1.7e-3]`). Research 80, EC2.
-const AREA_REFINE: [(usize, bool); 8] = [
-    (1, false),
-    (1, true),
-    (2, true),
-    (4, true),
-    (8, true),
-    (16, true),
-    (32, true),
-    (64, true),
-];
-/// The rounds of halving past the last cut ([`Tree::adapt_sign`]), and the most curved
-/// parts they may add to it: a part beside a pole of the surface (a curve passing `1e-5`
+/// The further cuts of each part, in turn, until the signed area's sign shows, and whether a
+/// smooth part takes the second-order form too ([`part_area`]): a loop whose sign shows at once
+/// does no more work than the mean value form's, and a thin one between curved edges gains the
+/// form whose width falls as the part's length cubed. Research 80, EC2.
+const AREA_REFINE: [(usize, bool); 3] = [(1, false), (1, true), (2, true)];
+/// The cuts of each part the rounds of halving begin from ([`Tree::adapt_sign`]). In a loop whose
+/// parts are evenly wide the rounds halve them all, as further even cuts would.
+// perf: even cuts up to the 64th went before the rounds. Where a curve passes beside a pole a few
+// parts hold all the width, and the other cuts were four fifths of a Boolean's work (issue #3734).
+const ADAPT_FROM: usize = 4;
+/// The most a part is cut before the rounds' own allowance ([`ADAPT_PARTS`]) counts: for a small
+/// loop of fitted NURBS pcurves, whose knots keep the first-order form (a sliver on a torus that
+/// the 64th parts leave at `[-1.8e-4, 1.7e-3]`).
+const ADAPT_EVEN: usize = 64;
+/// The rounds of halving ([`Tree::adapt_sign`]), and the most curved parts they may add past
+/// [`ADAPT_EVEN`] cuts of each: a part beside a pole of the surface (a curve passing `1e-5`
 /// from a sphere's pole) has a `v'` enclosure of its length over that distance, which only
-/// parts of about that length tame, and those are few. Counted as added, not with the last
-/// cut's own: a loop of many pieces (a ball less a cylinder passing `2e-5` from both its
-/// poles, 67 curved pieces cut 64 times each, PF5274) is halved where it is wide, not
-/// refused before its first round.
-const ADAPT_ROUNDS: u32 = 24;
+/// parts of about that length tame, and those are few. Counted past the even cuts: a loop of
+/// many pieces (a ball less a cylinder passing `2e-5` from both its poles, 67 curved pieces cut
+/// 64 times each, PF5274) is halved where it is wide, not refused before its first round.
+/// 24 rounds for the parts beside a pole, some of which halve nothing else, and four for each of
+/// the four halvings from [`ADAPT_FROM`] to [`ADAPT_EVEN`].
+const ADAPT_ROUNDS: u32 = 40;
 const ADAPT_PARTS: usize = 4096;
 /// Poles read between two payments.
 const BLOCK: usize = 4096;
@@ -986,18 +984,17 @@ impl Tree {
         self.adapt_sign(rec, &undone, pay)
     }
 
-    /// The sign of the last cut's area with its widest curved parts halved in rounds:
+    /// The sign of the area cut [`ADAPT_FROM`] times with its widest curved parts halved in rounds:
     /// each round halves every curved part at least half as wide as the widest, until the
-    /// sign shows, [`ADAPT_ROUNDS`] pass or the parts added would pass [`ADAPT_PARTS`]. Where the
-    /// uniform cuts leave a few parts wide (beside a pole), this reaches them alone.
+    /// sign shows, [`ADAPT_ROUNDS`] pass or the parts added would pass [`ADAPT_PARTS`]. Where
+    /// even cuts leave a few parts wide (beside a pole), this reaches them alone.
     fn adapt_sign(
         &self,
         rec: &FaceRecord,
         undone: &[(u32, u32)],
         pay: &mut impl Payer,
     ) -> Option<Ordering> {
-        let (k, taylor) = *AREA_REFINE.last()?;
-
+        let (k, taylor) = (ADAPT_FROM, true);
         let mut fixed = Ivl::from(0.0);
         // Each part of a curve, whether it is walked down, its run's middle and its area.
         let mut curved: Vec<(&Curve2, [f64; 2], bool, Ivl, Ivl)> = Vec::new();
@@ -1016,8 +1013,9 @@ impl Tree {
             }
         }
         let signed = |rev: bool, a: Ivl| if rev { neg(a) } else { a };
-        // The parts the rounds add, against [`ADAPT_PARTS`].
+        // The parts the rounds add, and the most they may.
         let mut added = 0_usize;
+        let most = ADAPT_PARTS + curved.len() * (ADAPT_EVEN / ADAPT_FROM - 1);
         for _ in 0..ADAPT_ROUNDS {
             // each round goes over all of them a few times
             if !pay.stores(|| 1 + curved.len() / 4) {
@@ -1038,7 +1036,7 @@ impl Tree {
             let wide = |a: Ivl| a.hi - a.lo >= 0.5 * widest;
             let more = curved.iter().filter(|p| wide(p.4)).count();
             added += more;
-            if more == 0 || added > ADAPT_PARTS {
+            if more == 0 || added > most {
                 return None;
             }
             let mut next = Vec::with_capacity(curved.len() + more);
@@ -2228,6 +2226,51 @@ mod tests {
                 interval: Extent1d::new(0.0, n as f64).unwrap(),
             },
         )])
+    }
+
+    /// The strip `thick` high under the image of a curve that passes `off` beside a pole, `n` spans
+    /// each way: `u` turns by half a turn within some `off` of its length.
+    fn strip_beside_a_pole(n: i32, off: f64, thick: f64) -> LoopRecord {
+        let place = |s: f64, down: f64| [fmath::atan2(s, off), -fmath::hypot(s, off) - down];
+        let share = |i: i32| f64::from(i) / f64::from(n);
+        // Under it one way and back over it, from one side of the pole to the other.
+        let there = (-n..=n).map(|i| (share(i), place(share(i), thick)));
+        let back = (-n..=n)
+            .rev()
+            .map(|i| (3.0 - share(i), place(share(i), 0.0)));
+        let end = (5.0, place(-1.0, thick));
+        let (at, points): (Vec<f64>, Vec<[f64; 2]>) =
+            there.chain(back).chain(core::iter::once(end)).unzip();
+        let mut knots = vec![-1.0];
+        knots.extend(at);
+        knots.push(5.0);
+        let curve = scx_nurbs::NurbsCurve::<2>::new(
+            scx_nurbs::KnotVector::new(1, knots).unwrap(),
+            points,
+            None,
+        )
+        .unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(-1.0, 5.0).unwrap(),
+            },
+        )])
+    }
+
+    /// Issue #3734: where a curve passes beside a pole a few parts of its image hold all the width
+    /// of the area's enclosure, and those alone are cut on. Every part cut alike took 826 units of
+    /// work for the last three.
+    #[test]
+    fn a_strip_beside_a_pole_is_cut_where_it_is_wide() {
+        for (off, thick) in [(1e-2, 1e-1), (1e-3, 1e-2), (1e-4, 1e-2), (1e-4, 1e-3)] {
+            let strip = strip_beside_a_pole(50, off, thick);
+            let b = Boundary::build(&face(plane(), vec![strip]));
+            assert!(b.decided, "{off:e} {thick:e}");
+            assert!(b.work <= 200, "{off:e} {thick:e}: {}", b.work);
+        }
     }
 
     /// Row PF11295: a dense region is paid for before it is read, its stored outline and then each

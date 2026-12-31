@@ -1342,17 +1342,43 @@ impl Run {
         if let Some(c) = &self.closed {
             return c.bound;
         }
+        (self.spans.iter()).fold(0.0, |b, s| b.max(self.bound_in(s)))
+    }
+
+    /// What the span `s` puts to [`Run::bound`].
+    fn bound_in(&self, s: &RailSpan) -> f64 {
+        let [a, z] = s.t();
         let mut b = 0.0_f64;
-        for s in &self.spans {
-            let [a, z] = s.t();
-            for (j, run) in self.rails.iter().enumerate() {
-                let [lo, hi] = *run;
-                if lo <= a && z <= hi {
-                    b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
-                }
+        for (j, run) in self.rails.iter().enumerate() {
+            let [lo, hi] = *run;
+            if lo <= a && z <= hi {
+                b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
             }
         }
         b
+    }
+
+    /// [`Run::bound`], a unit paid and the stop polled before each span read; a closed-form run's is
+    /// stored and costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn bound_paid(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, crate::PlanError> {
+        if let Some(c) = &self.closed {
+            return Ok(c.bound);
+        }
+        let mut b = 0.0_f64;
+        for s in &self.spans {
+            stop.check()?;
+            budget.charge(1)?;
+            b = b.max(self.bound_in(s));
+        }
+        Ok(b)
     }
 
     /// What `bound`, this run's over some part of it, adds to the reach within which two points
@@ -25344,6 +25370,36 @@ mod tests {
         (0..2)
             .map(|k| at(k, c.from()[k]).distance(at(k, c.to()[k])))
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A run's bound is paid for span by span, before each is read: a unit each for 1,024 and 65,536 of
+    /// them, nothing where the stop is set, and no more than the grant.
+    #[test]
+    fn a_runs_bound_is_paid_for_span_by_span() {
+        let (body, e) = tee();
+        let chain = Chain::new(&body, &[e]).unwrap();
+        let (size, stop) = (Size::Radius(Length::from_mm(1.0)), Stop::new());
+        let (tol, mut all) = (Length::from_mm(5e-6), Budget::unlimited());
+        let traced = trace(&body, &chain, &size, Section::Circle, tol, &mut all, &stop).unwrap();
+        let mut run = traced.runs()[0].clone();
+        assert!(run.closed.is_none() && !run.spans.is_empty());
+        let stopped = Stop::new();
+        stopped.set();
+        for n in [1_024, 65_536] {
+            run.spans = run.spans.iter().copied().cycle().take(n).collect();
+            let mut budget = Budget::new(n as u64);
+            assert_eq!(run.bound_paid(&mut budget, &stop).unwrap(), run.bound());
+            assert_eq!(budget.used(), n as u64);
+            for short in [0, n as u64 / 2, n as u64 - 1] {
+                let mut budget = Budget::new(short);
+                let at = run.bound_paid(&mut budget, &stop);
+                assert!(matches!(at, Err(crate::PlanError::Exhausted(_))), "{n}");
+                assert_eq!(budget.used(), short + 1);
+            }
+            let mut budget = Budget::unlimited();
+            let at = run.bound_paid(&mut budget, &stopped);
+            assert!(matches!(at, Err(crate::PlanError::Stopped)) && budget.used() == 0);
+        }
     }
 
     /// A round of two equal pipes closes where they touch (row PF892). From a leg of the

@@ -1369,6 +1369,10 @@ fn swept(
             .into());
         }
     }
+    // a step's work is added up once it is done, so what the last took past the grant is asked here
+    budget
+        .charge(0)
+        .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
     Ok(Made {
         body,
         faces: PathSwept {

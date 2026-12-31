@@ -366,6 +366,34 @@ fn a_stop_inside_the_slow_cut_ends_it() {
     );
 }
 
+/// A shell is made on the work it tells and not on one unit less (row `PF13293`): open at the top, where
+/// it told 4601 units and needed 9156, and at the foot, upright and leaning. The leaning one told 344166,
+/// and needed more.
+#[test]
+fn a_shell_needs_the_work_it_tells() {
+    let leaning = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    for (part, z, wall) in [(PART, HIGH, 0.5), (PART, 0.0, 0.5), (leaning, 0.0, 1.5)] {
+        let body = part.build();
+        let open = face_at(&body, [0.0, 0.0, z]);
+        let run = |limit: u64| {
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            shelled(&body, open, wall, (&settings, &Stop::new()))
+                .map(|(_, work)| work)
+                .map_err(|e| e.kind())
+        };
+        let work = run(u64::MAX).unwrap();
+        assert_eq!(run(work), Ok(work), "{part:?} open at {z}");
+        let short = run(work - 1);
+        assert_eq!(short, Err(ErrorKind::Exhausted), "{part:?} open at {z}");
+    }
+}
+
 /// What the shell charges is enough for it and one unit less is not; a stop ends it as a stop.
 #[test]
 fn a_short_budget_and_a_stop_come_out_as_themselves() {
@@ -380,6 +408,7 @@ fn a_short_budget_and_a_stop_come_out_as_themselves() {
     let go = Stop::new();
     let work = run(None, &go).unwrap();
     assert_eq!(run(Some(work), &go), Ok(work));
+    assert_eq!(run(Some(work - 1), &go), Err(ErrorKind::Exhausted));
     assert_eq!(run(Some(0), &go), Err(ErrorKind::Exhausted));
     go.set();
     assert_eq!(run(None, &go), Err(ErrorKind::Cancelled));

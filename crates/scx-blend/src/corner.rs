@@ -943,6 +943,13 @@ pub enum SurfaceExtension {
     /// warning on its edge says so
     /// ([`NotHonoured::EndFollowsFace`](scx_brep::op::NotHonoured::EndFollowsFace)), or that it
     /// could not be told ([`NotHonoured::EndNotVerified`](scx_brep::op::NotHonoured::EndNotVerified)).
+    ///
+    /// Where the picked edges turn close to that end a round's plane goes on past the turn, as long as it leads
+    /// away from the next edge; where that cannot be established, as along a curved next edge, the round is refused
+    /// as soon as the plane comes to the turn
+    /// ([`InsertError::EndPlaneStays`](crate::InsertError::EndPlaneStays)). Under
+    /// [`EndStyle::AsBefore`](crate::EndStyle::AsBefore) the plane ends at the turn, as it did, and a warning
+    /// says so ([`NotHonoured::EndPlaneDropped`](scx_brep::op::NotHonoured::EndPlaneDropped)).
     #[default]
     Tangent,
     /// The face's own surface carried on under the round (solidcore's end). Refused where the
