@@ -599,44 +599,53 @@ fn milestone3_colliding_selected_blends_merge_at_ssi_ridge_and_g2_flare() {
         "expected CollidingBlendsMergedAtRidge on unequal colliding rib"
     );
 
-    // 3. G2 (`Section::Smooth`) dihedral flare scaling (D8):
-    // Across a 4.0 mm rib, R = 1.6 circular leaves 0.8 mm flat (Gear1 Clear), whereas
-    // G2 flare (~1.45x -> R_eff ~ 2.32, combined 4.64 > 4.0) escalates to Tier 3!
-    let g2 = Section::Smooth {
+    // 3. G2 (`Section::Smooth`) exact SCX rail-reach scaling (D8):
+    // In SCX, `Fullness::EqualArea` lies on the rolling sphere (1.0x footprint -> Gear-1 Clear
+    // at R = 1.6 on a 4.0 mm rib), whereas `Fullness::LeadIn(LeadIn::USUAL)` flares both rails
+    // outward by `1.0 + 0.91 * L = 1.91x` (R_eff = 3.056, combined 6.112 > 4.0 -> escalates!).
+    let g2_equal = Section::Smooth {
         order: SmoothOrder::G2,
         fullness: Fullness::EqualArea,
     };
-    let flare = section_flare_factor(g2, 0.5 * PI);
+    let g2_lead_in = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(scx_surface::blend::LeadIn::USUAL),
+    };
     assert!(
-        (1.25..=1.65).contains(&flare),
-        "unexpected G2 flare {flare}"
+        (section_flare_factor(g2_equal, 0.5 * PI) - 1.0).abs() < 1.0e-12,
+        "EqualArea G2 must have exact 1.0x rolling-sphere footprint"
+    );
+    let lead_flare = section_flare_factor(g2_lead_in, 0.5 * PI);
+    assert!(
+        (lead_flare - 1.91).abs() < 1.0e-12,
+        "LeadIn::USUAL G2 must have exact 1.91x flare, got {lead_flare}"
     );
 
-    let asks_circle_clear = vec![BlendAsk {
+    let asks_equal_clear = vec![BlendAsk {
         edges: vec![e_front, e_back],
         size: Size::Radius(Length::from_mm(1.6)),
-        section: Section::Circle,
+        section: g2_equal,
     }];
-    let asks_g2_escalate = vec![BlendAsk {
+    let asks_lead_in_escalate = vec![BlendAsk {
         edges: vec![e_front, e_back],
         size: Size::Radius(Length::from_mm(1.6)),
-        section: g2,
+        section: g2_lead_in,
     }];
-    let diag_c = under(Proofs::Prove, |cx| {
-        diagnose_tier3(&rib, &asks_circle_clear, &CpuSpatialOracle, cx)
+    let diag_eq = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &asks_equal_clear, &CpuSpatialOracle, cx)
     })
     .unwrap();
-    let diag_g2 = under(Proofs::Prove, |cx| {
-        diagnose_tier3(&rib, &asks_g2_escalate, &CpuSpatialOracle, cx)
+    let diag_li = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &asks_lead_in_escalate, &CpuSpatialOracle, cx)
     })
     .unwrap();
     assert!(
-        diag_c.gear1.is_clear(),
-        "R=1.6 circle on 4mm rib should be Gear-1 Clear"
+        diag_eq.gear1.is_clear(),
+        "R=1.6 G2 EqualArea on 4mm rib must stay Gear-1 Clear (1.0x footprint)"
     );
     assert!(
-        !diag_g2.gear1.is_clear(),
-        "R=1.6 G2 on 4mm rib should escalate via D8 flare scaling"
+        !diag_li.gear1.is_clear(),
+        "R=1.6 G2 LeadIn::USUAL on 4mm rib must escalate via exact 1.91x reach"
     );
 
     // 4. Variable-radius EdgeLaw colliding across the rib (1.5 -> 3.0 mm).

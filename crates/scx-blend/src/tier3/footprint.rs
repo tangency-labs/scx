@@ -9,7 +9,7 @@
 use core::f64::consts::PI;
 
 use scx_num::fmath;
-use scx_surface::blend::{Section, SmoothOrder};
+use scx_surface::blend::{Fullness, Section};
 
 use crate::{BlendAsk, EdgeLaw, Size};
 
@@ -20,7 +20,8 @@ pub struct FootprintRange {
     pub base_min: f64,
     /// Maximum base rolling radius (or chamfer setback) along the edge.
     pub base_max: f64,
-    /// Dihedral flare multiplier (`1.0` for circular/chord/conic; `1.25..=1.75` for `Section::Smooth`).
+    /// Section rail reach multiplier (`1.0` for rolling-sphere sections including circular,
+    /// `EqualArea`, `Unimodal`, and `MiddleRadius`; `1.0 + 0.91 * L` for `Fullness::LeadIn(L)`).
     pub flare_factor: f64,
     /// Minimum effective footprint radius `base_min * flare_factor`.
     pub r_eff_min: f64,
@@ -61,23 +62,21 @@ impl FootprintRange {
     }
 }
 
-/// Dihedral-dependent flare multiplier for [`Section`].
+/// Exact SCX rail-reach multiplier for [`Section`] (`D8`).
 ///
-/// For [`Section::Smooth`] ($G^2$/$G^3$/$G^4$), rational Bézier curvature-continuous blends
-/// spread their contact rails wider than a circular arc of equal nominal radius (`D8`),
-/// scaling by `~1.25x..1.65x` for $G^2$ (matching `scx_surface::blend::section`).
+/// In `scx_surface::blend::section`, [`Fullness::EqualArea`], [`Fullness::Unimodal`],
+/// [`Fullness::MiddleRadius`], and [`Fullness::Saved`] lie on the rolling sphere of radius `r`
+/// (`1.0x` rail footprint), whereas [`Fullness::LeadIn`] flares both rails outward by the exact
+/// closed-form factor `1.0 + 0.91 * L` (matching `scx_surface::blend::section::lead_in::reach`,
+/// e.g. `1.91x` at `LeadIn::USUAL`).
 #[must_use]
-pub fn section_flare_factor(section: Section, dihedral_rad: f64) -> f64 {
-    let theta = dihedral_rad.clamp(0.05, PI - 0.05);
-    // Sharper wedges (smaller interior angle) require wider G^n lead-in flare.
-    let sharpness = (1.0 - theta / PI).clamp(0.0, 1.0);
+pub fn section_flare_factor(section: Section, _dihedral_rad: f64) -> f64 {
     match section {
-        Section::Smooth { order, .. } => match order {
-            SmoothOrder::G2 => (1.25 + 0.40 * sharpness).clamp(1.25, 1.65),
-            SmoothOrder::G3 => (1.30 + 0.40 * sharpness).clamp(1.30, 1.70),
-            SmoothOrder::G4 => (1.35 + 0.40 * sharpness).clamp(1.35, 1.75),
-        },
-        Section::Circle | Section::Chord | Section::Conic(_) | _ => 1.0,
+        Section::Smooth {
+            fullness: Fullness::LeadIn(lead_in),
+            ..
+        } => 1.0 + 0.91 * lead_in.get(),
+        Section::Smooth { .. } | Section::Circle | Section::Chord | Section::Conic(_) | _ => 1.0,
     }
 }
 
@@ -86,9 +85,13 @@ pub fn section_flare_factor(section: Section, dihedral_rad: f64) -> f64 {
 /// `s = r / tan(theta / 2)`.
 #[must_use]
 pub fn setback_for_radius(r: f64, dihedral_rad: f64) -> f64 {
+    let r_pos = r.max(0.0);
+    if (dihedral_rad - 0.5 * PI).abs() <= 1.0e-12 {
+        return r_pos;
+    }
     let half = (0.5 * dihedral_rad).clamp(0.05, 0.5 * PI - 0.05);
     let t = fmath::tan(half).abs().max(0.05);
-    (r.max(0.0) / t).min(r.max(0.0) * 20.0)
+    (r_pos / t).min(r_pos * 20.0)
 }
 
 /// Base radius range `(min, max)` (before `Section::Smooth` flare) for `size`.
