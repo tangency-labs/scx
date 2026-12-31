@@ -745,7 +745,8 @@ fn two_stacked_rings_in_a_block_keep_their_four_fin_circle() {
 
 /// PF5797 (t2 zzFI): the frustum of the test above at dz 0 cut from the 3 thick block
 /// [6, 12] x [0, 20] x [0, 3], once as made and once reflected in y = 10, the same body (its
-/// axis lies in that plane) with its sense and half-angle reversed. The channel leaves
+/// axis lies in that plane) with its frame's axis and its sense reversed, its half-angle kept
+/// (`Cone::transformed`). The channel leaves
 /// through the top and both ends, so the two sides meet only along the generator: the
 /// exact touch is the sole link and keeps its edge of four fins, no removal, in both. Before,
 /// the exact-touch test read the cone's heights along its frame's axis without its sense,

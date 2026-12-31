@@ -282,7 +282,8 @@ impl Blend {
     /// - [`SectionError::NoWedge`] where the radii to the feet coincide or are opposite (no
     ///   apex) for a circle, conic or Gⁿ section.
     /// - [`SectionError::WeightUndecided`] where the equal-area weight is not proved.
-    /// - [`SectionError::MiddleRadiusUnreachable`] where no weight gives the middle radius.
+    /// - [`SectionError::MiddleRadiusUnreachable`] where no weight gives the middle radius, and
+    ///   [`SectionError::MiddleRadiusUndecided`] where the search ends before that is told.
     /// - [`SectionError::NoJet`] where a support's jet at its foot is missing or not finite,
     ///   or the station's Jacobian is singular.
     /// - [`SectionError::NotFinite`] where a control point is not finite.
@@ -381,8 +382,8 @@ fn middle_radius(curve: &NurbsCurve<3>) -> Option<f64> {
     r.is_finite().then_some(r)
 }
 
-/// The top of the weights a middle radius is sought in (the section shrinks into the
-/// corner as `w` rises to 1).
+/// The top of the weights a middle radius is sought in (between planes the section
+/// shrinks into the corner as `w` rises to 1).
 const MIDDLE_TOP: f64 = 1.0 - 1.0e-9;
 /// The bottom (the section flattens towards the chord as `w` falls).
 const MIDDLE_BOTTOM: f64 = -1.0e6;
@@ -541,10 +542,101 @@ fn smooth(
     }
 }
 
-/// The weight whose section has the middle radius `radius`: the radius falls as the weight
-/// rises, so a bracket grown below `-1` holds it, and the Illinois method (regula falsi that
-/// halves a kept end's value when the same end moves twice) narrows it, bisecting a step
-/// that falls outside.
+/// For u = 1/(2-w), enclose the middle radius equation and its u derivative.
+/// At t = 1/2 the left share in the plain form has jet (1/2, -m, 0), m = n+1,
+/// and e = -t/(1-w+wt) has jet (-u, -4u(1-u), 16u(1-u)(2u-1)). The right
+/// foot uses 1-t. Differentiating gives the tangent A and acceleration B below.
+/// F = |A|^6 - want² |A × B|² has the sign of the gap wherever regular. It
+/// stays polynomial even at zero speed, which by itself is not a solution.
+fn middle_equation(
+    n: usize,
+    want: f64,
+    [left, right]: &[[Vec3; feet::JETS]; 2],
+    u: Ivl,
+) -> [Ivl; 2] {
+    use scx_num::ring::Ring;
+    type T = tay::Tay<Ivl, 2>;
+    let u = T::of_terms(u, Ivl::from(1.0));
+    let v = T::lift(1.0) - u;
+    let m = (n + 1) as f64;
+    let (mut a, mut b) = (Vec3::splat(T::zero()), Vec3::splat(T::zero()));
+    for (k, (l, r)) in left.iter().zip(right).take(n + 1).enumerate().rev() {
+        let k = k as f64;
+        let (l, r) = (l.map(T::lift), r.map(T::lift));
+        a = (l - r) * (T::lift(2.0 * k) * v - T::lift(m)) - a * u;
+        b = (l + r) * (T::lift(k) * (T::lift(m - k) + T::lift(k + 1.0) * u)) - b * u;
+    }
+    let speed2 = a.dot(a);
+    let cross = a.cross(b * (T::lift(-8.0) * v));
+    (speed2 * speed2 * speed2 - T::lift(want) * T::lift(want) * cross.dot(cross)).c
+}
+
+/// The jets of both feet with the first foot as the origin.
+fn about_the_first(jets: &[[Vec3; feet::JETS]; 2]) -> [[Vec3; feet::JETS]; 2] {
+    let [[origin, ..], _] = *jets;
+    jets.map(|mut foot| {
+        let [at, ..] = &mut foot;
+        *at -= origin;
+        foot
+    })
+}
+
+/// The spans of weights looked at for one middle radius at most.
+const MIDDLE_SPANS: usize = 4096;
+
+/// Visit smaller weights first. Only pass a falling bracket to Illinois once
+/// F' excludes a second crossing there. A touch needs no sign change.
+///
+/// Unreachable only where every span is ruled out; a span left open, or the last one paid for,
+/// is [`SectionError::MiddleRadiusUndecided`], since a weight may lie in it or past it.
+// perf: up to MIDDLE_SPANS spans for one section, where walls between planes read none.
+fn middle_bracket(
+    n: usize,
+    radius: Length,
+    jets: &[[Vec3; feet::JETS]; 2],
+    gap: &impl Fn(f64) -> Result<f64, SectionError>,
+) -> Result<(f64, f64), SectionError> {
+    let want = radius.mm();
+    let undecided = Err(SectionError::MiddleRadiusUndecided { radius });
+    let mut pending = vec![Ivl::new(MIDDLE_BOTTOM, MIDDLE_TOP)];
+    // Bound the work on degenerate data. Never jump over an unresolved span.
+    for _ in 0..MIDDLE_SPANS {
+        let Some(Ivl { lo, hi }) = pending.pop() else {
+            return Err(SectionError::MiddleRadiusUnreachable { radius });
+        };
+        let u = Ivl::from(1.0) / (Ivl::from(2.0) - Ivl::new(lo, hi));
+        let [f, df] = middle_equation(n, want, jets, u);
+        if f.mig() > 0.0 || df.lo > 0.0 {
+            continue;
+        }
+        if df.hi < 0.0 {
+            if gap(lo)? >= 0.0 && gap(hi)? <= 0.0 {
+                return Ok((lo, hi));
+            }
+            continue;
+        }
+        let mid = 2.0 - 1.0 / u.mid();
+        // At the solver's resolution, keep only a touch on the actual curve.
+        if !(lo < mid && mid < hi) || hi - lo <= 1.0e-15 * (1.0 - lo) {
+            let w = 0.5 * (lo + hi);
+            if gap(w)? == 0.0 {
+                return Ok((w, w));
+            }
+            return undecided;
+        }
+        pending.push(Ivl::new(mid, hi));
+        pending.push(Ivl::new(lo, mid));
+    }
+    undecided
+}
+
+/// The smaller weight giving the middle radius. Between planes the radius falls all
+/// the way to the top weight, so keep the cheap bracket there.
+///
+/// Beside a round wall the radius is flat about its least value, where the rounding of a place far
+/// out would choose the weight (at 1e8 it moved the section's middle by 2.4e-5). There the trial
+/// curves are drawn about the first foot.
+/// The Illinois method halves a kept end's value when the same end moves twice.
 fn middle_weight(
     n: usize,
     radius: Length,
@@ -555,19 +647,32 @@ fn middle_weight(
     if !(want.is_finite() && want > 0.0) {
         return Err(unreachable);
     }
+    let flat = jets.iter().all(|foot| {
+        foot.iter()
+            .take(n + 1)
+            .skip(2)
+            .all(|c| *c == Vec3::splat(0.0))
+    });
+    let near = if flat { *jets } else { about_the_first(jets) };
+    let jets = &near;
     // the radius less the one asked for, at w
     let gap = |w: f64| -> Result<f64, SectionError> {
         let curve = smooth_curve(n, form::Crossing::Plain, w, jets)?;
         let r = middle_radius(&curve).ok_or(unreachable)?;
         Ok(r - want)
     };
-    let mut hi = MIDDLE_TOP;
-    let mut fhi = gap(hi)?;
+    let (mut lo, mut hi) = if flat {
+        (-1.0, MIDDLE_TOP)
+    } else {
+        middle_bracket(n, radius, jets, &gap)?
+    };
+    if lo == hi {
+        return Ok(lo);
+    }
+    let (mut flo, mut fhi) = (gap(lo)?, gap(hi)?);
     if fhi > 0.0 {
         return Err(unreachable);
     }
-    let mut lo = -1.0_f64;
-    let mut flo = gap(lo)?;
     while flo < 0.0 {
         (hi, fhi) = (lo, flo);
         lo = 2.0 * lo - 1.0;

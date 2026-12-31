@@ -57,7 +57,7 @@
 //!   or `cargo test` with a warning when nextest is missing). With
 //!   `--changed-since`, the three slow tests (`SLOW_DIFF`, minutes each) run only when a file
 //!   changed since `REV` (the working tree against it) is one their subject can change:
-//!   `scx-algo`, `scx-base`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
+//!   `scx-algo`, `scx-base`, `scx-fmath`, `scx-nurbs`, `scx-nurbs-surface`, `scx-num`, `scx-testkit` (their exact
 //!   references), the difftest crate's files for them and the manifests. The skipped tests are
 //!   named in the output; CI runs every test every push.
 //! - `corpus fetch | verify [prefix ...]`: the STEP corpus (research 74 §7): every file of
@@ -1371,6 +1371,7 @@ const SLOW_DIFF: &[&str] = &[
 const SLOW_DIFF_PATHS: &[&str] = &[
     "crates/scx-algo/",
     "crates/scx-base/",
+    "crates/scx-fmath/",
     "crates/scx-nurbs/",
     "crates/scx-nurbs-surface/",
     "crates/scx-num/",

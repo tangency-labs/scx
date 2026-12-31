@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -212,6 +213,29 @@ pub(super) fn refused(
         }
     }
     Ok(())
+}
+
+/// `done`, a move of faces of `body` by any route, where it leaves no foot blend hanging that did not hang before,
+/// whether or not a carried round touched it at the start ([`scx_local::hanging_foot`], row `PF13159`). Asked once,
+/// at each public entry.
+///
+/// # Errors
+///
+/// [`BlendWhy::Hanging`], naming the foot. Stopped or exhausted.
+pub(crate) fn none_left<K>(
+    body: &Brep,
+    mut done: Done<K>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, OffsetError> {
+    let mut budget = cx.budget();
+    let made = (&done.body, &done.changes);
+    let found = scx_local::hanging_foot(body, made, (&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used());
+    if let Some(foot) = found.map_err(OffsetError::of_read)? {
+        return Err(unsupported(foot, BlendWhy::Hanging));
+    }
+    done.report = done.report.plus_work(budget.used());
+    Ok(done)
 }
 
 #[cfg(test)]

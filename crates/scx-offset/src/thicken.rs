@@ -1113,8 +1113,8 @@ enum LayerFit {
     Net,
     /// A revolution's meridian (`Owed::FitWithin`).
     Meridian,
-    /// The offset's net, fitted again at the coarsest aim after its fit at the body's ran
-    /// away (the pin's retry, `Owed::PinRetry`, #33805: [`crate::surface::refit_coarse`]):
+    /// The offset's net held to the coarsest aim, after its fit at the body's ran away or ended
+    /// at its cap (the pin's retry, `Owed::PinRetry`, #33805: [`crate::surface::refit_coarse`]):
     /// the face is its net, within `bound` of the exact offset, past the body's aim, so its
     /// accuracy is reported raised to it (the pin raises the face's tolerance).
     Refit {

@@ -62,6 +62,7 @@ pub fn matched_sections(
 ) -> Result<Vec<MatchedSection>, MakeError> {
     how.rules.check()?;
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

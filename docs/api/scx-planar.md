@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 649 (649 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 650 (650 with a doc comment)
 
 ### Entry-point functions
 
@@ -366,6 +366,7 @@
 | `Region::holds_lines` | `fn holds_lines(&self, lines: &[InnerLine]) -> bool` | [region.rs](../../crates/scx-planar/src/region.rs) | Whether every one of `lines` runs inside the region, more than the resolution from every segment of its loops and from every other line, but where two of them share an end (`InnerLine`): the whole line is held against each, by the test `Region::new` holds two neighbours of a loop to there and any other two segments to elsewhere. |
 | `Region::centroid` | `fn centroid(&self) -> Option<Point2>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | The centroid of its area, holes taken out, from the exact area moments of its segments (SolidCraft's `Region2Geom::centroid` weighs polyline centroids). `None` for no area. |
 | `Region::interior_point` | `fn interior_point(&self) -> Option<Point2>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | A point strictly inside it, for picking and labels, proved by `Region::classify` (`Place::Inside`): the centroid when it is inside; else the middle of an inside span of one of 15 lines across its height, from the loops' polylines at a thousandth of its size (SolidCraft's `Region2Geom::interior_point`, whose candidates are taken on trust and which falls back to the centroid). |
+| `Region::interior_point_until` | `fn interior_point_until<E>(&self, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Option<Point2>, E>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | `Region::interior_point` for a caller that pays for its work: `go_on` is asked for each segment, chord and candidate's segment before it is read. |
 | `Region::triangulate` | `fn triangulate(&self, tol: f64) -> Result<Vec<[Point2; 3]>, SlabFillError>` | [slab_fill.rs](../../crates/scx-planar/src/slab_fill.rs) | Triangles covering it, holes left out, for a filled display: its loops as polylines within `tol` (`crate::Loop::polyline`), cut into slabs at every vertex height; in a slab the edges crossing it, in order across, pair up into trapezoids, each split into two triangles (`[a, b, c]` and `[a, c, d]`, lower left, lower right, upper right, upper left). |
 | `scx_planar::RegionOp` | `enum RegionOp` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | A Boolean operation on two sets of regions. |
 | `scx_planar::RegionPiece` | `struct RegionPiece` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | One region of a `boolean`'s answer. |

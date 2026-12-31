@@ -1454,16 +1454,26 @@ fn a_stop_at_the_feet_tells_the_work_of_the_space_made() {
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(cx.doc, &settings, &mut scratch, stop, sink);
             let made = move_faces_with(&b, &tops, by, mode, &mut cx);
-            (made.map(|d| d.report.work), scratch.unreported())
+            (made, scratch.unreported())
         };
-        let (all, lost) = run(AtPlate::AsBefore, &Stop::new(), &NoTrace);
-        let all = all.unwrap();
+        let (made, lost) = run(AtPlate::AsBefore, &Stop::new(), &NoTrace);
+        let made = made.unwrap();
         assert_eq!(lost, 0);
+        // The last step, after the feet are read: the look for a foot blend left hanging.
+        let mut look = Budget::unlimited();
+        let hanging =
+            scx_local::hanging_foot(&b, (&made.body, &made.changes), (&mut look, &Stop::new()));
+        assert_eq!(hanging.unwrap(), None);
+        let all = made.report.work - look.used();
         for mode in [AtPlate::AsBefore, AtPlate::Stop] {
             let stop = Stop::new();
             let (made, lost) = run(mode, &stop, &StopAtTheFeet(&stop));
-            assert_eq!(made, Err(LocalError::Stopped), "{mode:?}");
-            // All but the reading of eight walls and their feet was done.
+            assert_eq!(
+                made.map(|d| d.report.work),
+                Err(LocalError::Stopped),
+                "{mode:?}"
+            );
+            // All but the reading of eight walls and their feet, and that look, was done.
             assert!(lost < all && all - lost < 400, "{mode:?}: {lost} of {all}");
         }
     });

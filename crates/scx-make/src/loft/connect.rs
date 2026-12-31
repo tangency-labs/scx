@@ -89,6 +89,7 @@ pub fn loft_connectors(
 ) -> Result<Vec<Connector>, MakeError> {
     how.rules.check()?;
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

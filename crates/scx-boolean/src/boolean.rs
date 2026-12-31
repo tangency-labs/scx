@@ -247,10 +247,7 @@ pub(crate) fn marked_given(
         done.map_err(|e| failed(e, Named::Steps))?
     } else {
         let rule = Rule::of(op);
-        let pinch = crate::mouth::Pinch::of(&rule);
-        crate::merge::merge_for(&[a, b], pinch, facts, cx)
-            .and_then(|m| m.into_select(&rule, across, cx))
-            .map_err(operands)?
+        run(a, b, &rule, across, facts, cx).map_err(operands)?
     };
     check_empty(a, b, op, &mut done, cx).map_err(operands)?;
     Ok(done)
@@ -457,33 +454,29 @@ pub fn combine_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    crate::merge::merge_for(
-        &[a, b],
-        crate::mouth::Pinch::of(rule),
-        &Incidences::NONE,
-        cx,
-    )?
-    .into_select(rule, across, cx)
+    run(a, b, rule, across, &Incidences::NONE, cx)
 }
 
-/// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
+/// [`combine_with`] with `facts` stated. It goes through the merge, which takes the operands'
+/// wires out before the stages and writes back those `rule` keeps.
 pub(crate) fn run(
     a: &Brep,
     b: &Brep,
     rule: &Rule<'_>,
+    across: MergeFaces,
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
+    crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(rule), facts, cx)?
+        .into_select(rule, across, cx)
 }
 
-/// [`run`] with what stages 1 to 4 found, for a caller that reads the meet as well as the
+/// [`combine`] with what stages 1 to 4 found, for a caller that reads the meet as well as the
 /// built body ([`section`](crate::section)).
 pub(crate) fn staged(
     a: &Brep,
     b: &Brep,
     rule: &Rule<'_>,
-    facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, (Interference, FaceFace)), BooleanError> {
     for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
@@ -496,7 +489,7 @@ pub(crate) fn staged(
     let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
-        facts,
+        &Incidences::NONE,
         crate::mouth::Pinch::of(rule),
         *cx.doc,
         cx.settings.proofs,

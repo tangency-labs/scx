@@ -800,8 +800,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// place one copy meets the next (the domain's end, which a closed net need not cross
     /// smoothly). The two ends of the net's own copy are given as its knots, bit for bit.
     ///
-    /// The range is a face's or a box's, a few periods at most: the iterator walks every
-    /// copy from `lo`'s to `hi`'s. `None` where the lines cannot be told ([`NurbsSurface::copies_met`],
+    /// The range is a face's or a box's, a few periods at most: the iterator goes through every
+    /// copy from `lo`'s to `hi`'s. On each the first line is found by a binary search and the walk
+    /// ends at the first past `hi`, so a short range of a net of many knots (a thread's flank,
+    /// hundreds of them) reads its own lines and not the net's. `None` where the lines cannot be told ([`NurbsSurface::copies_met`],
     /// or an end is `NaN`): a caller that proves something of a range without lines has no proof
     /// there.
     pub fn knot_lines(
@@ -810,7 +812,52 @@ impl<const D: usize> NurbsSurface<D> {
         lo: f64,
         hi: f64,
     ) -> Option<impl Iterator<Item = KnotLine> + '_> {
-        Some(self.knot_line_steps(axis, lo, hi)?.flatten())
+        if lo.is_nan() || hi.is_nan() {
+            return None;
+        }
+        let kv = self.knot_vector(axis);
+        let ends @ (a, b) = kv.ends();
+        let knots = kv.knots();
+        let period = self.period(axis);
+        let below = knots.partition_point(|&k| k < b);
+        let through = knots.partition_point(|&k| k <= b);
+        // without a period the domain's ends are lines too; with one, a copy's start is the
+        // one below's end, given there, and its end is told apart: moved, it is rounded another way
+        let (from, to, copies) = match period {
+            None => (knots.partition_point(|&k| k < a), through, 0..=0),
+            Some(_) => (
+                knots.partition_point(|&k| k <= a),
+                below,
+                self.copies_met(axis, lo, hi)?,
+            ),
+        };
+        let inner = knots.get(from..to).unwrap_or_default();
+        Some(copies.flat_map(move |m| {
+            let at = move |own: f64| period.map_or(own, |p| line_on(ends.into(), p, own, m as f64));
+            let mut rest = inner
+                .get(inner.partition_point(|&k| at(k) <= lo)..)
+                .unwrap_or_default();
+            let lines = core::iter::from_fn(move || {
+                let &own = rest.first()?;
+                let line = at(own);
+                if line >= hi {
+                    return None;
+                }
+                let times = rest.iter().take_while(|&&k| k <= own).count();
+                rest = rest.get(times..).unwrap_or_default();
+                Some(KnotLine {
+                    at: line,
+                    own,
+                    times,
+                })
+            });
+            let join = period.map(|_| KnotLine {
+                at: at(b),
+                own: b,
+                times: through - below,
+            });
+            lines.chain(join.filter(|l| lo < l.at && l.at < hi))
+        }))
     }
 
     /// [`NurbsSurface::knot_lines`] with each distinct knot the walk reads, `None` for one that is
@@ -1532,7 +1579,8 @@ mod tests {
     }
 
     /// Whether there is a line is told as the list of them tells it: open and closed, clamped and not, from
-    /// and to a line and a step beside it, on copies near and far, with a period that rounds.
+    /// and to a line and a step beside it, on copies near and far, with a period that rounds. The
+    /// list itself is the walk over every knot's, bit for bit.
     #[test]
     fn a_knot_line_between_is_told_as_the_list_tells_it() {
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -1569,7 +1617,13 @@ mod tests {
                     .collect();
                 for &lo in &at {
                     for &hi in &at {
-                        let listed = (net.knot_lines(ParamAxis::U, lo, hi)).map(|l| l.count() > 0);
+                        let told = |l: KnotLine| (l.at.to_bits(), l.own.to_bits(), l.times);
+                        let listed: Option<Vec<_>> =
+                            (net.knot_lines(ParamAxis::U, lo, hi)).map(|l| l.map(told).collect());
+                        let walked: Option<Vec<_>> = (net.knot_line_steps(ParamAxis::U, lo, hi))
+                            .map(|l| l.flatten().map(told).collect());
+                        assert_eq!(listed, walked, "{lo:e} {hi:e}");
+                        let listed = listed.map(|l| !l.is_empty());
                         assert_eq!(
                             net.knot_line_between(ParamAxis::U, lo, hi),
                             listed,

@@ -701,6 +701,14 @@ impl Brep {
         Ok(())
     }
 
+    /// Whether the tables that find an edge's use on a face of many uses have been begun, for tests of
+    /// what a read builds.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_use_tables(&self) -> bool {
+        self.cells.has_uses()
+    }
+
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
     /// query that descends two bodies' trees together (research 74 §48). Built on first
     /// read.

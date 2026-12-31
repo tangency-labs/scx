@@ -158,7 +158,8 @@ pub fn offset_faces(
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let before = cx.scratch.charged();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
-    let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
+    let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = in_all(crate::blends::no_foot_left(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
     let done = done.say_used_up(body, &picked, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
@@ -1316,6 +1317,24 @@ fn gated(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     let mut budget = cx.budget();
+    let made = gated_on(body, asks, offsetting, since, &mut budget, cx);
+    // Out of budget or stopped, no report says what the steps made until then took.
+    if made.as_ref().is_err_and(OffsetError::out_of_work) {
+        cx.scratch.note_unreported(budget.used());
+    }
+    made
+}
+
+/// [`gated`] on `budget`. What a refusal here spent is noted where it is made; what running out or a stop
+/// left is the caller's to note.
+fn gated_on(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    since: u64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     // What a search or a step that built nothing cost is counted with what is built after it.
     budget
         .charge(cx.scratch.take_unreported(since))
@@ -1326,7 +1345,7 @@ fn gated(
     // perf: each moved outline is read once more.
     let left = match (offsetting, moved_planes(body, asks)) {
         (Offsetting::Faces, Some(with)) => {
-            let mut meter = Meter::new(&mut budget, cx.stop);
+            let mut meter = Meter::new(budget, cx.stop);
             scx_local::none_left_behind(body, &with, &mut meter)
                 .and_then(|()| scx_local::none_lost_beside(body, &with, &mut meter))
         }
@@ -1336,36 +1355,38 @@ fn gated(
         let halt = e.spent();
         let e = OffsetError::of_move(e);
         let e = match e {
-            OffsetError::Local(e) if !halt => replaced(body, asks, e, &mut budget),
+            OffsetError::Local(e) if !halt => replaced(body, asks, e, budget),
             e => e,
         };
-        cx.scratch.note_unreported(budget.used());
+        if !e.out_of_work() {
+            cx.scratch.note_unreported(budget.used());
+        }
         return Err(e);
     }
     if faces {
         // The end of a notch or a rib that closes on its way goes through its own space
         // (`crate::tip::end`, row `PF10599`).
-        let ended = cx.metered(&mut budget, |cx| crate::tip::end::closed(body, asks, cx))?;
+        let ended = cx.metered(budget, |cx| crate::tip::end::closed(body, asks, cx))?;
         if let Some(mut done) = ended {
-            cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
-            return settled(done, &mut budget).map(Gated::passed);
+            cx.metered(budget, |cx| gate_moved(&mut done.body, cx))?;
+            return settled(done, budget).map(Gated::passed);
         }
     }
     let planar = faces && crate::planar::takes(body, asks);
     if faces && !planar {
         let swept = counted(
-            &mut budget,
+            budget,
             cx,
             |cx| swept(body, asks, cx),
             |d| d.as_ref().map(|d| &d.report),
         )?;
         if let Some(mut done) = swept? {
-            cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
-            return settled(done, &mut budget).map(Gated::passed);
+            cx.metered(budget, |cx| gate_moved(&mut done.body, cx))?;
+            return settled(done, budget).map(Gated::passed);
         }
         // Both routes below run the face on along the slope such a wall ends on (row PF12109).
         // perf: the walls beside the moved faces are read once more.
-        let mut meter = Meter::new(&mut budget, cx.stop);
+        let mut meter = Meter::new(budget, cx.stop);
         match scx_local::passes::kept_on_a_slope(body, asks, &mut meter) {
             Ok(None) => {}
             Ok(Some(face)) => {
@@ -1380,8 +1401,11 @@ fn gated(
                 ));
             }
             Err(e) => {
-                cx.scratch.note_unreported(budget.used());
-                return Err(OffsetError::of_move(e));
+                let e = OffsetError::of_move(e);
+                if !e.out_of_work() {
+                    cx.scratch.note_unreported(budget.used());
+                }
+                return Err(e);
             }
         }
     }
@@ -1391,19 +1415,19 @@ fn gated(
     // rule as for other known changes of topology, before building.
     if planar
         && asks.len() == 1
-        && let Some(shelf) = crate::direct::shoulder::at_shelf(body, asks, cx, &mut budget)?
+        && let Some(shelf) = crate::direct::shoulder::at_shelf(body, asks, cx, budget)?
     {
         let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
             faces: vec![shelf.end],
             cause: None,
         });
-        return resolve(body, asks, changes, false, &mut budget, cx).map(Gated::unpassed);
+        return resolve(body, asks, changes, false, budget, cx).map(Gated::unpassed);
     }
     let out = matches!(offsetting, Offsetting::Body { inset: false, .. });
-    let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
+    let done = match extended(body, asks, offsetting, RunOn::Kept, budget, cx) {
         Ok(done) => done,
         Err(refused) => {
-            return resolve(body, asks, refused, out, &mut budget, cx).map(Gated::unpassed);
+            return resolve(body, asks, refused, out, budget, cx).map(Gated::unpassed);
         }
     };
     // A separate piece or a hollow that a curved face grows over or into goes with the space it
@@ -1414,7 +1438,7 @@ fn gated(
         && crate::breakthrough::one_inward(asks).is_none()
         && !crate::planar::takes(body, asks)
     {
-        scx_local::without_engulfed_on(body, done, &mut budget, cx).map_err(OffsetError::of_move)?
+        scx_local::without_engulfed_on(body, done, budget, cx).map_err(OffsetError::of_move)?
     } else {
         done
     };
@@ -1428,37 +1452,37 @@ fn gated(
             BTreeSet::new()
         } else {
             let since = scx_check::pairs_since(&done.body, body);
-            let read = cx.metered(&mut budget, |cx| {
+            let read = cx.metered(budget, |cx| {
                 crate::breakthrough::read(body, asks, &done, &since, cx)
             })?;
             match read {
                 Read::Through(through) => {
                     let made = counted(
-                        &mut budget,
+                        budget,
                         cx,
                         |cx| crate::breakthrough::opened(body, asks, &through, cx),
                         |d| Some(&d.report),
                     )?;
-                    return settled(made?, &mut budget).map(Gated::unpassed);
+                    return settled(made?, budget).map(Gated::unpassed);
                 }
                 Read::Clear(clear) => clear,
             }
         };
-        let gate = cx.metered(&mut budget, |cx| {
+        let gate = cx.metered(budget, |cx| {
             gate_keeping_contacts(body, &mut done.body, clear, cx)
         });
         let Err(e) = gate else {
-            let done = crate::edges_meet::apart(body, done, &mut budget, cx.stop)?;
-            return settled(done, &mut budget).map(Gated::passed);
+            let done = crate::edges_meet::apart(body, done, budget, cx.stop)?;
+            return settled(done, budget).map(Gated::passed);
         };
         e
     } else {
-        match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
-            Ok(done) => return settled(done, &mut budget).map(Gated::passed),
+        match gate_one_loops(done, body, asks, offsetting, budget, cx) {
+            Ok(done) => return settled(done, budget).map(Gated::passed),
             Err(e) => e,
         }
     };
-    resolve(body, asks, refused, out, &mut budget, cx).map(Gated::unpassed)
+    resolve(body, asks, refused, out, budget, cx).map(Gated::unpassed)
 }
 
 /// Runs `op` on what `budget` has left, and charges `budget` what it spent, once: what its meter

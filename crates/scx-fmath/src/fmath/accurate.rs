@@ -1411,36 +1411,6 @@ mod tests {
         }
     }
 
-    /// The three doubles of `sin 1.6`, from its series in exact fractions; and for any `x` the first of
-    /// each is the correctly rounded value and the two squares' sum is one.
-    #[test]
-    fn a_sine_and_cosine_in_three_doubles() {
-        use crate::expansion::Expansion;
-        use crate::fmath;
-        let (sin, _) = fmath::sin_cos_terms(1.6);
-        let want = [
-            0x3fef_fc81_c7e0_42c5_u64,
-            0x3c8d_e6ae_be84_9990,
-            0xb902_8bed_0151_a7ea,
-        ];
-        assert_eq!(sin.map(f64::to_bits), want);
-        assert_eq!(fmath::sin_cos_terms(0.0), ([0.0; 3], [1.0, 0.0, 0.0]));
-        let of = |v: [f64; 3]| {
-            v.iter()
-                .fold(Expansion::of(0.0), |s, &x| s.add(&Expansion::of(x)))
-        };
-        for x in [1e-9, -0.3, 0.785, 1.6, -2.5, 4.0, 6.3, 1e3, -1e10] {
-            let (sin, cos) = fmath::sin_cos_terms(x);
-            assert_eq!((sin[0], cos[0]), fmath::sin_cos(x), "{x}");
-            let (s, c) = (of(sin), of(cos));
-            let off = s.mul(&s).add(&c.mul(&c)).sub(&Expansion::of(1.0));
-            assert!(
-                off.enclosure().mag() <= fmath::powi(2.0, -149),
-                "{x}: {off:?}"
-            );
-        }
-    }
-
     /// Random inputs over each function's whole range (bit patterns, so every binade),
     /// against the reference.
     #[test]

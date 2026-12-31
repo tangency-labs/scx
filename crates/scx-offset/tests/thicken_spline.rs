@@ -9,8 +9,8 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI, SQRT_2};
 use std::sync::Arc;
 
 use scx_boolean::{Cut, imprint_curves};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, UseGeom};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Curve2};
 use scx_make::loft::loft_sheet;
@@ -94,6 +94,78 @@ fn sheet_of(p: usize, rows: &[[[f64; 3]; 2]], weights: Option<Vec<f64>>) -> Brep
     scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
+}
+
+/// The sheet `z = 0.15 cos(pi x / 2) cos(pi y / 2)` over a square of side `n`, read at the
+/// Greville points of `n` spans of degree 5 each way: its rim stands on crests, where the normal
+/// lies in the rim's own plane.
+fn wavy_sheet(n: u32) -> Brep {
+    let p = 5;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend((1..n).map(f64::from));
+    knots.extend(vec![f64::from(n); p + 1]);
+    let k = KnotVector::new(p, knots).unwrap();
+    let count = k.point_count();
+    let at: Vec<f64> = (0..count)
+        .map(|i| k.knots()[i + 1..=i + p].iter().sum::<f64>() / 5.0)
+        .collect();
+    let c = |x: f64| scx_num::fmath::cos(PI / 2.0 * x);
+    let points = at
+        .iter()
+        .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.15 * c(x) * c(y)]))
+        .collect();
+    let net = Net::new(count, count, points).unwrap();
+    let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+    scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+/// Issue #4013: a sheet of 40 spans each way, wavy both ways, thickened by 0.5. Its offset's fit
+/// ends at the search's cap past the body's aim and within the coarser one, so the wall is that net
+/// and the retry is owed: it was refused `SheetWhy::Net`. The volume is `d A - d^2 I(H) + d^3 I(K) / 3`
+/// (`H`, `K` the mean and Gaussian curvature toward the wall), integrated over the net itself, 10
+/// Gauss points a span each way, by a program apart from scx: 801.082652. The wall stands within a
+/// ten-thousandth of 0.5 of the exact offset, over an area of 1602.2, and says how near.
+#[test]
+fn a_sheet_of_many_spans_is_thickened_by_the_fit_its_cap_leaves() {
+    let sheet = wavy_sheet(40);
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = thicken(&sheet, Thicken::Out(mm(0.5)), Join::Extend, &mut cx).unwrap();
+    close("volume", vol(&made.body), 801.082_652, 1e-3);
+    assert_eq!(made.body.faces().len(), 6);
+    let full = scx_check::check(&made.body, &mut cx, Scope::Full).unwrap();
+    assert_eq!(full.class, Class::Solid, "{:?}", full.list);
+    // the wall's face says how far it may be off, and is no farther at 161 x 161 parameters
+    let [raised] = made.report.raised.as_slice() else {
+        panic!("{:?}", made.report.raised)
+    };
+    let off = raised.after.length().mm();
+    assert!(
+        raised.before.length().mm() < off && off <= 0.5e-4,
+        "{off:e}"
+    );
+    let Entity::Face(wall) = raised.entity else {
+        panic!("{raised:?}")
+    };
+    let base = sheet.faces().next().unwrap().surface();
+    let wall = made.body.face(wall).unwrap().surface();
+    let worst = (0..=160)
+        .flat_map(|i| (0..=160).map(move |j| Point2::new(0.25 * f64::from(i), 0.25 * f64::from(j))))
+        .map(|uv| {
+            let n = base.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+            wall.point(uv).distance(base.point(uv) + n * 0.5)
+        })
+        .fold(0.0, f64::max);
+    assert!(worst <= off, "{worst:e} past {off:e}");
+    let owed = |o: Owed| {
+        let owes = |k: &WarningKind| matches!(k, WarningKind::Sampled { owed } if *owed == o);
+        made.report.warnings.iter().any(|w| owes(&w.kind))
+    };
+    assert!(owed(Owed::PinRetry), "{:?}", made.report.warnings);
 }
 
 /// `z = x^2 / 8` over `|x| <= 4`, 10 long in y.

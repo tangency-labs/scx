@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A ball and a post that nearly touches inside it (row PF10296, issue #800): the post's axis
+//! A ball and a post that nearly touches inside it (row PF10296, issue #800), or that a pole of the
+//! ball lies on (issue #3734, below). For the first: the post's axis
 //! stands `R - r + g` from the ball's centre, `g` no more than two tolerances and not zero. The
 //! pair that touches ([`super::nodal`]) is asked first; past two tolerances the general method
 //! proves the walls apart beside the touch, and within them it halves there without end, or not, by
@@ -23,6 +24,14 @@
 //! - `F < 0` (the post through the ball's wall): one loop. With `q = -F / K` and `sin^2 h = q +
 //!   (1 - q) sin^2 w`, `cos h = sqrt(1 - q) cos w` and `z = sqrt(K + F) sin w`, one turn of `w`
 //!   is the whole of it, and it passes `N` on both sides, `2 sqrt(-F / k)` from it to either.
+//!
+//! **A pole of the ball on the post's wall** (issue #3734): a ball centred on the wall, its axis
+//! along the post's, for one. The section then runs through the ball's poles, where the ball's own
+//! angle turns at once and the general method finds a curve of thousands of points, or none that it
+//! can prove. The same two branches are the section of any ball and post whose walls cross openly,
+//! with `d` the axis's distance as it is and `F = R^2 - (d + r)^2` far from zero, and nothing in
+//! them reads the ball's axis: so they are taken there too. The ball's own coordinates are read
+//! only where the pieces are cut at its seam and poles, as everywhere.
 //!
 //! **Fitted and proved** as two crossing cylinders' section is ([`super::crossing`]), with this `D`:
 //! its second derivative is at most twice the greater of 1 and `k`.
@@ -54,6 +63,10 @@ const DEPTH: u32 = 52;
 /// The most cubics of one loop, of which a section has two at most: only a stop for halvings that
 /// do not end.
 const MOST: usize = 1 << 15;
+
+/// The share of the ball's radius the walls of a pair whose section passes a pole stand from
+/// touching at least, on either side of the post.
+const OPEN: f64 = 0.1;
 
 /// Whether the branches of a pair of `level` `F` and ratio `k` turn at the node no tighter than the
 /// curve check lets a curve of the ball's size turn ([`bounded_radius_tol`]), twice over: their
@@ -87,13 +100,17 @@ struct Pair {
 
 impl Pair {
     /// The pair where the post's wall passes the ball's within two tolerances of touching it from
-    /// inside, and does not touch it; `None` for any other.
+    /// inside, and does not touch it, or passes a pole of the ball ([`Self::through_a_pole`]);
+    /// `None` for any other.
     fn of([ra, rb]: [&Revolution; 2], tol: f64) -> Option<Self> {
         let (s, big, c, r) = match (ra.form, rb.form) {
             (Form::Sphere { r: big }, Form::Cylinder { r }) => (ra, big, rb, r),
             (Form::Cylinder { r }, Form::Sphere { r: big }) => (rb, big, ra, r),
             _ => return None,
         };
+        if let Some(pair) = Self::through_a_pole(s, big, c, r, tol) {
+            return Some(pair);
+        }
         let inner = big - r;
         if inner <= 0.0 {
             return None;
@@ -128,6 +145,44 @@ impl Pair {
             k: d / r,
             level: -g * (big + d + r),
             // The direction to the axis is read over their distance.
+            rounding: ROUND * far * (1.0 + big / d),
+        })
+    }
+
+    /// The pair where a pole of the ball lies within two tolerances of the post's wall and the
+    /// walls cross openly ([`OPEN`]), whichever way the ball's axis leans; `None` for any other.
+    // perf: replaces the general method's trace through the pole, or its refusal.
+    fn through_a_pole(s: &Revolution, big: f64, c: &Revolution, r: f64, tol: f64) -> Option<Self> {
+        let on_wall = [big, -big].iter().any(|h| {
+            let [x, y, _] = c.axes.local(s.axes.o + s.axes.z * *h);
+            (fmath::hypot(x, y) - r).abs() <= 2.0 * tol
+        });
+        if !on_wall {
+            return None;
+        }
+        let [x, y, h] = c.axes.local(s.axes.o);
+        let d = fmath::hypot(x, y);
+        // From touching at the near side of the wall, outside or inside, and at the far side.
+        let near = big - (d - r).abs();
+        let across = big - (d + r);
+        if d <= tol || near <= OPEN * big || across.abs() <= OPEN * big {
+            return None;
+        }
+        let towards = (c.axes.x * x + c.axes.y * y) / d;
+        let foot = c.axes.o + c.axes.z * h;
+        let node = foot - towards * r;
+        let far = [node, c.axes.o, s.axes.o]
+            .iter()
+            .map(|p| p.to_vec().length())
+            .sum::<f64>()
+            + s.reach
+            + c.reach;
+        Some(Self {
+            node,
+            axes: [towards, c.axes.z.cross(towards), c.axes.z],
+            r,
+            k: d / r,
+            level: across * (big + d + r),
             rounding: ROUND * far * (1.0 + big / d),
         })
     }

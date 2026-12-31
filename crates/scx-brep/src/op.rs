@@ -2073,6 +2073,18 @@ pub enum NotHonoured {
         /// The vertex of the end.
         vertex: VertexId,
     },
+    /// The pick (a round that ends at `vertex` on the tangent plane of the face there,
+    /// `SurfaceExtension::Tangent`) and the picked edge past its other end `joint`: that plane still stands
+    /// in the round at `joint`, and ends nothing past it. The rule before D166 has it so, and takes more
+    /// than the same edge without the turn; a round asked to stop at its ends carries the plane on (#3729).
+    EndPlaneDropped {
+        /// The vertex the round ends at on the plane.
+        vertex: VertexId,
+        /// The vertex past which the plane is dropped.
+        joint: VertexId,
+        /// How far behind the plane the round's section reaches there.
+        by: Mm,
+    },
     /// As [`Self::EndFollowsFace`], but whether the round follows the face or that face was
     /// there under it already is not shown either way.
     EndNotVerified {

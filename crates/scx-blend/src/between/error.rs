@@ -7,6 +7,7 @@ use scx_bodyq::{BodyqDefect, BodyqError, ContactError};
 use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId, Locus};
 use scx_curve::CurveError;
+use scx_local::LocalError;
 use scx_make::MakeError;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -15,6 +16,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::blend::NetError;
 use scx_surface::{PcurveFitError, Short};
 
+use crate::InsertError;
 use crate::region_writer::RegionError;
 
 /// Why [`crate::blend_between`] gives no body. A face or edge is the asked body's.
@@ -38,7 +40,8 @@ pub enum BetweenError {
         face: FaceId,
     },
     /// The two sides cross in an edge they share: [`crate::blend`] rounds it. An edge where they
-    /// only touch is no such edge.
+    /// only touch is no such edge, nor is one beside a strip between two flat walls that stops
+    /// before the round does.
     SharedEdge {
         /// The edge.
         edge: EdgeId,
@@ -81,7 +84,7 @@ pub enum BetweenError {
     /// No ball touches both sides from outside, whatever its size: one wall stands within the
     /// other's outline, or behind the flat one.
     NoBall,
-    /// The walls stand over no common height.
+    /// The walls stand over no common height, or a face of a flat wall has none across from it.
     Apart,
     /// The ball is too small to reach from one side to the other.
     TooSmall {
@@ -172,7 +175,8 @@ pub enum BetweenError {
         /// A face at that end.
         face: FaceId,
     },
-    /// Another face of the body reaches into the filling.
+    /// Another face of the body reaches into the filling, or a face between two flat walls does
+    /// not run along the round, from the one end of it to the other.
     InTheWay {
         /// The face.
         face: FaceId,
@@ -184,8 +188,8 @@ pub enum BetweenError {
     },
     /// A side that is neither a boss wall nor a flat wall that goes with one: another surface
     /// than a cylinder, a cone or a plane, a cylinder or cone with the material outside (a bore),
-    /// a plane that does not run along the other side's axis, or a flat wall beside a tapered
-    /// one or, as in a groove, beside a flat one.
+    /// a plane that does not run along the other side's axis, a flat wall beside a tapered one, or
+    /// one beside a flat wall whose plane does not cross its own.
     Wall {
         /// The face.
         face: FaceId,
@@ -230,6 +234,10 @@ pub enum BetweenError {
     Union(Box<BooleanError>),
     /// Where the walls touch, how near another face lies behind one of them is not read.
     Clearance(BodyqError),
+    /// The faces between two flat walls were not deleted.
+    Sharp(Box<LocalError>),
+    /// The edge two flat walls run on to was not rounded.
+    Round(Box<InsertError>),
     /// The net of a round between walls was not made.
     Net(Box<NetError>),
     /// An edge of a round between walls was not laid onto one of its faces.
@@ -298,6 +306,8 @@ impl BetweenError {
             Self::Make(e) => e.kind(),
             Self::Union(e) => e.kind(),
             Self::Clearance(e) => e.kind(),
+            Self::Sharp(e) => e.kind(),
+            Self::Round(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Edge(e) => e.kind(),
             Self::Filling(e) => e.kind(),
@@ -336,6 +346,24 @@ impl BetweenError {
             },
             ContactError::Query(e) if e.kind() == ErrorKind::Cancelled => Self::Stopped,
             ContactError::Query(e) => Self::Clearance(e),
+        }
+    }
+
+    /// As [`Self::curve`], for the faces between two flat walls.
+    pub(super) fn sharp(e: LocalError) -> Self {
+        if e.kind() == ErrorKind::Cancelled {
+            Self::Stopped
+        } else {
+            Self::Sharp(Box::new(e))
+        }
+    }
+
+    /// As [`Self::curve`], for the edge two flat walls run on to.
+    pub(super) fn round(e: InsertError) -> Self {
+        match e {
+            InsertError::Exhausted(x) => Self::Exhausted(x),
+            e if e.kind() == ErrorKind::Cancelled => Self::Stopped,
+            e => Self::Round(Box::new(e)),
         }
     }
 
@@ -509,6 +537,8 @@ impl fmt::Display for BetweenError {
             Self::Curve(_) => write!(f, "an edge's extent is not read"),
             Self::Make(_) => write!(f, "the filling is not made"),
             Self::Union(_) => write!(f, "the filling is not united with the body"),
+            Self::Sharp(_) => write!(f, "the faces between two flat walls are not taken out"),
+            Self::Round(_) => write!(f, "the edge two flat walls run on to is not rounded"),
             Self::Net(_) => write!(f, "a round between walls is not fitted"),
             Self::Edge(_) => write!(f, "an edge of a round is not laid onto its face"),
             Self::Filling(_) => write!(f, "the filling does not close"),
@@ -528,6 +558,8 @@ impl std::error::Error for BetweenError {
             Self::Make(e) => Some(e),
             Self::Union(e) => Some(&**e),
             Self::Clearance(e) => Some(e),
+            Self::Sharp(e) => Some(&**e),
+            Self::Round(e) => Some(&**e),
             Self::Net(e) => Some(&**e),
             Self::Edge(e) => Some(&**e),
             Self::Filling(e) => Some(&**e),
@@ -556,6 +588,8 @@ impl scx_brep::Located for BetweenError {
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),
             Self::Clearance(e) => e.loci(),
+            Self::Sharp(e) => e.loci(),
+            Self::Round(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
             | Self::NoFaces

@@ -3126,7 +3126,12 @@ impl Coarser {
 /// Where `coarser` allows a coarser aim, a fit at the aim that is given up
 /// ([`approximate_budgeted`], when: [`Coarser::allowed`]) is fitted again from the start at it.
 /// That second fit is the pin's own (#33805), a declared retry (`Owed::PinRetry`, RD row of
-/// PF5835); a fit that is not given up is the one asked for alone, bit for bit.
+/// PF5835); a fit had within the aim is the one asked for alone, bit for bit.
+///
+/// A search can also end at its cap ([`Ended::Cap`]) before it is given up: a source of many
+/// spans has more knots to spend than the cap holds. Its last fit is past the aim, but is taken
+/// where it is within the coarser one ([`had_within`]), which is then the aim it is within, as a
+/// refit's is; else the source is fitted again as above.
 fn fit_within(
     source: &Source<'_>,
     aimed: SurfaceAim,
@@ -3151,8 +3156,13 @@ fn fit_within(
     } else {
         source.fit_budgeted(&aimed, coarser.give_up, budget, stop)?
     };
-    if let Some(fit) = first {
-        return Ok((fit, aimed.within));
+    match first {
+        Some(fit) if fit.ended != Ended::Cap => return Ok((fit, aimed.within)),
+        Some(fit) if had_within(&fit, coarser.aim, sampled, budget, stop)? => {
+            let ended = Ended::Within;
+            return Ok((Approximation { ended, ..fit }, coarser.aim));
+        }
+        _ => {}
     }
     // the pin's retry (`sampled_offset_within` / `certified_offset_within`): Owed::PinRetry
     // (the caller owes it where the net is a face's: `scx_offset::surface::refit_coarse`)
@@ -3162,6 +3172,24 @@ fn fit_within(
         ..aimed
     };
     whole(&coarse, budget).map(|fit| (fit, coarser.aim))
+}
+
+/// Whether `fit`, whose search ended short of its own aim, is within `aim`: every cell of it, and
+/// each by a proof unless the fit is `sampled`. An unproven bound within it proves nothing. The
+/// cells are paid for before they are read, one unit each.
+fn had_within(
+    fit: &Approximation<3>,
+    aim: f64,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, ApproximateError> {
+    stop.check()?;
+    budget.charge(fit.cells.len() as u64)?;
+    Ok(fit
+        .cells
+        .iter()
+        .all(|c| c.bound.value() <= aim && (sampled || c.bound.is_certified())))
 }
 
 /// `bound` and `apart`, two certified distances, added and rounded up (`bound` as it is for 0).

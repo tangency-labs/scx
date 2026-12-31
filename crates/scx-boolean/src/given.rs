@@ -362,7 +362,8 @@ pub fn boolean_given_with(
 /// place of its own. The Boolean can then build where [`boolean`](crate::boolean) refuses, or
 /// build a body without the vertex the touch would make.
 ///
-/// See the [module](self) for how each fact is checked and used.
+/// See the [module](self) for how each fact is checked and used. The operands' wires and lone
+/// vertices are taken out before the facts are read: a fact naming one is refused as false.
 ///
 /// # Errors
 ///
@@ -380,7 +381,7 @@ pub fn boolean_given(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    run(a, b, &Rule::of(op), facts, cx)
+    run(a, b, &Rule::of(op), MergeFaces::KeepOperandEdges, facts, cx)
 }
 
 /// How a stage-2 edge-face test is to be read.

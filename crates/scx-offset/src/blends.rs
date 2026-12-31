@@ -3611,16 +3611,20 @@ fn carried_offset(
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let open = opened(offsetting);
     let mut last = behind::passed(body, &carried, &asked, open, cx)?;
+    let mut foot = None;
     if matches!(offsetting, Offsetting::Faces) {
-        last.extend(over::feet(body, &carried, &asked, open, cx)?);
+        let (feet, reached) = over::feet(body, &carried, &asked, open, cx)?;
+        foot = reached;
+        last.extend(feet);
     }
     if last.is_empty() {
         return carried_through(body, own, asks, carried, offsetting, prepare, cx);
     }
     // perf: a second delete and a second reblend, only where the move would cross the round or a
     // foot runs over a carried one
-    let mut declined = false;
+    let (mut declined, mut moving) = (false, false);
     let done = follow(body, own, &last, offsetting, cx, |removed, cx| {
+        moving = true;
         let again = found(
             removed,
             own,
@@ -3631,11 +3635,18 @@ fn carried_offset(
         )?;
         let moved = carried_through(removed, own, asks, again, offsetting, prepare, cx)?;
         declined = moved.is_none();
+        moving = false;
         moved.map(|g| Some(g.done)).ok_or(OffsetError::NoFaces)
     });
     if declined {
         return Ok(None);
     }
+    // A foot the corner comes in under that does not come off, or does not go back, would hang: the refusal
+    // names it. One of the move's own stands.
+    let done = done.map_err(|e| match foot {
+        Some(foot) if !moving && !e.spent() => unsupported(foot, BlendWhy::Hanging),
+        _ => e,
+    });
     done.map(Gated::unpassed).map(Some)
 }
 
@@ -3963,6 +3974,7 @@ mod relied;
 mod resting;
 mod turn;
 pub(crate) use aside::Aside;
+pub(crate) use hanging::none_left as no_foot_left;
 pub(crate) use mitre::Neighbour;
 pub(crate) use parted::read_in_s;
 pub(crate) use relied::Relied;

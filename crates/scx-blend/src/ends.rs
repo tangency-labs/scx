@@ -950,25 +950,7 @@ impl End<'_> {
             else {
                 return Ok((EndsNow::OnFace { plane }, EndChoice::Offered, same));
             };
-            let bend_of = std::iter::once((e, mine)).collect();
-            let square = crate::plan::at_smooth(
-                body,
-                v,
-                e,
-                &others,
-                (size, Reach::of_ask(self.ask)),
-                (
-                    &bend_of,
-                    Earlier {
-                        stops: true,
-                        ..Earlier::default()
-                    },
-                ),
-                budget,
-                stop,
-            )?
-            .value
-            .is_some();
+            let square = self.capped(&others, mine, size, budget, stop)?;
             if !square {
                 return Ok((EndsNow::OnFace { plane }, EndChoice::Offered, same));
             }
@@ -984,6 +966,15 @@ impl End<'_> {
                 old => old,
             };
             return Ok((EndsNow::Square, EndChoice::Offered, old));
+        }
+        // an edge past two faces that continue both of the blend's caps it too (row PF11307)
+        if others
+            .iter()
+            .any(|&o| crate::plan::continues_at(body, e, o, v))
+            && let Character::Sharp(mine) = crate::plan::character(body, e, size, budget, stop)?
+            && self.capped(&others, mine, size, budget, stop)?
+        {
+            return Ok((EndsNow::Square, EndChoice::Offered, same));
         }
         // a side that turns out goes to the far side of the edge's line from its face
         let at = self.at()?;
@@ -1005,6 +996,34 @@ impl End<'_> {
             EndChoice::None(NoChoice::EndsOnFace)
         };
         Ok((EndsNow::OnFace { plane }, choice, same))
+    }
+
+    /// Whether a blend of an edge that bends as `mine` stops square at the end, as the corner reads
+    /// it ([`crate::plan::at_smooth`]).
+    fn capped(
+        &self,
+        others: &[EdgeId],
+        mine: Bend,
+        size: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PlanError> {
+        let bend_of = std::iter::once((self.e, mine)).collect();
+        let earlier = Earlier {
+            stops: true,
+            ..Earlier::default()
+        };
+        let found = crate::plan::at_smooth(
+            self.body,
+            self.v,
+            self.e,
+            others,
+            (size, Reach::of_ask(self.ask)),
+            (&bend_of, earlier),
+            budget,
+            stop,
+        )?;
+        Ok(found.value.is_some())
     }
 
     /// The edge's parameter at the end.

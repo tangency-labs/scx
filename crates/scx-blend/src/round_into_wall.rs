@@ -113,6 +113,7 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
 mod other_ends;
+mod run_into;
 mod standing;
 
 use crate::balance::noted;
@@ -633,7 +634,8 @@ struct EndWall {
     /// given back, for over a corner that draws back from the wall's plane no wall stands (row
     /// PF6593). With it, whether that is the column's own run, whole.
     run: Option<(Region2, bool)>,
-    /// The wall's plane where it leans, as [`Leaning::walls`]; with it, where the run
+    /// The wall's plane where it leans, as [`Leaning::walls`]; `None` too for an earlier round at the
+    /// edge's end, which is one of `rounds` (issue 3880). With it, where the run
     /// bounds the opening ([`Bound::Across`]) and its walls are their half-spaces' common part, the
     /// planes of the others that do.
     plane: Option<(Point3, Vec3)>,
@@ -3017,6 +3019,25 @@ fn leaning_solid(
     }
 }
 
+/// What `column`, not a wall's own solid, keeps of the face's material: the walls carried on through the
+/// face. `None` where a prism or a Boolean gives nothing.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn column_above(column: &WallColumn, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
+    match &column.leaning {
+        Some(leaning) => leaning_solid(column, &column.outer, leaning, cx),
+        None => prism(
+            &column.frame,
+            column.outer.clone(),
+            column.holes.clone(),
+            [-column.above, 0.0],
+            cx,
+        ),
+    }
+}
+
 /// How near a point some edges are ([`nearest`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Near {
@@ -3499,8 +3520,10 @@ fn plan(
                 let read = feet_of_run(&feet, &beside_feet, &mut budget, cx.stop);
                 cx.scratch.note_charged(budget.used());
                 let (of_run, at_ends) = read?;
-                // a pick that ends on a round ends on no plane
-                if at_ends.iter().any(|&(i, _)| i >= run.len()) {
+                // a pick that ends on a round ends on no plane: on the run as a whole, or not here
+                let on_round = |i: usize| i >= run.len();
+                let ends_on_round = at_ends.iter().any(|&(i, _)| on_round(i));
+                if ends_on_round && !(walls.convex && opts.wall_foot == WallFoot::Stop) {
                     leant.extend(&feet);
                     continue;
                 }
@@ -3523,6 +3546,15 @@ fn plan(
                         }
                         ended.insert([g, q], end);
                     }
+                }
+                // (a round's foot that leads back bounds the blend with a part of its arc alone)
+                let whole = |&(i, at): &(usize, [EdgeId; 2])| {
+                    let end = ended.get(&at).and_then(Option::as_ref);
+                    !on_round(i) || matches!(end, Some((Bound::Across { until: None, .. }, _)))
+                };
+                if !at_ends.iter().all(whole) {
+                    leant.extend(&feet);
+                    continue;
                 }
                 let Some(rect_corners) = box_around(&spanned, GROW * size) else {
                     continue;
@@ -3569,9 +3601,10 @@ fn plan(
                 // the walls of the run that end a picked edge of the face
                 let mut ends = Vec::new();
                 for &(i, [g, q]) in &at_ends {
-                    let Some(&wall) = walls.walls.get(i) else {
+                    let wall = walls.walls.get(i).copied();
+                    if wall.is_none() && !on_round(i) {
                         continue;
-                    };
+                    }
                     let Some(on) = runs_on(body, [g, q], tolerance) else {
                         continue;
                     };
@@ -3614,7 +3647,7 @@ fn plan(
                         }
                     }
                     ends.push(EndWall {
-                        plane: Some(wall),
+                        plane: wall,
                         others,
                         rounds: beside_it,
                         ran,
@@ -6071,6 +6104,38 @@ fn all_into_walls(
         sections.push(section);
         bands.push(band);
     }
+    let cuts_of = each.iter().zip(&sections);
+    let reaches: Vec<f64> = cuts_of.map(|(p, s)| cut_reach(p, s.as_ref())).collect();
+    // where the wall over a face stands alone, the blend runs on into it (row PF13029)
+    // perf: PF13029: at such an end one Boolean and one reading of the part's edges near the face for each of up to
+    // three lengths it runs on, then one to take away and one to give back what stands before the pick's side
+    let (mut runs, mut into_work) = (Vec::new(), 0);
+    if opts.wall_foot == WallFoot::Stop {
+        let asked = (opts.surface_extension, &opts.edge_extensions[..]);
+        let taken = (&each[..], &reaches[..], &cut_bands[..]);
+        // on what the steps before left of the grant: what they noted, and what only their reports state
+        let mut left = crate::straight_on::left(since, cx);
+        left.charge(work)?;
+        let before = left.used();
+        match run_into::into_walls(
+            body,
+            &columns,
+            taken,
+            asked,
+            stood.is_empty(),
+            (&mut left, &mut *cx),
+        )? {
+            run_into::Into::Untold => return Ok(None),
+            run_into::Into::Runs(at, left_out) => {
+                into_work = left.used() - before;
+                runs = at;
+                let kept = columns.into_iter().enumerate();
+                let kept = kept.filter(|(i, _)| !left_out.contains(i));
+                columns = kept.map(|(_, c)| c).collect();
+            }
+        }
+    }
+    let into: BTreeSet<VertexId> = runs.iter().map(|r| r.vertex).collect();
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
         let Some(m) = edge_middle_along(body, e) else {
@@ -6229,17 +6294,7 @@ fn all_into_walls(
         out_faces = followed(&out_faces, &cut.changes, &cut.body);
         cuts = Some(then(cuts, cut.changes, &cut.body));
         without = cut.body;
-        let above = match &column.leaning {
-            Some(leaning) => leaning_solid(column, &column.outer, leaning, cx)?,
-            None => prism(
-                &column.frame,
-                column.outer.clone(),
-                column.holes.clone(),
-                [-column.above, 0.0],
-                cx,
-            )?,
-        };
-        let Some(above) = above else {
+        let Some(above) = column_above(column, cx)? else {
             return Ok(None);
         };
         // what a round wall holds past a pick's end (row PF12540): taken away too, for it is given
@@ -6276,6 +6331,10 @@ fn all_into_walls(
             returns.push((column.outer.clone(), above.clone(), None));
         }
         for end in &column.ends {
+            // the blend runs on there, into the wall itself (row PF13029)
+            if end_vertex(body, end).is_some_and(|v| into.contains(&v)) {
+                continue;
+            }
             // a run of one foot gives its whole region back above, which may end short of the
             // part: a wall across the part has its far side's foot on another face
             let runs_past = !alone || end.past.is_some();
@@ -6357,7 +6416,8 @@ fn all_into_walls(
         // edge of a gap narrower than the zone (row PF8927)
         // perf: PF8927: the same number of Booleans, one of them here on smaller bodies
         let covers = |r: &Reached| {
-            let ends_it = |w: &EndWall| w.pick == r.pick && w.plane.is_some();
+            let ends_it =
+                |w: &EndWall| w.pick == r.pick && (w.plane.is_some() || !w.rounds.is_empty());
             r.side == column.face
                 && column.feet.contains(&r.foot)
                 && column.ends.iter().any(ends_it)
@@ -6380,6 +6440,31 @@ fn all_into_walls(
         }
         aboves.push(above);
     }
+    let mut left = crate::straight_on::left(since, cx);
+    if !runs.is_empty() {
+        left.charge(work)?;
+    }
+    let before = left.used();
+    for run in &runs {
+        let paid = (&mut left, &mut *cx);
+        let got = run_into::op(start, &run.front, BooleanOp::Intersect, paid)?;
+        let on = got
+            .as_ref()
+            .map_or_else(Vec::new, |d| followed(&stood_faces, &d.changes, &d.body));
+        match given(got) {
+            Gave::Kept(front) => back.push((front, on)),
+            Gave::Empty => continue,
+            Gave::Refused => return Ok(None),
+        }
+        let paid = (&mut left, &mut *cx);
+        let Some(cut) = run_into::op(&without, &run.front, BooleanOp::Subtract, paid)? else {
+            return Ok(None);
+        };
+        out_faces = followed(&out_faces, &cut.changes, &cut.body);
+        cuts = Some(then(cuts, cut.changes, &cut.body));
+        without = cut.body;
+    }
+    into_work += left.used() - before;
     // keeping the edges, a column the contact line on its face runs through past the part's
     // own material (the floor under a wedge rounded deeper than the floor is thick, row
     // PF5459): the column filled, so the face is carried on through it and the round keeps
@@ -6423,8 +6508,8 @@ fn all_into_walls(
         // every column read on the part before any is filled: a filled column stands past an end
         // of the edge, and the next read on it would answer by the columns' order (row PF6593)
         // a side whose readings leave a fill undecided is the route not taken, never an unfilled one
-        let Some(past) = crate::past_part::runs_past_part(&without, &aboves, &each, asks, cx)?
-        else {
+        let parts = (start, &without);
+        let Some(past) = crate::past_part::runs_past_part(parts, &aboves, &each, asks, cx)? else {
             return Ok(None);
         };
         for (above, _) in aboves.iter().zip(past).filter(|&(_, past)| past) {
@@ -6474,14 +6559,12 @@ fn all_into_walls(
         moved_opts.end_at = styles;
     }
     // an end on a wall that stands there keeps it, whatever is asked of a face that stops (row PF12843)
-    let cuts = each.iter().zip(&sections);
-    let reaches: Vec<f64> = cuts.map(|(p, s)| cut_reach(p, s.as_ref())).collect();
     let mut budget = cx.budget();
     let on_walls = standing::ends_on_walls(
         (body, &without),
         &columns,
         (&each, &found, &reaches),
-        &moved_opts,
+        (&moved_opts, &into),
         tolerance,
         (&mut budget, cx),
     );
@@ -6669,7 +6752,8 @@ fn all_into_walls(
     let mut warnings = settle(&mut out, cx.scratch, mark);
     warnings.extend(ran_past(body, &columns, cx.doc.resolution().approx().mm()));
     warnings.extend(ran_there);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), work);
+    // (the steps of PF13029 are noted, and stated beside the others')
+    let report = Report::new(warnings, Vec::new(), Vec::new(), work + into_work);
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
         faces,
@@ -7197,7 +7281,7 @@ mod tests {
 
     /// What `read` gives with no limit, after it is held to stop with every grant short of what it
     /// spends there and once the call is stopped.
-    fn paid<T: PartialEq + core::fmt::Debug>(
+    pub(super) fn paid<T: PartialEq + core::fmt::Debug>(
         read: impl Fn(&mut Budget, &Stop) -> Result<T, InsertError>,
     ) -> (T, u64) {
         let mut whole = Budget::unlimited();

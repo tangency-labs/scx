@@ -51,6 +51,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::eft::{fma, two_prod};
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
@@ -105,6 +106,10 @@ pub struct PoleNormal {
     /// half diagonal over what is left of its middle, and the rounding. Infinite where the
     /// enclosure is wider than its middle is long.
     pub error: f64,
+    /// How far from the pole, as a length, one of the terms before `N_k` may still lead over it. 0 where
+    /// each of them is zero exactly, and off a pole. By the partials to the fourth order; infinite where
+    /// it is not bounded.
+    pub passed: f64,
 }
 
 /// The least weight whose products with the errors here keep their digits, `2^-970`, about `1e-292`:
@@ -170,6 +175,18 @@ fn root(n: usize) -> f64 {
 
 fn norm<const D: usize>(p: &[f64; D]) -> f64 {
     p.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+/// The length of `p` where the squares of its parts may leave the range: by the largest of them. To
+/// `gamma(8)` of itself, and to the least number.
+fn length(p: &[f64; 3]) -> f64 {
+    let most = p.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if most > 0.0 && most.is_finite() {
+        most * norm(&p.map(|x| x / most))
+    } else {
+        // nothing, or not finite: a part that is not a number is not lost
+        p.iter().map(|x| x.abs()).sum()
+    }
 }
 
 /// The bounding box of an iso-line's control points, the largest of their rounding bounds, and the
@@ -937,6 +954,24 @@ impl NurbsSurface<3> {
         dir: [f64; 2],
         reach: f64,
     ) -> Result<PoleNormal> {
+        self.pole_normal_from(uv, sides, dir, reach, 0)
+    }
+
+    /// [`Self::pole_normal_on`] by the first term of order `from` or more that is certified not to
+    /// vanish. The terms before it count as passed over, whether they vanish or not:
+    /// [`PoleNormal::passed`] says over what length one of them may lead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn pole_normal_from(
+        &self,
+        uv: [f64; 2],
+        sides: [Approach; 2],
+        dir: [f64; 2],
+        reach: f64,
+        from: usize,
+    ) -> Result<PoleNormal> {
         if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
             return Err(refused(CollapseCause::Direction { dir }));
         }
@@ -981,6 +1016,8 @@ impl NurbsSurface<3> {
                 out
             })
         };
+        // the most each term passed over may be, as a length
+        let mut before = [0.0; ORDER];
         for k in 0..ORDER {
             let mut n = zero;
             for m in 0..=k {
@@ -993,24 +1030,66 @@ impl NurbsSurface<3> {
                     *o = o.add_ulp(x.mul_ulp(c));
                 }
             }
-            if n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
+            if k >= from && n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
                 let mid = n.map(Ivl::mid);
-                let len = norm(&mid);
-                if len > 0.0 && len.is_finite() {
+                let len = length(&mid);
+                // under the normal range a length has no bound of its own
+                if len >= f64::MIN_POSITIVE && len.is_finite() {
                     // two vectors within `off` of each other, the shorter at least `len - off`
                     // long, have directions within `2 off / (len - off)` of each other
-                    let off = norm(&n.map(|x| 0.5 * (x.hi - x.lo)));
+                    let off = length(&n.map(|x| 0.5 * (x.hi - x.lo))).next_up();
                     let error = if off < len {
                         2.0 * off / (len - off) * (1.0 + gamma(16)) + gamma(16)
                     } else {
                         f64::INFINITY
                     };
+                    // `t^j N_j / j!` is the longer of the two up to `t^(k-j) = k! |N_j| / (j! |N_k|)`
+                    let factorial = |n: usize| (1..=n).fold(1.0, |acc, i| acc * i as f64);
+                    let mut to = 0.0_f64;
+                    for (j, &most) in before.iter().enumerate().take(k) {
+                        if most > 0.0 {
+                            let ratio = if off < len {
+                                most / (len - off) * factorial(k) / factorial(j)
+                            } else {
+                                f64::INFINITY
+                            };
+                            to = to.max(fmath::powf(ratio, 1.0 / (k - j) as f64));
+                        }
+                    }
+                    let passed = if to > 0.0 {
+                        // `D^m S = a D^(m-1) S_u + b D^(m-1) S_v`
+                        let reached = |m: usize| {
+                            let (du, dv) = (
+                                directional(ParamAxis::U, m - 1),
+                                directional(ParamAxis::V, m - 1),
+                            );
+                            let mags = |d: [Ivl; 3]| length(&d.map(Ivl::mag)).next_up();
+                            // one factor at a time: a power of `to` alone may leave the range
+                            (0..m).fold(a.abs() * mags(du) + b.abs() * mags(dv), |x, _| x * to)
+                                / factorial(m)
+                        };
+                        let sum: f64 = (1..=ORDER).map(reached).sum();
+                        if sum.is_finite() {
+                            sum * (1.0 + gamma(64))
+                        } else {
+                            f64::INFINITY
+                        }
+                    } else {
+                        0.0
+                    };
                     return Ok(PoleNormal {
                         normal: mid.map(|x| x / len),
                         order: k,
                         error,
+                        passed,
                     });
                 }
+            }
+            if let Some(most) = before.get_mut(k) {
+                *most = match length(&n.map(Ivl::mag)) {
+                    0.0 => 0.0,
+                    long => (long * (1.0 + gamma(8))).next_up(),
+                };
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))

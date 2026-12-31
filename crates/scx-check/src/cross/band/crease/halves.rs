@@ -520,6 +520,26 @@ fn height(n: Vec3) -> impl Fn(&[Ivl; 3]) -> Ivl {
     move |p| x * p[0] + y * p[1] + z * p[2]
 }
 
+/// Holds `n . S` over `face`'s uv box, read off the poles of its net ([`poles`]); `None` for a face on
+/// no net and where the poles do not hold it.
+///
+/// # Errors
+///
+/// [`HalvesEnd`] where `budget` ran out or `stop` was set.
+pub(in crate::cross) fn heights_of(
+    face: Face<'_>,
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Ivl>, HalvesEnd> {
+    let Some(poles) = poles(face, budget, stop)? else {
+        return Ok(None);
+    };
+    let held = heights(&poles, n, stop);
+    stop.check().map_err(|_| HalvesEnd::Cancelled)?;
+    Ok(held)
+}
+
 /// The hull of `n . P` over the poles `P`; `None` once `stop` is set.
 fn heights(poles: &Net<[Ivl; 3]>, n: Vec3, stop: &Stop) -> Option<Ivl> {
     hull_over(poles.points().iter(), n, stop).filter(|all| all.is_finite())

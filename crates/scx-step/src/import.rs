@@ -987,7 +987,8 @@ impl fmt::Display for Apart {
     }
 }
 
-/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]), or
+/// a solid's void not found to be one ([`Note::VoidNotInside`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HollowDoubt {
@@ -1000,6 +1001,8 @@ pub enum HollowDoubt {
     AroundUntold,
     /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
     Meets,
+    /// It lies round the other shell: a void that holds the solid's outer shell.
+    Around,
     /// Whether it lies in the other shell, or crosses it, was not settled.
     Open,
 }
@@ -1077,7 +1080,8 @@ pub enum Note {
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
-    /// between them", #26236).
+    /// between them", #26236). Or an edge from the end of a curve that closes only within the
+    /// allowance to its start, over the gap the curve leaves.
     SegmentBetweenVertices {
         /// The `EDGE_CURVE`.
         edge: u64,
@@ -1438,8 +1442,8 @@ pub enum Note {
     },
     /// The face is a wall no wider than the file's allowance (the pin's
     /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
-    /// one interval between the same two vertices, its other edges closed and proved within
-    /// the allowance of their vertex. It is left out, its closed edges left out of every other
+    /// one interval between the same two vertices, one of them at least used by another loop,
+    /// its other edges closed and proved within the allowance of their vertex. It is left out, its closed edges left out of every other
     /// loop, and its two sides made one edge (counted in the pin's "walls no wider than ...
     /// left out").
     HairpinDropped {
@@ -1512,6 +1516,34 @@ pub enum Note {
     FlatVoidLeftOut {
         /// The void's shell.
         shell: u64,
+    },
+    /// The void lies wholly outside the solid it is listed for: neither shell is in the other, and
+    /// they keep clear of each other. It bounds no hollow of it and is left out.
+    OutsideVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+    },
+    /// The void is not one the solid can have, or was not told to be: it is kept as the file has it,
+    /// and its volume taken from the solid's, so this is possibly a wrong body. A void whose place
+    /// was not asked for want of budget is counted in [`Note::VoidsNotPlaced`] instead.
+    VoidNotInside {
+        /// The void's shell.
+        shell: u64,
+        /// The outer shell it was held against.
+        outer: u64,
+        /// What is wrong with it: [`HollowDoubt::Meets`], [`HollowDoubt::Around`] or
+        /// [`HollowDoubt::Open`].
+        why: HollowDoubt,
+    },
+    /// The part of the budget set aside for asking whether the solid's voids lie in it did not
+    /// suffice to place all of them. The rest are kept as the file has them, and one that lies
+    /// outside the solid takes its volume from the solid's: possibly a wrong body. More budget
+    /// can place more.
+    VoidsNotPlaced {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many of its voids were not placed.
+        voids: usize,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
     /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and

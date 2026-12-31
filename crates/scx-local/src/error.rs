@@ -795,6 +795,9 @@ impl fmt::Display for MoveUnsupported {
             Self::StopAtPlate { .. } => {
                 "stopping this tilt at the plate is not built yet; cutting into the plate may be"
             }
+            Self::HangingFoot { .. } => {
+                "the round or chamfer round a post's foot would be left hanging over the edge of its plate"
+            }
             Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
             Self::TangencyUndecided { .. } => {

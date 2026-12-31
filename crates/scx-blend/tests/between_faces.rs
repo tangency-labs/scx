@@ -1555,6 +1555,33 @@ fn a_stop_and_a_budget_end_it() {
     assert!((1..24).contains(&spent), "{spent}");
 }
 
+/// The work of a round between two bosses is told, and it is the grant that buys the round again:
+/// one unit less ends it. A caller that saved a tight grant loses its round where this rises (1269
+/// before #3235).
+#[test]
+fn the_work_told_buys_the_round_again() {
+    let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
+    let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
+    let asks = [ask(sides, 10.0)];
+    let within = |settings: Settings| {
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        blend_between(
+            &b,
+            &asks,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+    };
+    let work = within(Settings::new()).unwrap().done.report.work;
+    assert_eq!(work, 1349);
+    let again = within(Settings::new().with_budget(work)).unwrap();
+    let got = vol(again.body()) - vol(&b);
+    assert!((got - KNOWN[0].3).abs() < 1e-6, "{got}");
+    let short = within(Settings::new().with_budget(work - 1)).unwrap_err();
+    assert_eq!(short.kind(), ErrorKind::Exhausted, "{short:?}");
+}
+
 /// A failure from below is this one's source, and each prints its own words alone.
 #[test]
 fn a_failure_below_is_the_source() {

@@ -1107,13 +1107,20 @@ fn a_held_fit_is_refined_only_where_it_misses() {
     };
     let mut ku: Vec<f64> = s.knots(scx_nurbs_surface::ParamAxis::U).to_vec();
     ku.dedup();
-    // the grading widens the spans by at most a factor two a span away from the bump; the
-    // last quarter keeps the start mesh's eighths
-    let far: Vec<f64> = ku.iter().copied().filter(|&x| x >= 0.75).collect();
-    assert_eq!(far, [0.75, 0.875, 1.0], "{ku:?}");
+    // The curve runs by its length, so its own refit's knots are the surface's too; the held fit's
+    // are the start mesh's eighths and halves of its spans, whole 1024ths. The grading widens the
+    // spans by at most a factor two a span away from the bump (by its length, past a third of the
+    // way along), so the last eighth is the start mesh's.
+    let halved = |x: f64| (x * 1024.0).fract() == 0.0;
+    let far: Vec<f64> = ku
+        .iter()
+        .copied()
+        .filter(|&x| x >= 0.75 && halved(x))
+        .collect();
+    assert_eq!(far, [0.75, 0.8125, 0.875, 1.0], "{ku:?}");
     let near = ku
         .windows(2)
-        .filter(|w| w[0] >= 0.1 && w[1] <= 0.4)
+        .filter(|w| w[0] >= 0.1 && w[1] <= 0.5)
         .map(|w| w[1] - w[0])
         .fold(1.0_f64, f64::min);
     assert!(near <= 1.0 / 32.0, "{ku:?}");

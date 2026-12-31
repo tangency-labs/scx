@@ -3600,7 +3600,9 @@ fn arc_union((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
 
 /// The smallest arc holding arcs `a` and `b` (each less than a half turn), met or apart: the
 /// directions of every positive sum of a direction in each (row `PF2939`); `None` where it is
-/// a half turn or more.
+/// a half turn or more. Of the two ways round, from `a`'s start or from `b`'s, only one can be
+/// shorter than a half turn: together they are at least a whole turn. Arcs that start together
+/// have one way.
 fn arc_hull((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
     let tau = core::f64::consts::TAU;
     // From `a`'s start round to `b`'s end, or from `b`'s start round to `a`'s end.

@@ -4,6 +4,9 @@
 //! point, where the opening's two straight edges and the patch's two edges come together. The cavity
 //! goes on from there to the opening straight down, in two flat steps that meet under that point.
 //!
+//! At a sharp corner the patch and a step cross again beside that point, off both faces (row
+//! `PF13292`): the outlines of three, five and six corners hold those.
+//!
 //! Each volume is held to an integral of what the body's own faces sweep moving in by the wall.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -24,7 +27,7 @@ use scx_nurbs::Approach;
 use scx_offset::{Join, OffsetError, shell};
 use scx_surface::Surface;
 
-use crate::sc_b11::{block, face_at, fillet, mm, vol};
+use crate::sc_b11::{block, extrude_xy, face_at, fillet, mm, polygon, vol};
 
 /// The box's half sides and height.
 const HALF: [f64; 2] = [30.0, 20.0];
@@ -37,6 +40,33 @@ fn part(round: f64, foot: f64) -> Brep {
     let m = 0.5 * HIGH;
     let uprights = [[-x, -y, m], [x, -y, m], [x, y, m], [-x, y, m]];
     fillet(&fillet(&boxed, &uprights, round), &[[0.0, -y, 0.0]], foot)
+}
+
+/// Three corners, of 72, 59 and 48 degrees.
+const THREE: [[f64; 2]; 3] = [[-30.0, -20.0], [30.0, -20.0], [-6.0, 20.0]];
+const FIVE: [[f64; 2]; 5] = [
+    [-30.0, -20.0],
+    [30.0, -20.0],
+    [30.0, 6.0],
+    [3.0, 20.0],
+    [-30.0, 12.0],
+];
+const SIX: [[f64; 2]; 6] = [
+    [-30.0, -4.0],
+    [-9.0, -20.0],
+    [21.0, -20.0],
+    [30.0, 2.0],
+    [12.0, 20.0],
+    [-18.0, 18.0],
+];
+
+/// The prism on `corners`, a convex outline, rounded as [`part`].
+fn prism(corners: &[[f64; 2]], round: f64, foot: f64) -> Brep {
+    let up = extrude_xy(polygon(corners), 0.0, HIGH);
+    let uprights: Vec<_> = corners.iter().map(|c| [c[0], c[1], 0.5 * HIGH]).collect();
+    let ([a, b], [c, d]) = (corners[0], corners[1]);
+    let side = [0.5 * (a + c), 0.5 * (b + d), 0.0];
+    fillet(&fillet(&up, &uprights, round), &[side], foot)
 }
 
 /// Gauss's five points on each of `n` pieces of the unit stretch.
@@ -93,10 +123,31 @@ fn swept(patch: &Surface, w: f64) -> f64 {
 /// patches are read off the body.
 fn walls(body: &Brep, round: f64, foot: f64, w: f64) -> f64 {
     let [x, y] = HALF;
+    let corners = [[-x, -y], [x, -y], [x, y], [-x, y]];
+    walls_on(&corners, body, round, foot, w)
+}
+
+/// [`walls`] of the prism on `corners`.
+fn walls_on(corners: &[[f64; 2]], body: &Brep, round: f64, foot: f64, w: f64) -> f64 {
+    let n = corners.len();
+    let side = |i: usize| {
+        let (p, q) = (corners[i % n], corners[(i + 1) % n]);
+        [q[0] - p[0], q[1] - p[1]]
+    };
+    let (mut area, mut around, mut sharp) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (p, q) = (corners[i], corners[(i + 1) % n]);
+        area += 0.5 * (p[0] * q[1] - q[0] * p[1]);
+        let ([a, b], [c, d]) = (side(i), side(i + 1));
+        let (long, next) = (sqrt(a * a + b * b), sqrt(c * c + d * d));
+        around += long;
+        // the tangent of half the turn: what a corner loses of either side for each unit moved in
+        sharp += (a * d - b * c) / (long * next + a * c + b * d);
+    }
     let left = round - w;
-    let plate = 4.0 * (x - w) * (y - w) - (4.0 - PI) * left * left;
+    let plate = area - around * w + sharp * w * w - (sharp - PI) * left * left;
     let ring = |r: f64| 0.5 * (r * r - (r - w) * (r - w));
-    let flat = 4.0 * ((x - round) + (y - round));
+    let flat = around - 2.0 * sharp * round;
     let mut sum = w * plate + (HIGH - foot) * (w * flat + 2.0 * PI * ring(round));
     let mut feet = 0;
     for f in body.faces() {
@@ -109,7 +160,7 @@ fn walls(body: &Brep, round: f64, foot: f64, w: f64) -> f64 {
             _ => {}
         }
     }
-    assert_eq!(feet, 4);
+    assert_eq!(feet, n);
     sum
 }
 
@@ -154,7 +205,8 @@ fn shelled(
     shell(body, &[open], mm(-w), Join::Extend, &mut cx).map(|d| (d.body, d.report.work))
 }
 
-/// The shell of `body`, a clean solid of volume `want` and 38 faces.
+/// The shell of `body`, a clean solid of volume `want`: a top, and for each corner a side, an upright's
+/// round, a foot's round and a patch, inside and out, and a step for each side.
 fn holds(case: &str, body: &Brep, open: FaceId, w: f64, want: f64, settings: &Settings) -> Brep {
     let stop = Stop::new();
     let (made, _) =
@@ -168,7 +220,8 @@ fn holds(case: &str, body: &Brep, open: FaceId, w: f64, want: f64, settings: &Se
     );
     let got = vol(&made);
     assert!((got - want).abs() < 1e-4, "{case}: {got} for {want}");
-    assert_eq!(made.faces().count(), 38, "{case}");
+    let corners = (body.faces().count() - 2) / 4;
+    assert_eq!(made.faces().count(), 9 * corners + 2, "{case}");
     made
 }
 
@@ -207,6 +260,48 @@ fn a_foot_twice_as_wide_as_the_uprights_is_shelled_open() {
     opens(6.0);
 }
 
+/// The prism on `corners` with the wall `w`, uprights of 3, in both modes.
+fn opens_on(corners: &[[f64; 2]], foot: f64, w: f64) {
+    let body = prism(corners, 3.0, foot);
+    let open = face_at(&body, [0.0; 3]);
+    let want = walls_on(corners, &body, 3.0, foot, w);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let case = format!(
+            "{} corners, foot {foot}, wall {w}, {proofs:?}",
+            corners.len()
+        );
+        holds(
+            &case,
+            &body,
+            open,
+            w,
+            want,
+            &Settings::new().with_proofs(proofs),
+        );
+    }
+}
+
+#[test]
+fn three_corners_are_shelled_open_at_a_thin_wall() {
+    opens_on(&THREE, 4.0, 0.5);
+}
+
+#[test]
+fn three_corners_are_shelled_open_at_a_thicker_wall() {
+    opens_on(&THREE, 4.0, 1.5);
+}
+
+#[test]
+fn three_corners_are_shelled_open_with_a_foot_just_wider() {
+    opens_on(&THREE, 3.1, 0.5);
+}
+
+#[test]
+fn five_and_six_corners_are_shelled_open() {
+    opens_on(&FIVE, 4.0, 0.5);
+    opens_on(&SIX, 4.0, 0.5);
+}
+
 /// Turned in space.
 #[test]
 fn a_turned_part_is_shelled_alike() {
@@ -222,12 +317,8 @@ fn a_turned_part_is_shelled_alike() {
     holds("turned", &turned, open, 0.5, want, &settings);
 }
 
-/// On exact spline copies of all its faces, read back as what they are.
-#[test]
-fn a_spline_copy_is_shelled_alike() {
-    let body = part(3.0, 4.0);
-    let open = face_at(&body, [0.0; 3]);
-    let want = walls(&body, 3.0, 4.0, 0.5);
+/// `body` on exact spline copies of all its faces.
+fn copied(body: &Brep) -> Brep {
     let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
     let mut d = body.edit();
     for f in body.faces() {
@@ -238,9 +329,28 @@ fn a_spline_copy_is_shelled_alike() {
         d.write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
-    let nets = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// On exact spline copies of all its faces, read back as what they are.
+#[test]
+fn a_spline_copy_is_shelled_alike() {
+    let body = part(3.0, 4.0);
+    let open = face_at(&body, [0.0; 3]);
+    let want = walls(&body, 3.0, 4.0, 0.5);
     let settings = Settings::new().with_proofs(Proofs::Sample);
-    holds("a copy", &nets, open, 0.5, want, &settings);
+    holds("a copy", &copied(&body), open, 0.5, want, &settings);
+}
+
+#[test]
+fn a_spline_copy_of_three_corners_is_shelled_alike() {
+    let body = prism(&THREE, 3.0, 4.0);
+    let open = face_at(&body, [0.0; 3]);
+    let want = walls_on(&THREE, &body, 3.0, 4.0, 0.5);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        holds("a copy", &copied(&body), open, 0.5, want, &settings);
+    }
 }
 
 /// Grown outward the walls would hang under the opening's plane, where they must end (D195): that is

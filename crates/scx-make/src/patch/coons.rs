@@ -6,15 +6,17 @@ use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::coons::{self, lerp};
+use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
+use super::pace::{Across, Paced, Run, all_lines, by_length, translates};
 use super::{
-    ArcForm, CoonsFaces, H, PatchError, PatchSide, defect, held, lift, looped, project, side_bound,
-    target, with_ends,
+    ArcForm, CoonsFaces, H, PatchError, PatchRefusal, PatchSide, defect, held, homogeneous, lift,
+    looped, project, side_bound, target, target_by_length, with_ends, worse,
 };
 use crate::Made;
 use crate::face::{Bound, face};
@@ -50,7 +52,40 @@ fn coons_within(
     budget: &mut Budget,
 ) -> Result<Made<CoonsFaces>, PatchError> {
     let stop = cx.stop;
-    patch(sides, None, cx, budget, stop)
+    patch(sides, Blend::Own, cx, budget, stop)
+}
+
+/// [`coons`] with each side run by its length (issue #2841), not by how it is written: a boundary surface's four sides. Sides that make the same patch as they
+/// are keep their exact forms: sides of constant weight that already run by their length, lines
+/// among them, and two opposite sides at equal shares of their lengths at equal parameters between
+/// two lines. A line written otherwise is written as one plain span first. The others are
+/// refitted (`patch::pace`), and each side's bound is of the side as given, the refit's error in
+/// it. The pin's `network_surface` runs two curves each way so.
+///
+/// # Errors
+///
+/// As [`coons`], and [`PatchRefusal::PastTolerance`] for a
+/// side no refit follows within the zone.
+pub fn coons_by_length(
+    sides: &[PatchSide; 4],
+    cx: &mut Cx<'_>,
+) -> Result<Made<CoonsFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let stop = cx.stop;
+    let made = patch(sides, Blend::Length, cx, &mut budget, stop);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// How a patch is blended between its sides.
+#[derive(Clone, Copy)]
+enum Blend {
+    /// By the sides' own parameters.
+    Own,
+    /// So, but towards a wall within this tolerance ([`coons_chamfer`]).
+    Toward(f64),
+    /// By the sides' lengths ([`coons_by_length`]).
+    Length,
 }
 
 /// A chamfer's Coons patch of the four `sides` (the pin's `coons_chamfer`, its Mixed
@@ -85,13 +120,13 @@ fn coons_chamfer_within(
     budget: &mut Budget,
 ) -> Result<Made<CoonsFaces>, PatchError> {
     let stop = cx.stop;
-    patch(sides, Some(wall.mm()), cx, budget, stop)
+    patch(sides, Blend::Toward(wall.mm()), cx, budget, stop)
 }
 
-/// [`coons`], or [`coons_chamfer`] with its wall's tolerance.
+/// [`coons`], [`coons_chamfer`] or [`coons_by_length`], as `blend` says.
 fn patch(
     sides: &[PatchSide; 4],
-    wall: Option<f64>,
+    blend: Blend,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -102,25 +137,66 @@ fn patch(
     let [s0, s1, s2, s3] = work.as_slice() else {
         return Err(defect("four sides"));
     };
-    let (b, r) = (&s0.work, &s1.work);
+    let mut b = s0.work.clone();
+    let mut r = s1.work.clone();
     let (mut t, mut l) = (s2.back()?, s3.back()?);
     // Opposite arcs whose divisions differ by rounding alone are written on one.
     let [g0, g1, g2, g3] = sides;
-    if let Some(c) = on_one_division(&(g0, b, s0.turned), &(g2, &t, !s2.turned))? {
+    if let Some(c) = on_one_division(&(g0, &b, s0.turned), &(g2, &t, !s2.turned))? {
         t = c;
     }
-    if let Some(c) = on_one_division(&(g1, r, s1.turned), &(g3, &l, !s3.turned))? {
+    if let Some(c) = on_one_division(&(g1, &r, s1.turned), &(g3, &l, !s3.turned))? {
         l = c;
     }
-    let w = match wall {
-        Some(tol) => plane_of(b, r, &t, &l, tol)?,
-        None => None,
+    // the refits of the sides, `t` and `l` run as the sides opposite them
+    let mut refits = [None, None, None, None];
+    let (top, left) = (s2.rail.reversed(), s3.rail.reversed());
+    if matches!(blend, Blend::Length) {
+        let (us, vs) = ([&s0.rail, &top], [&s1.rail, &left]);
+        let carried = translates(&us, zone, budget, stop)? && translates(&vs, zone, budget, stop)?;
+        if !carried {
+            let over = |lines| if lines { Across::Lines } else { Across::Curves };
+            let over_u = over(all_lines(vs, zone, budget, stop)?);
+            let over_v = over(all_lines(us, zone, budget, stop)?);
+            let us = by_length(&[(&s0.rail, &b), (&top, &t)], over_u, zone, budget, stop)?;
+            let vs = by_length(&[(&s1.rail, &r), (&left, &l)], over_v, zone, budget, stop)?;
+            let works = [&mut b, &mut t, &mut r, &mut l];
+            for ((work, run), k) in works
+                .into_iter()
+                .zip(us.into_iter().chain(vs))
+                .zip([0, 2, 1, 3])
+            {
+                let (Some(&start), Some(&end)) = (work.points().first(), work.points().last())
+                else {
+                    return Err(defect("a curve without points"));
+                };
+                match run {
+                    Run::Kept => {}
+                    Run::Point(at) => *work = with_ends(&at, start, end)?,
+                    Run::Refit(paced) => {
+                        *work = with_ends(&homogeneous(&paced.curve)?, start, end)?;
+                        if let Some(slot) = refits.get_mut(k) {
+                            *slot = Some(paced);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let w = match blend {
+        Blend::Toward(tol) => plane_of(&b, &r, &t, &l, tol)?,
+        Blend::Own | Blend::Length => None,
     };
     let surface = match w {
-        Some(w) => net_toward(b, r, &t, &l, &w)?,
-        None => net(b, r, &t, &l)?,
+        Some(w) => net_toward(&b, &r, &t, &l, &w)?,
+        None => net(&b, &r, &t, &l)?,
     };
-    let accuracy = target(doc)?;
+    let refitted = refits.iter().any(Option::is_some);
+    let accuracy = if refitted {
+        target_by_length(doc)?
+    } else {
+        target(doc)?
+    };
     let corners = [
         Point2::new(0.0, 0.0),
         Point2::new(1.0, 0.0),
@@ -128,19 +204,49 @@ fn patch(
         Point2::new(0.0, 1.0),
     ];
     let mut bounds = Vec::with_capacity(4);
-    for (k, side) in work.iter().enumerate() {
+    for ((k, side), paced) in work.iter().enumerate().zip(&refits) {
+        if let Some(paced) = paced {
+            let uv = |x: f64| match k {
+                0 => Point2::new(x, 0.0),
+                1 => Point2::new(1.0, x),
+                2 => Point2::new(x, 1.0),
+                _ => Point2::new(0.0, x),
+            };
+            bounds.push(paced_bound(&surface, paced, uv, accuracy, budget, stop)?);
+            continue;
+        }
         let (Some(&a), Some(&b)) = (corners.get(k), corners.get((k + 1) % 4)) else {
             return Err(defect("a side's corners"));
+        };
+        // a side whose end weights gave it another pace is paired with itself only so nearly: its
+        // bound is taken to half the zone too
+        let to = if matches!(blend, Blend::Length) && side.rho != 1.0 {
+            target_by_length(doc)?
+        } else {
+            accuracy
         };
         bounds.push(side_bound(
             &surface,
             side,
             [0.0, 1.0],
             [a, b],
-            accuracy,
+            to,
             budget,
             stop,
         )?);
+    }
+    // a refit that leaves a side further than half the zone from the patch is none
+    if refitted {
+        let worst = bounds
+            .iter()
+            .fold(SpanBound::Bounded(Length::from_mm(0.0)), |a, b| {
+                worse(a, *b)
+            });
+        if !matches!(worst, SpanBound::Bounded(x) if x.mm() <= accuracy.length().mm()) {
+            return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                bound: worst,
+            }));
+        }
     }
     let sides: [_; 4] = bounds.try_into().map_err(|_| defect("four certificates"))?;
     let domain = surface.domain();
@@ -152,6 +258,34 @@ fn patch(
             sides,
         },
     })
+}
+
+/// The proved bound of the side `paced` as given from `surface`, whose parameter at the refit's
+/// `x` is `uv(x)`: between the refit's knots, polling the stop at each.
+fn paced_bound(
+    surface: &NurbsSurface<3>,
+    paced: &Paced,
+    uv: impl Fn(f64) -> Point2,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SpanBound, PatchError> {
+    let mut certificate = SpanCertificate::new(surface, paced.form());
+    let mut out = SpanBound::Bounded(Length::from_mm(0.0));
+    for w in paced.nodes(paced.knots(), |x| x, budget, stop)?.windows(2) {
+        let &[(xa, a), (xb, b)] = w else {
+            return Err(defect("a pair of nodes"));
+        };
+        let node = |x: f64, s: f64| {
+            Ok::<_, PatchError>(Node {
+                t: paced.given_at(s)?,
+                uv: uv(x),
+            })
+        };
+        let got = certificate.bound(node(xa, a)?, node(xb, b)?, accuracy, budget, stop)?;
+        out = worse(out, got);
+    }
+    Ok(out)
 }
 
 /// How many ulps of its angles (of a whole turn at least) an arc's division carries by rounding:
