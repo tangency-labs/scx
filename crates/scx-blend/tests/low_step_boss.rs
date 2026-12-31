@@ -309,3 +309,65 @@ fn a_bore_the_fill_covers_is_never_filled() {
         }
     }
 }
+
+/// The way out of a bore is in the pin's side (over its seam or away from it), in a dome, or a funnel as
+/// wide as the pin: refused, or open through the fill.
+#[test]
+fn a_mouth_in_a_side_a_dome_or_a_funnel_is_never_filled() {
+    let (x, z, b, out) = (15.0, 0.75, 0.3, 0.3);
+    let near = WALL - out;
+    let along = [0.0, 1.0, 0.0];
+    let side = [1.0, 0.0, 0.0];
+    let pin = |seam| {
+        let at = frame([x, near, z], along, seam);
+        with_cx(|cx| {
+            scx_make::cylinder(&at, mm(b), mm(out + 1.0), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let round_bore = |at: [f64; 3], way, r: f64, long: f64| {
+        let square = if way == along { side } else { along };
+        let at = frame(at, way, square);
+        with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(long), cx).unwrap().body)
+    };
+    let from_side = round_bore([x, WALL - 0.5 * out, z], side, 0.09, 2.0 * b);
+    let ball = {
+        let at = frame([x, near + 0.6, z], [0.0, -1.0, 0.0], side);
+        with_cx(|cx| scx_make::sphere(&at, mm(0.6), cx).unwrap().body)
+    };
+    let past = cut(
+        &block([x - 2.0, WALL - 3.0, z - 2.0], [4.0, 3.0, 4.0]),
+        &ball,
+    );
+    let funnel = {
+        let at = frame([x, near - 0.02, z], along, side);
+        with_cx(|cx| {
+            scx_make::cone(&at, [mm(1.1 * b), mm(0.3 * b)], mm(0.7 * out), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let bare = rounded(&step(3.0), &[(TOP, 2.0), (FOOT, 2.0)], Proofs::Prove).unwrap();
+    for (name, boss, bore) in [
+        ("over the seam", pin(side), from_side.clone()),
+        ("beside the seam", pin([0.0, 0.0, 1.0]), from_side),
+        (
+            "dome",
+            cut(&pin(side), &past),
+            round_bore([x, 5.0, z], along, 0.12, 4.88),
+        ),
+        ("funnel", pin(side), funnel),
+    ] {
+        let part = cut(&union(&step(3.0), &boss), &bore);
+        let want = vol(&cut(&union(&bare, &boss), &bore));
+        for proofs in MODES {
+            for asks in [[TOP, FOOT], [FOOT, TOP]] {
+                if let Ok(made) = rounded(&part, &asks.map(|p| (p, 2.0)), proofs) {
+                    let (got, what) = (vol(&made), format!("{name} {proofs:?} {asks:?}"));
+                    assert!((got - want).abs() < 1e-6, "{what}: {got} for {want}");
+                }
+            }
+        }
+    }
+}
