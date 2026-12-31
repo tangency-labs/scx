@@ -98,8 +98,9 @@ pub(super) struct Parted {
     pub turned: BTreeSet<Pair>,
     /// Whether a piece shows that it is not told how to take away.
     pub untold: bool,
-    /// Whether that is so because the fold runs along the moved wall, which the edges that close do not tell either.
-    pub level: bool,
+    /// Where that is so because the fold runs along the moved wall, which the edges that close do not tell either: the
+    /// wall, the face at it and the one past the fold.
+    pub level: Option<[Key; 3]>,
 }
 
 /// The corner `v` of the polygon `of`, which goes past the edge of the polygon `edge_of`.
@@ -199,10 +200,13 @@ impl Folds<'_> {
                 past.shows || past.when.is_some() && self.goes_on(&past, &runs, budget, stop)?;
             if past.shows && self.over(&past, &runs, &mut parted).is_none() {
                 parted.untold = true;
-                let [a, b] = past.walls;
-                parted.level |= [a, b].into_iter().any(|wall| {
-                    self.moved(wall) && self.meet([wall, past.face, past.next]).is_none()
-                });
+                let along = |wall| {
+                    let keys = [wall, past.face, past.next];
+                    (self.moved(wall) && self.meet(keys).is_none()).then_some(keys)
+                };
+                parted.level = parted
+                    .level
+                    .or_else(|| past.walls.into_iter().find_map(along));
             }
         }
     }

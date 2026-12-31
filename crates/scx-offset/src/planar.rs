@@ -109,7 +109,7 @@ use scx_surface::{Plane, Surface};
 pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
 use crate::between::read;
-use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, TopologyCause};
 use again::Reading;
 
 /// What the winding path built.
@@ -1667,8 +1667,25 @@ impl Soup {
             };
             folds.part(budget, stop)?
         };
-        if parted.level {
-            return Err(topology(asks));
+        if let Some(keys) = parted.level {
+            let face = |key: Key| {
+                let mut faces = polys.iter().zip(&on).filter(|(_, at)| **at == key);
+                faces.find_map(|(poly, _)| match poly.src {
+                    Src::Face(f) => Some(f),
+                    Src::Step(_) => None,
+                })
+            };
+            let [wall, at, past] = keys.map(face);
+            let cause = wall.zip(at.zip(past)).map(|(wall, (at, past))| {
+                let roof = [at, past];
+                TopologyCause::FoldAlongWall { wall, roof }
+            });
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: asks.iter().map(|a| a.0).collect(),
+                    cause,
+                },
+            ));
         }
         for back in backs.values_mut() {
             back.at = parted.now.get(&back.at).copied().unwrap_or(back.at);

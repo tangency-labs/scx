@@ -16,7 +16,7 @@ use scx_num::Proofs;
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 
 use crate::sc_b12::{
     block, cut, extrude_in, extrude_xy, face_at, frame, mm, polygon, rel, sound, vol,
@@ -331,7 +331,8 @@ fn a_notch_over_a_tread_that_leans_two_ways_is_a_pit() {
 }
 
 /// The valley runs along the wall that moves, `at` in from it, and past the inside corner. Right, or refused by name:
-/// without a word it was up to 324 mm3 too little.
+/// without a word it was up to 380.25 mm3 too little. The refusal says to cut the strip away instead, and that gives
+/// the body.
 #[test]
 fn a_valley_along_the_wall_is_right_or_refused() {
     let plan = [
@@ -342,7 +343,7 @@ fn a_valley_along_the_wall_is_right_or_refused() {
         [40.0, 20.0],
         [0.0, 20.0],
     ];
-    for (s, at) in [(0.2, 0.5), (0.5, 1.0), (0.9, 1.0)] {
+    for (s, at) in [(0.2, 0.5), (0.5, 1.0), (0.9, 0.5), (0.9, 1.0)] {
         let slope = [0.0, s, -s * at];
         let air = cut(
             &block([-50.0, -50.0, 60.0], [140.0, 140.0, 100.0]),
@@ -367,13 +368,22 @@ fn a_valley_along_the_wall_is_right_or_refused() {
             let asks: Vec<_> = asks.into_iter().filter(|a| a.1 != 0.0).collect();
             match moved(&one, &asks, Proofs::Prove) {
                 Ok(v) => assert!(rel(v, volume(by)) < 1e-10, "{s} {at} {by:?}: {v}"),
-                Err(e) => {
-                    let named = matches!(
-                        e,
-                        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-                    );
-                    assert!(named && by[1] > at, "{s} {at} {by:?}: {e:?}");
+                Err(OffsetError::Unsupported(why)) => {
+                    let front = face_at(&one, [5.0, 0.0, 5.0]);
+                    let OffsetUnsupported::TopologyChanges { cause, .. } = &why else {
+                        panic!("{s} {at} {by:?}: {why:?}");
+                    };
+                    let named = matches!(cause, Some(TopologyCause::FoldAlongWall { wall, roof })
+                        if *wall == front && roof[0] == face_at(&one, [5.0, at / 2.0, 60.0])
+                            && roof[1] == face_at(&one, [5.0, 10.0, 60.0 + s * (10.0 - at)]));
+                    assert!(named && by[1] > at, "{s} {at} {by:?}: {why:?}");
+                    assert!(why.to_string().contains("cut the strip away"), "{why}");
+                    let strip = block([-5.0, -5.0, -5.0], [25.0 + by[0], 5.0 + by[1], 200.0]);
+                    let side = block([15.0, -25.0, -5.0], [5.0 + by[0], 25.0 + by[1], 200.0]);
+                    let v = vol(&cut(&cut(&one, &strip), &side));
+                    assert!(rel(v, volume(by)) < 1e-10, "{s} {at} {by:?} cut away: {v}");
                 }
+                Err(e) => panic!("{s} {at} {by:?}: {e:?}"),
             }
         }
     }
