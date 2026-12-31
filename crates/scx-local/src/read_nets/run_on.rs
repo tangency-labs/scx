@@ -176,8 +176,9 @@ impl Wall {
         best
     }
 
-    /// What this wall, run on from `from` to `to`, comes to first.
-    fn first(&self, (from, to): (f64, f64), plane: &Plane, side: f64) -> First {
+    /// What this wall, run on from `from` to `to`, comes to first. A row less than `zone` short of the nearest one is that
+    /// one.
+    fn first(&self, (from, to): (f64, f64), (plane, side): (&Plane, f64), zone: f64) -> First {
         let place = |i: u32| from + (to - from) * f64::from(i) / f64::from(ALONG);
         let mut last = self.short(from, plane, side);
         for i in 1..=ALONG {
@@ -200,11 +201,11 @@ impl Wall {
             if short >= last || axis {
                 let (at, least) = self.nearest((before, t), plane, side);
                 if least >= 0.0 {
-                    let bends = short > least;
-                    let at = if bends {
-                        WallEnd::BendsBack
-                    } else {
+                    // an ellipse comes to the axis level, so that rounding alone may put its nearest row before it
+                    let at = if axis && short - least <= zone {
                         WallEnd::Axis
+                    } else {
+                        WallEnd::BendsBack
                     };
                     return First::Ends(Ends { at, short: least });
                 }
@@ -284,6 +285,8 @@ pub(super) fn onto(
     let range = wall.range();
     let length = range.length();
     let mut on = RunOn::AsItIs;
+    // of two ends that stop, the one that reaches least far
+    let mut ends: Option<Ends> = None;
     for (end, way) in [(range.min(), -1.0), (range.max(), 1.0)] {
         if !shared.iter().any(|e| wall.has_row(end, *e, zone)) {
             continue;
@@ -308,9 +311,12 @@ pub(super) fn onto(
         let (mut went, mut fails) = (None, f64::INFINITY);
         let run = loop {
             let to = end + way * by;
-            match wall.run_to(to).map(|run| run.first((end, to), plane, side)) {
-                Some(First::Past(t)) => break wall.run_to(t),
-                Some(First::Ends(ends)) => return RunOn::Ends(ends),
+            match wall
+                .run_to(to)
+                .map(|run| run.first((end, to), (plane, side), zone))
+            {
+                Some(First::Past(t)) => break Ok(wall.run_to(t)),
+                Some(First::Ends(ends)) => break Err(ends),
                 Some(First::Short(short)) => went = Some((by, short)),
                 None => fails = by,
             }
@@ -319,10 +325,10 @@ pub(super) fn onto(
                 match went {
                     Some((_, short)) => {
                         let at = WallEnd::NotFarther;
-                        return RunOn::Ends(Ends { at, short });
+                        break Err(Ends { at, short });
                     }
                     // it does not go on at all
-                    None => break None,
+                    None => break Ok(None),
                 }
             }
             by = if fails.is_finite() {
@@ -331,12 +337,20 @@ pub(super) fn onto(
                 (2.0 * by).min(most)
             };
         };
-        if let Some(run) = run {
-            on = RunOn::To(Arc::clone(&run.surface));
-            wall = run;
+        match run {
+            Ok(Some(run)) => {
+                on = RunOn::To(Arc::clone(&run.surface));
+                wall = run;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if ends.as_ref().is_none_or(|least| e.short > least.short) {
+                    ends = Some(e);
+                }
+            }
         }
     }
-    on
+    ends.map_or(on, RunOn::Ends)
 }
 
 /// What a wall run on comes to first.

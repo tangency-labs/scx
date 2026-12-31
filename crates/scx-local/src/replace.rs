@@ -227,7 +227,7 @@ impl scx_brep::op::NoSkips for Replaced {
 pub enum WallEnd {
     /// A turned wall comes to its axis.
     Axis,
-    /// The wall bends back.
+    /// The wall bends back, or runs level with the moved face.
     BendsBack,
     /// The wall is not followed farther than eight times its own length, or its definition does not go on.
     NotFarther,

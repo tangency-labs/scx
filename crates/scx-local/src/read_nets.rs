@@ -150,7 +150,7 @@ pub fn read_onto(
     let picks: Vec<Pick> = picks.into_iter().collect();
     let onto: BTreeMap<FaceId, Plane> = onto.iter().copied().collect();
     let mut run = BTreeMap::new();
-    let mut ends: Option<(Option<u32>, LocalError)> = None;
+    let mut ends: Option<Short> = None;
     for f in picks.iter().map(|p| p.face).filter(|&f| stands(f)) {
         let Some(face) = body.face(f) else { continue };
         let Surface::Procedural(p) = face.surface() else {
@@ -166,11 +166,7 @@ pub fn read_onto(
                 run.insert(f, p);
             }
             Ok(None) => {}
-            Err((most, e)) => {
-                if ends.as_ref().is_none_or(|(least, _)| most < *least) {
-                    ends = Some((most, e));
-                }
-            }
+            Err(e) => keep_least(&mut ends, e),
         }
     }
     if let Some((_, e)) = ends {
@@ -254,15 +250,27 @@ fn goes_on_as_itself(p: &Procedural, tol: f64) -> bool {
         })
 }
 
+/// The refusal of a move past the end of a wall, and the largest move that wall reaches, in thousandths of a millimetre;
+/// `None` where none is known.
+type Short = (Option<u32>, LocalError);
+
+/// Puts `new` in `least` where its wall reaches less far. One whose largest move isn't known comes first, so that no
+/// move is named that another wall can't keep.
+fn keep_least(least: &mut Option<Short>, new: Short) {
+    if least.as_ref().is_none_or(|(most, _)| new.0 < *most) {
+        *least = Some(new);
+    }
+}
+
 /// The wall of `face`, on `p`, run on to each plane of `onto` whose face it ends on, by an edge within the zone of its
-/// end; `None` where it reaches them all as it is. Refused, with the farthest move it reaches, where its own curve ends
-/// before.
+/// end; `None` where it reaches them all as it is. Refused where its own curve ends before one, with the farthest move that
+/// all of its ends reach.
 fn run_past(
     body: &Brep,
     face: Face<'_>,
     p: &Arc<Procedural>,
     onto: &BTreeMap<FaceId, Plane>,
-) -> Result<Option<Arc<Procedural>>, (Option<u32>, LocalError)> {
+) -> Result<Option<Arc<Procedural>>, Short> {
     let zone = body.resolution().zone().mm();
     if goes_on_as_itself(p, zone) {
         return Ok(None);
@@ -276,6 +284,7 @@ fn run_past(
         }
     }
     let mut on: Option<Arc<Procedural>> = None;
+    let mut ends = None;
     for (moved, shared) in &beside {
         let Some(plane) = onto.get(moved) else {
             continue;
@@ -283,22 +292,20 @@ fn run_past(
         match run_on::onto(face, on.as_ref().unwrap_or(p), (plane, shared), zone) {
             RunOn::AsItIs => {}
             RunOn::To(longer) => on = Some(longer),
-            RunOn::Ends(ends) => {
+            RunOn::Ends(end) => {
                 let most = body
                     .face(*moved)
                     .and_then(|f| moved_by(f.surface(), plane))
-                    .and_then(|by| thousandths(by - ends.short));
+                    .and_then(|by| thousandths(by - end.short));
                 let faces = vec![*moved, face.id()];
-                let (wall, end) = (face.id(), ends.at);
+                let (wall, end) = (face.id(), end.at);
                 let cause = GapCause::WallEnds { wall, end, most };
-                return Err((
-                    most,
-                    ReplaceRefusal::GapDoesNotClose { faces, cause }.into(),
-                ));
+                let e = ReplaceRefusal::GapDoesNotClose { faces, cause };
+                keep_least(&mut ends, (most, e.into()));
             }
         }
     }
-    Ok(on)
+    ends.map_or(Ok(on), Err)
 }
 
 /// How far the flat face `was` has moved to lie on `now`; `None` where it has turned.

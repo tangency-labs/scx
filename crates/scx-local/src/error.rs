@@ -1189,9 +1189,7 @@ impl fmt::Display for GapCause {
                 f.write_str(match end {
                     WallEnd::Axis => "comes to its axis before the moved face",
                     WallEnd::BendsBack => "bends back before it comes to the moved face",
-                    WallEnd::NotFarther => {
-                        "is not followed as far as the moved face, which is many times its own length away"
-                    }
+                    WallEnd::NotFarther => "is not followed as far as the moved face",
                 })?;
                 match most {
                     Some(most) => {
