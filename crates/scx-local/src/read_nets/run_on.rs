@@ -13,30 +13,32 @@
 //! over the rows.
 //!
 //! **How far** is read from the rows across the generator before anything is moved: the wall's end
-//! row stands nearer the new plane than the row before it and is short of it; the generator is run on
-//! by the slope between the two, then by twice as much, until its end row is past the plane. Where it bends
-//! back first, the place where it comes nearest is looked for: it may reach the plane there. It
-//! goes on by [`MOST`] of its own range at most; what it does not reach is the replacement's to continue or
-//! to refuse. The rows choose a length and prove nothing.
+//! row stands nearer the new plane than the row before it and is short of it. The generator is run on
+//! by the slope between the two, then by twice as much, by [`MOST`] of its own range at most. Each stretch is read from
+//! the end on, and the first thing that happens on it counts: a row past the plane (a later crossing is another one),
+//! the place where the wall bends back, or the axis. Just before either of these the wall may still reach the plane, so
+//! the place where it comes nearest is looked for. The rows choose a length and prove nothing.
 //!
-//! A turned wall stops where its generator comes to the axis: past it the surface runs through
-//! itself. A plane it has not come to by then cuts nothing of it: the face that moves there has
-//! closed to nothing on the way, and is named. So is the edge of a wall that bends back short of the plane.
+//! **Where it ends first** the move is refused ([`Ends`]), with the farthest the wall's own curve reaches: past its
+//! axis a turned wall runs through itself, and past the place where it bends back it has nothing on the plane. A
+//! definition that does not go on at all leaves the wall as it is.
 
 use std::sync::Arc;
 
-use scx_brep::{Edge, EdgeId, Face};
+use scx_brep::{Edge, Face};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Definition, Plane, Procedural, Surface};
 
+use crate::WallEnd;
+
 /// The places across the generator a row is read at.
 const ACROSS: u32 = 8;
 
-/// The places along a stretch run on where the generator's side of the axis is read.
-const ALONG: u32 = 16;
+/// The places along a stretch run on that are read.
+const ALONG: u32 = 64;
 
 /// The most a generator is run on past an end, in its own range.
 const MOST: f64 = 8.0;
@@ -50,10 +52,14 @@ pub(super) enum RunOn {
     AsItIs,
     /// The same definition over a longer generator.
     To(Arc<Procedural>),
-    /// It comes to its axis before it comes to the plane.
-    Closes,
-    /// It bends back before it comes to the plane, from this edge.
-    Misses(EdgeId),
+    /// It ends before it comes to the plane.
+    Ends(Ends),
+}
+
+/// Why a wall run on does not come to the plane, and how far short of it the wall's farthest row is.
+pub(super) struct Ends {
+    pub(super) at: WallEnd,
+    pub(super) short: f64,
 }
 
 /// A wall and the box of the face on it.
@@ -126,9 +132,9 @@ impl Wall {
         ends.into_iter().all(on) && edge.middle().is_some_and(on)
     }
 
-    /// Whether the generator, run on from `from` to `to`, comes to the axis on the way. Never for a wall
-    /// that is not turned.
-    fn meets_axis(&self, from: f64, to: f64) -> bool {
+    /// Whether the generator stands at `t` on the axis or on its other side, as told from its place at `from`. Never for
+    /// a wall that is not turned.
+    fn past_axis(&self, from: f64, t: f64) -> bool {
         let Definition::Revolution(r) = self.surface.definition() else {
             return false;
         };
@@ -138,60 +144,95 @@ impl Wall {
             let z = r.axis().as_vec();
             w - z * w.dot(z)
         };
-        let out = radial(from);
-        (1..=ALONG).any(|i| {
-            let t = from + (to - from) * f64::from(i) / f64::from(ALONG);
-            radial(t).dot(out) <= 0.0
-        })
+        radial(t).dot(radial(from)) <= 0.0
     }
 
-    /// Whether the row at `t` lies all past `plane`, which the wall stands on the side `side` of.
-    fn through(&self, t: f64, plane: &Plane, side: f64) -> bool {
+    /// How far the row at `t` is short of lying all past `plane`, which the wall stands on the side `side` of; below 0
+    /// past it.
+    fn short(&self, t: f64, plane: &Plane, side: f64) -> f64 {
         let (lo, hi) = self.row(t, plane);
-        if side > 0.0 { hi < 0.0 } else { lo > 0.0 }
+        if side > 0.0 { hi } else { -lo }
     }
 
-    /// Whether the wall, run on from `from` to `to`, comes no nearer to `plane` from some place on.
-    fn turns_back(&self, (from, to): (f64, f64), plane: &Plane, side: f64) -> bool {
-        let mut last = f64::INFINITY;
-        (0..=ALONG).any(|i| {
-            let t = from + (to - from) * f64::from(i) / f64::from(ALONG);
-            let (lo, hi) = self.row(t, plane);
-            let short = if side > 0.0 { hi } else { -lo };
-            let back = short >= last;
-            last = short;
-            back
-        })
-    }
-
-    /// A place from `from` to `to` where the wall is through `plane`; `None` where there is none. Near the farthest
-    /// place of an arc it is through only over a short stretch, so where no row read is, the least far from the
-    /// plane is looked for between the two rows beside the least of those.
-    fn reaches(&self, (from, to): (f64, f64), plane: &Plane, side: f64) -> Option<f64> {
-        let place = |i: f64| from + (to - from) * i / f64::from(ALONG);
-        let short = |t: f64| {
-            let (lo, hi) = self.row(t, plane);
-            if side > 0.0 { hi } else { -lo }
-        };
-        let (_, least) = (0..=ALONG)
-            .map(|i| (short(place(i.into())), f64::from(i)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let mut lo = place((least - 1.0).max(0.0));
-        let mut hi = place((least + 1.0).min(ALONG.into()));
+    /// The place from `lo` to `hi` where the wall comes nearest to `plane`, or past it, and how far short it is there.
+    fn nearest(&self, (mut lo, mut hi): (f64, f64), plane: &Plane, side: f64) -> (f64, f64) {
+        let at = |t: f64| (t, self.short(t, plane, side));
+        let mut best = [at(lo), at(hi)]
+            .into_iter()
+            .fold((lo, f64::INFINITY), |a, b| if b.1 < a.1 { b } else { a });
         for _ in 0..f64::MANTISSA_DIGITS {
-            let (p, q) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            let (at_p, at_q) = (short(p), short(q));
-            let (t, at) = if at_p < at_q { (p, at_p) } else { (q, at_q) };
-            if at < 0.0 {
-                return Some(t);
-            }
-            if at_p < at_q {
-                hi = q;
+            let (p, q) = (at(lo + (hi - lo) / 3.0), at(hi - (hi - lo) / 3.0));
+            if p.1 < q.1 {
+                hi = q.0;
             } else {
-                lo = p;
+                lo = p.0;
+            }
+            for x in [p, q] {
+                if x.1 < best.1 {
+                    best = x;
+                }
             }
         }
-        None
+        best
+    }
+
+    /// What this wall, run on from `from` to `to`, comes to first.
+    fn first(&self, (from, to): (f64, f64), plane: &Plane, side: f64) -> First {
+        let place = |i: u32| from + (to - from) * f64::from(i) / f64::from(ALONG);
+        let mut last = self.short(from, plane, side);
+        for i in 1..=ALONG {
+            let (before, was, mut t) = (place(i.max(2) - 2), place(i - 1), place(i));
+            let axis = self.past_axis(from, t);
+            if axis {
+                // the last place short of the axis
+                let mut lost = t;
+                t = was;
+                for _ in 0..f64::MANTISSA_DIGITS {
+                    let mid = 0.5 * (t + lost);
+                    if self.past_axis(from, mid) {
+                        lost = mid;
+                    } else {
+                        t = mid;
+                    }
+                }
+            }
+            let short = self.short(t, plane, side);
+            if short >= last || axis {
+                let (at, least) = self.nearest((before, t), plane, side);
+                if least >= 0.0 {
+                    let bends = short > least;
+                    let at = if bends {
+                        WallEnd::BendsBack
+                    } else {
+                        WallEnd::Axis
+                    };
+                    return First::Ends(Ends { at, short: least });
+                }
+                return First::Past(self.midway((before, at), plane, side));
+            }
+            if short < 0.0 {
+                // a little farther where it still goes that way, so that the plane doesn't meet the net at its very end
+                let on = 0.5 * (t + place((i + 1).min(ALONG)));
+                let goes = !self.past_axis(from, on) && self.short(on, plane, side) < short;
+                return First::Past(if goes { on } else { t });
+            }
+            last = short;
+        }
+        First::Short(last)
+    }
+
+    /// Midway between the place where the wall comes through `plane` and `past`, where it is through: `from` is short.
+    fn midway(&self, (from, past): (f64, f64), plane: &Plane, side: f64) -> f64 {
+        let (mut lo, mut hi) = (from, past);
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let mid = 0.5 * (lo + hi);
+            if self.short(mid, plane, side) < 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        0.5 * (hi + past)
     }
 
     /// The wall with its generator run on to `to`; `None` where its definition does not go there.
@@ -244,9 +285,9 @@ pub(super) fn onto(
     let length = range.length();
     let mut on = RunOn::AsItIs;
     for (end, way) in [(range.min(), -1.0), (range.max(), 1.0)] {
-        let Some(edge) = shared.iter().find(|e| wall.has_row(end, **e, zone)) else {
+        if !shared.iter().any(|e| wall.has_row(end, *e, zone)) {
             continue;
-        };
+        }
         let (lo, hi) = wall.row(end, plane);
         let before = wall.row(end - way * STEP * length, plane);
         // the row's farthest place from the plane, on the side the wall stands on
@@ -263,31 +304,32 @@ pub(super) fn onto(
         }
         let most = MOST * length;
         let mut by = (1.25 * STEP * length * short / gain).clamp(STEP * length, most);
+        // the most the definition went on by, how far short the wall was there, and the least it did not go on by
+        let (mut went, mut fails) = (None, f64::INFINITY);
         let run = loop {
             let to = end + way * by;
-            let Some(run) = wall.run_to(to) else {
-                break None;
+            match wall.run_to(to).map(|run| run.first((end, to), plane, side)) {
+                Some(First::Past(t)) => break wall.run_to(t),
+                Some(First::Ends(ends)) => return RunOn::Ends(ends),
+                Some(First::Short(short)) => went = Some((by, short)),
+                None => fails = by,
+            }
+            let far = went.map_or(0.0, |(by, _)| by);
+            if far >= most || fails - far <= STEP * length {
+                match went {
+                    Some((_, short)) => {
+                        let at = WallEnd::NotFarther;
+                        return RunOn::Ends(Ends { at, short });
+                    }
+                    // it does not go on at all
+                    None => break None,
+                }
+            }
+            by = if fails.is_finite() {
+                0.5 * (far + fails)
+            } else {
+                (2.0 * by).min(most)
             };
-            if run.meets_axis(end, to) {
-                match short_of_axis(&wall, &run, (end, to), plane, side) {
-                    Ok(run) => break run,
-                    Err(Short::Closes) => return RunOn::Closes,
-                    Err(Short::Misses) => return RunOn::Misses(edge.id()),
-                }
-            }
-            if run.through(to, plane, side) {
-                break Some(run);
-            }
-            if run.turns_back((end, to), plane, side) {
-                match run.reaches((end, to), plane, side) {
-                    Some(at) => break wall.run_to(at),
-                    None => return RunOn::Misses(edge.id()),
-                }
-            }
-            if by >= most {
-                break None;
-            }
-            by = (2.0 * by).min(most);
         };
         if let Some(run) = run {
             on = RunOn::To(Arc::clone(&run.surface));
@@ -297,37 +339,12 @@ pub(super) fn onto(
     on
 }
 
-/// Why a wall run on to its axis is short of the plane.
-enum Short {
-    /// It comes to the axis first.
-    Closes,
-    /// It bends back first.
-    Misses,
-}
-
-/// `run`, which is `wall` run on and comes to its axis between `end` and `to`: `wall` run on to a place
-/// short of the axis that is through `plane`, or why there is none; no wall where the definition does not go there.
-fn short_of_axis(
-    wall: &Wall,
-    run: &Wall,
-    (end, to): (f64, f64),
-    plane: &Plane,
-    side: f64,
-) -> Result<Option<Wall>, Short> {
-    let (mut kept, mut lost) = (end, to);
-    for _ in 0..f64::MANTISSA_DIGITS {
-        let mid = 0.5 * (kept + lost);
-        if run.meets_axis(end, mid) {
-            lost = mid;
-        } else if run.through(mid, plane, side) {
-            return Ok(wall.run_to(mid));
-        } else {
-            kept = mid;
-        }
-    }
-    if !run.turns_back((end, kept), plane, side) {
-        return Err(Short::Closes);
-    }
-    let at = run.reaches((end, kept), plane, side);
-    at.map(|at| wall.run_to(at)).ok_or(Short::Misses)
+/// What a wall run on comes to first.
+enum First {
+    /// The plane, all of a row past it: at this place.
+    Past(f64),
+    /// Its own end.
+    Ends(Ends),
+    /// Neither: its last row is this far short of the plane.
+    Short(f64),
 }

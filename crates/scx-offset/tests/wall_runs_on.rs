@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
-use scx_local::{GapCause, LocalError, LocalRefusal, Motion, ReplaceRefusal};
+use scx_local::{GapCause, LocalError, LocalRefusal, Motion, ReplaceRefusal, WallEnd};
 use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -43,57 +43,59 @@ fn moved(b: &Brep, f: FaceId, d: f64, (how, proofs): (&str, Proofs)) -> Result<B
 /// A cubic that goes on past its end by 0.189 and turns back there.
 const TURNING: [[f64; 2]; 4] = [[10.0, -8.0], [11.0, 2.0], [9.5, 7.0], [9.0, 8.0]];
 
-/// The prism over that cubic, its wall on the extrusion of the cubic and not on a net: the wall goes on as the cubic
-/// itself up to where it turns back. Past that it is refused.
-#[test]
-fn a_wall_on_the_extrusion_of_a_spline_goes_on_as_the_spline() {
-    let [a, b, c, e] = TURNING.map(|p| p2(p[0], p[1]));
-    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
-    let segs = vec![
-        l([0.0, -8.0], TURNING[0]),
-        Segment::cubic(a, b, c, e),
-        l(TURNING[3], [0.0, 8.0]),
-        l([0.0, 8.0], [0.0, -8.0]),
-    ];
-    let part = extrude_xy(segs, 0.0, 20.0);
-    let ends = [TURNING[0], TURNING[3]];
-    let edge = part.edges().find(|e| {
-        let at = [e.start().point(), e.end().point()];
-        at.iter()
-            .all(|p| p.z.abs() < 1e-9 && ends.iter().any(|q| (p.x - q[0]).abs() < 1e-9))
-    });
-    let edge = edge.unwrap();
-    let walls = edge.fins().map(|x| x.face);
-    let on = |f: &FaceId| matches!(part.face(*f).unwrap().surface(), Surface::Nurbs(_));
-    let wall = walls.into_iter().find(on).unwrap();
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        panic!("no curve");
-    };
-    let up = Extent1d::new(0.0, 20.0).unwrap();
-    let whole = Extrusion::new(curve, *interval, Vec3::Z, up).unwrap();
-    let doc = Document::default();
-    let mut draft = part.edit();
-    draft
-        .edit_face(wall, |r| {
-            r.surface = Surface::Procedural(Arc::new(Procedural::new(whole).unwrap()));
-        })
-        .unwrap();
-    let part = draft.finish(&doc).unwrap().0;
+/// A cubic side of a prism 20 high, from the bottom of its section to the top.
+struct Side([[f64; 2]; 4]);
 
-    // the cubic over t, and the area left of it up to where it is `d` past its end
-    let at = |k: usize, t: f64| {
-        let ([a, b, c, e], s) = (TURNING.map(|p| p[k]), 1.0 - t);
-        s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * e
-    };
-    let slope = |t: f64| {
-        let ([a, b, c, e], s) = (TURNING.map(|p| p[1]), 1.0 - t);
-        3.0 * (s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (e - c))
-    };
-    let want = |d: f64| {
-        let (mut lo, mut hi) = (1.0, 1.127);
+impl Side {
+    /// The prism between the side and x = 0, its wall there on the extrusion of the cubic and not on a net.
+    fn on_its_definition(&self) -> Brep {
+        let [a, b, c, e] = self.0.map(|p| p2(p[0], p[1]));
+        let ends @ [low, top] = [self.0[0], self.0[3]];
+        let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+        let segs = vec![
+            l([0.0, low[1]], low),
+            Segment::cubic(a, b, c, e),
+            l(top, [0.0, top[1]]),
+            l([0.0, top[1]], [0.0, low[1]]),
+        ];
+        let part = extrude_xy(segs, 0.0, 20.0);
+        let edge = part.edges().find(|e| {
+            let at = [e.start().point(), e.end().point()];
+            at.iter()
+                .all(|p| p.z.abs() < 1e-9 && ends.iter().any(|q| (p.x - q[0]).abs() < 1e-9))
+        });
+        let edge = edge.unwrap();
+        let on = |f: &FaceId| matches!(part.face(*f).unwrap().surface(), Surface::Nurbs(_));
+        let wall = edge.fins().map(|x| x.face).find(on).unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("no curve");
+        };
+        let up = Extent1d::new(0.0, 20.0).unwrap();
+        let whole = Extrusion::new(curve, *interval, Vec3::Z, up).unwrap();
+        let mut draft = part.edit();
+        draft
+            .edit_face(wall, |r| {
+                r.surface = Surface::Procedural(Arc::new(Procedural::new(whole).unwrap()));
+            })
+            .unwrap();
+        draft.finish(&Document::default()).unwrap().0
+    }
+
+    /// The prism's volume with its top moved by `d`: under the cubic carried on to where it is first that high, which
+    /// is before the parameter `to`.
+    fn holds(&self, d: f64, to: f64) -> f64 {
+        let at = |k: usize, t: f64| {
+            let ([a, b, c, e], s) = (self.0.map(|p| p[k]), 1.0 - t);
+            s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * e
+        };
+        let slope = |t: f64| {
+            let ([a, b, c, e], s) = (self.0.map(|p| p[1]), 1.0 - t);
+            3.0 * (s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (e - c))
+        };
+        let (mut lo, mut hi) = (1.0, to);
         for _ in 0..60 {
             let mid = 0.5 * (lo + hi);
-            if at(1, mid) < 8.0 + d {
+            if at(1, mid) < self.0[3][1] + d {
                 lo = mid;
             } else {
                 hi = mid;
@@ -103,27 +105,95 @@ fn a_wall_on_the_extrusion_of_a_spline_goes_on_as_the_spline() {
         let f = |k: f64| at(0, lo * k / 4.0) * slope(lo * k / 4.0);
         20.0 * lo / 90.0
             * (7.0 * f(0.0) + 32.0 * f(1.0) + 12.0 * f(2.0) + 32.0 * f(3.0) + 7.0 * f(4.0))
-    };
-    assert!((want(0.0) - 20.0 * 161.0).abs() < 1e-7, "{}", want(0.0));
-    let top = [3.0, 8.0, 10.0];
-    moves("on its definition", &part, top, &[0.05, 0.15, 0.188], &want);
-    for by in [0.2, 0.5, 6.0] {
+    }
+}
+
+/// `part`'s face at `at` moved by each of `by`, past the place where the wall beside it ends as `end` says: refused,
+/// both ways and with the same largest move. That is given, in millimetres.
+fn refused(what: &str, part: &Brep, at: [f64; 3], by: &[f64], end: WallEnd) -> f64 {
+    let mut largest = None;
+    for &d in by {
         for how in HOW {
-            let e = moved(&part, face_at(&part, top), by, how)
-                .map(|b| vol(&b))
-                .unwrap_err();
-            let named = matches!(
-                &e,
-                OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                    ReplaceRefusal::GapDoesNotClose {
-                        cause: GapCause::NoCurve { .. },
-                        ..
-                    }
-                )))
-            );
-            assert!(named, "by {by} {how:?}: {e:?}");
+            let e = moved(part, face_at(part, at), d, how).map(|b| vol(&b));
+            let e = e.unwrap_err();
+            let said = e.to_string();
+            let OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::GapDoesNotClose {
+                    cause:
+                        GapCause::WallEnds {
+                            end: got,
+                            most: Some(most),
+                            ..
+                        },
+                    ..
+                },
+            ))) = e
+            else {
+                panic!("{what} by {d}, {how:?}: {e:?}");
+            };
+            assert_eq!(got, end, "{what} by {d}, {how:?}");
+            assert_eq!(*largest.get_or_insert(most), most, "{what} by {d}, {how:?}");
+            let most = f64::from(most) / 1000.0;
+            assert!(said.contains(&format!("at most {most} mm")), "{said}");
         }
     }
+    f64::from(largest.unwrap()) / 1000.0
+}
+
+/// A wall on the extrusion of a cubic goes on as the cubic itself up to where it turns back. Past that it is refused,
+/// and the move the refusal names is made.
+#[test]
+fn a_wall_on_the_extrusion_of_a_spline_goes_on_as_the_spline() {
+    let side = Side(TURNING);
+    let part = side.on_its_definition();
+    let want = |d: f64| side.holds(d, 1.127);
+    assert!((want(0.0) - 20.0 * 161.0).abs() < 1e-7, "{}", want(0.0));
+    let (what, top) = ("on its definition", [3.0, 8.0, 10.0]);
+    moves(what, &part, top, &[0.05, 0.15], &want);
+    let by = [0.2, 0.5, 6.0];
+    let most = refused(what, &part, top, &by, WallEnd::BendsBack);
+    assert!((0.186..0.1895).contains(&most), "{most}");
+    moves(what, &part, top, &[most], &want);
+}
+
+/// A cubic whose height comes to 3 over its end at one more of its own length past it, and again at 1.1 and at 1.2:
+/// the wall ends at the first of the three.
+#[test]
+fn a_wall_ends_where_it_first_meets_the_moved_face() {
+    // the height is 11 + k (t - 2) (t - 2.1) (t - 2.2), 8 at t = 1
+    let k = 3.0 / 1.32;
+    let [c0, c1, c2, c3] = [11.0 - 9.24 * k, 13.22 * k, -6.3 * k, k];
+    let high = [
+        c0,
+        c0 + c1 / 3.0,
+        c0 + 2.0 * c1 / 3.0 + c2 / 3.0,
+        c0 + c1 + c2 + c3,
+    ];
+    let across = [12.0, 12.0 - 1.0 / 3.0, 12.0 - 2.0 / 3.0, 11.0];
+    let side = Side([0, 1, 2, 3].map(|i| [across[i], high[i]]));
+    let part = side.on_its_definition();
+    let want = |d: f64| side.holds(d, 2.04);
+    moves("three times", &part, [3.0, 8.0, 10.0], &[1.0, 3.0], &want);
+}
+
+/// A wall 1 long on a parabola is followed for eight times its own length: by 7 it is right, by 20 refused, and the move
+/// the refusal names is made.
+#[test]
+fn a_short_wall_is_followed_for_eight_times_its_length() {
+    // x = 10 - y^2 / 20, for y from 0 to 1
+    let side = Side([
+        [10.0, 0.0],
+        [10.0, 1.0 / 3.0],
+        [10.0 - 0.05 / 3.0, 2.0 / 3.0],
+        [9.95, 1.0],
+    ]);
+    let part = side.on_its_definition();
+    let want = |d: f64| 20.0 * (10.0 * (1.0 + d) - (1.0 + d) * (1.0 + d) * (1.0 + d) / 60.0);
+    let (what, top) = ("a short wall", [3.0, 1.0, 10.0]);
+    moves(what, &part, top, &[1.0, 7.0], &want);
+    let most = refused(what, &part, top, &[8.1, 20.0], WallEnd::NotFarther);
+    assert!((7.997..8.0).contains(&most), "{most}");
+    moves(what, &part, top, &[most], &want);
 }
 
 /// `part`'s face at `at` moved by each of `by`, both ways: the volume is `want` of the step, on a clean body.
@@ -276,8 +346,13 @@ fn a_wall_turned_from_an_ellipse_goes_on_round_the_ellipse() {
             &format!("turned by {turn}"),
             &part,
             at,
-            &[-0.27, 0.5, 2.0, 5.0],
+            &[-0.27, 0.5, 2.0, 5.0, 6.5],
             &want,
         );
+        // the axis is at 7.2 sin(acos(0.4)) = 6.5989
+        let what = format!("turned by {turn} to its axis");
+        let most = refused(&what, &part, at, &[6.7, 12.0], WallEnd::Axis);
+        assert!((6.596..6.5989).contains(&most), "{most}");
+        moves(&what, &part, at, &[most], &want);
     }
 }

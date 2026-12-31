@@ -137,8 +137,8 @@ pub fn read(
 ///
 /// # Errors
 ///
-/// [`ReplaceRefusal::GapDoesNotClose`] where a turned wall closes to a point, or a wall bends
-/// back, before the plane beside it; why the body with the nets did not finish; [`LocalError::Stopped`], asked
+/// [`ReplaceRefusal::GapDoesNotClose`] where a wall's own curve ends before the plane beside it
+/// ([`GapCause::WallEnds`]), of several walls the one that reaches least far; why the body with the nets did not finish; [`LocalError::Stopped`], asked
 /// before each wall.
 pub fn read_onto(
     body: &Brep,
@@ -150,6 +150,7 @@ pub fn read_onto(
     let picks: Vec<Pick> = picks.into_iter().collect();
     let onto: BTreeMap<FaceId, Plane> = onto.iter().copied().collect();
     let mut run = BTreeMap::new();
+    let mut ends: Option<(Option<u32>, LocalError)> = None;
     for f in picks.iter().map(|p| p.face).filter(|&f| stands(f)) {
         let Some(face) = body.face(f) else { continue };
         let Surface::Procedural(p) = face.surface() else {
@@ -160,9 +161,20 @@ pub fn read_onto(
             continue;
         }
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        if let Some(p) = run_past(face, p, &onto, body.resolution().zone().mm())? {
-            run.insert(f, p);
+        match run_past(body, face, p, &onto) {
+            Ok(Some(p)) => {
+                run.insert(f, p);
+            }
+            Ok(None) => {}
+            Err((most, e)) => {
+                if ends.as_ref().is_none_or(|(least, _)| most < *least) {
+                    ends = Some((most, e));
+                }
+            }
         }
+    }
+    if let Some((_, e)) = ends {
+        return Err(e);
     }
     Ok(read_run(body, picks, run, cx).map_err(LocalDefect::Finish)?)
 }
@@ -242,14 +254,16 @@ fn goes_on_as_itself(p: &Procedural, tol: f64) -> bool {
         })
 }
 
-/// The wall of `face`, on `p`, run on to each plane of `onto` whose face it ends on, by an edge within `zone` of its
-/// end; `None` where it reaches them all as it is.
+/// The wall of `face`, on `p`, run on to each plane of `onto` whose face it ends on, by an edge within the zone of its
+/// end; `None` where it reaches them all as it is. Refused, with the farthest move it reaches, where its own curve ends
+/// before.
 fn run_past(
+    body: &Brep,
     face: Face<'_>,
     p: &Arc<Procedural>,
     onto: &BTreeMap<FaceId, Plane>,
-    zone: f64,
-) -> Result<Option<Arc<Procedural>>, LocalError> {
+) -> Result<Option<Arc<Procedural>>, (Option<u32>, LocalError)> {
+    let zone = body.resolution().zone().mm();
     if goes_on_as_itself(p, zone) {
         return Ok(None);
     }
@@ -266,18 +280,44 @@ fn run_past(
         let Some(plane) = onto.get(moved) else {
             continue;
         };
-        let refused = |cause| {
-            let faces = vec![*moved, face.id()];
-            LocalError::from(ReplaceRefusal::GapDoesNotClose { faces, cause })
-        };
         match run_on::onto(face, on.as_ref().unwrap_or(p), (plane, shared), zone) {
             RunOn::AsItIs => {}
             RunOn::To(longer) => on = Some(longer),
-            RunOn::Closes => return Err(refused(GapCause::FaceCloses { face: *moved })),
-            RunOn::Misses(edge) => return Err(refused(GapCause::NoCurve { edge })),
+            RunOn::Ends(ends) => {
+                let most = body
+                    .face(*moved)
+                    .and_then(|f| moved_by(f.surface(), plane))
+                    .and_then(|by| thousandths(by - ends.short));
+                let faces = vec![*moved, face.id()];
+                let (wall, end) = (face.id(), ends.at);
+                let cause = GapCause::WallEnds { wall, end, most };
+                return Err((
+                    most,
+                    ReplaceRefusal::GapDoesNotClose { faces, cause }.into(),
+                ));
+            }
         }
     }
     Ok(on)
+}
+
+/// How far the flat face `was` has moved to lie on `now`; `None` where it has turned.
+fn moved_by(was: &Surface, now: &Plane) -> Option<f64> {
+    let Surface::Plane(was) = was else {
+        return None;
+    };
+    let (was, now) = (was.frame(), now.frame());
+    let n = was.z().as_vec();
+    let turned = n.cross(now.z().as_vec()).length() > 1e-12;
+    (!turned).then(|| (now.origin() - was.origin()).dot(n).abs())
+}
+
+/// `mm` in thousandths of a millimetre, a thousandth to two less than it, so that a move by it stays clear of the place
+/// where the wall ends; `None` where that leaves nothing.
+fn thousandths(mm: f64) -> Option<u32> {
+    let whole = (mm * 1000.0).floor() - 1.0;
+    // (a move of kilometres is named by the largest number there is)
+    (whole >= 1.0).then(|| whole.min(f64::from(u32::MAX)) as u32)
 }
 
 impl Read {

@@ -29,7 +29,7 @@ use crate::edge_edit::EdgeEditRefusal;
 use crate::extend::{ExtendRefusal, ExtendUnsupported, MeetRefusal, MeetUnsupported};
 use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
-use crate::replace::{GapCause, ReplaceRefusal, ReplaceUnsupported};
+use crate::replace::{GapCause, ReplaceRefusal, ReplaceUnsupported, WallEnd};
 use crate::untrim::LoopId;
 use scx_boolean::BooleanError;
 use scx_stitch::StitchError;
@@ -1184,6 +1184,23 @@ impl fmt::Display for GapCause {
                 f,
                 "vertex {vertex}'s new place is off the new surface of face {face}"
             ),
+            Self::WallEnds { wall, end, most } => {
+                write!(f, "face {wall} ")?;
+                f.write_str(match end {
+                    WallEnd::Axis => "comes to its axis before the moved face",
+                    WallEnd::BendsBack => "bends back before it comes to the moved face",
+                    WallEnd::NotFarther => {
+                        "is not followed as far as the moved face, which is many times its own length away"
+                    }
+                })?;
+                match most {
+                    Some(most) => {
+                        let most = f64::from(*most) / 1000.0;
+                        write!(f, ": it reaches a move of at most {most} mm")
+                    }
+                    None => Ok(()),
+                }
+            }
         }
     }
 }

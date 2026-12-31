@@ -251,7 +251,8 @@ fn settled(n: &NurbsSurface<3>, tol: f64) -> bool {
         let (lo, hi) = all.fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| {
             (lo.min(w), hi.max(w))
         });
-        hi / lo
+        // (a weight of 0 or below bounds nothing)
+        if lo > 0.0 { hi / lo } else { f64::INFINITY }
     });
     let far = n.points().points().iter().flatten();
     let far = far.fold(0.0_f64, |m, x| m.max(x.abs()));

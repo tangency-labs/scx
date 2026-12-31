@@ -221,6 +221,18 @@ impl scx_brep::op::NoSkips for Replaced {
     }
 }
 
+/// Where a wall ends that goes on along its own curve toward a face moved away from it ([`GapCause::WallEnds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallEnd {
+    /// A turned wall comes to its axis.
+    Axis,
+    /// The wall bends back.
+    BendsBack,
+    /// The wall is not followed farther than eight times its own length, or its definition does not go on.
+    NotFarther,
+}
+
 /// What does not follow the new surfaces where a gap does not close
 /// ([`ReplaceRefusal::GapDoesNotClose`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +281,16 @@ pub enum GapCause {
         /// The face it is off.
         face: FaceId,
     },
+    /// The wall goes on along its own curve and ends before the moved face.
+    WallEnds {
+        /// The wall.
+        wall: FaceId,
+        /// Where it ends.
+        end: WallEnd,
+        /// How far the face beside it can move with the wall still reaching it, in thousandths of a millimetre, rounded
+        /// down; `None` where the face is not moved along its own normal, or by less than that.
+        most: Option<u32>,
+    },
 }
 
 impl scx_brep::Located for GapCause {
@@ -280,6 +302,7 @@ impl scx_brep::Located for GapCause {
             Self::FaceCloses { face } => face.loci(),
             Self::NoPoint { vertex } | Self::NearTouch { vertex } => vertex.loci(),
             Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::WallEnds { wall, .. } => wall.loci(),
         }
     }
 }
