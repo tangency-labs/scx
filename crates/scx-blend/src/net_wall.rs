@@ -1476,12 +1476,15 @@ mod tests {
                 side_of(&body, (&net, side), at, left, cx)
             });
             let size = kept.unwrap().map(|part| {
-                let b = part.body.bounding_box().unwrap().size();
-                b.x * b.y * b.z
+                let accuracy = scx_mass::RelAccuracy::new(1e-9).unwrap();
+                let (mut scratch, left) = (Scratch::new(), &mut Budget::unlimited());
+                scx_mass::volume(&part.body, accuracy, &mut scratch, left, &stop)
+                    .unwrap()
+                    .value
             });
             match (size, volume) {
                 (None, None) => {}
-                (Some(got), Some(want)) => assert!((got - want).abs() < 1e-3, "{side:?}: {got}"),
+                (Some(got), Some(want)) => assert!((got - want).abs() < 1e-6, "{side:?}: {got}"),
                 other => panic!("{far} {side:?}: {other:?}"),
             }
         }
